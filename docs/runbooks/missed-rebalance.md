@@ -211,7 +211,7 @@ sudo -u ti-trader /opt/trend-investing/bin/operator approve \
   -out <evidence>/approvals/approval.json -at 2025-01-31T22:00:00Z
 ```
 
-The fake records no reconciliation of its readings, so every approval states its unchanged book (SHY=10, cash 10000). Expect `ends mid-rebalance`, `sells-working` and the exact decision and open
+The fake records no reconciliation of its readings, so every approval states its unchanged book (SHY=10, cash 10000). Expect `ends mid-rebalance`, `sells-working`, the stated book (`holdings SHY 10, total cash 10000 USD`) and the exact decision and open
 client order IDs. It starts a **fresh** engine with `-approval` naming that
 file (never `-resume` for a deliberate stop), replays January and checks:
 

@@ -2,7 +2,8 @@
 
 Gate status: PENDING
 
-Owner decisions: plan.md §9 Phase 3 (2026-10-28), paper sequencing and
+Owner decisions: plan.md §9 Phase 3 (2026-10-28), paper logins (2026-11-03, superseding the
+2026-10-29 sequencing), the Traditional IRA's gate amendment (2026-11-04),
 No Borrow Margin/fractional shares (2026-10-29); ADR 0026 points 1, 2 and 5;
 ADR 0027 restart model. Use one copy per IRA installation, named
 `ira-drill-checklist-trad-ira.md` or `ira-drill-checklist-roth-ira.md` in this
