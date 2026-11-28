@@ -25,9 +25,10 @@ class PickContractTests(unittest.TestCase):
                           mode='paper', send=True)
         self.engine = LoggedEngine(self.path, {'release': [dict(type=relay.RELEASED, payload=self.order)]})
 
-    def append(self, ident, event_type='market.mark.recorded', version=3, as_of=None, **changes):
+    def append(self, ident, event_type='market.mark.recorded', version=3, as_of=None, no_contract=False, **changes):
         contract = dict(con_id=101, exchange='SMART', primary_exchange='NASDAQ', currency='USD')
         contract.update(changes)
+        contract = None if no_contract else contract
         # Each mark advances by default, as the engine requires of an accepted mark.
         self.minute = getattr(self, 'minute', 0) + 1
         payload = dict(instrument_id='XYZ', price=12, contract=contract,
@@ -54,12 +55,25 @@ class PickContractTests(unittest.TestCase):
         contract, _ = request_shape(request)
         self.assertEqual(vars(contract), dict(conId=101, symbol='XYZ', secType='STK', currency='USD', exchange='SMART'))
 
-    def test_latest_mark_before_release_excludes_later_mark(self):
+    def test_marks_naming_one_contract_name_it_and_a_later_mark_is_ignored(self):
         self.append('first', con_id=101)
-        self.append('second', con_id=202)
+        self.append('second', con_id=101)
         self.append('release', 'market.session.closed')
         self.append('after', con_id=303)
-        self.assertEqual(self.request().con_id, 202)
+        self.assertEqual(self.request().con_id, 101)
+
+    def test_marks_naming_different_contracts_before_the_release_refuse_it(self):
+        # Never choose between contracts: the engine keeps or refuses a mark by
+        # rules the adapter does not repeat (targetweight momentum_run applyMark).
+        for changes in (dict(con_id=202), dict(primary_exchange='NYSE'), dict(exchange='NYSE'), dict(con_id=0)):
+            with self.subTest(changes=changes):
+                self.setUp()
+                self.append('first', con_id=101)
+                self.append('second', **changes)
+                self.append('release', 'market.session.closed')
+                for configured in ({}, {'XYZ': 101}):
+                    with self.assertRaisesRegex(UnsendableOrder, 'recorded marks name more than one contract'):
+                        self.request(configured)
 
     def test_configured_contract_agrees_or_refuses_both_ids(self):
         self.append('mark')
@@ -85,30 +99,23 @@ class PickContractTests(unittest.TestCase):
                     with self.assertRaisesRegex(UnsendableOrder, 'invalid recorded contract'):
                         self.request(configured, lookup=lambda order: contract)
 
-    def test_a_mark_the_engine_refuses_never_names_the_contract(self):
-        # The engine commits a refused input too; it keeps a mark only when its
-        # contract is valid and its as_of follows the last mark and the last
-        # unavailable observation (internal/targetweight momentum_run applyMark).
-        self.append('valid', con_id=101, as_of='2026-10-16T20:00:00Z')
-        self.append('not-later', con_id=202, as_of='2026-10-16T20:00:00Z')
-        self.append('earlier', con_id=303, as_of='2026-10-16T19:00:00Z')
-        self.append('invalid', con_id=404, exchange='NYSE', as_of='2026-10-16T21:00:00Z')
+    def test_a_contract_only_in_an_invalid_mark_is_refused(self):
+        self.append('invalid', exchange='NYSE')
         self.append('release', 'market.session.closed')
-        self.assertEqual(self.request().con_id, 101)
+        with self.assertRaisesRegex(UnsendableOrder, 'invalid recorded contract'):
+            self.request({'XYZ': 101})
 
-    def test_a_mark_not_after_an_unavailable_observation_is_not_used(self):
-        self.append('valid', con_id=101, as_of='2026-10-16T20:00:00Z')
-        self.append('gone', 'market.mark.unavailable', 1, as_of='2026-10-16T21:00:00Z')
-        self.append('stale', con_id=202, as_of='2026-10-16T21:00:00Z')
+    def test_a_version_three_mark_without_a_contract_is_refused(self):
+        self.append('bare', no_contract=True)
         self.append('release', 'market.session.closed')
-        self.assertEqual(self.request().con_id, 101)
+        with self.assertRaisesRegex(UnsendableOrder, 'invalid recorded contract'):
+            self.request({'XYZ': 101})
 
-    def test_a_later_mark_without_a_contract_leaves_only_the_configuration(self):
+    def test_earlier_version_marks_do_not_change_the_recorded_contract(self):
         self.append('valid', con_id=101)
         self.append('v2', version=2)
         self.append('release', 'market.session.closed')
-        with self.assertRaisesRegex(UnsendableOrder, 'neither the configuration nor a recorded mark'):
-            self.request()
+        self.assertEqual(self.request().con_id, 101)
 
     def test_an_unreadable_log_is_a_resolve_refusal(self):
         lookup = relay.ReleasedContracts(self.path + '.missing')

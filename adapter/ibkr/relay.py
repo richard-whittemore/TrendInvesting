@@ -2897,15 +2897,15 @@ def _last_session(groups):
 
 
 class ReleasedContracts:
-    """The contract of the mark each release was valued against (ADR 0026 point 3).
+    """The IBKR contract the marks before each release name (ADR 0026 point 3).
 
     Reuse the shared committed-log reader; refresh only when the file changes.
-    The engine commits a refused input too, so a mark counts only as the
-    engine keeps it (targetweight momentum_run applyMark): its as_of follows
-    the instrument's last kept mark and last unavailable observation, and a
-    version-3 contract is valid (event.MarkContract.Validate). A kept mark of
-    an earlier version names no contract. Captured in record order, never
-    from a mark after the release.
+    Every version-3 mark for the stock committed before the release counts,
+    the ones the engine refused included (it commits a refused input too), so
+    the adapter never repeats the engine's rules for keeping a mark
+    (targetweight momentum_run applyMark). Marks that all name one contract
+    name it; marks that differ in any field refuse the order rather than
+    choose. A mark after the release never counts.
     """
 
     def __init__(self, path):
@@ -2922,47 +2922,30 @@ class ReleasedContracts:
         if stamp != self._stamp:
             self._contracts = _released_contracts(_committed_groups(self._path).groups)
             self._stamp = stamp
-        return self._contracts.get((order["client_order_id"], order["instrument_id"]))
+        named = self._contracts.get((order["client_order_id"], order["instrument_id"]))
+        if named is None:
+            return None
+        if len(named) > 1:
+            raise UnsendableOrder("recorded marks name more than one contract for {!r}: {}".format(
+                order["instrument_id"], ", ".join(sorted(named))))
+        # A version-3 mark without a contract names an empty one, which the sender refuses.
+        return json.loads(next(iter(named))) or {}
 
 
 def _released_contracts(groups):
-    """{(client_order_id, instrument_id): contract or None} for every release in groups."""
-    kept, unavailable, contracts = {}, {}, {}
+    """{(client_order_id, instrument_id): the distinct contracts, as JSON, named before it}, or None when no mark names one."""
+    seen, contracts = {}, {}
     for group in groups:
         for _, kind, envelope in group:
             payload = envelope["payload"]
-            if kind == LOG_INPUT and envelope["type"] in ("market.mark.recorded", "market.mark.unavailable"):
-                symbol, at = payload.get("instrument_id"), _instant(payload.get("as_of"))
-                if at is None or any(last is not None and at <= last[0]
-                                     for last in (kept.get(symbol), unavailable.get(symbol))):
-                    continue
-                if envelope["type"] == "market.mark.unavailable":
-                    unavailable[symbol] = (at,)
-                    continue
-                contract = payload.get("contract") if envelope["schema_version"] == 3 else None
-                if envelope["schema_version"] == 3 and not _valid_contract(contract):
-                    continue
-                kept[symbol] = (at, contract)
+            if (kind == LOG_INPUT and envelope["type"] == "market.mark.recorded"
+                    and envelope["schema_version"] == 3):
+                contract = payload.get("contract")
+                seen.setdefault(payload.get("instrument_id"), set()).add(json.dumps(contract, sort_keys=True))
             elif kind == LOG_DECISION and envelope["type"] == RELEASED:
-                last = kept.get(payload["instrument_id"])
-                contracts[(payload["client_order_id"], payload["instrument_id"])] = last[1] if last else None
+                named = seen.get(payload["instrument_id"])
+                contracts[(payload["client_order_id"], payload["instrument_id"])] = frozenset(named) if named else None
     return contracts
-
-
-def _instant(value):
-    """value, an RFC 3339 time, as an aware datetime; None when it is not one."""
-    try:
-        at = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except (AttributeError, TypeError, ValueError):
-        return None
-    return at if at.tzinfo is not None else None
-
-
-def _valid_contract(contract):
-    """Whether contract passes event.MarkContract.Validate: a positive IBKR ID on SMART in USD with its primary exchange."""
-    return (isinstance(contract, dict) and type(contract.get("con_id")) is int and 0 < contract["con_id"] <= (1 << 63) - 1
-            and contract.get("exchange") == "SMART" and contract.get("currency") == "USD"
-            and isinstance(contract.get("primary_exchange"), str) and contract["primary_exchange"] != "")
 
 
 def read_engine_log(path):

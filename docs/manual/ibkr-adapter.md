@@ -214,12 +214,13 @@ session's universe snapshot (the same close the engine values it at), beside
 the bars; a stock you hold keeps its bar's close.
 
 When sending a released order, the adapter uses `con_ids` if it names the
-stock; otherwise it uses the contract of the mark the engine valued the order
-against: the last mark for that stock, before the release in the engine's
-durable log, that the engine kept. The engine keeps a mark only when it is
-later than the stock's last mark and last "mark unavailable" note and, at
-version 3, names a valid contract; a refused mark is in the log too but is
-never used. A later mark cannot change an already released order's contract.
+stock; otherwise it uses the contract that the version-3 `market.mark.recorded`
+records for that stock, before the release in the engine's durable log,
+name. Every such mark counts, including one the engine refused, so the marks
+must all name the same contract, field for field; if they differ, the order
+is refused rather than sent on a guess (a stock whose IBKR contract changed
+during a run then needs its contract in `con_ids`, a new configuration).
+A later mark cannot change an already released order's contract.
 If both name a contract, their IDs must agree. The sender refuses conflicting
 IDs, a recorded contract without a positive contract number, SMART routing,
 a primary exchange or USD currency, and a stock neither source names.
