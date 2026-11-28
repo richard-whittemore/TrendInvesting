@@ -45,6 +45,11 @@ def shifted(value, days):
 
 
 HELD, HELD_QUANTITY = 'SHY', 10
+# The fake's book, unchanged throughout: it fills nothing. It records no
+# reconciliation of its readings, so the operator cannot take the previous
+# close's cash from the log and every approval states this book
+# (docs/manual/reconciliation.md).
+BOOK = ('-positions', HELD + '=' + str(HELD_QUANTITY), '-cash', '10000', '-currency', 'USD')
 
 
 def month(path, days=0):
@@ -228,8 +233,7 @@ def drill(interactive=False):
     os.chown(folder, trader.pw_uid, trader.pw_gid)
     first = approvals / 'first.json'
     operate(operator, 'ti-trader', 'approve', '-first-run', '-strategy', 'momentum', '-account', ACCOUNT,
-            '-by', 'owner', '-positions', HELD + '=' + str(HELD_QUANTITY), '-cash', '10000', '-currency', 'USD',
-            '-at', '2025-01-02T13:00:00Z', '-out', first)
+            '-by', 'owner', *BOOK, '-at', '2025-01-02T13:00:00Z', '-out', first)
     venue = FakeVenue(folder, engine, config, '2025-01-02T21:00:00Z', first)
     try:
         venue.feed(jan)
@@ -245,7 +249,7 @@ def drill(interactive=False):
     print('STOPPED: sells working; buys not released', flush=True)
     fresh = approvals / 'approval.json'
     text = operate(operator, 'ti-trader', 'approve', '-log', venue.log, '-account', ACCOUNT,
-                   '-by', 'owner', '-out', fresh, '-at', '2025-01-31T22:00:00Z')
+                   '-by', 'owner', *BOOK, '-out', fresh, '-at', '2025-01-31T22:00:00Z')
     require('ends mid-rebalance' in text and 'sells-working' in text, 'approval did not carry sells in progress')
     print(text, end='', flush=True)
     venue = FakeVenue(folder, engine, config, '2025-01-31T21:00:00Z', fresh)
@@ -283,7 +287,7 @@ def drill(interactive=False):
     finally:
         venue.stop()
     end = operate(operator, 'ti-trader', 'approve', '-log', venue.log, '-account', ACCOUNT,
-                  '-by', 'owner', '-out', approvals / 'end.json')
+                  '-by', 'owner', *BOOK, '-out', approvals / 'end.json')
     require('no rebalance in progress' in end, 'fake did not reach a terminal end state')
     control = FakeVenue(base / 'control', engine, config, '2025-02-28T21:00:00Z', first)
     try:
@@ -308,7 +312,7 @@ def drill(interactive=False):
     finally:
         control.stop()
     control_end = operate(operator, 'ti-trader', 'approve', '-log', control.log, '-account', ACCOUNT,
-                          '-by', 'owner', '-out', approvals / 'control-end.json')
+                          '-by', 'owner', *BOOK, '-out', approvals / 'control-end.json')
     require('no rebalance in progress' in control_end, 'control did not reach a terminal end state')
     print('RECOVERED: next month equals on-time targets and orders; no old buys\n'
           'FAKE ONLY: no adapter or broker connection', flush=True)

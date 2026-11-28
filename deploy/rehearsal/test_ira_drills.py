@@ -103,7 +103,11 @@ class DrillFlowTest(unittest.TestCase):
             def stop(self):
                 pass
 
+        self.approvals = []
+
         def operate(binary, user, *args):
+            if args[0] == 'approve':
+                self.approvals.append(args)
             if args[0] == 'rebalance-cleared':
                 actions.append(('clearance',))
                 return ''
@@ -142,6 +146,17 @@ class DrillFlowTest(unittest.TestCase):
         from unittest.mock import patch
         with patch.dict(os.environ, TI_TEST_SOCKET_DIR='/tmp/synthetic-socket-root'):
             self.run_drill()
+
+    def test_every_approval_states_the_fake_book(self):
+        # The fake records no reconciliation of its readings, so the operator
+        # cannot take the previous close's cash from the log; every approval
+        # states the fake's unchanged book (docs/manual/reconciliation.md).
+        self.run_drill()
+        self.assertEqual(len(self.approvals), 4)
+        for args in self.approvals:
+            for flag, value in (('-positions', 'SHY=10'), ('-cash', '10000'), ('-currency', 'USD')):
+                self.assertIn(flag, args)
+                self.assertEqual(args[args.index(flag) + 1], value)
 
     def test_reconnect_cancels_precede_clearance_and_both_phases_finish(self):
         actions = self.run_drill()
