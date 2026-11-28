@@ -67,9 +67,10 @@ class AdapterConfig(namedtuple("AdapterConfig", _FIELDS)):
     is how long an execution may wait for IBKR's commission report, without
     which its fill cannot be recorded, before the adapter stops for a
     person (reports.OrderReportJournal). con_ids is the contract map: the
-    engine's instrument ID to IBKR's contract ID (conId), the only way the
-    adapter names a contract (sender.release_to_request), never a lookup by
-    name; no two instruments may share a contract ID; it is kept as a
+    engine's instrument ID to IBKR's contract ID (conId). The sender falls
+    back to the release's preceding recorded mark contract; conflicting IDs
+    are refused (docs/manual/ibkr-adapter.md, "Contracts and marks for an IRA").
+    No two instruments may share a configured contract ID; it is kept as a
     read-only copy. paper_sending_enabled is the switch that lets the real
     IBKR client place an order (AGENTS.md rule 5; real_client.IbapiClient.
     can_place_orders): optional, off when left out, strictly a bool, and

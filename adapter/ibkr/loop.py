@@ -184,7 +184,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
 from relay import (LOG_INPUT, OUTBOX_SUFFIX, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
-                   Relay, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
+                   Relay, ReleasedContracts, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, OrderReportJournal
 from quantities import quantity_scale
@@ -609,9 +609,11 @@ class AdapterLoop:
         sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today)
         # The relay takes the adapter's exclusive lock first; the report
         # journal reads its held file only while that lock is held.
+        recorded_contracts = ReleasedContracts(self._engine_log_path)
         self.relay = Relay(lambda: _AskedOnItsOwnThread(self._engine_connect(), self._await_engine), sender,
                            self.pending, lambda: collect_broker_orders(self.conn),
-                           lambda order, session: release_to_request(order, cfg.mode, cfg.con_ids, session),
+                           lambda order, session: release_to_request(order, cfg.mode, cfg.con_ids, session,
+                                                                     recorded_contracts=recorded_contracts),
                            today=self._today, settled=lambda envelope: self.outbox.strike(envelope["id"]),
                            now=self._now)
         # The engine opens its socket only once its start is recorded, a

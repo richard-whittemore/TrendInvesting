@@ -2896,6 +2896,37 @@ def _last_session(groups):
     return latest
 
 
+class ReleasedContracts:
+    """Index each release's preceding version-3 mark contract (ADR 0026 point 3).
+
+    Reuse the shared committed-log reader; refresh only when the file changes.
+    Contracts are captured in record order, never from a mark after release.
+    """
+
+    def __init__(self, path):
+        self._path = path
+        self._stamp = None
+        self._contracts = {}
+
+    def __call__(self, order):
+        stat = os.stat(self._path)
+        stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if stamp != self._stamp:
+            latest, contracts = {}, {}
+            for group in _committed_groups(self._path).groups:
+                for _, kind, envelope in group:
+                    payload = envelope["payload"]
+                    if (kind == LOG_INPUT and envelope["type"] == "market.mark.recorded"
+                            and envelope["schema_version"] == 3):
+                        latest[payload["instrument_id"]] = payload.get("contract") or {}
+                    elif kind == LOG_DECISION and envelope["type"] == RELEASED:
+                        symbol = payload["instrument_id"]
+                        contracts[(payload["client_order_id"], symbol)] = latest.get(symbol)
+            self._contracts = contracts
+            self._stamp = stamp
+        return self._contracts.get((order["client_order_id"], order["instrument_id"]))
+
+
 def read_engine_log(path):
     """The run's identity and every committed input in the engine's durable log at path, read as journalled_reports reads it.
 

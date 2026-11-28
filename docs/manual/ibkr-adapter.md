@@ -213,6 +213,18 @@ session the adapter marks **every ranked stock**, at its close in that
 session's universe snapshot (the same close the engine values it at), beside
 the bars; a stock you hold keeps its bar's close.
 
+When sending a released order, the adapter uses `con_ids` if it names the
+stock; otherwise it uses the contract on the latest version-3
+`market.mark.recorded` for that stock preceding the release in the engine's
+durable log. A later mark cannot change an already released order's contract.
+If both name a contract, their IDs must agree. The sender refuses conflicting
+IDs, a recorded contract without a positive contract number, SMART routing,
+a primary exchange or USD currency, and a stock neither source names.
+Version-1 and version-2 marks do not name contracts. Sending uses the contract
+number, stock symbol, STK, USD and SMART; the recorded primary exchange stays
+in the journal. Fractional quantities retain D7-F's four decimal places
+(ADR 0026). The paper gate and the paper sending switch still apply.
+
 Each of those marks also says which IBKR contract it is for. The adapter
 asks IBKR for each name's contract (`resolve_contracts` on), by its name in
 IBKR's spelling (a class share's dot becomes a space: `BRK.B` is asked as

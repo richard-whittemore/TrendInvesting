@@ -392,6 +392,26 @@ class LoopTests(unittest.TestCase):
         fake.fill(7, shares="5", price=401.3, exec_id="0001f4e8.paper.02.01", cum_qty="9", commission="0.35",
                   time="20261017 09:30:04 US/Eastern")
 
+    def test_mark_only_pick_contract_reaches_paper_gateway(self):
+        from decimal import Decimal
+        picked = released_order()
+        picked["payload"].update(instrument_id="XYZ", quantity=12345, quantity_scale=10000)
+        self.engine.decisions["session:1"] = [picked]
+        loop = self.loop(account_snapshot_version=6)
+        self.fake.quantity_scale = 10000
+        loop.start()
+        loop.submit("market.mark.recorded", 3,
+                    dict(instrument_id="XYZ", price=12, as_of=SESSION_CLOSED, source="test",
+                         contract=dict(con_id=101, exchange="SMART", primary_exchange="NASDAQ", currency="USD")),
+                    SESSION_CLOSED, input_id="pick-mark")
+        self.settle(loop)
+        self.session_closed(loop)
+        self.settle(loop)
+        self.assertEqual(len(self.fake.placed), 1)
+        _, contract, order = self.fake.placed[0]
+        self.assertEqual(contract.conId, 101)
+        self.assertEqual(order.totalQuantity, Decimal("1.2345"))
+
     def test_one_released_order_is_sent_once_and_its_status_and_fills_reach_the_engine(self):
         loop = self.loop()
         self.fake.on_place = self.fake.accept
