@@ -2896,6 +2896,62 @@ def _last_session(groups):
     return latest
 
 
+class ReleasedContracts:
+    """The IBKR contract the marks before each release name (ADR 0026 point 3).
+
+    Reuse the shared committed-log reader; refresh only when the file changes.
+    Every version-3 mark for the stock committed before the release counts,
+    the ones the engine refused included (it commits a refused input too), so
+    the adapter never repeats the engine's rules for keeping a mark
+    (targetweight momentum_run applyMark). Marks that all name one contract
+    name it; marks that differ in any field refuse the order rather than
+    choose. A mark after the release never counts.
+    """
+
+    def __init__(self, path):
+        self._path = path
+        self._stamp = None
+        self._contracts = {}
+
+    def __call__(self, order):
+        try:
+            stat = os.stat(self._path)
+        except OSError as e:
+            raise ResolveRefused("cannot read the engine's durable log {}: {}".format(self._path, e)) from e
+        stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if stamp != self._stamp:
+            self._contracts = _released_contracts(_committed_groups(self._path).groups)
+            self._stamp = stamp
+        named = self._contracts.get((order["client_order_id"], order["instrument_id"]))
+        if named is None:
+            return None
+        if len(named) > 1:
+            raise UnsendableOrder("recorded marks name more than one contract for {!r}: {}".format(
+                order["instrument_id"], ", ".join(sorted(named))))
+        # A version-3 mark without a contract names an empty one, which the sender refuses.
+        return json.loads(next(iter(named))) or {}
+
+
+def _released_contracts(groups):
+    """{(client_order_id, instrument_id): the distinct contracts, as JSON, named before it}, or None when no mark names one."""
+    seen, contracts = {}, {}
+    for group in groups:
+        for _, kind, envelope in group:
+            payload = envelope["payload"]
+            if (kind == LOG_INPUT and envelope["type"] == "market.mark.recorded"
+                    and envelope["schema_version"] == 3):
+                # A payload that is not an object, or names no stock by a
+                # string, is one the engine refused; it names no stock.
+                if not isinstance(payload, dict) or not isinstance(payload.get("instrument_id"), str):
+                    continue
+                contract = payload.get("contract")
+                seen.setdefault(payload["instrument_id"], set()).add(json.dumps(contract, sort_keys=True))
+            elif kind == LOG_DECISION and envelope["type"] == RELEASED:
+                named = seen.get(payload["instrument_id"])
+                contracts[(payload["client_order_id"], payload["instrument_id"])] = frozenset(named) if named else None
+    return contracts
+
+
 def read_engine_log(path):
     """The run's identity and every committed input in the engine's durable log at path, read as journalled_reports reads it.
 

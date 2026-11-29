@@ -213,6 +213,26 @@ session the adapter marks **every ranked stock**, at its close in that
 session's universe snapshot (the same close the engine values it at), beside
 the bars; a stock you hold keeps its bar's close.
 
+When sending a released order, the adapter uses `con_ids` if it names the
+stock; otherwise it uses the contract that the version-3 `market.mark.recorded`
+records for that stock, before the release in the engine's durable log,
+name. Every such mark counts, including one the engine refused, so the marks
+must all name the same contract, field for field; if they differ, the order
+is refused rather than sent on a guess (a stock whose IBKR contract changed
+during a run then needs its contract in `con_ids`, a new configuration).
+A later mark cannot change an already released order's contract.
+If both name a contract, their IDs must agree. The sender refuses conflicting
+IDs, a recorded contract without a positive contract number, SMART routing,
+a primary exchange or USD currency, and a stock neither source names.
+Version-1 and version-2 marks do not name contracts. Sending uses the contract
+number, stock symbol, STK, USD and SMART; the recorded primary exchange stays
+in the journal. Fractional quantities retain D7-F's four decimal places
+(ADR 0026). The paper gate and the paper sending switch still apply.
+The adapter reads the log its `run.env` names when it starts, so start it
+again after every engine restart, as the runbooks do: an adapter left
+running across an engine's crash resume would look in the crashed run's
+log and refuse a pick the resumed run released.
+
 Each of those marks also says which IBKR contract it is for. The adapter
 asks IBKR for each name's contract (`resolve_contracts` on), by its name in
 IBKR's spelling (a class share's dot becomes a space: `BRK.B` is asked as

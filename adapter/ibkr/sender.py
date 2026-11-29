@@ -10,6 +10,10 @@ whose configuration is mode paper on an account whose ID begins "DU", and
 it sends only a request for that account. Live refuses to start until the
 limited-live gate is passed and this module is changed under review.
 
+Released contracts come from con_ids or the preceding recorded mark; conflicts
+and invalid recorded contracts are refused (docs/manual/ibkr-adapter.md,
+"Contracts and marks for an IRA").
+
 The re-check of ADR 0026 point 3's limits before sending is not here yet: it
 needs the hashed configuration, which the live engine configuration that
 names adapter ibkr will carry (ADR 0025 point 3).
@@ -312,14 +316,17 @@ def request_shape(request):
     return contract, order
 
 
-def release_to_request(order, mode, con_ids, session=None):
+def release_to_request(order, mode, con_ids, session=None, recorded_contracts=None):
     """The OrderRequest for a released order's payload, or ValueError if this adapter must not send it.
 
     Only a release marked send whose mode is the adapter's own is sent
     (ADR 0026 point 3, "Mode"). con_ids maps the engine's instrument ID to
-    IBKR's contract ID; an instrument with none is refused, never looked up
-    by name. That refusal, and a noninteger wire quantity, raise
-    UnsendableOrder: the order can never be sent as it stands. session is
+    IBKR's contract ID, falling back to recorded_contracts(order), the latest
+    version-3 mark contract preceding this release in the durable log
+    (docs/manual/ibkr-adapter.md, "Contracts and marks for an IRA"). Invalid
+    recorded contracts, conflicting IDs and missing contracts are refused,
+    never looked up by name at send time. These and a noninteger wire
+    quantity raise UnsendableOrder: the order can never be sent as it stands. session is
     the New York date when the adapter recorded the input whose reply
     released the order (docs/manual/paper-trading.md, "A paper day");
     without one the order is refused.
@@ -333,8 +340,21 @@ def release_to_request(order, mode, con_ids, session=None):
     if action is None:
         raise ValueError("side {!r} is not buy or sell".format(order.get("side")))
     symbol = order.get("instrument_id")
-    if symbol not in con_ids:
-        raise UnsendableOrder("no IBKR contract ID is configured for {!r}".format(symbol))
+    recorded = recorded_contracts(order) if recorded_contracts is not None else None
+    con_id = con_ids.get(symbol)
+    if recorded is not None:
+        if (not isinstance(recorded, dict) or type(recorded.get("con_id")) is not int
+                or not 0 < recorded["con_id"] <= (1 << 63) - 1
+                or recorded.get("exchange") != EXCHANGE or recorded.get("currency") != CURRENCY
+                or not isinstance(recorded.get("primary_exchange"), str) or not recorded["primary_exchange"]):
+            raise UnsendableOrder("invalid recorded contract for {!r}: {!r}".format(symbol, recorded))
+        if con_id is not None and con_id != recorded["con_id"]:
+            raise UnsendableOrder("IBKR resolved it to conId {}, but the configuration names {} for {!r}".format(
+                recorded["con_id"], con_id, symbol))
+        if con_id is None:
+            con_id = recorded["con_id"]
+    if con_id is None:
+        raise UnsendableOrder("neither the configuration nor a recorded mark names an IBKR contract for {!r}".format(symbol))
     quantity = order.get("quantity")
     if _is_fraction(quantity):
         raise UnsendableOrder("quantity {!r} is not integer units at its declared quantity_scale".format(quantity))
@@ -347,7 +367,7 @@ def release_to_request(order, mode, con_ids, session=None):
     if not _is_date(session):
         raise ValueError("order {} has no session it was released in".format(order.get("client_order_id")))
     return OrderRequest(client_order_id=order["client_order_id"], account_id=order["account_id"],
-                        con_id=con_ids[symbol], symbol=symbol, action=action, quantity=quantity,
+                        con_id=con_id, symbol=symbol, action=action, quantity=quantity,
                         order_type=RELEASE_ORDER_TYPE, limit_price=limit, tif=RELEASE_TIF,
                         session=session, quantity_scale=order.get("quantity_scale", 0))
 
