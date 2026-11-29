@@ -1786,3 +1786,18 @@ model for how a strategy plugs in. Moot: the comparisons with the Turtle
 reducer, the Turtle's fill v4 and lifecycle v1 beside the target-weight
 versions, and "Boost and Turtle refuse version 7". How the journal readers
 treat fill v4 and bar v1 is decided in the change that removes the reducer.
+
+## Amendment (2026-11-29): owner decision — the Traditional IRA's D7-F increment is one share
+
+IBKR refuses fractional stock orders over the API: on 2026-11-29 a what-if
+order on the Traditional IRA's paper login, checked by IBKR and never
+placed, was refused for 0.5 share with error 10243 and accepted for 1,
+1.0000 and 2.0000 shares. D7-L's account snapshot (version 4) requires a
+settled-cash figure that the paper IRA does not report. The owner therefore
+keeps D7-F for the Traditional IRA with `fractional_increment: "1"`: every
+planned and cash-scaled quantity is a whole number of shares in the
+fractional units, and a pick worth less than one share is skipped
+(`below-increment`). No rule changes; the increment is the configuration
+value the 2026-10-30 amendment defines, and it enters the configuration
+hash. A holding of less than one share is never sold by the engine at this
+increment and needs a hand sale.
