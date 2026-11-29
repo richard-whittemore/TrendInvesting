@@ -117,6 +117,22 @@ class PickContractTests(unittest.TestCase):
         self.append('release', 'market.session.closed')
         self.assertEqual(self.request().con_id, 101)
 
+    def test_a_malformed_mark_names_no_stock(self):
+        # The engine commits and refuses such an input; it cannot name this stock.
+        for payload in (None, dict(instrument_id=['XYZ'], contract=dict(con_id=202))):
+            with self.subTest(payload=payload):
+                self.setUp()
+                self.append('valid', con_id=101)
+                raw = json.dumps(payload, separators=(',', ':')).encode()
+                self.engine.decide(dict(id='bad', type='market.mark.recorded', schema_version=3, envelope_version=1,
+                                        sequence=self.engine.next_sequence, payload=payload,
+                                        payload_hash=hashlib.sha256(raw).hexdigest(), source='test',
+                                        configuration_hash=self.engine.configuration_hash,
+                                        strategy_version=self.engine.strategy_version,
+                                        event_time='2026-10-17T13:30:00Z', recorded_at='2026-10-17T13:30:00Z'))
+                self.append('release', 'market.session.closed')
+                self.assertEqual(self.request().con_id, 101)
+
     def test_an_unreadable_log_is_a_resolve_refusal(self):
         lookup = relay.ReleasedContracts(self.path + '.missing')
         with self.assertRaisesRegex(relay.ResolveRefused, "cannot read the engine's durable log"):

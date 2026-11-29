@@ -2940,8 +2940,12 @@ def _released_contracts(groups):
             payload = envelope["payload"]
             if (kind == LOG_INPUT and envelope["type"] == "market.mark.recorded"
                     and envelope["schema_version"] == 3):
+                # A payload that is not an object, or names no stock by a
+                # string, is one the engine refused; it names no stock.
+                if not isinstance(payload, dict) or not isinstance(payload.get("instrument_id"), str):
+                    continue
                 contract = payload.get("contract")
-                seen.setdefault(payload.get("instrument_id"), set()).add(json.dumps(contract, sort_keys=True))
+                seen.setdefault(payload["instrument_id"], set()).add(json.dumps(contract, sort_keys=True))
             elif kind == LOG_DECISION and envelope["type"] == RELEASED:
                 named = seen.get(payload["instrument_id"])
                 contracts[(payload["client_order_id"], payload["instrument_id"])] = frozenset(named) if named else None
