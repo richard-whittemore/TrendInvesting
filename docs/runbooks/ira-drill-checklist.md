@@ -2,7 +2,8 @@
 
 Gate status: PENDING
 
-Owner decisions: plan.md §9 Phase 3 (2026-10-28), paper sequencing and
+Owner decisions: plan.md §9 Phase 3 (2026-10-28), paper logins (2026-11-03, superseding the
+2026-10-29 sequencing), the Traditional IRA's gate amendment (2026-11-04),
 No Borrow Margin/fractional shares (2026-10-29); ADR 0026 points 1, 2 and 5;
 ADR 0027 restart model. Use one copy per IRA installation, named
 `ira-drill-checklist-trad-ira.md` or `ira-drill-checklist-roth-ira.md` in this
@@ -29,7 +30,7 @@ with identifiers. Mask `DU` plus **letters and digits** (lesson L12).
 
 | Step | Owner action and expected result | Date | Outcome | Evidence / observation |
 | --- | --- | --- | --- | --- |
-| paper-free | Confirm the paper account is free for the IRA (Boost live or paused); linked accounts have no paper twin. | | | |
+| paper-free | Confirm the IRA has its own paper login and paper account, separate from Boost's (2026-11-03 owner decision; the 2026-10-29 sequencing on one paper account is superseded). | | | |
 | no-borrow | Confirm the real IRA is No Borrow Margin in Client Portal. | | | |
 | fractional | Confirm fractional trading enabled on the real IRA; confirm M6b adapter/reporting readiness before paper. | | | |
 | market-data | Confirm the username's IBKR market-data subscriptions and permissions cover every IRA stock, SPY, IEF and SHY; fresh recorded marks arrive. | | | |
@@ -40,7 +41,7 @@ with identifiers. Mask `DU` plus **letters and digits** (lesson L12).
 | restart-hold | Run missed-rebalance.md's fake-venue restart drill: sells working, buys absent, deliberate stop, fresh approval, restart; observe rebalance-in-progress and no released orders. | | | |
 | clearance | Richard confirms fake orders cancelled, records operator rebalance-cleared and observes it delivered without a refusal; January's abandoned buys stay absent. | | | |
 | missed-recovery | Next synthetic month decides afresh; targets, orders and terminal state equal the on-time control; unchanged holdings/cash after fake cancellations. | | | |
-| real-month | Gate half 1: one real month-end decided cleanly in dry-run, correct inputs, no withheld picks/refusals, no send=true; Richard reads the decision and summary. | | | |
+| real-month | Gate half 1: one real month-end decided cleanly in dry-run, correct inputs, no withheld picks/refusals, no send=true; Richard reads the decision and summary. For the Traditional IRA, about one week of clean dry-run deliveries instead (2026-11-04 owner decision). | | | |
 | rehearsed-month | Gate half 2: one recorded month replayed through the installed server engine with -as-of; decision clean, same intended decisions as the recorded dry-run over identical inputs; private evidence retained. | | | |
 | owner-signoff | Richard dates/signs this checklist only after both gate halves and every drill pass. Paper remains a separate gate; no order was sent. | | | |
 
