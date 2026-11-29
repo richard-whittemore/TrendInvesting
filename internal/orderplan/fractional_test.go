@@ -306,3 +306,35 @@ func TestFractionalBasketFitsRunningCash(t *testing.T) {
 		t.Fatalf("basket %+v cash %v", kept, cash)
 	}
 }
+
+// TestFractionalIRAWholeShareIncrementPlansWholeShares pins the D7-F
+// increment of one share (ADR 0026, D7-F): every buy, sell and cash-scaled
+// buy is a whole number of shares in the fractional units, and a request
+// below one share is skipped, never rounded up.
+func TestFractionalIRAWholeShareIncrementPlansWholeShares(t *testing.T) {
+	in := iraInput(momentumDecision(event.TargetWeight{InstrumentID: "AAA", Weight: 0.25}, event.TargetWeight{InstrumentID: "BBB", Weight: 0.01}), 100, map[string]float64{"AAA": 7, "BBB": 7, "CCC": 7}, event.AccountPosition{InstrumentID: "CCC", Quantity: 70000})
+	in.QuantityScale, in.Snapshot.QuantityScale = event.FractionalQuantityScale, event.FractionalQuantityScale
+	in.Decision.QuantityScale = event.FractionalQuantityScale
+	in.FractionalIncrement = "1"
+	plan := planIRA(t, in)
+	sameLegs(t, "whole-share buys", plan.Buys, leg{"AAA", event.OrderSideBuy, 30000})
+	sameLegs(t, "whole-share sells", plan.Sells, leg{"CCC", event.OrderSideSell, 70000})
+	if len(plan.Skipped) != 1 || plan.Skipped[0].InstrumentID != "BBB" || plan.Skipped[0].Reason != event.OrderSkippedBelowIncrement {
+		t.Fatalf("sub-share request: %+v", plan.Skipped)
+	}
+	for _, skip := range plan.Skipped {
+		if err := skip.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept, skipped, _ := orderplan.ScaleBuys(plan.Buys, 15, 1)
+	sameLegs(t, "scaled whole-share buys", kept, leg{"AAA", event.OrderSideBuy, 10000})
+	if len(skipped) != 0 || orderplan.BuyCost(kept[0], 1) > 15 {
+		t.Fatalf("scaled result %+v %+v", kept, skipped)
+	}
+	for _, o := range append(append(plan.Buys, plan.Sells...), kept...) {
+		if o.Quantity%event.FractionalQuantityScale != 0 {
+			t.Fatalf("fraction of a share planned: %+v", o)
+		}
+	}
+}
