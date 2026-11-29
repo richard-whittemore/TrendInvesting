@@ -292,10 +292,14 @@ cash-scaled buy is a whole number of shares, and a pick worth less than
 one share is skipped (`below-increment`), never rounded up. The adapter
 stays at `account_snapshot_version` 6, whose version-7 fallback the paper
 IRA needs because IBKR reports no settled cash for it; version 4 (D7-L)
-requires settled cash.
+requires settled cash. At this increment a holding of less than one share
+(from a fill at a finer increment, a dividend reinvestment or a hand trade)
+is never sold: each month skips it as `below-increment`, so sell it by hand
+([states and kill switch](states-and-kill-switch.md#selling-by-hand-safely)).
 
 Before starting the IRA, enable fractional trading for that account in IBKR
-and keep dividend reinvestment (DRIP) off. A dividend reinvestment would
+(needed only at an increment below one share; the Traditional IRA's increment
+of one share sends whole shares) and keep dividend reinvestment (DRIP) off. A dividend reinvestment would
 change the holding outside the engine's orders and require reconciliation.
 See the [first dry-run runbook](../runbooks/first-dry-run-day.md), I-1 and I-8,
 for configuration and the same-day probe.
