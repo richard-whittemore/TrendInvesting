@@ -36,7 +36,9 @@ holdings and fills. The configuration's hard limits (`max_orders_per_decision`
 40, `max_order_fraction` 0.6) and its cash rule and share quantity
 (`total-cash`, `fractional`: decisions D5 and D7) are recorded in the
 configuration. The owner selected fractional shares (D7-F) on 2026-10-29;
-the shipped increment is `0.0001` share. So the "one IRA month" walk-through
+the shipped increment is `0.0001` share. The Traditional IRA's server
+configuration uses an increment of `1` share (owner decision 2026-11-29),
+because IBKR refuses fractional stock orders over the API (below). So the "one IRA month" walk-through
 below stops at sending.
 
 ## What it is and why
@@ -279,6 +281,18 @@ decimal places, and journals the scale with the integer units. The reporter,
 dashboard and probe read these records; an account configured for whole
 shares refuses a fractional holding. The paper gate still controls sending.
 D7-L remains available and keeps its whole-share behavior, as does Boost.
+
+**IBKR refuses fractional orders over the API.** On 2026-11-29 an IBKR
+what-if order (checked and priced by IBKR, never placed) on the Traditional
+IRA's paper login was refused for 0.5 share of SPY with error 10243,
+"Fractional-sized order cannot be placed via API", while 1 share, and
+1.0000 and 2.0000 shares written as decimals, were accepted. So the IRA
+keeps D7-F with `fractional_increment: "1"`: every buy, sell and
+cash-scaled buy is a whole number of shares, and a pick worth less than
+one share is skipped (`below-increment`), never rounded up. The adapter
+stays at `account_snapshot_version` 6, whose version-7 fallback the paper
+IRA needs because IBKR reports no settled cash for it; version 4 (D7-L)
+requires settled cash.
 
 Before starting the IRA, enable fractional trading for that account in IBKR
 and keep dividend reinvestment (DRIP) off. A dividend reinvestment would
