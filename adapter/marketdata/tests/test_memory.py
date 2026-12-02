@@ -390,5 +390,87 @@ class MomentumStressMemoryTest(unittest.TestCase):
         self.assertLess(rotating - steady, 1024 * 1024)
 
 
+# Split and dividend recordings are Massive's whole market: every US
+# listing's actions, funds' monthly distributions included, over each
+# recorded window (history.record_actions), so a two-year window holds on
+# the order of a hundred thousand rows whichever instruments a run reads.
+# The rows below are of tickers no run here names or ranks. Synthetic only.
+MARKET_ACTIONS = 40000   # dividend rows of other listings (about 10 MB recorded)
+# Memory the other listings' action rows may add (tracemalloc peak, bytes):
+# reading the recordings one row at a time holds a row, never a recording.
+ACTIONS_ALLOWANCE = 2 * 1024 * 1024
+
+
+def record_market_actions(directory, first, last, rows=MARKET_ACTIONS, session=None):
+    """A dividends and a splits recording of the window first..last (named
+    for ``session``, default ``last``) holding ``rows`` dividends of listings
+    "F00000".. and as many splits as one in a hundred of them."""
+    span = (last - first).days + 1
+    dividends = [{"id": "F-D{:07d}".format(i), "ticker": "F{:05d}".format(i % 8000), "cash_amount": 0.0625,
+                  "currency": "USD", "declaration_date": first.isoformat(), "dividend_type": "CD",
+                  "ex_dividend_date": (first + dt.timedelta(days=i % span)).isoformat(), "frequency": 12,
+                  "pay_date": last.isoformat(), "record_date": last.isoformat()} for i in range(rows)]
+    splits = [{"id": "F-S{:07d}".format(i), "ticker": "F{:05d}".format(i), "split_from": 1, "split_to": 2,
+               "execution_date": (first + dt.timedelta(days=i % span)).isoformat()} for i in range(rows // 100)]
+    for kind, kept in (("dividends", dividends), ("splits", splits)):
+        record.write(directory, {"kind": kind, "source": "massive", "session": (session or last).isoformat(),
+                                 "from": first.isoformat(), "fetched_at": stamp(session or last), "rows": kept})
+
+
+class ActionsMemoryTest(unittest.TestCase):
+    """The market's split and dividend recordings add no memory per row of
+    a listing the run does not read, on Boost's daily firing and on its
+    no-op rerun (the session already written, so only the check of the
+    files runs), and on the momentum stream (docs/live-trading/
+    lessons-2026-10.md L1). Synthetic data only."""
+
+    def boost_peaks(self, rows):
+        days = nyse_calendar.sessions(BASE, nyse_calendar.sessions_after(BASE, 11)[-1])
+        with tempfile.TemporaryDirectory() as d:
+            job = Job(d)
+            record_history(job.data, days, instruments=0)
+            if rows:
+                record_market_actions(str(job.data), BASE + dt.timedelta(days=1), days[-3], rows)
+            self.assertEqual(job.main(after_settle(days[-2]), "--backfill-from", BASE.isoformat())[0], 0)
+            peaks = []
+            for _ in ("daily", "rerun"):
+                status, err, peak = peak_of(job, after_settle(days[-1]))
+                self.assertEqual(status, 0, err)
+                peaks.append(peak)
+            return peaks
+
+    def test_the_markets_actions_add_no_memory_to_boosts_firing_or_its_rerun(self):
+        (daily, rerun), (quiet_daily, quiet_rerun) = self.boost_peaks(MARKET_ACTIONS), self.boost_peaks(0)
+        print("boost with the market's actions: daily {:.2f} MB, rerun {:.2f} MB (without: {:.2f}, {:.2f})".format(
+            daily / 1e6, rerun / 1e6, quiet_daily / 1e6, quiet_rerun / 1e6))
+        self.assertLess(daily - quiet_daily, ACTIONS_ALLOWANCE, "daily peak {:.1f} MB".format(daily / 1e6))
+        self.assertLess(rerun - quiet_rerun, ACTIONS_ALLOWANCE, "rerun peak {:.1f} MB".format(rerun / 1e6))
+        self.assertLess(rerun, BUDGET)
+
+    def test_the_markets_actions_add_no_memory_to_the_momentum_stream(self):
+        names = MomentumStressMemoryTest.NAMES
+        days = MomentumStressMemoryTest.DAYS
+
+        def peak(rows):
+            with tempfile.TemporaryDirectory() as d:
+                record_stress_history(d, days, names)
+                if rows:
+                    record_market_actions(d, days[0] + dt.timedelta(days=1), days[-1], rows,
+                                          session=days[-2])
+                tracemalloc.start()
+                try:
+                    tracemalloc.reset_peak()
+                    envelopes = encode.iter_encode(d, days[0], days[-1], encode.Identity("h", "v", "r"),
+                                                   required=list(NAMED), ranker=scripted([names[:110]]))
+                    encode.write_stream(os.path.join(d, "out.jsonl"), envelopes)
+                    return tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
+
+        crowded, quiet = peak(MARKET_ACTIONS), peak(0)
+        print("momentum with the market's actions: {:.2f} MB (without: {:.2f} MB)".format(crowded / 1e6, quiet / 1e6))
+        self.assertLess(crowded - quiet, ACTIONS_ALLOWANCE, "momentum peak {:.1f} MB".format(crowded / 1e6))
+
+
 if __name__ == "__main__":
     unittest.main()

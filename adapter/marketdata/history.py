@@ -175,17 +175,37 @@ def load_actions(directory, kind, first, last, tickers=None):
     a usable id is ignored only if its ticker is a non-blank string outside the set."""
     windows, rows, seen = [], [], {}
     fields = DIVIDEND_FIELDS if kind == "dividends" else SPLIT_FIELDS
-    for path in sorted(glob.glob(os.path.join(directory, kind + "_*_*.json"))):
-        rec = record.read(path)
-        windows.append((dt.date.fromisoformat(rec["from"]), dt.date.fromisoformat(rec["session"])))
-        for r in rec["rows"]:
+    paths = sorted(glob.glob(os.path.join(directory, kind + "_*_*.json")))
+    # The recordings are the whole market's (record_actions), so they are
+    # read a row at a time (record.iter_rows) and, with ``tickers``, a first
+    # pass keeps only the ids of which some copy is one of theirs: no other
+    # id can conflict or be returned, so its copies are never held. Memory
+    # then grows with the caller's own actions, not with the market's
+    # (docs/live-trading/lessons-2026-10.md L1; docs/manual/market-data.md,
+    # "Memory the data job needs").
+    relevant = None
+    if tickers is not None:
+        relevant = set()
+        for path in paths:
+            for r in record.iter_rows(path, {}):
+                row_id = r.get("id")
+                if isinstance(row_id, str) and row_id.strip() and r.get("ticker") in tickers:
+                    relevant.add(row_id)
+    for path in paths:
+        rec = {}
+        read = record.iter_rows(path, rec)
+        for r in read:
             row_id = r.get("id")
             if not isinstance(row_id, str) or not row_id.strip():
                 ticker = r.get("ticker")
                 if tickers is not None and isinstance(ticker, str) and ticker.strip() and ticker not in tickers:
                     continue
+                for _ in read:   # to the end, for the window that names it (and the digest's check)
+                    pass
                 raise ConflictingActions("{} row without an id in the window {} to {} (ticker {})".format(
                     kind, rec["from"], rec["session"], r.get("ticker")))
+            if relevant is not None and row_id not in relevant:
+                continue
             key = ("id", r["id"])
             material = _canonical({field: r[field] for field in fields if field in r})
             if key in seen:
@@ -196,6 +216,7 @@ def load_actions(directory, kind, first, last, tickers=None):
             seen[key] = (material, r.get("ticker"))
             if tickers is None or r.get("ticker") in tickers:
                 rows.append(r)
+        windows.append((dt.date.fromisoformat(rec["from"]), dt.date.fromisoformat(rec["session"])))
     reach = first - dt.timedelta(days=1)
     for a, b in sorted(windows):
         if a > reach + dt.timedelta(days=1):
