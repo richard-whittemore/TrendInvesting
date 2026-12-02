@@ -18,8 +18,8 @@ tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
-from book_basis import cash_change, fills_since, holdings_after, previous_close
-from relay import ResolveRefused
+from book_basis import cash_change, cents, commission_cents, fills_since, holdings_after, previous_close
+from relay import RELEASED, ResolveRefused
 from engine_double import LoggedEngine, final_hash, run_approval
 from fake_tws import ACCOUNT
 from test_delivery import commit
@@ -200,6 +200,9 @@ class BookBasisTests(unittest.TestCase):
             "a position held as true": lambda kept: kept["daily"].update(positions={"SPY": True}),
             "a time that is not text": lambda kept: kept["daily"].update(as_of=5),
             "a basis that is not an object": lambda kept: kept.update(daily=[]),
+            "a booked fill missing its fields": lambda kept: kept["later"].append({}),
+            "an order named by no text": lambda kept: kept["complete"].append(5),
+            "no booked fills": lambda kept: kept.pop("later"),
         }
         for name, spoil in broken.items():
             with self.subTest(name):
@@ -284,9 +287,194 @@ class BookBasisTests(unittest.TestCase):
         self.assertIn("record hash chain", str(caught.exception))
 
     def test_fills_move_holdings_and_cash_as_ibkr_books_them(self):
-        sell = dict(FILL, side="sell", quantity=2, price=10.005, commission=0.004)
+        sell = dict(FILL, fill_id="f2", side="sell", quantity=2, price=10.005, commission=0.004)
         self.assertEqual(holdings_after({"SPY": 2}, [sell]), {})
         self.assertEqual(cash_change([FILL, sell]), Decimal("-3612.25") + Decimal("20.01") - Decimal("0.00"))
+
+
+def order_fill(client, ident, commission, minute, side="buy", instrument="TLT", day="2027-01-14T15"):
+    """A synthetic one-dollar fill of one share for order client, charged commission (as internal/reconcile's
+    commission tests build theirs, so the two implementations are pinned to the same figures)."""
+    return {"account_id": ACCOUNT, "client_order_id": client, "fill_id": ident, "instrument_id": instrument,
+            "side": side, "quantity": 1, "price": 1, "commission": commission,
+            "filled_at": "{}:{:02d}:00Z".format(day, minute)}
+
+
+class CommissionPerOrderTests(unittest.TestCase):
+    """IBKR rounds an order's commission once, on the exact sum of its fills' commissions, and the engine books it
+    so (ADR 0019, amended 2026-12-02; internal/reconcile's OrderFillChange): each fill books the order's rounded
+    running commission through it less the rounded running commission before it. The figures are those of
+    internal/reconcile's commission tests."""
+
+    def test_an_orders_commission_is_rounded_once(self):
+        fills = [order_fill("tw-1", "exec-{}".format(n), 0.004, n) for n in (1, 2, 3)]
+        # Rounded fill by fill each 0.004 is nothing; the order's 0.012 is a cent.
+        self.assertEqual(cash_change(fills), Decimal("-3.01"))
+
+    def test_several_interleaved_orders_round_each_order_once(self):
+        commissions = [0.003, 0.0049, 0.005, 0.003, 0.0049, 0.005, 0.003]
+        self.assertEqual(sum(cents(Decimal(str(c))) for c in commissions), Decimal("0.02"),
+                         "the fixture no longer separates the rules")
+        orders = ["tw-a", "tw-b", "tw-c", "tw-a", "tw-b", "tw-c", "tw-a"]
+        fills = [order_fill(o, "exec-{}".format(n), c, n) for n, (o, c) in enumerate(zip(orders, commissions), 1)]
+        # 0.009, 0.0098 and 0.010 each round to a cent: 7.00 + 0.03.
+        self.assertEqual(cash_change(fills), Decimal("-7.03"))
+
+    def test_each_fills_cents_are_the_orders_running_rounded_total(self):
+        fills = [order_fill("tw-1", "exec-1", 0.004, 1), order_fill("tw-1", "exec-2", 0.004, 2),
+                 order_fill("tw-1", "exec-3", 0.004, 3), order_fill("tw-1", "exec-4", 1.0, 4)]
+        self.assertEqual(commission_cents(fills), [Decimal("0.00"), Decimal("0.01"), Decimal("0.00"),
+                                                   Decimal("1.00")])
+        # A fill of another order before it does not count toward this one's.
+        self.assertEqual(commission_cents([order_fill("tw-2", "exec-9", 0.004, 5)],
+                                          [order_fill("tw-1", "exec-1", 0.004, 1)]), [Decimal("0.00")])
+
+    def test_an_orders_commission_is_booked_in_the_order_its_fills_were_made(self):
+        # internal/reconcile's TestAnOrdersCommissionIsBookedInTheOrderItsFillsWereMade:
+        # the fill made first is journalled second; the cents follow the
+        # times (FilledAt to the second), the journal's order only within a
+        # second.
+        late = order_fill("tw-1", "exec-late", 0.004, 3)    # journalled first, made at minute 3
+        early = order_fill("tw-1", "exec-early", 0.004, 1)  # journalled second, made at minute 1
+        same = dict(order_fill("tw-1", "exec-same", 0.004, 3), filled_at="2027-01-14T15:03:00.700Z")
+        made = [late, early, same]                            # same: journalled third, in late's second
+        self.assertEqual(commission_cents(made), [Decimal("0.01"), Decimal("0.00"), Decimal("0.00")])
+        # A book between the two minutes holds the early fill: only the
+        # later fills bridge it, the order's 0.012 rounded less its 0.004
+        # rounded, a cent.
+        self.assertEqual(cash_change([late, same], made), Decimal("-2.01"))
+        self.assertEqual(cash_change([early], made), Decimal("-1.00"))
+        # A fill still in the outbox but made earlier moves the cents of the
+        # journalled fills made after it, never the order's total.
+        self.assertEqual(commission_cents([late], [late]), [Decimal("0.00")])
+        self.assertEqual(commission_cents([late, early], [late, early]), [Decimal("0.01"), Decimal("0.00")])
+
+    def test_a_sells_commission_is_rounded_per_order_too(self):
+        fills = [order_fill("tw-s", "exec-{}".format(n), 0.004, n, side="sell", instrument="SPY") for n in (1, 2)]
+        self.assertEqual(cash_change(fills), Decimal("1.99"))
+
+    def test_cents_round_the_decimal_half_away_from_zero(self):
+        # internal/reconcile's TestCentsRoundsHalfAwayFromZero and
+        # TestCentsRoundsTheDecimalNotItsBinaryNeighbour, figure for figure.
+        for x, want in {512.3: 51230, -4700: -470000, 0.005: 1, -0.005: -1, 273.51: 27351, 0.145: 15, 1.005: 101,
+                        2.195: 220, 1.025: 103, -0.145: -15, -1.005: -101, 0.144: 14, 1.0049: 100}.items():
+            with self.subTest(x):
+                self.assertEqual(cents(Decimal(str(x))), Decimal(want) / 100)
+        buy = dict(order_fill("tw-1", "f", 0.145, 1), quantity=3, price=1.005)
+        self.assertEqual(cash_change([buy]), Decimal("-3.17"))
+        sell = dict(order_fill("tw-2", "f", 0.145, 1, side="sell"), quantity=7, price=2.195)
+        self.assertEqual(cash_change([sell]), Decimal("15.22"))
+
+    def test_an_orders_half_cent_is_rounded_on_its_sum(self):
+        # Two quarter cents are nothing fill by fill and a half cent, a whole
+        # cent away from zero, as the order's; a sum just under the half is
+        # nothing either way.
+        self.assertEqual(cash_change([order_fill("tw-1", "a", 0.0025, 1), order_fill("tw-1", "b", 0.0025, 2)]),
+                         Decimal("-2.01"))
+        self.assertEqual(cash_change([order_fill("tw-1", "a", 0.0025, 1), order_fill("tw-1", "b", 0.0024, 2)]),
+                         Decimal("-2.00"))
+
+    def test_a_window_after_some_of_an_orders_fills_takes_them_as_its_base(self):
+        # A book taken between two fills of an order: the fills after it
+        # book the rounded running total less what those before booked,
+        # however the window was cut (fills_since).
+        first, second, third = (order_fill("tw-1", "exec-{}".format(n), 0.004, n) for n in (1, 2, 3))
+        booked = [first, second, third]
+        self.assertEqual(cash_change([second, third], booked), Decimal("-2.01"))
+        self.assertEqual(cash_change([third], booked), Decimal("-1.00"))
+        self.assertEqual(cash_change([second], booked), Decimal("-1.01"))
+        self.assertEqual(cash_change([second]), Decimal("-1.00"), "without its base the fill is the order's first")
+        # The window is booked in the journal's order, whatever order it is given in.
+        self.assertEqual(cash_change([third, second], booked), Decimal("-2.01"))
+        # A fill not yet in the journal (one still in the outbox) is booked after it.
+        fourth = order_fill("tw-1", "exec-4", 0.004, 4)
+        # Running 0.016 is two cents, 0.012 one: it books a cent.
+        self.assertEqual(commission_cents([fourth], booked), [Decimal("0.01")])
+        # A redelivered execution is booked once, as the engine applies it once.
+        self.assertEqual(commission_cents([third], [first, second, dict(first), third]), [Decimal("0.00")])
+
+
+class BookedFillsTests(unittest.TestCase):
+    """previous_close's bases carry the fills booked before and with theirs, in journal order (Basis.booked): every
+    fill of an order the window may hold, back to the decision that released it."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+
+    def released(self, client):
+        return {"type": RELEASED, "payload": {"client_order_id": client, "send": True}}
+
+    def test_an_orders_fills_before_the_book_are_its_base(self):
+        engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")
+        commit(engine, "fill-1", kind="execution.fill", payload=before)
+        snapshot(engine, "b1", {"TLT": 1}, 98.99)  # as of 2027-01-13T21:00:00Z
+        after = order_fill("tw-1", "exec-2", 0.004, 1)
+        commit(engine, "fill-2", kind="execution.fill", payload=after)
+        daily, unexplained = previous_close(str(self.root / "a.log"))
+        self.assertEqual(daily.fills, [after])
+        self.assertEqual(daily.booked, [before, after])
+        self.assertEqual(cash_change(daily.fills, daily.booked), Decimal("-1.01"))
+        self.assertEqual(unexplained.booked, daily.booked)
+
+    def test_a_fill_journalled_after_the_book_but_stamped_before_it_is_in_the_base(self):
+        engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        snapshot(engine, "b1", {"TLT": 1}, 98.99)
+        replayed = order_fill("tw-1", "exec-1", 0.004, 59, day="2027-01-13T20")
+        commit(engine, "fill-1", kind="execution.fill", payload=replayed)
+        after = order_fill("tw-1", "exec-2", 0.004, 1)
+        commit(engine, "fill-2", kind="execution.fill", payload=after)
+        daily, _ = previous_close(str(self.root / "a.log"))
+        self.assertEqual(daily.fills, [after])
+        self.assertEqual(cash_change(daily.fills, daily.booked), Decimal("-1.01"))
+
+    def test_an_order_begun_in_an_earlier_run_takes_its_fills_there_as_its_base(self):
+        cache = str(self.root / "pending.json.basis")
+        first = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")
+        commit(first, "fill-1", kind="execution.fill", payload=before)
+        snapshot(first, "b1", {"TLT": 1}, 98.99)
+        fresh = LoggedEngine(str(self.root / "b.log"), approval=run_approval(
+            ACCOUNT, previous_log="a.log", previous_log_final_hash=final_hash(self.root / "a.log")))
+        after = order_fill("tw-1", "exec-2", 0.004, 1)
+        commit(fresh, "fill-2", kind="execution.fill", payload=after)
+        for _ in range(2):  # walked, then kept
+            daily, _ = previous_close(str(self.root / "b.log"), cache)
+            self.assertEqual(daily.fills, [after])
+            self.assertEqual(cash_change(daily.fills, daily.booked), Decimal("-1.01"))
+
+    def test_an_order_named_only_by_a_fill_not_yet_journalled_takes_its_journalled_fills_as_its_base(self):
+        engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")
+        commit(engine, "fill-1", kind="execution.fill", payload=before)
+        snapshot(engine, "b1", {"TLT": 1}, 98.99)
+        pending = order_fill("tw-1", "exec-2", 0.004, 1)
+        daily, _ = previous_close(str(self.root / "a.log"), orders={"tw-1"})
+        self.assertEqual(daily.booked, [before])
+        self.assertEqual(cash_change([pending], daily.booked + [pending]), Decimal("-1.01"))
+
+    def test_the_walk_for_an_orders_fills_stops_at_its_release(self):
+        LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+        fresh = LoggedEngine(str(self.root / "b.log"), approval=run_approval(
+            ACCOUNT, previous_log="a.log", previous_log_final_hash=final_hash(self.root / "a.log")),
+            decisions={"bar": [self.released("tw-1")],
+                       "b1:account.reconciliation": [{"type": "risk.reconciliation.result",
+                                                      "payload": {"classification": "matched",
+                                                                  "cash_compared": True}}]})
+        commit(fresh, "bar", kind="market.bar.completed", version=2)
+        before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")
+        commit(fresh, "fill-1", kind="execution.fill", payload=before)
+        snapshot(fresh, "b1", {"TLT": 1}, 98.99)
+        after = order_fill("tw-1", "exec-2", 0.004, 1)
+        commit(fresh, "fill-2", kind="execution.fill", payload=after)
+        # Both bases are this run's, and the order was released in it: the
+        # run before is never read.
+        (self.root / "a.log").unlink()
+        daily, unexplained = previous_close(str(self.root / "b.log"))
+        self.assertEqual(daily.booked, [before, after])
+        self.assertEqual(cash_change(unexplained.fills, unexplained.booked), Decimal("-1.01"))
 
 
 if __name__ == "__main__":

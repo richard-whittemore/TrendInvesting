@@ -597,8 +597,11 @@ def rehearse(work, account):
         # The fake gateway's cash never moves, so the order's fills after
         # the approval's cutoff (not the one struck before it, which the
         # book already counts) are cash the book cannot explain: their
-        # value and commissions, added up since the starting book.
-        cost = -cash_change([f["payload"] for f in fills if f["payload"]["fill_id"] != "0001f4e8.rehearsal.00.01"])
+        # value and commissions, added up since the starting book, the
+        # struck fill the base of its order's commission (ADR 0019, amended
+        # 2026-12-02; book_basis.cash_change).
+        cost = -cash_change([f["payload"] for f in fills if f["payload"]["fill_id"] != "0001f4e8.rehearsal.00.01"],
+                            [f["payload"] for f in fills])
         resumed_broker = new[3]["payload"] if len(new) > 3 else {}
         resumed_decided = [d["payload"] for d in decisions(resumed_log, third_close) if d["type"] == DECIDED]
         check(nxt == streams / RUN / "boost-{}.jsonl".format(third) and sorted(os.listdir(streams)) == [RUN]
