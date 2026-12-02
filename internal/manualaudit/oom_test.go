@@ -82,7 +82,7 @@ func TestMemoryManualExplainsTheKillOrderAndTheMeasuredDataPeak(t *testing.T) {
 		section = section[:end]
 	}
 	section = strings.Join(strings.Fields(section), " ")
-	for _, want := range []string{"OOMScoreAdjust", "1000", "-900", "-500", "477 MB", "2026-12-01"} {
+	for _, want := range []string{"OOMScoreAdjust", "| 1000 |", "-900", "-500", "477 MB", "2026-12-01"} {
 		if !strings.Contains(section, want) {
 			t.Errorf("Memory section lacks %q", want)
 		}

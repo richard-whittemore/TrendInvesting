@@ -717,11 +717,15 @@ it so the kernel takes the least harmful victim:
 | Units | `OOMScoreAdjust` | Why |
 | --- | --- | --- |
 | `ti-data`, `ti-data@`, `ti-flex@`, `ti-reporter@`, `ti-memory` | 1000 | Batch jobs: killed first. A killed run fails visibly (its unit's failure pages) and the next firing or a manual start repeats it; nothing live is lost. |
-| `ti-engine@`, `ti-adapter-boost`, `ti-adapter@` | -500 | Protected, but below the Gateways. They are small, so a moderate value already puts them far behind the batch jobs and the dashboard. They stay killable before a Gateway because the Gateway is the one that is hard to bring back: it needs a fresh login and may wait for the phone approval, while an engine or adapter restarts on its own and the engine replays its journal. |
+| `ti-engine@`, `ti-adapter-boost`, `ti-adapter@` | -500 | Protected, but below the Gateways. They are small, so a moderate value already puts them far behind the batch jobs and the dashboard. They stay killable before a Gateway because the Gateway is the one that is hard to bring back: it needs a fresh login and may wait for the phone approval, while an engine or adapter does not restart by itself but is started again with one `systemctl start`, with no login, and the engine resumes from its journal. |
 | `ti-gateway`, `ti-gateway@` | -900 | Killed last. Not -1000: if the Gateway itself ran away, the kernel must still be able to stop it rather than freeze the server. |
 
-Everything else (the dashboard, ntfy, the healer, the guard) keeps the
-default 0, between the batch jobs and the trading units. A child process
+Everything else (the dashboard, ntfy, tailscaled, sshd, journald) keeps the
+default 0, between the batch jobs and the trading units. So if the Gateways
+themselves fill memory, these go before a Gateway: systemd starts them again,
+but losing tailscaled or sshd can cut your way into the server for a moment
+while trading continues. The Gateways take their -900 only when systemd starts
+them; IBC's nightly in-process restart keeps whatever value they started with. A child process
 inherits its unit's value, so the Gateway's Java process carries -900. Inside
 the Mac mini's rehearsal container systemd may lack the right to lower a
 score; it then skips the setting silently and the unit still starts.
@@ -729,10 +733,11 @@ score; it then skips the setting silently and the unit still starts.
 To check a running unit's score: `cat /proc/$(systemctl show -p MainPID
 --value ti-gateway)/oom_score_adj`. To see who was killed:
 `journalctl -k | grep -i "out of memory"`. If a job is ever killed for memory
-anyway, pause the Gateway and the dashboard around the warm-up:
-`sudo systemctl stop ti-gateway ti-dashboard`, run the warm-up, then `sudo
-systemctl start ti-gateway ti-dashboard` (the Gateway logs in again and may
-ask for the phone approval).
+anyway, pause that account's Gateway and the dashboard around the warm-up
+(Boost: `ti-gateway`; Traditional IRA: `ti-gateway@trad-ira`):
+`sudo systemctl stop ti-gateway@trad-ira ti-dashboard`, run the warm-up, then
+`sudo systemctl start ti-gateway@trad-ira ti-dashboard` (the Gateway logs in
+again and may ask for the phone approval).
 
 ## Measuring the server
 
