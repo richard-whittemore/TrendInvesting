@@ -259,11 +259,12 @@ for the whole process: both the test's ~13 MB and the real size's ~43 MB
 are under the one budget, and far inside
 the 2 GB server beside the Gateway, three engines and their adapters; the
 whole server's total is measured on the server before the IRAs go live.
-With 150,000 rows of the market's dividends recorded besides (what two
-years of Massive's whole-market dividends come to), the daily firing at the
-real market's size peaks at about 93 MB whole-process, the same as without
-them, because the action recordings are read a row at a time (the Boost
-job's "Memory the data job needs", below).
+With 150,000 synthetic rows of the market's dividends recorded besides,
+the daily firing at the real market's size peaks at about 93 MB
+whole-process, the same as without them, because the action recordings are
+read a row at a time, so their size no longer moves the peak (the server's
+two-year recording is 96 MB: the Boost job's "Memory the data job needs",
+below).
 
 What moves the peak, at the sizes measured:
 
@@ -572,21 +573,27 @@ they are held together to check they agree) plus the kept bars, in the warm-up a
 firing alike (the daily firing re-reads the whole recorded history to check
 the files already written, so it needs the same care). The split and
 dividend recordings need the same care: each holds the whole market's
-actions over its window (funds' monthly distributions included, so a
-two-year window is on the order of 150,000 dividend rows, about 37 MB on
-disk), but a stream reads only its own instruments' actions. The job reads
-those recordings a row at a time and keeps only the actions of the
-instruments it reads (with every copy of them, to check that two copies of
-one action agree). Until 2026-12-01 it read each one whole, and memory grew
-with the market's actions: on synthetic recordings with 150,000 such rows, a
-no-op rerun of the Boost job (its session already written, so it only checks
-the files) peaked at about 326 MB whole-process, and the momentum stream at
-about 335 MB, the size the data jobs reached on the server on 2026-12-01
-(440 MB and 477 MB). With the same recordings, the Boost rerun now peaks at about
-53 MB and the momentum stream at about 93 MB at the real market's size (the
-same as without them), and a test holds the extra memory that 40,000 other
-listings' action rows may add under 2 MiB on Boost's daily firing, its
-rerun and the momentum stream. Measured on synthetic
+actions over its window (funds' monthly distributions included), but a
+stream reads only its own instruments' actions. On the server the two-year
+recording `dividends_2025-01-03_2026-10-23.json` is 96,151,003 bytes. The
+job reads those recordings a row at a time and keeps only the actions of
+the instruments it reads (with every copy of them, to check that two copies
+of one action agree), so its memory no longer depends on a recording's
+size: streaming a synthetic 97.8 MB recording of 390,000 rows peaks at
+about 0.5 MB. Until 2026-12-01 it read each one whole, and memory grew with
+the market's actions: on synthetic recordings with 150,000 such rows (about
+37 MB), a no-op rerun of the Boost job (its session already written, so it
+only checks the files) peaked at about 326 MB whole-process, and the
+momentum stream at about 335 MB, the scale the data jobs reached on the
+server on 2026-12-01 (440 MB and 477 MB). Measured on the same 150,000
+synthetic rows, the Boost rerun now peaks at about 53 MB and the momentum
+stream at about 93 MB at the real market's size (the same as without them),
+and a test holds the extra memory that 40,000 other listings' action rows
+may add under 2 MiB on Boost's daily firing, its rerun and the momentum
+stream. The price is time: each firing reads every action recording a row
+at a time three times (once for its windows, and twice for each kind's
+actions: the ids it needs, then their rows), so a firing takes longer than
+before, about 1.5 times as long to read the actions. Measured on synthetic
 sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456

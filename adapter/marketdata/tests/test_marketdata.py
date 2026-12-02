@@ -1,5 +1,6 @@
 """Tests for the market-data step. Every response is synthetic; no network."""
 import datetime as dt
+import hashlib
 import io
 import json
 import logging
@@ -447,10 +448,39 @@ class RecordTest(unittest.TestCase):
             with self.assertRaises(record.Corrupt):
                 list(record.iter_rows(path, {}))
             with open(path, "w") as f:
-                f.write(json.dumps(doc, sort_keys=True)[:-40])   # cut short: refused as read refuses it
-            with self.assertRaises(ValueError):
-                record.read(path)
-            with self.assertRaises(ValueError):
+                f.write(json.dumps(doc, sort_keys=True)[:-40])   # cut short after its rows began
+            with self.assertRaises(record.Corrupt):
+                list(record.iter_rows(path, {}))
+
+    def test_a_tampered_recording_laid_out_as_written_is_refused_without_a_whole_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, self.action_rec())
+            with open(path) as f:
+                doc = json.load(f)
+            doc["record"]["rows"][3]["cash_amount"] = 99.0
+            with open(path, "w") as f:
+                json.dump(doc, f, sort_keys=True)   # the layout write gives, with a digest that differs
+            with mock.patch.object(record, "read", side_effect=AssertionError("read whole")):
+                with self.assertRaises(record.Corrupt):
+                    list(record.iter_rows(path, {}))
+
+    def test_rows_no_digest_covers_are_refused(self):
+        # A second "rows" key: JSON keeps the last list, which the digest covers,
+        # so the rows of the first list are covered by nothing.
+        rec = self.action_rec(2)
+        first, last = rec["rows"]
+        covered = dict(rec, rows=[last])
+        digest = hashlib.sha256(record._canonical(covered).encode()).hexdigest()
+        head = ", ".join('"{}": {}'.format(k, json.dumps(rec[k])) for k in ("fetched_at", "from", "kind"))
+        tail = ", ".join('"{}": {}'.format(k, json.dumps(rec[k])) for k in ("session", "source"))
+        text = '{{"record": {{{}, "rows": [{}], "rows": [{}], {}}}, "sha256": "{}"}}'.format(
+            head, json.dumps(first, sort_keys=True), json.dumps(last, sort_keys=True), tail, digest)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "dividends_2026-03-02_2026-03-27.json")
+            with open(path, "w") as f:
+                f.write(text)
+            self.assertEqual(record.read(path)["rows"], [last])
+            with self.assertRaises(record.Corrupt):
                 list(record.iter_rows(path, {}))
 
     def test_a_recording_laid_out_otherwise_is_read_whole_and_checked(self):

@@ -174,19 +174,12 @@ class _Text:
 
 
 def iter_rows(path, header, key="rows"):
-    """The rows of the recording at ``path`` (its ``key`` list), yielded one
-    at a time, and its other fields put in ``header`` once the last row has
-    been yielded. Checked against its digest as read does: Corrupt is raised
-    after the last row, so a caller keeps nothing from the rows of a file
-    that raises. Memory holds one row and CHUNK characters of the file, never
-    the whole recording (the market's split and dividend recordings hold
-    every listing's actions: docs/live-trading/lessons-2026-10.md L1).
-
-    The digest is taken as the rows go by: write lays the file out with
-    sorted keys, so the canonical text is the fields in the file's order. A
-    file laid out otherwise (or one whose digest differs) is read whole by
-    read, which decides; a layout this reader does not follow costs memory,
-    never a refusal of a good recording."""
+    """The rows of the recording at ``path`` (its ``key`` list), yielded one at a time, its other fields put
+    in ``header`` after the last row, checked against its digest as read checks it but holding one row and
+    CHUNK characters, never the whole file (docs/live-trading/lessons-2026-10.md L1). The digest is taken as
+    the rows go by, so Corrupt is raised after the last row and a caller keeps nothing from a file that
+    raises; a file not laid out as write lays it out is read whole by read only if no row was yielded yet,
+    and is otherwise Corrupt (rows no digest covers, such as a repeated key, are never passed on)."""
     yielded = 0
     with open(path) as f:
         text, digest, fields, stated = _Text(f), hashlib.sha256(), {}, None
@@ -230,15 +223,20 @@ def iter_rows(path, header, key="rows"):
             text.take(":")
             stated = text.value()
             text.take("}")
-            if text.peek() != "" or names != sorted(names) or key not in names:
+            if text.peek() != "" or names != sorted(set(names)) or key not in names:
                 raise _Layout()
         except _Layout:
+            if yielded:
+                raise Corrupt(path) from None
             stated = None
-    if stated is None or digest.hexdigest() != stated:
+    if stated is not None:
+        if digest.hexdigest() != stated:
+            raise Corrupt(path)
+    else:
         whole = read(path)   # raises Corrupt; else the layout was the reader's limit, not the file's fault
         rows = whole.get(key)
         if not isinstance(rows, list):
             raise Corrupt(path)
-        yield from rows[yielded:]
+        yield from rows
         fields = {k: v for k, v in whole.items() if k != key}
     header.update(fields)
