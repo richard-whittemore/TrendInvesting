@@ -412,6 +412,61 @@ class RecordTest(unittest.TestCase):
             with self.assertRaises(record.Corrupt):
                 record.read(path)
 
+    def action_rec(self, n=50):
+        return {"kind": "dividends", "source": "massive", "session": "2026-03-27", "from": "2026-03-02",
+                "fetched_at": "2026-03-27T21:05:00Z",
+                "rows": [{"id": "D{}".format(i), "ticker": "Té{}".format(i), "cash_amount": 0.1 * i,
+                          "frequency": 4, "nested": {"z": [1, 2.5, None, True], "a": "x\"y"}} for i in range(n)]}
+
+    def test_rows_are_read_one_at_a_time_as_read_gives_them(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, self.action_rec())
+            for chunk in (7, 64, 1 << 20):   # rows split across reads of the file
+                header = {}
+                with mock.patch.object(record, "CHUNK", chunk):
+                    rows = list(record.iter_rows(path, header))
+                whole = record.read(path)
+                self.assertEqual(rows, whole["rows"], chunk)
+                self.assertEqual(header, {k: v for k, v in whole.items() if k != "rows"}, chunk)
+
+    def test_rows_of_an_empty_list_read_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, self.action_rec(0))
+            header = {}
+            self.assertEqual(list(record.iter_rows(path, header)), [])
+            self.assertEqual(header["session"], "2026-03-27")
+
+    def test_a_tampered_recording_is_refused_when_read_row_by_row(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, self.action_rec())
+            with open(path) as f:
+                doc = json.load(f)
+            doc["record"]["rows"][3]["cash_amount"] = 99.0
+            with open(path, "w") as f:
+                json.dump(doc, f, sort_keys=True)
+            with self.assertRaises(record.Corrupt):
+                list(record.iter_rows(path, {}))
+            with open(path, "w") as f:
+                f.write(json.dumps(doc, sort_keys=True)[:-40])   # cut short: refused as read refuses it
+            with self.assertRaises(ValueError):
+                record.read(path)
+            with self.assertRaises(ValueError):
+                list(record.iter_rows(path, {}))
+
+    def test_a_recording_laid_out_otherwise_is_read_whole_and_checked(self):
+        # Keys out of order are still a recording with a good digest: read whole
+        # as read reads it, never refused for its layout.
+        with tempfile.TemporaryDirectory() as d:
+            path = record.write(d, self.action_rec())
+            with open(path) as f:
+                doc = json.load(f)
+            shuffled = {"sha256": doc["sha256"], "record": dict(reversed(list(doc["record"].items())))}
+            with open(path, "w") as f:
+                json.dump(shuffled, f, indent=1)
+            header = {}
+            self.assertEqual(list(record.iter_rows(path, header)), self.action_rec()["rows"])
+            self.assertEqual(header["from"], "2026-03-02")
+
     def test_the_directory_and_parents_of_created_directories_are_synced_after_the_link(self):
         with tempfile.TemporaryDirectory() as d:
             target = os.path.join(d, "a", "b")

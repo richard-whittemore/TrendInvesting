@@ -797,8 +797,15 @@ def _actions_reach(data, start):
     """The last day both kinds' recorded windows cover contiguously from ``start``, or the day before it."""
     reach = []
     for kind in history.KINDS:
-        windows = sorted((dt.date.fromisoformat(r["from"]), dt.date.fromisoformat(r["session"]))
-                         for r in map(record.read, glob.glob(os.path.join(data, kind + "_*_*.json"))))
+        windows = []
+        for path in glob.glob(os.path.join(data, kind + "_*_*.json")):
+            # Read a row at a time, for its window and its digest's check: the recordings are the whole
+            # market's actions (docs/manual/market-data.md, "Memory the data job needs").
+            rec = {}
+            for _ in record.iter_rows(path, rec):
+                pass
+            windows.append((dt.date.fromisoformat(rec["from"]), dt.date.fromisoformat(rec["session"])))
+        windows.sort()
         end = start - dt.timedelta(days=1)
         for a, b in windows:
             if a > end + dt.timedelta(days=1):

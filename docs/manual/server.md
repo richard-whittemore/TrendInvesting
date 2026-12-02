@@ -702,11 +702,21 @@ data job, Flex, the reporter and the memory sampler).
 
 **The data job's real peak.** On synthetic sessions of 10,000 instruments
 Boost's data job measured a small, flat peak ([market data](market-data.md),
-"Memory the data job needs"). The real server says otherwise: on 2026-12-01
+"Memory the data job needs"). The real server said otherwise: on 2026-12-01
 the Traditional IRA's daily data run (`ti-data@trad-ira`) peaked at **477 MB**,
-and the kernel killed a Gateway twice while it ran. A fix to the job's memory
-is pending. Until it lands, do not give the data job a `MemoryMax` cap: a cap
-below its real peak would kill every run.
+a no-op rerun of Boost's data job was killed at about 440 MB, and the kernel
+killed a Gateway twice while they ran. The cause was the split and dividend
+recordings: each holds the whole market's actions (the two-year dividends
+recording here is 96,151,003 bytes), and the job read each one whole. It now
+reads them a row at a time, keeping only its own instruments' actions, so
+their size no longer moves the peak. Measured on 150,000 synthetic rows of
+them, a no-op rerun of the Boost job peaks at 53 MB and an IRA's momentum
+stream at 93 MB whole-process at the real market's size (326 MB and 335 MB
+when each recording was read whole), inside the data job's 100 MB budget.
+Each firing now reads the action recordings three times over, so it takes
+longer than before. Do not give the data job a `MemoryMax` cap until the
+server's own figures (`ti-memory`, and each run's "memory peak" line in the
+journal) show the new peak: a cap below its real peak would kill every run.
 
 **Who the kernel kills first.** With no swap, when memory runs out the
 kernel's out-of-memory killer ends one process to free memory. It picks the
