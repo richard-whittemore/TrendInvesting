@@ -207,9 +207,8 @@ func TestReconcileRefusesWhatItCannotRead(t *testing.T) {
 }
 
 // TestTheGateBooksAnOrdersCommissionRoundedOnce: three partial fills of one
-// sell, each charged 0.004, book the order's 0.012 as one cent, as IBKR's
-// cash does, not three fills rounded to nothing (ADR 0019, amended
-// 2026-12-02). A run that restores the first two fills and then reads the
+// sell, each charged 0.004, book the order's 0.012 as one cent, not three
+// fills rounded to nothing (ADR 0019, amended 2026-12-02). A run that restores the first two fills and then reads the
 // third books the same cents (ADR 0026, point 5).
 func TestTheGateBooksAnOrdersCommissionRoundedOnce(t *testing.T) {
 	fill := func(id string, quantity int64, minute int) event.TargetWeightFillPayload {
@@ -237,6 +236,94 @@ func TestTheGateBooksAnOrdersCommissionRoundedOnce(t *testing.T) {
 	}
 	for name, g := range map[string]*risklimit.Gate{"live": live, "restored": restored} {
 		// 1000 + 4.00 - 0.01 = 1003.99.
+		r := reconcileWith(t, g, "reconciliation:1", morningOf(1003.99, 6))
+		if r.Result.Classification != event.ReconciliationExplained || r.State != nil {
+			t.Errorf("%s: got %s: %s", name, r.Result.Classification, r.Result.Detail)
+		}
+	}
+}
+
+// subCentSell is a synthetic one-dollar fill of the sell tw-sell, charged
+// 0.004, made minute minutes after the fixture time.
+func subCentSell(id string, quantity int64, minute int) event.TargetWeightFillPayload {
+	return event.TargetWeightFillPayload{
+		AccountID: "joint", ClientOrderID: "tw-sell", FillID: id, InstrumentID: "SPY",
+		Side: event.OrderSideSell, Quantity: quantity, Price: 1, Commission: 0.004, FilledAt: at.Add(time.Duration(minute) * time.Minute),
+	}
+}
+
+// TestTheGateBooksAnOrdersCommissionInTheOrderItsFillsWereMade: the venue
+// reports the fill made at minute 3 before the one made at minute 1. A
+// reconciliation counts the fills dated inside its window, so the order's
+// commission is booked through its fills in the order they were made, not
+// the order applied: the minute-1 fill books the running 0.004, nothing,
+// and IBKR's cash at minute 2 is a dollar up exactly; read after all three,
+// the order's 0.012 is a cent (ADR 0019, amended 2026-12-02).
+func TestTheGateBooksAnOrdersCommissionInTheOrderItsFillsWereMade(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		asOf   time.Time
+		cash   float64
+		spy    int64
+		reason string
+	}{
+		// 1000 + 1.00 - 0.00 = 1001.00.
+		{"between the fills", at.Add(2 * time.Minute), 1001.00, 9, "the minute-1 fill alone"},
+		// 1000 + 4.00 - 0.01 = 1003.99.
+		{"after them", at.Add(time.Hour), 1003.99, 6, "every fill"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := booked(t)
+			released(t, check(t, g, order(event.OrderSideSell, 4, 10))[0])
+			for _, f := range []event.TargetWeightFillPayload{subCentSell("exec-3", 1, 3), subCentSell("exec-1", 1, 1), subCentSell("exec-5", 2, 5)} {
+				if err := g.ObserveFill(f); err != nil {
+					t.Fatal(err)
+				}
+			}
+			obs := morningOf(tc.cash, tc.spy)
+			obs.AsOf = tc.asOf
+			r := reconcileWith(t, g, "reconciliation:1", obs)
+			if r.Result.Classification != event.ReconciliationExplained {
+				t.Errorf("%s: got %s: %s", tc.reason, r.Result.Classification, r.Result.Detail)
+			}
+		})
+	}
+}
+
+// TestALateFillOfAnOrderRestoredWithoutFillsBooksItsOrdersCents: a run
+// restarted from a decision restores an order awaiting the venue's word,
+// one the owner cleared and one retired as never sent with no executions,
+// as the decision records none of theirs: an execution is the venue's word
+// on an order, and a clearance or retirement is refused for an order the
+// venue named (ADR 0026, point 2, "Boost", amended 2026-10-18 and
+// 2026-10-22). So an execution read after the restart is its order's first,
+// and the order's commission is booked through the late fills exactly as in
+// a run that never restarted (ADR 0019, amended 2026-12-02; ADR 0026, point
+// 5: recovered, never recomputed).
+func TestALateFillOfAnOrderRestoredWithoutFillsBooksItsOrdersCents(t *testing.T) {
+	late := []event.TargetWeightFillPayload{subCentSell("exec-1", 1, 1), subCentSell("exec-2", 1, 2), subCentSell("exec-3", 2, 3)}
+	full := booked(t)
+	released(t, check(t, full, order(event.OrderSideSell, 4, 10))[0])
+	gates := map[string]*risklimit.Gate{"full run": full}
+	for name, r := range map[string]risklimit.RestoredOrder{
+		"undecided": {VenueOrderID: "ib-1"},
+		"cleared":   {},
+		"retired":   {Ended: at},
+	} {
+		g := booked(t)
+		r.Order = event.OrderReleasedPayload{AccountID: "joint", ClientOrderID: "tw-sell", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 4, LimitPrice: 1}
+		if err := g.RestoreRecovery(risklimit.Recovery{Released: []risklimit.RestoredOrder{r}}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		gates[name] = g
+	}
+	for name, g := range gates {
+		for _, f := range late {
+			if err := g.ObserveFill(f); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		// 1000 + 4.00 - 0.01 (the order's 0.012) = 1003.99.
 		r := reconcileWith(t, g, "reconciliation:1", morningOf(1003.99, 6))
 		if r.Result.Classification != event.ReconciliationExplained || r.State != nil {
 			t.Errorf("%s: got %s: %s", name, r.Result.Classification, r.Result.Detail)

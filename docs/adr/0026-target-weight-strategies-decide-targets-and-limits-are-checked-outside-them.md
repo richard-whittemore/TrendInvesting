@@ -1809,26 +1809,28 @@ increment and needs a hand sale.
 
 ## Amendment (2026-12-02): reconciliation books a commission rounded once per order
 
-IBKR books an order's commission rounded once over all its fills, not each
-fill's: on 2026-12-01 the Traditional IRA's 27 paper buy orders, filled in
-81 parts, booked 42.97 of commission, which per-fill rounding put at 42.98
-(the evidence is in ADR 0019's amendment of the same date). Reconciliation
-now books each order's commission that way (ADR 0019, amended 2026-12-02);
-the Budget paragraph's "rounds gross value and commission separately to the
-nearest cent" now reads "rounds gross value fill by fill, and an order's
-commission once over its fills, to the nearest cent".
+Reconciliation now books an order's commission rounded once over all its
+fills, not each fill's (ADR 0019, amended 2026-12-02), because that
+reproduces IBKR's cash to the cent where rounding each fill's did not: on
+2026-12-01 the Traditional IRA's 27 paper buy orders, filled in 81 parts,
+cost 42.97 of commission by IBKR's cash, which per-fill rounding put at
+42.98. That day fits IBKR keeping exact fractions and rounding only its cash
+total just as well; ADR 0019's amendment says what would tell the two
+apart, and that a cent where they part shows as a cash difference, never
+silently. The Budget paragraph's "rounds gross value and commission
+separately to the nearest cent" now reads "rounds gross value fill by fill,
+and an order's commission once over its fills, to the nearest cent".
 
 **The budget is unchanged.** A fractional buy fill still debits its gross
 value rounded up to the cent plus its exact commission; sale proceeds are
 still credited rounded down before commission (D5). Its value debit is
-never below IBKR's, which rounds the value to the nearest cent. IBKR's
-once-rounded commission can exceed the order's exact commission the budget
-debits by less than half a cent per order, so within one buy phase the
-budget can understate IBKR's debit by less than half a cent for each
-order filled. That is far inside the IRA's cash buffer (amendment of
-2026-10-31; one percent of net liquidation by default), and the next
-decision reads IBKR's own cash, so the gap never accumulates across
-decisions. Charging the budget that half cent per order would change the
-Budget rule, which is the owner's decision; this amendment does not make
-it. The target-weight rules version moves to 1.32.0 for the reconciliation
-change alone (ADR 0016).
+never below IBKR's, which rounds the value to the nearest cent. An order's
+commission rounded once can exceed the order's exact commission the budget
+debits by at most half a cent, so within one buy phase the budget can
+understate the debit by at most half a cent for each order filled. That is
+far inside the IRA's cash buffer (amendment of 2026-10-31; one percent of
+net liquidation by default), and the next decision reads IBKR's own cash,
+so the gap never accumulates across decisions. Charging the budget that
+half cent per order would change the Budget rule, which is the owner's
+decision; this amendment does not make it. The target-weight rules version
+moves to 1.32.0 for the reconciliation change alone (ADR 0016).

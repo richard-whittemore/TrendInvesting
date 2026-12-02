@@ -18,7 +18,8 @@ func buyFill(client, id string, quantity int64, commission float64, minute int) 
 }
 
 // book is the changes of fills in journal order, each booked after the
-// fills of its own order before it, as the gate books them.
+// fills of its own order before it: fills applied in the order they were
+// made, as the gate books them.
 func book(fills ...event.TargetWeightFillPayload) []reconcile.Change {
 	changes := make([]reconcile.Change, 0, len(fills))
 	earlier := map[string][]event.TargetWeightFillPayload{}
@@ -29,9 +30,9 @@ func book(fills ...event.TargetWeightFillPayload) []reconcile.Change {
 	return changes
 }
 
-// TestAnOrdersCommissionIsRoundedOnce: IBKR rounds an order's commission
-// once, on the exact sum of its fills' commissions, not each fill's (ADR
-// 0019, amended 2026-12-02). Three partial fills of 0.004 each round to
+// TestAnOrdersCommissionIsRoundedOnce: an order's commission is booked
+// rounded once, on the exact sum of its fills' commissions, not each fill's
+// (ADR 0019, amended 2026-12-02). Three partial fills of 0.004 each round to
 // nothing one by one, but the order's 0.012 is a cent.
 func TestAnOrdersCommissionIsRoundedOnce(t *testing.T) {
 	changes := book(
@@ -58,8 +59,7 @@ func TestAnOrdersCommissionIsRoundedOnce(t *testing.T) {
 
 // TestSeveralOrdersRoundEachOrderOnce: interleaved partial fills of three
 // orders. Rounded fill by fill they cost 0.02; rounded order by order they
-// cost 0.03 (0.009, 0.0098 and 0.010 each round to a cent), which is what
-// IBKR's cash shows.
+// cost 0.03 (0.009, 0.0098 and 0.010 each round to a cent).
 func TestSeveralOrdersRoundEachOrderOnce(t *testing.T) {
 	commissions := []float64{0.003, 0.0049, 0.005, 0.003, 0.0049, 0.005, 0.003}
 	var perFill int64
@@ -129,6 +129,41 @@ func TestASellsCommissionIsRoundedPerOrderToo(t *testing.T) {
 	changes := book(sell("exec-1", 0.004, 1), sell("exec-2", 0.004, 2))
 	// 512.30 + 2.00 - 0.01 = 514.29.
 	r := classify(t, iraBook(), changes, observed(514.29, held("SPY", 145), held("TLT", 20)))
+	if r.Classification != event.ReconciliationExplained {
+		t.Fatalf("got %s: %s", r.Classification, r.Detail)
+	}
+}
+
+// TestAnOrdersCommissionIsBookedInTheOrderItsFillsWereMade: a
+// reconciliation counts the fills dated inside its window, to the second,
+// so an order's commission is booked through its fills in the order they
+// were made, by FilledAt to the second, and in the order applied within one
+// second; applied in another order, the cents still follow the times (ADR
+// 0019, amended 2026-12-02). Here the fill made first is applied second: it
+// books the order's running 0.004, nothing, and the fill made after it the
+// cent the running total reaches, so a book between them is bridged by the
+// later fill alone.
+func TestAnOrdersCommissionIsBookedInTheOrderItsFillsWereMade(t *testing.T) {
+	made := []event.TargetWeightFillPayload{
+		buyFill("tw-1", "exec-late", 1, 0.004, 3),  // applied first, made at minute 3
+		buyFill("tw-1", "exec-early", 1, 0.004, 1), // applied second, made at minute 1
+		buyFill("tw-1", "exec-same", 1, 0.004, 3),  // applied third, made in exec-late's second
+	}
+	changes := reconcile.OrderFillChanges(made)
+	want := map[string]int64{"exec-early": 0, "exec-late": 1, "exec-same": 0}
+	for i, c := range changes {
+		if c.ID != made[i].FillID || c.Commission != want[c.ID] {
+			t.Errorf("change %d: %s books commission %d, want %s booking %d", i, c.ID, c.Commission, made[i].FillID, want[made[i].FillID])
+		}
+	}
+	// A book between the two minutes holds the earlier fill: 512.30 - 1.00
+	// = 511.30. Only the later fills bridge it, booking the order's 0.012
+	// rounded less its 0.004 rounded, a cent: 511.30 - 2.00 - 0.01 = 509.29.
+	between := iraBook()
+	between.AsOf = closeAt.Add(2 * time.Minute)
+	between.Positions["TLT"] = 21
+	between.Cash = 51130
+	r := classify(t, between, changes, observed(509.29, held("SPY", 147), held("TLT", 23)))
 	if r.Classification != event.ReconciliationExplained {
 		t.Fatalf("got %s: %s", r.Classification, r.Detail)
 	}

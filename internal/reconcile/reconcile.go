@@ -119,19 +119,18 @@ func FillChange(p event.TargetWeightFillPayload) Change {
 }
 
 // OrderFillChange is fill p's change, booked after earlier, the fills of its
-// order (by client order ID) already booked: a buy adds its shares and costs
-// its value and commission, a sell removes its shares and credits its value
-// less commission. The booking rule (ADR 0019, amended 2026-12-02): the
-// fill's value, the exact product of the quantity and the decimal price, is
+// order (by client order ID) that come before it in booking order
+// (OrderFillChanges): a buy adds its shares and costs its value and
+// commission, a sell removes its shares and credits its value less
+// commission. The booking rule (ADR 0019, amended 2026-12-02): the fill's
+// value, the exact product of the quantity and the decimal price, is
 // rounded to the cent, half away from zero, fill by fill; the commission is
-// rounded once per order, on the exact sum of its fills' commissions, as
-// IBKR books it. A fill books the order's rounded running commission
-// through it less the rounded running commission before it, so each fill's
-// cents are whole, an order's fills together book its once-rounded total,
-// and any run of them books the difference of the rounded totals at its
-// ends. The cents depend only on the order's fills in booked order, so a
-// replay or a resumed run that books the same fills books the same cents.
-// A fill of earlier that names another order is not counted.
+// rounded once per order, on the exact sum of its fills' commissions. A fill
+// books the order's rounded running commission through it less the rounded
+// running commission before it, so each fill's cents are whole, an order's
+// fills together book its once-rounded total, and any run of them books the
+// difference of the rounded totals at its ends. A fill of earlier that names
+// another order is not counted.
 func OrderFillChange(p event.TargetWeightFillPayload, earlier []event.TargetWeightFillPayload) Change {
 	value, valueErr := roundCents(new(big.Rat).Mul(decimal(p.Price), new(big.Rat).SetFrac64(p.Quantity, event.QuantityUnits(p.QuantityScale))))
 	before := new(big.Rat)
@@ -162,6 +161,36 @@ func OrderFillChange(p event.TargetWeightFillPayload, earlier []event.TargetWeig
 		c.CashFault = fmt.Sprintf("fill %s: %v", p.FillID, err)
 	}
 	return c
+}
+
+// OrderFillChanges is the changes of fills, one order's fills in the order
+// they were applied, in that order, each booked by OrderFillChange after the
+// fills that come before it in booking order: the order they were made, by
+// FilledAt to the second, and the order applied within one second. A
+// reconciliation counts the changes dated inside its window to the second
+// (Classify), so the fills of an order it counts are always a run in booking
+// order, and they book the order's rounded running commission at the
+// window's end less that at its start, the cents IBKR's cash moved by (ADR
+// 0019, amended 2026-12-02), even when the venue reported a fill after a
+// later one. The cents depend only on the fills and the order applied, so a
+// replay or a resumed run that applies the same fills in the same order
+// books the same cents; a fill applied later but made earlier moves the
+// cents of the order's later-made fills, never the order's total.
+func OrderFillChanges(fills []event.TargetWeightFillPayload) []Change {
+	booking := make([]int, len(fills))
+	for i := range booking {
+		booking[i] = i
+	}
+	slices.SortStableFunc(booking, func(a, b int) int {
+		return fills[a].FilledAt.Truncate(time.Second).Compare(fills[b].FilledAt.Truncate(time.Second))
+	})
+	changes := make([]Change, len(fills))
+	earlier := make([]event.TargetWeightFillPayload, 0, len(fills))
+	for _, i := range booking {
+		changes[i] = OrderFillChange(fills[i], earlier)
+		earlier = append(earlier, fills[i])
+	}
+	return changes
 }
 
 // CorporateActionChange is the change of corporate action p, envelope id: a
