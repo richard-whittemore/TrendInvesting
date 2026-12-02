@@ -22,6 +22,8 @@ OnFailure=ti-unit-failed@%n.service
 AssertPathExists=/run/trend-investing/secrets/secrets.env
 
 [Service]
+# docs/manual/server.md, "Memory": a batch job is the first thing the kernel kills when memory runs out.
+OOMScoreAdjust=1000
 Type=oneshot
 # A run that hangs (a stalled fetch) is stopped and shows as failed rather
 # than staying "activating", which would also make the timer skip every

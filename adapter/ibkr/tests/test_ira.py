@@ -574,9 +574,10 @@ class AdapterTemplateTests(unittest.TestCase):
     def test_boosts_unit_and_configuration_are_byte_identical(self):
         import hashlib
         # Re-pinned deliberately for the Gateway healer's veto and job bounds
-        # (docs/manual/server.md, "Gateway healer").
+        # (docs/manual/server.md, "Gateway healer"), and for its place in the
+        # kernel's out-of-memory order (docs/manual/server.md, "Memory").
         pins = {"deploy/systemd/ti-adapter-boost.service":
-                "20e42d8f0a7026d6a059a2be44f3c9f0aa8ad6448831f5c92abc9e93d698384c",
+                "019ffc9f7a7989dc21601cef5ce04f7f80e55e417b9d7f929d3b588fa7dbaa19",
                 "deploy/etc/adapters/boost.json.example":
                 "934f66330c46920a018ea6828dc6cbab16daca091c287ab6d74459e636ea3253"}
         for path, digest in pins.items():
