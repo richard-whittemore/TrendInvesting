@@ -134,9 +134,18 @@ The rules are strict on purpose:
   same second as the morning read is therefore not in that read; if IBKR's
   figure does include it, the result is a difference and the account is
   Degraded. That is the safe side to err on.
-- **Cash.** Cash is compared in whole cents. Each fill's value (its quantity
-  times its price, worked out exactly) and its commission are each rounded to
-  the cent, with a half cent rounded away from zero: $0.145 is 15 cents. The
+- **Cash.** Cash is compared in whole cents, with a half cent rounded away
+  from zero: $0.145 is 15 cents. Each fill's value (its quantity times its
+  price, worked out exactly) is rounded to the cent fill by fill. A
+  commission is rounded **once per order**, as IBKR books it: the exact
+  commissions of all the order's fills are added up and the order's total is
+  rounded. An order filled in three parts at $0.004 each costs one cent
+  ($0.012), not nothing. Each fill carries the cents the order's rounded
+  running total gained with it (here 0, 1 and 0), so the fills' cents always
+  add up to the order's rounded total, and a replay or a restarted run books
+  the same cents. Rounding each fill's commission instead once left the book
+  a cent off IBKR's total cash (Traditional IRA paper, 2026-12-01: 81 fills of
+  27 orders, $42.98 rounded fill by fill against IBKR's $42.97). The
   joint account's book (Boost's account snapshot) carries no cash yet, so its
   cash is not compared; the result says so. Its positions are.
 - **Cash is one net total.** IBKR's total cash (`TotalCashValue`) is a single

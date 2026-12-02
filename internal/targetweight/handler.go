@@ -308,7 +308,13 @@ import (
 //   - 1.31.0 accepts cash snapshot version 7 under total-cash and uses the
 //     unverifiable halt path when settled-cash requires its absent figure
 //     (ADR 0019; ADR 0026, Budget).
-const RulesVersion = "1.31.0"
+//   - 1.32.0 books a fill's commission for reconciliation rounded once per
+//     order, on the exact sum of the order's fills' commissions, as IBKR
+//     books it, where 1.31.0 rounded each fill's (ADR 0019, amended
+//     2026-12-02; reconcile.OrderFillChange). A journal holding an order
+//     whose fills' sub-cent commissions round differently fill by fill
+//     reconciles differently under 1.31.0. The budget is unchanged.
+const RulesVersion = "1.32.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

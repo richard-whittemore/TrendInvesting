@@ -659,9 +659,12 @@ func (g *Gate) ObserveFill(p event.TargetWeightFillPayload) error {
 		return nil
 	}
 	o.reported += p.Quantity
+	// The order's commission is booked rounded once over its fills, so this
+	// fill is booked after the ones already applied to it (ADR 0019, amended
+	// 2026-12-02; reconcile.OrderFillChange).
+	g.changes = append(g.changes, reconcile.OrderFillChange(p, o.fills))
 	o.fills = append(o.fills, p)
 	g.fills[p.FillID] = p
-	g.changes = append(g.changes, reconcile.FillChange(p))
 	// A reconciliation classified before this fill did not see it, so its
 	// verdict no longer stands for the next snapshot (ADR 0019, amended
 	// 2026-10-21, point 6; CheckBook).

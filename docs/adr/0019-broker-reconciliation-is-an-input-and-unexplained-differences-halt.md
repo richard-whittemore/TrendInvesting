@@ -1374,3 +1374,43 @@ live strategy. Moot: the context's description of the Turtle reducer
 (Campaign Units, `availableCash`, ADR 0005's simulator), and each clause
 that says it does or does not apply to the Turtle reducer. ADR 0005, ADR
 0010, ADR 0012 and ADR 0020, cited above, are retired and read as history.
+
+## Amendment (2026-12-02): a commission is booked rounded once per order
+
+**Evidence.** On 2026-12-01 the Traditional IRA's paper account filled 27
+buy orders in 81 fills. Many partial fills carried sub-cent commissions,
+from 0.000003 upward. The fills' commissions sum exactly to 42.967371.
+Rounded fill by fill, half away from zero, they book 42.98; rounded order by
+order they book 42.97. IBKR's TotalCashValue matched 42.97 to the cent, and
+the fills' values, rounded fill by fill, matched IBKR exactly. The book,
+rounding each fill's commission, expected a cent less cash than IBKR showed,
+and the reconciliation reported a 0.01 unexplained increase (classified
+pending-cash-read) that would have degraded the account once the Flex reader
+covered the day. IBKR's commission minimum and ceiling apply per order, and
+a fill's commission is its share of the order's (ADR 0013's model, which
+`internal/fills` applies per order).
+
+**The booking rule.** "Any documented booking-rounding rule" (the decision,
+"Explained means") is, for a fill:
+
+- its value, the exact product of its quantity and its decimal price, is
+  rounded to the cent, half away from zero, fill by fill (unchanged);
+- its commission is rounded **once per order**: the exact commissions of the
+  order's fills (by client order ID), summed, are rounded to the cent, half
+  away from zero. Each fill books the order's rounded running total through
+  it less the rounded running total before it. Each fill's cents are whole
+  and, for a nonnegative commission, never negative; an order's fills
+  together book its once-rounded total; any run of them books the
+  difference of the rounded totals at its ends, so a book taken between two
+  fills of an order is bridged by the later fills alone. The cents depend
+  only on the order's fills in the order they were applied, so a replay or a
+  resumed run that applies the same fills books the same cents.
+
+Every cent remains accounted for and no tolerance is introduced: the
+movement is derived from the identified fills and this declared rule, never
+an arbitrary residual labelled rounding. No event, schema or recorded
+result changes meaning: fills keep recording IBKR's exact commission, and
+results journalled under the earlier rule stay as evidence. A journal
+holding an order whose fills round differently fill by fill reconciles
+differently, so the target-weight rules version moves to 1.32.0 (ADR 0016).
+The IRA's buy budget is unchanged (ADR 0026, amendment of 2026-12-02).

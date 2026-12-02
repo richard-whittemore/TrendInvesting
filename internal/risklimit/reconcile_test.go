@@ -206,6 +206,44 @@ func TestReconcileRefusesWhatItCannotRead(t *testing.T) {
 	}
 }
 
+// TestTheGateBooksAnOrdersCommissionRoundedOnce: three partial fills of one
+// sell, each charged 0.004, book the order's 0.012 as one cent, as IBKR's
+// cash does, not three fills rounded to nothing (ADR 0019, amended
+// 2026-12-02). A run that restores the first two fills and then reads the
+// third books the same cents (ADR 0026, point 5).
+func TestTheGateBooksAnOrdersCommissionRoundedOnce(t *testing.T) {
+	fill := func(id string, quantity int64, minute int) event.TargetWeightFillPayload {
+		return event.TargetWeightFillPayload{
+			AccountID: "joint", ClientOrderID: "tw-sell", FillID: id, InstrumentID: "SPY",
+			Side: event.OrderSideSell, Quantity: quantity, Price: 1, Commission: 0.004, FilledAt: at.Add(time.Duration(minute) * time.Minute),
+		}
+	}
+	fills := []event.TargetWeightFillPayload{fill("exec-1", 1, 1), fill("exec-2", 1, 2), fill("exec-3", 2, 3)}
+	live := booked(t)
+	released(t, check(t, live, order(event.OrderSideSell, 4, 10))[0])
+	for _, f := range fills {
+		if err := live.ObserveFill(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restored := booked(t)
+	if err := restored.RestoreReleased(event.OrderReleasedPayload{
+		AccountID: "joint", ClientOrderID: "tw-sell", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 4, LimitPrice: 1,
+	}, fills[:2], time.Time{}, "venue"); err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.ObserveFill(fills[2]); err != nil {
+		t.Fatal(err)
+	}
+	for name, g := range map[string]*risklimit.Gate{"live": live, "restored": restored} {
+		// 1000 + 4.00 - 0.01 = 1003.99.
+		r := reconcileWith(t, g, "reconciliation:1", morningOf(1003.99, 6))
+		if r.Result.Classification != event.ReconciliationExplained || r.State != nil {
+			t.Errorf("%s: got %s: %s", name, r.Result.Classification, r.Result.Detail)
+		}
+	}
+}
+
 // TestARecordedCashScopeIsRestored: a restart while Degraded on cash alone
 // resumes in that scope (ADR 0019, amended 2026-09-24, "The state survives
 // a restart"): buys refused, sells released.
