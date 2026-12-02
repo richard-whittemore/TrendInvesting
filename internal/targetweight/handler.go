@@ -824,7 +824,11 @@ func (h *Handler) recovery(p event.TargetsDecidedPayload) (risklimit.Recovery, e
 	// one is its order's first, and its commission is booked with no
 	// earlier fills, as in the full run (ADR 0019, amended 2026-12-02); one
 	// of a cleared or retired order is refused (contradictsClearance,
-	// contradictsRetirement).
+	// contradictsRetirement). A watched or working order recovered from a
+	// decision takes that decision's fills (Watched.Fills) as its
+	// commission base, so a fill of it journalled after that decision in
+	// the earlier run is not in its base; a resume, and a fresh run started
+	// by an approval, are unaffected.
 	for i := len(p.Boost.UndecidedOrders) - 1; i >= 0; i-- {
 		r := p.Boost.UndecidedOrders[i]
 		if r.ClientOrderID != p.Boost.Watched.ClientOrderID {

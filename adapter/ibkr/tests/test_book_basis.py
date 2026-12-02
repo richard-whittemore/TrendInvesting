@@ -445,6 +445,33 @@ class BookedFillsTests(unittest.TestCase):
             self.assertEqual(daily.fills, [after])
             self.assertEqual(cash_change(daily.fills, daily.booked), Decimal("-1.01"))
 
+    def test_an_order_named_only_by_this_run_takes_its_earlier_fills_as_its_base_on_the_first_walk(self):
+        # The earlier run's fill of tw-X comes before a fill of tw-Y, which
+        # is all the earlier runs' fills name; only this run's fill names
+        # tw-X. The first walk books tw-X back to its release as the kept
+        # one does.
+        cache = str(self.root / "pending.json.basis")
+        first = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)),
+                             decisions={"bar1": [self.released("tw-Y")], "bar2": [self.released("tw-X")],
+                                        "b1:account.reconciliation": [{"type": "risk.reconciliation.result",
+                                                                       "payload": {"classification": "matched",
+                                                                                   "cash_compared": True}}]})
+        commit(first, "bar1", kind="market.bar.completed", version=2)
+        commit(first, "bar2", kind="market.bar.completed", version=2)
+        x1 = order_fill("tw-X", "x1", 0.004, 30, day="2027-01-13T20")
+        commit(first, "fill-x1", kind="execution.fill", payload=x1)
+        snapshot(first, "b1", {"TLT": 1}, 98.99)
+        y1 = order_fill("tw-Y", "y1", 0.004, 59, day="2027-01-13T21")
+        commit(first, "fill-y1", kind="execution.fill", payload=y1)
+        fresh = LoggedEngine(str(self.root / "b.log"), approval=run_approval(
+            ACCOUNT, previous_log="a.log", previous_log_final_hash=final_hash(self.root / "a.log")))
+        x2 = order_fill("tw-X", "x2", 0.004, 1)
+        commit(fresh, "fill-x2", kind="execution.fill", payload=x2)
+        for _ in range(2):  # walked, then kept
+            daily, _ = previous_close(str(self.root / "b.log"), cache)
+            self.assertEqual([f["fill_id"] for f in daily.booked], ["x1", "y1", "x2"])
+            self.assertEqual(cash_change([x2], daily.booked), Decimal("-1.01"))
+
     def test_an_order_named_only_by_a_fill_not_yet_journalled_takes_its_journalled_fills_as_its_base(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")

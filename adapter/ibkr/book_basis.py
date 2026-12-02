@@ -114,9 +114,12 @@ def commission_cents(fills, booked=None):
     rounded running commission through it less the rounded running
     commission before it, the order (client order ID) its own. booked is
     the fills in journal order (None: fills, as given); a fill not in it,
-    one still in the outbox, comes after it, in the order given, and a fill
-    ID there twice is one execution redelivered, booked once, as the engine
-    applies it once. The running sums follow the order the fills were made,
+    one still in the outbox, comes after it, in the order given. A fill ID
+    there twice (one execution redelivered) adds its commission to the
+    order's running sum once, its first occurrence's; the list returned
+    still holds one entry per fill of fills, so an ID listed twice in fills
+    gets its cents twice, and cash_change counts it twice: the caller
+    passes each execution once. The running sums follow the order the fills were made,
     filled_at to the second, the journal's order within one second
     (internal/reconcile's OrderFillChanges): a fill reported after one made
     later moves that one's cents, never the order's total.
@@ -447,7 +450,10 @@ def previous_close(engine_log_path, cache_path=None, orders=()):
         rest = _groups(runs, own=False)
         if before is None:
             found = _walk(rest)
-            _complete(rest, found[2], found[3], _orders(found[2]))
+            # One walk on for every order wanted, this run's too: rest is
+            # consumed, so a second walk would start where this one stops
+            # and miss an order's fills it passed.
+            _complete(rest, found[2], found[3], _orders(found[2]) | _orders(later) | set(orders))
             before = found
             if key:
                 _keep(cache_path, key, before)

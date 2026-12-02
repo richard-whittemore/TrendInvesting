@@ -143,8 +143,11 @@ The rules are strict on purpose:
   Each fill carries the cents the order's rounded running total gained with
   it (here 0, 1 and 0), taking the fills in the order they were made, so the
   fills' cents always add up to the order's rounded total, a check between
-  two fills of an order counts the right cents, and a replay or a restarted
-  run books the same cents. This rule was adopted because it reproduced
+  two fills of an order counts the right cents, and a replay or a resumed
+  run books the same cents. A run recovered from a decision books the same
+  cents only if that decision lists every fill of the order: a fill the
+  earlier run journalled after the decision is not in the order's running
+  total there. This rule was adopted because it reproduced
   IBKR's total cash to the cent on the Traditional IRA's paper account on
   2026-12-01 (81 fills of 27 orders: $42.97 of commission, where rounding
   each fill's gave $42.98, a cent off). That day does not prove how IBKR
