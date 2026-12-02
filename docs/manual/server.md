@@ -696,19 +696,48 @@ IPs, UMask and backups.
 
 ## Memory
 
-The server has 2 GB and no swap by design, shared by the IB Gateway (the
-largest), the dashboard, the engine and the data job. The data job keeps only
-the configured instrument's bars from each recorded session and holds at most one
-day's recordings (two when both the grouped and universe recordings exist),
-so its peak is about 53 MB whole-process (about 10 MB of
-Python objects; about 59 MB and 16 MB for days with both recordings) whether it is the warm-up (two years, about 456 sessions) or
-a daily firing, measured on synthetic sessions of 10,000 instruments; the
-budget is 100 MB ([market data](market-data.md), "Memory the data job
-needs"). If a job is ever killed for memory anyway (`journalctl -k | grep -i
-"out of memory"`), pause the Gateway and the dashboard around the warm-up:
-`sudo systemctl stop ti-gateway ti-dashboard`, run the warm-up, then `sudo
-systemctl start ti-gateway ti-dashboard` (the Gateway logs in again and may
-ask for the phone approval).
+The server has 2 GB and no swap by design, shared by the IB Gateways (the
+largest), the dashboard, the engines, the adapters and the batch jobs (the
+data job, Flex, the reporter and the memory sampler).
+
+**The data job's real peak.** On synthetic sessions of 10,000 instruments
+Boost's data job measured a small, flat peak ([market data](market-data.md),
+"Memory the data job needs"). The real server says otherwise: on 2026-12-01
+the Traditional IRA's daily data run (`ti-data@trad-ira`) peaked at **477 MB**,
+and the kernel killed a Gateway twice while it ran. A fix to the job's memory
+is pending. Until it lands, do not give the data job a `MemoryMax` cap: a cap
+below its real peak would kill every run.
+
+**Who the kernel kills first.** With no swap, when memory runs out the
+kernel's out-of-memory killer ends one process to free memory. It picks the
+process with the highest score: roughly its share of memory, plus the unit's
+`OOMScoreAdjust` (from -1000, never kill, to 1000, kill first). The units set
+it so the kernel takes the least harmful victim:
+
+| Units | `OOMScoreAdjust` | Why |
+| --- | --- | --- |
+| `ti-data`, `ti-data@`, `ti-flex@`, `ti-reporter@`, `ti-memory` | 1000 | Batch jobs: killed first. A killed run fails visibly (its unit's failure pages) and the next firing or a manual start repeats it; nothing live is lost. |
+| `ti-engine@`, `ti-adapter-boost`, `ti-adapter@` | -500 | Protected, but below the Gateways. They are small, so a moderate value already puts them far behind the batch jobs and the dashboard. They stay killable before a Gateway because the Gateway is the one that is hard to bring back: it needs a fresh login and may wait for the phone approval, while an engine or adapter does not restart by itself but is started again with one `systemctl start`, with no login, and the engine resumes from its journal. |
+| `ti-gateway`, `ti-gateway@` | -900 | Killed last. Not -1000: if the Gateway itself ran away, the kernel must still be able to stop it rather than freeze the server. |
+
+Everything else (the dashboard, ntfy, tailscaled, sshd, journald) keeps the
+default 0, between the batch jobs and the trading units. So if the Gateways
+themselves fill memory, these go before a Gateway: systemd starts them again,
+but losing tailscaled or sshd can cut your way into the server for a moment
+while trading continues. The Gateways take their -900 only when systemd starts
+them; IBC's nightly in-process restart keeps whatever value they started with. A child process
+inherits its unit's value, so the Gateway's Java process carries -900. Inside
+the Mac mini's rehearsal container systemd may lack the right to lower a
+score; it then skips the setting silently and the unit still starts.
+
+To check a running unit's score: `cat /proc/$(systemctl show -p MainPID
+--value ti-gateway)/oom_score_adj`. To see who was killed:
+`journalctl -k | grep -i "out of memory"`. If a job is ever killed for memory
+anyway, pause that account's Gateway and the dashboard around the warm-up
+(Boost: `ti-gateway`; Traditional IRA: `ti-gateway@trad-ira`):
+`sudo systemctl stop ti-gateway@trad-ira ti-dashboard`, run the warm-up, then
+`sudo systemctl start ti-gateway@trad-ira ti-dashboard` (the Gateway logs in
+again and may ask for the phone approval).
 
 ## Measuring the server
 

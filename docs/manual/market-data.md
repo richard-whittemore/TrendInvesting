@@ -568,9 +568,11 @@ sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456
 (the two years from 2025-01-02), where before it grew with the history, to
-about 1.1 GB at only 150 sessions. The budget is 100 MB for the job, so it
-fits beside the Gateway and the dashboard on the 2 GB server with a wide
-margin. If the server is short of memory anyway (the kernel's log,
+about 1.1 GB at only 150 sessions. The budget is 100 MB for the job. The
+real server has not kept to that figure: on 2026-12-01 the Traditional IRA's
+daily data run peaked at 477 MB, a fix is pending, and until then the batch
+jobs are the kernel's first victims when memory runs out ([the
+server](server.md), "Memory"). If the server is short of memory anyway (the kernel's log,
 `journalctl -k | grep -i "out of memory"`, shows the job killed), pause the
 two big neighbours for the warm-up and start them again afterwards:
 

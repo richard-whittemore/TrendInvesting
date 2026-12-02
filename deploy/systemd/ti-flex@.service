@@ -31,6 +31,8 @@ AssertPathExists=/run/trend-investing/secrets/secrets.env
 AssertPathExists=/run/trend-investing/secrets/accounts/%i.env
 
 [Service]
+# docs/manual/server.md, "Memory": a batch job is the first thing the kernel kills when memory runs out.
+OOMScoreAdjust=1000
 Type=oneshot
 # Above the reader's worst case: for each of its two queries (the cash
 # query and the trades query), SendRequest and 30 GetStatement attempts,
