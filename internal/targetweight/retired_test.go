@@ -1514,3 +1514,58 @@ func TestARecoveredPartFilledSaleCountsEachExecutionOnce(t *testing.T) {
 		})
 	}
 }
+
+// TestARecoveredOrderWithNoRecordedExecutionsHadNone: a decision records no
+// executions of an order awaiting the venue's word, nor of one cleared or
+// retired as never sent, and a run restarted from it restores each with
+// none. That holds because each has none: an execution takes an order off
+// those awaiting the venue's word, and only such an order is cleared or
+// retired. So a late execution of the undecided order, read after the
+// restart, is its first, booked with no earlier fills as in the full run
+// (ADR 0019, amended 2026-12-02), and one of a cleared or retired order is
+// refused after the restart as in the full run (ADR 0026, point 2, "Boost",
+// amended 2026-10-18 and 2026-10-22, and point 5).
+func TestARecoveredOrderWithNoRecordedExecutionsHadNone(t *testing.T) {
+	closes := flippingCloses()[:22]
+	for name, tc := range map[string]struct {
+		opts   options
+		refuse string
+	}{
+		"undecided": {options{closes: closes, hold: heldFrom(2), unsent: []int{17}}, ""},
+		"cleared":   {options{closes: closes, hold: heldFrom(2), clear: map[int][]int{19: {17}}}, "cleared"},
+		"retired":   {options{closes: closes, hold: heldFrom(2), retire: map[int][]int{19: {17}}}, "retired"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			full := simulate(t, tc.opts)
+			o := releasedBy(t, full.decisions, 17)[0]
+			for _, in := range ofType(full.inputs, event.FillEventType) {
+				var f event.TargetWeightFillPayload
+				decode(t, in, &f)
+				if f.ClientOrderID == o.ClientOrderID {
+					t.Fatalf("setup: the full run executed %s: %+v", o.ClientOrderID, f)
+				}
+			}
+			decisions := ofType(full.decisions, event.TargetsDecidedEventType)
+			n := len(decisions) - 1
+			last := decisions[n]
+			var d event.TargetsDecidedPayload
+			decode(t, last, &d)
+			listed := slices.ContainsFunc(append(slices.Clone(d.Boost.UndecidedOrders), d.Boost.ClearedOrders...), func(u event.BoostUndecidedOrder) bool { return u.ClientOrderID == o.ClientOrderID }) ||
+				slices.ContainsFunc(d.Boost.RetiredOrders, func(r event.BoostRetiredOrder) bool { return r.ClientOrderID == o.ClientOrderID })
+			if !listed {
+				t.Fatalf("setup: the last decision does not list %s as %s", o.ClientOrderID, name)
+			}
+			r := simulate(t, options{recovery: &last, snapshots: full.inputs, reports: venueReports(full.inputs, n), closes: closes})
+			at := sessionEnd(len(closes) - 1).Add(time.Hour)
+			fill := (&account{}).fill(o, "late-fill", 1, o.LimitPrice, at)
+			fill.Commission = 0.004
+			err := applyAfter(t, r, event.FillEventType, event.FillTargetWeightVersion, "late-fill", at, fill)
+			switch {
+			case tc.refuse == "" && err != nil:
+				t.Errorf("the late execution of the recovered undecided order was refused: %v", err)
+			case tc.refuse != "" && (err == nil || !strings.Contains(err.Error(), tc.refuse)):
+				t.Errorf("the late execution of the recovered %s order was read, err %v; want it refused", name, err)
+			}
+		})
+	}
+}

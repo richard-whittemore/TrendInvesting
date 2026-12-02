@@ -308,7 +308,13 @@ import (
 //   - 1.31.0 accepts cash snapshot version 7 under total-cash and uses the
 //     unverifiable halt path when settled-cash requires its absent figure
 //     (ADR 0019; ADR 0026, Budget).
-const RulesVersion = "1.31.0"
+//   - 1.32.0 books a fill's commission for reconciliation rounded once per
+//     order, on the exact sum of the order's fills' commissions, through
+//     its fills in the order they were made, where 1.31.0 rounded each
+//     fill's (ADR 0019, amended 2026-12-02; reconcile.OrderFillChanges). A journal holding an order
+//     whose fills' sub-cent commissions round differently fill by fill
+//     reconciles differently under 1.31.0. The budget is unchanged.
+const RulesVersion = "1.32.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -811,6 +817,18 @@ func (h *Handler) recovery(p event.TargetsDecidedPayload) (risklimit.Recovery, e
 	// An undecided order but the watched one is restored as released,
 	// latest first, so the gate keeps release order: the venue's reports on
 	// it are read, and a sell is netted, as on an order this run released.
+	// It, and each cleared and retired order below, is restored with no
+	// executions because it has none: an execution is the venue's word on
+	// an order, which takes it off the undecided ones (BoostVerdicts), and
+	// only an undecided order is cleared or retired. So a late execution of
+	// one is its order's first, and its commission is booked with no
+	// earlier fills, as in the full run (ADR 0019, amended 2026-12-02); one
+	// of a cleared or retired order is refused (contradictsClearance,
+	// contradictsRetirement). A watched or working order recovered from a
+	// decision takes that decision's fills (Watched.Fills) as its
+	// commission base, so a fill of it journalled after that decision in
+	// the earlier run is not in its base; a resume, and a fresh run started
+	// by an approval, are unaffected.
 	for i := len(p.Boost.UndecidedOrders) - 1; i >= 0; i-- {
 		r := p.Boost.UndecidedOrders[i]
 		if r.ClientOrderID != p.Boost.Watched.ClientOrderID {

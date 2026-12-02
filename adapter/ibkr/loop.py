@@ -1706,10 +1706,15 @@ class AdapterLoop:
         adopted. A cash check that cannot be bounded fails the comparison,
         and so does a basis that cannot be compared with (Basis.refused).
         """
-        daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX)
         committed = {i.id for i in read_engine_log(self._engine_log_path).inputs}
         pending = [e["payload"] for e in self.outbox.load()
                    if e["event_type"] == FILL_TYPE and e["id"] not in committed]
+        # Each order's commission is rounded once, on its fills' exact sum, so
+        # the fills are booked on their orders' fills before them, the
+        # journal's then the outbox's (ADR 0019, amended 2026-12-02;
+        # book_basis.cash_change).
+        daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
+                                           {fill["client_order_id"] for fill in pending})
         if daily is None:
             reasons.append("no account snapshot of a previous close is committed in this run or the runs its Run "
                            "approvals chain back to, and no approval states the starting book, so the reading has "
@@ -1745,7 +1750,7 @@ class AdapterLoop:
         if refused:
             reasons.append(refused)
             failed = True
-        drift = _cents(cash - (daily.cash + cash_change(fills) + transfers))
+        drift = _cents(cash - (daily.cash + cash_change(fills, list(daily.booked) + pending) + transfers))
         # The cash bound is part of the comparison (ADR 0019 condition 2): an
         # account that cannot be valued at the close is bounded by IBKR's
         # own net liquidation at the read, and with neither the check fails
@@ -1768,7 +1773,8 @@ class AdapterLoop:
             return drift, Decimal(0), not daily.own
         since = fills_since(cumulative.fills + pending, cumulative.as_of, reading.as_of)
         transferred, _ = self._transfers(cumulative.as_of, reading.as_of)
-        unexplained = _cents(cash - (cumulative.cash + cash_change(since) + transferred))
+        booked = list(cumulative.booked) + pending
+        unexplained = _cents(cash - (cumulative.cash + cash_change(since, booked) + transferred))
         return drift, unexplained, failed and not daily.own
 
     def _transfers(self, since, until):

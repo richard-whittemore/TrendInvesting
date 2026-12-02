@@ -1374,3 +1374,62 @@ live strategy. Moot: the context's description of the Turtle reducer
 (Campaign Units, `availableCash`, ADR 0005's simulator), and each clause
 that says it does or does not apply to the Turtle reducer. ADR 0005, ADR
 0010, ADR 0012 and ADR 0020, cited above, are retired and read as history.
+
+## Amendment (2026-12-02): a commission is booked rounded once per order
+
+**Evidence.** On 2026-12-01 the Traditional IRA's paper account filled 27
+buy orders in 81 fills. Many partial fills carried sub-cent commissions,
+from 0.000003 upward. The fills' commissions sum exactly to 42.967371.
+Rounded fill by fill, half away from zero, they book 42.98; rounded order by
+order they book 42.97. IBKR's TotalCashValue, reported to the cent, matched
+42.97, and the fills' values, rounded fill by fill, matched IBKR exactly.
+The book, rounding each fill's commission, expected a cent less cash than
+IBKR showed, and the reconciliation reported a 0.01 unexplained increase
+(classified pending-cash-read) that would have degraded the account once
+the Flex reader covered the day. IBKR's commission minimum and ceiling
+apply per order, and a fill's commission is its share of the order's (ADR
+0013's model, which `internal/fills` applies per order).
+
+**What the evidence shows, and what it does not.** Rounding once per order
+reproduces IBKR's cash to the cent for 2026-12-01, which rounding fill by
+fill does not; that is why it is the rule adopted. It is not proof of how
+IBKR rounds. A second reading fits that day equally well: IBKR keeps each
+commission's exact fraction and rounds only the cash total it reports, which
+there gives the same 42.97. The two readings can part by a cent over many
+orders, when the orders' sub-cent remainders add up past a half cent that
+no single order's rounding reaches, or the reverse. What would tell them
+apart is IBKR's own per-execution commission, `ibCommission` on a Flex
+Trade Confirmation, a field the owner's saved trades query does not yet
+include. Until a day separates them, a residual cent from that divergence
+would show as a cash difference, classified pending-cash-read and then
+unexplained like any other, never absorbed or passed silently.
+
+**The booking rule.** "Any documented booking-rounding rule" (the decision,
+"Explained means") is, for a fill:
+
+- its value, the exact product of its quantity and its decimal price, is
+  rounded to the cent, half away from zero, fill by fill (unchanged);
+- its commission is rounded **once per order**: the exact commissions of the
+  order's fills (by client order ID), summed, are rounded to the cent, half
+  away from zero. The order's fills are booked in the order they were made,
+  by their execution time to the second, and in the order applied within
+  one second. Each fill books the order's rounded running total through it
+  less the rounded running total before it. Each fill's cents are whole
+  and, for a nonnegative commission, never negative; an order's fills
+  together book its once-rounded total; and since a reconciliation counts
+  the fills dated inside its window to the second, the fills of an order it
+  counts are a run in that booking order, which books the difference of the
+  rounded totals at the window's ends, the cents IBKR's cash moved by under
+  this rule. A fill reported after one made later moves that later fill's
+  cents, never the order's total. The cents depend only on the order's
+  fills and the order they were applied in, so a replay or a resumed run
+  that applies the same fills books the same cents.
+
+Every cent remains accounted for and no tolerance is introduced: the
+movement is derived from the identified fills and this declared rule, never
+an arbitrary residual labelled rounding. No event, schema or recorded
+result changes meaning: fills keep recording IBKR's exact commission, and
+results journalled under the earlier rule stay as evidence. A journal
+holding an order whose fills round differently fill by fill reconciles
+differently, so the target-weight rules version moves to 1.32.0 (ADR 0016).
+The IRA's buy budget is unchanged (ADR 0026, amendment of 2026-12-02).

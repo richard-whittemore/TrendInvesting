@@ -1530,7 +1530,8 @@ class FractionalReconciliationTests(unittest.TestCase):
         positions, cash = daily.positions, daily.cash
         self.assertEqual(positions, {"AAA": Decimal("12.3456")})
         self.assertEqual(daily.refused, "")
-        fill = {"instrument_id": "AAA", "quantity": 35000, "quantity_scale": 10000,
+        fill = {"client_order_id": "tw-1", "fill_id": "f1", "filled_at": "2027-01-14T15:00:00Z", "instrument_id": "AAA",
+                "quantity": 35000, "quantity_scale": 10000,
                 "side": "sell", "price": 10, "commission": 1}
         self.assertEqual(holdings_after(positions, [fill]), {"AAA": Decimal("8.8456")})
         self.assertEqual(cash + cash_change([fill]), Decimal("1034.00"))

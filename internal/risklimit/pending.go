@@ -118,11 +118,13 @@ type stamped struct {
 }
 
 // releasedOrder is a released order, the shares fill reports executed, and
-// those reports, in the order applied.
+// those reports, in the order applied, with the index in the gate's changes
+// of each one's change (changeAt[i] is fills[i]'s).
 type releasedOrder struct {
 	planned  event.OrderPlannedPayload
 	reported int64
 	fills    []event.TargetWeightFillPayload
+	changeAt []int
 }
 
 // ledgerSell is a released sell and the facts recorded of it.
@@ -659,9 +661,18 @@ func (g *Gate) ObserveFill(p event.TargetWeightFillPayload) error {
 		return nil
 	}
 	o.reported += p.Quantity
+	// The order's commission is booked rounded once over its fills, in the
+	// order they were made, so the order's fills are booked again with this
+	// one among them: a fill made before one already applied moves that
+	// one's cents, and each change keeps its place in the journal's order
+	// (ADR 0019, amended 2026-12-02; reconcile.OrderFillChanges).
 	o.fills = append(o.fills, p)
+	o.changeAt = append(o.changeAt, len(g.changes))
+	g.changes = append(g.changes, reconcile.Change{})
+	for i, c := range reconcile.OrderFillChanges(o.fills) {
+		g.changes[o.changeAt[i]] = c
+	}
 	g.fills[p.FillID] = p
-	g.changes = append(g.changes, reconcile.FillChange(p))
 	// A reconciliation classified before this fill did not see it, so its
 	// verdict no longer stands for the next snapshot (ADR 0019, amended
 	// 2026-10-21, point 6; CheckBook).

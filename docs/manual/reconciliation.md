@@ -134,9 +134,29 @@ The rules are strict on purpose:
   same second as the morning read is therefore not in that read; if IBKR's
   figure does include it, the result is a difference and the account is
   Degraded. That is the safe side to err on.
-- **Cash.** Cash is compared in whole cents. Each fill's value (its quantity
-  times its price, worked out exactly) and its commission are each rounded to
-  the cent, with a half cent rounded away from zero: $0.145 is 15 cents. The
+- **Cash.** Cash is compared in whole cents, with a half cent rounded away
+  from zero: $0.145 is 15 cents. Each fill's value (its quantity times its
+  price, worked out exactly) is rounded to the cent fill by fill. A
+  commission is rounded **once per order**: the exact commissions of all the
+  order's fills are added up and the order's total is rounded. An order
+  filled in three parts at $0.004 each costs one cent ($0.012), not nothing.
+  Each fill carries the cents the order's rounded running total gained with
+  it (here 0, 1 and 0), taking the fills in the order they were made, so the
+  fills' cents always add up to the order's rounded total, a check between
+  two fills of an order counts the right cents, and a replay or a resumed
+  run books the same cents. A run recovered from a decision books the same
+  cents only if that decision lists every fill of the order: a fill the
+  earlier run journalled after the decision is not in the order's running
+  total there. This rule was adopted because it reproduced
+  IBKR's total cash to the cent on the Traditional IRA's paper account on
+  2026-12-01 (81 fills of 27 orders: $42.97 of commission, where rounding
+  each fill's gave $42.98, a cent off). That day does not prove how IBKR
+  rounds: IBKR keeping the exact fractions and rounding only its cash total
+  fits it too, and the two can differ by a cent over many orders. IBKR's
+  per-execution commission (`ibCommission` on a Flex Trade Confirmation,
+  not yet in the saved trades query) would settle it. If they ever differ,
+  the cent shows up as a cash difference (pending-cash-read, then
+  unexplained), never silently. The
   joint account's book (Boost's account snapshot) carries no cash yet, so its
   cash is not compared; the result says so. Its positions are.
 - **Cash is one net total.** IBKR's total cash (`TotalCashValue`) is a single

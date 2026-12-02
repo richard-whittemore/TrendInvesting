@@ -416,3 +416,17 @@ func TestRulesVersionDeclaresTheContractMark(t *testing.T) {
 		t.Fatalf("targetweight.RulesVersion = %q, want 1.28.0 or later once a version-3 mark is read", targetweight.RulesVersion)
 	}
 }
+
+// TestRulesVersionDeclaresPerOrderCommissionBooking pins ADR 0016's
+// same-rules-version replay guarantee for booking an order's commission
+// rounded once over its fills (ADR 0019, amended 2026-12-02): a journal
+// holding an order whose fills' sub-cent commissions round differently fill
+// by fill reconciles differently under 1.31.0, so the build must not claim
+// it.
+func TestRulesVersionDeclaresPerOrderCommissionBooking(t *testing.T) {
+	t.Parallel()
+
+	if targetweight.RulesVersion == "1.31.0" {
+		t.Fatalf("targetweight.RulesVersion = %q, want 1.32.0 or later once commissions are booked per order", targetweight.RulesVersion)
+	}
+}
