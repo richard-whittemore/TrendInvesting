@@ -1707,9 +1707,15 @@ class AdapterLoop:
         adopted. A cash check that cannot be bounded fails the comparison,
         and so does a basis that cannot be compared with (Basis.refused).
         """
-        committed = {i.id for i in read_engine_log(self._engine_log_path).inputs}
+        inputs = read_engine_log(self._engine_log_path).inputs
+        committed = {i.id for i in inputs}
         pending = [e["payload"] for e in self.outbox.load()
                    if e["event_type"] == FILL_TYPE and e["id"] not in committed]
+        # A commission posting is a fill's own when it names any fill the
+        # engine holds: every fill this run has journalled, and those still in
+        # the outbox, which reach it first; not only those since a basis
+        # (_transfers; the engine's reconcile.fillCommissions).
+        executions = [i.payload for i in inputs if i.event_type == FILL_TYPE] + pending
         # Each order's commission is rounded once, on its fills' exact sum, so
         # the fills are booked on their orders' fills before them, the
         # journal's then the outbox's (ADR 0019, amended 2026-12-02;
@@ -1748,7 +1754,7 @@ class AdapterLoop:
         # subtracted before the bound is applied, the bound itself unchanged
         # (ADR 0019, amended 2026-10-21 and 2026-12-04); a ledger that cannot
         # be read fails the check.
-        transfers, refused = self._transfers(daily.as_of, reading.as_of, fills)
+        transfers, refused = self._transfers(daily.as_of, reading.as_of, executions)
         if refused:
             reasons.append(refused)
             failed = True
@@ -1774,21 +1780,23 @@ class AdapterLoop:
             reasons.append(cumulative.refused)
             return drift, Decimal(0), not daily.own
         since = fills_since(cumulative.fills + pending, cumulative.as_of, reading.as_of)
-        transferred, _ = self._transfers(cumulative.as_of, reading.as_of, since)
+        transferred, _ = self._transfers(cumulative.as_of, reading.as_of, executions)
         booked = list(cumulative.booked) + pending
         unexplained = _cents(cash - (cumulative.cash + cash_change(since, booked) + transferred))
         return drift, unexplained, failed and not daily.own
 
-    def _transfers(self, since, until, fills=()):
+    def _transfers(self, since, until, executions=()):
         """(total, refusal): the deposits less the withdrawals in the Flex ledger, and the costs in the costs ledger
         beside it, dated from the moment a basis as of since holds transfers until and before until, and why either
         ledger cannot be read, if it cannot.
 
         A cost counts at its latest record (flex.read_costs: IBKR's last restatement; a reversal is 0), its amount as
         IBKR states it, money in positive, so interest received adds and interest paid, a fee or a commission
-        adjustment takes away; a commission whose transaction ID is the execution ID of one of fills, or a
-        correction of it, is that fill's own commission, already in the cash the fills give, and is not counted
-        again (ADR 0019, amended 2026-12-04; the engine's reconcile.fillCommissions).
+        adjustment takes away; a commission whose transaction ID is the execution ID of one of executions, the fill
+        payloads the engine holds (every fill of this run, not only those dated in the window), or a correction of
+        it, is that fill's own commission, already in the cash the fills give, and is not counted again (ADR 0019,
+        amended 2026-12-04; the engine's reconcile.fillCommissions). Each amount is rounded to the cent, half away
+        from zero, before it is added, as the engine counts each (reconcile.Cents; book_basis.cents).
 
         A basis stamped at its session's close was read after the close, so it holds the rest of that New York day,
         as the reader takes it to (flex._held_until; ADR 0019, "the reading after the close counts as the close");
@@ -1804,7 +1812,7 @@ class AdapterLoop:
         except flex.StatementRefused as refused:
             return Decimal(0), "the Flex ledger cannot be read, so the cash since the previous close cannot be " \
                                "checked: {}".format(refused)
-        executions = {str(f.get("fill_id")) for f in fills}
+        executions = {str(f.get("fill_id")) for f in executions}
         bases = {e.rpartition(".")[0] for e in executions if e.rpartition(".")[0]}
         total = Decimal(0)
         for record in list(ledger.values()) + list(costs.values()):
@@ -1815,7 +1823,7 @@ class AdapterLoop:
                 continue
             at = flex._parse_stamp(payload["as_of"])
             if start <= at < until:
-                total += Decimal(str(payload["amount"]))
+                total += _cents(Decimal(str(payload["amount"])))
         return total, None
 
     def _last_stamp(self, engine_log):

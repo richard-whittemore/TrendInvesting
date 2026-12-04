@@ -321,7 +321,8 @@ func HeldUntil(book Book) (time.Time, error) {
 // among changes dated from from up to, not including, to, and names them in
 // journal order. A change counted already, in counted with the cents it was
 // counted at, adds nothing, except a cost IBKR has restated since, which
-// adds the difference between its latest value and those cents; a
+// adds the difference between its latest value and those cents, its latest
+// value 0 when the restatement dates it outside the window; a
 // commission that is a journalled fill's own adds nothing (fillCommissions),
 // and a cost at 0 that was never counted is not named. A change whose amount
 // is no cent count, one in a currency other than currency, the difference's
@@ -332,12 +333,21 @@ func TransfersIn(changes []Change, from, to time.Time, counted map[string]int64,
 	ids = []string{}
 	matched := fillCommissions(changes)
 	for _, c := range changes {
-		at := c.At.Truncate(time.Second)
-		if !MovesCashAlone(c) || at.Before(from) || !at.Before(to) {
+		if !MovesCashAlone(c) {
 			continue
 		}
+		at := c.At.Truncate(time.Second)
 		was, seen := counted[c.ID]
 		cash := c.Cash
+		if at.Before(from) || !at.Before(to) {
+			// A counted cost IBKR has since dated outside the window adds
+			// nothing to it now, so the cents it was counted at come off;
+			// anything else outside the window is not this window's.
+			if !seen || c.Kind != ChangeCost {
+				continue
+			}
+			cash = 0
+		}
 		if matched[c.ID] {
 			cash = 0
 		}

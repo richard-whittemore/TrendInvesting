@@ -121,11 +121,14 @@ every event the journal recorded since:
   recorded in its costs ledger (below): the amount as IBKR states it, so
   interest received adds to the cash and interest paid, a fee or a
   commission adjustment takes from it, at its latest value when IBKR has
-  restated it (a reversal counts as nothing). It is dated and placed as a
-  deposit is: one dated before the book is already in it. A commission
-  posting under a logged fill's own execution ID is that fill's commission,
-  which the fill already counts, so it is not counted again (built
-  2026-12-04, ADR 0019 amended).
+  restated it (a reversal counts as nothing), each cost rounded to the cent
+  on its own. It is dated and placed as a deposit is: one dated before the
+  book is already in it. If IBKR restates a cost a pending difference
+  already counted to a date outside that difference's window, what it was
+  counted at comes off the difference again. A commission posting under the
+  execution ID of any fill logged in the run is that fill's commission,
+  which the fill already counts, so it is not counted again, even when the
+  fill is older than the book (built 2026-12-04, ADR 0019 amended).
 
 Anything else that changes a holding (a delisting, a merger, a symbol change)
 is not something the book can apply yet, so a reconciliation that meets one is

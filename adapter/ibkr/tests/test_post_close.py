@@ -51,7 +51,7 @@ from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, session_envelope
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
 from loop import AdapterLoop, ReconcileIncomplete
 from relay import RELEASED
-from reports import FILL_TYPE
+from reports import FILL_TYPE, FILL_VERSION
 from snapshot import BROKER_SNAPSHOT_TYPE
 from sender import SESSION_ZONE
 
@@ -169,12 +169,14 @@ class PostCloseTests(unittest.TestCase):
         self.assert_stamped_at_read_time("net liquidation", "-10")
 
     # -- the account since the previous close (ADR 0019, amended 2026-10-18) --
-    def two_closes(self, between=lambda loop: None):
-        """THURSDAY's batch read that evening, then FRIDAY's that evening, with between run in the day between."""
+    def two_closes(self, between=lambda loop: None, before=lambda loop: None):
+        """THURSDAY's batch read that evening, then FRIDAY's that evening, with before run on THURSDAY before its
+        close and between run in the day between."""
         envelopes = session_envelopes([THURSDAY, FRIDAY])
         write_stream(self.folder, THURSDAY, [dict(e, sequence=n) for n, e in enumerate(envelopes[:2], 1)])
         self.fake.server_time = EVENING - 86400
         loop = self.loop()
+        before(loop)
         loop.start()
         for _ in range(40):
             loop.step()
@@ -318,6 +320,35 @@ class PostCloseTests(unittest.TestCase):
         self.two_closes(filled)
         broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
         self.assertEqual((broker["as_of"], broker["cash_drift"]), (CLOSE, 0), broker["not_as_of_close"])
+
+    def test_a_later_commission_posting_for_a_fill_the_previous_close_holds_is_not_subtracted(self):
+        # The fill is THURSDAY's, so THURSDAY's close holds it; IBKR posts its
+        # commission dated FRIDAY under the execution's correction. The engine
+        # matches it against every fill the run has journalled, not only those
+        # since the previous close, so the adapter does too: nothing drifts.
+        def filled(loop):
+            payload = {"account_id": ACCOUNT, "client_order_id": "tw-synthetic", "fill_id": "0001f4e8.t.01.01",
+                       "instrument_id": "SPY", "side": "buy", "quantity": 9, "price": 401.25, "commission": 1.0,
+                       "filled_at": "2027-01-13T15:00:00Z"}
+            loop.submit(FILL_TYPE, FILL_VERSION, payload, payload["filled_at"])
+            self.fake.positions = [(ACCOUNT, contract(), Decimal("156"), 312.5)]
+            self.cash("96387.75")
+        self.journal_cost("0001f4e8.t.01.02", "commission", -1.0, "2027-01-14T15:00:00Z")
+        self.two_closes(before=filled)
+        thursday, friday = [e["payload"] for e in self.sent(BROKER_SNAPSHOT_TYPE)]
+        self.assertEqual((thursday["as_of"], thursday["cash_drift"]), ("2027-01-13T21:00:00Z", 0),
+                         "setup: " + thursday["not_as_of_close"])
+        self.assertEqual((friday["as_of"], friday["cash_drift"]), (CLOSE, 0), friday["not_as_of_close"])
+
+    def test_each_cost_is_rounded_to_the_cent_before_the_costs_are_added(self):
+        # Two commission adjustments of half a cent each: the engine books each
+        # at a cent, rounded half away from zero, so 2 cents in all, not 1.
+        self.journal_cost("900000106", "commission", -0.005, "2027-01-14T05:00:00Z")
+        self.journal_cost("900000107", "commission", -0.005, "2027-01-14T05:00:00Z")
+        self.two_closes(lambda loop: self.cash("99999.98"))
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["cash_drift"], broker["unexplained_cash"]), (CLOSE, 0, 0),
+                         broker["not_as_of_close"])
 
     def test_a_costs_ledger_that_cannot_be_read_fails_the_cash_check(self):
         self.journal_cost("C1", "interest-received", 12.5, "2027-01-14T05:00:00Z")

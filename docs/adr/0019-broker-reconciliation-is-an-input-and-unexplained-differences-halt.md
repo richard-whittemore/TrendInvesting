@@ -1477,9 +1477,13 @@ takes the transfers' path, with no parallel mechanism:
 - **Restatements.** A cost IBKR restates counts at its latest value; a
   restatement to nothing is a reversal and counts as nothing. A pending
   difference that counted a cost at an earlier value is moved by the
-  difference when the cost is restated.
+  difference when the cost is restated; a restatement that dates the cost
+  outside the difference's window leaves it worth nothing there, so the
+  value it was counted at comes off. Only what was counted is taken off: a
+  cost outside the window that the difference never counted adds nothing.
 - **Commissions.** A commission posting whose transaction ID is a
-  journalled fill's execution ID, or a correction of the same execution, is
+  journalled fill's execution ID (any fill journalled in the run, not only
+  one in the window), or a correction of the same execution, is
   that fill's own commission, which the fill already books (amendment of
   2026-12-02), and is not counted again: the reporter's rule for its cost
   totals. The reader's documented assumption stands, that Cash Transactions
@@ -1497,9 +1501,11 @@ unverifiable, as a transfer is; a cost moves no holding and ends no close
 snapshot's standing; a dividend the journal has not recorded remains a
 difference (the reader parses dividends but does not write them). The IBKR
 adapter's cash check after the close subtracts the same costs, at their
-latest value and without a fill's own commission, with the transfers,
-before it applies its bound, so its `cash_drift` and `unexplained_cash`
-agree with the engine.
+latest value, each rounded to the cent half away from zero before they are
+added, and without a fill's own commission (matched, as the engine matches
+it, against every fill the run has journalled and those still to be
+delivered), with the transfers, before it applies its bound, so its
+`cash_drift` and `unexplained_cash` agree with the engine.
 
 A journal holding a cost input reconciles differently from one that cannot
 read it, and 1.32.0 refuses the input, so the target-weight rules version

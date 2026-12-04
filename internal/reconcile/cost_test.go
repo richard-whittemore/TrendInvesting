@@ -92,3 +92,26 @@ func TestTransfersInCountsCostsAndTheirRestatements(t *testing.T) {
 		t.Error("a restatement's difference past an int64 of cents is refused")
 	}
 }
+
+func TestACountedCostRestatedOutOfTheWindowComesOff(t *testing.T) {
+	// A $10 credit counted for a pending difference that IBKR restates to a
+	// date beyond the reading, or before the window, now contributes nothing
+	// there: the $10 counted comes off. A cost moved out of the window that
+	// was never counted, and a transfer counted that is out of the window,
+	// add nothing: only what was counted before is removed.
+	later, earlier := morning.Add(time.Hour), midnight.Add(-24*time.Hour)
+	changes := []reconcile.Change{
+		cost("I1", event.CostInterestReceived, 10, later),
+		cost("I2", event.CostInterestReceived, 7, earlier),
+		cost("I3", event.CostInterestReceived, 3, later), // never counted
+		transfer("T1", 100, later),                       // counted, a transfer
+	}
+	counted := map[string]int64{"ibkr-flex:I1": 1000, "ibkr-flex:I2": 700, "ibkr-flex:T1": 0}
+	sum, ids, err := reconcile.TransfersIn(changes, midnight, morning, counted, "USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"ibkr-flex:I1", "ibkr-flex:I2"}; sum != -1700 || !slices.Equal(ids, want) {
+		t.Errorf("sum %d, ids %v", sum, ids)
+	}
+}
