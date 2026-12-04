@@ -199,3 +199,108 @@ func TestARepeatOfIsAllowedOnlyOnAPendingCashReadAndItsDecision(t *testing.T) {
 		t.Fatalf("the halt fixture must be valid without a repeat: %v", err)
 	}
 }
+
+// costLine is a costs ledger line as the Flex reader writes it
+// (adapter/ibkr/flex.py _cost_record): synthetic broker interest received on
+// a made-up day.
+const costLine = `{"event_time": "2026-06-02T04:00:00Z", "id": "ibkr-flex:C1", "payload": {"amount": 12.34, "as_of": "2026-06-02T04:00:00Z", "currency": "USD", "kind": "interest-received", "transaction_id": "C1"}, "schema_version": 1, "source": "ibkr-flex", "type": "account.cost"}`
+
+// restatedLine is costLine's nth restatement to amount, as the reader writes
+// it: the cost's ID with its restatement's number, and a note.
+func restatedLine(n, amount string) string {
+	return strings.NewReplacer(`"ibkr-flex:C1"`, `"ibkr-flex:C1:restated:`+n+`"`, `"amount": 12.34`, `"amount": `+amount,
+		`"type"`, `"note": "restated: was interest-received 12.34 USD on 2026-06-02T04:00:00Z, now interest-received `+amount+` USD on 2026-06-02T04:00:00Z", "type"`).Replace(costLine)
+}
+
+func TestTheCostsLedgerIsReadWithEachRestatementAsItsOwnRecord(t *testing.T) {
+	t.Parallel()
+
+	fee := strings.NewReplacer(`C1`, `C2`, `12.34`, `-5.0`, `"interest-received"`, `"fee"`).Replace(costLine)
+	raw := costLine + "\n" + fee + "\n" + restatedLine("1", "10.0") + "\n" + restatedLine("2", "0.0") + "\n"
+	records, err := event.DecodeFlexCosts([]byte(raw))
+	if err != nil {
+		t.Fatalf("DecodeFlexCosts: %v", err)
+	}
+	if len(records) != 4 {
+		t.Fatalf("got %d records, want 4", len(records))
+	}
+	if r := records[0]; r.ID != "ibkr-flex:C1" || r.Restatement != 0 || r.Payload.Amount != 12.34 || r.Payload.Kind != event.CostInterestReceived {
+		t.Errorf("the cost: %+v", r)
+	}
+	if r := records[1]; r.ID != "ibkr-flex:C2" || r.Payload.Amount != -5 || r.Payload.Kind != event.CostFee {
+		t.Errorf("the fee: %+v", r)
+	}
+	if r := records[2]; r.ID != "ibkr-flex:C1:restated:1" || r.Restatement != 1 || r.Payload.Amount != 10 {
+		t.Errorf("the restatement: %+v", r)
+	}
+	if r := records[3]; r.ID != "ibkr-flex:C1:restated:2" || r.Restatement != 2 || r.Payload.Amount != 0 {
+		t.Errorf("the reversal: %+v", r)
+	}
+	if empty, err := event.DecodeFlexCosts(nil); err != nil || len(empty) != 0 {
+		t.Errorf("an empty costs ledger holds nothing: %v %v", empty, err)
+	}
+}
+
+func TestACostsLineNotAsTheReaderWritesItRefusesTheCostsLedger(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, raw, want string }{
+		{"no final newline", costLine, "whole line"},
+		{"not json", "nope\n", "line 1"},
+		{"a transfer", ledgerLine + "\n", "line 1"},
+		{"another source", strings.Replace(costLine, `"ibkr-flex"`, `"fixture"`, 1) + "\n", "line 1"},
+		{"an id not the transaction's", strings.Replace(costLine, `"ibkr-flex:C1"`, `"ibkr-flex:C9"`, 1) + "\n", "line 1"},
+		{"an event time not the as of", strings.Replace(costLine, `"event_time": "2026-06-02T04:00:00Z"`, `"event_time": "2026-06-03T04:00:00Z"`, 1) + "\n", "line 1"},
+		{"an unknown payload field", strings.Replace(costLine, `"amount"`, `"account_id": "x", "amount"`, 1) + "\n", "line 1"},
+		{"a new cost of nothing", strings.Replace(costLine, `12.34`, `0.0`, 1) + "\n", "line 1"},
+		{"a kind the reader does not write", strings.Replace(costLine, `"interest-received"`, `"dividend"`, 1) + "\n", "line 1"},
+		{"a note on a new cost", strings.Replace(costLine, `"type"`, `"note": "restated: was x", "type"`, 1) + "\n", "line 1"},
+		{"a cost twice", costLine + "\n" + costLine + "\n", "line 2"},
+		{"a restatement before its cost", restatedLine("1", "10.0") + "\n", "line 1"},
+		{"a restatement out of turn", costLine + "\n" + restatedLine("2", "10.0") + "\n", "line 2"},
+		{"a restatement with no note", costLine + "\n" + strings.Replace(restatedLine("1", "10.0"), `"note": "restated: was`, `"note": "was`, 1) + "\n", "line 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := event.DecodeFlexCosts([]byte(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("DecodeFlexCosts = %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestACostRecordIsCheckedAgainstItsLedgerID(t *testing.T) {
+	t.Parallel()
+
+	p := event.CostPayload{Kind: event.CostInterestReceived, Amount: 12.34, Currency: "USD", AsOf: time.Date(2026, 6, 2, 4, 0, 0, 0, time.UTC), TransactionID: "C1"}
+	if err := p.ValidateRecord("ibkr-flex:C1"); err != nil {
+		t.Errorf("a cost under its own ID: %v", err)
+	}
+	if err := p.ValidateRecord("ibkr-flex:C1:restated:3"); err != nil {
+		t.Errorf("a restatement: %v", err)
+	}
+	reversed := p
+	reversed.Amount = 0
+	if err := reversed.ValidateRecord("ibkr-flex:C1:restated:1"); err != nil {
+		t.Errorf("a reversal is a restatement to nothing: %v", err)
+	}
+	for _, tc := range []struct {
+		name, id string
+		p        event.CostPayload
+	}{
+		{"a new cost of nothing", "ibkr-flex:C1", reversed},
+		{"another transaction's ID", "ibkr-flex:C2", p},
+		{"no prefix", "C1", p},
+		{"a restatement numbered 0", "ibkr-flex:C1:restated:0", p},
+		{"a restatement not numbered", "ibkr-flex:C1:restated:x", p},
+	} {
+		if err := tc.p.ValidateRecord(tc.id); err == nil {
+			t.Errorf("%s: %s validated", tc.name, tc.id)
+		}
+	}
+	base, n, ok := event.FlexCostID("ibkr-flex:C1:restated:2")
+	if !ok || base != "ibkr-flex:C1" || n != 2 {
+		t.Errorf("FlexCostID = %q %d %v", base, n, ok)
+	}
+}

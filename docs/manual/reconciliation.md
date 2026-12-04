@@ -48,7 +48,7 @@ things:
 | **explained** | they differ, but journalled events account for every difference exactly | nothing; no alert |
 | **unexplained** | a difference no journalled event accounts for | the account goes **Degraded** on exactly what differs, and you get one urgent alert |
 | **unverifiable** | IBKR's figures could not be read, or cannot be compared | the account goes **Halted**, and you get one urgent alert |
-| **pending-cash-read** | only the cash differs, on a day the Flex reader has not yet read (a deposit or withdrawal it has not yet recorded may explain it) | the account's state does not change, and you get one reconciliation alert. **More cash** than the book (like a deposit): buys are not stopped, but they are sized without the new cash until the reader's record explains it, so a credit IBKR reverses is never invested. **Less cash** (like a withdrawal): every buy waits (refused `pending-cash-decrease`) until it is settled, and the first refused buy sends one more urgent page, the later ones none; sells and exits go on. The difference is checked again at each later reconciliation (below, "A deposit or withdrawal you make") |
+| **pending-cash-read** | only the cash differs, on a day the Flex reader has not yet read (a deposit or withdrawal, or broker interest, a fee or a commission adjustment, it has not yet recorded may explain it) | the account's state does not change, and you get one reconciliation alert. **More cash** than the book (like a deposit): buys are not stopped, but they are sized without the new cash until the reader's record explains it, so a credit IBKR reverses is never invested. **Less cash** (like a withdrawal): every buy waits (refused `pending-cash-decrease`) until it is settled, and the first refused buy sends one more urgent page, the later ones none; sells and exits go on. The difference is checked again at each later reconciliation (below, "A deposit or withdrawal you make") |
 
 A matching reconciliation changes nothing and sends nothing.
 
@@ -116,7 +116,19 @@ every event the journal recorded since:
 - **a deposit or withdrawal** the Flex reader recorded (below): the cash in
   or out, and nothing else. One dated before the book is already in it; so
   is one dated the evening of a close, after 4 p.m., since the close's
-  reading is taken after the close (the next morning).
+  reading is taken after the close (the next morning);
+- **broker interest, a fee or a commission adjustment** the Flex reader
+  recorded in its costs ledger (below): the amount as IBKR states it, so
+  interest received adds to the cash and interest paid, a fee or a
+  commission adjustment takes from it, at its latest value when IBKR has
+  restated it (a reversal counts as nothing), each cost rounded to the cent
+  on its own. It is dated and placed as a deposit is: one dated before the
+  book is already in it. If IBKR restates a cost a pending difference
+  already counted to a date outside that difference's window, what it was
+  counted at comes off the difference again. A commission posting under the
+  execution ID of any fill logged in the run is that fill's commission,
+  which the fill already counts, so it is not counted again, even when the
+  fill is older than the book (built 2026-12-04, ADR 0019 amended).
 
 Anything else that changes a holding (a delisting, a merger, a symbol change)
 is not something the book can apply yet, so a reconciliation that meets one is
@@ -355,7 +367,8 @@ liquidation):
    (usually the next morning, sometimes the one after), the engine checks the
    pending difference again against what the reader has recorded since.
    Explained to the cent, it is settled: a `risk.reconciliation.result`
-   saying `explained`, with the transfer's ID, and no alert. That is the
+   saying `explained`, with the transfer's ID (or the cost's, for broker
+   interest, a fee or a commission adjustment), and no alert. That is the
    usual end. The strategy invests a deposit at the next decision after the
    reader has recorded it, usually the following morning.
 4. **If the record never explains it**: once the reader's status says it has
@@ -434,9 +447,11 @@ does not end with a whole line, is never appended to.
 The costs are read **in their own step, after the cash ledger is written**,
 so nothing in the costs can stop a deposit or withdrawal being recorded: a
 cost IBKR restates to an impossible amount (not a finite number), a damaged costs ledger, or a costs status file that
-cannot be written, sets aside the costs alone. The cash ledger, its period
-and its status file are written as usual (`state` "read"), and only then do
-the costs start: they keep their own status file beside the costs ledger
+cannot be written, sets aside the costs alone. The cash ledger and its period
+are written as usual, then the costs, and only then the cash status file
+(`state` "read"): the engine reads that status before both ledgers, so a
+status saying a day is read is never delivered without that day's costs
+(built 2026-12-04). The costs keep their own status file beside the costs ledger
 (`costs.jsonl.status.json`), "running" from the moment the costs step
 starts, then "read" with the costs written and how
 far they are recorded (`covered_to`), or "set-aside" (or "coverage-gap")
@@ -478,11 +493,24 @@ restated in the last reading", from the costs status).
 
 A cost IBKR dates before the New York day you
 approved the first run is not written, as it belongs to the account before the
-book you stated; a posting of nothing is not written. Nothing reads the costs
-ledger to trade: only the reporter and the dashboard total it (alerts and
-dashboard chapter, "Costs: commissions, fees and interest").
+book you stated; a posting of nothing is not written. Nothing in the costs
+ledger can place an order. The reporter and the dashboard total it (alerts and
+dashboard chapter, "Costs: commissions, fees and interest"), and since
+2026-12-04 the engine reads it too (ADR 0019, amended 2026-12-04): before each
+of the adapter's inputs it journals every cost line it has not yet journalled,
+after the cash ledger's records and before the reader's status, each
+restatement as its own input (`account.cost`, version 1), and a
+reconciliation counts each cost in the expected cash as it counts a
+deposit, at its latest value. So IBKR's monthly interest credit, found as a
+pending cash read the morning it posts, is settled `explained` by the
+reader's record of it (target-weight rules 1.33.0). A costs ledger the engine
+cannot read is refused whole, said once in the engine's log, and none of its
+costs is counted: a difference one of them would have explained stays a
+difference. The adapter's cash check after the close subtracts the same
+costs, with the transfers, before it applies its 1% bound, so the
+`cash drift` and `unexplained cash` it records agree with the engine.
 
-**The reader writes every commission, and the reporter counts each once.**
+**The reader writes every commission, and the reporter and the reconciliation count each once.**
 A trade's own commission comes from its fill: IBKR reports it with each
 execution, and the engine's log keeps it on the fill. Cash Transactions
 normally carries no per-trade commissions; the only commission type the
@@ -492,7 +520,8 @@ execution ID. The reader cannot see the engine's log, so it writes every
 commission posting it finds. The reporter and the dashboard leave out a
 commission posting whose transaction ID is a logged fill's execution ID, or
 a correction of that execution (the same ID but its last dot-separated
-part), and count the fill's; and a corrected execution logged twice (the
+part), and count the fill's (the engine's reconciliation and the adapter's
+cash check leave it out of the expected cash the same way); and a corrected execution logged twice (the
 same ID but its last part) is counted once, at its latest commission: the
 one with the higher last part, whatever order the log holds them in, so the
 original execution delivered again after its correction never replaces the
@@ -613,9 +642,12 @@ needs only each transfer's amount and date, which are exact.
   not read at all (the engine's log says which line), so a cash difference it
   would have explained is a difference. The ledger is read only by its own
   account's engine: one in another account's folder stops the engine at its
-  start. A record can explain cash; it cannot place an order. The adapter's
-  cash-drift check subtracts the recorded transfers before applying its 1%
-  bound; a transfer the reader missed still shows as drift.
+  start. A record can explain cash; it cannot place an order. The costs
+  ledger beside it is delivered the same way, after the transfers, and
+  refused on its own (`the Flex costs ledger beside ... is refused`), never
+  stopping a transfer. The adapter's cash-drift check subtracts the recorded
+  transfers and costs before applying its 1% bound; one the reader missed
+  still shows as drift.
 - **The SPY comparison reads it too.** The daily summary and the dashboard
   read the ledger directly (their `-cash-ledger` flag) and mirror each deposit
   and withdrawal in the SPY shadow account, so a transfer is never counted as
@@ -1041,13 +1073,14 @@ reading has checked everything, so a stopped reading leaves it as it was.
 | Alert: `<account>: reconciliation <classification> (<id>)`, urgent, repeating until acknowledged; `<classification>` is `unexplained`, `unverifiable` or `pending-cash-read`, `<id>` the reconciliation's ID | Sent once per reconciliation that degrades or halts, and once per pending cash read: a later reading of the same pending difference, and its decision, send nothing more. Its text names what differs (or "evidence that could not be compared"), the account's whole state after it, what it still does and what it has stopped; on the public relay, no figures. It ends "Recovery is a person's: docs/runbooks/reconciliation.md." | Read the full text on Pushover or the dashboard. Follow `docs/runbooks/reconciliation.md`, "First, in every case". Acknowledge with `operator acknowledge` and the alert key the text ends with. |
 | `reconciliation-unexplained`. Alert: `<account>: reconciliation unexplained (<id>)` | A difference no journalled event accounts for. The account goes **Degraded** on exactly what differs: a holding's instrument is frozen, unexplained cash refuses every buy. A later difference widens the scope; a later match never brings it back to Normal. | `docs/runbooks/reconciliation.md`, "Find the cause", then "Recover": explain each difference at IBKR, then start a fresh run whose approval clears the incident (`operator approve -clear-incident <id>`), or carries it in force if something is still unexplained ([restart](restart.md)). |
 | `reconciliation-unverifiable`. Alert: `<account>: reconciliation unverifiable (<id>)` | The figures could not be compared, so the account goes **Halted**: no order is released, except, for the joint account, the one sale back to 98%. The private text lists why, for example `the broker's positions could not be read`, `the broker's total cash could not be read`, `no account snapshot has been recorded, so the journal has no book to compare`, `the observation as of ... precedes the book as of ...`, or `the broker's cash is in ...; the book's is in ...`. | Fix what could not be read (the adapter's link, `journalctl -u ti-adapter-boost`), then follow the runbook's "Recover". Leaving Halted is never automatic: it takes a fresh run you approve. |
-| `pending-cash-read`. Alert: `<account>: reconciliation pending-cash-read (<id>)` | Only the cash differs, on a day the Flex reader has not yet read, so a deposit or withdrawal it has not recorded yet may explain it. **No state changes.** More cash than the book: buys are not stopped, but are sized without the new cash until it is explained. Less cash: every buy is refused (`pending-cash-decrease`) until it is settled, the first refusal paging once; sells and exits go on. The private text says how far the reader has read. At each later reconciliation the difference is checked against the transfers recorded since: explained to the cent, it is settled (a result `explained` for it, no alert); once the reader has read its day with the difference still there, or after more than two sessions, the account goes **Degraded** on cash (the `unexplained` row below, same `<id>`). The alert's text says so: the amount and direction, the day, that the account stays in its state (Normal, or the Degraded or Halted state already in force), whether buys continue, and when it becomes Degraded | If you moved money that day, nothing: it clears at the first reconciliation after the reader has covered the day, usually the next morning, sometimes the one after. Acknowledge the alert. If you did not, check IBKR's activity for what moved the cash. Do not approve a fresh run while a cash read is pending: `operator approve` refuses one unless you state the book you checked in IBKR after the transfer |
+| `pending-cash-read`. Alert: `<account>: reconciliation pending-cash-read (<id>)` | Only the cash differs, on a day the Flex reader has not yet read, so a deposit or withdrawal, or broker interest, a fee or a commission adjustment, it has not recorded yet may explain it. **No state changes.** More cash than the book: buys are not stopped, but are sized without the new cash until it is explained. Less cash: every buy is refused (`pending-cash-decrease`) until it is settled, the first refusal paging once; sells and exits go on. The private text says how far the reader has read. At each later reconciliation the difference is checked against the transfers and costs recorded since (a month's interest credit is the usual one): explained to the cent, it is settled (a result `explained` for it, no alert); once the reader has read its day with the difference still there, or after more than two sessions, the account goes **Degraded** on cash (the `unexplained` row below, same `<id>`). The alert's text says so: the amount and direction, the day, that the account stays in its state (Normal, or the Degraded or Halted state already in force), whether buys continue, and when it becomes Degraded | If you moved money that day, nothing: it clears at the first reconciliation after the reader has covered the day, usually the next morning, sometimes the one after. Acknowledge the alert. If you did not, check IBKR's activity for what moved the cash. Do not approve a fresh run while a cash read is pending: `operator approve` refuses one unless you state the book you checked in IBKR after the transfer |
 | A pending cash read becomes Degraded: the private text says the Flex reader `has covered <day> and its records do not explain it`, or that `<n> sessions have closed since it, more than the 2 sessions a difference may wait for the Flex reader` (the cap is `event.PendingCashReadSessions`) | The difference was not a transfer the reader recorded, or the reader was set aside too long: the account is Degraded on cash, buys stop | Check `ti-flex@<instance>`'s status file; if the reader was set aside, fix it (rows below) and check the ledger now holds the transfer. Then recover as for any unexplained difference (`docs/runbooks/reconciliation.md`) |
 | The private text names `withdrawal ibkr-flex:<id> of <amount> is more than the cash on hand before it, ..., which IBKR refuses` | A recorded withdrawal larger than the account's cash: IBKR would have refused it, so the record and the account disagree. Degraded on cash at once, never pending | Check the withdrawal in IBKR's activity statement and tell the developer; recover as for any unexplained difference |
+| The engine's log says `the Flex costs ledger beside ... is refused, so none of its costs is delivered` (naming the line) | A costs line is not as the reader writes it, so no cost reaches the engine; a cash difference a cost would have explained (a month's interest, a fee) is a difference. Transfers are still delivered. Said once until it changes | As for the cash ledger below: put the line back as the reader wrote it; never edit the costs ledger by hand |
 | The engine's log says `the Flex ledger ... is refused, so none of its transfers is delivered` (naming the line) | A ledger line is not as the reader writes it, so no record of that ledger reaches the engine; a cash difference a record would have explained is a difference. Said once until it changes | Put the line back as the reader wrote it (as for the reader's own refusal above); never edit the ledger by hand |
 | The engine will not start: `the Flex ledger ... is instance <a>'s, but this engine's state folder is <b>'s` | `-cash-ledger` names another account's ledger. The records carry no account, so each account's engine reads only its own folder | Correct the unit (`ti-engine@.service` passes `${TI_FLEX_DIR}`, `/var/lib/trend-investing/flex/%i`) |
 | The engine will not start: `the Flex ledger's folder: ... no such file or directory` | The account's Flex folder is missing (the provisioner creates it) | Run the provisioner's services step again (`docs/manual/server.md`) |
-| A dividend, interest charge, fee or fill the journal has not recorded | Cash (or that instrument) differs, so the account goes Degraded: on cash, buys stop. **No command records the missing event**: `operator` has four commands (the kill switch, an approval, a rebalance clearance and an acknowledgement), and none records a market or account event. | Check the item on IBKR's activity, write down what you found, and either approve a fresh run that clears the incident (`operator approve -clear-incident <id>`) or one that carries it in force (leave `-clear-incident` out; for cash its scope is `"scope_cash_components": ["total-cash"]`, so buys stay refused) (`docs/runbooks/reconciliation.md`, "Recover"). |
+| A dividend, interest charge, fee or fill the journal has not recorded | Broker interest, fees and commission adjustments the Flex reader records explain the cash by themselves (built 2026-12-04): this row is for one it has not recorded (its costs step set aside, or an amount it cannot write), a dividend, or a fill. Cash (or that instrument) differs, so the account goes Degraded: on cash, buys stop. **No command records the missing event**: `operator` has four commands (the kill switch, an approval, a rebalance clearance and an acknowledgement), and none records a market or account event. | Check the item on IBKR's activity, write down what you found, and either approve a fresh run that clears the incident (`operator approve -clear-incident <id>`) or one that carries it in force (leave `-clear-incident` out; for cash its scope is `"scope_cash_components": ["total-cash"]`, so buys stay refused) (`docs/runbooks/reconciliation.md`, "Recover"). |
 | Private text names `corporate action ... (... of ...) is not one a target-weight book can apply` | A delisting, merger or symbol change: the book can apply only fills, dividends and splits, so the reconciliation is unverifiable and the account goes Halted. | Check at IBKR what the account now holds for that stock. There is no way to record the action for the program: clear the incident in a fresh run once the holding is understood. For an IRA, the next rebalance sells what the rule no longer targets. |
 | The adapter's link to IB Gateway is lost (IBKR's message 1100, the connection closing, or both) while orders are working | Nothing is sent while the link is down. When it is back the adapter reads the positions, the cash and IBKR's whole open-order list again, matches the working orders to the engine's, and, once the engine holds a book, records a reconciliation for the engine to compare. A working order is matched, not reported missing: the reconnect itself changes nothing in the account's state. The adapter waits on a closed connection not at all, and for Gateway to restore IBKR's servers at most `restore_timeout` ([the IBKR adapter](ibkr-adapter.md), "What can go wrong") | Nothing, unless the adapter stops: then the stop's own row in [the IBKR adapter](ibkr-adapter.md) |
 | An account has no account snapshot yet (a start or reconnect before the run's first delivery) | The adapter sends no reconciliation: with no book to compare, it would be unverifiable and halt the account. The run's first delivery carries the first, right behind its account snapshot. | Nothing. |

@@ -20,17 +20,23 @@ import (
 // (adapter/ibkr/flex.py STATUS_SUFFIX).
 const flexStatusSuffix = ".status.json"
 
+// flexCostsName is the Flex reader's costs ledger, in the cash ledger's
+// folder (adapter/ibkr/flex.py COSTS_NAME).
+const flexCostsName = "costs.jsonl"
+
 // flexLedger is -cash-ledger, the Flex reader's ledger of the instance's
 // deposits and withdrawals (/var/lib/trend-investing/flex/<instance>/
 // cash-movements.jsonl), and its status file beside it. Before each adapter
 // input, under the wire guard's lock and after the operator inbox's records,
-// every ledger record and the reader's current status not yet journalled in
-// this run are delivered as inputs at the next sequences of the run's one
-// input sequence: the records in the ledger's order, as
-// account.cash-movement version 2, then the status, as account.flex-status,
-// so a status that read is journalled after the records it covers. The
-// handler bridges the reconciliation's cash with them (ADR 0019, amended
-// 2026-10-21).
+// every ledger record, every record of the costs ledger beside it
+// (costs.jsonl) and the reader's current status not yet journalled in this
+// run are delivered as inputs at the next sequences of the run's one input
+// sequence: the records in the ledger's order, as account.cash-movement
+// version 2, then the costs in theirs, as account.cost version 1, each
+// restatement its own input, then the status, as account.flex-status, so a
+// status that read is journalled after the records it covers. The handler
+// bridges the reconciliation's cash with them (ADR 0019, amended 2026-10-21
+// and 2026-12-04).
 //
 // The engine reads the files and never writes them: the reader writes them
 // (ti-flex@<instance>), and nothing the reader writes can place an order. A
@@ -42,7 +48,10 @@ const flexStatusSuffix = ".status.json"
 // ledger with a line that is not is refused whole: none of its records is
 // delivered, the refusal is said once on the engine's output, and a cash
 // difference a refused record would have explained is a difference, never
-// passed over. A status the engine cannot read is not delivered, and said
+// passed over. The costs ledger is checked and refused alike
+// (event.DecodeFlexCosts), on its own: a refused costs ledger stops no
+// transfer being delivered, as the reader's costs step stops none being
+// recorded. A status the engine cannot read is not delivered, and said
 // likewise; the last status journalled stands. A ledger or status not yet
 // written delivers nothing. A record or status whose input the recorder did
 // not take (a failed write or flush, which ends the log, or its record bound
@@ -56,9 +65,9 @@ type flexLedger struct {
 	delivered map[string]bool
 	// said is the last refusal said for the ledger and for the status, so
 	// each is said once until it changes.
-	saidLedger, saidStatus string
-	recorder               *journal.Recorder
-	out                    io.Writer
+	saidLedger, saidCosts, saidStatus string
+	recorder                          *journal.Recorder
+	out                               io.Writer
 	// readFile reads a file; nil is os.ReadFile.
 	readFile          func(string) ([]byte, error)
 	strategyVersion   string
@@ -107,12 +116,13 @@ func openFlexLedger(opts options, comp composition, recovered *journal.Recovery,
 }
 
 // pending returns the Flex inputs not yet journalled in this run: the
-// ledger's records, then the status. The status is read first: the reader
-// writes its ledger before the status saying "read" (adapter/ibkr/flex.py,
-// read_once), so a ledger read after the status holds every transfer that
-// status covers, and a reading that finishes between the two reads only
-// adds records, never a coverage the delivered records lack (ADR 0019,
-// amended 2026-10-21).
+// ledger's records, the costs, then the status. The status is read first:
+// the reader writes its ledger and its costs before the status saying
+// "read" (adapter/ibkr/flex.py, read_once), so a ledger and a costs ledger
+// read after the status hold every transfer and cost that status covers,
+// and a reading that finishes between the reads only adds records, never a
+// coverage the delivered records lack (ADR 0019, amended 2026-10-21 and
+// 2026-12-04).
 func (l *flexLedger) pending() []event.Envelope {
 	var out []event.Envelope
 	rawStatus, statusRead := l.read(l.path+flexStatusSuffix, &l.saidStatus)
@@ -125,6 +135,19 @@ func (l *flexLedger) pending() []event.Envelope {
 			for _, r := range records {
 				if !l.delivered[r.ID] {
 					out = append(out, l.envelope(r.ID, event.CashMovementEventType, event.CashMovementTransferVersion, r.Payload.AsOf, r.Payload))
+				}
+			}
+		}
+	}
+	if raw, ok := l.read(filepath.Join(filepath.Dir(l.path), flexCostsName), &l.saidCosts); ok {
+		records, err := event.DecodeFlexCosts(raw)
+		if err != nil {
+			l.say(&l.saidCosts, fmt.Sprintf("engine: the Flex costs ledger beside %s is refused, so none of its costs is delivered: %v", l.path, err))
+		} else {
+			l.saidCosts = ""
+			for _, r := range records {
+				if !l.delivered[r.ID] {
+					out = append(out, l.envelope(r.ID, event.CostEventType, event.CostSchemaVersion, r.Payload.AsOf, r.Payload))
 				}
 			}
 		}

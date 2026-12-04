@@ -204,6 +204,11 @@ type Gate struct {
 	// journalled, recorded as a change, by envelope ID, so one is never
 	// counted twice.
 	cashMovements map[string]event.CashMovementPayload
+	// costs is every cost the Flex reader journalled, by its ledger ID
+	// without a restatement's suffix: its latest record, the number of
+	// that record's restatement, and where its change is in changes, which
+	// a restatement updates in place (ObserveCost).
+	costs map[string]recordedCost
 	// flex is the Flex reader's latest status the journal holds, nil before
 	// any: without it no cash difference is pending (ADR 0019, amended
 	// 2026-10-21).
@@ -299,6 +304,7 @@ func newGate(accountID string, limits event.MarginLimits, mode string, maxSnapsh
 		fills:            make(map[string]event.TargetWeightFillPayload),
 		corporateActions: make(map[string]event.CorporateActionPayload),
 		cashMovements:    make(map[string]event.CashMovementPayload),
+		costs:            make(map[string]recordedCost),
 	}, nil
 }
 

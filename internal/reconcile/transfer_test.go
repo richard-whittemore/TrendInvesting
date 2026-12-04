@@ -116,7 +116,7 @@ func TestTransfersInSumsWhatAWindowHolds(t *testing.T) {
 	if err != nil || sum != 80000 || !slices.Equal(ids, []string{"ibkr-flex:T1", "ibkr-flex:T2"}) {
 		t.Fatalf("got %d %v %v", sum, ids, err)
 	}
-	sum, ids, _ = reconcile.TransfersIn(changes, midnight, morning, map[string]bool{"ibkr-flex:T1": true}, "USD")
+	sum, ids, _ = reconcile.TransfersIn(changes, midnight, morning, map[string]int64{"ibkr-flex:T1": 0}, "USD")
 	if sum != -20000 || !slices.Equal(ids, []string{"ibkr-flex:T2"}) {
 		t.Errorf("a transfer already counted is left out: %d %v", sum, ids)
 	}

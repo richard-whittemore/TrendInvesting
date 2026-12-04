@@ -430,3 +430,18 @@ func TestRulesVersionDeclaresPerOrderCommissionBooking(t *testing.T) {
 		t.Fatalf("targetweight.RulesVersion = %q, want 1.32.0 or later once commissions are booked per order", targetweight.RulesVersion)
 	}
 }
+
+// TestRulesVersionDeclaresCostsExplainCash pins ADR 0016's
+// same-rules-version replay guarantee for the Flex reader's costs (ADR 0019,
+// amended 2026-12-04): a journal holding an account.cost input reconciles
+// differently from one that cannot read it, and 1.32.0 refuses the input, so
+// the build must not claim 1.32.0 or earlier.
+func TestRulesVersionDeclaresCostsExplainCash(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.31.0", "1.32.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.33.0 or later once costs explain cash", targetweight.RulesVersion)
+		}
+	}
+}
