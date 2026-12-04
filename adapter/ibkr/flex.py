@@ -912,6 +912,20 @@ def _held_until(snapshot_as_of):
     return datetime.combine(day, clock(0), tzinfo=NEW_YORK).astimezone(timezone.utc)
 
 
+def cost_counted_from(start, at):
+    """The moment from which a window starting at start counts a cost dated at: this reader stamps a cost IBKR dates
+    by day alone at 00:00 New York on its day (_flex_time), but IBKR posts it with that day's end-of-day processing,
+    after any reading during the day, so a cost stamped at a New York midnight counts from the start of start's New
+    York day, after a basis stamped at its reading time on its day (a withheld post-close reading, a starting book
+    stated at an approval). A close-stamped basis holds the rest of its day (_held_until is the next midnight), so
+    its day's cost stays in it (ADR 0019, amended 2026-12-04, "A cost dated by day alone"; the engine's
+    reconcile.countedFrom)."""
+    local = at.astimezone(NEW_YORK)
+    if (local.hour, local.minute, local.second, local.microsecond) != (0, 0, 0, 0):
+        return start
+    return datetime.combine(start.astimezone(NEW_YORK).date(), clock(0), tzinfo=NEW_YORK).astimezone(timezone.utc)
+
+
 def _interval(snapshots, at):
     """(snapshot, basis) a transfer at the moment at takes its equity before from: the last snapshot before it (basis
     None), that day's close snapshot (SAME_DAY_SNAPSHOT_LESS_AMOUNT), or with neither the first after it

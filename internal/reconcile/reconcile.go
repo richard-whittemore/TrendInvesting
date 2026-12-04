@@ -317,6 +317,30 @@ func HeldUntil(book Book) (time.Time, error) {
 	return time.Date(y, m, d+1, 0, 0, 0, 0, nysecalendar.NewYork), nil
 }
 
+// countedFrom is the moment from which a window starting at from counts c.
+// The Flex reader stamps a posting IBKR dates by day alone at 00:00 New
+// York on its day (adapter/ibkr/flex.py _flex_time), but IBKR posts a cost
+// so dated, interest or a fee, with that day's end-of-day processing, after
+// any reading during the day: a cost stamped at a New York midnight counts
+// from the start of from's New York day, so it counts after a book stamped
+// at its reading time on its day (a withheld post-close reading, a starting
+// book stated at an approval). A book stamped at its close holds the rest of
+// its day (HeldUntil is the next midnight), so its day's cost stays in it.
+// A transfer is placed by the Flex reader itself and keeps from (ADR 0019,
+// amended 2026-12-04, "A cost dated by day alone"; the adapter's
+// flex.cost_counted_from).
+func countedFrom(c Change, from time.Time) time.Time {
+	if c.Kind != ChangeCost {
+		return from
+	}
+	at := c.At.In(nysecalendar.NewYork)
+	if at.Hour() != 0 || at.Minute() != 0 || at.Second() != 0 || at.Nanosecond() != 0 {
+		return from
+	}
+	y, m, d := from.In(nysecalendar.NewYork).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, nysecalendar.NewYork)
+}
+
 // TransfersIn sums, in whole cents, the journalled transfers and costs
 // among changes dated from from up to, not including, to, and names them in
 // journal order. A change counted already, in counted with the cents it was
@@ -339,7 +363,7 @@ func TransfersIn(changes []Change, from, to time.Time, counted map[string]int64,
 		at := c.At.Truncate(time.Second)
 		was, seen := counted[c.ID]
 		cash := c.Cash
-		if at.Before(from) || !at.Before(to) {
+		if at.Before(countedFrom(c, from)) || !at.Before(to) {
 			// A counted cost IBKR has since dated outside the window adds
 			// nothing to it now, so the cents it was counted at come off;
 			// anything else outside the window is not this window's.
@@ -499,9 +523,11 @@ type Outcome struct {
 //     to the cash alone when it is dated from the moment the book holds
 //     transfers until (HeldUntil) and before the observation; a book that
 //     states no cash ignores it. A cost dated before that moment is in the
-//     book's cash already, as a transfer is; a commission that is a
-//     journalled fill's own is the fill's, never applied again
-//     (fillCommissions; ADR 0019, amended 2026-12-04).
+//     book's cash already, as a transfer is, except a cost IBKR dates by day
+//     alone on the day of a book stamped at its reading time, which counts
+//     after it (countedFrom); a commission that is a journalled fill's own
+//     is the fill's, never applied again (fillCommissions; ADR 0019,
+//     amended 2026-12-04).
 func Reconcile(book *Book, changes []Change, inputID string, obs event.ReconciliationPayload) Outcome {
 	r, overdrawn := classify(book, changes, inputID, obs, "; the book states no cash, so cash is not compared")
 	return Outcome{Result: r, Overdrawn: overdrawn}
@@ -577,7 +603,7 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 			// when cash is compared, from the moment the book holds
 			// transfers until; a reversed cost or a fill's own commission
 			// moves nothing.
-			if !cashRead || heldErr != nil || at.Before(heldUntil) || !at.Before(obs.AsOf) ||
+			if !cashRead || heldErr != nil || at.Before(countedFrom(c, heldUntil)) || !at.Before(obs.AsOf) ||
 				matched[c.ID] || (c.Kind == ChangeCost && c.Cash == 0 && c.CashFault == "") {
 				continue
 			}
