@@ -1460,7 +1460,11 @@ takes the transfers' path, with no parallel mechanism:
   own, and said once; a refused costs ledger stops no transfer being
   delivered. The reader now writes its cash status after its costs, so a
   status saying a day is read, which the engine reads before both ledgers,
-  is never journalled without that day's costs.
+  is never journalled without that day's costs when the costs step
+  completes. A costs step set aside, or a costs ledger the engine refuses,
+  still lets the cash status say the day is read: the day is then covered
+  without its costs, and a difference they would have explained goes
+  Degraded (fail-closed).
 - **Sign.** The amount counts as IBKR states it: money in positive, money
   out negative, whatever the kind. Interest received adds to the expected
   cash; interest paid, a fee or a commission charged takes from it; a

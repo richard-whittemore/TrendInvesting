@@ -448,7 +448,7 @@ cannot be written, sets aside the costs alone. The cash ledger and its period
 are written as usual, then the costs, and only then the cash status file
 (`state` "read"): the engine reads that status before both ledgers, so a
 status saying a day is read is never delivered without that day's costs
-(built 2026-12-04). The costs they keep their own status file beside the costs ledger
+(built 2026-12-04). The costs keep their own status file beside the costs ledger
 (`costs.jsonl.status.json`), "running" from the moment the costs step
 starts, then "read" with the costs written and how
 far they are recorded (`covered_to`), or "set-aside" (or "coverage-gap")
