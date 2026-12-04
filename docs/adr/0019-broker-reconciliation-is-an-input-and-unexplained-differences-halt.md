@@ -1524,8 +1524,10 @@ read, as far as the evidence of 2026-12-04 shows, before IBKR's end-of-day
 processing posted that day's interest (an inference, like the reader's New
 York dating, not yet checked against a live statement), and yet
 the cost, stamped at midnight, fell before it: it was skipped, and the next
-reading found it as an unexplained cash increase, a false Degraded once the
-reader covered the day.
+reading found it as an unexplained cash increase: against the engine's book
+(a withheld post-close reading) a false Degraded once the reader covered the
+day; against a starting book, which only the adapter's bounded check after
+the close compares with, false cash drift, or a halt beyond the bound.
 
 **Decision.** A cost stamped at a New York midnight, the reader's stamp for a
 posting dated by day alone, counts in a window from the start of the New York
@@ -1556,7 +1558,8 @@ cash drift and the close's reading is adopted, and beyond it the reading is
 withheld and the engine, with no book, halts. Either way it shows, never
 hides. The window's other end is unchanged: a cost dated by day alone on the
 reading's own day would also fall inside a reading taken that day. The reader
-never records it before that day ends (its statements end the day before), so
+never records it before that day ends (the saved statement query ends the
+day before, or the last business day), so
 this cannot arise today, and would fail closed if it did.
 
 A journal holding such a cost against such a book reconciles differently

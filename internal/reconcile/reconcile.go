@@ -323,8 +323,9 @@ func HeldUntil(book Book) (time.Time, error) {
 // so dated, interest or a fee, with that day's end-of-day processing, after
 // any reading during the day: a cost stamped at a New York midnight counts
 // from the start of from's New York day, so it counts after a book stamped
-// at its reading time on its day (a withheld post-close reading, a starting
-// book stated at an approval). A book stamped at its close holds the rest of
+// at its reading time on its day (a withheld post-close reading; the adapter's
+// check after the close also places it after a starting book stated at an
+// approval, a book the engine never holds). A book stamped at its close holds the rest of
 // its day (HeldUntil is the next midnight), so its day's cost stays in it.
 // A transfer is placed by the Flex reader itself and keeps from (ADR 0019,
 // amended 2026-12-04, "A cost dated by day alone"; the adapter's

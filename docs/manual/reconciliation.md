@@ -522,7 +522,9 @@ the starting book you state when you approve a run, was read before the
 posting, so the day's interest or fee is counted after that book (since
 2026-12-04, target-weight rules 1.34.0; ADR 0019, amended 2026-12-04, "A
 cost dated by day alone"). Before this, such a cost was taken as already in
-the book and the next reading went Degraded on cash the book did hold. The
+the book, and the next reading showed it as a difference on cash the book
+did hold: Degraded against a held-back reading, and cash drift (or, beyond
+1%, a halt) against a starting book you stated. The
 engine and the adapter's cash check place it the same way. If you approve a
 run late in the evening, after IBKR has already posted that day's interest,
 and state the cash including it, the adapter's check after the close will
