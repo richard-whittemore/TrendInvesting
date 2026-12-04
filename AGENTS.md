@@ -1,6 +1,6 @@
 # TrendInvesting — agent instructions
 
-A trading platform that runs declared strategies on US equities through IBKR. Two strategies are live, both target-weight (ADR 0026): **Boost** (SPY, in the joint account, on paper) and **Momentum** (the Traditional IRA, in dry run). Each plugs into the engine through one strategy interface (ADR 0029). Go owns strategy, risk, and replay; the IBKR adapter owns live market data and brokerage (ADR 0025); a thin Python adapter joins it to Go. Turtle, Sublime and the LEAN backtest path are retired to history (ADR 0029, the `turtle-final` tag).
+A trading platform that runs declared strategies on US equities through IBKR. Two strategies are live, both target-weight (ADR 0026): **Boost** (SPY, in the joint account, on paper) and **Momentum** (the Traditional IRA, on paper). Each plugs into the engine through one strategy interface (ADR 0029). Go owns strategy, risk, and replay; the IBKR adapter owns live market data and brokerage (ADR 0025); a thin Python adapter joins it to Go. Turtle, Sublime and the LEAN backtest path are retired to history (ADR 0029, the `turtle-final` tag).
 
 **This system will trade real money.** Correctness and auditability outrank speed and cleverness in every trade-off.
 
@@ -13,6 +13,7 @@ A trading platform that runs declared strategies on US equities through IBKR. Tw
 5. **No live-order behaviour** before the paper-trading and limited-live gates. Determinism, replay, and fail-closed states come first.
 6. **Preserve evidence.** Never rewrite or delete a recorded configuration, result or its evidence, failed ones included. Evidence of retired work is kept in history — the `turtle-final` tag, the retired ADRs and the research history — and need not stay on the build path.
 7. **Domain packages stay pure** — no LEAN, database, or transport imports in `internal/`; `cmd/` is composition only.
+8. **Keep the README and the manual current.** Every PR that changes something the README states — what each account runs and where it stands, how the system is built, what runs on the server, the quick start — updates `README.md` in the same PR. Every PR that changes behaviour updates its `docs/manual/` chapter, and the manual's "Built today and not built yet" table when a piece is finished or its status changes. A PR that needs neither says so in its Evidence.
 
 Rule 7 and the determinism requirement are enforced mechanically by `make lint` (`depguard` and `forbidigo` in `.golangci.yml`), not just by review; rule 4 is enforced by review. If a lint rule blocks you, the answer is almost never to add a `//nolint` — say why the rule is wrong instead.
 
