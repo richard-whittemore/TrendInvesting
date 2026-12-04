@@ -512,8 +512,9 @@ costs, with the transfers, before it applies its 1% bound, so the
 
 **Interest and fees dated by day alone count after a book read that day.**
 IBKR dates interest and most fees by day only, with no time, so the reader
-records them at midnight at the start of that day. IBKR actually posts them
-with its end-of-day processing that evening. A book taken at the close holds
+records them at midnight at the start of that day. As far as the evidence so far
+shows, IBKR posts them with its end-of-day processing that evening (not yet
+checked against a live statement). A book taken at the close holds
 the rest of its day, so that day's interest is already in it and is not
 counted again (unchanged). But a book stamped at the time it was read during
 the day, a post-close reading held back because its drift was over 1%, or
@@ -524,9 +525,11 @@ cost dated by day alone"). Before this, such a cost was taken as already in
 the book and the next reading went Degraded on cash the book did hold. The
 engine and the adapter's cash check place it the same way. If you approve a
 run late in the evening, after IBKR has already posted that day's interest,
-and state the cash including it, the next reading will show that interest as
-a difference: Degraded, never a hidden one ("What Degraded means here",
-above). Approving during the day avoids it.
+and state the cash including it, the adapter's check after the close will
+show that interest as a difference against your stated book: within its 1%
+bound it is recorded as cash drift and the close's reading is taken as the
+book; beyond it the reading is held back and the engine, holding no book,
+halts. It is never hidden. Approving during the day avoids it.
 
 **The reader writes every commission, and the reporter and the reconciliation count each once.**
 A trade's own commission comes from its fill: IBKR reports it with each
