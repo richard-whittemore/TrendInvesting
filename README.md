@@ -46,8 +46,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   month, which the owner runs before shipping a change.
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
-  each weekday morning, and the deposits, withdrawals, interest and fees it
-  records explain cash moves the engine did not make. A bounded difference
+  each weekday morning, and the deposits and withdrawals it records explain
+  cash moves the engine did not make; so will the interest and fees it
+  records, once the build of 2026-12-04 is installed on the server. A bounded difference
   nothing explains makes the account Degraded: it stops buying until the
   owner reviews and clears it. A difference that cannot be checked or
   bounded halts it.
