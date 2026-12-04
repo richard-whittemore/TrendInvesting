@@ -9,12 +9,12 @@ from "what is this program" to "my first paper order".
 ## What this program is
 
 The program is designed to trade three IBKR accounts automatically, each
-with its own rule (`docs/live-trading/plan.md`, sections 1 to 3). As of
-2026-10-28 Boost runs in dry-run, and the Traditional IRA's engine starts in
-dry-run from its own configuration; its daily data job writes its stream each
-morning and its own adapter (`ti-adapter@trad-ira`) delivers it, so it decides
-a month-end in dry-run, but no IRA order is sent before the paper gate, so the
-IRA rows below cannot trade yet:
+with its own rule (`docs/live-trading/plan.md`, sections 1 to 3); the Roth
+IRA is on hold, so two are active. As of 2026-12-04 both run on IBKR paper trading: Boost since 2026-11-20 (its first
+paper order filled 2026-11-30), and the Traditional IRA since 2026-11-30,
+after its own paper gate, with its own adapter (`ti-adapter@trad-ira`); its
+first month-end rebalance filled 2026-12-01. Nothing is sent to a real
+account:
 
 | Account | Rule | Chapter |
 | --- | --- | --- |
@@ -32,8 +32,8 @@ gate (plan section 9, Phase 5).
 ## Built today and not built yet
 
 This is the one list for the whole program. Other chapters link here
-rather than keep their own. As of `main` on 2026-11-21, after Boost went on
-IBKR paper trading on the server (2026-11-20):
+rather than keep their own. As of `main` on 2026-12-04, with Boost and the
+Traditional IRA on IBKR paper trading on the server:
 
 | Piece | Built today | Not built yet |
 | --- | --- | --- |
@@ -41,11 +41,11 @@ IBKR paper trading on the server (2026-11-20):
 | Momentum rule, order planner, minimum lot, glide path | Yes; parity checked for the rule (passed once the owner's 2026-10-18 decisions were applied: `docs/research/parity-2026-10.md`) | Parity of the glide path, the minimum lot, the IRA buy delay and buy scaling |
 | Risk gate: hard limits, Normal, Degraded, Halted, kill switch, sale back to 98%, margin alarm | Yes | The adapter's second check of the limits before calling IBKR |
 | Durable log, crash resume, approved fresh run | Yes | — |
-| Engine on the server | Boost on IBKR paper trading on the server since 2026-11-20, after a dry run from late October; its first paper order is expected around 2026-11-23. The Traditional IRA's engine in dry-run on the server, from `trad-ira.config` (the account and your birth month named on the server), fed a synthetic month (`deploy/feed-month.py`); a fresh IRA run approved with the rebalance in progress, held until cleared; provisioning keeps every account configuration already on the server. Paper trading was also rehearsed end to end with the real engine (`deploy/rehearse-paper.sh`) | The IRA's paper run (no IRA order is sent before its own paper gate); the Traditional IRA's first real month-end decided in dry-run on the server (`docs/runbooks/first-dry-run-day.md`, "The Traditional IRA"); the Roth IRA's configuration |
+| Engine on the server | Boost on IBKR paper trading on the server since 2026-11-20, after a dry run from late October; its first paper order filled 2026-11-30. The Traditional IRA's engine on IBKR paper trading since 2026-11-30, from `trad-ira.config` (the account and your birth month named on the server), after a dry run and its signed drill checklist ([IRA drill checklist](../runbooks/ira-drill-checklist-trad-ira.md)); its first month-end rebalance filled 2026-12-01, in whole shares (ADR 0026: IBKR refuses fractional orders through its API); provisioning keeps every account configuration already on the server. Paper trading was also rehearsed end to end with the real engine (`deploy/rehearse-paper.sh`) | Fractional IRA orders (IBKR's API refuses them); the owner's decision on buys from unsettled proceeds in the real IRA, a cash account, before it goes live; the Roth IRA's configuration |
 | Daily data job | Boost's stream, installed with its timer; the Traditional IRA's compact stream (`ti-data@trad-ira`, its own timer ten minutes after Boost's, the holdings read from the engine's log, the Go ranker built and installed for the server: [market data](market-data.md), "A job for the IRAs") | The Roth IRA's instance; the job's line in the daily summary and the dashboard |
-| IBKR adapter | Connection, account reads, the main loop, the link to the engine's socket, a start command and unit, the real client, paper sending, re-delivery and the settling commands, and delivering the data job's daily file behind one account reading after the close: the account snapshot and broker snapshot as of the close when nothing is working at IBKR and nothing has executed since (else at the read time, with the reason), and SPY's mark from the official close; for the Traditional IRA its own unit (`ti-adapter@trad-ira`, client ID 12), the account snapshot with settled and total cash, a mark and IBKR contract for every ranked stock, and the same-day probe ([IBKR adapter](ibkr-adapter.md), "The IRAs' adapter"); all against a stand-in gateway built from `ibapi`'s own shapes, rehearsed with the real engine ([paper trading](paper-trading.md), "A paper day") | The IRA's paper-account test against IBKR |
+| IBKR adapter | Connection, account reads, the main loop, the link to the engine's socket, a start command and unit, the real client, paper sending, re-delivery and the settling commands, and delivering the data job's daily file behind one account reading after the close: the account snapshot and broker snapshot as of the close when nothing is working at IBKR and nothing has executed since (else at the read time, with the reason), and SPY's mark from the official close; for the Traditional IRA its own unit (`ti-adapter@trad-ira`, client ID 12), the account snapshot with settled and total cash, a mark and IBKR contract for every ranked stock, and the same-day probe ([IBKR adapter](ibkr-adapter.md), "The IRAs' adapter"); all against a stand-in gateway built from `ibapi`'s own shapes, rehearsed with the real engine ([paper trading](paper-trading.md), "A paper day") | — |
 | Morning reconciliation | The engine's comparison, states and alert; the adapter's read delivered to the engine at a run's first delivery, every start and every reconnect | The checks after fills and before orders, and on a timer; open orders; the joint account's cash (the Boost book states none, so cash is not compared); any command to record a missed event |
-| Flex reader of deposits and withdrawals | The reader and its templated unit and timer, one instance per account, writing each new transfer to the account's ledger; the engine's reconciliation, the daily summary and the dashboard all read the ledger's deposits and withdrawals; against synthetic statements only ([reconciliation](reconciliation.md), "Deposits and withdrawals, read from IBKR") | A reading of a real statement; a page from the reporter when the Flex reader itself is set aside (today only the failed unit shows it); recording the dividends, interest and fees the reader parses (not yet recorded); the IRAs' engines, which their readers need |
+| Flex reader of deposits, withdrawals and costs | The reader and its templated unit and timer, one instance per account, writing each new transfer to the account's ledger and each interest, fee and commission adjustment to its costs ledger; the engine's reconciliation counts both (the costs once the build of 2026-12-04 is installed on the server); the daily summary and the dashboard read the deposits and withdrawals; reading the Traditional IRA's real paper statements on the server ([reconciliation](reconciliation.md), "Deposits and withdrawals, read from IBKR") | A page from the reporter when the Flex reader itself is set aside (today only the failed unit shows it); recording dividends; a reader running for the joint account (none is enabled on the server today) |
 | Reporter and dashboard | Both programs, installed on the server; the reporter checks every 5 minutes, around the clock, pings the outside heartbeat (Healthchecks, which pages you through Pushover when the pings stop) at the end of every clean firing, and pages you within a minute when the engine, the adapter or the reporter unit fails | The owner's Healthchecks check and its Pushover integration (owner steps, [server](server.md)) |
 | Operator tool and journal-query | Both programs, installed on the server, and the engine's operator inbox, created by the provisioner and passed by the service file | — |
 | Server | Provisioning, two Gateways (the joint login's and the IRA's `ti-gateway@trad-ira`), the firewall, pinned downloads; a Gateway takes its IBKR session back and pages once when another login displaces it; a port guard keeps each Gateway on the server's loopback only ([server](server.md)) | Backups |

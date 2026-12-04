@@ -177,7 +177,7 @@ Run the same checks used by CI:
 make check
 ```
 
-To run a backtest and verify the journal it writes, see `docs/running-a-backtest.md`.
+To run a Turtle backtest and verify the journal it writes, see `docs/running-a-backtest.md` (retired with Turtle, ADR 0029).
 
 Three separate journal checks answer different questions:
 
@@ -378,7 +378,8 @@ Each change should reference its GitHub issue (`#N`) and state:
 - the rule, risk, or operational outcome addressed;
 - the evidence and tests added;
 - replay or audit impact;
-- any new schema or configuration version; and
+- any new schema or configuration version;
+- the `README.md` and `docs/manual/` updates it makes, or that it needs none (AGENTS.md rule 8); and
 - unresolved assumptions.
 
 Never hide a failed research result by rewriting or removing its recorded configuration and evidence.
