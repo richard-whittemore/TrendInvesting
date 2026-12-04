@@ -1,7 +1,7 @@
 # Trend Investing
 
 A stock-first research and trading platform for one owner's IBKR
-accounts. It tests strategies against history, and it runs the two that
+accounts. It tested strategies against history, and it runs the two that
 survived the research as automated engines on one small server, where
 every decision is written down before anything is sent. Today both run
 there on IBKR paper trading: Boost for the joint account and Momentum for the
@@ -12,7 +12,7 @@ Traditional IRA. It is not a claim that any strategy will be profitable.
 | Account | Rule | Where it stands |
 | --- | --- | --- |
 | Joint taxable account, on margin | **Boost**: SPY held at 98%, raised to 147% after a sharp drop in an uptrend, and held there until SPY closes back above its 5-day average | On IBKR paper trading since 2026-11-20, after a dry run on the server from late October. Its first paper order filled at the open on 2026-11-30. No live order goes out before the limited-live gate |
-| Traditional IRA | **Momentum**: each month, 25 large US stocks that rose most over the past year, with a bond sleeve that grows with the owner's age; buys spend the month's sale proceeds at once, settled or not (plan decision D5), and keep 1% of the account in cash so No Borrow Margin is never crossed. The owner chose fractional shares (plan decision D7-F), but IBKR refuses fractional orders sent through its API, so for now every order is in whole shares (ADR 0026) | On IBKR paper trading since 2026-11-30, after a dry run and the IRA's own paper gate, under its own Gateway (`ti-gateway@trad-ira`) and its own adapter (`ti-adapter@trad-ira`). Its first month-end rebalance was sent and filled on 2026-12-01. The real IRA is a cash account, so before it goes live the program must check that buys from unsettled sale proceeds are allowed there. The Roth IRA is on hold (owner decision of 2026-11-03): its configuration is kept, and nothing runs for it |
+| Traditional IRA | **Momentum**: each month, 25 large US stocks that rose most over the past year, with a bond sleeve that grows with the owner's age; buys spend the month's sale proceeds at once, settled or not (plan decision D5), and keep 1% of the account in cash so No Borrow Margin is never crossed. The owner chose fractional shares (plan decision D7-F), but IBKR refuses fractional orders sent through its API, so for now every order is in whole shares (ADR 0026) | On IBKR paper trading since 2026-11-30, after a dry run and the IRA's own paper gate, under its own Gateway (`ti-gateway@trad-ira`) and its own adapter (`ti-adapter@trad-ira`). Its first month-end rebalance was sent and filled on 2026-12-01. The real IRA is a cash account, so before it goes live the owner must settle whether its buys may spend unsettled sale proceeds there. The Roth IRA is on hold (owner decision of 2026-11-03): its configuration is kept, and nothing runs for it |
 
 The research that found them is kept. The edge search that produced Boost
 and Momentum stays live in `research/edge-search`. The earlier lines, a
@@ -20,8 +20,8 @@ source-verified **Turtle** control adapted to stocks, a rules-based
 **Sublime** control and futures tests, found no edge and are kept as history
 in `research/history` (its README gives each one's result). Turtle and the
 LEAN backtest path built for it are retired (ADR 0029): the git tag
-`turtle-final` keeps all of it, and its code is being taken out of the live
-tree.
+`turtle-final` keeps all of it, and its code will be taken out of the live
+tree in later changes (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table
@@ -46,10 +46,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   month, which the owner runs before shipping a change.
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
-  each day, and the deposits, withdrawals, interest and fees it records
-  explain cash moves the engine did not make. A difference nothing explains
-  makes the account Degraded: it stops buying until the owner reviews and
-  clears it.
+  each weekday morning, and the deposits, withdrawals, interest and fees it
+  records explain cash moves the engine did not make. A bounded difference
+  nothing explains makes the account Degraded: it stops buying until the
+  owner reviews and clears it. A difference that cannot be checked or
+  bounded halts it.
 - **IB Gateway** runs twice on the server: `ti-gateway` for the joint login
   and `ti-gateway@trad-ira` for the IRA login. A non-secret selector (`joint`
   or `live`) names the login the first one uses. Each Gateway has its own
