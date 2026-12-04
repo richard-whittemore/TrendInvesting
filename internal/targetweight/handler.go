@@ -323,7 +323,14 @@ import (
 //     by the transfers and costs recorded since (ADR 0019, amended
 //     2026-12-04). 1.32.0 refuses the input, so a journal holding one
 //     cannot replay under it.
-const RulesVersion = "1.33.0"
+//   - 1.34.0 counts a cost IBKR dates by day alone (stamped at 00:00 New
+//     York by the Flex reader) after a book stamped at its reading time on
+//     the cost's own day (a withheld post-close reading; the adapter places
+//     it the same way after a starting book stated during the day), where 1.33.0 took it as in that book; a book
+//     stamped at the close still holds its day's costs (ADR 0019, amended
+//     2026-12-04, "A cost dated by day alone"; reconcile.countedFrom). A
+//     journal holding such a cost reconciles differently under 1.33.0.
+const RulesVersion = "1.34.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

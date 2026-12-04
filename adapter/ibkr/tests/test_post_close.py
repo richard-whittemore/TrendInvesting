@@ -360,6 +360,39 @@ class PostCloseTests(unittest.TestCase):
         why = self.assert_stamped_at_read_time("costs ledger")
         self.assertIn("line 2", why)
 
+    # -- a cost IBKR dates by day alone (ADR 0019, amended 2026-12-04, "A cost dated by day alone") --
+    # The reader stamps it at 00:00 New York on its day; IBKR posts it with that day's end-of-day processing, so it
+    # counts after a basis stamped at its reading time on that day, and stays in a basis stamped at that day's close,
+    # as the engine's reconcile.countedFrom places it.
+    MIDNIGHT = "2027-01-14T05:00:00Z"
+    NEXT_CLOSE = datetime(2027, 1, 15, 21, 0, tzinfo=timezone.utc)
+
+    def subtracted(self, since):
+        """What the post-close cash check subtracts from a basis as of since up to the next close."""
+        total, refused = self.loop()._transfers(since, self.NEXT_CLOSE)
+        self.assertIsNone(refused)
+        return total
+
+    def test_a_day_only_cost_counts_after_a_read_time_basis_of_its_day(self):
+        # A post-close reading withheld for its drift, stamped when it was read, 20 minutes after the close.
+        self.journal_cost("C1", "interest-received", 12.5, self.MIDNIGHT)
+        self.assertEqual(self.subtracted(datetime(2027, 1, 14, 21, 20, tzinfo=timezone.utc)), Decimal("12.50"))
+
+    def test_a_day_only_cost_counts_after_a_starting_book_stated_on_its_day(self):
+        # The owner's approval at 10:00 New York states the starting book: read before the day's business.
+        self.journal_cost("F1", "fee", -2.5, self.MIDNIGHT)
+        self.assertEqual(self.subtracted(datetime(2027, 1, 14, 15, 0, tzinfo=timezone.utc)), Decimal("-2.50"))
+
+    def test_a_day_only_cost_is_in_a_close_stamped_basis_of_its_day(self):
+        self.journal_cost("C1", "interest-received", 12.5, self.MIDNIGHT)
+        self.assertEqual(self.subtracted(datetime(2027, 1, 14, 21, 0, tzinfo=timezone.utc)), Decimal(0))
+
+    def test_only_a_day_only_cost_of_the_basis_own_day_is_placed_after_it(self):
+        # A cost IBKR timed before the read-time basis, and a day-only cost of the day before, are in the basis.
+        self.journal_cost("C2", "interest-received", 12.5, "2027-01-14T14:00:00Z")
+        self.journal_cost("C3", "interest-received", 12.5, "2027-01-13T05:00:00Z")
+        self.assertEqual(self.subtracted(datetime(2027, 1, 14, 21, 20, tzinfo=timezone.utc)), Decimal(0))
+
     def test_the_unexplained_cash_adds_up_the_drift_since_the_owners_book(self):
         # The owner's starting cash, 99,990, is the last cash explained: the
         # engine compares no cash against a Boost book. THURSDAY's reading

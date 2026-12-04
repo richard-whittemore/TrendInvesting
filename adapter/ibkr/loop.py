@@ -1800,7 +1800,8 @@ class AdapterLoop:
 
         A basis stamped at its session's close was read after the close, so it holds the rest of that New York day,
         as the reader takes it to (flex._held_until; ADR 0019, "the reading after the close counts as the close");
-        any other holds what came before it. Each line is checked as the reader writes it (flex.read_ledger); one
+        any other holds what came before it, except a cost IBKR dates by day alone on that basis's own day, which
+        IBKR posts that evening and so counts after it (flex.cost_counted_from). Each line is checked as the reader writes it (flex.read_ledger); one
         that is not refuses the whole ledger, and the cash check then fails rather than pass unchecked. With no
         ledger configured, or none written yet, there is nothing to subtract."""
         if self._cash_ledger is None:
@@ -1822,7 +1823,9 @@ class AdapterLoop:
                     transaction in executions or (transaction.rpartition(".")[0] or None) in bases):
                 continue
             at = flex._parse_stamp(payload["as_of"])
-            if start <= at < until:
+            # A cost IBKR dates by day alone counts after a basis stamped at its reading time on its day
+            # (flex.cost_counted_from); a transfer is placed by the reader itself (ADR 0019, amended 2026-12-04).
+            if (flex.cost_counted_from(start, at) if "kind" in payload else start) <= at < until:
                 total += _cents(Decimal(str(payload["amount"])))
         return total, None
 

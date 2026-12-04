@@ -115,3 +115,89 @@ func TestACountedCostRestatedOutOfTheWindowComesOff(t *testing.T) {
 		t.Errorf("sum %d, ids %v", sum, ids)
 	}
 }
+
+// The placement of a cost IBKR dates by day alone (ADR 0019, amended
+// 2026-12-04, "A cost dated by day alone"): the Flex reader stamps it at
+// 00:00 New York on its day, but IBKR posts it with that day's end-of-day
+// processing, so a book read during that day cannot hold it. Against a book
+// stamped at its reading time on the cost's day it counts after the book; a
+// book stamped at the close holds the rest of its day, the cost included.
+
+// dayAfterClose is the close of 5 March 2025, the New York day midnight
+// starts.
+var dayAfterClose = closeAt.Add(24 * time.Hour)
+
+// bookAt is iraBook stamped at asOf.
+func bookAt(asOf time.Time) *reconcile.Book {
+	b := iraBook()
+	b.AsOf = asOf
+	return b
+}
+
+// observedNextMorning is the reading of cash on the morning of 6 March.
+func observedNextMorning(cash float64) event.ReconciliationPayload {
+	o := observed(cash, held("SPY", 147), held("TLT", 20))
+	o.AsOf = morning.Add(24 * time.Hour)
+	return o
+}
+
+func TestADayOnlyCostCountsAfterAReadTimeBookOfItsDay(t *testing.T) {
+	// A post-close reading withheld for its drift, stamped when it was read,
+	// 20 minutes after the close: IBKR posts the day's interest that evening.
+	book := bookAt(dayAfterClose.Add(20 * time.Minute))
+	interest := []reconcile.Change{cost("I1", event.CostInterestReceived, 12.34, midnight)}
+	r := classify(t, book, interest, observedNextMorning(524.64))
+	if r.Classification != event.ReconciliationExplained {
+		t.Fatalf("got %s: %s", r.Classification, r.Detail)
+	}
+	if c := component(t, r, ""); !slices.Equal(c.Explanations, []string{"ibkr-flex:I1"}) {
+		t.Errorf("cash: %+v", c)
+	}
+	sum, ids, err := reconcile.TransfersIn(interest, book.AsOf, morning.Add(24*time.Hour), nil, "USD")
+	if err != nil || sum != 1234 || !slices.Equal(ids, []string{"ibkr-flex:I1"}) {
+		t.Errorf("a pending difference's window counts it too: sum %d, ids %v, err %v", sum, ids, err)
+	}
+}
+
+func TestADayOnlyCostCountsAfterAnApprovalStatedBookOfItsDay(t *testing.T) {
+	// The owner states the starting book at a 10:00 New York approval on the
+	// posting day: the book was read before the day's business.
+	book := bookAt(midnight.Add(10 * time.Hour))
+	r := classify(t, book, []reconcile.Change{cost("F1", event.CostFee, -2.5, midnight)}, observedNextMorning(509.8))
+	if r.Classification != event.ReconciliationExplained {
+		t.Fatalf("got %s: %s", r.Classification, r.Detail)
+	}
+}
+
+func TestADayOnlyCostIsInACloseStampedBookOfItsDay(t *testing.T) {
+	// Unchanged: the day's close holds the rest of its day.
+	book := bookAt(dayAfterClose)
+	interest := []reconcile.Change{cost("I1", event.CostInterestReceived, 12.34, midnight)}
+	r := classify(t, book, interest, observedNextMorning(512.3))
+	if r.Classification != event.ReconciliationMatched {
+		t.Fatalf("got %s: %s", r.Classification, r.Detail)
+	}
+	until, err := reconcile.HeldUntil(*book)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum, ids, err := reconcile.TransfersIn(interest, until, morning.Add(24*time.Hour), nil, "USD"); err != nil || sum != 0 || len(ids) != 0 {
+		t.Errorf("sum %d, ids %v, err %v", sum, ids, err)
+	}
+}
+
+func TestOnlyADayOnlyCostOfTheBooksOwnDayIsPlacedAfterIt(t *testing.T) {
+	// A cost IBKR timed before the read-time book, and a day-only cost of
+	// the day before, are in the book as before; so is a transfer dated by
+	// day alone, which the Flex reader places itself.
+	book := bookAt(dayAfterClose.Add(20 * time.Minute))
+	changes := []reconcile.Change{
+		cost("I2", event.CostInterestReceived, 12.34, midnight.Add(9*time.Hour)),
+		cost("I3", event.CostInterestReceived, 12.34, midnight.Add(-24*time.Hour)),
+		transfer("T1", 100, midnight),
+	}
+	r := classify(t, book, changes, observedNextMorning(512.3))
+	if r.Classification != event.ReconciliationMatched {
+		t.Fatalf("got %s: %s", r.Classification, r.Detail)
+	}
+}

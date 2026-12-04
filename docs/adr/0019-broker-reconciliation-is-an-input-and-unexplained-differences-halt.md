@@ -1510,3 +1510,57 @@ delivered), with the transfers, before it applies its bound, so its
 A journal holding a cost input reconciles differently from one that cannot
 read it, and 1.32.0 refuses the input, so the target-weight rules version
 moves to 1.33.0 (ADR 0016).
+
+### A cost dated by day alone (2026-12-04, a note to this amendment)
+
+**Evidence.** IBKR dates broker interest and most fees by day alone, with no
+time, and the Flex reader stamps such a posting at 00:00 New York on its day.
+The window above treats anything stamped before the moment a book holds
+transfers until as already in the book. A close's book holds the rest of its
+day, so a cost of the close's day is rightly in it. But a book stamped at its
+reading time during the day, a post-close reading withheld because its drift
+exceeded the bound, or the starting book the owner states at an approval, was
+read, as far as the evidence of 2026-12-04 shows, before IBKR's end-of-day
+processing posted that day's interest (an inference, like the reader's New
+York dating, not yet checked against a live statement), and yet
+the cost, stamped at midnight, fell before it: it was skipped, and the next
+reading found it as an unexplained cash increase: against the engine's book
+(a withheld post-close reading) a false Degraded once the reader covered the
+day; against a starting book, which only the adapter's bounded check after
+the close compares with, false cash drift, or a halt beyond the bound.
+
+**Decision.** A cost stamped at a New York midnight, the reader's stamp for a
+posting dated by day alone, counts in a window from the start of the New York
+day of the moment the book holds transfers until, not from that moment
+itself. So:
+
+- against a book stamped at its reading time on the cost's day, the cost
+  counts after the book, whatever the time of the reading (IBKR posts the
+  day's interest and fees after any reading during that day);
+- against a book stamped at that day's close, nothing changes: the close's
+  book holds the rest of its day, the window starts at the next midnight, and
+  the cost is in the book;
+- a cost IBKR timed, a cost dated by day alone on an earlier day, and every
+  transfer keep the window as before. A transfer dated by day alone is placed
+  by the reader itself against the approval (ADR 0027, amended 2026-10-18), which
+  this note does not change.
+
+The engine's reconciliation and pending cash reads, and the IBKR adapter's
+cash check after the close, apply the same placement, so they still agree.
+The rule fails closed: a cost IBKR timed at exactly midnight, which the
+stamp cannot tell from one dated by day alone, would count after a same-day
+reading-time book that already holds it, a false difference, never a missed
+one. An approval stated after IBKR's end-of-day processing could likewise
+already hold the day's interest. The engine never holds an approval's book
+(it holds only account snapshots); the adapter's bounded check after the
+close compares against it, so within that bound the difference is recorded as
+cash drift and the close's reading is adopted, and beyond it the reading is
+withheld and the engine, with no book, halts. Either way it shows, never
+hides. The window's other end is unchanged: a cost dated by day alone on the
+reading's own day would also fall inside a reading taken that day. The reader
+never records it before that day ends (the saved statement query ends the
+day before, or the last business day), so
+this cannot arise today, and would fail closed if it did.
+
+A journal holding such a cost against such a book reconciles differently
+under 1.33.0, so the target-weight rules version moves to 1.34.0 (ADR 0016).
