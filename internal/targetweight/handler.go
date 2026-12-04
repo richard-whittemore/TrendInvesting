@@ -314,7 +314,16 @@ import (
 //     fill's (ADR 0019, amended 2026-12-02; reconcile.OrderFillChanges). A journal holding an order
 //     whose fills' sub-cent commissions round differently fill by fill
 //     reconciles differently under 1.31.0. The budget is unchanged.
-const RulesVersion = "1.32.0"
+//   - 1.33.0 reads the Flex reader's costs (account.cost version 1: broker
+//     interest, fees and commission adjustments), which the engine delivers
+//     from the instance's costs ledger, and a reconciliation applies each
+//     to the expected cash as it does a transfer, at its latest
+//     restatement, leaving out one dated before the book and a commission
+//     that is a journalled fill's own; a pending cash difference is settled
+//     by the transfers and costs recorded since (ADR 0019, amended
+//     2026-12-04). 1.32.0 refuses the input, so a journal holding one
+//     cannot replay under it.
+const RulesVersion = "1.33.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -382,10 +391,11 @@ type Options struct {
 //     an order it never sent because its session was over, or the owner's,
 //     for one it can never send, which ends the order with nothing filled,
 //     so the watched order is re-planned as unfilled (applyRetired);
-//   - at any time after the configuration: account.cash-movement version 2
-//     and account.flex-status, the Flex reader's journalled transfers and its
-//     status, which a reconciliation's cash is bridged by and judged against
-//     (ADR 0019, amended 2026-10-21); market.corporate-action, which a
+//   - at any time after the configuration: account.cash-movement version 2,
+//     account.cost version 1 and account.flex-status, the Flex reader's
+//     journalled transfers, its costs and its status, which a
+//     reconciliation's cash is bridged by and judged against (ADR 0019,
+//     amended 2026-10-21 and 2026-12-04); market.corporate-action, which a
 //     reconciliation's book is bridged by; account.reconciliation, which
 //     classifies IBKR's positions and cash against the latest account
 //     snapshot and every fill and corporate action since it, and degrades or
@@ -601,6 +611,8 @@ func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope,
 		return nil, h.applyCorporateAction(in)
 	case event.CashMovementEventType:
 		return nil, h.applyCashMovement(in)
+	case event.CostEventType:
+		return nil, h.applyCost(in)
 	case event.FlexStatusEventType:
 		return nil, h.applyFlexStatus(in)
 	case event.AlertAcknowledgedEventType:
@@ -1339,6 +1351,26 @@ func (h *Handler) applyCashMovement(in event.Envelope) error {
 		return err
 	}
 	if err := h.gate.ObserveCashMovement(in.ID, p); err != nil {
+		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
+	}
+	return nil
+}
+
+// applyCost records a commission, fee or broker-interest posting the Flex
+// reader journalled, account.cost version 1, as a change a reconciliation's
+// cash is bridged by (risklimit.Gate.ObserveCost): its record ID is the
+// costs ledger's, a restatement's included, and only a restatement may
+// state an amount of 0, a reversal (event.CostPayload.ValidateRecord). It
+// changes no target or order (ADR 0019, amended 2026-12-04).
+func (h *Handler) applyCost(in event.Envelope) error {
+	if in.SchemaVersion != event.CostSchemaVersion {
+		return fmt.Errorf("targetweight: %s schema version %d is not the version %d this build reads (ADR 0015)", in.Type, in.SchemaVersion, event.CostSchemaVersion)
+	}
+	var p event.CostPayload
+	if err := json.Unmarshal(in.Payload, &p); err != nil {
+		return fmt.Errorf("targetweight: decode %s %s: %w", in.Type, in.ID, err)
+	}
+	if err := h.gate.ObserveCost(in.ID, p); err != nil {
 		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
 	return nil

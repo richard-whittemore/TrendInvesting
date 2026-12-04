@@ -1433,3 +1433,70 @@ results journalled under the earlier rule stay as evidence. A journal
 holding an order whose fills round differently fill by fill reconciles
 differently, so the target-weight rules version moves to 1.32.0 (ADR 0016).
 The IRA's buy budget is unchanged (ADR 0026, amendment of 2026-12-02).
+
+## Amendment (2026-12-04): the costs the Flex reader records explain cash
+
+**Evidence.** IBKR credits a cash account's broker interest once a month.
+On 2026-12-04 the Traditional IRA's paper account showed the month's
+interest credit, posted the day before, as a cash increase the book did not
+hold. The Flex reader had recorded it in its costs ledger
+(`interest-received`), and the morning reconciliation classified the
+increase pending-cash-read. But a pending cash read was settled only by
+transfers (amendment of 2026-10-21), and the engine never read the costs
+ledger, so the increase would have become unexplained, and the account
+Degraded on cash, once the reader covered the day: every month, on every
+account whose book carries cash.
+
+**Decision.** A cost the Flex reader journals (broker interest paid or
+received, a fee, a commission adjustment: `account.cost`, version 1)
+explains a cash difference to the cent, exactly as a transfer does. It
+takes the transfers' path, with no parallel mechanism:
+
+- **Delivery.** The engine reads the costs ledger beside the cash ledger
+  (`costs.jsonl`) and journals each line not yet journalled in the run as
+  an input, after the cash ledger's records and before the reader's status,
+  each restatement as its own input under the reader's ID for it. A costs
+  ledger with a line not as the reader writes it is refused whole, on its
+  own, and said once; a refused costs ledger stops no transfer being
+  delivered. The reader now writes its cash status after its costs, so a
+  status saying a day is read, which the engine reads before both ledgers,
+  is never journalled without that day's costs.
+- **Sign.** The amount counts as IBKR states it: money in positive, money
+  out negative, whatever the kind. Interest received adds to the expected
+  cash; interest paid, a fee or a commission charged takes from it; a
+  refund adds.
+- **Window.** A cost is applied to the expected cash alone, dated and
+  windowed as a transfer: from the moment the book holds transfers until
+  (a close's book holds the rest of its New York day) and before the
+  observation. A cost dated before that moment is already in the book's
+  cash and is not counted.
+- **Restatements.** A cost IBKR restates counts at its latest value; a
+  restatement to nothing is a reversal and counts as nothing. A pending
+  difference that counted a cost at an earlier value is moved by the
+  difference when the cost is restated.
+- **Commissions.** A commission posting whose transaction ID is a
+  journalled fill's execution ID, or a correction of the same execution, is
+  that fill's own commission, which the fill already books (amendment of
+  2026-12-02), and is not counted again: the reporter's rule for its cost
+  totals. The reader's documented assumption stands, that Cash Transactions
+  holds only commission adjustments under IBKR's own numeric IDs; an
+  adjustment under a numeric ID is counted on top of the fill's commission,
+  as the reporter counts it, until the first live statement is checked.
+- **Pending cash reads.** A pending difference is settled by the transfers
+  and costs journalled in its window since: explained to the cent, it is
+  settled explained; a remainder still goes unexplained, Degraded on cash,
+  once the reader covers its day or more than two sessions have closed.
+
+What does not change: anything a cost does not explain is a difference
+exactly as before; a cost in a currency other than the book's is
+unverifiable, as a transfer is; a cost moves no holding and ends no close
+snapshot's standing; a dividend the journal has not recorded remains a
+difference (the reader parses dividends but does not write them). The IBKR
+adapter's cash check after the close subtracts the same costs, at their
+latest value and without a fill's own commission, with the transfers,
+before it applies its bound, so its `cash_drift` and `unexplained_cash`
+agree with the engine.
+
+A journal holding a cost input reconciles differently from one that cannot
+read it, and 1.32.0 refuses the input, so the target-weight rules version
+moves to 1.33.0 (ADR 0016).

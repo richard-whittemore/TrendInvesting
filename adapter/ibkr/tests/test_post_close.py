@@ -274,6 +274,61 @@ class PostCloseTests(unittest.TestCase):
         why = self.assert_stamped_at_read_time("Flex ledger")
         self.assertIn("line 2", why)
 
+    # -- a cost the Flex reader journalled (ADR 0019, amended 2026-12-04) --
+    def journal_cost(self, transaction_id, kind, amount, as_of, restatement=0):
+        """A commission, fee or broker-interest posting in the costs ledger beside the instance's Flex ledger, as the
+        reader writes it (amount as IBKR states it: money in positive); restatement n is its nth restatement."""
+        self.ledger = str(Path(self.dir.name) / "cash-movements.jsonl")
+        Path(self.ledger).touch()
+        record = {"event_time": as_of, "id": "ibkr-flex:" + transaction_id, "schema_version": 1, "source": "ibkr-flex",
+                  "type": "account.cost", "payload": {"amount": amount, "as_of": as_of, "currency": "USD",
+                                                      "kind": kind, "transaction_id": transaction_id}}
+        if restatement:
+            record["id"] += ":restated:{}".format(restatement)
+            record["note"] = "restated: was an earlier value"
+        with open(str(Path(self.dir.name) / "costs.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, sort_keys=True) + "\n")
+
+    def test_a_journalled_interest_credit_is_subtracted_like_a_transfer(self):
+        # A month's interest, 12.50, credited on FRIDAY's session day: the reader has it, so nothing drifts.
+        self.journal_cost("C1", "interest-received", 12.5, "2027-01-14T05:00:00Z")
+        self.two_closes(lambda loop: self.cash("100012.50"))
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["cash_drift"], broker["unexplained_cash"]), (CLOSE, 0, 0),
+                         broker["not_as_of_close"])
+
+    def test_a_restated_cost_counts_at_its_latest_value_and_a_fee_subtracts(self):
+        self.journal_cost("C1", "interest-received", 10.0, "2027-01-14T05:00:00Z")
+        self.journal_cost("C1", "interest-received", 12.5, "2027-01-14T05:00:00Z", restatement=1)
+        self.journal_cost("C2", "fee", -2.5, "2027-01-14T05:00:00Z")
+        self.two_closes(lambda loop: self.cash("100010.00"))
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["cash_drift"], broker["unexplained_cash"]), (0, 0), broker["not_as_of_close"])
+
+    def test_a_commission_posting_that_is_a_fills_own_is_not_subtracted_again(self):
+        self.journal_cost("0001f4e8.t.01.01", "commission", -1.0, "2027-01-14T15:00:00Z")
+
+        def filled(loop):
+            payload = {"account_id": ACCOUNT, "client_order_id": "tw-synthetic", "fill_id": "0001f4e8.t.01.01",
+                       "instrument_id": "SPY", "side": "buy", "quantity": 9, "price": 401.25, "commission": 1.0,
+                       "filled_at": "2027-01-14T15:00:00Z"}
+            loop.submit(FILL_TYPE, 1, payload, payload["filled_at"])
+            self.fake.positions = [(ACCOUNT, contract(), Decimal("156"), 312.5)]
+            self.cash("96387.75")
+        self.two_closes(filled)
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["cash_drift"]), (CLOSE, 0), broker["not_as_of_close"])
+
+    def test_a_costs_ledger_that_cannot_be_read_fails_the_cash_check(self):
+        self.journal_cost("C1", "interest-received", 12.5, "2027-01-14T05:00:00Z")
+
+        def broken(loop):
+            with open(str(Path(self.dir.name) / "costs.jsonl"), "a", encoding="utf-8") as f:
+                f.write("not a record\n")
+        self.two_closes(broken)
+        why = self.assert_stamped_at_read_time("costs ledger")
+        self.assertIn("line 2", why)
+
     def test_the_unexplained_cash_adds_up_the_drift_since_the_owners_book(self):
         # The owner's starting cash, 99,990, is the last cash explained: the
         # engine compares no cash against a Boost book. THURSDAY's reading

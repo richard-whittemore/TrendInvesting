@@ -45,7 +45,9 @@ read from IBKR"). One reading:
    journal also holds it as the commission of a fill: the reader cannot see
    the journal, so the reporter takes a commission whose transaction ID is a
    journalled fill's execution ID out of the total (internal/report,
-   Costs). Cash Transactions is expected to hold only "Commission
+   Costs), and the engine's reconciliation and the adapter's cash check
+   leave it out of the cash (internal/reconcile; loop._transfers). Cash
+   Transactions is expected to hold only "Commission
    Adjustments" under IBKR's numeric transaction IDs, the per-trade
    commissions being on the fills (dotted execution IDs); that the two never
    meet otherwise is an assumption until the first live statement is checked
@@ -54,8 +56,12 @@ read from IBKR"). One reading:
    and kept on the Statement, but not written; a type KINDS does not know is
    counted in the status file (unknown_types) and said.
 
-   The costs are read in their own step, after the cash ledger, its period
-   and its status are written (_read_costs_once), so a cost IBKR restates, a
+   The costs are read in their own step, after the cash ledger and its
+   period are written and before the cash status is (_read_costs_once): the
+   engine reads the status before both ledgers and delivers the costs to a
+   target-weight run, where they explain the cash they moved as a transfer
+   does (ADR 0019, amended 2026-12-04), so a status saying "read" is never
+   delivered with a day's costs missing. A cost IBKR restates, a
    costs line not as written or a costs status that cannot be written sets
    aside the costs alone and never stops a transfer being recorded: a pending
    cash read becomes Degraded (ADR 0019, amended 2026-10-21) while
@@ -1509,16 +1515,18 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
                     status["ambiguous"] = sorted(refused.ids)
                 say("flex: set aside: " + status["reason"])
                 ok = False
-            _write_whole(status_path, json.dumps(status, sort_keys=True) + "\n")
-            # The costs after the cash ledger, its period and its status are final, and in their own step, so a cost
-            # IBKR restates, a costs line not as written or a costs status that cannot be written never stops a
-            # transfer being recorded (ADR 0019: a pending cash read becomes Degraded).
+            # The costs after the cash ledger and its period are final, and in their own step, so a cost IBKR
+            # restates, a costs line not as written or a costs status that cannot be written never stops a transfer
+            # being recorded (ADR 0019: a pending cash read becomes Degraded). The cash status is written after
+            # them: the engine reads it before both ledgers, so a status saying "read" is never delivered with a
+            # day's costs missing (ADR 0019, amended 2026-12-04).
             costs_status = _read_costs_once(statement, approved_at, status, costs_file, now, say, token, account_id)
             try:
                 _write_whole(costs_file + STATUS_SUFFIX, json.dumps(costs_status, sort_keys=True) + "\n")
             except OSError as unwritten:
                 say("flex: the costs status cannot be written: " + str(unwritten))
                 ok = False
+            _write_whole(status_path, json.dumps(status, sort_keys=True) + "\n")
             if held:
                 proof = _read_executions_once(status, trades_query_id, token, account_id, get, sleep, now, say, pacer,
                                               credentials)

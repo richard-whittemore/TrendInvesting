@@ -1164,9 +1164,12 @@ class ReadOnceTests(ReadOnceHarness):
         self.costs_ledger.write_bytes(b"\xff\xfe\n")
         self.assert_costs_set_aside(fixture("statement.xml"), "UTF-8")
 
-    def test_the_costs_status_says_running_once_the_cash_reading_is_final(self):
+    def test_the_costs_status_says_running_once_the_cash_ledger_is_final(self):
         # A costs step stopped part way leaves "running" in the costs status, never the previous "read"; it is
-        # written only after the cash ledger, its period and its status, so it can never stop them.
+        # written only after the cash ledger and its period, so it can never stop them. The cash status still says
+        # "running" then: it says "read" only once the costs are written, so the engine, which reads the status
+        # before both ledgers, never takes a day as covered whose costs it has not been given (ADR 0019, amended
+        # 2026-12-04).
         self.read(FakeFlex())
         seen = []
         read_costs = flex.read_costs
@@ -1178,8 +1181,8 @@ class ReadOnceTests(ReadOnceHarness):
             self.read(FakeFlex(), now=datetime(2027, 1, 17, 2, 30, tzinfo=timezone.utc))
         costs, cash = seen[0]
         self.assertEqual((costs["state"], costs["checked_at"]), ("running", "2027-01-17T02:30:00Z"))
-        self.assertEqual((cash["state"], cash["checked_at"]), ("read", "2027-01-17T02:30:00Z"))
-        self.assertEqual(self.costs_status()["state"], "read")
+        self.assertEqual((cash["state"], cash["checked_at"]), ("running", "2027-01-17T02:30:00Z"))
+        self.assertEqual((self.costs_status()["state"], self.status()["state"]), ("read", "read"))
 
     def test_a_reading_set_aside_before_its_statement_sets_aside_the_costs_too(self):
         self.assertFalse(self.read(FakeFlex(send="send_expired.xml")))

@@ -263,3 +263,110 @@ func TestAStatusIsNeverNewerThanTheLedgerItIsDeliveredWith(t *testing.T) {
 		t.Fatalf("both are delivered: status %q, transfers %v", covered, transfers)
 	}
 }
+
+// costRecord is a costs ledger line as the Flex reader writes it: synthetic
+// broker interest, IBKR's transaction id, on a made-up day; with restated,
+// its first restatement, to 12.0.
+func costRecord(id string, restated bool) string {
+	recordID, amount, note := "ibkr-flex:"+id, "12.34", ""
+	if restated {
+		recordID, amount, note = recordID+":restated:1", "12.0", `"note": "restated: was interest-received 12.34 USD on 2026-06-02T04:00:00Z, now interest-received 12.0 USD on 2026-06-02T04:00:00Z", `
+	}
+	return `{"event_time": "2026-06-02T04:00:00Z", "id": "` + recordID + `", ` + note + `"payload": {"amount": ` + amount + `, "as_of": "2026-06-02T04:00:00Z", "currency": "USD", "kind": "interest-received", "transaction_id": "` + id + `"}, "schema_version": 1, "source": "ibkr-flex", "type": "account.cost"}` + "\n"
+}
+
+func TestTheCostsAreDeliveredAfterTheTransfersAndBeforeTheStatus(t *testing.T) {
+	logPath, ledgerPath := instanceDirs(t, "trad-ira")
+	costsPath := filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl")
+	writeFile(t, ledgerPath, ledgerRecord("T1"))
+	writeFile(t, costsPath, costRecord("C1", false)+costRecord("C1", true))
+	writeFile(t, ledgerPath+".status.json", readStatus)
+	decide, recorder := flexWiring(t, logPath, ledgerPath, nil, &bytes.Buffer{})
+	if reply, err := decide(adapterInput(t, "adapter:1", 2, flexHash)); err != nil || reply.Sequence != 6 {
+		t.Fatalf("reply at %d, %v; want the adapter's input at 6", reply.Sequence, err)
+	}
+	ids := inputIDs(recorder)
+	if len(ids) != 6 || ids[1] != "ibkr-flex:T1" || ids[2] != "ibkr-flex:C1" || ids[3] != "ibkr-flex:C1:restated:1" || !strings.HasPrefix(ids[4], "ibkr-flex-status:") {
+		t.Fatalf("inputs %v", ids)
+	}
+	cost := recorder.Entries()[3].Envelope
+	if cost.Type != event.CostEventType || cost.SchemaVersion != event.CostSchemaVersion || cost.Source != event.FlexSource {
+		t.Errorf("the cost's envelope: %+v", cost)
+	}
+	var p event.CostPayload
+	if err := json.Unmarshal(cost.Payload, &p); err != nil || p.Amount != 12 || p.Kind != event.CostInterestReceived || p.TransactionID != "C1" {
+		t.Errorf("payload %+v, %v", p, err)
+	}
+	// Resumed, nothing is delivered twice.
+	recovery := recoverFile(t, logPath)
+	resumed, again := flexWiring(t, filepath.Join(filepath.Dir(logPath), "run-2.log"), ledgerPath, &recovery, &bytes.Buffer{})
+	if _, err := resumed(adapterInput(t, "adapter:2", 7, flexHash)); err != nil {
+		t.Fatal(err)
+	}
+	if ids := inputIDs(again); len(ids) != 7 {
+		t.Errorf("a resumed run delivers nothing it holds: %v", ids)
+	}
+}
+
+func TestACostsLineNotAsTheReaderWritesItDeliversNoCostButTheTransfers(t *testing.T) {
+	logPath, ledgerPath := instanceDirs(t, "trad-ira")
+	writeFile(t, ledgerPath, ledgerRecord("T1"))
+	writeFile(t, filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl"), costRecord("C1", false)+"not a record\n")
+	out := &bytes.Buffer{}
+	decide, recorder := flexWiring(t, logPath, ledgerPath, nil, out)
+	if _, err := decide(adapterInput(t, "adapter:1", 2, flexHash)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decide(adapterInput(t, "adapter:2", 4, flexHash)); err != nil {
+		t.Fatal(err)
+	}
+	ids := inputIDs(recorder)
+	if len(ids) != 4 || ids[1] != "ibkr-flex:T1" {
+		t.Errorf("the transfer alone is delivered: %v", ids)
+	}
+	if got := strings.Count(out.String(), "costs ledger line 2"); got != 1 {
+		t.Errorf("the refusal is said once, naming the line: %q", out.String())
+	}
+}
+
+func TestAStatusIsNeverNewerThanTheCostsItIsDeliveredWith(t *testing.T) {
+	// The reader writes its costs before the status saying "read"
+	// (adapter/ibkr/flex.py, read_once). The engine reads the status first
+	// and the costs ledger after it, so a reading that finishes between the
+	// two reads can only add costs, never deliver a status covering a day
+	// whose costs the delivery lacked (ADR 0019, amended 2026-12-04).
+	logPath, ledgerPath := instanceDirs(t, "trad-ira")
+	costsPath := filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl")
+	writeFile(t, ledgerPath+".status.json", strings.Replace(readStatus, "20260601", "20260531", 1))
+	l, err := openFlexLedger(options{logPath: logPath, cashLedger: ledgerPath, mode: modePaper}, composition{accountID: "joint", strategyVersion: "test", configurationHash: flexHash}, nil, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := false
+	l.readFile = func(path string) ([]byte, error) {
+		raw, err := os.ReadFile(path) // #nosec G304 -- the test's own temporary files.
+		if !finished {
+			finished = true
+			writeFile(t, costsPath, costRecord("C1", false))
+			writeFile(t, ledgerPath+".status.json", readStatus)
+		}
+		return raw, err
+	}
+	var covered string
+	var costs []string
+	for _, e := range l.pending() {
+		switch e.Type {
+		case event.FlexStatusEventType:
+			var p event.FlexStatusPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			covered = p.CoveredTo
+		case event.CostEventType:
+			costs = append(costs, e.ID)
+		}
+	}
+	if covered != "20260531" || len(costs) != 1 {
+		t.Fatalf("the earlier status with the cost written after it: status %q, costs %v", covered, costs)
+	}
+}
