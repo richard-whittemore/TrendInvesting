@@ -8,7 +8,7 @@ import (
 )
 
 // A session closing before the run's declared start only warms the
-// indicators (docs/manual/alerts-and-dashboard.md, "The daily summary"): the
+// indicators (docs/manual/alerts-and-dashboard.md, "Which days get a summary"): the
 // start is the configuration input's own time, so the log alone says it.
 func TestOnlySessionsAtOrAfterTheRunsStartAreSummarised(t *testing.T) {
 	s := newStream(t)

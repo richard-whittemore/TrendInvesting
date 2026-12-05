@@ -132,7 +132,7 @@ func dateOf(t time.Time) string { return t.UTC().Format(time.DateOnly) }
 
 // LastDate returns the UTC date of the journal's latest event: the day the
 // dashboard shows. The reporter's daily summary waits for a closed session
-// instead (ClosedSessionDate), since it is sent once per day.
+// instead (TradingSessionDate), since it is sent once per day.
 func LastDate(envelopes []event.Envelope) (string, error) {
 	var latest time.Time
 	for _, e := range envelopes {
