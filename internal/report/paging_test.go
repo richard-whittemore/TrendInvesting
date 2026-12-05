@@ -184,7 +184,11 @@ func TestIBKRScheduleShippedExample(t *testing.T) {
 
 func TestIBKRResetNoticeExplainsRefusal(t *testing.T) {
 	a := GatewayResetWaitAlert("synthetic", time.Time{}, "synthetic evidence")
-	if strings.Contains(a.Body, "not a password failure") || !strings.Contains(a.Body, "refusal after 01:00 ET pages") {
+	// The page after a reset wait is triggered by the clock, not by a fresh
+	// refusal: the grace counts from 01:00 ET (server.md, "The Gateway is
+	// logged out").
+	if strings.Contains(a.Body, "not a password failure") || strings.Contains(a.Body, "refusal after 01:00") ||
+		!strings.Contains(a.Body, "if no login has completed by 01:10 ET") {
 		t.Fatal(a.Body)
 	}
 }
