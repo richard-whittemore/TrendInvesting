@@ -1368,19 +1368,43 @@ written while the reporter is reading the journals. In practice:
 The reporter's own records are treated the same way. If the time it saved as
 the start of an open outage is ahead of the clock, it counts the outage from
 now instead and says so in its output ("the outage's stored start ... was
-ahead of the clock"), so the page still comes ten minutes after the first check
-following the step (up to five minutes later), and
-a real login after the step resolves it. If the point up to which it has
+ahead of the clock (the clock stepped back by at least ...)", with how far it
+was ahead, so a correction of under a second reads as one), so the page still
+comes ten minutes after the first check following the step (up to five
+minutes later), and a real login after the step resolves it. Grace already
+counted before the step is not kept: an outage that was five minutes from its
+page waits the full ten minutes again from the first check after the step
+(plus `TI_ESCALATE_AFTER` when that is a delay). The saved start is also the
+line that decides which logins count as recovery, so moving it earlier to keep
+that grace could let a login from before the outage close it, a missed page;
+a page up to ten minutes later is the lesser risk.
+
+If an outage was already paged, the times it was sent to each channel (ntfy,
+Pushover) are moved back to now in the same way, with a note saying how far
+they were ahead. The hourly reminder then comes at most an hour after the
+first check following the step. Without this, a page sent at 18:10 before the
+clock stepped from 18:20 back to 17:25 would not be repeated until the clock
+read 19:10, nearly an hour late.
+
+If the point up to which the reporter has
 noticed "Existing session detected" lines is ahead of the clock, it moves that
 point back to now, so a real dialog after the step is noticed; the dialog from
 before the step may then be noticed a second time, which is the safe side.
 
-So a clock step can delay the end of a page, never the page itself. To clear
+So a clock step can delay the end of a page, and delays the page itself by
+at most the grace it had already counted (ten minutes, plus
+`TI_ESCALATE_AFTER` when that is a delay); a reminder is never later than an
+hour after the first check following the step. To clear
 it sooner, correct the clock (see "The clock", above); the next real login or
 restored link resolves it. A line dated far in the future (a wildly wrong
 clock) keeps the page open even after the clock is corrected, until the clock
 reaches its date or the line rotates out of the journal: the reporter reads
 the last 14 days, and a line dated in the future always falls inside them.
+
+If two reporters check the same Gateway at once (only when one is run by hand
+with the same `-gateway-state` as the timer's), the second skips its check and
+says so in its output ("check skipped: another reporter holds the lock"); the
+next firing, five minutes later, checks again.
 
 Install the non-secret policy for **both** the timer and the unit-failure hook:
 
