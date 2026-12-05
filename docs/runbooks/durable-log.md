@@ -14,24 +14,34 @@ version, which includes the build (ADR 0016), so a new build cannot reproduce
 the old log's bytes, and `engine -resume` refuses it with an error naming this
 procedure. An upgrade is always a new run.
 
-1. **Wait for the end of a session.** Do not upgrade with a session in
+1. **Shadow-replay the new build first, with the old engine still
+   running.** On the Mac mini, copy the account's logs off the server
+   read-only (finished runs' logs never change; the running one's copy is
+   replayed up to its last commit), build the release's commit with `make
+   engine`, and run `bin/ti-engine shadow-replay <copied logs folder>` with
+   the release's declarations, if it has any (`-expected <file>`). Go on only
+   on **PASS**: every recorded session decided exactly as production did, or
+   differing only as declared in advance. On **FAIL**, stop here and leave
+   the old engine running ([shadow replay](../manual/shadow-replay.md), "At
+   a fresh-run approval").
+2. **Wait for the end of a session.** Do not upgrade with a session in
    progress or an order working that the old engine placed and has not seen
    settle.
-2. **Stop the old engine** with SIGINT or SIGTERM, so it writes its journal.
-3. **Keep the old durable log and journal.** They are recorded evidence and
+3. **Stop the old engine** with SIGINT or SIGTERM, so it writes its journal.
+4. **Keep the old durable log and journal.** They are recorded evidence and
    are never edited or deleted (ADR 0018).
-4. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs.
-5. **Reconcile.** Start the new run from a reconciled baseline under ADR 0019's
+5. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs.
+6. **Reconcile.** Start the new run from a reconciled baseline under ADR 0019's
    recovery procedure (`reconciliation.md`, *Recover*): the broker's positions,
    cash and open orders are compared and the baseline is journalled before any
    trading decision.
-6. **Approve the fresh run** as described in “Start a fresh run after an earlier one” below, then **start a fresh run** with `-mode` as before, a new `-log` path, and no
+7. **Approve the fresh run** as described in “Start a fresh run after an earlier one” below, then **start a fresh run** with `-mode` as before, a new `-log` path, and no
    `-resume`. The new log begins with its own configuration input.
-7. **Check** the new run's first session against the broker before leaving it
+8. **Check** the new run's first session against the broker before leaving it
    unattended.
 
 If `-resume` is refused with "does not resume across builds", you are at step
-1. If it is refused for a different configuration, that is not an upgrade:
+2 (after the shadow replay of step 1). If it is refused for a different configuration, that is not an upgrade:
 resume with the `-config` and `-as-of` the logged run started with.
 
 ## Restarting an engine

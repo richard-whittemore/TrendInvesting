@@ -7,6 +7,11 @@
 // (cmd-is-composition-only, .golangci.yml; AGENTS.md rule 7).
 //
 //	engine -socket <path> -config <configuration.json> -out <journal.jsonl> -as-of <RFC3339> [-mode backtest|dry-run|paper|live] [-log <durable.log> [-resume <previous.log>]] [-approval <approval.json>] [-operator <inbox>] [-cash-ledger <cash-movements.jsonl>]
+//	engine shadow-replay [-expected <declarations.json>] [-repo <candidate tree>] <durable log or folder>...
+//
+// The second form re-decides copied durable logs with this build and
+// compares every decision with the one recorded (shadow.go;
+// docs/manual/shadow-replay.md).
 //
 // # Wire contract: the adapter's first input continues the engine's own
 //

@@ -92,13 +92,32 @@ func composeTurtle(path, build string, asOf time.Time) (composition, error) {
 }
 
 func composeTargetWeight(path string, raw []byte, build string, asOf time.Time) (composition, error) {
+	cfg, err := decodeTargetWeight(path, raw)
+	if err != nil {
+		return composition{}, err
+	}
+	cfg.DefaultCashBuffer()
+	return composeTargetWeightConfiguration(path, cfg, build, asOf)
+}
+
+// decodeTargetWeight decodes a target-weight configuration strictly: a
+// field this build does not know is refused, never ignored.
+func decodeTargetWeight(path string, raw []byte) (event.TargetWeightConfigurationPayload, error) {
 	var cfg event.TargetWeightConfigurationPayload
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&cfg); err != nil {
-		return composition{}, fmt.Errorf("engine: decode the target-weight configuration in %s: %w", path, err)
+		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("engine: decode the target-weight configuration in %s: %w", path, err)
 	}
-	cfg.DefaultCashBuffer()
+	return cfg, nil
+}
+
+// composeTargetWeightConfiguration composes the target-weight handler for a
+// decoded configuration: validated, then the handler, its run identity and
+// its configuration input. A configuration loaded from a file has had the
+// load-time defaults applied (composeTargetWeight); one read back from a
+// durable log keeps what it recorded (the shadow replay, shadow.go).
+func composeTargetWeightConfiguration(path string, cfg event.TargetWeightConfigurationPayload, build string, asOf time.Time) (composition, error) {
 	if err := cfg.Validate(); err != nil {
 		return composition{}, fmt.Errorf("engine: the configuration in %s is invalid: %w", path, err)
 	}
