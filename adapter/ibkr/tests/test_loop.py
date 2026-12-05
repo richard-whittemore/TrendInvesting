@@ -238,6 +238,23 @@ class LoopTests(unittest.TestCase):
         self.addCleanup(loop.close)
         return loop
 
+    def test_session_date_follows_the_injected_clock_when_today_is_not_given(self):
+        # One clock drives the loop, its sender and its relay: given only now, the session is now's New York date.
+        self.received = datetime(2026, 3, 2, 3, 30, tzinfo=timezone.utc)  # 22:30 on 1 March in New York
+        clock = self.clock = Clock()
+        loop = AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT),
+                           self.fake, self.engine, self.pending, self.engine_log, now=lambda: self.received,
+                           sleep=lambda seconds: None, monotonic=clock, poll=0, new_id=Ids())
+        self.addCleanup(loop.close)
+        loop.start()
+        self.assertEqual(loop._session(), date(2026, 3, 1))
+        self.assertEqual(loop.relay._today(), date(2026, 3, 1))
+        self.assertEqual(loop.relay._sender._today(), date(2026, 3, 1))
+        self.received = datetime(2026, 3, 2, 5, 30, tzinfo=timezone.utc)  # past midnight in New York
+        self.assertEqual(loop._session(), date(2026, 3, 2))
+        self.assertEqual(loop.relay._today(), date(2026, 3, 2))
+        self.assertEqual(loop.relay._sender._today(), date(2026, 3, 2))
+
     def test_incomplete_broker_orders_in_nightly_window_wait_and_reread(self):
         self.received = datetime(2026, 11, 18, 4, 55, tzinfo=timezone.utc)
         self.fake.end_open_orders = False

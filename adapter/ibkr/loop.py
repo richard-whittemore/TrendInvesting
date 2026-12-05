@@ -530,7 +530,7 @@ class AdapterLoop:
     pending_path is the relay's pending-input file; every other file of the
     adapter's sits beside it. engine_log_path is the engine's durable log
     (its -log file). now returns the adapter's receipt time with its zone;
-    today the session's New York date; new_id an input ID for an event type;
+    today the session's New York date (by default, now's); new_id an input ID for an event type;
     poll how long one step waits for a callback (seconds). streams, when
     given, is the folder holding each run's stream folder (delivery.py);
     without it no stream is delivered. cash_ledger, when given, is the
@@ -552,7 +552,9 @@ class AdapterLoop:
         self._pending_path = pending_path
         self._engine_log_path = engine_log_path
         self._now = now
-        self._today = today
+        # One clock drives the session's date too: from now at each use, so a run crossing New York's midnight
+        # dates its next order by the new day.
+        self._today = today or (lambda: self._now().astimezone(NEW_YORK).date())
         self._sleep = sleep
         self._monotonic = monotonic
         self._poll = poll
@@ -759,8 +761,8 @@ class AdapterLoop:
                         extra={"clock_observation": True})
 
     def _session(self):
-        """Today's session date (New York) as the loop was given it, or None for the relay's own default."""
-        return self._today() if self._today is not None else None
+        """Today's session date (New York): the loop's today, else the date of its clock."""
+        return self._today()
 
     def ready(self):
         """Whether the link is up and reconciled since it last connected or was restored."""
