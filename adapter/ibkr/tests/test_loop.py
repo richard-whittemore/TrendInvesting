@@ -39,7 +39,7 @@ from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInpu
                    read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
 import relay as relay_module
 from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
-from orders import BrokerOrdersIncomplete
+from orders import NEW_YORK, BrokerOrdersIncomplete
 
 TESTDATA = tests_dir / "testdata"
 SESSION = date(2026, 10, 16)
@@ -175,6 +175,43 @@ class WithholdsExecutionsEndAfterAReconnect(FakeTWS):
         self.ended_on_session = self.ended_on_session or self.end_executions
 
 
+class WithholdsEndsOnTheOrderDueRead(FakeTWS):
+    """IB Gateway, slow, holds back the end of IBKR's executions (or open orders) on the next withheld reads.
+
+    The rows go out as usual; only the end of the list is withheld, as after
+    the nightly Gateway reset. Nothing is withheld until the test arms it
+    (after the start's reconcile), so the first withheld read is the
+    relay's read for an order due; when only_on is given, a read is withheld
+    only while only_on() is true (the link reconciled: the relay's read).
+    last_read_ended says whether the latest read of the withheld list
+    ended, so an order placed on an incomplete read is caught.
+    """
+
+    def __init__(self, what="executions", only_on=None):
+        super().__init__()
+        self.what = what
+        self.only_on = only_on
+        self.withheld = 0
+        self.last_read_ended = True
+
+    def _withhold(self):
+        withhold = self.withheld > 0 and (self.only_on is None or self.only_on())
+        if withhold:
+            self.withheld -= 1
+        self.last_read_ended = not withhold
+        return withhold
+
+    def req_executions(self, req_id, account_id):
+        if self.what == "executions":
+            self.end_executions = not self._withhold()
+        super().req_executions(req_id, account_id)
+
+    def req_all_open_orders(self):
+        if self.what == "open-orders":
+            self.end_open_orders = not self._withhold()
+        super().req_all_open_orders()
+
+
 class Interposed:
     """The engine, with act() run once, inside the next exchange, before the reply returns."""
 
@@ -224,7 +261,7 @@ class LoopTests(unittest.TestCase):
         fake.summary = list(SUMMARY)
         return fake
 
-    def loop(self, fake=None, engine=None, engine_log=None, **overrides):
+    def loop(self, fake=None, engine=None, engine_log=None, today=None, **overrides):
         values = dict(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT)
         values.update(overrides)
         clock = self.clock = Clock()
@@ -233,8 +270,8 @@ class LoopTests(unittest.TestCase):
             clock.now += seconds
         loop = AdapterLoop(config(**values), fake or self.fake, engine or self.engine, self.pending,
                            engine_log or self.engine_log,
-                           now=lambda: self.received, today=lambda: RECEIVED.date(), sleep=sleep, monotonic=clock, poll=0,
-                           new_id=Ids())
+                           now=lambda: self.received, today=today or (lambda: RECEIVED.date()), sleep=sleep,
+                           monotonic=clock, poll=0, new_id=Ids())
         self.addCleanup(loop.close)
         return loop
 
@@ -954,6 +991,158 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(fake.called("connect")), 2)
         self.assertEqual(len(fake.placed), 1)
         self.assertIsNone(PendingInput(self.pending).load())
+
+    def order_due_read(self, what="executions", withheld=1, only_on_reconciled=False, today=None):
+        """A started loop whose next withheld reads of IBKR's what (the relay's, for the order due) do not end."""
+        holder = {}
+        fake = WithholdsEndsOnTheOrderDueRead(what, (lambda: holder["loop"].ready()) if only_on_reconciled else None)
+        fake.summary = list(SUMMARY)
+        loop = holder["loop"] = self.loop(fake, today=today)
+        loop.start()
+        self.assertTrue(loop.ready())
+
+        def place(order_id, contract_, order_):
+            self.assertTrue(fake.last_read_ended, "an order went out on an incomplete read of IBKR's " + what)
+            self.assertTrue(loop.ready(), "an order went out on a link not reconciled")
+            fake.accept(order_id, contract_, order_)
+        fake.on_place = place
+        fake.withheld = withheld
+        return fake, loop
+
+    def test_an_order_due_executions_read_that_does_not_end_once_is_reconciled_and_the_order_sent_once(self):
+        fake, loop = self.order_due_read()
+        self.session_closed(loop)
+        loop.step()
+        self.assertEqual(fake.placed, [])
+        self.assertEqual(fake.withheld, 0)
+        self.assertIsNotNone(PendingInput(self.pending).load(), "the input is held on disk")
+        self.assertTrue(loop.conn.needs_reconciliation, "the cut-off read leaves the link to be reconciled")
+        self.settle(loop)
+        self.assertTrue(loop.ready())
+        self.assertEqual(len(fake.called("connect")), 1, "a request-numbered executions read is read again on the "
+                                                         "same link")
+        self.assertEqual(len(fake.placed), 1, "the order due goes out once, after a complete read")
+        self.assertIsNone(PendingInput(self.pending).load())
+        self.assertEqual(PendingInput(self.pending).never_sent(), [], "the still-due order is not retired")
+        self.assertEqual(loop._reconcile_cutoffs, 0)
+
+    def test_an_order_due_open_order_read_that_does_not_end_once_reconnects_and_the_order_is_sent_once(self):
+        fake, loop = self.order_due_read("open-orders")
+        self.session_closed(loop)
+        self.settle(loop)
+        self.assertTrue(loop.ready())
+        self.assertEqual(fake.withheld, 0)
+        self.assertEqual(len(fake.called("connect")), 2, "an unended open-order list has no request number, so "
+                                                         "the link is made again")
+        self.assertEqual(len(fake.placed), 1, "the order due goes out once, after a complete read")
+        self.assertIsNone(PendingInput(self.pending).load())
+
+    def test_an_order_due_executions_read_and_two_reconciles_that_do_not_end_stop_the_adapter_with_nothing_sent(self):
+        fake, loop = self.order_due_read(withheld=RECONCILE_CUTOFFS)
+        self.session_closed(loop)
+        with self.assertRaises(ReconcileIncomplete) as raised:
+            self.settle(loop)
+        self.assertIn("missing executions", str(raised.exception))
+        self.assertIn("{} reconciles in a row".format(RECONCILE_CUTOFFS), str(raised.exception))
+        self.assertEqual(fake.withheld, 0)
+        self.assertFalse(loop.ready())
+        self.assertEqual(fake.placed, [])
+        self.assertIsNotNone(PendingInput(self.pending).load(), "the input stays on disk for the next start")
+
+    def test_an_order_due_read_that_does_not_end_in_the_nightly_window_waits_through_it_then_sends_once(self):
+        # 00:30 New York on Wednesday 18 November, inside the nightly window,
+        # which ends at 01:00 the same day: the order is for the session of the 18th.
+        self.received = datetime(2026, 11, 18, 5, 30, tzinfo=timezone.utc)
+        holder = {}
+        fake, loop = self.order_due_read(
+            today=lambda: (holder["loop"]._now() if holder else self.received).astimezone(NEW_YORK).date())
+        holder["loop"] = loop
+        start = self.clock.now
+        loop._now = lambda: self.received + timedelta(seconds=self.clock.now - start)
+        waits = []
+
+        def sleep(seconds):
+            waits.append(seconds)
+            self.assertFalse(fake.connected)
+            self.assertEqual(fake.placed, [])
+            self.clock.now += seconds
+        loop._sleep = sleep
+        loop.conn._sleep = sleep
+        loop.submit("market.session.closed", 1, {"period_end": "2026-11-17T21:00:00Z", "instrument_ids": ["SPY"]},
+                    "2026-11-17T21:00:00Z", input_id="session:1")
+        self.settle(loop)
+        self.assertEqual(len(waits), 1, "it waits once, through the window")
+        self.assertGreater(waits[0], 1700)
+        self.assertTrue(loop.ready())
+        self.assertEqual(len(fake.called("connect")), 2)
+        self.assertEqual(len(fake.placed), 1, "the order due goes out once, after a complete read")
+        self.assertEqual(PendingInput(self.pending).never_sent(), [], "the still-due order is not retired")
+        self.assertEqual(loop._reconcile_cutoffs, 0)
+
+    def left_awaiting_after_a_stop(self):
+        """An order input left awaiting its reply on disk: an order-due read that never ended stopped the adapter."""
+        fake, loop = self.order_due_read(withheld=RECONCILE_CUTOFFS)
+        self.session_closed(loop)
+        with self.assertRaises(ReconcileIncomplete):
+            self.settle(loop)
+        loop.close()
+        self.assertEqual(fake.placed, [])
+        self.assertIsNotNone(PendingInput(self.pending).load())
+
+    def restarted_with_a_withheld_order_due_read(self, withheld):
+        """A new start whose reconcile reads end, but whose next withheld reads for the order due (on a reconciled link) do not."""
+        holder = {}
+        fake = WithholdsEndsOnTheOrderDueRead(only_on=lambda: holder["loop"].ready())
+        fake.summary = list(SUMMARY)
+        loop = holder["loop"] = self.loop(fake)
+
+        def place(order_id, contract_, order_):
+            self.assertTrue(fake.last_read_ended, "an order went out on an incomplete read of IBKR's executions")
+            self.assertTrue(loop.ready(), "an order went out on a link not reconciled")
+            fake.accept(order_id, contract_, order_)
+        fake.on_place = place
+        fake.withheld = withheld
+        return fake, loop
+
+    def test_a_start_whose_read_for_the_order_left_awaiting_does_not_end_reconciles_and_sends_it_once(self):
+        self.left_awaiting_after_a_stop()
+        fake, loop = self.restarted_with_a_withheld_order_due_read(1)
+        loop.start()
+        self.assertEqual(fake.withheld, 0, "the start read IBKR for the order left awaiting")
+        self.assertEqual(fake.placed, [])
+        self.assertFalse(loop.ready(), "the cut-off read leaves the link to be reconciled")
+        self.assertIsNotNone(PendingInput(self.pending).load(), "the input is held on disk")
+        self.settle(loop)
+        self.assertTrue(loop.ready())
+        self.assertEqual(len(fake.placed), 1, "the order goes out once, after a complete read")
+        self.assertIsNone(PendingInput(self.pending).load())
+        self.assertEqual(PendingInput(self.pending).never_sent(), [], "the still-due order is not retired")
+        self.assertEqual(loop._reconcile_cutoffs, 0)
+
+    def test_a_start_whose_reads_for_the_order_left_awaiting_never_end_stops_after_three_in_a_row(self):
+        self.left_awaiting_after_a_stop()
+        fake, loop = self.restarted_with_a_withheld_order_due_read(RECONCILE_CUTOFFS)
+        loop.start()
+        with self.assertRaises(ReconcileIncomplete) as raised:
+            self.settle(loop)
+        self.assertIn("missing executions", str(raised.exception))
+        self.assertEqual(fake.withheld, 0)
+        self.assertEqual(fake.placed, [])
+        self.assertIsNotNone(PendingInput(self.pending).load(), "the input stays on disk for the next start")
+
+    def test_order_due_reads_that_never_end_between_complete_reconciles_stop_after_three_in_a_row(self):
+        # Each reconcile between them completes, but the order due is never
+        # read in full: the cut-offs still count in a row, or the adapter
+        # would reconcile and ask the engine again without end, sending
+        # nothing and telling no one (AGENTS.md: fail closed and tell a person).
+        fake, loop = self.order_due_read(withheld=RECONCILE_CUTOFFS, only_on_reconciled=True)
+        self.session_closed(loop)
+        with self.assertRaises(ReconcileIncomplete) as raised:
+            self.settle(loop)
+        self.assertIn("missing executions", str(raised.exception))
+        self.assertEqual(fake.withheld, 0)
+        self.assertEqual(fake.placed, [])
+        self.assertEqual(len(fake.called("connect")), 1)
 
     def test_the_engines_refusal_during_an_exchange_stops_the_adapter_and_keeps_the_input(self):
         class Refusing:
