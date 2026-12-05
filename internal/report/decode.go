@@ -132,7 +132,7 @@ func dateOf(t time.Time) string { return t.UTC().Format(time.DateOnly) }
 
 // LastDate returns the UTC date of the journal's latest event: the day the
 // dashboard shows. The reporter's daily summary waits for a closed session
-// instead (ClosedSessionDate), since it is sent once per day.
+// instead (TradingSessionDate), since it is sent once per day.
 func LastDate(envelopes []event.Envelope) (string, error) {
 	var latest time.Time
 	for _, e := range envelopes {
@@ -155,6 +155,42 @@ func ClosedSessionDate(envelopes []event.Envelope) (string, bool) {
 	var latest time.Time
 	for _, e := range envelopes {
 		if closesSession(e) && e.EventTime.After(latest) {
+			latest = e.EventTime
+		}
+	}
+	if latest.IsZero() {
+		return "", false
+	}
+	return dateOf(latest), true
+}
+
+// RunStart returns the run's declared start (the engine's -as-of): the time of
+// the earliest strategy configuration input in the log, which the engine
+// stamps with it (ADR 0012), so a replay reads it back from the log alone.
+// It is false when the log records no configuration.
+func RunStart(envelopes []event.Envelope) (time.Time, bool) {
+	var start time.Time
+	for _, e := range envelopes {
+		if e.Type != event.ConfigurationEventType && e.Type != event.TargetWeightConfigurationEventType {
+			continue
+		}
+		if start.IsZero() || e.EventTime.Before(start) {
+			start = e.EventTime
+		}
+	}
+	return start, !start.IsZero()
+}
+
+// TradingSessionDate is ClosedSessionDate for the daily summary: the UTC date
+// of the latest closed session at or after the run's declared start. A
+// session closing before it only warms the indicators and is no trading day
+// of this run, so it is never summarised. A log naming no start keeps every
+// closed session.
+func TradingSessionDate(envelopes []event.Envelope) (string, bool) {
+	start, _ := RunStart(envelopes)
+	var latest time.Time
+	for _, e := range envelopes {
+		if closesSession(e) && !e.EventTime.Before(start) && e.EventTime.After(latest) {
 			latest = e.EventTime
 		}
 	}

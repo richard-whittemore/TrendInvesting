@@ -295,7 +295,7 @@ account.
 | "state at reporter start": a channel began with this reporter after the log's earlier events (a new or lost state file, or a channel just named), and something is in force. The page names the engine state when Degraded or Halted, with its scope (an incident a fresh run's approval carried in force included), Boost's stopped buys (with the orders, and whether the boost is on, as soon as the second rejection is reported), the kill switch when engaged, a pending cash read, the margin-cushion alarm when not clear, and each open alert that follows it; each open alert is then sent marked "state at reporter start" and repeats as usual until acknowledged (see "The delivery rules") | urgent | channel: once, when the channel begins |
 | "the daily summary has no channel: name your own ntfy server": `-summary` is set but no ntfy server of your own takes the summary (see "The delivery rules") | routine | account: once, until your own server takes the summary; again if it is later left out or set aside |
 | The server's clock failed its check (the reporter runs `clock-check.sh` with `-clock-check`, after the other alerts of each firing). The page gives the measured skew, or says none was measured, and the remedy ([server](server.md), "The clock"). Sent after two failing checks in a row; not repeated | urgent | the host: one page for the whole server, whichever account's reporter saw it; a passing check resolves it, and the next failure after that is another alert |
-| The daily summary (if asked for) | routine | account and day, once that day's session has closed in the log |
+| The daily summary (if asked for) | routine | account and day, once that day's session has closed in the log; never for a warm-up day before the run's declared start |
 
 A sale back to 98% withheld for any other reason sends none of these
 alerts: `nothing-to-sell` has nothing to do, and a lapse (`lapsed`) goes in
@@ -399,7 +399,7 @@ days a week** (New York time). So, at any hour:
 - an order IBKR has not acknowledged within `-ack-within` (10 minutes) of
   its commit is reported at most 5 minutes after that, so within 15 minutes;
 - the daily summary goes at the first run after the log records that day's
-  session closed.
+  session closed (a warm-up day before the run's declared start gets none).
 
 An alert that arises overnight or at a weekend (a reconciliation at the
 reconnect after the Gateway's nightly restart, a lost heartbeat, a refused
@@ -1884,6 +1884,19 @@ is unchanged (reconciliation chapter, "Deposits and withdrawals, read from
 IBKR").
 
 ## What the summary shows, and its limits
+
+### Which days get a summary
+
+A fresh run first replays the older market days it needs to warm its
+indicators (the one-time warm-up). Those days close in the log before the
+run's declared start, the `TI_AS_OF` time in `run.env`, and the run trades
+none of them. The reporter reads that start from the run's own log (the
+time of the strategy configuration the engine records first), so it needs no
+setting of its own. It sends **no summary for a day that closed before the
+start**, however many of them the log catches up on between two firings. The
+first summary is for the first session that closes at or after the start,
+and it is sent once; later days follow as usual. If the log has not yet
+reached that session, nothing is sent and the reporter simply waits.
 
 ### An IRA's summary
 
