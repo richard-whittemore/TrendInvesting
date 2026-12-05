@@ -57,10 +57,10 @@ func (l sellLog) buyPhase(tag string) string {
 	}
 	for _, id := range l.order {
 		if o, _ := l.reports.Order(id); o.Released.Tag == tag && !o.Terminal {
-			return "The buys wait for the rebalance's other sells to finish, then are planned on the cash available, which lacks this sale's unsold proceeds."
+			return "The buys wait for the rebalance's other sells to finish; then the buy phase goes ahead on the cash available, which lacks this sale's unsold proceeds (a Degraded or Halted engine refuses its buys)."
 		}
 	}
-	return "Every sell of the rebalance has finished, so its buys were planned on the cash available, which lacks this sale's unsold proceeds."
+	return "Every sell of the rebalance has finished, so the buy phase went ahead on the cash available (a Degraded or Halted engine refuses its buys), which lacks this sale's unsold proceeds."
 }
 
 func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPhase string) Alert {

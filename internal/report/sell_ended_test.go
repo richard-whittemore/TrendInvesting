@@ -44,13 +44,13 @@ func TestASellThatEndsUnfilledPagesOnceSayingWhatTheBuyPhaseDid(t *testing.T) {
 		buyPhase string
 	}{
 		{"cancelled", func(r *logRun, o event.OrderReleasedPayload) { r.sellCancel(at, o, event.OrderLifecycleStatusCanceled) },
-			"cancelled", "10 shares", "buys were planned on the cash available"},
+			"cancelled", "10 shares", "buy phase went ahead on the cash available (a Degraded or Halted engine refuses its buys)"},
 		{"rejected", func(r *logRun, o event.OrderReleasedPayload) { r.sellCancel(at, o, event.OrderLifecycleStatusInvalid) },
-			"rejected", "10 shares", "buys were planned on the cash available"},
+			"rejected", "10 shares", "buy phase went ahead on the cash available (a Degraded or Halted engine refuses its buys)"},
 		{"part-filled", func(r *logRun, o event.OrderReleasedPayload) {
 			r.sellFill(1, o, "f-part", 4)
 			r.sellCancel(at.Add(30*time.Minute), o, event.OrderLifecycleStatusCanceled)
-		}, "part-filled (4 of 10 shares), then cancelled", "6 shares", "buys were planned on the cash available"},
+		}, "part-filled (4 of 10 shares), then cancelled", "6 shares", "buy phase went ahead on the cash available (a Degraded or Halted engine refuses its buys)"},
 		{"retired", func(r *logRun, o event.OrderReleasedPayload) { r.sellRetire(at, o) },
 			"retired as never sent", "10 shares", "buy phase never starts"},
 	}
