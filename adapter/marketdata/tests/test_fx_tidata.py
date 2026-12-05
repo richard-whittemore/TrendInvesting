@@ -1,6 +1,7 @@
 """The momentum job records immutable ECB fixings; synthetic fixtures only."""
 import datetime as dt
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,6 +43,32 @@ class FXJobTest(unittest.TestCase):
             self.assertEqual(record.read(path)['source'], fx.SOURCE)
             code, err = self.invoke(job, get)
             self.assertEqual(code, 0, err)
+
+    def test_a_skipped_dividend_is_written_beside_the_streams_for_the_dashboard(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=lambda reqs: [dict(session=r['universe']['session'], decision_session=False,
+                                                           window=5, members=[]) for r in reqs])
+            build(job.data)
+            set_currency(job.data, 'ZZZ')
+            code, err = self.invoke(job, lambda url: (archive(synthetic_history('Date,USD,GBP\n2026-11-27,2,4\n')), url))
+            self.assertEqual(code, 0, err)
+            path = job.streams / job.instance / tidata.SKIPPED_DIVIDENDS
+            lines = [json.loads(line) for line in path.read_text().splitlines()]
+            self.assertEqual(len(lines), 1)
+            self.assertEqual({k: lines[0][k] for k in ('skipped_dividend_version', 'ticker', 'ex_date', 'currency')},
+                             {'skipped_dividend_version': 1, 'ticker': 'CCC', 'ex_date': '2026-11-27',
+                              'currency': 'ZZZ'})
+            self.assertIn('not covered', lines[0]['reason'])
+            self.assertEqual(lines[0]['as_of'], LAST.isoformat())
+
+    def test_a_run_with_no_skipped_dividend_writes_no_skip_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=ranker)
+            build(job.data)
+            set_currency(job.data, 'USD')
+            code, err = self.invoke(job, lambda url: (b'bad zip', url))
+            self.assertEqual(code, 0, err)
+            self.assertFalse((job.streams / job.instance / tidata.SKIPPED_DIVIDENDS).exists())
 
     def test_bad_ecb_download_uses_recordings_or_refuses_missing_rate(self):
         for currency in ('USD', 'GBP'):

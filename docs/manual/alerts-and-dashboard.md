@@ -1883,6 +1883,33 @@ checks have less to allow for: a fee or an interest posting is now recorded
 is unchanged (reconciliation chapter, "Deposits and withdrawals, read from
 IBKR").
 
+### Dividends skipped for want of an exchange rate
+
+**In short: nothing to do unless the card lists a dividend you hold or want ranked.**
+An IRA's data job converts a dividend paid in another currency to dollars at
+the European Central Bank's reference rate ([market data](market-data.md)).
+When it has no usable rate (the currency is not one the bank publishes, or
+there is no rate within five days of the ex-date), it never guesses: it leaves
+that dividend out of the stock's price history and records the skip. The
+dashboard shows each one on the IRA's card under **Dividends skipped for want
+of an exchange rate**, in a table of the **ticker**, the **ex-date** (the day
+the stock began trading without the dividend), the **currency** and **why**
+no rate was usable. A run with no skip shows no such card at all.
+
+A skipped dividend leaves a step in the stock's adjusted prices on its
+ex-date, so the strategy's rule leaves that stock out of the rankings that
+reach the step until its window of closes lies wholly after it (the strategy's
+own chapters, [momentum](momentum.md)). Nothing is bought or sold because of
+it, and no alert is sent.
+
+The list is the newest data run's: the data job replaces the file each time
+it writes a stream, and removes it when the run skipped nothing, so a skip
+goes from the card once its rate is recorded. If the card says the skip record
+cannot be read, a line of the file is not one the dashboard knows, or the
+file is unreadable to `ti-trader`; treat it as "some skips may not be shown"
+and look at the data job's log (`journalctl -u ti-data@<instance>`), whose
+line "excluded <ticker> from ..." names each one too.
+
 ## What the summary shows, and its limits
 
 ### An IRA's summary
@@ -2184,6 +2211,9 @@ the other cards are unaffected.
 | The equity card or the summary says "deposits or withdrawals from the last two trading sessions may not be recorded yet; a transfer appears in the summary two trading sessions after it posts (a Friday transfer on Tuesday's)" (or "how far the Flex reader has recorded is not known ...") | The Flex reader has not yet read the summary's day: it runs each weekday morning (5:30 New York, again at 6:30 and 7:30), and IBKR may post a day's transfer only after its own end-of-day processing. A transfer from the last two trading sessions is not in the comparison yet; it is in the summary two trading sessions after it posts (a Friday transfer on Tuesday's) | Nothing, if a later line says the day is recorded. If "not known" stays, check the reader's status file ([reconciliation](reconciliation.md), "What can go wrong") |
 | The equity card or the summary says "the recorded withdrawals reached or exceeded the SPY shadow's value on <date>; dollar figures are not meaningful after that day" (or "... dollar figures restart from <date>") | Your recorded withdrawals took the SPY shadow account to zero that day, so its dollar figures (the gap and the dollar line) mean nothing until your next deposit restarts it; the verdict, which is time-weighted, stays | Nothing to fix: it is a true statement of the record. If the withdrawal was not yours, check the ledger's transfers against IBKR's activity ([reconciliation](reconciliation.md)) |
 | It will not start: "dashboard: -cash-ledger ... must be SOURCE=PATH ...", "... names ..., which is no -journal or -engine-dir", "... is given twice for ..." or "... names no ledger file" | It refuses to guess which account a ledger belongs to; a `-journal`'s ledger is always named | Name each ledger as `SOURCE=PATH` with SOURCE exactly the `-engine-dir` or `-journal` it belongs to ("Running the dashboard", above) |
+| The IRA's card lists "Dividends skipped for want of an exchange rate" | The data job found no usable European Central Bank rate for those dividends, left them out of the stocks' adjusted prices, and recorded each (ticker, ex-date, currency, why). Those stocks are left out of the rankings that reach the ex-date; nothing is alerted | Nothing, if the stocks are not ones you hold. A currency "not covered" will not gain a rate: the stock stays out until its window passes the ex-date. "No usable fixing within 5 days" clears by itself once the bank's rate is recorded ("Dividends skipped for want of an exchange rate", above) |
+| The IRA's card says "the skip record cannot be read" | The data job's skip file is unreadable to `ti-trader`, or holds a line of a version the dashboard does not know. Some skips may not be shown | Check the file named by the unit's `-skipped-dividends` is the data job's (`/var/lib/trend-investing/data/streams/<instance>/skipped-dividends.jsonl`) and that the dashboard is the build matching the data job. Never edit it by hand |
+| It will not start: "dashboard: -skipped-dividends ... must be SOURCE=PATH ...", "... names ..., which is no -journal or -engine-dir", "... is given twice for ..." or "... names no skip file" | It refuses to guess which account a skip file belongs to | Name each as `SOURCE=PATH` with SOURCE exactly the `-engine-dir` it belongs to |
 | It will not start: "dashboard: ... is neither loopback nor a Tailscale address ..." or "... is not an address of this host's Tailscale interface" | It refuses to listen anywhere but loopback or this machine's own Tailscale address | Use `-addr 127.0.0.1:8088` (the unit's) and publish it with `sudo tailscale serve --bg 8088` |
 
 ### The triage job

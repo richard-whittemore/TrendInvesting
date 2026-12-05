@@ -118,9 +118,12 @@ tr.urgent td:first-child{border-left:3px solid var(--neg)}
 <div><h1>Trend Investing (read-only)</h1><p class="sub">The latest day each journal holds, with every alert&rsquo;s full text.</p>{{if .Maintenance}}<p class="sub"><strong>Maintenance until {{.Maintenance}}</strong>: an install is under way; failed units and a logged-out Gateway are recorded and paged when the window closes if still broken. An order refused, a halt and every other capital-safety alert still page.</p>{{end}}</div>
 <div class="tiles">{{range .Accounts}}{{if not .Message}}{{with .Summary}}<a class="tile" href="#acct-{{.AccountID}}"><span class="row"><span class="mono">{{.AccountID}} &middot; {{.StrategyID}}</span><span class="{{stateClass .EngineState}}"><span class="dot {{stateClass .EngineState}}" aria-hidden="true"></span>{{.EngineState}}</span></span>{{if .HaveSnapshot}}<span class="big">{{money .NetLiquidation}}</span><span class="row">Net liquidation</span>{{else}}<span class="row">No account snapshot.</span>{{end}}</a>{{end}}{{end}}{{end}}</div>
 {{range .Accounts}}{{if .Message}}<section class="acct" id="{{.Anchor}}"><header><h2>{{.Name}}</h2></header>
-<p class="warn">{{.Message}}.</p></section>{{else}}{{$warning := .Warning}}{{with .Summary}}<section class="acct" id="acct-{{.AccountID}}">
+<p class="warn">{{.Message}}.</p></section>{{else}}{{$warning := .Warning}}{{$skips := .SkippedDividends}}{{$skipNote := .SkipNote}}{{with .Summary}}<section class="acct" id="acct-{{.AccountID}}">
 <header><h2>{{.AccountID}} <small>{{.StrategyID}}, {{.Date}}, engine {{.EngineState}}</small></h2></header>{{if $warning}}
 <p class="warn">{{$warning}}.</p>{{end}}
+{{if or $skips $skipNote}}<div class="card"><h3>Dividends skipped for want of an exchange rate</h3>{{if $skipNote}}<p class="warn">{{$skipNote}}.</p>{{end}}{{if $skips}}<table><tr><th>Ticker</th><th>Ex-date</th><th>Currency</th><th>Why</th></tr>
+{{range $skips}}<tr><td class="mono">{{.Ticker}}</td><td>{{.ExDate}}</td><td>{{.Currency}}</td><td>{{.Reason}}</td></tr>
+{{end}}</table>{{end}}</div>{{end}}
 <div class="cols"><div>
 <div class="card">
 {{if .Equity.Available}}<p class="{{verdictClass .Equity.VerdictTone}}"><span aria-hidden="true">{{verdictMark .Equity.VerdictTone}}</span> <strong>{{.Equity.Verdict}}</strong>{{if not .Equity.DollarsWithheld}} <span class="chip">dollar gap {{signed .Equity.Gap}}</span>{{end}}</p>{{if .Equity.DollarNote}}

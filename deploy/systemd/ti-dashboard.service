@@ -23,7 +23,10 @@ Environment=TZ=America/New_York
 # The Flex reader's ledger of each account's deposits and withdrawals (ti-flex@<instance>)
 # is read on every request for the equity card's SPY shadow account; until
 # the reader has written it the card says the comparison assumes none.
-ExecStart=/opt/trend-investing/bin/ti-dashboard -engine-dir /var/lib/trend-investing/engines/boost -engine-dir /var/lib/trend-investing/engines/trad-ira -engine-dir /var/lib/trend-investing/engines/roth-ira -cash-ledger /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/flex/boost/cash-movements.jsonl -cash-ledger /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/flex/trad-ira/cash-movements.jsonl -cash-ledger /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/flex/roth-ira/cash-movements.jsonl -addr 127.0.0.1:8088
+# Each IRA's skip file, written by its data job beside the streams, lists
+# dividends skipped for want of an exchange rate; its card shows the section
+# only when the file lists some (docs/manual/alerts-and-dashboard.md).
+ExecStart=/opt/trend-investing/bin/ti-dashboard -engine-dir /var/lib/trend-investing/engines/boost -engine-dir /var/lib/trend-investing/engines/trad-ira -engine-dir /var/lib/trend-investing/engines/roth-ira -cash-ledger /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/flex/boost/cash-movements.jsonl -cash-ledger /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/flex/trad-ira/cash-movements.jsonl -cash-ledger /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/flex/roth-ira/cash-movements.jsonl -skipped-dividends /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/data/streams/trad-ira/skipped-dividends.jsonl -skipped-dividends /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/data/streams/roth-ira/skipped-dividends.jsonl -addr 127.0.0.1:8088
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true
