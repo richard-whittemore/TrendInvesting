@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"time"
 )
 
 // skippedDividendsVersion is the version of a line of the data job's skip
@@ -32,7 +33,9 @@ type SkippedDividend struct {
 // A missing file means the newest run skipped nothing, and gives no items and
 // no note; a file that cannot be read, or holds a line that is not version
 // 1, gives a note instead, never an empty list, so an unreadable record is
-// never taken for no skips (AGENTS.md rule 5).
+// never taken for no skips (AGENTS.md rule 5). Every line must name the same
+// session as its as-of date, since the card dates the list by it: an undated,
+// misdated or mixed list is reported unreadable rather than shown undated.
 func LoadSkippedDividends(path string, readFile func(string) ([]byte, error)) (items []SkippedDividend, note string) {
 	if path == "" {
 		return nil, ""
@@ -58,6 +61,9 @@ func LoadSkippedDividends(path string, readFile func(string) ([]byte, error)) (i
 		}
 		if json.Unmarshal(line, &rec) != nil || rec.Version == nil || *rec.Version != skippedDividendsVersion || rec.Ticker == "" || rec.ExDate == "" {
 			return nil, "the skip record cannot be read: a line is not a version 1 skipped dividend, so some skips may not be shown"
+		}
+		if _, err := time.Parse(time.DateOnly, rec.AsOf); err != nil || (len(items) > 0 && rec.AsOf != items[0].AsOf) {
+			return nil, "the skip record cannot be read: its lines do not all name one session as their date, so the list cannot be dated"
 		}
 		item := SkippedDividend{Ticker: rec.Ticker, ExDate: rec.ExDate, Reason: rec.Reason, AsOf: rec.AsOf}
 		if rec.Currency != nil {
