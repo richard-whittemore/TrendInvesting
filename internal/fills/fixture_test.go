@@ -49,7 +49,7 @@ const (
 )
 
 // testConfigurationHash is event.ConfigurationHash(baselineConfig()),
-// computed once here rather than declared as a literal: #50/ADR 0016 makes
+// computed once here rather than declared as a literal: ADR 0016 makes
 // strategy.NewReducer derive the hash from the payload itself, so a fixture
 // that stamps envelopes with a specific hash value must derive it the same
 // way, not restate an opaque string that could silently drift from what the
@@ -110,7 +110,7 @@ func day(i int) time.Time {
 }
 
 // bar builds a completed bar whose split-adjusted and raw views are
-// identical. ADR 0004 keeps the two views separate and #38 owns raw-view
+// identical. ADR 0004 keeps the two views separate and defers raw-view
 // accounting; in slice 1 the fixtures make them the same, so nothing here
 // depends on which view is read while the simulator deliberately reads the
 // split-adjusted one (the view every level it fills against was computed on).
@@ -138,7 +138,7 @@ func bar(periodEnd time.Time, open, high, low, closeAt float64) event.CompletedB
 // breakoutHistoryPreamble additional Sessions follow bar 55, timestamped
 // inside day(55)'s own calendar day (strictly before day(56), where every
 // caller's own breakoutBar or first post-warm-up bar already sits), giving
-// whatever breaks out next the indicator.StrengthLookbackBars+1 closes #34's
+// whatever breaks out next the indicator.StrengthLookbackBars+1 closes the
 // Strength needs (ADR 0010, as amended 2026-09-25). Each one repeats bar 55's
 // own OHLC exactly, which is already the Wilder recursion's fixed point (a
 // True Range of 1.5 against a previous close of 155 reproduces itself), so N
@@ -160,7 +160,7 @@ func warmUpBars() []event.CompletedBarPayload {
 
 // breakoutHistoryPreamble is how many additional completed Sessions
 // warmUpBars appends after its own 55-bar ramp: the 55-bar warm-up alone
-// gives the next bar only 55 total closes, and #34's Strength needs
+// gives the next bar only 55 total closes, and Strength needs
 // indicator.StrengthLookbackBars+1.
 const breakoutHistoryPreamble = indicator.StrengthLookbackBars + 1 - 56
 
@@ -197,7 +197,7 @@ func campaignLifeBars() []event.CompletedBarPayload {
 	bars := warmUpBars()
 	bars = append(bars,
 		breakoutBar(),
-		// #79: the entry now rests at the Entry Channel high (155.5), not the
+		// The entry now rests at the Entry Channel high (155.5), not the
 		// breakout bar's own high (157), so Unit 1 fills at 155.575 rather
 		// than 157.075 — 1 N (1.5) lower. Bars 57-59 are shifted down by that
 		// same 1.5 so each Add still fills at its own rung rather than
@@ -217,10 +217,10 @@ func campaignLifeBars() []event.CompletedBarPayload {
 		open := 159.5 + float64(float64(k-60)*0.2)
 		bars = append(bars, bar(day(k), open, open+0.3, open-0.2, open+0.15))
 	}
-	// The Exit Channel stands at 159.3 (bar 60's low), unaffected by #79:
+	// The Exit Channel stands at 159.3 (bar 60's low), unaffected by that shift:
 	// it is computed from these bars' own OHLC, not from any fill. This
 	// bar's low breaks it without reaching the highest Protective Stop,
-	// which #79's shift DOES move (156.55 -> 155.05).
+	// which that shift DOES move (156.55 -> 155.05).
 	bars = append(bars, bar(day(80), 163.0, 163.1, 157.0, 158.0))
 	return bars
 }
@@ -279,7 +279,7 @@ func runComposed(t *testing.T, cfg event.ConfigurationPayload, bars []event.Comp
 }
 
 // newComposed builds the pair the loop drives: a simulator and a reducer,
-// configured identically and with the same provenance, exactly as #19's
+// configured identically and with the same provenance, exactly as the
 // driver will compose them.
 func newComposed(t *testing.T, cfg event.ConfigurationPayload) (*fills.Simulator, *strategy.Reducer) {
 	t.Helper()
@@ -360,7 +360,7 @@ func barEnvelope(t *testing.T, b event.CompletedBarPayload) event.Envelope {
 }
 
 // envelope builds an input envelope with a deliberately non-simulator Source:
-// bars and configuration come from the data producer (#27), never from the
+// bars and configuration come from the data producer, never from the
 // fill simulator. Sequence is left at zero — RunBar and Deliver stamp the
 // composed input stream's own contiguous sequence.
 func envelope(t *testing.T, id, eventType string, schemaVersion uint32, at time.Time, payload any) event.Envelope {
@@ -389,7 +389,7 @@ func envelope(t *testing.T, id, eventType string, schemaVersion uint32, at time.
 // restingEntryProposal is a trade proposal envelope a test can Observe
 // directly, for the cases this reducer cannot produce — an entry order left
 // resting into a later bar. This reducer never raises such a proposal
-// (#79): a Signal already guarantees the bar's high strictly exceeds the
+// — a Signal already guarantees the bar's high strictly exceeds the
 // Entry Channel high the entry rests at, so the SAME bar always covers it.
 // This stands in for a producer that invariant does not constrain, at
 // whatever level the caller passes.
@@ -539,7 +539,7 @@ func assertPrice(t *testing.T, what string, got, want float64) {
 }
 
 // replayThrough runs inputs through a fresh reducer and replay.Engine, which
-// is how a journal is replayed (#20). It is deliberately NOT the composed
+// is how a journal is replayed. It is deliberately NOT the composed
 // loop: the point of every test that uses it is that the input stream the
 // loop produced stands on its own.
 func replayThrough(t *testing.T, inputs []event.Envelope) []event.Envelope {

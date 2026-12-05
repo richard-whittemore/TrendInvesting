@@ -202,7 +202,7 @@ func TestCampaignOpenedPayloadValidate(t *testing.T) {
 		},
 		{
 			// This is the Campaign-*opened* event: it always describes the
-			// first Unit. Adds emit their own event (#13), so a value other
+			// first Unit. Adds emit their own event, so a value other
 			// than one here means a producer conflated the two.
 			name:    "units other than one",
 			mutate:  func(p *event.CampaignOpenedPayload) { p.Units = 2 },
@@ -371,7 +371,7 @@ func TestCampaignOpenedPayloadRoundTrip(t *testing.T) {
 
 // TestCampaignOpenedPayloadCarriesEverythingTheLaddersNeed pins ADR 0006's
 // consequence as a test rather than only as a doc comment: the Add Ladder
-// (#13) and the Stop Ladder (#12) must be computable from the journalled
+// and the Stop Ladder must be computable from the journalled
 // Campaign alone, with no recomputation of N and no reference to the
 // configuration in force later in the run.
 func TestCampaignOpenedPayloadCarriesEverythingTheLaddersNeed(t *testing.T) {
@@ -456,7 +456,7 @@ func TestCampaignOpenedPayloadJSONTags(t *testing.T) {
 	}
 }
 
-// --- CampaignExitedPayload (#12) -----------------------------------------
+// --- CampaignExitedPayload -----------------------------------------
 
 // campaignExitedStopPrice is where validCampaignExited's stop fill actually
 // executes: campaignFillPrice - 2*proposalN's protective stop MINUS a small
@@ -604,7 +604,7 @@ func TestCampaignExitedPayloadValidate(t *testing.T) {
 			wantErr: "average move in n",
 		},
 		{
-			// #74 review ("N Result Ignores Units"): the aggregate Unit-N
+			// the "N Result Ignores Units" defect: the aggregate Unit-N
 			// reading, re-derived via sizing.RealisedResultInUnitN.
 			name: "realised result in unit n does not match its derivation",
 			mutate: func(p *event.CampaignExitedPayload) {
@@ -634,7 +634,7 @@ func TestCampaignExitedPayloadValidate(t *testing.T) {
 			},
 		},
 		{
-			// #14: a Campaign that added Units closes more than one at once
+			// A Campaign that added Units closes more than one at once
 			// (see the type's own "Multi-Unit aggregation" doc comment).
 			name:   "units above one is accepted",
 			mutate: func(p *event.CampaignExitedPayload) { p.Units = 4 },
@@ -756,7 +756,7 @@ func TestCampaignExitedEventConstants(t *testing.T) {
 	if event.CampaignExitedEventType != "strategy.campaign.exited" {
 		t.Errorf("CampaignExitedEventType = %q, want %q", event.CampaignExitedEventType, "strategy.campaign.exited")
 	}
-	// Bumped 1 -> 2 for #14: Units was added.
+	// Bumped 1 -> 2 when Units was added.
 	if event.CampaignExitedSchemaVersion != 2 {
 		t.Errorf("CampaignExitedSchemaVersion = %d, want 2", event.CampaignExitedSchemaVersion)
 	}
@@ -772,7 +772,7 @@ func TestCampaignExitedEventConstants(t *testing.T) {
 	if event.ExitReasonStop != "stop" {
 		t.Errorf("ExitReasonStop = %q, want %q", event.ExitReasonStop, "stop")
 	}
-	// #13: the Exit-Channel exit reuses this same event type and payload
+	// The Exit-Channel exit reuses this same event type and payload
 	// (ADR 0002, The Turtle Rules p.26), adding a Reason value rather than
 	// minting a second event type — the pattern this payload's own doc
 	// comment already anticipated.

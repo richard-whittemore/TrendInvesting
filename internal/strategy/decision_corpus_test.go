@@ -16,7 +16,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/strategy"
 )
 
-// --- #100: a decision corpus, so a changed PREDICATE fails by name --------
+// --- Decision corpus: so a changed PREDICATE fails by name --------
 //
 // strategy.RuleSurfaceFingerprints (rules_version.go) hashes the rule
 // CONSTANTS this package declares and catches a renamed or re-valued one. It
@@ -34,7 +34,7 @@ import (
 // Its limit, honestly: it catches a rule change only when some recorded
 // scenario actually EXERCISES it. A predicate change with no scenario that
 // reaches the state it guards is exactly as invisible here as it was to
-// RuleSurfaceFingerprints — see acceptance test (b) in issue #100 for a
+// RuleSurfaceFingerprints — see the decision corpus's acceptance test (b) for a
 // worked example of checking whether that is the case for a given change.
 
 // decisionCorpusDir holds one file per strategy.RulesVersion this package
@@ -185,7 +185,7 @@ func readDecisionCorpusFile(path string) (data map[string]string, found bool, er
 
 // writeDecisionCorpusFile writes m as sorted, stably formatted JSON.
 // encoding/json already sorts a map[string]string's keys, which is what
-// "sorted keys, stable formatting" (#100) needs without a second, bespoke
+// "sorted keys, stable formatting" needs without a second, bespoke
 // encoder.
 func writeDecisionCorpusFile(path string, m map[string]string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

@@ -7,15 +7,15 @@ package strategy
 // unexported fields, never through any exported production API.
 //
 // Why a white-box test is the honest way to cover this: classificationOf
-// (unit_caps.go) is #36's seam for a point-in-time industry/sector label,
-// and no classification input event exists yet (#37/#41 bring the
+// (unit_caps.go) is the Unit caps seam for a point-in-time industry/sector label,
+// and no classification input event exists yet (the classification input will bring the
 // point-in-time universe and its labels) — so today it always reports
 // Unclassified, and CapIndustry/CapSector can never actually be REACHED
 // through the event seam (unit_caps_test.go's tests exercise CapInstrument,
 // CapUnclassifiedGroup and CapTotalLong, which are reachable today). The
 // industry/sector grouping arithmetic itself — capExceeded, industryUnits,
 // sectorUnits — is nonetheless real, already-committed code that must not
-// silently break once #37/#41 supply real labels, so it is tested here
+// silently break once the classification input supplies real labels, so it is tested here
 // directly, exactly as classificationOf's own doc comment says it will be
 // used the day a real label exists.
 
@@ -115,18 +115,18 @@ func TestCapExceededGroupsByIndustryThenSector(t *testing.T) {
 	})
 }
 
-// TestACampaignsClassificationIsFrozenAtOpenNotReReadLater is #36's own
+// TestACampaignsClassificationIsFrozenAtOpenNotReReadLater is the Unit caps' own
 // named acceptance criterion: "an instrument whose classification changes
 // mid-Campaign does not retroactively invalidate the open Campaign."
 //
 // classificationOf always reports Unclassified today (no classification
-// input event exists — #37/#41), so there is no real event that can make an
+// input event exists), so there is no real event that can make an
 // instrument's classification "change" through the production event seam
 // yet. What IS real today is the freeze-at-entry design itself
 // (campaignState.classification, set once in openCampaign and never
 // re-read): this test proves that design by mutating an already-open
 // Campaign's frozen field directly — standing in for the classification
-// input #37/#41 will one day deliver after the Campaign has already opened
+// input that will one day deliver after the Campaign has already opened
 // — and showing every cap computation keeps using what was frozen, never a
 // fresh classificationOf call.
 func TestACampaignsClassificationIsFrozenAtOpenNotReReadLater(t *testing.T) {
@@ -148,14 +148,14 @@ func TestACampaignsClassificationIsFrozenAtOpenNotReReadLater(t *testing.T) {
 	}
 
 	// A classification input for AAA arrives AFTER its Campaign is already
-	// open (#37/#41's own future input). Simulated here by mutating the
+	// open (the classification input's own future input). Simulated here by mutating the
 	// Campaign's frozen field directly, since openCampaign is the only
 	// production write site and nothing drives a second one today.
 	r.instruments["AAA"].campaign.classification = classification{Industry: "Tech", Sector: "Software"}
 
 	tx := r.begin()
 	// AAA's own Campaign no longer belongs to the Unclassified Group — this
-	// is NOT the "retroactive invalidation" #36 forbids: nothing has
+	// is NOT the "retroactive invalidation" the Unit caps forbids: nothing has
 	// reopened, resized, or exited AAA's Campaign, only what group a LATER
 	// decision would count it under.
 	if got := tx.unclassifiedGroupUnits(); got != 0 {

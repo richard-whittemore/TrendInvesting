@@ -15,14 +15,14 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/strategy"
 )
 
-// This file holds #36's event-seam tests: ADR 0008's four Unit caps —
+// This file holds the Unit caps' event-seam tests: ADR 0008's four Unit caps —
 // instrument, industry, sector, total long — plus CONTEXT.md's Unclassified
 // Group, checked against POST-TRADE exposure for both entries and Adds, with
 // every rejection naming the cap that bound and the exposure that would have
 // resulted.
 //
 // Industry and sector are unreachable through this event seam today: no
-// classification input exists yet (#37/#41), so classificationOf
+// classification input exists yet, so classificationOf
 // (unit_caps.go) always reports Unclassified, and every Unclassified
 // instrument shares CONTEXT.md's single Unclassified Group. The industry and
 // sector arithmetic itself is covered white-box, bypassing that seam
@@ -30,7 +30,7 @@ import (
 
 // capsConfig is validConfigurationPayload with all four Unit caps replaced
 // by small, deliberately different numbers so each can bind on its own —
-// never the ADR 0008 Baseline defaults (4/6/10/12), which #55's own tests
+// never the ADR 0008 Baseline defaults (4/6/10/12), which the Unit-cap defaults' own tests
 // already cover.
 func capsConfig(maxUnits, maxUnitsPerIndustry, maxUnitsPerSector, maxUnitsTotalLong int) event.ConfigurationPayload {
 	cfg := validConfigurationPayload()
@@ -76,7 +76,7 @@ func compactFixtureHighs() []float64 {
 
 // compactHistoryPreamble is how many additional completed Sessions
 // compactEntryBars prepends before its DefaultPeriod-bar ramp, so the
-// breakout bar has the indicator.StrengthLookbackBars+1 closes #34's Strength
+// breakout bar has the indicator.StrengthLookbackBars+1 closes the Strength history's Strength
 // needs (ADR 0010, as amended 2026-09-25). Unlike breakoutBars' own preamble,
 // nothing in this file hand-derives N independently of the reducer's own
 // output (probeCompactEntry queries it), so the preamble need not be a
@@ -105,7 +105,7 @@ const compactEntryStride = compactHistoryPreamble + indicator.DefaultPeriod + 1 
 // relocatable so several instruments can each warm up in their own,
 // non-overlapping run of Sessions (ADR 0021: Sessions follow one another
 // strictly). compactHistoryPreamble additional Sessions precede the ramp
-// itself, for the identical reason breakoutBars' own preamble exists (#34).
+// itself, for the identical reason breakoutBars' own preamble exists.
 func compactEntryBars(instrumentID string, startDay int) []event.CompletedBarPayload {
 	highs := compactFixtureHighs()
 	bars := make([]event.CompletedBarPayload, 0, compactHistoryPreamble+len(highs))
@@ -226,9 +226,9 @@ func TestFifthAddIsDeclinedForTheInstrumentCap(t *testing.T) {
 	}
 }
 
-// TestUnclassifiedGroupCapBindsAcrossSeveralInstruments is #36's own named
-// case: several UNLABELLED instruments — no classification input exists yet
-// (#37/#41), so every one of them is Unclassified — share CONTEXT.md's
+// TestUnclassifiedGroupCapBindsAcrossSeveralInstruments is the Unit caps' own named
+// case: several UNLABELLED instruments — no classification input exists yet,
+// so every one of them is Unclassified — share CONTEXT.md's
 // single Unclassified Group, and the group's cap binds across them, not
 // per instrument.
 func TestUnclassifiedGroupCapBindsAcrossSeveralInstruments(t *testing.T) {
@@ -325,7 +325,7 @@ func TestTotalLongCapBindsAcrossInstruments(t *testing.T) {
 	}
 }
 
-// TestAddBlockedByTheTotalLongCap is #36's own named case: "an Add blocked
+// TestAddBlockedByTheTotalLongCap is the Unit caps' own named case: "an Add blocked
 // by a cap" — not the per-instrument one (TestFifthAddIsDeclinedForTheInstrumentCap
 // already covers that), but a shared, cross-instrument cap. Two instruments
 // each hold their single opening Unit, exactly filling the configured
@@ -431,7 +431,7 @@ func TestReplayingACapDeclineFixtureTwiceYieldsByteIdenticalEmissions(t *testing
 
 // --- Property test: a single proposal never takes exposure past any cap -
 
-// TestASingleProposalNeverTakesExposurePastAnyCap is #36's property test
+// TestASingleProposalNeverTakesExposurePastAnyCap is the Unit caps' property test
 // for the case the caps are actually implemented to decide: ONE proposal at
 // a time (an entry or an Add, each its own Session, each therefore decided
 // against every Campaign the run has ALREADY committed to by an accepted
@@ -726,7 +726,7 @@ func withRawVolume(bars []event.CompletedBarPayload, count int, volume float64) 
 	return bars
 }
 
-// TestTotalLongCapBindsOnStrengthNotSymbol is #34's capacity-constrained
+// TestTotalLongCapBindsOnStrengthNotSymbol is the Strength history's capacity-constrained
 // event-seam test: two Signals in the same session-close pass, together
 // exceeding the total-long cap of 1, so only one is proposed and the other
 // is declined. AAA sorts before ZZZ alphabetically, but ZZZ's Strength is the
@@ -774,7 +774,7 @@ func TestTotalLongCapBindsOnStrengthNotSymbol(t *testing.T) {
 	}
 }
 
-// TestTotalLongCapBindsOnDollarVolumeWhenStrengthTies is #34's tie-break
+// TestTotalLongCapBindsOnDollarVolumeWhenStrengthTies is the Strength history's tie-break
 // event-seam test: two Signals with IDENTICAL Strength (both a flat 63-day
 // close, ADR 0010 as amended 2026-09-25) but different 20-day median dollar
 // volume, together exceeding the total-long cap of 1. AAA sorts before HHH

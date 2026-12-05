@@ -46,7 +46,7 @@ from delivery import (DELIVERED_SUFFIX, DeliveryRecordInvalid, SnapshotRefused, 
                       read_stream)
 from loop import BROKER_SNAPSHOT_ATTEMPTS, AdapterLoop, Outbox, ReconcileIncomplete, ReconcileMismatch
 from relay import RELEASED, EngineUnavailable, OutboxInvalid, PendingInput, read_engine_log
-from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
+from reports import FILL_TYPE, UnreportableOrder
 from snapshot import BROKER_SNAPSHOT_TYPE
 from sender import SESSION_ZONE
 
@@ -1906,7 +1906,6 @@ class StreamFolderRuleTests(unittest.TestCase):
 
     def test_a_fresh_run_with_only_configuration_approval_and_a_kill_switch_is_told_to_run_the_warm_up(self):
         from delivery import Deliverer
-        from marketdata import tidata
         self.first_run()
         fresh = self.engine("run-b")
         approve(fresh, str(self.root / "run-a.log"))

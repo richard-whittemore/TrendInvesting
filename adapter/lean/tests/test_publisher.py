@@ -100,7 +100,7 @@ class PublisherTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_bar_payload_matches_go_contract(self):
-        """Issue #31: a pinned fixture for market.bar.completed, the one
+        """A pinned fixture for market.bar.completed, the one
         input the adapter sends that no *_contract.go had checked."""
         client = Client()
         pub = Publisher(client, "hash", "version", "test")
@@ -117,7 +117,7 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_run_completed_payload_matches_go_contract(self):
-        """Issue #31: a pinned fixture for replay.run.completed, sent once at
+        """A pinned fixture for replay.run.completed, sent once at
         the end of every stream (publish_run_completed) but never previously
         checked against Go's own contract."""
         client = Client()

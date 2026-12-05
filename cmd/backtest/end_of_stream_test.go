@@ -16,7 +16,7 @@ import (
 const barsMultiInstrumentOutOfOrderFixture = "testdata/bars_multi_instrument_out_of_order.json"
 
 // TestRunCompletedIsStampedWithTheLatestPeriodEndAcrossEveryInstrument
-// covers #174: event.RunCompletedEventType's timestamp must be at or after
+// covers the end-of-stream stamp: event.RunCompletedEventType's timestamp must be at or after
 // every bar the run delivered (its own doc comment: "at the instant the
 // stream ended"), so it has to be the LATEST PeriodEnd across every
 // instrument the fixture holds bars for — never just the last array
@@ -98,8 +98,7 @@ func TestRunCompletedIsStampedWithTheLatestPeriodEndAcrossEveryInstrument(t *tes
 	// AAPL's outstanding exit proposal must still reach its end-of-stream
 	// terminal event: the fix
 	// must not merely avoid the error, it must let the run actually
-	// complete and resolve what it was holding (#174's acceptance
-	// criteria).
+	// complete and resolve what it was holding.
 	var expired []event.ProposalExpiredPayload
 	for _, record := range records {
 		if record.Kind != journal.KindDecision || record.Envelope.Type != event.ProposalExpiredEventType {

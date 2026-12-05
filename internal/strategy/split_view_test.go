@@ -7,7 +7,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// This file holds the event-seam test issue #38 asks for alongside a split's
+// This file holds the event-seam test the split/dividend/symbol-change asks for alongside a split's
 // own tests (split_test.go): that signal computation reads only the
 // split-adjusted view, confirmed by a split-shaped view disagreement, and
 // that using the raw view for signals is something this fixture would
@@ -61,7 +61,7 @@ func swapViews(bars []event.CompletedBarPayload) []event.CompletedBarPayload {
 	return out
 }
 
-// TestSignalsReadOnlyTheSplitAdjustedView is issue #38's split-view seam
+// TestSignalsReadOnlyTheSplitAdjustedView is the split/dividend/symbol-change's split-view seam
 // test: a fixture confirming channel levels — and so the resulting entry
 // proposal — are unaffected by whatever the raw view holds, WITH a negative
 // case proving that claim is not vacuous.

@@ -1,7 +1,7 @@
 package strategy
 
 // This file is deliberately `package strategy`, not `strategy_test`: it is
-// the "test-only path" #12's ticket brief asks for to exercise
+// the "test-only path" the stop-fill requirements ask for to exercise
 // checkCampaignHasAProtectiveStop, and it reaches that path by constructing
 // an impossible campaignState directly through this package's own unexported
 // fields, never through any exported production API. No production code is
@@ -35,7 +35,7 @@ import (
 const invariantTestStrategyVersion = "invariant-test-1.0.0"
 
 // invariantTestConfigurationPayload is a valid configuration payload used
-// only to construct a Reducer for this file's tests — #50/ADR 0016 makes
+// only to construct a Reducer for this file's tests — ADR 0016 makes
 // NewReducer derive its configuration hash from the payload (and validate
 // it), so this file needs one even though the invariant under test never
 // reads it.
@@ -63,7 +63,7 @@ func invariantTestConfigurationPayload() event.ConfigurationPayload {
 			RebasingMonth:  1,
 			RebasingDay:    1,
 		},
-		// #18: ADR 0013's commission model. Nothing in this file reads it,
+		// ADR 0013's commission model. Nothing in this file reads it,
 		// but ConfigurationPayload.Validate requires the cap since schema
 		// version 4, so this fixture must state a whole configuration.
 		Commission: event.CommissionConfig{
@@ -98,7 +98,7 @@ func newConfiguredReducerForInvariantTest(t *testing.T) *Reducer {
 	r.entryChannelLength = 55
 	r.exitChannelLength = 20
 	r.tierBDistanceInN = 1.0
-	// #15: evaluateCampaign's per-bar event now reports AggregateOpenRisk,
+	// evaluateCampaign's per-bar event now reports AggregateOpenRisk,
 	// which requires a usable dollarsPerPoint to derive (sizing.AggregateOpenRisk
 	// fails closed on a non-positive one) — this fixture's bar reaches that
 	// path (TestCampaignWithAValidProtectiveStopDoesNotHalt), so it must be
@@ -205,7 +205,7 @@ func buildCorruptedCampaignState(t *testing.T, r *Reducer, protectiveStop float6
 	if err != nil {
 		t.Fatalf("indicator.NewEntryChannel() error = %v", err)
 	}
-	// #13: every instrumentState now carries an Exit Channel too, fed
+	// every instrumentState now carries an Exit Channel too, fed
 	// alongside the Entry Channel regardless of Campaign state. A fresh,
 	// empty one here (never Added to) is deliberately NOT ready — the point
 	// of this file's fixture is the Protective Stop invariant, not the Exit
@@ -215,7 +215,7 @@ func buildCorruptedCampaignState(t *testing.T, r *Reducer, protectiveStop float6
 	if err != nil {
 		t.Fatalf("indicator.NewExitChannel() error = %v", err)
 	}
-	// #34: every instrumentState now also carries the ranking seam's bounded
+	// every instrumentState now also carries the ranking seam's bounded
 	// history, fed alongside n/entryChannel/exitChannel regardless of
 	// Campaign state (reducer.go's applyCompletedBar). Fresh, empty windows
 	// here are fine: this file's point is the Protective Stop invariant, and
@@ -252,7 +252,7 @@ func buildCorruptedCampaignState(t *testing.T, r *Reducer, protectiveStop float6
 				campaignN:    1,
 				unitQuantity: 1,
 				stopMultiple: 2,
-				// #14: maxUnits 1, not 4 — this fixture is already at its
+				// maxUnits 1, not 4 — this fixture is already at its
 				// (deliberately tiny) maximum, so evaluateAdd proposes
 				// nothing regardless of the fixture bar's high. This file's
 				// point is the Protective Stop invariant, not the Add
@@ -412,7 +412,7 @@ func TestCampaignWithAValidProtectiveStopDoesNotHalt(t *testing.T) {
 		t.Fatalf("Apply() error = %v, want nil for a campaign with a legitimate protective stop", err)
 	}
 	// The instrument is in a Campaign, so CONTEXT.md's Setup gate still
-	// suppresses the Setup/Signal/proposal path entirely — but #13 gives
+	// suppresses the Setup/Signal/proposal path entirely — but the Exit-Channel gives
 	// every Campaign bar its own Campaign-evaluated event, reporting the
 	// level(s) in force. The fixture's Exit Channel was never warmed up
 	// (buildCorruptedCampaignState's doc comment), so it must report NOT

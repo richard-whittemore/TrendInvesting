@@ -42,7 +42,7 @@ func TestSetupEvaluatedPayloadValidate(t *testing.T) {
 			mutate: func(p *event.SetupEvaluatedPayload) {
 				p.N = 0
 				p.NReady = false
-				// #9: when either input is not ready, the Entry Channel
+				// When either input is not ready, the Entry Channel
 				// fields, Tier, and distance must all report their
 				// "not evaluable" zero values too (see the type's doc
 				// comment) — this case exercises the whole combination,
@@ -310,7 +310,7 @@ func TestSetupEvaluatedEventConstants(t *testing.T) {
 	}
 }
 
-// TestSetupEvaluatedSchemaVersionBumpedForEntryChannelFields pins #9's
+// TestSetupEvaluatedSchemaVersionBumpedForEntryChannelFields pins the
 // explicit schema bump: EntryChannelHigh, EntryChannelReady, Tier, and
 // DistanceToEntryInN are new fields on an existing payload, so the schema
 // version must change (docs/development.md: a schema change is explicit in

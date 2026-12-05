@@ -42,7 +42,7 @@ const propertyFixtureStrategyVersion = "replay-fixture/1.1.0+test"
 
 // propertyHistoryPreamble is how many additional completed Sessions
 // propertyFixture prepends before its own 20-bar warm-up ramp, so the
-// breakout bar has the indicator.StrengthLookbackBars+1 closes #34's
+// breakout bar has the indicator.StrengthLookbackBars+1 closes the
 // Strength needs (ADR 0010, as amended 2026-09-25).
 const propertyHistoryPreamble = indicator.StrengthLookbackBars + 1 - (20 + 1)
 
@@ -53,7 +53,7 @@ const propertyHistoryPreamble = indicator.StrengthLookbackBars + 1 - (20 + 1)
 // midpoint of High and Low, and each bar's High steps up by 1 from the one
 // before, so every gap term but High-Low itself resolves to 0 or 2 — see
 // flatBar's own doc comment), and seed Wilder's average at exactly 2 — but
-// #34's history preamble (propertyHistoryPreamble) sits at a level the ramp
+// the history preamble (propertyHistoryPreamble) sits at a level the ramp
 // does not (pinned at the ramp's own eventual maximum of 120, so the Entry
 // Channel — exactly as long as the ramp — never reads an early breakout
 // against it), so the ramp's own first bar gaps down from it with a True
@@ -313,7 +313,7 @@ func propertyFixture(t *testing.T, recordedAt arrivalSchedule) (cfg event.Config
 		arrival++
 	}
 
-	// #34's history preamble: propertyHistoryPreamble additional Sessions,
+	// The history preamble: propertyHistoryPreamble additional Sessions,
 	// timestamped inside propertyDay(0)'s own calendar day (strictly after
 	// the configuration and snapshot events stamped at propertyDay(0)
 	// itself, strictly before propertyDay(1)) so every day this fixture's

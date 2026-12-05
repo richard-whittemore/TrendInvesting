@@ -14,7 +14,7 @@ import (
 var unitsStoppedAt = time.Date(2026, time.April, 10, 0, 0, 0, 0, time.UTC)
 
 // validCampaignUnitsStopped returns a stop fill closing Unit 4 alone (the
-// gap case, #15), leaving 3 Units open.
+// gap case), leaving 3 Units open.
 func validCampaignUnitsStopped() event.CampaignUnitsStoppedPayload {
 	const (
 		fillPrice       = 195.0

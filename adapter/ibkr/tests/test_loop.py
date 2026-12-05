@@ -39,7 +39,7 @@ from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInpu
                    read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
 import relay as relay_module
 from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
-from orders import NEW_YORK, BrokerOrdersIncomplete
+from orders import NEW_YORK
 
 TESTDATA = tests_dir / "testdata"
 SESSION = date(2026, 10, 16)

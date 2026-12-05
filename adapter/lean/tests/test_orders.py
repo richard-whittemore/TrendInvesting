@@ -183,7 +183,7 @@ def cash_in_lieu(effective_at, reductions, per_raw=4, cash=91.0, new_shares=7):
 
 # The decisions below carry no order of their own (README.md's own decision
 # table): OrderDesk.act ignores every one of them (they are not in
-# SCHEMA_VERSIONS). Issue #31 still wants a pinned fixture for every decision
+# SCHEMA_VERSIONS). The wire contract still wants a pinned fixture for every decision
 # type the adapter may receive, acted on or not, so IgnoredDecisionTests below
 # checks the adapter is unmoved by any of them and FixtureContractTests checks
 # each against Go's own contract (order_decisions_contract.go). Every derived
@@ -814,7 +814,7 @@ class ExitOrderTests(OrderTestCase):
 
 
 class IgnoredDecisionTests(OrderTestCase):
-    """Issue #31: the decision types the reducer emits that name no order of
+    """The decision types the reducer emits that name no order of
     their own (README.md's decision table) are received without error and
     place, amend or cancel nothing, whatever their contents. OrderDesk.act's
     `actionable` filter is the whole mechanism: only a type in SCHEMA_VERSIONS
@@ -854,7 +854,7 @@ class IgnoredDecisionTests(OrderTestCase):
 
 
 class ProtectiveOrderSurvivalTests(OrderTestCase):
-    """Issue #31: 'Existing protective orders are preserved.' Whatever else a
+    """'Existing protective orders are preserved.' Whatever else a
     fault does, the adapter never cancels a Unit's already-working GTC Exit
     Order merely because something unrelated went wrong: docs/architecture.md
     and the ticket's own governing rule are 'no NEW orders', never 'no
@@ -1818,7 +1818,8 @@ class StartupReportTests(OrderTestCase):
         # The no-fill-exceeds-its-hold guarantee is exact only in cmd/backtest:
         # LEAN's fee model can charge more than ADR 0013's schedule the hold
         # reserves (a $1.00 minimum against a few cents), so the account
-        # statement qualifies it by that difference (#81).
+        # statement qualifies it by that difference and names the issue that
+        # recorded it.
         [account] = [m for m in report if "account (ADR 0010)" in m]
         for fact in ("exact in cmd/backtest", "fee model", "$1.00 minimum", "#81"):
             self.assertIn(fact, account)
@@ -2840,7 +2841,7 @@ class FixtureContractTests(unittest.TestCase):
                     units_stopped(9), campaign_exited(9),
                     cash_in_lieu("2014-06-11T04:00:00Z", [(1, 98448, 98444)]),
                     # The decisions the adapter receives but never acts on
-                    # (issue #31: a fixture for every decision type, not only
+                    # (a fixture for every decision type, not only
                     # the ones orders.py's SCHEMA_VERSIONS names).
                     campaign_evaluated(9), drawdown_step_applied(9), notional_account_cash_adjusted(9),
                     notional_account_rebased(9), notional_account_recovered(9), proposal_declined(9),

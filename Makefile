@@ -52,7 +52,16 @@ staticcheck:
 golangci:
 	go tool golangci-lint run ./...
 
-lint: fmt-check vet staticcheck golangci
+# Source comments cite a rule, an ADR, a lesson or the manual, never a
+# ticket or PR number or a code review (docs/development.md, "Source
+# comment standard"): the checker's own tests, then every tracked source
+# file.
+.PHONY: comment-refs
+comment-refs:
+	cd scripts/comment-refs && python3 -m unittest test_comment_refs
+	python3 scripts/comment-refs/comment_refs.py
+
+lint: fmt-check vet staticcheck golangci comment-refs
 
 # GOVULNDB, when set, is a local copy of Go's vulnerability database
 # (file:///...), for a check with no network: the triage job's gate
@@ -75,7 +84,11 @@ deps:
 # It also runs the IBKR adapter's suite (adapter/ibkr, ADR 0025), against a
 # fake TWS API client: ibapi itself is not installed here. That suite
 # includes the whole-day scenarios (scenario-test, below).
+# It first lints the adapters' Python with the pinned ruff
+# (docs/development.md, "Python lint").
 adapter-test: research-test
+	./scripts/ruff/test-ruff.sh
+	./scripts/ruff/ruff.sh
 	cd adapter/lean && python3 -m unittest discover -s tests
 	cd adapter/ibkr && python3 -m unittest discover -s tests
 	cd adapter && python3 -m unittest discover -s marketdata/tests -t .

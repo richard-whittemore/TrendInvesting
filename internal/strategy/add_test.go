@@ -12,10 +12,10 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/sizing"
 )
 
-// This file holds #14's tests: the Add Ladder. Every fixture below builds on
-// #11/#12/#13's breakoutBars/openingFill fixtures (campaign_test.go), which
+// This file holds the Add Ladder tests. Every fixture below builds on
+// the Campaign-opening, stop-fill and Exit-Channel's breakoutBars/openingFill fixtures (campaign_test.go), which
 // open a 133-share AAPL Campaign at day(56) with campaignN ==
-// breakoutFixtureN(t, cfg) and campaignFillPrice == 201.25 — and on #13's
+// breakoutFixtureN(t, cfg) and campaignFillPrice == 201.25 — and on the Exit-Channel's
 // addOpportunityBar-shaped bars (see below), whose Low stays comfortably
 // above the warmed-up Exit Channel's 100 so an Add opportunity is never
 // accidentally shadowed by an exit breach unless a test deliberately wants
@@ -37,7 +37,7 @@ func addOpportunityBar(instrumentID string, periodEnd time.Time, high float64) e
 	return completedBar(instrumentID, periodEnd, high, 150, 150)
 }
 
-// addProposalID mirrors exitProposalID for #14's Add proposal — but, unlike
+// addProposalID mirrors exitProposalID for the Add Ladder's Add proposal — but, unlike
 // an entry or exit proposal, an Add proposal's decisionID also varies by
 // UnitIndex, since more than one Add proposal can belong to the same bar
 // (the same-bar chain, TestFourUnitsAddedWithinOneBarViaTheSameBarChain).
@@ -88,7 +88,7 @@ func decodeCampaignUnitAdded(t *testing.T, envelope event.Envelope) event.Campai
 // --- One rung per bar, measured from the actual fill, up to four Units,
 // --- then never a fifth -----------------------------------------------
 
-// TestAddLadderOneRungPerBarUpToFourUnitsThenNoFifth is #14's primary
+// TestAddLadderOneRungPerBarUpToFourUnitsThenNoFifth is the Add Ladder's primary
 // event-seam test: a rising fixture whose highs reach one rung per bar
 // produces exactly one Add proposal per bar, each measured from the
 // PREVIOUS Unit's ACTUAL fill (each fill deliberately slipped above its own
@@ -151,7 +151,7 @@ func TestAddLadderOneRungPerBarUpToFourUnitsThenNoFifth(t *testing.T) {
 	if len(added) != 3 {
 		t.Fatalf("got %d unit-added event(s), want exactly 3", len(added))
 	}
-	// #15's Stop Ladder: one Protective-Stop-set for the opening fill (unit
+	// the Stop Ladder: one Protective-Stop-set for the opening fill (unit
 	// 1's own initial), one INITIAL set per Add (units 2, 3, 4 = 3 more),
 	// and one RAISE per earlier unit on each Add — 1 raise on the second
 	// unit's add, 2 on the third's, 3 on the fourth's = 6 more. Total
@@ -252,7 +252,7 @@ func TestAddLadderOneRungPerBarUpToFourUnitsThenNoFifth(t *testing.T) {
 // 1-55 (warm-up, and so the Entry Channel and N) are unchanged.
 // breakoutBarsWithBar56High is breakoutBars with the breakout bar's own high
 // replaced, for testing what that bar's own range covers on the Add Ladder —
-// #34's history preamble is inserted the identical way breakoutBars' own doc
+// the history preamble is inserted the identical way breakoutBars' own doc
 // comment explains, so the breakout Signal still has the 64 closes it needs
 // to be ranked, and stays at day(56).
 func breakoutBarsWithBar56High(instrumentID string, high float64) []event.CompletedBarPayload {
@@ -424,7 +424,7 @@ func TestAllFourUnitsAddedInOneDayFromTheBreakoutBarItself(t *testing.T) {
 // TestBreakoutBarThatDoesNotReachTheFirstRungAddsNoUnit is the negative: the
 // change must not fire spuriously. breakoutFixtureHighs' own bar 56 (high
 // 200) stays below Unit 2's rung, so the Campaign opens with exactly one
-// Unit and no Add proposal follows — the shape every #11/#12/#13 fixture
+// Unit and no Add proposal follows — the shape every Campaign-opening, stop-fill and Exit-Channel fixture
 // already assumed, named here explicitly rather than left implicit.
 func TestBreakoutBarThatDoesNotReachTheFirstRungAddsNoUnit(t *testing.T) {
 	t.Parallel()
@@ -455,7 +455,7 @@ func TestBreakoutBarThatDoesNotReachTheFirstRungAddsNoUnit(t *testing.T) {
 	}
 }
 
-// TestEarlierUnitStopsAreRaisedThroughASameBarChainFromTheEntry pins #15's
+// TestEarlierUnitStopsAreRaisedThroughASameBarChainFromTheEntry pins the Stop Ladder's
 // Stop Ladder through a same-bar chain that starts from the entry fill: two
 // Adds within the breakout bar raise Unit 1 TWICE and Unit 2 ONCE, and the
 // final ladder — read back from the LATEST protective-stop-set per Unit —
@@ -633,11 +633,11 @@ func TestFourUnitsAddedWithinOneBarViaTheSameBarChain(t *testing.T) {
 	}
 }
 
-// --- Exit precedence over Add on the same bar (ties off #13's deferred
+// --- Exit precedence over Add on the same bar (ties off the Exit-Channel's deferred
 // --- criterion) -------------------------------------------------------
 
 // TestExitTakesPrecedenceOverAddOnSameBar is the ticket's ADR 0010 ordering
-// criterion, and the one issue #13 left explicitly unticked pending this
+// criterion, and the one the Exit-Channel left explicitly unticked pending this
 // ticket: a bar whose LOW breaches the Exit Channel AND whose HIGH reaches
 // the next Add rung must produce the exit proposal ONLY.
 func TestExitTakesPrecedenceOverAddOnSameBar(t *testing.T) {
@@ -749,7 +749,7 @@ func TestMultiUnitCampaignExitsViaExitChannelWithAggregatedQuantityAndResult(t *
 
 	// The quantity-weighted average, computed in the EXACT operation order
 	// campaignState.entryPrice() uses: multiply each fill by its own
-	// quantity (as float64 variables, never folded constants — #10's
+	// quantity (as float64 variables, never folded constants — the Unit sizing's
 	// constant-folding-vs-runtime-float64 discipline), sum left to right,
 	// divide once at the end.
 	q := float64(133)
@@ -790,7 +790,7 @@ func TestMultiUnitCampaignExitsViaExitChannelWithAggregatedQuantityAndResult(t *
 	}
 
 	// The Protective Stop reported is the MINIMUM across all three units —
-	// which, under #15's Stop Ladder, converges on the LAST (third) unit's
+	// which, under the Stop Ladder, converges on the LAST (third) unit's
 	// own stop: every fill here landed exactly on its own rung (fill2Price
 	// == rung2, fill3Price == rung3), so the earlier units' stops were
 	// raised by exactly 1/2N per Add and end up equal to unit 3's own
@@ -817,11 +817,11 @@ func TestMultiUnitCampaignExitsViaExitChannelWithAggregatedQuantityAndResult(t *
 
 // --- Partial add fill accepted for the filled quantity ---------------------
 
-// TestPartialAddFillAcceptedForFilledQuantity mirrors #11's own partial-fill
+// TestPartialAddFillAcceptedForFilledQuantity mirrors the Campaign-opening test's own partial-fill
 // rule on the Add side: a partial fill for an Add proposal is accepted for
-// the quantity that actually executed, mirroring #11's rule for the
+// the quantity that actually executed, mirroring the Campaign-opening rule for the
 // opening fill (a second partial for the SAME add proposal is deferred to
-// #67, the identical limitation applyFill already enforces on the entry
+// the identical limitation applyFill already enforces on the entry
 // side).
 func TestPartialAddFillAcceptedForFilledQuantity(t *testing.T) {
 	t.Parallel()
@@ -1056,7 +1056,7 @@ func TestAddFillWithMismatchedDirectionIsRejected(t *testing.T) {
 
 // --- The add proposal's own lifecycle (ADR 0011, reused) -------------------
 
-// TestAddProposalExpiresWhenNextBarArrivesWithoutAFill mirrors #13's own
+// TestAddProposalExpiresWhenNextBarArrivesWithoutAFill mirrors the Exit-Channel's own
 // exit-side test: an add proposal with no fill, superseded by the next
 // completed bar, expires (Kind add), emitted before that bar's own
 // decisions — and the campaign stays at its prior Unit count throughout.
@@ -1127,7 +1127,7 @@ func TestAddProposalExpiresWhenNextBarArrivesWithoutAFill(t *testing.T) {
 	}
 }
 
-// TestLateAddFillAfterExpiryIsRejected mirrors #13's own exit-side test:
+// TestLateAddFillAfterExpiryIsRejected mirrors the Exit-Channel's own exit-side test:
 // once the next bar has superseded the add proposal, a fill for it is
 // rejected.
 func TestLateAddFillAfterExpiryIsRejected(t *testing.T) {
@@ -1266,7 +1266,7 @@ func TestAddFillPredatingTheBarTheAddOrderCouldHaveExecutedInIsRejected(t *testi
 // itself is applied (the next bar does not exist yet), so a fill claiming a
 // moment the stream has not reached is accepted then — and the
 // contradiction is caught by the very next bar for the instrument, which
-// fails the run (checkBarConfirmsCampaignOpening's #14 generalisation to
+// fails the run (checkBarConfirmsCampaignOpening's Add Ladder generalisation to
 // campaign.lastUnit().filledAt).
 func TestBarPredatingAnAddFillFailsClosed(t *testing.T) {
 	t.Parallel()

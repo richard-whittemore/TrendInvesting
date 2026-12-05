@@ -28,7 +28,7 @@ func TestTheCommandReportsNoDivergenceBetweenAJournalAndItself(t *testing.T) {
 	}
 }
 
-// TestTheCommandReportsAOneULPProtectiveStopDivergence is #21's headline,
+// TestTheCommandReportsAOneULPProtectiveStopDivergence is the divergence report's headline case,
 // asked of the command line: a Protective Stop Level moved by exactly one
 // float64 ULP (math.Nextafter — a genuine one-bit divergence, not a
 // hand-picked literal that happens to look different) must be reported with

@@ -29,8 +29,8 @@ const (
 // below the Campaign's Protective Stop, and both sit below the bar that
 // produced this reading, so nothing here is a breach. Units holds the
 // single Unit this fixture's Campaign has ever held, so ProtectiveStop (the
-// minimum across Units) coincides with that Unit's own — #11/#12's own
-// single-Unit fixtures are unaffected by #15's Units/aggregate-risk
+// minimum across Units) coincides with that Unit's own — the
+// single-Unit fixtures are unaffected by the Units/aggregate-risk
 // addition.
 func validCampaignEvaluated() event.CampaignEvaluatedPayload {
 	stop := 126.09441570423544
@@ -223,7 +223,7 @@ func TestCampaignEvaluatedEventConstants(t *testing.T) {
 	}
 }
 
-// --- #15: Units, and the aggregate open risk re-derivation -----------------
+// --- Units, and the aggregate open risk re-derivation -----------------
 
 // validCampaignEvaluatedTwoUnits returns a legitimate two-Unit reading, with
 // Unit 1's stop already raised to match Unit 2's own (the non-gap case) —
@@ -349,7 +349,7 @@ func TestCampaignEvaluatedPayloadValidateRejectsUnitsOutOfOrder(t *testing.T) {
 // the ticket's required negative: a payload claiming the CORRECTLY-laddered
 // aggregate while its own Units list carries the prototype's bug (each Unit
 // given a fresh, un-raised stop) must be rejected — the validator, not just
-// the reducer, must reject it (issue #15's "assert the validator rejects a
+// the reducer, must reject it (the acceptance criterion "assert the validator rejects a
 // payload claiming the ladder's aggregate while carrying those stops").
 func TestCampaignEvaluatedPayloadValidateRejectsAggregateOpenRiskMismatch(t *testing.T) {
 	t.Parallel()

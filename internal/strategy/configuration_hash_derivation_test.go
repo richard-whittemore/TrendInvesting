@@ -9,7 +9,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/strategy"
 )
 
-// TestNewReducerDerivesConfigurationHashFromThePayload is #50/ADR 0016's
+// TestNewReducerDerivesConfigurationHashFromThePayload is ADR 0016's
 // central behavioural change: NewReducer no longer accepts an opaque
 // configuration hash string — it takes the configuration PAYLOAD and
 // derives the hash itself (event.ConfigurationHash), so there is exactly one
