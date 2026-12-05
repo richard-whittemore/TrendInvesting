@@ -58,6 +58,9 @@ The reporter reads the adapter's `/etc/trend-investing/ibkr-maintenance.json`.
 A missing file means no windows. Outside session-near, an operational incident
 inside a window is marked **scheduled IBKR interruption**, reaches only the
 alerts repository and ntfy, and never reaches Pushover while the window lasts.
+Only a channel's first delivery inside a window carries the marking; a channel
+already told before the window opened gets no further message about the
+incident until the window closes, when its reminders resume.
 With a duration setting, an open incident's escalation delay starts at the
 window's exact end; `session` waits for session-near. Overlapping
 windows form one continuous window. Capital-safety is never quieted by this rule.
@@ -85,8 +88,9 @@ so an upgrade cannot guess away a newer incident's emergency.
 A newest `gateway-start: reset wait: login refused at` line counts only from
 23:40 to the same night's first 01:00 ET, and only on the night it was written.
 `reset wait: interrupted by stop` is not an active wait. The start program is
-waiting out IBKR's reset hour after a refused login; a refusal after 01:00 ET
-pages as a logout. This does not establish whether the password is correct.
+waiting out IBKR's reset hour after a refused login; if no login has completed
+by 01:10 ET, ten minutes after the reset night ends, it pages as a logout: the
+clock triggers that page, not a fresh refusal. This does not establish whether the password is correct.
 Gateway detection reads IBC's journal plus the existing adapter 1100/2110 rule:
 only a continuous loss of at least three hours without restoration or successful
 reconciliation counts as a Gateway outage. Plain API reconnects do not restore
@@ -2013,8 +2017,8 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<account>: order <id> acknowledged` | Class: capital-safety. routine | [order lifecycle](order-lifecycle.md) |
 | `<host>: the server's clock failed its check` (the server's name, not an account's) | Class: capital-safety. urgent | this chapter, below, and [server](server.md), "The clock" |
 | `<host>: IB Gateway session used by another login` (with the instance name for a separate Gateway) | Class: capital-safety. Urgent one-shot, once per new dialog, sent to every channel at once, at any hour, and resolved immediately after delivery. It cannot wait for session-near because it resolves at once. Another login used the Gateway's username. IBC documents keeping or recovering the session against another TWS or Gateway session; the same is expected for the IBKR app and website, but is not yet confirmed by a real event. Stop using that username elsewhere. If the Gateway's logged-out page follows, the setting did not hold, and that page's remedy applies. | [server](server.md#when-another-login-takes-the-gateways-session) |
-| `<host>: IB Gateway is logged out` (the server's name) | Class: operational. urgent, reminded hourly once escalated | [server](server.md), "The Gateway is logged out" |
-| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded hourly once escalated. Names the accounts whose adapters show unresolved loss | Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then `sudo systemctl restart ti-gateway`, approve any phone prompt and start the affected adapters (server.md, “Gateway healer”) |
+| `<host>: IB Gateway is logged out` (the server's name) | Class: operational. urgent, reminded under the paging policy (at least hourly) while eligible | [server](server.md), "The Gateway is logged out" |
+| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (at least hourly) while eligible. Names the accounts whose adapters show unresolved loss | Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then `sudo systemctl restart ti-gateway`, approve any phone prompt and start the affected adapters (server.md, “Gateway healer”) |
 | `<host>: <unit> failed` (the server's name and the failed unit's, such as `ti-adapter-boost.service`) | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent | this chapter, below, and [server](server.md), "A failed unit"; the engine's and adapter's chapters have a row for their own unit |
 | `<account>: daily summary <date>` | routine | this chapter, "What the summary shows, and its limits" |
 
