@@ -64,6 +64,15 @@ class Baseline(unittest.TestCase):
         self.assertEqual(new, [{"key": "a"}])
         self.assertEqual(gone, ["c"])
 
+    def test_a_not_run_survivor_that_now_lives_is_new(self):
+        # A not-run verdict covers a mutant the tester did not run; once it runs and lives it is a real survivor.
+        lived = {"key": "a.go | F | X@1 | case x:", "status": "lived"}
+        still = {"key": "b.go | F | X@1 | case y:", "status": "not covered"}
+        untriaged = {"key": "c.go | F | X@1 | if z {", "status": "lived"}
+        new, _ = run.compare([lived, still, untriaged], {lived["key"]: "not-run: case", still["key"]: "not-run: case",
+                                                        untriaged["key"]: "untriaged"})
+        self.assertEqual(new, [lived])
+
 
 class Go(unittest.TestCase):
     def test_only_lived_and_not_covered_survive(self):
@@ -80,11 +89,21 @@ class Go(unittest.TestCase):
 
 
 class MessageOnly(unittest.TestCase):
+    def at(self, text, operator):
+        """The gremlins column (1-based) of operator's first occurrence in text."""
+        return text.index(operator) + 1
+
     def test_arithmetic_inside_a_message_is_message_only(self):
-        for text in ['return fmt.Errorf("order %d: %w", i+1, err)',
-                     'direction = fmt.Sprintf("a decrease of %s", -c)']:
-            for kind in ("ARITHMETIC_BASE@3", "INVERT_NEGATIVES@3"):
-                self.assertTrue(run.message_only({"what": kind, "text": text}), (kind, text))
+        for text, op in [('\treturn fmt.Errorf("order %d: %w", i+1, err)', "+"),
+                         ('\tdirection = fmt.Sprintf("a decrease of %s", -c)', "-c")]:
+            for kind in ("ARITHMETIC_BASE", "INVERT_NEGATIVES"):
+                what = "{}@{}".format(kind, self.at(text, op))
+                self.assertTrue(run.message_only({"what": what, "text": text}), (what, text))
+
+    def test_arithmetic_outside_the_call_on_a_message_line_is_not(self):
+        text = '\tout := g.refusal(o, f, fmt.Sprintf("order %d", i+1), held-working)'
+        self.assertFalse(run.message_only({"what": "ARITHMETIC_BASE@{}".format(self.at(text, "-w")), "text": text}))
+        self.assertTrue(run.message_only({"what": "ARITHMETIC_BASE@{}".format(self.at(text, "+")), "text": text}))
 
     def test_a_condition_on_a_message_line_is_not(self):
         self.assertFalse(run.message_only({"what": "CONDITIONALS_BOUNDARY@3",
@@ -113,6 +132,23 @@ class Python(unittest.TestCase):
                    "def x_f__mutmut_1(a):", "    b = 1", "    return a <= b"]
         spans = {"x_f__mutmut_orig": [1, 3], "x_f__mutmut_1": [4, 6]}
         self.assertEqual(run.mutant_line(mutated, spans, "m.x_f__mutmut_1", 40), (42, "    return a <= b"))
+
+    def test_a_mutated_default_argument_keys_without_the_mutant_number(self):
+        # mutmut mutates a simple default on the def line itself; the key must not carry the shifting __mutmut_N.
+        mutated = ["def x_f__mutmut_orig(a, b=1):", "    return a < b",
+                   "def x_f__mutmut_7(a, b=2):", "    return a < b"]
+        spans = {"x_f__mutmut_orig": [1, 2], "x_f__mutmut_7": [3, 4]}
+        self.assertEqual(run.mutant_line(mutated, spans, "m.x_f__mutmut_7", 40), (40, "def x_f(a, b=2):"))
+
+    def test_an_unchecked_mutant_in_scope_is_reported(self):
+        results = [("sender.x_f__mutmut_1", "not checked"), ("sender.x_f__mutmut_2", "killed"),
+                   ("relay.x_journalled_fills__mutmut_1", "not checked"), ("orders.x_g__mutmut_3", "timeout")]
+        self.assertEqual(run.unchecked(results), ["sender.x_f__mutmut_1"])
+
+    def test_the_report_lists_mutants_that_timed_out_or_were_suspicious_or_skipped(self):
+        text = run.render([], [], [], {}, {}, 60, [("orders.x_g__mutmut_3", "timeout"), ("sender.x_h__mutmut_1", "skipped")])
+        self.assertIn("- `orders.x_g__mutmut_3`: timeout", text)
+        self.assertIn("- `sender.x_h__mutmut_1`: skipped", text)
 
     def test_def_lines_include_methods(self):
         self.assertEqual(run.def_lines("import x\n\ndef f():\n    pass\nclass C:\n    def m(self):\n        pass\n"),

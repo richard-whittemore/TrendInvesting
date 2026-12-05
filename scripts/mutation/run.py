@@ -73,6 +73,9 @@ PYTEST_ARGS = ["-p", "no:logging"]
 
 GO_SURVIVING = {"LIVED": "lived", "NOT COVERED": "not covered"}
 PY_SURVIVING = {"survived": "lived", "no tests": "not covered"}
+# mutmut statuses that are neither killed nor survived: counted, and each
+# mutant named in the report so a person can look at it.
+PY_UNSETTLED = ("timeout", "suspicious", "skipped")
 
 
 # ---- keys -------------------------------------------------------------------
@@ -139,9 +142,14 @@ def read_baseline(text):
 
 
 def compare(survivors, baseline):
-    """The survivors the baseline does not list, and the baseline keys that no longer survive."""
+    """The survivors the baseline does not list, and the baseline keys that no longer survive.
+
+    A not-run verdict covers only a mutant the tester reported without
+    running it: once that mutant runs and lives, it is new.
+    """
     current = {s["key"] for s in survivors}
-    new = [s for s in survivors if s["key"] not in baseline]
+    new = [s for s in survivors if s["key"] not in baseline
+           or (baseline[s["key"]].startswith("not-run") and s.get("status") == "lived")]
     gone = sorted(k for k in baseline if k not in current)
     return new, gone
 
@@ -169,11 +177,23 @@ def message_only(survivor):
 
     The Go side of PY_DO_NOT_MUTATE: gremlins cannot be told to skip a line,
     so such survivors are counted in the report but kept out of the
-    baseline. A condition on the same line is never message-only.
+    baseline. Only a mutation inside the call's parentheses counts; a
+    condition, or arithmetic elsewhere on the same line, never does.
     """
-    kind = survivor["what"].split("@", 1)[0]
-    return (kind in ("ARITHMETIC_BASE", "INVERT_NEGATIVES")
-            and re.search(r"\b(fmt\.Errorf|fmt\.Sprintf|errors\.New)\(", survivor["text"]) is not None)
+    kind, _, column = survivor["what"].partition("@")
+    if kind not in ("ARITHMETIC_BASE", "INVERT_NEGATIVES") or not column.isdigit():
+        return False
+    text, at = survivor["text"], int(column) - 1
+    for call in re.finditer(r"\b(fmt\.Errorf|fmt\.Sprintf|errors\.New)\(", text):
+        depth, end = 0, len(text)
+        for i in range(call.end() - 1, len(text)):
+            depth += {"(": 1, ")": -1}.get(text[i], 0)
+            if depth == 0:
+                end = i
+                break
+        if call.end() <= at < end:
+            return True
+    return False
 
 
 def run_go(out, workers, log):
@@ -229,6 +249,11 @@ def order_path_tests(files, sources, excluded):
     return sorted("tests/" + name for name, text in files.items() if name not in excluded and imports.search(text))
 
 
+def unchecked(results):
+    """The in-scope mutants mutmut left "not checked": a run that did not finish."""
+    return [m for m, status in results if status == "not checked" and in_scope(m)]
+
+
 def parse_results(text):
     """mutmut results' lines "    module.x_f__mutmut_3: survived" as (name, status)."""
     out = []
@@ -252,12 +277,17 @@ def mutant_line(mutated_lines, spans, mutant, def_line):
     b0, b1 = spans[local]
     a, b = mutated_lines[a0 - 1:a1], mutated_lines[b0 - 1:b1]
     start = next((i for i, t in enumerate(a) if re.match(r"\s*(async\s+)?def\s", t)), 0)
-    for i in range(start + 1, max(len(a), len(b))):
+
+    def unmangled(text):
+        # The def line names the copy (x_f__mutmut_orig, x_f__mutmut_7); the
+        # number shifts as mutants are added, so it never enters a key.
+        return re.sub(r"__mutmut_(\d+|orig)\b", "", text)
+    for i in range(start, max(len(a), len(b))):
         x = a[i] if i < len(a) else ""
         y = b[i] if i < len(b) else ""
-        if x != y:
-            return def_line + i - start, y
-    return def_line, b[start] if start < len(b) else ""
+        if unmangled(x) != unmangled(y):
+            return def_line + i - start, unmangled(y)
+    return def_line, unmangled(b[start]) if start < len(b) else ""
 
 
 def def_lines(source):
@@ -312,8 +342,15 @@ def run_py(out, workers, python, log):
                        check=True, stdout=output, stderr=subprocess.STDOUT)
     results = subprocess.run([str(bin_dir / "mutmut"), "results", "--all", "true"], cwd=work, check=True,
                              capture_output=True, text=True).stdout
+    pairs = parse_results(results)
+    missing = unchecked(pairs)
+    if missing:
+        # A run that stopped early would otherwise report too few survivors.
+        raise SystemExit("mutmut left {} mutant(s) on the order path not checked: {}".format(
+            len(missing), ", ".join(missing)))
+    others = [(m, status) for m, status in pairs if in_scope(m) and status in PY_UNSETTLED]
     counts, survivors, cache = {}, [], {}
-    for mutant, status in parse_results(results):
+    for mutant, status in pairs:
         if not in_scope(mutant):
             continue
         counts[status] = counts.get(status, 0) + 1
@@ -330,7 +367,7 @@ def run_py(out, workers, python, log):
         line, text = mutant_line(mutated, spans, mutant, defs.get(func, 0))
         survivors.append({"path": "adapter/ibkr/{}.py".format(module), "line": line, "status": kind,
                           "func": func, "what": "mutmut", "text": text})
-    return survivors, counts
+    return survivors, counts, others
 
 
 # ---- report -------------------------------------------------------------------
@@ -343,7 +380,7 @@ def assign_keys(survivors):
     return survivors
 
 
-def render(survivors, new, gone, baseline, counts, elapsed):
+def render(survivors, new, gone, baseline, counts, elapsed, others=()):
     lines = ["# Mutation testing: the order path", "",
              "Run time: {:.0f} minutes. Survivors: {} ({} not in the baseline; {} baseline entries no longer survive)."
              .format(elapsed / 60, len(survivors), len(new), len(gone)), "",
@@ -355,6 +392,8 @@ def render(survivors, new, gone, baseline, counts, elapsed):
     lines += ["- `{}:{}` {} — `{}`".format(s["path"], s["line"], s["status"], s["key"]) for s in new] or ["None."]
     lines += ["", "## Baseline entries that no longer survive (remove them from the baseline)", ""]
     lines += ["- `{}`".format(k) for k in gone] or ["None."]
+    lines += ["", "## Python mutants that timed out, were suspicious or were skipped", ""]
+    lines += ["- `{}`: {}".format(m, status) for m, status in others] or ["None."]
     lines += ["", "## Every survivor, by file and line", ""]
     path = None
     for s in survivors:
@@ -383,14 +422,14 @@ def main(argv=None):
         print("[{:5.0f}s] {}".format(time.monotonic() - started, msg), flush=True)
 
     baseline = read_baseline(BASELINE.read_text())
-    survivors, counts = [], {}
+    survivors, counts, others = [], {}, []
     if args.only in (None, "go"):
         s, c = run_go(out, args.workers, log)
         c["survived, message only (kept out of the baseline)"] = sum(1 for x in s if message_only(x))
         survivors += [x for x in s if not message_only(x)]
         counts["gremlins (Go)"] = c
     if args.only in (None, "python"):
-        s, c = run_py(out, args.workers, args.python, log)
+        s, c, others = run_py(out, args.workers, args.python, log)
         survivors += s
         counts["mutmut (Python)"] = c
     assign_keys(survivors)
@@ -399,7 +438,7 @@ def main(argv=None):
         baseline = {k: v for k, v in baseline.items() if k.startswith(prefix)}
     new, gone = compare(survivors, baseline)
     elapsed = time.monotonic() - started
-    (out / "report.md").write_text(render(survivors, new, gone, baseline, counts, elapsed))
+    (out / "report.md").write_text(render(survivors, new, gone, baseline, counts, elapsed, others))
     (out / "survivors.txt").write_text("".join("{}\t{}:{}\t{}\n".format(s["key"], s["path"], s["line"], s["status"])
                                                for s in survivors))
     (out / "new-survivors.txt").write_text("".join("{}:{} {}\n".format(s["path"], s["line"], s["key"]) for s in new))

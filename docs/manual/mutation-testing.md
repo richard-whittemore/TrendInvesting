@@ -71,11 +71,15 @@ The run writes `.mutation/report.md` (in CI: the job summary, and the
 
 1. **Counts** for each tester: how many mutants were killed, lived, not
    covered, timed out, and so on.
-2. **New survivors**: survivors the baseline does not list. This is the
-   section that matters each week.
+2. **New survivors**: survivors the baseline does not list, and any
+   baseline `not-run` mutant that now ran and lived. This is the section
+   that matters each week.
 3. **Baseline entries that no longer survive**: a test now kills them;
    delete those lines from the baseline.
-4. **Every survivor, by file and line**, each with the function, the kind
+4. **Python mutants that timed out, were suspicious or were skipped**:
+   counted, not survivors, each named so you can look at it with
+   `mutmut show`.
+5. **Every survivor, by file and line**, each with the function, the kind
    of mutation, the line as written (or, for mutmut, as mutated) and the
    baseline's verdict.
 
@@ -111,7 +115,8 @@ survivor look new; changing the line itself does. The verdict is one of:
   every input the code can receive, so no test can kill it. The reason is
   one line.
 - `not-run: <why>`: the tester reported it without running it, for a
-  reason of its own (today: gremlins' `case` lines).
+  reason of its own (today: gremlins' `case` lines). It covers only that:
+  if a later run does run the mutant and it lives, it is reported as new.
 
 The first run's survivors were recorded on 2026-12-05: 643 in all. Go: 390
 (9 equivalent, 252 not-run, 129 untriaged) out of 1,358 mutants. Python:
@@ -157,6 +162,7 @@ engine, the adapter or the server, and nothing pages you.
 | The weekly "Mutation testing" run fails before its report (a tester stopped, or mutmut's environment could not be installed) | Writes no report and opens no issue; the run's log says which step failed, and `mutmut.log` or `gremlins.log` in the artifact says why | Run `make mutation` on a checkout to see the same failure; a pin that no longer installs is bumped as `scripts/mutation/requirements.txt`'s header says |
 | An issue "Mutation testing: new surviving mutants on the order path" | Lists the new survivors, links the run and its report | Triage each survivor as "What to do with a survivor" says |
 | A survivor reported as new that you recorded before | The key changed: the line, its function or the mutation's column changed | Replace the old baseline line with the new one, keeping its verdict if it still holds |
+| `make mutation` stops with "mutmut left N mutant(s) on the order path not checked" | mutmut ended without running those mutants (stopped, or out of time), so the report would show too few survivors; no report is written and no issue is opened | Run `make mutation` again; if the same mutants stay unchecked, read `mutmut.log` for why |
 | `make mutation` stops with "baseline line N" | The baseline has a line with no verdict or an unknown one | Fix that line: `untriaged`, `equivalent: <reason>` or `not-run: <reason>` |
 
 ## Where to look
