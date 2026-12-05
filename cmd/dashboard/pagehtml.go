@@ -121,7 +121,7 @@ tr.urgent td:first-child{border-left:3px solid var(--neg)}
 <p class="warn">{{.Message}}.</p></section>{{else}}{{$warning := .Warning}}{{$skips := .SkippedDividends}}{{$skipNote := .SkipNote}}{{with .Summary}}<section class="acct" id="acct-{{.AccountID}}">
 <header><h2>{{.AccountID}} <small>{{.StrategyID}}, {{.Date}}, engine {{.EngineState}}</small></h2></header>{{if $warning}}
 <p class="warn">{{$warning}}.</p>{{end}}
-{{if or $skips $skipNote}}<div class="card"><h3>Dividends skipped for want of an exchange rate</h3>{{if $skipNote}}<p class="warn">{{$skipNote}}.</p>{{end}}{{if $skips}}<table><tr><th>Ticker</th><th>Ex-date</th><th>Currency</th><th>Why</th></tr>
+{{if or $skips $skipNote}}<div class="card"><h3>Dividends skipped for want of an exchange rate{{with $skips}}{{with index . 0}}{{if .AsOf}} <small>as of {{.AsOf}}</small>{{end}}{{end}}{{end}}</h3>{{if $skipNote}}<p class="warn">{{$skipNote}}.</p>{{end}}{{if $skips}}<table><tr><th>Ticker</th><th>Ex-date</th><th>Currency</th><th>Why</th></tr>
 {{range $skips}}<tr><td class="mono">{{.Ticker}}</td><td>{{.ExDate}}</td><td>{{.Currency}}</td><td>{{.Reason}}</td></tr>
 {{end}}</table>{{end}}</div>{{end}}
 <div class="cols"><div>

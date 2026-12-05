@@ -23,6 +23,9 @@ type SkippedDividend struct {
 	ExDate   string
 	Currency string
 	Reason   string
+	// AsOf is the session of the stream whose firing found the skip, so a
+	// list the data job has stopped refreshing is visibly dated.
+	AsOf string
 }
 
 // LoadSkippedDividends reads the data job's skip file at path ("" for none).
@@ -51,11 +54,12 @@ func LoadSkippedDividends(path string, readFile func(string) ([]byte, error)) (i
 			ExDate   string  `json:"ex_date"`
 			Currency *string `json:"currency"`
 			Reason   string  `json:"reason"`
+			AsOf     string  `json:"as_of"`
 		}
 		if json.Unmarshal(line, &rec) != nil || rec.Version == nil || *rec.Version != skippedDividendsVersion || rec.Ticker == "" || rec.ExDate == "" {
 			return nil, "the skip record cannot be read: a line is not a version 1 skipped dividend, so some skips may not be shown"
 		}
-		item := SkippedDividend{Ticker: rec.Ticker, ExDate: rec.ExDate, Reason: rec.Reason}
+		item := SkippedDividend{Ticker: rec.Ticker, ExDate: rec.ExDate, Reason: rec.Reason, AsOf: rec.AsOf}
 		if rec.Currency != nil {
 			item.Currency = *rec.Currency
 		}

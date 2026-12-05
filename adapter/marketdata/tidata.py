@@ -1234,7 +1234,8 @@ def _write_skipped_dividends(folder, skipped, session):
         try:
             os.remove(path)
         except FileNotFoundError:
-            pass
+            return
+        record._sync_dir(folder)
         return
     seen = sorted({(r["ticker"], r["ex_date"]): r for r in skipped}.values(), key=lambda r: (r["ticker"], r["ex_date"]))
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".skipped-", suffix=".part")

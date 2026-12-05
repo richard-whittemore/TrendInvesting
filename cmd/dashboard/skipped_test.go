@@ -62,11 +62,14 @@ func TestDashboardShowsASkippedDividendOnTheIRAView(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: status %d", url, rec.Code)
 		}
-		for _, want := range []string{"AAA", "2023-12-14", "ZZZ", "not covered by ECB"} {
+		for _, want := range []string{"AAA", "2023-12-14", "ZZZ", "not covered by ECB", "2024-01-02"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s: skip detail %q absent: %s", url, want, text)
 			}
 		}
+	}
+	if !strings.Contains(get(h, http.MethodGet, "/").Body.String(), "as of 2024-01-02") {
+		t.Error("the card does not date the list")
 	}
 	if !strings.Contains(get(h, http.MethodGet, "/").Body.String(), "Dividends skipped for want of an exchange rate") {
 		t.Error("the page has no skipped-dividends heading")

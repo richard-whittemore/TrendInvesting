@@ -61,6 +61,22 @@ class FXJobTest(unittest.TestCase):
             self.assertIn('not covered', lines[0]['reason'])
             self.assertEqual(lines[0]['as_of'], LAST.isoformat())
 
+    def test_a_firing_with_no_skips_removes_the_old_file_and_a_repeat_firing_leaves_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=ranker)
+            build(job.data)
+            set_currency(job.data, 'USD')
+            stale = job.streams / job.instance / tidata.SKIPPED_DIVIDENDS
+            stale.parent.mkdir(parents=True)
+            stale.write_text('{"skipped_dividend_version":1}\n')
+            code, err = self.invoke(job, lambda url: (b'bad zip', url))
+            self.assertEqual(code, 0, err)
+            self.assertFalse(stale.exists())
+            stale.write_text('{"skipped_dividend_version":1}\n')
+            code, err = self.invoke(job, lambda url: (b'bad zip', url))   # the session is already published
+            self.assertEqual(code, 0, err)
+            self.assertEqual(stale.read_text(), '{"skipped_dividend_version":1}\n')
+
     def test_a_run_with_no_skipped_dividend_writes_no_skip_file(self):
         with tempfile.TemporaryDirectory() as d:
             job = MomentumJob(d, ranker=ranker)

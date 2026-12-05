@@ -1902,6 +1902,11 @@ reach the step until its window of closes lies wholly after it (the strategy's
 own chapters, [momentum](momentum.md)). Nothing is bought or sold because of
 it, and no alert is sent.
 
+The heading carries the session the list is as of, so a list the data job
+has stopped refreshing (its firings failing for days) is visibly dated. A
+currency the bank does not publish never gets a rate, so its row can stay on
+the card for the life of the run.
+
 The list is the newest data run's: the data job replaces the file each time
 it writes a stream, and removes it when the run skipped nothing, so a skip
 goes from the card once its rate is recorded. If the card says the skip record
