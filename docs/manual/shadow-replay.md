@@ -44,7 +44,9 @@ re-decides through the same composition the engine uses to run
 ## Running it
 
 On the Mac mini, in a checkout of the candidate (the commit you are about
-to install):
+to install), while the old engine is still running: the logs of finished
+runs never change, and the running one's copy is replayed up to its last
+commit:
 
 1. **Build the candidate:** `make engine`, which writes `bin/ti-engine`
    stamped with the commit.
@@ -68,9 +70,13 @@ to install):
    With declared differences (below), add `-expected <file>`; run from the
    candidate's root, or name it with `-repo <folder>`.
 
-A log of a run that crashed ends in a torn tail, and the replay refuses it
-(see the table below). Leave that one log out: the run that resumed it
-begins with every record it committed (ADR 0027).
+A log may end in a **torn tail**: the part after its last commit that a
+crash left, or the end of a copy taken while the engine was writing. It was
+never committed and none of its decisions was released, so the replay
+re-decides the committed records before it, exactly what a resume trusts
+(ADR 0027), and says so: `left out a torn tail of N byte(s) at byte M`. A
+log damaged in any other way (cut inside its header, a broken record hash
+chain) fails.
 
 ## Reading the result
 
@@ -120,11 +126,18 @@ decides it:
 ]}
 ```
 
-`reference`, `reason`, `strategy` (`boost` or `momentum`) and `record_type`
-are required; `kind`, `session` (a New York date) and `record_id` (an exact
-ID, or a prefix ending in `*`) narrow it. A declaration names a strategy,
-never an account. The replay refuses a declaration that cites no section, a
-file the candidate does not hold, or a field it does not know. A declaration
+`reference`, `reason`, `strategy` (`boost` or `momentum`), `record_type`
+and `kind` are required; `session` (a New York date) and `record_id` (an
+exact ID, or a prefix ending in `*`) narrow it. The kind is required so a
+declaration of changed records never covers records the candidate stops
+making (a candidate that stops planning orders shows `not re-decided`, which
+a `changed` declaration does not cover). A declaration names a strategy,
+never an account. The replay refuses a declaration whose section is not a
+heading of the cited file (its anchor as GitHub links it), a file the
+candidate does not hold, a reference with a `.` or `..` segment, or a field
+it does not know. Records made in another order are named `reordered` even
+when the same records also changed, so a declared change never hides a
+change of order. A declaration
 that matched nothing is listed as "declared but not seen", which does not
 fail the replay but tells you the change did not do what it said it would.
 An input the candidate refuses before deciding anything can never be
@@ -170,8 +183,10 @@ the real engine (invented prices, never market data) and replays them: the
 same build passes on both; a deliberately changed decision fails and the
 report names its account, session and record; the same change declared in
 advance passes with its declaration shown; a missing, empty, cut-short or
-hash-chain-broken log, a folder with no log, and naming nothing all fail; a
-paper account's ID is never printed. `internal/shadow/shadow_test.go`
+hash-chain-broken log, a folder with no log, and naming nothing all fail,
+while a log with a torn tail is replayed to its last commit; a declaration
+citing a missing section, or climbing out with `..`, is refused; a paper
+account's ID is never printed, even in a mistyped flag. `internal/shadow/shadow_test.go`
 covers the pairing of records, the declarations file and the masking.
 
 ## What can go wrong
@@ -180,10 +195,11 @@ covers the pairing of records, the declarations file and the masking.
 | --- | --- | --- |
 | `cannot be replayed: the log cannot be read` | Fails the replay; reads nothing from that path | Check the path; copy the logs again |
 | `cannot be replayed: it is damaged, not as a crash leaves a log` | Fails the replay: the log does not follow its record hash chain, so nothing in it is trusted (ADR 0027 §5) | Copy it again from the server as the engine wrote it; never edit a log. If the server's copy is damaged too, follow "An unrecoverable log" in the [durable-log runbook](../runbooks/durable-log.md) |
-| `cannot be replayed: it ends in a torn tail` | Fails the replay: the copy is incomplete, or the run crashed | Copy it again; if the run crashed and was resumed, leave this log out, since the resumed run's log holds its records |
+| `left out a torn tail of N byte(s) at byte M` | Re-decides the committed records before the tail, as a resume does (ADR 0027); the tail itself was never committed and nothing of it was released | Nothing, if the run crashed or the log was copied while its engine ran. If the engine had stopped cleanly, copy the log again: the copy is incomplete |
 | `cannot be replayed: the folder holds no durable log` | Fails the replay | Name the folder the logs were copied into |
 | `it does not open with a target-weight configuration input` | Fails the replay: it is not a Boost or Momentum run | Leave out files that are not engine logs |
 | `difference: …` and `FAIL` | Fails the replay; lists every difference | Do not approve the install; fix the build, or declare an intended change in its PR and run again |
 | `input not recorded` and `stopped:` | Fails the replay: the candidate refused an input production read, so the rest of that log is not compared | Treat it as a defect in the candidate (often an input version it no longer reads, ADR 0015) |
 | `declared but not seen` | Lists the declaration; does not fail the replay | Check the change does what its declaration says |
 | `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |
+| `declaration 1 cites section "…" of …, which has no heading with that anchor` | Stops before reading any log | Cite the heading's anchor as GitHub links it (lower case, punctuation dropped, spaces as `-`) |

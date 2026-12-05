@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
 // LogReport is one log's part of the report: the run it holds, as recorded
@@ -15,7 +17,9 @@ type LogReport struct {
 	RecordedVersion, CandidateVersion string
 	// Failure says why the log could not be replayed; Run is then empty.
 	Failure string
-	Run     Run
+	// Torn is the torn tail the log ends in, left out of the replay, or nil.
+	Torn *journal.TornTail
+	Run  Run
 }
 
 // WriteReport writes the replay's result, every line masked (Mask), and
@@ -46,6 +50,9 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			span = fmt.Sprintf("%d session(s), %s to %s", n, r.Sessions[0], r.Sessions[n-1])
 		}
 		line("  %d record(s): %d input(s) and %d decision(s), over %s", r.Records, r.Inputs, r.Decisions, span)
+		if l.Torn != nil {
+			line("  left out a torn tail of %d byte(s) at byte %d: an input whose write a crash interrupted, or the end of a copy taken while the engine ran; it was never committed and none of its decisions was released, so the records before it were replayed, as a resume trusts them (ADR 0027)", l.Torn.Length, l.Torn.Offset)
+		}
 		if r.Refusals > 0 {
 			line("  the candidate refused %d input(s); a log does not record a refusal, so each is compared only through the records it changed", r.Refusals)
 		}

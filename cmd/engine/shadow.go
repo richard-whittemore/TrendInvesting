@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -33,8 +34,9 @@ var shadowCandidate = func(c composition) replay.Handler { return c.handler }
 // log's inputs alone, composed as `engine` composes a run, and compares each
 // decision record with the one production recorded (internal/shadow). It
 // passes only when every record matches, or differs as a declaration made
-// in advance expects; a log that is missing, damaged or cut short fails it
-// (fail closed, AGENTS.md). It needs no broker, socket or market data, and
+// in advance expects; a log that is missing, damaged or cut inside its
+// header fails it (fail closed, AGENTS.md), and a log ending in a torn tail
+// is replayed to its last commit, as a resume is (ADR 0027). It needs no broker, socket or market data, and
 // writes nothing: the logs are only read. Everything it prints or returns is
 // masked, since production logs name the broker accounts
 // (docs/live-trading/lessons-2026-10.md, L12).
@@ -48,11 +50,18 @@ func shadowReplay(ctx context.Context, args []string, out io.Writer, build strin
 
 func runShadowReplay(ctx context.Context, args []string, out io.Writer, build string) error {
 	flags := flag.NewFlagSet("engine "+shadowReplayCommand, flag.ContinueOnError)
-	flags.SetOutput(out)
+	// The flag package's own messages quote what was typed, which may be an
+	// account ID, so they are masked like every other line.
+	var usage strings.Builder
+	flags.SetOutput(&usage)
 	expected := flags.String("expected", "", "path of the change's declarations of expected differences, each tied to an ADR or manual section (docs/manual/shadow-replay.md)")
-	repo := flags.String("repo", ".", "root of the candidate tree, where each declaration's ADR or manual chapter must exist")
-	if err := flags.Parse(args); err != nil {
-		return err
+	repo := flags.String("repo", ".", "root of the candidate tree, where each declaration's ADR or manual section must exist")
+	parseErr := flags.Parse(args)
+	if _, err := io.WriteString(out, shadow.Mask(usage.String())); err != nil {
+		return fmt.Errorf("engine shadow-replay: %w", err)
+	}
+	if parseErr != nil {
+		return parseErr
 	}
 	if flags.NArg() == 0 {
 		return errors.New("engine shadow-replay: name the copied durable logs, or folders holding them, to re-decide")
@@ -99,8 +108,12 @@ func readShadowDeclarations(path, repo string) ([]shadow.Declaration, error) {
 	}
 	for i, d := range declarations {
 		cited := filepath.Join(repo, filepath.FromSlash(d.File()))
-		if info, err := os.Stat(cited); err != nil || !info.Mode().IsRegular() {
+		text, err := os.ReadFile(cited)
+		if err != nil {
 			return nil, fmt.Errorf("engine shadow-replay: declaration %d cites %s, which the candidate tree %s does not hold; run from the candidate tree's root, or name it with -repo", i+1, d.Reference, repo)
+		}
+		if !shadow.Sections(string(text))[d.Section()] {
+			return nil, fmt.Errorf("engine shadow-replay: declaration %d cites section %q of %s, which has no heading with that anchor; cite a heading's anchor as GitHub links it", i+1, d.Section(), d.File())
 		}
 	}
 	return declarations, nil
@@ -148,10 +161,11 @@ func shadowLog(ctx context.Context, path, build string, declarations []shadow.De
 	if err != nil {
 		return fail("%v", err)
 	}
-	if recovery.Torn != nil {
-		return fail("it ends in a torn tail of %d byte(s) at byte %d: an incomplete copy, or the log of a run that crashed. Copy it again from the server as the engine wrote it; for a crashed run, replay the log of the run that resumed it, which begins with every record the crashed run committed (ADR 0027)",
-			recovery.Torn.Length, recovery.Torn.Offset)
-	}
+	// A torn tail is what a crash, or a copy taken while the engine runs,
+	// leaves after the last commit: never committed, none of its decisions
+	// released. The committed records before it are what a resume trusts
+	// (ADR 0027), so they are replayed and the tail is reported.
+	report.Torn = recovery.Torn
 	if len(recovery.Entries) == 0 {
 		return fail("the durable log commits no record, so it holds no run; a log is never read as one with no sessions")
 	}

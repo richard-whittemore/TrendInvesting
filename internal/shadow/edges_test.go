@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
 func TestACancelledReplayStops(t *testing.T) {
@@ -52,8 +53,8 @@ func TestFirstDifferenceNamesThePathAndBothValues(t *testing.T) {
 func TestDeclareMarksEachCoveredDifferenceAndTheDeclarationsUsed(t *testing.T) {
 	declarations := []Declaration{
 		{Reference: "docs/manual/a.md#s", Reason: "r", Strategy: "boost", RecordType: "t", Kind: KindNew},
-		{Reference: "docs/adr/b.md#s", Reason: "r", Strategy: "boost", RecordType: "t", RecordID: "x"},
-		{Reference: "docs/adr/c.md#s", Reason: "r", Strategy: "boost", RecordType: "u"},
+		{Reference: "docs/adr/b.md#s", Reason: "r", Strategy: "boost", RecordType: "t", Kind: KindChanged, RecordID: "x"},
+		{Reference: "docs/adr/c.md#s", Reason: "r", Strategy: "boost", RecordType: "u", Kind: KindNotRecorded},
 	}
 	run := Run{Differences: []Difference{
 		{Kind: KindChanged, Type: "t", ID: "x"},
@@ -68,8 +69,8 @@ func TestDeclareMarksEachCoveredDifferenceAndTheDeclarationsUsed(t *testing.T) {
 	if !used[1] || used[0] || used[2] {
 		t.Fatalf("used = %v, want only the second declaration", used)
 	}
-	if declarations[1].File() != "docs/adr/b.md" {
-		t.Fatalf("File() = %q", declarations[1].File())
+	if declarations[1].File() != "docs/adr/b.md" || declarations[1].Section() != "s" {
+		t.Fatalf("File() = %q, Section() = %q", declarations[1].File(), declarations[1].Section())
 	}
 }
 
@@ -78,7 +79,7 @@ type failingWriter struct{}
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("disk full") }
 
 func TestTheReportStatesRefusalsStopsAndUnusedDeclarations(t *testing.T) {
-	logs := []LogReport{{Name: "a.log", Strategy: "momentum", Account: "trad-ira", Mode: "paper",
+	logs := []LogReport{{Name: "a.log", Strategy: "momentum", Account: "trad-ira", Mode: "paper", Torn: &journal.TornTail{Offset: 100, Length: 7},
 		Run: Run{Records: 4, Inputs: 2, Decisions: 2, Sessions: []string{"2026-01-05"}, Refusals: 2}}}
 	var out bytes.Buffer
 	pass, err := WriteReport(&out, "b", logs, Declaration{Reference: "docs/manual/a.md#s", Reason: "never seen", Strategy: "momentum", RecordType: "t"})
@@ -86,7 +87,7 @@ func TestTheReportStatesRefusalsStopsAndUnusedDeclarations(t *testing.T) {
 		t.Fatalf("WriteReport = %v, %v:\n%s", pass, err, out.String())
 	}
 	for _, want := range []string{
-		"refused 2 input(s)", "declared but not seen: momentum t (docs/manual/a.md#s): never seen",
+		"refused 2 input(s)", "left out a torn tail of 7 byte(s) at byte 100", "declared but not seen: momentum t (docs/manual/a.md#s): never seen",
 		"PASS: every decision of 1 session(s) in 1 log(s) matched production's exactly",
 	} {
 		if !strings.Contains(out.String(), want) {

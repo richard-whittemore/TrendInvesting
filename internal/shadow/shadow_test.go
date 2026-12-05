@@ -209,7 +209,7 @@ func TestMaskHidesEveryBrokerAccountID(t *testing.T) {
 }
 
 func TestDeclarationsAreReadStrictlyAndMatched(t *testing.T) {
-	good := `{"declarations":[{"reference":"docs/adr/0026-x.md#point-3","reason":"the rounding changed","strategy":"boost","record_type":"strategy.targets.decided","session":"2026-01-06","record_id":"decided:*"}]}`
+	good := `{"declarations":[{"reference":"docs/adr/0026-x.md#point-3","reason":"the rounding changed","strategy":"boost","record_type":"strategy.targets.decided","kind":"changed","session":"2026-01-06","record_id":"decided:*"}]}`
 	declared, err := ReadDeclarations(strings.NewReader(good))
 	if err != nil {
 		t.Fatal(err)
@@ -231,16 +231,20 @@ func TestDeclarationsAreReadStrictlyAndMatched(t *testing.T) {
 		t.Error("the declaration matches another strategy's difference")
 	}
 	for name, bad := range map[string]string{
-		"unknown field":     `{"declarations":[{"reference":"docs/adr/a.md#s","reason":"r","strategy":"boost","record_type":"t","account":"DU1"}]}`,
-		"no section":        `{"declarations":[{"reference":"docs/adr/a.md","reason":"r","strategy":"boost","record_type":"t"}]}`,
-		"not adr or manual": `{"declarations":[{"reference":"docs/research/a.md#s","reason":"r","strategy":"boost","record_type":"t"}]}`,
-		"no reason":         `{"declarations":[{"reference":"docs/manual/a.md#s","reason":" ","strategy":"boost","record_type":"t"}]}`,
-		"no strategy":       `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","record_type":"t"}]}`,
-		"no type":           `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost"}]}`,
+		"unknown field":     `{"declarations":[{"reference":"docs/adr/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed","account":"DU1"}]}`,
+		"no section":        `{"declarations":[{"reference":"docs/adr/a.md","reason":"r","strategy":"boost","record_type":"t","kind":"changed"}]}`,
+		"not adr or manual": `{"declarations":[{"reference":"docs/research/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed"}]}`,
+		"climbs out":        `{"declarations":[{"reference":"docs/adr/../../../outside.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed"}]}`,
+		"dot segment":       `{"declarations":[{"reference":"docs/adr/./a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed"}]}`,
+		"no reason":         `{"declarations":[{"reference":"docs/manual/a.md#s","reason":" ","strategy":"boost","record_type":"t","kind":"changed"}]}`,
+		"no strategy":       `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","record_type":"t","kind":"changed"}]}`,
+		"no type":           `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","kind":"changed"}]}`,
+		"no kind":           `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t"}]}`,
 		"bad kind":          `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"x"}]}`,
+		"unrecorded kind":   `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"input not recorded"}]}`,
 		"none":              `{"declarations":[]}`,
 		"not json":          `declarations`,
-		"trailing":          `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t"}]} {}`,
+		"trailing":          `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"changed"}]} {}`,
 	} {
 		if _, err := ReadDeclarations(strings.NewReader(bad)); err == nil {
 			t.Errorf("%s: a malformed declaration file was read", name)
@@ -249,7 +253,7 @@ func TestDeclarationsAreReadStrictlyAndMatched(t *testing.T) {
 }
 
 func TestTheReportStatesPassOnlyWhenEveryDecisionMatched(t *testing.T) {
-	declaration := Declaration{Reference: "docs/adr/0026-x.md#point-3", Reason: "the rounding changed", Strategy: "boost", RecordType: "t"}
+	declaration := Declaration{Reference: "docs/adr/0026-x.md#point-3", Reason: "the rounding changed", Strategy: "boost", RecordType: "t", Kind: KindChanged}
 	logs := []LogReport{{
 		Name: "run-1.log", Strategy: "boost", Account: "DU1234567", Mode: "paper",
 		RecordedVersion: "boost/1+old", CandidateVersion: "boost/1+new",
@@ -294,5 +298,90 @@ func TestTheReportStatesPassOnlyWhenEveryDecisionMatched(t *testing.T) {
 	out.Reset()
 	if report(nil) {
 		t.Fatal("a replay of no log passed")
+	}
+}
+
+func TestAChangeDeclarationNeverCoversAStoppedOrder(t *testing.T) {
+	// A declaration states its kind, so one expecting changed orders does
+	// not cover a candidate that stops planning them.
+	declared, err := ReadDeclarations(strings.NewReader(`{"declarations":[{"reference":"docs/adr/a.md#s","reason":"r","strategy":"boost","record_type":"` +
+		event.OrderPlannedEventType + `","kind":"changed"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := sessionInputs(t)
+	planned := func(in event.Envelope) []event.Envelope {
+		d, _ := echo{version: "v"}.Apply(context.Background(), in)
+		d[0].Type = event.OrderPlannedEventType
+		return d
+	}
+	recovery := recorded(t, echo{version: "v", build: planned}, inputs)
+	run, err := Replay(context.Background(), recovery, echo{version: "v", build: func(event.Envelope) []event.Envelope { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	Declare("boost", &run, declared, map[int]bool{})
+	if len(run.Differences) != 3 {
+		t.Fatalf("differences = %+v, want the three orders not re-decided", run.Differences)
+	}
+	for _, d := range run.Differences {
+		if d.Kind != KindMissing || d.Declared != nil {
+			t.Fatalf("difference %+v is covered by a declaration of changed orders", d)
+		}
+	}
+}
+
+func TestADeclaredChangeDoesNotHideAReorder(t *testing.T) {
+	inputs := sessionInputs(t)
+	pair := func(in event.Envelope, changeA bool, ids ...string) []event.Envelope {
+		var out []event.Envelope
+		for _, id := range ids {
+			d, _ := echo{version: "v"}.Apply(context.Background(), in)
+			d[0].ID = id + ":" + in.ID
+			if changeA && id == "a" {
+				raw := []byte(`{"changed":true}`)
+				d[0].Payload, d[0].PayloadHash = raw, event.HashPayload(raw)
+			}
+			out = append(out, d[0])
+		}
+		return out
+	}
+	recovery := recorded(t, echo{version: "v", build: func(in event.Envelope) []event.Envelope { return pair(in, false, "a", "b") }}, inputs)
+	candidate := echo{version: "v", build: func(in event.Envelope) []event.Envelope {
+		if in.ID == inputs[0].ID {
+			return pair(in, true, "b", "a")
+		}
+		return pair(in, false, "a", "b")
+	}}
+	run, err := Replay(context.Background(), recovery, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{}
+	for _, d := range run.Differences {
+		kinds[d.Kind] = true
+	}
+	if len(run.Differences) != 2 || !kinds[KindChanged] || !kinds[KindReordered] {
+		t.Fatalf("differences = %+v, want the change and the reorder each named", run.Differences)
+	}
+}
+
+func TestSectionsAreTheHeadingsAnchorsAsGitHubWritesThem(t *testing.T) {
+	doc := "# Title\n\n## Amendment (2026-10-31): owner decision — momentum IRA cash buffer\n" +
+		"## The `ti` [command](x.md) runs\n## Repeated\n## Repeated\n### Under_score and CAPS ##\n" +
+		"```text\n## Not a heading\n```\n    ## indented code\n#NoSpace\n"
+	sections := Sections(doc)
+	for _, want := range []string{
+		"title", "amendment-2026-10-31-owner-decision--momentum-ira-cash-buffer", "the-ti-command-runs",
+		"repeated", "repeated-1", "under_score-and-caps",
+	} {
+		if !sections[want] {
+			t.Errorf("Sections lacks %q: %v", want, sections)
+		}
+	}
+	for _, not := range []string{"not-a-heading", "indented-code", "nospace"} {
+		if sections[not] {
+			t.Errorf("Sections holds %q, which is not a heading", not)
+		}
 	}
 }

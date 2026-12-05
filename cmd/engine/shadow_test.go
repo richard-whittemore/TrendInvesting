@@ -219,7 +219,7 @@ func TestADeclaredDifferencePassesWithItsDeclarationShown(t *testing.T) {
 	// A declaration for another session covers nothing: the difference
 	// fails the replay, and the unused declaration is listed.
 	repo, expected = writeDeclarations(t, `{"declarations":[{"reference":"docs/adr/0026-test.md#the-change","reason":"another session",`+
-		`"strategy":"boost","record_type":"`+event.TargetsDecidedEventType+`","session":"1999-01-04"}]}`)
+		`"strategy":"boost","record_type":"`+event.TargetsDecidedEventType+`","kind":"changed","session":"1999-01-04"}]}`)
 	report, err = shadowReplayOf(t, "-expected", expected, "-repo", repo, log)
 	if err == nil || !strings.Contains(report, "declared but not seen: boost") || !strings.Contains(report, "FAIL: 1 undeclared") {
 		t.Fatalf("a declaration for another session covered the difference: %v\n%s", err, report)
@@ -231,13 +231,15 @@ func TestADeclaredDifferencePassesWithItsDeclarationShown(t *testing.T) {
 // replay before any log is read.
 func TestADeclarationMustCiteAnExistingSection(t *testing.T) {
 	for name, declarations := range map[string]string{
-		"missing file": `{"declarations":[{"reference":"docs/adr/0099-absent.md#x","reason":"r","strategy":"boost","record_type":"t"}]}`,
-		"malformed":    `{"declarations":[{"reference":"docs/adr/0026-test.md","reason":"r","strategy":"boost","record_type":"t"}]}`,
+		"missing file":    `{"declarations":[{"reference":"docs/adr/0099-absent.md#x","reason":"r","strategy":"boost","record_type":"t","kind":"changed"}]}`,
+		"missing section": `{"declarations":[{"reference":"docs/adr/0026-test.md#does-not-exist","reason":"r","strategy":"boost","record_type":"t","kind":"changed"}]}`,
+		"malformed":       `{"declarations":[{"reference":"docs/adr/0026-test.md","reason":"r","strategy":"boost","record_type":"t","kind":"changed"}]}`,
+		"climbs out":      `{"declarations":[{"reference":"docs/adr/../adr/0026-test.md#the-change","reason":"r","strategy":"boost","record_type":"t","kind":"changed"}]}`,
 	} {
 		repo, expected := writeDeclarations(t, declarations)
 		report, err := shadowReplayOf(t, "-expected", expected, "-repo", repo, filepath.Join(repo, "absent.log"))
-		if err == nil || strings.Contains(report, "PASS") {
-			t.Errorf("%s: shadow-replay = %v\n%s, want a refusal", name, err, report)
+		if err == nil || !strings.Contains(err.Error(), "declaration") || strings.Contains(report, "PASS") {
+			t.Errorf("%s: shadow-replay = %v\n%s, want the declaration refused", name, err, report)
 		}
 	}
 	if _, err := shadowReplayOf(t, "-expected", filepath.Join(t.TempDir(), "absent.json"), "x.log"); err == nil {
@@ -272,7 +274,6 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 		"missing":         {filepath.Join(t.TempDir(), "absent.log"), "cannot be replayed"},
 		"empty":           {write("empty.log", nil), "cannot be replayed"},
 		"header cut":      {write("header.log", good[:40]), "cannot be replayed"},
-		"cut mid-record":  {write("cut.log", good[:len(good)-25]), "torn tail"},
 		"chain broken":    {write("broken.log", broken), "damaged"},
 		"folder, no logs": {t.TempDir(), "holds no durable log"},
 	} {
@@ -283,8 +284,15 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 			}
 		})
 	}
+	// A log cut short mid-record, as a crash or a copy taken while the
+	// engine runs leaves it, is replayed up to its last commit, as a resume
+	// trusts it (ADR 0027), and the torn tail left out is stated.
+	report, err := shadowReplayOf(t, write("cut.log", good[:len(good)-25]))
+	if err != nil || !strings.Contains(report, "left out a torn tail of") || !strings.Contains(report, "PASS") {
+		t.Fatalf("a log with a torn tail: %v\n%s", err, report)
+	}
 	// A good log beside a damaged one still fails the whole replay.
-	report, err := shadowReplayOf(t, log, write("cut.log", good[:len(good)-25]))
+	report, err = shadowReplayOf(t, log, write("broken.log", broken))
 	if err == nil || !strings.Contains(report, "FAIL") {
 		t.Fatalf("a damaged log beside a good one passed:\n%s", report)
 	}
@@ -311,6 +319,11 @@ func TestTheReplayNeverPrintsAnAccountID(t *testing.T) {
 	report, err := shadowReplayOf(t, log)
 	if err != nil {
 		t.Fatalf("the paper run did not match itself: %v\n%s", err, report)
+	}
+	// A mistyped flag naming the account is masked too.
+	report, err = shadowReplayOf(t, "-"+account, log)
+	if err == nil || strings.Contains(report, account) || strings.Contains(err.Error(), account) {
+		t.Fatalf("a mistyped flag printed the account ID: %v\n%s", err, report)
 	}
 	changeFirstDecision(t, event.OrderReleasedEventType)
 	report, err = shadowReplayOf(t, log)

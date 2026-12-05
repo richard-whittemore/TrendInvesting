@@ -199,7 +199,9 @@ func compareGroup(g group, candidate []event.Envelope, refusal, session string) 
 			out = append(out, at(KindNew, last, got, fmt.Sprintf("the candidate decided it after record %d and the log does not record it%s", last, refused)))
 		}
 	}
-	if len(out) == 0 && !sort.IntsAreSorted(order) {
+	// Order is checked whatever else differs, so a declared change never
+	// hides records the candidate made in another order.
+	if !sort.IntsAreSorted(order) {
 		out = append(out, at(KindReordered, g.start+2, g.entries[1].Envelope, "the candidate made the same records in another order"))
 	}
 	return out
@@ -247,7 +249,7 @@ func firstDifference(want, got any, path string) string {
 		if !ok {
 			break
 		}
-		keys := make([]string, 0, len(w)+len(g))
+		keys := make([]string, 0, len(w))
 		for k := range w {
 			keys = append(keys, k)
 		}
