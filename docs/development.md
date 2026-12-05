@@ -371,6 +371,42 @@ folder.
 - Future strategy packages must not import LEAN, database, or transport implementations.
 - `adapter/lean/` documents and will contain the deliberately thin Python boundary.
 
+## Adding a strategy
+
+The engine runs only the strategies in one registry, `liveStrategies` in
+`cmd/engine/compose.go` (ADR 0029, point 2). A configuration names its
+strategy by `strategy_id`; the engine looks that id up and refuses to start
+on any id the registry does not hold. There is no fallback strategy. Today
+the registry holds `boost` and `momentum`. The retired Turtle reducer is
+composed only under `-mode backtest`, until the backtest path leaves the
+tree (ADR 0029, point 4).
+
+A new strategy is three things:
+
+1. **One package.** Its rules, behind the strategy interface: a
+   `replay.Handler` that reads the engine's inputs and returns its
+   decisions, sharing no rule and no state with another strategy
+   (AGENTS.md rules 4 and 7). A target-weight strategy keeps its pure rule
+   core in a subpackage of `internal/targetweight/`, as `boost/` and
+   `momentum/` do, and decides through that package's handler, so the order
+   planner, the risk gate and reconciliation apply to it unchanged
+   (ADR 0026).
+2. **One registry entry.** Its id and its compose function in
+   `liveStrategies`. The registry test
+   (`TestTheRegistryListsExactlyTheLiveStrategies`) lists the live ids, so it
+   changes in the same pull request.
+3. **One configuration section.** Its parameters, under its own key in the
+   configuration, validated for its id and refused for any other (as
+   `TargetWeightConfigurationPayload.Validate` does for the `boost` and
+   `momentum` sections). A new field is a new configuration schema version.
+
+Before any of that, the rule needs its ADR and its chapter in `docs/manual/`
+(ADR 0029, point 1; AGENTS.md rule 3), its golden scenarios transcribed from
+its research (AGENTS.md rule 1), and an entry in the manual's "Built today
+and not built yet" table. A configuration's hash and strategy version change
+with the strategy that composes it, so a strategy's first run on the server
+is a fresh run, approved by the owner (ADR 0027).
+
 ## Pull requests
 
 Each change should reference its GitHub issue (`#N`) and state:

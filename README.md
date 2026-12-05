@@ -34,6 +34,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - The **IBKR adapter** (`adapter/ibkr/`, Python) owns live market data and
   brokerage through IB Gateway (ADR 0025); a data job fetches daily prices
   from Massive. LEAN, which fed the Turtle backtests, is retired (ADR 0029).
+- Each strategy is its own package behind one strategy interface
+  (ADR 0029). The engine runs only the strategies in its one list of live
+  strategies, today Boost and Momentum, and refuses any other; adding one is
+  a package, a list entry and a configuration section
+  (`docs/development.md`, "Adding a strategy").
 - Every consequential input and output is an ordered, versioned event. Each
   engine streams its inputs to a hash-chained durable log before answering,
   and a crash resumes from that log (ADR 0027). Projections are rebuilt
