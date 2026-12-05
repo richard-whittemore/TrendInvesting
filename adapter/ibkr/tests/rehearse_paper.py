@@ -20,7 +20,10 @@ It proves, in order, and stops at the first that fails, exiting 1:
    engine matches;
 2. the day's stream reaches the engine as the owner decided on 2026-10-18:
    the account snapshot and the broker snapshot as of the day's close, read
-   after it (nothing working at IBKR, no execution since), then the bar,
+   the next morning before the open with the Flex reader's executions proof
+   (ADR 0019, amended 2026-10-27), so its order goes out within that
+   session's regular hours (ADR 0026, amended 2026-12-05) (nothing working
+   at IBKR, no execution since), then the bar,
    the mark from the bar's official close (IBKR's last price beside it),
    then the close; the engine decides, and its durable log shows the
    release of one order;
@@ -82,6 +85,7 @@ from book_basis import cash_change  # noqa: E402
 from cli import main as adapter_main  # noqa: E402
 from config import is_paper_account  # noqa: E402
 from fake_tws import FakeTWS, contract as fake_contract  # noqa: E402
+import flex  # noqa: E402
 from ibapi_pin import _archive_pin, read_pin  # noqa: E402
 from marketdata import nyse_calendar, tidata  # noqa: E402
 from relay import OUTBOX_SUFFIX, RELEASED, Outbox  # noqa: E402
@@ -341,10 +345,31 @@ def rehearse(work, account):
         calendar["day"] = day
         gateway.server_time = int(settled(day).timestamp()) + 600
 
+    # The Flex reader's ledger, in the folder named for the engine's
+    # instance (cli.check_cash_ledger), beside which it writes its proof.
+    ledger = work / "flex" / "engines" / "cash-movements.jsonl"
+    ledger.parent.mkdir(parents=True)
+
+    def morning(day):
+        """IBKR's clock and the adapter's session date: 8:05 New York on day, before its open, with the Flex
+        reader's executions proof of 5:30 listing no execution in the week to that midnight
+        (docs/manual/paper-trading.md, "A paper day"). An order released then goes out within its session's
+        regular hours; one released after a close is retired, never sent (ADR 0026, amended 2026-12-05)."""
+        calendar["day"] = day
+        gateway.server_time = int(datetime.combine(day, dt.time(8, 5), NEW_YORK).timestamp())
+        fetched = datetime.combine(day, dt.time(5, 30), NEW_YORK).astimezone(timezone.utc)
+        to_date = day.strftime("%Y%m%d")
+        proof = {"state": "read", "account_id": account, "checked_at": stamp(fetched), "fetched_at": stamp(fetched),
+                 "query": "trades", "section": "TradeConfirms",
+                 "from_date": (day - dt.timedelta(days=7)).strftime("%Y%m%d"), "to_date": to_date,
+                 "covered_until": stamp(flex.covered_until(to_date, fetched)), "executions": []}
+        Path(flex.executions_path(str(ledger))).write_text(json.dumps(proof, sort_keys=True) + "\n")
+
     def argv(engine_log):
         return ["run", "--config", str(adapter_config), "--pending", str(pending), "--engine-log", str(engine_log),
                 "--socket", sock_path, "--streams", str(streams), "--secrets", str(secrets),
-                "--account-key", "IBKR_ACCOUNT_BOOST", "--ibapi-record", str(record), "--versions", str(versions)]
+                "--account-key", "IBKR_ACCOUNT_BOOST", "--ibapi-record", str(record), "--versions", str(versions),
+                "--cash-ledger", str(ledger)]
     log = (work / "adapter.log").open("w")
 
     def run(phase, engine_log):
@@ -435,7 +460,7 @@ def rehearse(work, account):
         written = {}
 
         def the_day():
-            evening(session)
+            morning(second)
             written["day"] = data_job(work, config, run_log, settled(session))
             if STREAM_TAMPER:
                 lines = written["day"].read_text().splitlines()
@@ -451,8 +476,10 @@ def rehearse(work, account):
             matched["connects"] = len(gateway.called("connect"))
             gateway.drop()
 
-        # Start the new day on its natural handshake; clock expiry never reconnects.
-        evening(session)
+        # The day's close is decided the next morning, before the open, so its
+        # order goes out within that session's regular hours. Start on its
+        # natural handshake; clock expiry never reconnects.
+        morning(second)
         run(Phase([
             (lambda: True, the_day, "the day's stream"),
             (lambda: LIFECYCLE_TYPE in types(run_log), drop, "the order's acceptance to reach the engine"),

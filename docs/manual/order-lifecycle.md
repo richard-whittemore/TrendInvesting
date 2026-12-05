@@ -115,7 +115,17 @@ released for: the input's recorded New York date if first recorded no later
 than the first weekday after its close, otherwise the close's New York date
 ([paper trading](paper-trading.md), "A paper day"). If the adapter could not send it that day (most often because
 the link to IBKR was down until the next day), it is never sent: its limit
-and the engine's checks were for a day that has gone. The adapter now
+and the engine's checks were for a day that has gone. The same holds once
+that day's regular hours have ended: an order that reaches the sender at or
+after its session's close (4 p.m. New York, 1 p.m. on an early close, from
+the NYSE calendar the data job uses) is never sent that evening, since a DAY
+order handed to IBKR after the close would work the next session on this
+session's limit. The usual case is an IRA rebalance whose last sell ends by
+IBKR's end-of-day cancel: that report reaches the engine after the close,
+and the buys it plans are retired, never sent late. A morning release for a
+weekend or a holiday, as Boost's next-morning decision can be, has no
+regular hours to have ended and goes out as before (your decision of
+2026-12-05; ADR 0026, amended 2026-12-05). The adapter now
 **retires it by itself**. It checks IBKR first, as for every order: if IBKR
 shows anything under the order's client order ID, the order was sent and is
 not retired. Otherwise the adapter records an `execution.order.retired`
@@ -174,6 +184,9 @@ incident reach a person; an order IBKR never acknowledged is one.
 - ADR 0026, Consequences: a target-weight order is a limit order, reported at
   lifecycle version 2 and fill version 5.
 - ADR 0019, "Alerting": every incident reaches the owner, once.
+- The owner's decision of 2026-12-05 (ADR 0026 and ADR 0019, amended
+  2026-12-05): an order goes out only within its session's regular hours;
+  one reaching the sender at or after the close is retired as session over.
 - The owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
   2026-10-22): an order whose session is over is retired by the adapter and
   reported as a routine notice; one IBKR can never accept stops the adapter
@@ -212,6 +225,13 @@ incident reach a person; an order IBKR never acknowledged is one.
 - `cmd/reporter`, `TestAnUnreadVenueReportDoesNotSilenceTheOtherAlerts`: an
   unreadable report raises its own alert once and the unacknowledged-order
   alert still reaches you.
+- `adapter/ibkr`, `test_sender.py`'s `RegularHoursTests` and
+  `test_relay.py`'s `test_buys_released_after_the_close_are_retired_never_sent_late`
+  and `test_buys_released_before_the_close_are_sent_as_today`: an order
+  reaching the sender at or after its session's close, an early close
+  included, is retired as session over and never handed to IBKR; one before
+  the close is sent; a morning release, a weekend's or a holiday's included,
+  is unaffected.
 - `internal/report`, `TestARetiredOrderIsARoutineNoticeNeverAPage`: a
   retired order gets one routine notice and is never paged as
   unacknowledged; a retirement the engine refuses retires nothing; a report

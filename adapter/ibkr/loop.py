@@ -623,7 +623,7 @@ class AdapterLoop:
         cfg = self.config
         self.conn = Connection(self._api, cfg, self._status, sleep=self._sleep, monotonic=self._monotonic,
                                wall_clock=self._now, maintenance=self._maintenance, stop_event=self._stop_event)
-        sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today)
+        sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today, now=self._now)
         # The relay takes the adapter's exclusive lock first; the report
         # journal reads its held file only while that lock is held.
         recorded_contracts = ReleasedContracts(self._engine_log_path)
