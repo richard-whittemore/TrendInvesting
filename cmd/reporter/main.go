@@ -860,14 +860,15 @@ func deliveredAnywhere(seen map[string]bool, key string) bool {
 // orders are written with that close: a summary sent earlier would be
 // incomplete and, being keyed by the day, never replaced. With no date it is
 // the latest closed session's day, and it is not yet due when none has
-// closed. A stated date whose session has not closed is an error. A clock
+// closed; a session closing before the run's declared start only warms the
+// indicators and is never summarised (report.TradingSessionDate). A stated date whose session has not closed is an error. A clock
 // check run in this firing adds its time and result as the summary's last line.
 // ledger is the Flex reader's record of the owner's transfers, which the
 // equity comparison's shadow account mirrors; costs its record of
 // commissions, fees and interest, which the costs line totals.
 func summaryAlert(history report.History, ledger report.CashLedger, costs report.CostLedger, envelopes []event.Envelope, date, benchmark string, clock *report.ClockCheck) (report.Alert, bool, error) {
 	if date == "" {
-		last, ok := report.ClosedSessionDate(envelopes)
+		last, ok := report.TradingSessionDate(envelopes)
 		if !ok {
 			return report.Alert{}, false, nil
 		}
