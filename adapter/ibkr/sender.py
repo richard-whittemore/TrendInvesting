@@ -20,7 +20,7 @@ names adapter ibkr will carry (ADR 0025 point 3).
 """
 import math
 from collections import namedtuple
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -109,8 +109,31 @@ class UnsendableOrder(ValueError):
     """
 
 
+def _now_utc():
+    return datetime.now(timezone.utc)
+
+
 def _session_today():
-    return datetime.now(SESSION_ZONE).date()
+    return _now_utc().astimezone(SESSION_ZONE).date()
+
+
+def _regular_close(session):
+    """The New York instant session's regular hours end, or None on a day with no session (a weekend, a holiday).
+
+    The close is 4 p.m. New York, 1 p.m. on an early close, from the NYSE
+    calendar the data job and the adapter share (relay.marketdata_module).
+    A day outside that calendar's years is refused for a person (fail
+    closed), never guessed.
+    """
+    # Loaded here, not at import: relay imports this module.
+    from relay import marketdata_module
+    calendar = marketdata_module("nyse_calendar")
+    try:
+        trading = calendar.is_trading_day(session)
+    except calendar.OutOfRange as err:
+        raise SendRefused("the session of {} is outside the NYSE calendar ({}); nothing is sent until the "
+                          "calendar is extended (adapter/marketdata/nyse_calendar.py)".format(session, err)) from None
+    return calendar.session_close(session) if trading else None
 
 
 class NotReconciled(Exception):
@@ -182,15 +205,19 @@ class PaperSender:
     once whatever place_order does: a call that raised may still have
     reached IBKR. journal receives the SentRecord only after place_order
     returns; the write-ahead record of the hand-over is the relay's
-    (relay.py), which never hands one client order ID over twice. today
-    returns the current session's New York date (by default, today's).
+    (relay.py), which never hands one client order ID over twice. now
+    returns the current instant (an aware datetime; by default the
+    machine's clock) and today the current session's New York date (by
+    default, now's).
     """
 
-    def __init__(self, conn, journal, today=None):
+    def __init__(self, conn, journal, today=None, now=None):
         _require_paper(conn.config)
         self._conn = conn
         self._journal = journal
-        self._today = today or _session_today
+        self._now = now or _now_utc
+        self._today = today or (_session_today if now is None else
+                                (lambda: self._now().astimezone(SESSION_ZONE).date()))
 
     def check(self, request):
         """Return request if send would take it now, else raise as send would; sends nothing.
@@ -220,6 +247,17 @@ class PaperSender:
                               "and the adapter stops here until a person settles it with relay.py resolve "
                               "--never-sent (docs/manual/paper-trading.md)".format(
                                   request.client_order_id, request.session, today))
+        # Today's session is over once its regular hours end: a DAY order
+        # handed over after the close would work the next session on this
+        # session's limit, so it is retired (ADR 0026, amended 2026-12-05:
+        # orders go out only within their session's regular hours). A day
+        # with no session (a weekend, a holiday) has no hours to end, so a
+        # morning release for it goes out as before.
+        close = _regular_close(request.session)
+        if close is not None and self._now() >= close:
+            raise SessionOver("order {} was released for the session of {}, whose regular hours ended at {} New "
+                              "York; its session is over, so it is never sent (docs/manual/order-lifecycle.md)"
+                              .format(request.client_order_id, request.session, close.strftime("%H:%M")))
         # The link first: a link down or not yet reconciled holds the input
         # until it is back (NotConnected, NotReconciled), where the switch's
         # refusal below stops the adapter for a person.
@@ -387,14 +425,14 @@ def _is_date(value):
     return isinstance(value, date) and not isinstance(value, datetime)
 
 
-def make_sender(config, journal, conn=None, today=None):
+def make_sender(config, journal, conn=None, today=None, now=None):
     """Return the sender for a configuration: dry-run journals only, paper sends on conn, live is refused."""
     if config.mode == "dry-run":
         return DryRunSender(journal)
     if config.mode == "paper":
         if conn is None or conn.config != config:
             raise SendRefused("paper sends only on the connection built from this configuration")
-        return PaperSender(conn, journal, today)
+        return PaperSender(conn, journal, today, now)
     if config.mode == "live":
         raise LiveSendingDisabled("mode 'live' is disabled until the limited-live gate (AGENTS.md rule 5)")
     raise ValueError("unknown mode {!r}".format(config.mode))

@@ -93,6 +93,26 @@ class PostCloseTests(unittest.TestCase):
         self.fake.server_time = EVENING
         self.new_id = Ids()
 
+    def release_in_session(self, loop, at):
+        """The day's order released by an input recorded at at, within its session's regular hours, and placed.
+
+        An order reaching the sender at or after its session's close is
+        retired, never sent (ADR 0026, amended 2026-12-05), so a test that
+        needs an order working at IBKR across the evening releases it during
+        the session.
+        """
+        released = json.loads((tests_dir / "testdata" / "paper_released.json").read_text())
+        # The market.session.closed input below is only the key the fake
+        # engine answers with this release; no real session closes here.
+        self.engine.decisions = {"in-session-release": [{"type": RELEASED, "payload": released}]}
+        self.fake.server_time = int(at.timestamp())
+        when = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        loop.submit("market.session.closed", 1, {"period_end": when, "instrument_ids": ["SPY"]}, when,
+                    input_id="in-session-release")
+        for _ in range(10):
+            loop.step()
+        self.assertEqual(len(self.fake.placed), 1, "setup: the order is placed within its session's hours")
+
     def restart_engine(self, approval):
         """The run's engine begun afresh, its first run approved with approval (none when None)."""
         Path(self.engine_log).unlink()
@@ -785,7 +805,11 @@ class PostCloseTests(unittest.TestCase):
         self.assertGreaterEqual(len(observations), 1, observations)
         self.assertIn("verdict=unchecked", observations[0])
         self.assertEqual(len(self.fake.called("connect")), 2)
-        self.assertEqual(len(self.fake.placed), 1)
+        # The evening reading's release reaches the sender after the close:
+        # retired as session over, never sent (ADR 0026, amended 2026-12-05).
+        self.assertEqual(len(self.fake.placed), 0)
+        retired = self.sent("execution.order.retired")
+        self.assertEqual([r["payload"]["reason"] for r in retired], ["session over"])
 
         self.fake.drop()
         for _ in range(40):
@@ -797,7 +821,8 @@ class PostCloseTests(unittest.TestCase):
             again.step()
         self.assertEqual(len(self.sent(RECONCILIATION)), 5, "the restart reconciles once")
         self.assertEqual(len(self.fake.called("connect")), 4)
-        self.assertEqual(len(self.fake.placed), 1, "the released order is never sent twice")
+        self.assertEqual(len(self.fake.placed), 0, "the retired order is never sent after a reconnect or restart")
+        self.assertEqual(len(self.sent("execution.order.retired")), 1, "it is retired once")
         self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 2, "the streams are never delivered twice")
         ids = [e["id"] for e in self.engine.inputs()]
         self.assertEqual(len(ids), len(set(ids)))
@@ -816,9 +841,6 @@ class PostCloseTests(unittest.TestCase):
         approval = run_approval(ACCOUNT, starting_book=STARTING_BOOK)
         approval["approved_at"] = "2027-01-13T22:00:00Z"
         self.restart_engine(approval)
-        released = json.loads((tests_dir / "testdata" / "paper_released.json").read_text())
-        self.engine.decisions = {"marketdata:session-closed:{}".format(THURSDAY): [
-            {"type": RELEASED, "payload": released}]}
         self.fake.on_place = self.fake.accept
 
         def start():
@@ -828,9 +850,11 @@ class PostCloseTests(unittest.TestCase):
             loop.start()
             return loop
 
+        self.fake.server_time = int(datetime(2027, 1, 13, 14, 45, tzinfo=timezone.utc).timestamp())
+        loop = start()
+        self.release_in_session(loop, datetime(2027, 1, 13, 14, 45, tzinfo=timezone.utc))  # 9:45 a.m. New York
         self.fake.server_time = EVENING - 86400
         write_stream(self.folder, THURSDAY, session_envelopes([THURSDAY]))
-        loop = start()
         for _ in range(40):
             loop.step()
         self.assertEqual(len(self.fake.placed), 1)
@@ -897,14 +921,14 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual(len(self.fake.placed), 1)
 
     def test_a_stale_clock_keeps_a_queued_cancellation_that_will_not_be_replayed(self):
-        released = json.loads((tests_dir / "testdata" / "paper_released.json").read_text())
-        self.engine.decisions = {"marketdata:session-closed:{}".format(FRIDAY): [
-            {"type": RELEASED, "payload": released}]}
         self.fake.on_place = self.fake.accept
-        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.server_time = int(datetime(2027, 1, 14, 19, 0, tzinfo=timezone.utc).timestamp())
         loop = self.loop()
         loop._now = lambda: datetime.fromtimestamp(self.fake.server_time, timezone.utc)
         loop.start()
+        self.release_in_session(loop, datetime(2027, 1, 14, 19, 0, tzinfo=timezone.utc))  # 2 p.m. New York
+        self.fake.server_time = EVENING
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
         for _ in range(40):
             loop.step()
         self.assertEqual(len(self.fake.placed), 1)
@@ -919,14 +943,14 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual(len(self.fake.placed), 1)
 
     def test_a_passive_clock_fault_keeps_queued_fills_unchecked(self):
-        released = json.loads((tests_dir / "testdata" / "paper_released.json").read_text())
-        self.engine.decisions = {"marketdata:session-closed:{}".format(FRIDAY): [
-            {"type": RELEASED, "payload": released}]}
         self.fake.on_place = self.fake.accept
-        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.server_time = int(datetime(2027, 1, 14, 19, 0, tzinfo=timezone.utc).timestamp())
         loop = self.loop()
         loop._now = lambda: datetime.fromtimestamp(self.fake.server_time, timezone.utc)
         loop.start()
+        self.release_in_session(loop, datetime(2027, 1, 14, 19, 0, tzinfo=timezone.utc))  # 2 p.m. New York
+        self.fake.server_time = EVENING
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
         for _ in range(40):
             loop.step()
         self.fake.server_time += 3601

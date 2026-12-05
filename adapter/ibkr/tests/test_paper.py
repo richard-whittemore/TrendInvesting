@@ -85,7 +85,11 @@ class PaperAdapter:
         # A lifecycle status whose journal write fails, as a stop would.
         self.fail_on = None
         self.die_after_place = False
-        self.sender = PaperSender(self.conn, self._journal_sent, today=lambda: self.today)
+        # The sender's clock reads 10 a.m. New York on today, inside that
+        # session's regular hours.
+        self.sender = PaperSender(self.conn, self._journal_sent, today=lambda: self.today,
+                                  now=lambda: datetime(self.today.year, self.today.month, self.today.day, 14,
+                                                       tzinfo=timezone.utc))
         self.engine = engine or Restarts({}, {"session:1": [{"type": RELEASED, "payload": fixture("paper_released.json")}]})
         # The relay takes the adapter's exclusive lock first (PendingInUse if
         # another adapter has it), and asks the sender's check before it marks

@@ -286,12 +286,15 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(connect.engines[1].asked, ["session:0"], "it asks again for the same input, by its ID")
         self.assertIsNone(self.pending.load())
 
-    def recorded_session_relay(self, connect, today):
+    def recorded_session_relay(self, connect, today, now=None):
+        # The sender's clock reads now, by default 10 a.m. New York on today
+        # (inside that session's regular hours).
         h = Harness(mode="paper", account_id="DU1234567")
         h.fake.managed_accounts = ("DU1234567",)
         h.conn.connect()
         h.conn.mark_reconciled()
-        sender = PaperSender(h.conn, self.sent.append, today=lambda: today)
+        at = now or datetime.combine(today, datetime.min.time(), relay_module.SESSION_ZONE).replace(hour=10)
+        sender = PaperSender(h.conn, self.sent.append, today=lambda: today, now=lambda: at)
         return self.relay(connect, today=today, send=Sending(self.sent.append, check=sender.check),
                           mapper=lambda order, session: release_to_request(order, "paper", {"SPY": 756733}, session))
 
@@ -303,6 +306,38 @@ class RelayTests(unittest.TestCase):
         relay.exchange(close)
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 23))])
         self.assertIsNone(self.pending.load())
+        self.assertEqual(self.pending.decisions(), [])
+
+    def test_buys_released_after_the_close_are_retired_never_sent_late(self):
+        # ADR 0026, amended 2026-12-05: orders go out only within their
+        # session's regular hours. An IRA
+        # rebalance's last sell ended by IBKR's end-of-day cancel reaches
+        # the engine after the close, and the buys it releases are retired
+        # as session over through the same journalled path as an earlier
+        # day's order, never handed to IBKR (docs/manual/order-lifecycle.md).
+        cancel = dict(envelope(0), event_time="2026-11-24T21:04:59Z", recorded_at="2026-11-24T21:05:00Z")
+        connect = Restarts({}, {"session:0": [released("tw-1"), released("tw-2")]})
+        relay = self.recorded_session_relay(connect, date(2026, 11, 24),
+                                            now=datetime(2026, 11, 24, 21, 5, 1, tzinfo=timezone.utc))
+        relay.exchange(cancel)
+        self.assertEqual(self.sent, [])
+        self.assertTrue({"tw-1", "tw-2"} <= self.pending.settled_orders().ended)
+        decisions = self.pending.decisions()
+        self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in decisions],
+                         [("tw-1", "session over", "adapter"), ("tw-2", "session over", "adapter")])
+        self.assertIn("16:00", decisions[0]["reason"])
+        retired = [e for e in Outbox(self.pending.path + OUTBOX_SUFFIX).load()
+                   if e["event_type"] == "execution.order.retired"]
+        self.assertEqual([(e["payload"]["client_order_id"], e["payload"]["reason"]) for e in retired],
+                         [("tw-1", "session over"), ("tw-2", "session over")])
+        self.assertIsNone(self.pending.load())
+
+    def test_buys_released_before_the_close_are_sent_as_today(self):
+        fill = dict(envelope(0), event_time="2026-11-24T20:54:59Z", recorded_at="2026-11-24T20:55:00Z")
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 24),
+                                            now=datetime(2026, 11, 24, 20, 55, 1, tzinfo=timezone.utc))
+        relay.exchange(fill)
+        self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])
 
     def test_a_close_first_recorded_after_the_next_weekday_is_retired(self):
