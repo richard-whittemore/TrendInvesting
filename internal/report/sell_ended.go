@@ -1,0 +1,92 @@
+package report
+
+import (
+	"fmt"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+)
+
+// KindSellEnded pages, once per order, a momentum rebalance's sell that
+// ended with shares unsold: cancelled or rejected by the venue, part-filled
+// then ended, or retired as never sent. The buys wait for every sell to
+// finish and then fit the cash available, and a retired sell means the buy
+// phase never starts, so the account can sit half-rebalanced until the next
+// month-end (docs/manual/momentum.md; ADR 0026, point 5, amended 2026-10-22).
+const KindSellEnded Kind = "sell-ended"
+
+// SellEndedAlerts returns one urgent page for each released sell of a
+// momentum run that a venue's terminal report or a retirement ended with
+// shares unsold, keyed by the order alone so it is delivered once. Orders
+// are followed by the rule the engine applies to the venue's reports
+// (event.OrderReports), so a report it refused ends nothing. A sell that
+// fills in full, one the owner's clearance ends and a dry-run's synthetic
+// cancel page nothing, nor does a run of any other strategy. A sell still
+// working is IncompleteSellAlerts' page; once it ends, that page stops and
+// this one follows. entries are the log's committed records in recording
+// order. The caller supplies the deployment instance, never the journal's
+// broker account ID; empty or invalid means unknown and omits unit commands
+// (ADR 0019, "Alerting"; docs/live-trading/lessons-2026-10.md L8).
+func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string) []Alert {
+	if !isMomentum(strategyID) {
+		return nil
+	}
+	if !deploymentInstancePattern.MatchString(instance) {
+		instance = ""
+	}
+	log := readSells(entries)
+	var out []Alert
+	for _, id := range log.order {
+		end, ok := log.ended[id]
+		if !ok {
+			continue
+		}
+		o, _ := log.reports.Order(id)
+		out = append(out, sellEndedAlert(instance, end, o, log.buyPhase(o.Released.Tag)))
+	}
+	return out
+}
+
+// buyPhase says what the rebalance tagged tag does about its buys, from the
+// log as it stands: the buys are planned only once every sell has finished,
+// and never once a sell of it was retired as never sent
+// (docs/manual/momentum.md; ADR 0026, point 5, amended 2026-10-22).
+func (l sellLog) buyPhase(tag string) string {
+	if l.retiredTags[tag] {
+		return "The rebalance's buy phase never starts, since a sell of it was retired as never sent: the account holds that cash until the next month-end decides afresh."
+	}
+	for _, id := range l.order {
+		if o, _ := l.reports.Order(id); o.Released.Tag == tag && !o.Terminal {
+			return "The buys wait for the rebalance's other sells to finish; then the buy phase goes ahead on the cash available, which lacks this sale's unsold proceeds (a Degraded or Halted engine refuses its buys)."
+		}
+	}
+	return "Every sell of the rebalance has finished, so the buy phase went ahead on the cash available (a Degraded or Halted engine refuses its buys), which lacks this sale's unsold proceeds."
+}
+
+func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPhase string) Alert {
+	r := o.Released
+	unsold := event.FormatQuantity(r.Quantity-o.Filled, r.QuantityScale)
+	short, how := "retired", "retired as never sent"
+	if end.status != "" {
+		short = "cancelled"
+		if end.status == event.OrderLifecycleStatusInvalid {
+			short = "rejected"
+		}
+		how = short
+		if short == "rejected" {
+			how = "rejected by the venue as invalid"
+		}
+		if o.Filled > 0 {
+			how = fmt.Sprintf("part-filled (%s of %s shares), then %s", event.FormatQuantity(o.Filled, r.QuantityScale), event.FormatQuantity(r.Quantity, r.QuantityScale), short)
+			short = "part-filled"
+		}
+	}
+	label, stop := stopUnits(instance)
+	return Alert{
+		Key: fmt.Sprintf("sell-ended:%s@%s", r.ClientOrderID, r.AccountID), Kind: KindSellEnded, Severity: Urgent,
+		AccountID: r.AccountID, At: end.at.EventTime,
+		Title: fmt.Sprintf("%s: sell of %s ended %s, %s shares still held", label, r.InstrumentID, short, unsold),
+		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, ended without filling in full: it was %s, so it is no longer working and %s of its %s shares are still held. %s The program sends nothing more for this sale. If a still-working page came for this order, this page supersedes it. Either leave the shares, and the next month-end decides afresh from IBKR's holdings, or sell them by hand now as docs/runbooks/missed-rebalance.md, 'A sell that ended without filling in full', says: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, including cancel-pending orders, then check the actual position; (3) only then sell the shares by hand; (4) only after the manual order has filled or been cancelled, start a fresh run approved with the post-sale book; if that approval states a rebalance still in progress, record the clearance it prints with operator rebalance-cleared. This page comes once for this order.",
+			r.ClientOrderID, r.InstrumentID, how, unsold, event.FormatQuantity(r.Quantity, r.QuantityScale), buyPhase, stop),
+	}
+}

@@ -53,6 +53,45 @@ holdings IBKR reports.
 If the sells finished but the buys never went, the account holds cash until
 the next decision time. Buy by hand if you want the targets sooner.
 
+## A sell that ended without filling in full
+
+The page `<instance>: sell of <instrument> ended <how>, <n> shares still held`
+comes once for a sell that IBKR cancelled or rejected, that part-filled and
+then ended, or that was retired as never sent
+([alerts](../manual/alerts-and-dashboard.md), "What pages for an IRA"). The
+order is no longer working, so the rebalance is not stuck and there is
+nothing to clear for it; the unsold shares stay held. What the buys did
+follows the rule in [momentum](../manual/momentum.md) (ADR 0026, points 2
+and 5): after a cancelled or rejected sell they are planned once every sell
+has finished, on the cash available without that sale's proceeds; after a
+retired sell the rebalance's buys never start and the cash waits for the next
+month-end.
+
+If you followed the still-working page and cancelled the order at IBKR
+yourself, this page is that cancellation arriving: carry on below.
+
+1. **Decide.** Leaving the shares is safe: the next month-end decides
+   afresh from IBKR's holdings and sells them then if the rule no longer
+   targets them. To sell them now, go on.
+2. **Stop the account's adapter, then its engine**, as the page says
+   (`sudo systemctl stop ti-adapter@<instance>`, then
+   `sudo systemctl stop ti-engine@<instance>`). A trade by hand while the
+   engine runs is an unexplained difference at the next reading
+   ([reconciliation](reconciliation.md)).
+3. **At IBKR**, confirm no open order exists for the account from any
+   client, including cancel-pending orders, and check the actual position.
+4. **Sell by hand.** Wait until that order has filled or been cancelled.
+5. **Record it with a fresh run**, as "A restart mid-rebalance" above says:
+   `operator approve -log <the latest log>` with the post-sale book, then
+   start the fresh run with that approval. If the approval states a
+   rebalance still in progress (a buy or another sell of it was still
+   working when you stopped the engine), deal with those orders at IBKR and
+   record the clearance the tool printed with `operator rebalance-cleared`.
+   If it states none, there is nothing to clear.
+
+To buy the targets a retired sell left unbought, buy by hand in the same
+stop, trade and fresh-run sequence.
+
 ## A restart mid-rebalance
 
 A crash is resumed from the durable log and carries on where it was (ADR
