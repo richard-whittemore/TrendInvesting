@@ -105,6 +105,17 @@ class MessageOnly(unittest.TestCase):
         self.assertFalse(run.message_only({"what": "ARITHMETIC_BASE@{}".format(self.at(text, "-w")), "text": text}))
         self.assertTrue(run.message_only({"what": "ARITHMETIC_BASE@{}".format(self.at(text, "+")), "text": text}))
 
+    def test_a_parenthesis_inside_a_string_does_not_move_the_call_end(self):
+        # An open parenthesis in the format string must not stretch the call over the arithmetic after it.
+        text = '\tx := fmt.Sprintf("(%d", a) + b-c'
+        self.assertFalse(run.message_only({"what": "ARITHMETIC_BASE@{}".format(self.at(text, "-c")), "text": text}))
+        # A closing one must not end the call before the arithmetic inside it.
+        text = '\treturn fmt.Errorf("step 1) %d", i+1)'
+        self.assertTrue(run.message_only({"what": "ARITHMETIC_BASE@{}".format(self.at(text, "+")), "text": text}))
+        # Escaped quotes, raw strings and rune literals are skipped the same way.
+        text = '\treturn fmt.Errorf("a \\" ) %d", `)`, \')\', i+1)'
+        self.assertTrue(run.message_only({"what": "ARITHMETIC_BASE@{}".format(self.at(text, "+")), "text": text}))
+
     def test_a_condition_on_a_message_line_is_not(self):
         self.assertFalse(run.message_only({"what": "CONDITIONALS_BOUNDARY@3",
                                            "text": 'return fmt.Errorf("x %d", n), n > 0'}))
@@ -144,6 +155,12 @@ class Python(unittest.TestCase):
         results = [("sender.x_f__mutmut_1", "not checked"), ("sender.x_f__mutmut_2", "killed"),
                    ("relay.x_journalled_fills__mutmut_1", "not checked"), ("orders.x_g__mutmut_3", "timeout")]
         self.assertEqual(run.unchecked(results), ["sender.x_f__mutmut_1"])
+
+    def test_an_interrupted_check_stops_the_run_too(self):
+        # mutmut's "check was interrupted by user" is pytest's exit 2, a collection error among them: not a result.
+        results = [("orders.x_g__mutmut_1", "check was interrupted by user"), ("orders.x_g__mutmut_2", "segfault")]
+        self.assertEqual(run.unchecked(results), ["orders.x_g__mutmut_1"])
+        self.assertIn("segfault", run.PY_UNSETTLED)
 
     def test_the_report_lists_mutants_that_timed_out_or_were_suspicious_or_skipped(self):
         text = run.render([], [], [], {}, {}, 60, [("orders.x_g__mutmut_3", "timeout"), ("sender.x_h__mutmut_1", "skipped")])

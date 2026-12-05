@@ -75,7 +75,11 @@ GO_SURVIVING = {"LIVED": "lived", "NOT COVERED": "not covered"}
 PY_SURVIVING = {"survived": "lived", "no tests": "not covered"}
 # mutmut statuses that are neither killed nor survived: counted, and each
 # mutant named in the report so a person can look at it.
-PY_UNSETTLED = ("timeout", "suspicious", "skipped")
+PY_UNSETTLED = ("timeout", "suspicious", "skipped", "segfault")
+# mutmut statuses that are no result at all: the mutant was never checked,
+# or pytest stopped (exit 2, a collection error among its causes). Either
+# stops the run, which would otherwise report too few survivors.
+PY_UNCHECKED = ("not checked", "check was interrupted by user")
 
 
 # ---- keys -------------------------------------------------------------------
@@ -185,12 +189,24 @@ def message_only(survivor):
         return False
     text, at = survivor["text"], int(column) - 1
     for call in re.finditer(r"\b(fmt\.Errorf|fmt\.Sprintf|errors\.New)\(", text):
-        depth, end = 0, len(text)
-        for i in range(call.end() - 1, len(text)):
-            depth += {"(": 1, ")": -1}.get(text[i], 0)
-            if depth == 0:
-                end = i
-                break
+        depth, end, quote, i = 0, len(text), None, call.end() - 1
+        while i < len(text):
+            c = text[i]
+            if quote:
+                # Inside a "..." string or a '...' rune a backslash escapes
+                # the next character; a `...` raw string has no escapes.
+                if c == "\\" and quote != "`":
+                    i += 1
+                elif c == quote:
+                    quote = None
+            elif c in "\"'`":
+                quote = c
+            elif c in "()":
+                depth += 1 if c == "(" else -1
+                if depth == 0:
+                    end = i
+                    break
+            i += 1
         if call.end() <= at < end:
             return True
     return False
@@ -250,8 +266,8 @@ def order_path_tests(files, sources, excluded):
 
 
 def unchecked(results):
-    """The in-scope mutants mutmut left "not checked": a run that did not finish."""
-    return [m for m, status in results if status == "not checked" and in_scope(m)]
+    """The in-scope mutants mutmut has no result for (PY_UNCHECKED): a run that did not finish."""
+    return [m for m, status in results if status in PY_UNCHECKED and in_scope(m)]
 
 
 def parse_results(text):
@@ -392,7 +408,7 @@ def render(survivors, new, gone, baseline, counts, elapsed, others=()):
     lines += ["- `{}:{}` {} — `{}`".format(s["path"], s["line"], s["status"], s["key"]) for s in new] or ["None."]
     lines += ["", "## Baseline entries that no longer survive (remove them from the baseline)", ""]
     lines += ["- `{}`".format(k) for k in gone] or ["None."]
-    lines += ["", "## Python mutants that timed out, were suspicious or were skipped", ""]
+    lines += ["", "## Python mutants that timed out, were suspicious, were skipped or crashed", ""]
     lines += ["- `{}`: {}".format(m, status) for m, status in others] or ["None."]
     lines += ["", "## Every survivor, by file and line", ""]
     path = None

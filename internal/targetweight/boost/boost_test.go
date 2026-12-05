@@ -148,8 +148,9 @@ func TestMeansIncludeTheCloseAndWaitForTheirLength(t *testing.T) {
 // TestWilderSeedIsTheSimpleMeanForLongerPeriods: before period changes the
 // Wilder average is the simple mean of the changes so far, and that mean
 // seeds the recursive form (docs/manual/boost.md, "The rule in plain
-// words": RSI smoothed by Wilder's method). Boost's RSI(2) cannot tell a wrong seed from a right one
-// (its only pre-period mean is of one change), so RSI(3) checks it. Changes
+// words": RSI smoothed by Wilder's method). Boost's RSI(2) cannot tell a
+// wrong seed from a right one (its only pre-period mean is of one change),
+// so RSI(3) checks it. Changes
 // +1, -1, +2: gain averages 1, 0.5, then 2/3 + 0.5 x 2/3 = 1; loss averages
 // 0, 0.5, then 0.5 x 2/3 = 1/3; RSI = 100 - 100 / (1 + 3) = 75.
 func TestWilderSeedIsTheSimpleMeanForLongerPeriods(t *testing.T) {
