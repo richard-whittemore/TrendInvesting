@@ -147,6 +147,34 @@ class NeverQuietAfterARead(FakeTWS):
             self._later.extend([self.callbacks.open_order_end] * 20)
 
 
+class WithholdsExecutionsEndAfterAReconnect(FakeTWS):
+    """IB Gateway, just reset, holds back execDetailsEnd on the first withheld executions reads after a reconnect.
+
+    The rows go out as usual; only the end of the list is withheld, as
+    after the nightly Gateway reset, when a read of a week's executions did
+    not end within request_timeout. Reads on the first session always end.
+    ended_on_session says whether an executions read on the current session
+    has ended, so an order placed before a complete read is caught.
+    """
+
+    def __init__(self, withheld):
+        super().__init__()
+        self.withheld = withheld
+        self.ended_on_session = False
+
+    def connect(self, *args):
+        self.ended_on_session = False
+        super().connect(*args)
+
+    def req_executions(self, req_id, account_id):
+        reconnected = len(self.called("connect")) > 1
+        self.end_executions = not (reconnected and self.withheld > 0)
+        if not self.end_executions:
+            self.withheld -= 1
+        super().req_executions(req_id, account_id)
+        self.ended_on_session = self.ended_on_session or self.end_executions
+
+
 class Interposed:
     """The engine, with act() run once, inside the next exchange, before the reply returns."""
 
@@ -235,15 +263,16 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(loop._reconcile_cutoffs, 0)
         self.assertEqual(loop._reconciliation_unread, 0)
 
-    def test_incomplete_broker_orders_outside_nightly_window_stop(self):
+    def test_incomplete_open_orders_outside_nightly_window_reconnect_and_stop_after_three_reads_in_a_row(self):
         self.received = datetime(2026, 11, 18, 6, 0, tzinfo=timezone.utc)
         self.fake.end_open_orders = False
         loop = self.loop()
-        with self.assertRaises(BrokerOrdersIncomplete):
+        with self.assertRaises(ReconcileIncomplete) as raised:
             loop.start()
-        self.assertTrue(self.fake.connected)
+        self.assertIn("missing open-orders", str(raised.exception))
         self.assertFalse(loop.ready())
-        self.assertEqual(len(self.fake.called("connect")), 1)
+        self.assertEqual(len(self.fake.called("connect")), RECONCILE_CUTOFFS,
+                         "an unended open-order list carries no request number, so each re-read is on a new link")
         self.assertEqual(self.fake.placed, [])
 
     def test_incomplete_executions_in_nightly_window_wait_and_reread(self):
@@ -274,20 +303,58 @@ class LoopTests(unittest.TestCase):
         self.assertGreater(len(self.fake.called("req_executions")), 1)
         self.assertEqual(self.fake.placed, [])
 
-    def test_incomplete_executions_outside_nightly_window_stop(self):
+    def test_incomplete_executions_outside_nightly_window_stop_after_three_reads_in_a_row(self):
         self.received = datetime(2026, 11, 18, 6, 0, tzinfo=timezone.utc)
         self.fake.end_executions = False
         self.assertTrue(self.fake.end_open_orders)
         loop = self.loop()
-        with self.assertRaises(BrokerOrdersIncomplete) as raised:
+        with self.assertRaises(ReconcileIncomplete) as raised:
             loop.start()
-        self.assertEqual(raised.exception.missing, ("executions",))
-        self.assertTrue(self.fake.connected)
+        self.assertIn("missing executions", str(raised.exception))
+        self.assertIn("{} reconciles in a row".format(RECONCILE_CUTOFFS), str(raised.exception))
+        self.assertTrue(self.fake.connected, "a request-numbered executions read is read again on the same link")
         self.assertFalse(loop.ready())
         self.assertEqual(len(self.fake.called("connect")), 1)
-        self.assertEqual(len(self.fake.called("req_executions")), 1)
+        self.assertEqual(len(self.fake.called("req_executions")), RECONCILE_CUTOFFS)
         self.assertEqual(self.fake.placed, [])
         self.assertEqual(self.engine.inputs(), [])
+
+    def test_executions_end_withheld_once_after_a_reconnect_is_read_again_and_the_adapter_keeps_running(self):
+        fake = WithholdsExecutionsEndAfterAReconnect(withheld=1)
+        fake.summary = list(SUMMARY)
+        fake.on_place = fake.accept
+        loop = self.loop(fake)
+        loop.start()
+        self.assertTrue(loop.ready())
+
+        def place(order_id, contract_, order_):
+            self.assertTrue(fake.ended_on_session, "an order went out before a complete read of IBKR's executions")
+            fake.accept(order_id, contract_, order_)
+        fake.on_place = place
+        self.session_closed(loop)
+        fake.drop()
+        self.settle(loop)
+        self.assertTrue(loop.ready(), "the reconnect's re-read completed and the link is reconciled")
+        self.assertEqual(fake.withheld, 0)
+        self.assertEqual(len(fake.called("connect")), 2)
+        self.assertEqual(loop._reconcile_cutoffs, 0)
+        self.assertEqual(len(fake.placed), 1, "the order due goes out once, after the complete read")
+
+    def test_executions_end_withheld_three_times_after_a_reconnect_stops_the_adapter_with_nothing_sent(self):
+        fake = WithholdsExecutionsEndAfterAReconnect(withheld=RECONCILE_CUTOFFS)
+        fake.summary = list(SUMMARY)
+        loop = self.loop(fake)
+        loop.start()
+        self.assertTrue(loop.ready())
+        self.session_closed(loop)
+        fake.drop()
+        with self.assertRaises(ReconcileIncomplete) as raised:
+            self.settle(loop)
+        self.assertIn("missing executions", str(raised.exception))
+        self.assertEqual(fake.withheld, 0)
+        self.assertFalse(loop.ready())
+        self.assertEqual(fake.placed, [])
+        self.assertNotIn("market.session.closed", [e["type"] for e in self.engine.inputs()])
 
     def test_broker_order_mismatch_in_nightly_window_stops(self):
         self.received = datetime(2026, 11, 18, 4, 55, tzinfo=timezone.utc)

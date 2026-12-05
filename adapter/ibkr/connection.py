@@ -769,6 +769,10 @@ class Connection:
             if event.name in ("open_order", "order_status"):
                 quiet_until = self._monotonic() + quiet
 
+    def in_nightly_restart(self):
+        """Whether now is inside the nightly Gateway restart window (docs/manual/ibkr-adapter.md, nightly Gateway restart)."""
+        return self._nightly_restart.window_end(self.now_utc()) is not None
+
     def wait_for_nightly_restart(self):
         """On a failure inside the nightly window, close and wait; otherwise return False.
 
