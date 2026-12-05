@@ -1228,7 +1228,11 @@ def _write_skipped_dividends(folder, skipped, session):
     """The firing's skipped dividends (encode.iter_encode's ``skipped``) as the instance's skip file, replacing
     the last firing's: the file always says what the newest stream was built without, and is removed when it
     was built without nothing, so a dividend whose rate arrived stops being shown. Whole or not at all
-    (a synced temporary file renamed over it, ADR 0018)."""
+    (a synced temporary file renamed over it, ADR 0018). The firing writes it before it publishes the stream
+    (``skipped`` is complete once the encoder returns), so a stop or a failed write after the stream is
+    published can never leave a published stream without its list: a stop before the stream is published
+    leaves the newer list under its own session, and the retry, which encodes the same session again,
+    replaces it."""
     path = os.path.join(folder, SKIPPED_DIVIDENDS)
     if not skipped:
         try:
@@ -1237,7 +1241,8 @@ def _write_skipped_dividends(folder, skipped, session):
             return
         record._sync_dir(folder)
         return
-    seen = sorted({(r["ticker"], r["ex_date"]): r for r in skipped}.values(), key=lambda r: (r["ticker"], r["ex_date"]))
+    # Every skipped dividend is its own line: an ordinary and a special dividend of one ticker on one date are two.
+    seen = sorted(skipped, key=lambda r: (r["ticker"], r["ex_date"], str(r["currency"]), r["reason"]))
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".skipped-", suffix=".part")
     try:
         with os.fdopen(fd, "w") as f:
@@ -1538,11 +1543,11 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         # in by the rule of _published (ADR 0018: each write is whole or not at all).
         manifest = {"manifest_version": MANIFEST_VERSION, "base": base.isoformat(), "files": [], "actions": {}}
         _write_manifest(directory, manifest)
+    _write_skipped_dividends(os.path.dirname(directory), skipped, session)
     path = encode.write_stream(os.path.join(directory, "{}-{}.jsonl".format(instance, session)), envelopes)
     manifest["files"].append(_manifest_entry(path, first, session, without))
     manifest["actions"] = actions
     _write_manifest(directory, manifest)
-    _write_skipped_dividends(os.path.dirname(directory), skipped, session)
     # After the stream is written, so every exclusion its encoding found is named.
     for ticker in sorted(excluded):
         for left in excluded[ticker]:

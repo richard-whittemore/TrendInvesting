@@ -77,6 +77,33 @@ class FXJobTest(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(stale.read_text(), '{"skipped_dividend_version":1}\n')
 
+    def test_two_skipped_dividends_of_one_ticker_and_date_both_appear(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = [dict(ticker='CCC', ex_date='2026-11-27', currency='ZZZ', reason='ordinary'),
+                    dict(ticker='CCC', ex_date='2026-11-27', currency='ZZZ', reason='special')]
+            tidata._write_skipped_dividends(d, rows, dt.date(2026, 11, 30))
+            lines = [json.loads(x) for x in (Path(d) / tidata.SKIPPED_DIVIDENDS).read_text().splitlines()]
+            self.assertEqual([x['reason'] for x in lines], ['ordinary', 'special'])
+
+    def test_a_failed_stream_write_leaves_the_list_and_the_retry_publishes_both(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=lambda reqs: [dict(session=r['universe']['session'], decision_session=False,
+                                                           window=5, members=[]) for r in reqs])
+            build(job.data)
+            set_currency(job.data, 'ZZZ')
+            get = lambda url: (archive(synthetic_history('Date,USD,GBP\n2026-11-27,2,4\n')), url)
+            skips = job.streams / job.instance / tidata.SKIPPED_DIVIDENDS
+            with mock.patch.object(tidata.encode, 'write_stream', side_effect=OSError('disk full')):
+                code, err = self.invoke(job, get)
+            self.assertNotEqual(code, 0)
+            self.assertFalse(job.path(LAST).exists())
+            first = skips.read_text()
+            self.assertIn('CCC', first)
+            code, err = self.invoke(job, get)
+            self.assertEqual(code, 0, err)
+            self.assertTrue(job.path(LAST).exists())
+            self.assertEqual(skips.read_text(), first)
+
     def test_a_run_with_no_skipped_dividend_writes_no_skip_file(self):
         with tempfile.TemporaryDirectory() as d:
             job = MomentumJob(d, ranker=ranker)
