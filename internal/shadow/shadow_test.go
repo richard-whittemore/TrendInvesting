@@ -1,0 +1,298 @@
+package shadow
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+)
+
+// envelope is a valid envelope of type eventType carrying payload.
+func envelope(t *testing.T, id, eventType string, at time.Time, sequence uint64, payload any) event.Envelope {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return event.Envelope{
+		ID: id, Type: eventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: 1,
+		EventTime: at, RecordedAt: at, Sequence: sequence, Source: "test",
+		StrategyVersion: "boost/1.0.0+recorded", ConfigurationHash: "sha256:test",
+		PayloadHash: event.HashPayload(raw), Payload: raw,
+	}
+}
+
+// echo is a handler deciding one record per input: a "decided" record
+// naming the input, at the input's time, built by build when it is set.
+type echo struct {
+	version string
+	build   func(in event.Envelope) []event.Envelope
+	refuse  string
+}
+
+func (e echo) Apply(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+	if in.ID == e.refuse {
+		return nil, errors.New("refused by the candidate")
+	}
+	if e.build != nil {
+		return e.build(in), nil
+	}
+	raw, _ := json.Marshal(map[string]any{"input": in.ID, "weight": 0.5})
+	return []event.Envelope{{
+		ID: "decided:" + in.ID, Type: event.TargetsDecidedEventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: 1,
+		EventTime: in.EventTime, RecordedAt: in.RecordedAt, Source: "test", StrategyVersion: e.version,
+		ConfigurationHash: "sha256:test", PayloadHash: event.HashPayload(raw), Payload: raw,
+	}}, nil
+}
+
+// recorded runs handler over inputs exactly as the engine records a run
+// (a Recorder behind a replay.Engine) and returns what a durable log of it
+// recovers.
+func recorded(t *testing.T, handler replay.Handler, inputs []event.Envelope) journal.Recovery {
+	t.Helper()
+	recorder := journal.NewRecorder(handler)
+	engine, err := replay.New(recorder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range inputs {
+		_, _ = engine.Apply(context.Background(), in)
+	}
+	return journal.Recovery{Header: journal.NewLogHeader("sha256:test", "boost/1.0.0+recorded"), Entries: recorder.Entries()}
+}
+
+func sessionInputs(t *testing.T) []event.Envelope {
+	t.Helper()
+	day := time.Date(2026, time.January, 5, 21, 0, 0, 0, time.UTC)
+	var out []event.Envelope
+	for i := 0; i < 3; i++ {
+		at := day.AddDate(0, 0, i)
+		out = append(out, envelope(t, "session:"+at.Format("2006-01-02"), event.SessionClosedEventType, at, uint64(i+1), map[string]any{"period_end": at}))
+	}
+	return out
+}
+
+func TestAnIdenticalCandidateMatchesEveryRecord(t *testing.T) {
+	recovery := recorded(t, echo{version: "boost/1.0.0+recorded"}, sessionInputs(t))
+	run, err := Replay(context.Background(), recovery, echo{version: "boost/1.0.0+candidate"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Differences) != 0 || run.Inputs != 3 || run.Decisions != 3 || len(run.Sessions) != 3 || run.Sessions[0] != "2026-01-05" {
+		t.Fatalf("run = %+v, want three sessions matched with no difference", run)
+	}
+}
+
+func TestAChangedDecisionIsNamedBySessionAndRecord(t *testing.T) {
+	inputs := sessionInputs(t)
+	recovery := recorded(t, echo{version: "v"}, inputs)
+	changed := echo{version: "v", build: func(in event.Envelope) []event.Envelope {
+		out, _ := echo{version: "v"}.Apply(context.Background(), in)
+		if in.ID == inputs[1].ID {
+			raw := []byte(`{"input":"` + in.ID + `","weight":0.25}`)
+			out[0].Payload, out[0].PayloadHash = raw, event.HashPayload(raw)
+		}
+		return out
+	}}
+	run, err := Replay(context.Background(), recovery, changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Differences) != 1 {
+		t.Fatalf("differences = %+v, want one", run.Differences)
+	}
+	d := run.Differences[0]
+	if d.Kind != KindChanged || d.Session != "2026-01-06" || d.Record != 4 || d.ID != "decided:"+inputs[1].ID ||
+		!strings.Contains(d.Detail, "payload.weight: recorded 0.5, candidate 0.25") {
+		t.Fatalf("difference = %+v, want record 4 of session 2026-01-06 changed in payload.weight", d)
+	}
+}
+
+func TestAMissingANewAndAReorderedDecisionAreEachNamed(t *testing.T) {
+	inputs := sessionInputs(t)
+	two := func(in event.Envelope, ids ...string) []event.Envelope {
+		var out []event.Envelope
+		for _, id := range ids {
+			d, _ := echo{version: "v"}.Apply(context.Background(), in)
+			d[0].ID = id + ":" + in.ID
+			out = append(out, d[0])
+		}
+		return out
+	}
+	recovery := recorded(t, echo{version: "v", build: func(in event.Envelope) []event.Envelope { return two(in, "a", "b") }}, inputs)
+	for _, tc := range []struct {
+		name string
+		ids  []string
+		kind string
+	}{
+		{"missing", []string{"a"}, KindMissing},
+		{"new", []string{"a", "b", "c"}, KindNew},
+		{"reordered", []string{"b", "a"}, KindReordered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := echo{version: "v", build: func(in event.Envelope) []event.Envelope {
+				if in.ID == inputs[0].ID {
+					return two(in, tc.ids...)
+				}
+				return two(in, "a", "b")
+			}}
+			run, err := Replay(context.Background(), recovery, candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(run.Differences) != 1 || run.Differences[0].Kind != tc.kind || run.Differences[0].Session != "2026-01-05" {
+				t.Fatalf("differences = %+v, want one %s in session 2026-01-05", run.Differences, tc.kind)
+			}
+		})
+	}
+}
+
+func TestAnInputTheCandidateRefusesIsCountedAndItsMissingDecisionNamed(t *testing.T) {
+	inputs := sessionInputs(t)
+	recovery := recorded(t, echo{version: "v"}, inputs)
+	run, err := Replay(context.Background(), recovery, echo{version: "v", refuse: inputs[2].ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Refusals != 1 || len(run.Differences) != 1 || run.Differences[0].Kind != KindMissing || run.Differences[0].Record != 6 ||
+		!strings.Contains(run.Differences[0].Detail, "refused by the candidate") {
+		t.Fatalf("run = %+v, want the refused input's recorded decision named missing with the refusal", run)
+	}
+}
+
+func TestAnInputTheCandidateCannotRecordStopsTheLog(t *testing.T) {
+	inputs := sessionInputs(t)
+	recovery := recorded(t, echo{version: "v"}, inputs)
+	// A gap in the recorded inputs: the candidate's engine refuses it before
+	// the handler sees it, so nothing after it can be compared.
+	recovery.Entries = append(recovery.Entries[:2:2], recovery.Entries[4:]...)
+	run, err := Replay(context.Background(), recovery, echo{version: "v"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Stopped == "" || len(run.Differences) == 0 || run.Differences[0].Kind != KindNotRecorded {
+		t.Fatalf("run = %+v, want the replay stopped at the input it could not record", run)
+	}
+}
+
+func TestADecisionBeforeAnyInputIsRefused(t *testing.T) {
+	recovery := recorded(t, echo{version: "v"}, sessionInputs(t))
+	recovery.Entries = recovery.Entries[1:]
+	if _, err := Replay(context.Background(), recovery, echo{version: "v"}); err == nil {
+		t.Fatal("a log whose first record is a decision replayed")
+	}
+	if _, err := Replay(context.Background(), journal.Recovery{}, echo{version: "v"}); err == nil {
+		t.Fatal("a log with no record replayed")
+	}
+}
+
+func TestMaskHidesEveryBrokerAccountID(t *testing.T) {
+	for in, want := range map[string]string{
+		"account DU1234567 differs":            "account <account …67> differs",
+		"broker_U1234567_snapshot":             "broker_<account …67>_snapshot",
+		"DF7654321 and U7654321":               "<account …21> and <account …21>",
+		`{"account_id":"joint","x":1}`:         `{"account_id":"<account>","x":1}`,
+		`"account_id": "trad-ira"`:             `"account_id": "<account>"`,
+		"DUK DUOL U12 EDUCATING prefixDUSYNTH": "DUK DUOL U12 EDUCATING prefixDUSYNTH",
+	} {
+		if got := Mask(in); got != want {
+			t.Errorf("Mask(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestDeclarationsAreReadStrictlyAndMatched(t *testing.T) {
+	good := `{"declarations":[{"reference":"docs/adr/0026-x.md#point-3","reason":"the rounding changed","strategy":"boost","record_type":"strategy.targets.decided","session":"2026-01-06","record_id":"decided:*"}]}`
+	declared, err := ReadDeclarations(strings.NewReader(good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Difference{Kind: KindChanged, Session: "2026-01-06", Type: event.TargetsDecidedEventType, ID: "decided:session:1"}
+	if !declared[0].Matches("boost", d) {
+		t.Fatal("the declaration does not match its difference")
+	}
+	for name, other := range map[string]Difference{
+		"session": {Kind: KindChanged, Session: "2026-01-07", Type: d.Type, ID: d.ID},
+		"type":    {Kind: KindChanged, Session: d.Session, Type: "x", ID: d.ID},
+		"id":      {Kind: KindChanged, Session: d.Session, Type: d.Type, ID: "other"},
+	} {
+		if declared[0].Matches("boost", other) {
+			t.Errorf("the declaration matches a difference of another %s", name)
+		}
+	}
+	if declared[0].Matches("momentum", d) {
+		t.Error("the declaration matches another strategy's difference")
+	}
+	for name, bad := range map[string]string{
+		"unknown field":     `{"declarations":[{"reference":"docs/adr/a.md#s","reason":"r","strategy":"boost","record_type":"t","account":"DU1"}]}`,
+		"no section":        `{"declarations":[{"reference":"docs/adr/a.md","reason":"r","strategy":"boost","record_type":"t"}]}`,
+		"not adr or manual": `{"declarations":[{"reference":"docs/research/a.md#s","reason":"r","strategy":"boost","record_type":"t"}]}`,
+		"no reason":         `{"declarations":[{"reference":"docs/manual/a.md#s","reason":" ","strategy":"boost","record_type":"t"}]}`,
+		"no strategy":       `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","record_type":"t"}]}`,
+		"no type":           `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost"}]}`,
+		"bad kind":          `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t","kind":"x"}]}`,
+		"none":              `{"declarations":[]}`,
+		"not json":          `declarations`,
+		"trailing":          `{"declarations":[{"reference":"docs/manual/a.md#s","reason":"r","strategy":"boost","record_type":"t"}]} {}`,
+	} {
+		if _, err := ReadDeclarations(strings.NewReader(bad)); err == nil {
+			t.Errorf("%s: a malformed declaration file was read", name)
+		}
+	}
+}
+
+func TestTheReportStatesPassOnlyWhenEveryDecisionMatched(t *testing.T) {
+	declaration := Declaration{Reference: "docs/adr/0026-x.md#point-3", Reason: "the rounding changed", Strategy: "boost", RecordType: "t"}
+	logs := []LogReport{{
+		Name: "run-1.log", Strategy: "boost", Account: "DU1234567", Mode: "paper",
+		RecordedVersion: "boost/1+old", CandidateVersion: "boost/1+new",
+		Run: Run{Records: 9, Inputs: 6, Decisions: 3, Sessions: []string{"2026-01-05", "2026-01-06"},
+			Differences: []Difference{{Kind: KindChanged, Session: "2026-01-06", Record: 4, Input: "session:2", InputType: event.SessionClosedEventType, Type: "t", ID: "id-DU1234567", Detail: "payload.account_id: recorded \"DU1234567\"", Declared: &declaration}}},
+	}}
+	var out bytes.Buffer
+	report := func(logs []LogReport) bool {
+		t.Helper()
+		pass, err := WriteReport(&out, "new", logs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pass
+	}
+	if !report(logs) {
+		t.Fatalf("a declared difference failed the replay:\n%s", out.String())
+	}
+	text := out.String()
+	for _, want := range []string{"PASS", "1 declared", "docs/adr/0026-x.md#point-3", "the rounding changed", "session 2026-01-06", "record 4"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the report does not state %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "DU1234567") {
+		t.Fatalf("the report prints an account ID:\n%s", text)
+	}
+
+	logs[0].Run.Differences[0].Declared = nil
+	out.Reset()
+	if report(logs) || !strings.Contains(out.String(), "FAIL") {
+		t.Fatalf("an undeclared difference passed:\n%s", out.String())
+	}
+	out.Reset()
+	if report([]LogReport{{Name: "a.log", Failure: "the durable log is empty"}}) || !strings.Contains(out.String(), "cannot be replayed") {
+		t.Fatalf("an unreadable log passed:\n%s", out.String())
+	}
+	out.Reset()
+	if report([]LogReport{{Name: "a.log", Strategy: "boost"}}) || !strings.Contains(out.String(), "no session") {
+		t.Fatalf("a replay of no session passed:\n%s", out.String())
+	}
+	out.Reset()
+	if report(nil) {
+		t.Fatal("a replay of no log passed")
+	}
+}
