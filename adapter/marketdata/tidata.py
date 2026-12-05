@@ -173,6 +173,13 @@ STREAM = re.compile(r"boost-(\d{4}-\d{2}-\d{2})\.jsonl")
 # instance's lock (run_momentum).
 MANIFEST = "manifest.json"
 MANIFEST_VERSION = 1
+
+# The dividends a firing skipped for want of an exchange rate, one JSON line each, in the instance's folder
+# (STREAMS/<instance>/), which the dashboard reads for the IRA's card (docs/manual/alerts-and-dashboard.md,
+# "Dividends skipped for want of an exchange rate"). Each line carries its own version, as the manifest does.
+# Written whole or not at all (ADR 0018); absent when the firing skipped none.
+SKIPPED_DIVIDENDS = "skipped-dividends.jsonl"
+SKIPPED_DIVIDENDS_VERSION = 1
 LOCK = ".ti-data.lock"
 # How many runs back a fresh run's inherited book is followed (_Holdings).
 MAX_PREVIOUS_LOGS = 64
@@ -1217,6 +1224,45 @@ def _last_session_of(path):
                       "person".format(path, e)) from None
 
 
+def _write_skipped_dividends(folder, skipped, session, remove=False):
+    """The firing's skipped dividends (encode.iter_encode's ``skipped``) as the instance's skip file, replacing
+    the last firing's: the file always says what the newest stream was built without, and is removed when it
+    was built without nothing, so a dividend whose rate arrived stops being shown. Whole or not at all
+    (a synced temporary file renamed over it, ADR 0018). The firing writes a list before it publishes the
+    stream (``skipped`` is complete once the encoder returns), so a stop or a failed write after the stream is
+    published can never leave a published stream without its list: a stop before the stream is published
+    leaves the newer list under its own session, and the retry, which encodes the same session again,
+    replaces it. It removes the file only after the stream and manifest are published (``remove`` true), so a
+    failed write never hides the list of the newest published stream; a stop between the two leaves an older,
+    dated list, which says too much rather than too little."""
+    path = os.path.join(folder, SKIPPED_DIVIDENDS)
+    if not skipped:
+        if not remove:
+            return
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            return
+        record._sync_dir(folder)
+        return
+    # Every skipped dividend is its own line: an ordinary and a special dividend of one ticker on one date are two.
+    seen = sorted(skipped, key=lambda r: (r["ticker"], r["ex_date"], str(r["currency"]), r["reason"]))
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".skipped-", suffix=".part")
+    try:
+        with os.fdopen(fd, "w") as f:
+            for r in seen:
+                f.write(json.dumps(dict(skipped_dividend_version=SKIPPED_DIVIDENDS_VERSION, as_of=session.isoformat(),
+                                        **r), sort_keys=True, separators=(",", ":")) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+    record._sync_dir(folder)
+
+
 def _write_manifest(directory, manifest):
     """The manifest, written whole or not at all (a synced temporary file renamed over it, then the folder
     synced: ADR 0018)."""
@@ -1489,22 +1535,25 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     # After the actions are recorded, so one published late against a file
     # already delivered, or one another job recorded, stops the job here.
     actions = _reencode_changed(manifest, spans, data, cfg, base, identity, engine_log, ranker, reencode_all)
-    excluded = {}
+    excluded, skipped = {}, []
     # Under the retractions of sessions up to its last only, as every later check encodes it (the rule above).
     envelopes = encode.iter_encode(data, first, session, identity, required=list(cfg.required),
                                    optional=[t for t in log.holdings if t not in cfg.required], base=base,
                                    first_sequence=1, engine=MOMENTUM, excluded=excluded, ranker=ranker,
-                                   retracted_through=session, without_universe=without)
+                                   retracted_through=session, without_universe=without, skipped=skipped)
     os.makedirs(directory, exist_ok=True)
     if manifest is None:
         # Written before the run's first file, so a stop between the two leaves a file the next firing takes
         # in by the rule of _published (ADR 0018: each write is whole or not at all).
         manifest = {"manifest_version": MANIFEST_VERSION, "base": base.isoformat(), "files": [], "actions": {}}
         _write_manifest(directory, manifest)
+    _write_skipped_dividends(os.path.dirname(directory), skipped, session)
     path = encode.write_stream(os.path.join(directory, "{}-{}.jsonl".format(instance, session)), envelopes)
     manifest["files"].append(_manifest_entry(path, first, session, without))
     manifest["actions"] = actions
     _write_manifest(directory, manifest)
+    if not skipped:
+        _write_skipped_dividends(os.path.dirname(directory), skipped, session, remove=True)
     # After the stream is written, so every exclusion its encoding found is named.
     for ticker in sorted(excluded):
         for left in excluded[ticker]:

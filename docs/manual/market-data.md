@@ -1612,7 +1612,11 @@ Recorded fixings are immutable and new fixing dates must be after the
 previously persisted coverage boundary K. A missing or malformed currency is unavailable without
 loading FX and follows the same skip handling. Encoding loads FX only for a
 valid non-USD dividend within the ticker's adjustment window and after its
-first close. The existing exclusion diagnostics name the ticker, ex-date, currency and reason. For a universe member, the
+first close. The existing exclusion diagnostics name the ticker, ex-date, currency and reason, and the
+data job also writes each skipped dividend to `skipped-dividends.jsonl` in the instance's streams folder (one
+version 1 JSON line each: ticker, ex-date, currency, reason, and the session of the stream it was found
+for; replaced whole by each stream's firing, removed when none was skipped), which the dashboard shows
+(alerts-and-dashboard.md, "Dividends skipped for want of an exchange rate"). For a universe member, the
 first trading session on or after that ex-date is omitted from its history,
 so a ranking cannot span the unadjusted jump. Required and held instruments
 retain the existing fail-closed refusal when an adjustment is unavailable.

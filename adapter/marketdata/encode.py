@@ -468,14 +468,17 @@ def _member_factors(ticker, loaded, days, actions, base, rates=None):
     return _member_factors_from(ticker, closes, bad, days, actions, base, rates)
 
 
-def _member_factors_from(ticker, closes, bad, days, actions, base, rates=None):
+def _member_factors_from(ticker, closes, bad, days, actions, base, rates=None, skipped=None):
     """_member_factors from the ticker's closes ({session: raw close} of its
     well-formed bars) and ``bad`` (its malformed sessions, as
     _member_factors records them; extended in place). ``closes`` may be any
     subset of the well-formed closes that holds the first one and the one
     before each of the ticker's dividend ex-dates: adjust.forward_factors
     reads no other close, so the sessions left out are the same, and the
-    factors are the same on every session ``closes`` holds."""
+    factors are the same on every session ``closes`` holds. A dividend
+    skipped for want of an exchange rate is also appended to ``skipped``
+    (a list, if given) as a dict of its ticker, ex-date, currency and reason,
+    for the data job's skip record (docs/manual/alerts-and-dashboard.md)."""
     splits, dividends = actions
     while True:
         try:
@@ -484,6 +487,9 @@ def _member_factors_from(ticker, closes, bad, days, actions, base, rates=None):
             if e.day is None:
                 return {}, {days[0]: (str(e), len(days))}
             if isinstance(e, adjust.SkippedDividend):
+                if skipped is not None:
+                    skipped.append({"ticker": ticker, "ex_date": e.day.isoformat(),
+                                    "currency": e.row.get("currency"), "reason": e.reason})
                 kept = (splits, [r for r in dividends if r is not e.row])
             else:
                 kept = ([r for r in splits if _event_day(r, "execution_date") != e.day],
@@ -823,7 +829,7 @@ class _Runs:
 
 
 def _compact(directory, first, last, identity, required, optional, base, ahead, first_sequence,
-             max_sector_age_days, excluded, ranker, retracted_through=None, without_universe=()):
+             max_sector_age_days, excluded, ranker, retracted_through=None, without_universe=(), skipped=None):
     """The compact stream of encode, read one session at a time in three
     passes over the recordings, so memory holds one session's recordings,
     the closes of the names ranked at a decision whose window covers the
@@ -945,7 +951,8 @@ def _compact(directory, first, last, identity, required, optional, base, ahead, 
             j = bisect.bisect_left(days, d) if d is not None else len(days)
             if j < len(days) and runs is not None and days[j] in runs:
                 seeds[days[j]] = (runs.get(days[j]), 1)
-        _, bad = _member_factors_from(ticker, dict(closes.get(ticker, {})), seeds, days, by_ticker[ticker], base, rates)
+        _, bad = _member_factors_from(ticker, dict(closes.get(ticker, {})), seeds, days, by_ticker[ticker], base, rates,
+                                      skipped)
         if any(n > 1 for _, n in bad.values()):   # nothing could be adjusted: every session is left out
             left = _Runs(index)
             reason = next(iter(bad.values()))[0]
@@ -1125,7 +1132,8 @@ def _held_history(ticker, day, window, held, named, factors, closes, days, by_ti
 
 def iter_encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), optional=(),
                 universe_members=False, base=None, ahead=1, first_sequence=2, max_sector_age_days=7,
-                engine="momentum", excluded=None, ranker=None, retracted_through=None, without_universe=()):
+                engine="momentum", excluded=None, ranker=None, retracted_through=None, without_universe=(),
+                skipped=None):
     """The envelopes of encode (same arguments), as an iterator for
     write_stream. A compact stream (with ``ranker``) is checked and ranked
     in full before this returns, so it fails as encode does and
@@ -1139,13 +1147,15 @@ def iter_encode(directory, first, last, identity, required=("SPY", "IEF", "SHY")
     last one is delivered with a later file (its calendar and retraction),
     never a change to the earlier one. ``without_universe`` (compact only)
     omits those sessions' universe recordings, including ones recorded after
-    publication, so their snapshots and sector labels are never read."""
+    publication, so their snapshots and sector labels are never read.
+    ``skipped`` (compact only; a list, if given) is filled with each dividend
+    skipped for want of an exchange rate (_member_factors_from)."""
     if ranker is None:
         return iter(encode(directory, first, last, identity, required, optional, universe_members, base, ahead,
                            first_sequence, max_sector_age_days, engine, excluded))
     _, _, base = _check_request(first, last, required, optional, universe_members, base, ahead, engine, ranker)
     return _compact(directory, first, last, identity, required, optional, base, ahead, first_sequence,
-                    max_sector_age_days, excluded, ranker, retracted_through, without_universe)
+                    max_sector_age_days, excluded, ranker, retracted_through, without_universe, skipped)
 
 
 def write_stream(path, envelopes):
