@@ -1079,6 +1079,57 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(PendingInput(self.pending).never_sent(), [], "the still-due order is not retired")
         self.assertEqual(loop._reconcile_cutoffs, 0)
 
+    def left_awaiting_after_a_stop(self):
+        """An order input left awaiting its reply on disk: an order-due read that never ended stopped the adapter."""
+        fake, loop = self.order_due_read(withheld=RECONCILE_CUTOFFS)
+        self.session_closed(loop)
+        with self.assertRaises(ReconcileIncomplete):
+            self.settle(loop)
+        loop.close()
+        self.assertEqual(fake.placed, [])
+        self.assertIsNotNone(PendingInput(self.pending).load())
+
+    def restarted_with_a_withheld_order_due_read(self, withheld):
+        """A new start whose reconcile reads end, but whose next withheld reads for the order due (on a reconciled link) do not."""
+        holder = {}
+        fake = WithholdsEndsOnTheOrderDueRead(only_on=lambda: holder["loop"].ready())
+        fake.summary = list(SUMMARY)
+        loop = holder["loop"] = self.loop(fake)
+
+        def place(order_id, contract_, order_):
+            self.assertTrue(fake.last_read_ended, "an order went out on an incomplete read of IBKR's executions")
+            self.assertTrue(loop.ready(), "an order went out on a link not reconciled")
+            fake.accept(order_id, contract_, order_)
+        fake.on_place = place
+        fake.withheld = withheld
+        return fake, loop
+
+    def test_a_start_whose_read_for_the_order_left_awaiting_does_not_end_reconciles_and_sends_it_once(self):
+        self.left_awaiting_after_a_stop()
+        fake, loop = self.restarted_with_a_withheld_order_due_read(1)
+        loop.start()
+        self.assertEqual(fake.withheld, 0, "the start read IBKR for the order left awaiting")
+        self.assertEqual(fake.placed, [])
+        self.assertFalse(loop.ready(), "the cut-off read leaves the link to be reconciled")
+        self.assertIsNotNone(PendingInput(self.pending).load(), "the input is held on disk")
+        self.settle(loop)
+        self.assertTrue(loop.ready())
+        self.assertEqual(len(fake.placed), 1, "the order goes out once, after a complete read")
+        self.assertIsNone(PendingInput(self.pending).load())
+        self.assertEqual(PendingInput(self.pending).never_sent(), [], "the still-due order is not retired")
+        self.assertEqual(loop._reconcile_cutoffs, 0)
+
+    def test_a_start_whose_reads_for_the_order_left_awaiting_never_end_stops_after_three_in_a_row(self):
+        self.left_awaiting_after_a_stop()
+        fake, loop = self.restarted_with_a_withheld_order_due_read(RECONCILE_CUTOFFS)
+        loop.start()
+        with self.assertRaises(ReconcileIncomplete) as raised:
+            self.settle(loop)
+        self.assertIn("missing executions", str(raised.exception))
+        self.assertEqual(fake.withheld, 0)
+        self.assertEqual(fake.placed, [])
+        self.assertIsNotNone(PendingInput(self.pending).load(), "the input stays on disk for the next start")
+
     def test_order_due_reads_that_never_end_between_complete_reconciles_stop_after_three_in_a_row(self):
         # Each reconcile between them completes, but the order due is never
         # read in full: the cut-offs still count in a row, or the adapter

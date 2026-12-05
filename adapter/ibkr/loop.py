@@ -146,7 +146,9 @@ that does not end within request_timeout with the link up is a cut-off too
 (_order_due_cut_off): the order due is held, the link is reconciled again
 (made again first if the open-order list was the one not ended) and the
 input is asked for again, so the order is sent only after a complete read;
-such cut-offs share the RECONCILE_CUTOFFS budget of ADR 0025 point 5.
+such cut-offs share the RECONCILE_CUTOFFS budget of ADR 0025 point 5. The
+start's ask for an input a stop left awaiting its reply is held the same
+way (_hold).
 Each snapshot's cutoff is logged: the last report recorded before it.
 
 The outbox goes oldest first, but a broker report recorded behind a stream
@@ -671,7 +673,13 @@ class AdapterLoop:
                 self.reconcile()
             else:
                 self.conn.pump(self._poll)
-        self._settle_waiting()
+        # The input a stop left awaiting its reply is held as a step holds
+        # one (_hold): a read for its order cut off leaves the link to be
+        # reconciled by the first step, never the adapter stopped.
+        try:
+            self._settle_waiting()
+        except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
+            self._hold(err)
 
     def _gateway_problem(self):
         """Why IB Gateway's clock is not known to be New York's now ("" when it is): its latest check
@@ -2020,23 +2028,28 @@ class AdapterLoop:
                 self.pending.record_run(entry["id"], run_identity(self._engine_log_path),
                                         os.path.basename(self._engine_log_path))
                 self._exchange(self._envelope(entry, engine_log))
-        except (NotReconciled, NotConnected) as err:
-            # The link went while an order was due: the input stays on disk
-            # and is asked for again once the link is back and reconciled.
-            log.info("ibkr input held until the link is reconciled: %s", err)
-        except BrokerOrdersIncomplete as err:
-            if "connection" not in err.missing:
-                self._order_due_cut_off(err)
-                return
-            # The link went while IBKR's orders were read for an order due:
-            # nothing was marked or sent, so the input is held as above.
-            log.info("ibkr input held until the link is reconciled: %s", err)
-            if "open-orders" in err.missing:
-                # IBKR's open-order list carries no request ID, and Gateway
-                # restores a link it lost IBKR's servers on as the same
-                # socket, where the abandoned list's late end would complete
-                # the next read: the link is made again (see the module).
-                self.conn.drop("untagged-read-interrupted")
+        except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
+            self._hold(err)
+
+    def _hold(self, err):
+        """Hold the input due when the link went, or a read for its order was cut off (err); nothing was sent.
+
+        The input stays on disk awaiting its reply and is asked for again
+        (_settle_waiting) once the link is back and reconciled, whether it
+        was being sent by a step or by the start (ADR 0025 point 5).
+        """
+        if isinstance(err, BrokerOrdersIncomplete) and "connection" not in err.missing:
+            self._order_due_cut_off(err)
+            return
+        # The link went while an order was due, or while IBKR's orders were
+        # read for it: nothing was marked or sent.
+        log.info("ibkr input held until the link is reconciled: %s", err)
+        if isinstance(err, BrokerOrdersIncomplete) and "open-orders" in err.missing:
+            # IBKR's open-order list carries no request ID, and Gateway
+            # restores a link it lost IBKR's servers on as the same
+            # socket, where the abandoned list's late end would complete
+            # the next read: the link is made again (see the module).
+            self.conn.drop("untagged-read-interrupted")
 
     def _order_due_read(self):
         """The relay's read of IBKR's open orders and executions for an order due; a complete one ends any run of cut-offs."""
