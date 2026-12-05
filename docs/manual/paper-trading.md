@@ -304,7 +304,8 @@ without stopping the engine: stop the adapter, set
 `"paper_sending_enabled": false`, and start it again. An order released
 while sending is off is refused before "about to send" is written ("does
 not place orders"), and the adapter stops on it at every start: switch
-sending back on and start the adapter the same day, and it goes out; on a
+sending back on and start the adapter the same day, before that session's
+close, and it goes out; after the close, or on a
 later day its session is over and the adapter retires it by itself (the row
 "The link stayed down past the end of the order's day" below).
 

@@ -102,6 +102,8 @@ class PostCloseTests(unittest.TestCase):
         the session.
         """
         released = json.loads((tests_dir / "testdata" / "paper_released.json").read_text())
+        # The market.session.closed input below is only the key the fake
+        # engine answers with this release; no real session closes here.
         self.engine.decisions = {"in-session-release": [{"type": RELEASED, "payload": released}]}
         self.fake.server_time = int(at.timestamp())
         when = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

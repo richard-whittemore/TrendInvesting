@@ -1835,7 +1835,7 @@ half cent per order would change the Budget rule, which is the owner's
 decision; this amendment does not make it. The target-weight rules version
 moves to 1.32.0 for the reconciliation change alone (ADR 0016).
 
-## Amendment 2026-12-05, owner decision: orders go out only within their session's regular hours
+## Amendment (2026-12-05, owner decision): orders go out only within their session's regular hours
 
 To point 2 ("Order type and price": a DAY limit order for its own session)
 and to the amendment of 2026-10-22 ("Its session is over"). The owner
@@ -1875,3 +1875,8 @@ out, to work the next session.
 - **Nothing in the engine changes.** No rule of the strategy, the planner
   or the gate changes and the target-weight rules version does not move:
   the check is the adapter's (`adapter/ibkr/sender.py`, `PaperSender.check`).
+- **The residual.** There is no margin before the close: the check runs
+  just before the hand-over, so an order checked in the last seconds before
+  the close can still reach IBKR after it; the window is the seconds
+  between check and send, and both accounts release at about 06:05 New
+  York, hours before any close.

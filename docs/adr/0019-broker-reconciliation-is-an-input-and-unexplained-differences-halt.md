@@ -1565,7 +1565,7 @@ this cannot arise today, and would fail closed if it did.
 A journal holding such a cost against such a book reconciles differently
 under 1.33.0, so the target-weight rules version moves to 1.34.0 (ADR 0016).
 
-## Amendment 2026-12-05, owner decision: a same-evening reading's orders are retired, never sent
+## Amendment (2026-12-05, owner decision): a same-evening reading's orders are retired, never sent
 
 To the amendment of 2026-10-18 ("the reading after the close counts as the
 close"). The owner decided on 2026-12-05 that orders go out only within
