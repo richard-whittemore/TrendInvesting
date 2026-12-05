@@ -162,11 +162,15 @@ func loadHostGateway(path string) (hostGateway, error) {
 
 // gatewayStep checks the Gateway under an exclusive lock on the host's
 // gateway state, so a check is made by one reporter at a time (the caller
-// runs it only for the owning instance). A logged-out Gateway is timed from
-// the first firing that saw it, or from the end of a restart window it was
-// seen in; it pages once the time passes gatewayPagesAfter outside a window,
-// is reminded every gatewayRemindEvery, and a firing that finds it logged in
-// resolves the page and forgets it, so the next outage pages anew.
+// runs it only for the owning instance; a firing that finds the lock held
+// says so and leaves the check to the next). A logged-out Gateway is timed
+// from the first firing that saw it, from the end of a restart window it was
+// seen in, or from the end of IBKR's reset night after a reset wait; it
+// pages once the time passes gatewayPagesAfter outside a window, and is
+// reminded under the paging policy no more often than gatewayRemindEvery
+// (or its escalation period, if longer). A completed login newer than the
+// outage's start resolves the page and forgets it, so the next outage pages
+// anew (docs/manual/server.md, "The Gateway is logged out").
 func gatewayStep(path string, check gatewayChecker, sample func() (gatewayUnitSample, error), host string, sched gatewaySchedule, window func() time.Time, unitState string, note func(string), senders []sender, setAside []channelFault, clock func() time.Time, policies ...*pagingPolicy) (retErr error) {
 	return (gatewayTarget{}).step(path, check, sample, host, sched, window, unitState, note, senders, setAside, clock, policies...)
 }
