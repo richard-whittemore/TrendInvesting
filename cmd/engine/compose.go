@@ -97,7 +97,7 @@ func compose(path, build string, asOf time.Time) (composition, error) {
 			return s.compose(path, raw, build, asOf)
 		}
 	}
-	return composition{}, fmt.Errorf("engine: the configuration in %s: strategy_id %q is %w:the engine runs only %s (ADR 0029, point 2); the retired Turtle reducer runs only in -mode backtest",
+	return composition{}, fmt.Errorf("engine: the configuration in %s: strategy_id %q is %w: the engine runs only %s (ADR 0029, point 2); the retired Turtle reducer runs only in -mode backtest",
 		path, kind.StrategyID, errNotLiveStrategy, strings.Join(liveStrategyIDs(), " or "))
 }
 

@@ -76,7 +76,7 @@ func TestAnUnknownStrategyIDIsRefusedAtStart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	err := run(ctx, opts, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), `strategy_id "mean-reversion" is not a live strategy`) {
+	if err == nil || !strings.Contains(err.Error(), `strategy_id "mean-reversion" is not a live strategy: the engine runs only boost or momentum (ADR 0029, point 2)`) {
 		t.Fatalf("run() = %v, want a refusal naming the unknown strategy", err)
 	}
 	for _, path := range []string{opts.logPath, opts.outPath} {
