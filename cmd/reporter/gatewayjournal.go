@@ -92,10 +92,14 @@ var (
 	// until a new "Login has completed"; IBC's own login screen after its
 	// restart is "LoginState is LOGGED_OUT".
 	ibcEvent = regexp.MustCompile(`Unrecognized Username or Password|LoginState is LOGGED_OUT|Login has completed|login retries stopped|gateway-start: starting IBC|gateway-start: cannot start IBC`)
-	// resetWaitEvent reads reset-wait evidence separately from login events
-	// (ADR 0019, "Alerting"); other start-script messages cannot imply logout.
+	// resetWaitEvent picks the start script's reset waits out of the login
+	// events' query (ADR 0019, "Alerting"); other start-script messages cannot
+	// imply logout.
+	resetWaitEvent = regexp.MustCompile(`gateway-start: reset wait:`)
+	// gatewayLoginEvent is the one IBC journal query: login events and reset
+	// waits together, in journal order.
+	gatewayLoginEvent    = regexp.MustCompile(ibcEvent.String() + "|" + resetWaitEvent.String())
 	sessionDetectedEvent = regexp.MustCompile(`Existing session detected; event=Opened`)
-	resetWaitEvent       = regexp.MustCompile(`gateway-start: reset wait:`)
 	// Adapter starts end preceding loss evidence; only losses
 	// in the current invocation count (docs/manual/server.md, "The Gateway is
 	// logged out"; ADR 0019, "Alerting"). Within an invocation, only restoration
@@ -169,20 +173,23 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 	}
 	unit := target.unit()
 	return func(now time.Time) (gatewayEvidence, error) {
-		ibc, err := journalQuery(journalctl, unit, ibcEvent)
-		if err != nil {
-			return gatewayEvidence{}, err
-		}
-		resets, err := journalQuery(journalctl, unit, resetWaitEvent)
+		// IBC's login events and the start script's reset waits are read in one
+		// query, so each line keeps its journal order, which a clock step
+		// cannot reorder (ADR 0019, "Alerting"; docs/manual/server.md, "The
+		// Gateway is logged out").
+		lines, err := journalQuery(journalctl, unit, gatewayLoginEvent)
 		if err != nil {
 			return gatewayEvidence{}, err
 		}
 		// A reset wait must be strictly newer than every completed-login
-		// timestamp (ADR 0019, "Alerting"). Login events retain journal order;
-		// wall-clock changes must not let an older reset override a login.
+		// timestamp, and a completed login after it in journal order
+		// supersedes it whatever their times say: wall-clock changes must not
+		// let an older reset override a login.
 		var newestLogin time.Time
-		for _, line := range ibc {
+		lastLogin := -1
+		for i, line := range lines {
 			if strings.Contains(line, "Login has completed") {
+				lastLogin = i
 				at, err := lineTime(line)
 				if err != nil {
 					return gatewayEvidence{}, fmt.Errorf("reporter: the gateway check could not read IBC's login time: %w", err)
@@ -192,37 +199,31 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 				}
 			}
 		}
-		// Insert qualifying reset evidence by timestamp; unrelated
-		// gateway-start diagnostics never participate in login state. A reset
-		// dated ahead has no known place, so it only holds an incident open; a
-		// login dated ahead never hides a reset placed after it.
+		// Only reset-wait lines are filtered here; unrelated gateway-start
+		// diagnostics never participate in login state. A reset dated ahead
+		// that no later login superseded only holds an incident open.
 		var ahead string
-		for _, reset := range resets {
-			at, err := lineTime(reset)
+		var ibc []string
+		for i, line := range lines {
+			if !resetWaitEvent.MatchString(line) {
+				ibc = append(ibc, line)
+				continue
+			}
+			if i < lastLogin {
+				continue
+			}
+			at, err := lineTime(line)
 			if err != nil {
 				return gatewayEvidence{}, fmt.Errorf("reporter: reset wait time: %w", err)
 			}
 			if datedAhead(at, now) {
-				ahead = "IBC's journal holds a reset wait dated ahead of the clock: " + reset
+				ahead = "IBC's journal holds a reset wait dated ahead of the clock: " + line
 				continue
 			}
 			if !at.After(newestLogin) {
 				continue
 			}
-			i := len(ibc)
-			for i > 0 {
-				previous, err := lineTime(ibc[i-1])
-				if err != nil {
-					return gatewayEvidence{}, err
-				}
-				if !previous.After(at) || (datedAhead(previous, now) && strings.Contains(ibc[i-1], "Login has completed")) {
-					break
-				}
-				i--
-			}
-			ibc = append(ibc, "")
-			copy(ibc[i+1:], ibc[i:])
-			ibc[i] = reset
+			ibc = append(ibc, line)
 		}
 		// The grace after a refused-login reset wait counts from its night's
 		// end, unless a login or another start state inside that night

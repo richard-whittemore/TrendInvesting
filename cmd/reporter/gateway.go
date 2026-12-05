@@ -252,6 +252,24 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	for k, n := range h.Repeats {
 		repeats[k] = n
 	}
+	// A stored start ahead of the clock was written before the clock stepped
+	// back. Grace counted from it would postpone the page by the step, and a
+	// real login dated before it could not resolve the incident, so it and the
+	// incident's receipts move to the clock (docs/manual/server.md, "The
+	// Gateway is logged out"; ADR 0019, "Alerting").
+	if h.Since != nil && h.Since.After(now) {
+		if note != nil {
+			note(fmt.Sprintf("%s: the outage's stored start %s was ahead of the clock (the clock stepped back); it is counted from %s instead", target.name(), h.Since.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339)))
+		}
+		t := now
+		h.Since = &t
+		gkey := report.GatewayKey(target.scope(host))
+		for _, k := range []string{channelKey("observed", gkey), channelKey("escalation", gkey)} {
+			if sent[k].After(now) {
+				sent[k] = now
+			}
+		}
+	}
 	record := func() error {
 		raw, err := json.Marshal(hostGateway{delivered: deliveredOf(seen, sent, repeats, nil), Since: h.Since, Resolving: h.Resolving, Restarts: h.Restarts, Baseline: h.Baseline, Quiet: h.Quiet, StartFailing: h.StartFailing, RestartOnly: h.RestartOnly, Held: h.Held, SessionNotifiedThrough: h.SessionNotifiedThrough, SessionNotices: h.SessionNotices})
 		if err != nil {
