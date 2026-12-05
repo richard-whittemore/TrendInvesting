@@ -1,17 +1,45 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
 
+// durableSync is the reporter's real flush to disk, kept here because
+// TestMain swaps it out.
+var durableSync = syncFile
+
 // TestMain starts every test with no channel baseline, so a test that
 // delivers a log's alerts to a fresh state file sees them sent. The tests of
 // the baseline itself restore it (withBaseline).
+//
+// It also runs every test's state writes without flushing them to disk: a
+// test's temp directory need not survive a power cut, and on macOS each flush
+// is a full-device sync that turns a test stepping a day in five-minute
+// firings into minutes of waiting. The write's order (temp file, flush,
+// rename, directory flush) is unchanged; the tests of the flush itself
+// restore it (withDurableSync) or replace it with a failure.
 func TestMain(m *testing.M) {
 	channelBaseline = func(time.Time) time.Time { return time.Time{} }
-	os.Exit(m.Run())
+	syncFile = func(*os.File) error { return nil }
+	code := m.Run()
+	if standIns.dir != "" {
+		_ = os.RemoveAll(standIns.dir)
+	}
+	os.Exit(code)
+}
+
+// withDurableSync restores the reporter's real flush to disk for one test.
+func withDurableSync(t *testing.T) {
+	t.Helper()
+	saved := syncFile
+	syncFile = durableSync
+	t.Cleanup(func() { syncFile = saved })
 }
 
 // withBaseline restores the reporter's real baseline for one test.
@@ -20,4 +48,43 @@ func withBaseline(t *testing.T) {
 	saved := channelBaseline
 	channelBaseline = func(start time.Time) time.Time { return start }
 	t.Cleanup(func() { channelBaseline = saved })
+}
+
+// standIns holds one copy of each stand-in command's script for the whole
+// run, by content. macOS checks every newly written executable on its first
+// run, which costs tens of milliseconds; a test that writes its own copy pays
+// that at every test, a link to the shared copy pays it once.
+var standIns struct {
+	sync.Mutex
+	dir   string
+	paths map[string]string
+}
+
+// linkStandIn puts the stand-in command name in dir as a link to the shared
+// copy of script. The script finds dir from the path it was run by (${0%/*}),
+// never from its own location.
+func linkStandIn(t *testing.T, dir, name, script string) {
+	t.Helper()
+	standIns.Lock()
+	defer standIns.Unlock()
+	sum := sha256.Sum256([]byte(script))
+	key := hex.EncodeToString(sum[:])
+	shared, ok := standIns.paths[key]
+	if !ok {
+		if standIns.dir == "" {
+			d, err := os.MkdirTemp("", "reporter-stand-ins-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			standIns.dir, standIns.paths = d, map[string]string{}
+		}
+		shared = filepath.Join(standIns.dir, key)
+		if err := os.WriteFile(shared, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		standIns.paths[key] = shared
+	}
+	if err := os.Symlink(shared, filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
 }

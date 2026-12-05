@@ -270,3 +270,27 @@ func TestARunKilledMidwayNeverResendsWhatItDelivered(t *testing.T) {
 		t.Fatalf("the resumed run sent %q, want only %q, the send the killed run did not finish", resumed.sends, killed.sends[1])
 	}
 }
+
+// The state write flushes the new temporary file and then its directory, with
+// the real flush to disk the reporter runs in production.
+func TestAStateWriteFlushesTheFileAndItsDirectoryToDisk(t *testing.T) {
+	withDurableSync(t)
+	flush := syncFile
+	var flushed []string
+	syncFile = func(f *os.File) error {
+		flushed = append(flushed, f.Name())
+		return flush(f)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.json")
+	if err := saveState(path, map[string]bool{"ntfy|a": true}, nil, nil, nil); err != nil {
+		t.Fatalf("the real flush to disk failed: %v", err)
+	}
+	if len(flushed) != 2 || filepath.Dir(flushed[0]) != dir || flushed[0] == path || flushed[1] != dir {
+		t.Fatalf("flushed %v; want the temp file in %s, then the directory itself", flushed, dir)
+	}
+	seen, _, _, _, err := loadState(path)
+	if err != nil || !seen["ntfy|a"] {
+		t.Fatalf("the durable write did not land: %v %v", seen, err)
+	}
+}
