@@ -50,3 +50,6 @@ __pycache__/
 
 # Local agent tooling (worktrees, settings); never part of the repository
 .claude/
+
+# make mutation's work directory, report and mutation testers' environment
+/.mutation/

@@ -347,6 +347,18 @@ func keptOneLotShort(d event.TargetsDecidedPayload, weight float64) event.Target
 	return d
 }
 
+// TestIRAKeepsANameHeldAtExactlyOneShare: a name kept one lot short needs
+// the account to hold at least one share of it (docs/manual/
+// momentum-minimum-lot.md, "A stock the account already holds is kept, not
+// sold"); one share is enough, so the planner keeps it and places no order.
+func TestIRAKeepsANameHeldAtExactlyOneShare(t *testing.T) {
+	d := keptOneLotShort(momentumDecision(event.TargetWeight{InstrumentID: "AAA", Weight: 0.1}), 0.1)
+	plan := planIRA(t, iraInput(d, 10000, map[string]float64{"AAA": 5000},
+		event.AccountPosition{InstrumentID: "AAA", Quantity: 1}))
+	sameLegs(t, "sells", plan.Sells)
+	sameLegs(t, "buys", plan.Buys)
+}
+
 // TestIRAPlacesNoOrderForAHeldNameKeptOneLotShort: AAA is held, 3 shares at
 // $5,000 against a target of $1,000. Past the band the planner would sell 2
 // shares; kept one lot short it places no order and records no skip, while

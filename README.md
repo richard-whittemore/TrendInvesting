@@ -93,13 +93,15 @@ adapters, Docker for the rehearsal.
 make check          # format, vet, staticcheck, golangci-lint, race tests, coverage, govulncheck,
                     # go mod tidy -diff and go mod verify, build, adapter suites (with the
                     # whole-day scenarios on one clock), research-test, deploy-test
+make mutation       # mutation testing of the order path (slow; weekly in CI, not in check)
 deploy/rehearse.sh  # the server's first day and an IRA month, in a container
 ```
 
 `docs/development.md` holds the engineering rules, including the
 source-comment standard and strict test-first development.
 `CONTRIBUTING.md` covers the toolchain. CI runs `make check` on every pull
-request.
+request, and `make mutation` once a week
+([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety
 

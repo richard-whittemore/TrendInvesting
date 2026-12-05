@@ -359,9 +359,16 @@ class OrderStatusTests(unittest.TestCase):
     def test_execution_time_formats(self):
         self.assertEqual(parse_execution_time("20261016 15:59:59 America/New_York"),
                          datetime(2026, 10, 16, 19, 59, 59, tzinfo=timezone.utc))
-        for bad in ("20261016  09:30:01", "yesterday", "20261016 09:30:01 Mars/Olympus"):
+        for bad in ("20261016  09:30:01", "yesterday", "20261016 09:30:01 Mars/Olympus", None):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse_execution_time(bad)
+
+    def test_another_named_zone_is_read_as_named_and_returned_in_utc(self):
+        # Any zone other than New York's is read as named (the morning reading withholds on it), and the result is
+        # a UTC datetime whatever zone the machine running the adapter is in: the session date is read from it.
+        at = parse_execution_time("20261016 20:59:59 Europe/London")
+        self.assertEqual(at, datetime(2026, 10, 16, 19, 59, 59, tzinfo=timezone.utc))
+        self.assertIs(at.tzinfo, timezone.utc)
 
 
     def test_an_eastern_label_is_read_as_new_york_time_whatever_its_season(self):

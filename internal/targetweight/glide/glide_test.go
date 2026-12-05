@@ -96,6 +96,27 @@ func TestBirthRefusals(t *testing.T) {
 	}
 }
 
+// TestParseBirthEdges: the birth value is exactly YYYY-MM with a month 01 to
+// 12 (docs/manual/glide-path.md); a signed year is refused by the reader
+// itself, not only because the age it implies is out of range.
+func TestParseBirthEdges(t *testing.T) {
+	for s, want := range map[string]time.Month{"1960-01": time.January, "1960-12": time.December} {
+		y, m, err := ParseBirth(s)
+		if err != nil || y != 1960 || m != want {
+			t.Errorf("ParseBirth(%q) = %d, %v, %v", s, y, m, err)
+		}
+	}
+	for _, s := range []string{"+980-01", "-980-01"} {
+		if _, _, err := ParseBirth(s); err == nil {
+			t.Errorf("ParseBirth(%q) accepted a signed year", s)
+		}
+	}
+	// The oldest age accepted is exactly 110 years.
+	if m, err := AgeMonths("1916-10", day(2026, time.October, 1)); err != nil || m != 110*12 {
+		t.Errorf("exactly 110: %d, %v", m, err)
+	}
+}
+
 func TestBadAnchorsFailClosed(t *testing.T) {
 	bad := [][]Anchor{
 		nil,

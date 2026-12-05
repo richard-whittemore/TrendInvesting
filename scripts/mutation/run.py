@@ -1,0 +1,467 @@
+"""Mutation testing of the order path: run both testers, report survivors, compare with the baseline.
+
+The order path is the adapter's sending, session-date, retire and resend
+rules and its order mapping (adapter/ibkr), and the engine's order planning,
+risk release and the Boost and Momentum decision rules (internal/). Go is
+mutated by gremlins, Python by mutmut, both pinned (docs/dependency-policy.md,
+"Mutation testers"). A survivor is a deliberate break of the code that every
+test still passes; docs/manual/mutation-testing.md says how to read the
+report and what to do with one.
+
+Writes into the output directory (default .mutation/):
+  report.md          every survivor by file and line, and the run's counts;
+  survivors.txt      one key per survivor, the form the baseline uses;
+  new-survivors.txt  the survivors the baseline does not list (empty when none).
+
+It exits 0 whenever both testers ran, survivors or not: the weekly job
+reports, it never fails a build. Standard library only.
+"""
+import argparse
+import ast
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+BASELINE = HERE / "baseline.txt"
+REQUIREMENTS = HERE / "requirements.txt"
+SEP = " | "
+
+# The Go packages on the order path, with the files in them that are not:
+# Momentum's backtest harness and its price-history reader decide nothing.
+GO_TARGETS = [
+    ("internal/orderplan", []),
+    ("internal/risklimit", []),
+    ("internal/targetweight/boost", []),
+    ("internal/targetweight/momentum", ["backtest.go", "history.go"]),
+    ("internal/targetweight/glide", []),
+]
+
+# The adapter's files on the order path (adapter/ibkr).
+PY_SOURCES = ["sender.py", "orders.py", "relay.py"]
+# The mutants run: all of sender.py and orders.py, and of relay.py only its
+# send, retire and resend rules and its session dates (the rest of relay.py
+# reads and records the engine's log, and its mutants would take hours).
+# mutmut matches them as fnmatch patterns over its mutant names.
+RELAY_FUNCTIONS = [
+    "xǁRelayǁ_settle", "xǁPendingInputǁhandovers", "x_resend_date", "x_resolve", "x__resolve", "x_retire_order",
+    "x__finish_retirement", "x__retirements_of", "x__record_at_broker", "x__found_at_broker", "x__last_decided",
+    "x__strike_retirements", "x__recorded_retirement", "x__is_retirement", "x__is_queued_retirement",
+    "x__queued_retirements", "x__not_a_queued_retirement", "x__orders_retired", "x_retire", "x__session_today",
+    "x__yesterdays_session", "x__last_session", "x__order_session", "x__session_date",
+]
+PY_MUTANTS = ["sender.*", "orders.*"] + ["relay.{}__mutmut_*".format(f) for f in RELAY_FUNCTIONS]
+# The whole-day scenarios build and start the real engine for each test:
+# far too slow to run once per mutant. They stay in make check.
+PY_EXCLUDED_TESTS = ["test_scenarios.py"]
+# Lines that only raise, log or print: mutating their message text is not an
+# order-path decision, and the survivors would bury the ones that are.
+PY_DO_NOT_MUTATE = [r"^\s*raise\s", r"^\s*(print|log|logger\.\w+|_log\w*)\("]
+
+# The adapter's suites are unittest's, run by mutmut through pytest. pytest's
+# log capture formats every record, and a test deliberately logs one that
+# cannot be formatted, which unittest never formats.
+PYTEST_ARGS = ["-p", "no:logging"]
+
+GO_SURVIVING = {"LIVED": "lived", "NOT COVERED": "not covered"}
+PY_SURVIVING = {"survived": "lived", "no tests": "not covered"}
+# mutmut statuses that are neither killed nor survived: counted, and each
+# mutant named in the report so a person can look at it.
+PY_UNSETTLED = ("timeout", "suspicious", "skipped", "segfault")
+# mutmut statuses that are no result at all: the mutant was never checked,
+# or pytest stopped (exit 2, a collection error among its causes). Either
+# stops the run, which would otherwise report too few survivors.
+PY_UNCHECKED = ("not checked", "check was interrupted by user")
+
+
+# ---- keys -------------------------------------------------------------------
+
+def normalise(text):
+    """One line of source with its whitespace collapsed: the part of a key that survives a re-indent."""
+    return " ".join(text.split())
+
+
+def make_key(path, func, what, text):
+    """The baseline key of one survivor: file, function, mutation and line text, never a line number."""
+    return SEP.join([path, func or "-", what, normalise(text)])
+
+
+def dedupe(keys):
+    """Number repeats of one key (#2, #3) so each survivor has its own key."""
+    seen = {}
+    out = []
+    for key in keys:
+        seen[key] = seen.get(key, 0) + 1
+        out.append(key if seen[key] == 1 else "{} #{}".format(key, seen[key]))
+    return out
+
+
+def go_func_at(lines, line):
+    """The name of the Go function whose body holds the 1-based line, Receiver.Name for a method."""
+    for i in range(min(line, len(lines)) - 1, -1, -1):
+        m = re.match(r"^func\s+(?:\(\s*\w*\s*\*?(\w+)[^)]*\)\s*)?(\w+)", lines[i])
+        if m:
+            return "{}.{}".format(m.group(1), m.group(2)) if m.group(1) else m.group(2)
+    return None
+
+
+def py_func_name(mutant):
+    """The function a mutmut mutant name mutates: module.x_name__mutmut_3 -> name, xǁClassǁname -> Class.name."""
+    name = mutant.split(".", 1)[1]
+    name = re.sub(r"__mutmut_\w+$", "", name)
+    if name.startswith("xǁ"):
+        return ".".join(p for p in name[2:].split("ǁ") if p)
+    return name[2:] if name.startswith("x_") else name
+
+
+# ---- baseline ---------------------------------------------------------------
+
+def read_baseline(text):
+    """The baseline's entries: key -> verdict, comments and blanks skipped.
+
+    A verdict is "untriaged", "equivalent: <why no test can tell it apart>",
+    or "not-run: <why the tester reports it without running it>".
+    """
+    entries = {}
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if SEP not in line:
+            raise ValueError("baseline line {}: no verdict".format(n))
+        key, verdict = line.rsplit(SEP, 1)
+        if not (verdict == "untriaged" or re.match(r"^(equivalent|not-run): \S", verdict)):
+            raise ValueError("baseline line {}: verdict must be 'untriaged', 'equivalent: <reason>' or "
+                             "'not-run: <reason>'".format(n))
+        entries[key] = verdict
+    return entries
+
+
+def compare(survivors, baseline):
+    """The survivors the baseline does not list, and the baseline keys that no longer survive.
+
+    A not-run verdict covers only a mutant the tester reported without
+    running it: once that mutant runs and lives, it is new.
+    """
+    current = {s["key"] for s in survivors}
+    new = [s for s in survivors if s["key"] not in baseline
+           or (baseline[s["key"]].startswith("not-run") and s.get("status") == "lived")]
+    gone = sorted(k for k in baseline if k not in current)
+    return new, gone
+
+
+# ---- Go: gremlins -------------------------------------------------------------
+
+def go_survivors(report, package, source_lines):
+    """Survivors from one gremlins JSON report: source_lines(file) gives a file's lines."""
+    out = []
+    for f in report.get("files", []):
+        path = "{}/{}".format(package, f["file_name"])
+        lines = source_lines(path)
+        for m in f["mutations"]:
+            status = GO_SURVIVING.get(m["status"])
+            if not status:
+                continue
+            text = lines[m["line"] - 1] if 0 < m["line"] <= len(lines) else ""
+            out.append({"path": path, "line": m["line"], "status": status, "func": go_func_at(lines, m["line"]),
+                        "what": "{}@{}".format(m["type"], m["column"]), "text": text})
+    return out
+
+
+def message_only(survivor):
+    """A Go arithmetic mutant on a line that builds an error or a message: it changes only wording.
+
+    The Go side of PY_DO_NOT_MUTATE: gremlins cannot be told to skip a line,
+    so such survivors are counted in the report but kept out of the
+    baseline. Only a mutation inside the call's parentheses counts; a
+    condition, or arithmetic elsewhere on the same line, never does.
+    """
+    kind, _, column = survivor["what"].partition("@")
+    if kind not in ("ARITHMETIC_BASE", "INVERT_NEGATIVES") or not column.isdigit():
+        return False
+    text, at = survivor["text"], int(column) - 1
+    for call in re.finditer(r"\b(fmt\.Errorf|fmt\.Sprintf|errors\.New)\(", text):
+        depth, end, quote, i = 0, len(text), None, call.end() - 1
+        while i < len(text):
+            c = text[i]
+            if quote:
+                # Inside a "..." string or a '...' rune a backslash escapes
+                # the next character; a `...` raw string has no escapes.
+                if c == "\\" and quote != "`":
+                    i += 1
+                elif c == quote:
+                    quote = None
+            elif c in "\"'`":
+                quote = c
+            elif c in "()":
+                depth += 1 if c == "(" else -1
+                if depth == 0:
+                    end = i
+                    break
+            i += 1
+        if call.end() <= at < end:
+            return True
+    return False
+
+
+def run_go(out, workers, log):
+    survivors, counts = [], {}
+    (out / "gremlins.log").write_text("")
+    for package, excluded in GO_TARGETS:
+        target = out / ("go-" + package.replace("/", "-") + ".json")
+        cmd = ["go", "tool", "gremlins", "unleash", "--silent", "--invert-logical", "--workers", str(workers),
+               "--timeout-coefficient", "50", "--output", str(target)]
+        for name in excluded:
+            cmd += ["--exclude-files", re.escape(name) + "$"]
+        cmd.append("./" + package)
+        log("gremlins: " + package)
+        with open(out / "gremlins.log", "a") as output:
+            subprocess.run(cmd, cwd=ROOT, check=True, stdout=output, stderr=subprocess.STDOUT)
+        report = json.loads(target.read_text())
+        for f in report.get("files", []):
+            for m in f["mutations"]:
+                counts[m["status"]] = counts.get(m["status"], 0) + 1
+        survivors += go_survivors(report, package, lambda p: (ROOT / p).read_text().splitlines())
+    return survivors, counts
+
+
+# ---- Python: mutmut -----------------------------------------------------------
+
+def mutmut_config(sources, also_copy, tests):
+    """The setup.cfg [mutmut] section for the work copy."""
+    def block(name, values):
+        return "{}=\n{}\n".format(name, "".join("    {}\n".format(v) for v in values))
+    return ("[mutmut]\n" + block("source_paths", sources) + block("also_copy", also_copy)
+            + block("pytest_add_cli_args_test_selection", tests) + block("do_not_mutate_patterns", PY_DO_NOT_MUTATE)
+            + block("pytest_add_cli_args", PYTEST_ARGS)
+            # A mutant that makes a relay test wait (a lock, a close timeout)
+            # holds a worker until mutmut's timeout; at its default of fifteen
+            # times the tests' own time the run takes hours. A timed-out
+            # mutant counts as caught: it changed what the tests saw.
+            + "timeout_multiplier=5\n")
+
+
+def in_scope(mutant):
+    """Whether a mutmut mutant name is one of PY_MUTANTS."""
+    return any(fnmatch.fnmatchcase(mutant, p) for p in PY_MUTANTS)
+
+
+def order_path_tests(files, sources, excluded):
+    """The test files (name -> text) that import a mutated module, as tests/<name>, sorted.
+
+    The adapter's other suites cannot catch a mutant in these files, and some
+    of them need the repository's own layout, which mutmut's copy lacks.
+    """
+    modules = "|".join(re.escape(s[:-3]) for s in sources)
+    imports = re.compile(r"^\s*(from\s+({0})\s+import\b|import\s+({0})\b)".format(modules), re.MULTILINE)
+    return sorted("tests/" + name for name, text in files.items() if name not in excluded and imports.search(text))
+
+
+def unchecked(results):
+    """The in-scope mutants mutmut has no result for (PY_UNCHECKED): a run that did not finish."""
+    return [m for m, status in results if status in PY_UNCHECKED and in_scope(m)]
+
+
+def parse_results(text):
+    """mutmut results' lines "    module.x_f__mutmut_3: survived" as (name, status)."""
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"^\s+(\S+__mutmut_\d+): (.+)$", line)
+        if m:
+            out.append((m.group(1), m.group(2).strip()))
+    return out
+
+
+def mutant_line(mutated_lines, spans, mutant, def_line):
+    """The original file's line a mutant changes, and the changed line as mutated.
+
+    spans maps a mutant's function to its 1-based line range in the mutated
+    file; the original function is <name>__mutmut_orig. def_line is the
+    original file's line of that function's def.
+    """
+    local = mutant.split(".", 1)[1]
+    orig = re.sub(r"__mutmut_\d+$", "__mutmut_orig", local)
+    a0, a1 = spans[orig]
+    b0, b1 = spans[local]
+    a, b = mutated_lines[a0 - 1:a1], mutated_lines[b0 - 1:b1]
+    start = next((i for i, t in enumerate(a) if re.match(r"\s*(async\s+)?def\s", t)), 0)
+
+    def unmangled(text):
+        # The def line names the copy (x_f__mutmut_orig, x_f__mutmut_7); the
+        # number shifts as mutants are added, so it never enters a key.
+        return re.sub(r"__mutmut_(\d+|orig)\b", "", text)
+    for i in range(start, max(len(a), len(b))):
+        x = a[i] if i < len(a) else ""
+        y = b[i] if i < len(b) else ""
+        if unmangled(x) != unmangled(y):
+            return def_line + i - start, unmangled(y)
+    return def_line, unmangled(b[start]) if start < len(b) else ""
+
+
+def def_lines(source):
+    """Each function's def line in a Python source: name or Class.name -> line."""
+    out = {}
+
+    def visit(node, prefix):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.setdefault(prefix + child.name, child.lineno)
+            elif isinstance(child, ast.ClassDef):
+                visit(child, prefix + child.name + ".")
+    visit(ast.parse(source), "")
+    return out
+
+
+def venv_python(out, python, log):
+    """A virtual environment with the pinned mutmut, rebuilt when requirements.txt changes."""
+    venv = out / "venv"
+    stamp = venv / "requirements.sha256"
+    want = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
+    if not (stamp.exists() and stamp.read_text().strip() == want):
+        shutil.rmtree(venv, ignore_errors=True)
+        log("mutmut: creating its environment with " + python)
+        subprocess.run([python, "-m", "venv", str(venv)], check=True)
+        subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "--quiet", "--require-hashes",
+                        "--only-binary", ":all:", "--no-deps", "-r", str(REQUIREMENTS)], check=True)
+        stamp.write_text(want + "\n")
+    return venv / "bin"
+
+
+def run_py(out, workers, python, log):
+    bin_dir = venv_python(out, python, log)
+    work = out / "py" / "ibkr"
+    shutil.rmtree(work.parent, ignore_errors=True)
+    src = ROOT / "adapter" / "ibkr"
+    shutil.copytree(src, work, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
+    # relay.py loads ../marketdata beside its own file; mutmut's copy lives in mutants/.
+    (work / "marketdata").symlink_to(ROOT / "adapter" / "marketdata")
+    # Tests that read the repository (deploy/etc, ...) find it three levels
+    # above their own file; from mutants/tests that is the work copy's parent.
+    for entry in ROOT.iterdir():
+        if entry.name not in (".git", ".mutation", work.name):
+            (work.parent / entry.name).symlink_to(entry)
+    also_copy = sorted(p.name for p in work.glob("*.py") if p.name not in PY_SOURCES)
+    tests = order_path_tests({p.name: p.read_text() for p in (work / "tests").glob("test_*.py")}, PY_SOURCES,
+                             PY_EXCLUDED_TESTS)
+    (work / "setup.cfg").write_text(mutmut_config(PY_SOURCES, also_copy, tests))
+    log("mutmut: " + ", ".join(PY_SOURCES) + " (its output: " + str(out / "mutmut.log") + ")")
+    with open(out / "mutmut.log", "w") as output:
+        subprocess.run([str(bin_dir / "mutmut"), "run", "--max-children", str(workers)] + PY_MUTANTS, cwd=work,
+                       check=True, stdout=output, stderr=subprocess.STDOUT)
+    results = subprocess.run([str(bin_dir / "mutmut"), "results", "--all", "true"], cwd=work, check=True,
+                             capture_output=True, text=True).stdout
+    pairs = parse_results(results)
+    missing = unchecked(pairs)
+    if missing:
+        # A run that stopped early would otherwise report too few survivors.
+        raise SystemExit("mutmut left {} mutant(s) on the order path not checked: {}".format(
+            len(missing), ", ".join(missing)))
+    others = [(m, status) for m, status in pairs if in_scope(m) and status in PY_UNSETTLED]
+    counts, survivors, cache = {}, [], {}
+    for mutant, status in pairs:
+        if not in_scope(mutant):
+            continue
+        counts[status] = counts.get(status, 0) + 1
+        kind = PY_SURVIVING.get(status)
+        if not kind:
+            continue
+        module = mutant.split(".", 1)[0]
+        if module not in cache:
+            mutated = (work / "mutants" / (module + ".py")).read_text().splitlines()
+            spans = json.loads((work / "mutants" / (module + ".py.spans")).read_text())["spans"]
+            cache[module] = (mutated, spans, def_lines((src / (module + ".py")).read_text()))
+        mutated, spans, defs = cache[module]
+        func = py_func_name(mutant)
+        line, text = mutant_line(mutated, spans, mutant, defs.get(func, 0))
+        survivors.append({"path": "adapter/ibkr/{}.py".format(module), "line": line, "status": kind,
+                          "func": func, "what": "mutmut", "text": text})
+    return survivors, counts, others
+
+
+# ---- report -------------------------------------------------------------------
+
+def assign_keys(survivors):
+    survivors.sort(key=lambda s: (s["path"], s["line"], s["what"], s["text"]))
+    keys = dedupe([make_key(s["path"], s["func"], s["what"], s["text"]) for s in survivors])
+    for s, k in zip(survivors, keys):
+        s["key"] = k
+    return survivors
+
+
+def render(survivors, new, gone, baseline, counts, elapsed, others=()):
+    lines = ["# Mutation testing: the order path", "",
+             "Run time: {:.0f} minutes. Survivors: {} ({} not in the baseline; {} baseline entries no longer survive)."
+             .format(elapsed / 60, len(survivors), len(new), len(gone)), "",
+             "| Tester | Status | Mutants |", "| --- | --- | --- |"]
+    for tester in sorted(counts):
+        for status, n in sorted(counts[tester].items()):
+            lines.append("| {} | {} | {} |".format(tester, status, n))
+    lines += ["", "## New survivors (not in the baseline)", ""]
+    lines += ["- `{}:{}` {} — `{}`".format(s["path"], s["line"], s["status"], s["key"]) for s in new] or ["None."]
+    lines += ["", "## Baseline entries that no longer survive (remove them from the baseline)", ""]
+    lines += ["- `{}`".format(k) for k in gone] or ["None."]
+    lines += ["", "## Python mutants that timed out, were suspicious, were skipped or crashed", ""]
+    lines += ["- `{}`: {}".format(m, status) for m, status in others] or ["None."]
+    lines += ["", "## Every survivor, by file and line", ""]
+    path = None
+    for s in survivors:
+        if s["path"] != path:
+            path = s["path"]
+            lines += ["", "### " + path, ""]
+        verdict = baseline.get(s["key"], "NEW")
+        lines.append("- line {} ({}, {}, {}): `{}` — {}".format(s["line"], s["func"], s["what"], s["status"],
+                                                                 normalise(s["text"]), verdict))
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--out", default=str(ROOT / ".mutation"))
+    p.add_argument("--workers", type=int, default=int(os.environ.get("MUTATION_WORKERS", "4")))
+    p.add_argument("--python", default=os.environ.get("MUTATION_PYTHON", "python3"),
+                   help="the interpreter mutmut's environment is made from (Python 3.12, as on the server)")
+    p.add_argument("--only", choices=["go", "python"])
+    args = p.parse_args(argv)
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+
+    def log(msg):
+        print("[{:5.0f}s] {}".format(time.monotonic() - started, msg), flush=True)
+
+    baseline = read_baseline(BASELINE.read_text())
+    survivors, counts, others = [], {}, []
+    if args.only in (None, "go"):
+        s, c = run_go(out, args.workers, log)
+        c["survived, message only (kept out of the baseline)"] = sum(1 for x in s if message_only(x))
+        survivors += [x for x in s if not message_only(x)]
+        counts["gremlins (Go)"] = c
+    if args.only in (None, "python"):
+        s, c, others = run_py(out, args.workers, args.python, log)
+        survivors += s
+        counts["mutmut (Python)"] = c
+    assign_keys(survivors)
+    if args.only:
+        prefix = "internal/" if args.only == "go" else "adapter/"
+        baseline = {k: v for k, v in baseline.items() if k.startswith(prefix)}
+    new, gone = compare(survivors, baseline)
+    elapsed = time.monotonic() - started
+    (out / "report.md").write_text(render(survivors, new, gone, baseline, counts, elapsed, others))
+    (out / "survivors.txt").write_text("".join("{}\t{}:{}\t{}\n".format(s["key"], s["path"], s["line"], s["status"])
+                                               for s in survivors))
+    (out / "new-survivors.txt").write_text("".join("{}:{} {}\n".format(s["path"], s["line"], s["key"]) for s in new))
+    log("done: {} survivors, {} new, {} gone; report in {}".format(len(survivors), len(new), len(gone),
+                                                                  out / "report.md"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
