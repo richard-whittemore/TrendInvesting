@@ -390,8 +390,10 @@ class IraRebalanceTests(ScenarioTest):
         for order in released:
             self.assertTrue(order["send"])
             self.assertEqual(shares[order["client_order_id"]] % 1, 0, order)
+        # Each released order is placed exactly once: compared with duplicates kept, before keying by order.
+        refs = [o.orderRef for _, _, o in s.gateway.placed]
+        self.assertEqual(sorted(refs), sorted(r["client_order_id"] for r in released))
         placed = {o.orderRef: (o, at) for (_, _, o), at in zip(s.gateway.placed, s.gateway.placed_at)}
-        self.assertEqual(sorted(placed), sorted(r["client_order_id"] for r in released))
         for order in released:
             sent, at = placed[order["client_order_id"]]
             self.assertEqual(at.date(), morning)

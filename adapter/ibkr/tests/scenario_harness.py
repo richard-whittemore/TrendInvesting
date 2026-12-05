@@ -329,7 +329,8 @@ class Scenario:
     # -- the adapter ------------------------------------------------------------------
     def adapter(self, until, steps=MAX_STEPS, crash_after=None):
         """The adapter's start command, run until until() holds (then it is stopped as on request) or it stops by
-        itself; its exit status. crash_after, an input ID, makes the adapter die just after the engine commits that
+        itself; its exit status. Reaching the step limit with until() still false is a stalled scenario and fails
+        it, never a stop as on request. crash_after, an input ID, makes the adapter die just after the engine commits that
         input and before its reply is read."""
         argv = ["run", "--config", str(self.adapter_config), "--pending", str(self.pending), "--engine-log",
                 str(self.engine_log), "--socket", self.socket, "--streams", str(self.streams / self.INSTANCE), "--cash-ledger",
@@ -337,11 +338,16 @@ class Scenario:
                 "--ibapi-record", str(self.record), "--versions", str(self.versions),
                 # No maintenance windows: the host's own schedule is never read.
                 "--maintenance", str(self.work / "no-maintenance.json")]
-        counted = {"steps": 0}
+        counted = {"steps": 0, "stalled": False}
 
         def should_stop():
             counted["steps"] += 1
-            return until() or counted["steps"] > steps
+            if until():
+                return True
+            if counted["steps"] > steps:
+                counted["stalled"] = True
+                return True
+            return False
 
         def engine_connect(path, timeout):
             connect = connector(path, timeout)
@@ -368,6 +374,9 @@ class Scenario:
                                   should_stop=should_stop, err=log, poll=0.01, ibapi_version=lambda: self.ibapi[0],
                                   protobuf_version=lambda: self.ibapi[1], today=self.clock.today, now=self.clock.now)
         self.gateway.connected = False
+        if counted["stalled"]:
+            raise AssertionError("the scenario stalled: {} adapter steps passed and its condition never held\n{}".format(
+                steps, self.log_tail()))
         return status
 
     def resolve(self, client_order_id, decision, reason):
