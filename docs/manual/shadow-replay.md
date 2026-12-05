@@ -59,7 +59,11 @@ commit:
    ssh <server> "sudo -u ti-trader sh -c 'cd /var/lib/trend-investing/engines/boost && tar -cf - *.log'" | tar -C ~/shadow/boost -xf -
    ```
 
-   and the same for `trad-ira`. Nothing on the server is changed.
+   and the same for `trad-ira`. Nothing on the server is changed. A copy
+   taken while the engine runs can end exactly between two decisions, which
+   looks like a shorter log; check that each account's last session in the
+   report is the most recent close (or that each copy's size matches the
+   server's `ls -l`), so no recent session goes uncompared.
 3. **Run it** against every copied log (a folder is read for its `*.log`
    files):
 
