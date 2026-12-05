@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -186,5 +187,56 @@ func TestReporterInvalidInstanceOmitsUnitCommands(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheReporterPagesAnEndedSellOnceAndStopsTheStillWorkingPage: once the
+// IRA's sell is cancelled with shares unsold, the reporter sends one
+// sell-ended page for the order across firings, and the still-working page
+// no longer comes (docs/manual/alerts-and-dashboard.md, "What pages for an
+// IRA").
+func TestTheReporterPagesAnEndedSellOnceAndStopsTheStillWorkingPage(t *testing.T) {
+	entries := iraEntries(t, "DU0000001")
+	sell := entries[3].Envelope
+	var released event.OrderReleasedPayload
+	if err := json.Unmarshal(sell.Payload, &released); err != nil {
+		t.Fatal(err)
+	}
+	at := t0.Add(30 * time.Hour)
+	cancel := event.LimitOrderLifecyclePayload{AccountID: released.AccountID, ClientOrderID: released.ClientOrderID, OrderID: "7", InstrumentID: released.InstrumentID,
+		Side: released.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: released.Quantity, LimitPrice: released.LimitPrice, OccurredAt: at}
+	entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 6, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "cancel", at, cancel)})
+	var buf bytes.Buffer
+	if err := journal.Write(&buf, journal.NewHeader("h", "v", t0.Add(-time.Hour), at), entries); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ira.journal")
+	writeFileT(t, path, buf.String())
+	r := &relay{sent: map[string][]string{}}
+	args := []string{"-journal", path, "-account", "trad-ira", "-state", filepath.Join(dir, "state.json"), "-channel", "ntfy"}
+	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.test"})
+	now := t0.Add(48 * time.Hour)
+	for firing := 0; firing < 2; firing++ {
+		if err := run(args, environment, func() time.Time { return now }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+			t.Fatal(err)
+		}
+		ended, working := 0, 0
+		for _, body := range r.to("ntfy.test") {
+			title, _, _ := strings.Cut(body, "\n")
+			if strings.Contains(title, "trad-ira: sell of AAA ended cancelled, 10 shares still held") {
+				ended++
+				if strings.Contains(body, "DU0000001") {
+					t.Errorf("the sell-ended page names the broker account: %s", body)
+				}
+			}
+			if strings.Contains(title, "sell of AAA incomplete") {
+				working++
+			}
+		}
+		if ended != 1 || working != 0 {
+			t.Errorf("firing %d: %d sell-ended and %d still-working pages, want one and none", firing, ended, working)
+		}
+		now = now.Add(2 * time.Hour)
 	}
 }

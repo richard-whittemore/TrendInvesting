@@ -31,12 +31,45 @@ func IncompleteSellAlerts(instance string, entries []journal.Entry, strategyID s
 	if !deploymentInstancePattern.MatchString(instance) {
 		instance = ""
 	}
-	reports := event.NewOrderReports()
-	released := map[string]time.Time{} // sell client order ID -> the session closed when it was released
-	var order []string
-	var lastSession time.Time
-	var sessionEvent event.Envelope
+	log := readSells(entries)
 	var out []Alert
+	// Only the latest session's standing pages are actionable, with the final
+	// accepted quantities (CONTEXT.md, "Order lifecycle report").
+	for _, id := range log.order {
+		o, _ := log.reports.Order(id)
+		if o != nil && !o.Terminal && log.lastSession.After(log.released[id]) {
+			out = append(out, incompleteSellAlert(instance, log.sessionEvent, o, log.lastSession))
+		}
+	}
+	return out
+}
+
+// sellLog is a momentum log's released sells read by the rule the engine
+// applies to the venue's reports (event.OrderReports).
+type sellLog struct {
+	reports      *event.OrderReports
+	released     map[string]time.Time // sell client order ID -> the session closed when it was released
+	order        []string             // sells in release order
+	lastSession  time.Time
+	sessionEvent event.Envelope
+	// ended holds each sell a venue's terminal report or a retirement ended
+	// with shares unsold, by client order ID. A fill completing a sell, the
+	// owner's clearance and a dry-run's synthetic cancel are not recorded.
+	ended map[string]sellEnd
+	// retiredTags are the rebalances (released orders' Tag) with a sell
+	// retired as never sent: their buy phase is never started (ADR 0026,
+	// point 5, amended 2026-10-22).
+	retiredTags map[string]bool
+}
+
+// sellEnd is how a sell ended with shares unsold and the record that ended it.
+type sellEnd struct {
+	status string // a lifecycle status, or "" for a retirement
+	at     event.Envelope
+}
+
+func readSells(entries []journal.Entry) sellLog {
+	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, retiredTags: map[string]bool{}}
 	for _, entry := range entries {
 		e := entry.Envelope
 		switch e.Type {
@@ -45,66 +78,67 @@ func IncompleteSellAlerts(instance string, entries []journal.Entry, strategyID s
 			if read(e, sessionVersions, &p) != nil {
 				continue
 			}
-			if p.PeriodEnd.After(lastSession) {
-				lastSession, sessionEvent = p.PeriodEnd, e
+			if p.PeriodEnd.After(log.lastSession) {
+				log.lastSession, log.sessionEvent = p.PeriodEnd, e
 			}
 		case event.OrderReleasedEventType:
 			var p event.OrderReleasedPayload
 			if read(e, releasedVersions, &p) != nil || p.Side != event.OrderSideSell {
 				continue
 			}
-			if _, seen := released[p.ClientOrderID]; !seen {
-				reports.Release(p)
-				released[p.ClientOrderID] = lastSession
-				order = append(order, p.ClientOrderID)
+			if _, seen := log.released[p.ClientOrderID]; !seen {
+				log.reports.Release(p)
+				log.released[p.ClientOrderID] = log.lastSession
+				log.order = append(log.order, p.ClientOrderID)
 			}
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
-			if entry.Kind == journal.KindInput && read(e, lifecycleVersions, &p) == nil ||
-				entry.Kind == journal.KindDecision && read(e, syntheticVersions, &p) == nil {
-				_, _ = reports.Lifecycle(p)
+			venue := entry.Kind == journal.KindInput && read(e, lifecycleVersions, &p) == nil
+			if venue || entry.Kind == journal.KindDecision && read(e, syntheticVersions, &p) == nil {
+				if o, err := log.reports.Lifecycle(p); err == nil && o.Terminal && venue {
+					log.ended[p.ClientOrderID] = sellEnd{status: p.Status, at: e}
+				}
 			}
 		case event.FillEventType:
 			var p event.TargetWeightFillPayload
 			if read(e, targetWeightFillVersions, &p) == nil {
-				_, _, _ = reports.Fill(p)
+				_, _, _ = log.reports.Fill(p)
 			}
 		case event.OrderRetiredEventType:
 			var p event.OrderRetiredPayload
 			if read(e, retiredVersions, &p) == nil {
-				_, _ = reports.Retire(p)
+				if o, err := log.reports.Retire(p); err == nil {
+					log.ended[p.ClientOrderID] = sellEnd{at: e}
+					log.retiredTags[o.Released.Tag] = true
+				}
 			}
 		case event.RebalanceClearedEventType:
-			applyClearance(e, reports)
+			applyClearance(e, log.reports)
 		}
 	}
-	// Only the latest session's standing pages are actionable, with the final
-	// accepted quantities (CONTEXT.md, "Order lifecycle report").
-	for _, id := range order {
-		o, _ := reports.Order(id)
-		if o != nil && !o.Terminal && lastSession.After(released[id]) {
-			out = append(out, incompleteSellAlert(instance, sessionEvent, o, lastSession))
-		}
-	}
-	return out
+	return log
 }
 
 func incompleteSellAlert(instance string, at event.Envelope, o *event.ReportedOrder, session time.Time) Alert {
 	r := o.Released
 	left := r.Quantity - o.Filled
 	day := session.UTC().Format(time.DateOnly)
-	label := instance
-	stop := unknownInstance + "; follow that reporter's instructions to stop the account's adapter, then its engine, and confirm the stops succeeded"
-	if instance == "" {
-		label = "instance unknown"
-	} else {
-		stop = fmt.Sprintf("stop the account's adapter (sudo systemctl stop %s), then its engine (sudo systemctl stop ti-engine@%s)", adapterUnitOf(instance), instance)
-	}
+	label, stop := stopUnits(instance)
 	return Alert{
 		Key: fmt.Sprintf("sell-incomplete:%s:%s@%s", r.ClientOrderID, day, r.AccountID), Kind: KindSellIncomplete, Severity: Urgent,
 		AccountID: r.AccountID, At: at.EventTime, Standing: true,
 		Title: fmt.Sprintf("%s: sell of %s incomplete after the session ending %s (%s shares outstanding)", label, r.InstrumentID, day, event.FormatQuantity(left, r.QuantityScale)),
-		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, has not completed: the current journal shows %s of its %s shares outstanding. Sells must finish by fill or another accepted terminal event before buys are budgeted from settled cash; unsold holdings may remain (docs/manual/momentum.md). To act safely: (1) %s; (2) in IBKR cancel the program's working order for this instrument and confirm no open order exists for the account from any client, including cancel-pending orders, then check the actual position; (3) only then sell the outstanding shares by hand; (4) record the hand sale as docs/runbooks/missed-rebalance.md says: only after the manual order has filled or been canceled, start a fresh run approved with the post-sale book, then use operator rebalance-cleared to clear the carried unfinished rebalance. A fresh run carries the unfinished rebalance and withholds every month until the owner clears it (docs/manual/momentum.md; docs/runbooks/missed-rebalance.md, 'A restart mid-rebalance'); it does not plan this rebalance again. This page comes once per session while the sell is incomplete.",
+		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, has not completed: the current journal shows %s of its %s shares outstanding. Sells must finish by fill or another accepted terminal event before buys are budgeted from settled cash; unsold holdings may remain (docs/manual/momentum.md). To act safely: (1) %s; (2) in IBKR cancel the program's working order for this instrument and confirm no open order exists for the account from any client, including cancel-pending orders, then check the actual position; (3) only then sell the outstanding shares by hand; (4) record the hand sale as docs/runbooks/missed-rebalance.md says: only after the manual order has filled or been canceled, start a fresh run approved with the post-sale book, then use operator rebalance-cleared to clear the carried unfinished rebalance. A fresh run carries the unfinished rebalance and withholds every month until the owner clears it (docs/manual/momentum.md; docs/runbooks/missed-rebalance.md, 'A restart mid-rebalance'); it does not plan this rebalance again. This page comes once per session while the sell is incomplete; if it then ends with shares unsold, these pages stop and one sell-ended page follows.",
 			r.ClientOrderID, r.InstrumentID, event.FormatQuantity(left, r.QuantityScale), event.FormatQuantity(r.Quantity, r.QuantityScale), stop),
 	}
+}
+
+// stopUnits returns the page's label for the deployment instance and the
+// step that stops its adapter, then its engine; an unknown instance names no
+// unit (ADR 0019, "Alerting"; docs/live-trading/lessons-2026-10.md L8).
+func stopUnits(instance string) (label, stop string) {
+	if instance == "" {
+		return "instance unknown", unknownInstance + "; follow that reporter's instructions to stop the account's adapter, then its engine, and confirm the stops succeeded"
+	}
+	return instance, fmt.Sprintf("stop the account's adapter (sudo systemctl stop %s), then its engine (sudo systemctl stop ti-engine@%s)", adapterUnitOf(instance), instance)
 }
