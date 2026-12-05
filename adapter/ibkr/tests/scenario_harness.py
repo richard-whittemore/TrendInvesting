@@ -58,7 +58,7 @@ from rehearse_paper import ENGINE_TIMEOUT, engine_binary, log_groups  # noqa: E4
 
 NEW_YORK = nyse_calendar.NEW_YORK
 ACCOUNT = "DU0000001"  # synthetic paper account
-SPY_CON_ID = 756733  # synthetic contract number
+SPY_CON_ID = 756733  # SPY's IBKR contract number, as the other adapter tests use it
 HELD = 10  # the starting book's synthetic SPY holding
 CASH = Decimal("1000000.00")  # the starting book's synthetic cash
 IBKR_LAST = Decimal("650.00")  # IBKR's synthetic last price for SPY
@@ -432,8 +432,8 @@ class IraScenario(Scenario):
 
     def engine_config(self, first_decided):
         """cmd/engine's small momentum configuration in paper on the synthetic account, on the compact stream, with
-        the Traditional IRA's shipped execution settings at its one-share D7-F increment (ADR 0026, amendment of
-        2026-11-29; deploy/etc/engines/trad-ira.config)."""
+        the Traditional IRA's template execution settings (deploy/etc/engines/trad-ira.config) with the one-share
+        D7-F increment the server's copy holds (ADR 0026, amendment of 2026-11-29)."""
         cfg = json.loads((repo / "cmd" / "engine" / "testdata" / "momentum-dry-run.json").read_text())
         shipped = json.loads((repo / "deploy" / "etc" / "engines" / "trad-ira.config").read_text())
         cfg.update(mode="paper", account_id=ACCOUNT, execution=dict(shipped["execution"], fractional_increment="1"))

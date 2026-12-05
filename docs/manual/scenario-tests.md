@@ -80,6 +80,10 @@ whose orders are also sent the morning after their close.
 - **The IRA's data job.** Scenario 8's daily file is written as the data
   job writes an IRA's compact stream, from a small invented universe;
   Massive's universe and the ranker are not run.
+- **Operator instructions.** No scenario passes the engine an operator
+  inbox. The engine checks an instruction's time against the real clock, so
+  a kill-switch or clearance scenario on an invented date needs that check
+  given the scenario's clock first.
 - **Real IBKR.** Nothing reaches IBKR or Massive. The hand-run first paper
   order ([runbook](../runbooks/first-paper-order.md)) and the paper
   rehearsal (`deploy/rehearse-paper.sh`) are still where the real Gateway

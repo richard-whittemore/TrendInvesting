@@ -163,6 +163,7 @@ class NextMorningTests(ScenarioTest):
         | At the close's input | The engine decides Friday; the order goes to IBKR on Monday, the first weekday after Friday | sent once, on the holiday |
         | Tuesday 10:00 a.m. | IBKR works it: the fill and its commission reach the engine | the fill recorded once; nothing sent again |
         """
+        self.assertFalse(nyse_calendar.is_trading_day(HOLIDAY), "the scenario's premise: the calendar closes the holiday")
         s = self.begin(HOLIDAY_FRIDAY)
         self.assertEqual(self.morning(HOLIDAY, self.sent_or_retired), 0, s.log_tail())
         released = self.released(HOLIDAY_FRIDAY)
