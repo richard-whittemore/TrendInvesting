@@ -1368,7 +1368,8 @@ written while the reporter is reading the journals. In practice:
 The reporter's own records are treated the same way. If the time it saved as
 the start of an open outage is ahead of the clock, it counts the outage from
 now instead and says so in its output ("the outage's stored start ... was
-ahead of the clock"), so the page still comes ten minutes after the step, and
+ahead of the clock"), so the page still comes ten minutes after the first check
+following the step (up to five minutes later), and
 a real login after the step resolves it. If the point up to which it has
 noticed "Existing session detected" lines is ahead of the clock, it moves that
 point back to now, so a real dialog after the step is noticed; the dialog from
