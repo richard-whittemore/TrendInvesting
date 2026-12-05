@@ -189,6 +189,39 @@ func TestGatewayReminderAfterABackwardStepIsNotLate(t *testing.T) {
 	}
 }
 
+// With no clock step, an outage routed inside a scheduled IBKR window has its
+// escalation clock set to the window's end, a time ahead of the clock by
+// design (alerts-and-dashboard.md, "Paging invariant"). That is not a step:
+// no firing says the clock stepped back.
+func TestGatewayIBKRWindowIsNotReadAsAClockStep(t *testing.T) {
+	windows, err := report.ParseIBKRSchedule([]byte(`{"windows":[{"days":["daily"],"start":"00:00","end":"23:00","zone":"America/New_York"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched, err := gatewayScheduleFrom(func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newStandInGateway(t)
+	g.ibc(stamp(tuesday(8, 0), ibcCompleted), stamp(tuesday(16, 55), ibcRefused))
+	path := filepath.Join(t.TempDir(), "host-gateway.json")
+	r := &policyRecorder{channel: "ntfy"}
+	var notes []string
+	note := func(s string) { notes = append(notes, s) }
+	for at := tuesday(17, 0); !at.After(tuesday(18, 30)); at = at.Add(5 * time.Minute) {
+		if err := gatewayStep(path, gatewayJournalChecker(g.path(), nil), func() (gatewayUnitSample, error) { return gatewayUnitSample{active: true}, nil },
+			"synthetic-host", sched, func() time.Time { return time.Time{} }, "", note, []sender{r}, nil, func() time.Time { return at }, &pagingPolicy{after: 30 * time.Minute, schedule: windows}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h, err := loadHostGateway(path); err != nil || h.Since == nil {
+		t.Fatalf("the outage is not open (err %v)", err)
+	}
+	if said := strings.Join(notes, "\n"); strings.Contains(said, "stepped back") {
+		t.Errorf("a firing inside an IBKR window said the clock stepped back: %q", said)
+	}
+}
+
 // The note of a backward step says how far the stored times were ahead of
 // the clock, so a sub-second correction reads as one.
 func TestGatewayClockStepNoteSaysHowFar(t *testing.T) {

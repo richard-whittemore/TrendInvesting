@@ -265,27 +265,38 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	// page by the step, and a real login dated before it could not resolve the
 	// incident; a channel's delivery time ahead would postpone its hourly
 	// reminder by the step. Each moves to the clock, which can only make a
-	// page or reminder earlier. The note says how far the furthest was ahead:
-	// the clock stepped back by at least that much.
+	// page or reminder earlier. The escalation clock is not evidence of a
+	// step: inside a scheduled IBKR window the paging policy sets it to the
+	// window's end, ahead of the clock by design (alerts-and-dashboard.md,
+	// "Paging invariant"); it moves only with a start ahead of the clock. The
+	// note says how far the furthest was ahead: the clock stepped back by at
+	// least that much.
 	gkey := report.GatewayKey(target.scope(host))
-	var ahead time.Duration
+	escalationKey := channelKey("escalation", gkey)
+	var startAhead, ahead time.Duration
 	if h.Since != nil && h.Since.After(now) {
-		ahead = h.Since.Sub(now)
-		if note != nil {
-			note(fmt.Sprintf("%s: the outage's stored start %s was ahead of the clock (the clock stepped back by at least %s); it is counted from %s instead", target.name(), h.Since.UTC().Format(time.RFC3339), h.Since.Sub(now), now.UTC().Format(time.RFC3339)))
+		startAhead = h.Since.Sub(now)
+		if sent[escalationKey].After(now) {
+			sent[escalationKey] = now
 		}
-		t := now
-		h.Since = &t
 	}
-	var movedDeliveries time.Duration
+	ahead = startAhead
 	for k, at := range sent {
-		if _, alert, _ := strings.Cut(k, "|"); alert == gkey && at.After(now) {
-			movedDeliveries = max(movedDeliveries, at.Sub(now))
+		if _, alert, _ := strings.Cut(k, "|"); alert == gkey && k != escalationKey && at.After(now) {
+			ahead = max(ahead, at.Sub(now))
 			sent[k] = now
 		}
 	}
-	if movedDeliveries > ahead && note != nil {
-		note(fmt.Sprintf("%s: the outage's stored delivery times were up to %s ahead of the clock (the clock stepped back by at least %s); its reminders are counted from %s instead", target.name(), movedDeliveries, movedDeliveries, now.UTC().Format(time.RFC3339)))
+	if ahead > 0 && note != nil {
+		moved := "its reminders are"
+		if startAhead > 0 {
+			moved = fmt.Sprintf("the outage's stored start %s was ahead of the clock; it and its reminders are", h.Since.UTC().Format(time.RFC3339))
+		}
+		note(fmt.Sprintf("%s: stored times were up to %s ahead of the clock (the clock stepped back by at least %s); %s counted from %s instead", target.name(), ahead, ahead, moved, now.UTC().Format(time.RFC3339)))
+	}
+	if startAhead > 0 {
+		t := now
+		h.Since = &t
 	}
 	record := func() error {
 		raw, err := json.Marshal(hostGateway{delivered: deliveredOf(seen, sent, repeats, nil), Since: h.Since, Resolving: h.Resolving, Restarts: h.Restarts, Baseline: h.Baseline, Quiet: h.Quiet, StartFailing: h.StartFailing, RestartOnly: h.RestartOnly, Held: h.Held, SessionNotifiedThrough: h.SessionNotifiedThrough, SessionNotices: h.SessionNotices})

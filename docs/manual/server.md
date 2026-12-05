@@ -1367,9 +1367,10 @@ written while the reporter is reading the journals. In practice:
 
 The reporter's own records are treated the same way. If the time it saved as
 the start of an open outage is ahead of the clock, it counts the outage from
-now instead and says so in its output ("the outage's stored start ... was
-ahead of the clock (the clock stepped back by at least ...)", with how far it
-was ahead, so a correction of under a second reads as one), so the page still
+now instead and says so in its output ("stored times were up to ... ahead of
+the clock (the clock stepped back by at least ...); the outage's stored start
+... was ahead of the clock", with how far they were ahead, so a correction of
+under a second reads as one), so the page still
 comes ten minutes after the first check following the step (up to five
 minutes later), and a real login after the step resolves it. Grace already
 counted before the step is not kept: an outage that was five minutes from its
@@ -1384,7 +1385,10 @@ Pushover) are moved back to now in the same way, with a note saying how far
 they were ahead. The hourly reminder then comes at most an hour after the
 first check following the step. Without this, a page sent at 18:10 before the
 clock stepped from 18:20 back to 17:25 would not be repeated until the clock
-read 19:10, nearly an hour late.
+read 19:10, nearly an hour late. Inside a scheduled IBKR window (see
+`ibkr-maintenance.json`) the reporter deliberately holds an outage's
+escalation until the window's end, a time ahead of the clock; that is not a
+clock step, says nothing, and is left alone.
 
 If the point up to which the reporter has
 noticed "Existing session detected" lines is ahead of the clock, it moves that
