@@ -640,6 +640,14 @@ order. Still to come, and not needed for it:
 
 - `adapter/ibkr/tests/test_config.py`,
   `test_paper_sending_is_off_unless_the_configuration_switches_it_on`.
+- `adapter/ibkr/tests/test_scenarios.py`, whole paper days on one clock
+  with the data job, the adapter's start command and the real engine
+  ([scenario tests](scenario-tests.md)): a weekday morning's and a Monday's
+  delivery sending the order that morning, a Monday holiday, the adapter
+  down from Friday to Wednesday, an input recorded too late or left waiting
+  overnight retired as session over, the socket closed before placeOrder,
+  a fill then the next morning's reconciliation, and the IRA's whole-share
+  rebalance.
 - `adapter/ibkr/tests/test_real_client.py`, with a stand-in `ibapi`:
   `OrderMappingTests` (the request onto ibapi's `Contract` and `Order`,
   field by field; every field that changes what is sent set to its plain

@@ -1,0 +1,403 @@
+"""Whole-day scenarios on one clock: the real data job, adapter and engine, with IBKR and Massive faked.
+
+Each test is a paper day, or a few, as docs/manual/paper-trading.md's "A
+paper day" table tells it, and its docstring is that table for the
+scenario: when (New York time), what happens, and what the test checks.
+One Clock (scenario_harness.Clock) is every component's time; no component
+gets its own "today". docs/manual/scenario-tests.md says what each covers
+and how to add one. Synthetic account, prices and contract IDs only.
+"""
+import sys
+import unittest
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+tests_dir = Path(__file__).resolve().parent
+if str(tests_dir) not in sys.path:
+    sys.path.insert(0, str(tests_dir))
+
+from scenario_harness import (ACCOUNT, BROKER_SNAPSHOT, DECIDED, FILL, LIFECYCLE, RECONCILIATION, RESULT,  # noqa: E402
+                              RETIRED, SPY_CON_ID, Scenario, close_id, ny, stamp)
+import relay  # noqa: E402
+from delivery import nyse_calendar  # noqa: E402
+
+# Synthetic dates on the NYSE calendar: a plain week, a weekend, and a
+# Monday holiday (Martin Luther King Jr. Day, 2027-01-18).
+FRIDAY = date(2027, 1, 8)
+MONDAY = date(2027, 1, 11)
+TUESDAY = date(2027, 1, 12)
+WEDNESDAY = date(2027, 1, 13)
+HOLIDAY_FRIDAY = date(2027, 1, 15)
+HOLIDAY = date(2027, 1, 18)
+AFTER_HOLIDAY = date(2027, 1, 19)
+
+
+class ScenarioTest(unittest.TestCase):
+    def begin(self, first_decided):
+        """The account's first paper run, begun at 8:00 on first_decided: the owner's approval and the engine, the
+        Flex reader's proof, the data job's one-time warm-up at 8:15 and the adapter delivering it at 8:20, behind
+        one reading as of the last warm-up session's close (docs/manual/paper-trading.md, "The first paper day").
+        first_decided's own close is the first session the engine decides."""
+        s = Scenario(ny(first_decided, 8, 0))
+        self.addCleanup(s.close)
+        self.s = s
+        s.start_engine(first_decided)
+        s.executions_proof()
+        s.at(first_decided, 8, 15)
+        s.data_job(warm_up=True)
+        s.at(first_decided, 8, 20)
+        last_warm = nyse_calendar.sessions(first_decided - timedelta(days=10), first_decided)[-2]
+        status = s.adapter(lambda: s.committed(close_id(last_warm)) and s.outbox_empty())
+        self.assertEqual(status, 0, s.log_tail())
+        return s
+
+    def morning(self, day, until, hour=6, minute=5, executions=(), crash_after=None):
+        """A morning of the table: the Flex reader's executions proof at 5:30, the data job's file at 6:05, then
+        the adapter at hour:minute until until() holds; its exit status."""
+        s = self.s
+        s.at(day, 5, 30)
+        s.executions_proof(executions)
+        s.at(day, 6, 5)
+        s.data_job()
+        s.at(day, hour, minute)
+        return s.adapter(until, crash_after=crash_after)
+
+    def fill_when_reconciled(self, released, exec_id, at):
+        """The adapter, started at the clock's now, until the fill is recorded: once its start has reconciled the
+        account, IBKR fills the whole order at its limit price at at, with a 1.00 commission, and the account then
+        holds the shares and has paid for them (synthetic); its exit status."""
+        s = self.s
+        reconciled = len(s.of(RECONCILIATION))
+        done = []
+        quantity = released["quantity"]
+
+        def until():
+            if not done and len(s.of(RECONCILIATION)) > reconciled:
+                done.append(True)
+                s.gateway.fill(s.gateway.placed[0][0], shares=str(quantity), price=released["limit_price"],
+                               exec_id=exec_id, cum_qty=str(quantity), commission="1.00",
+                               time=at.strftime("%Y%m%d %H:%M:%S") + " US/Eastern")
+                s.held += quantity
+                s.cash -= Decimal(str(released["limit_price"])) * quantity + Decimal("1.00")
+                s.book()
+            return bool(s.of(FILL))
+        return s.adapter(until)
+
+    def released(self, day):
+        orders = self.s.released(close_id(day))
+        self.assertEqual(len(orders), 1, self.s.decisions(close_id(day)))
+        return orders[0]
+
+    def assert_sent_on(self, released, day):
+        """The released order reached IB Gateway once, on day's New York date, as released: a whole-share SPY DAY
+        limit order for the account, tagged with its client order ID (ADR 0026 point 2)."""
+        g = self.s.gateway
+        self.assertEqual(len(g.placed), 1, self.s.log_tail())
+        _, contract, order = g.placed[0]
+        self.assertEqual(g.placed_at[0].date(), day)
+        self.assertEqual((order.orderRef, order.totalQuantity, order.lmtPrice),
+                         (released["client_order_id"], Decimal(released["quantity"]), released["limit_price"]))
+        self.assertEqual((order.orderType, order.tif, order.account, contract.conId),
+                         ("LMT", "DAY", ACCOUNT, SPY_CON_ID))
+        self.assertEqual(order.totalQuantity, order.totalQuantity.to_integral_value())
+
+    def accepted(self):
+        return [i for i in self.s.of(LIFECYCLE) if i["payload"]["status"] == "submitted"]
+
+    def retired(self, client_order_id):
+        return [i["payload"] for i in self.s.of(RETIRED) if i["payload"]["client_order_id"] == client_order_id]
+
+    def sent_or_retired(self):
+        return bool(self.accepted()) or bool(self.s.of(RETIRED))
+
+
+class NextMorningTests(ScenarioTest):
+    def test_1_a_weekday_mornings_delivery_of_the_close_sends_the_order_that_morning(self):
+        """Scenario 1, a weekday morning (docs/manual/paper-trading.md, "A paper day").
+
+        | When | What happens | Checked |
+        | Monday 4:00 p.m. | The market closes | |
+        | Tuesday 5:30 a.m. | The Flex reader writes the executions proof | |
+        | Tuesday 6:05 a.m. | The data job writes Monday's file | |
+        | Within seconds | One account reading as of Monday's close; the snapshots, bar, mark and close | the snapshot is as of Monday's close, read Tuesday |
+        | At the close's input | The engine decides Monday and releases one order; the adapter sends it as a DAY limit order for Tuesday, the day it recorded the input | sent once, on Tuesday, as released; not retired |
+        | Next session | IBKR works the order; its acceptance reaches the engine | `submitted` recorded |
+        """
+        s = self.begin(MONDAY)
+        self.assertEqual(self.morning(TUESDAY, self.sent_or_retired), 0, s.log_tail())
+        broker = s.of(BROKER_SNAPSHOT)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["as_of_close"]), (stamp(nyse_calendar.session_close(MONDAY)), True))
+        self.assertTrue(broker["read_at"].startswith(TUESDAY.isoformat()))
+        released = self.released(MONDAY)
+        self.assertEqual(self.retired(released["client_order_id"]), [], "retired as session over")
+        self.assert_sent_on(released, TUESDAY)
+        self.assertEqual([a["payload"]["client_order_id"] for a in self.accepted()], [released["client_order_id"]])
+
+    def test_2_mondays_delivery_of_fridays_close_sends_the_order_on_monday(self):
+        """Scenario 2, Monday after a weekend (docs/manual/paper-trading.md, "A paper day": the first weekday after
+        the close).
+
+        | When | What happens | Checked |
+        | Friday 4:00 p.m. | The market closes; nothing runs over the weekend | |
+        | Monday 5:30 a.m. | The Flex reader's proof reaches Monday's midnight | |
+        | Monday 6:05 a.m. | The data job writes Friday's file | |
+        | Within seconds | One account reading as of Friday's close | the snapshot is as of Friday's close |
+        | At the close's input | The engine decides Friday; the order's day is Monday, the first weekday after Friday | sent once, on Monday; not retired |
+        """
+        s = self.begin(FRIDAY)
+        self.assertEqual(self.morning(MONDAY, self.sent_or_retired), 0, s.log_tail())
+        broker = s.of(BROKER_SNAPSHOT)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["as_of_close"]), (stamp(nyse_calendar.session_close(FRIDAY)), True))
+        released = self.released(FRIDAY)
+        self.assertEqual(self.retired(released["client_order_id"]), [], "retired as session over")
+        self.assert_sent_on(released, MONDAY)
+
+    def test_3_a_monday_holiday_sends_fridays_order_on_monday_and_ibkr_works_it_tuesday(self):
+        """Scenario 3, a Monday market holiday (docs/manual/paper-trading.md, "A paper day": weekdays, not an
+        exchange calendar, so on a Monday holiday Friday's order is sent on Monday and IBKR works it Tuesday).
+
+        | When | What happens | Checked |
+        | Friday 4:00 p.m. | The market closes before a Monday holiday | |
+        | Monday (holiday) 6:05 a.m. | The data job writes Friday's file; one reading as of Friday's close | |
+        | At the close's input | The engine decides Friday; the order goes to IBKR on Monday, the first weekday after Friday | sent once, on the holiday |
+        | Tuesday 10:00 a.m. | IBKR works it: the fill and its commission reach the engine | the fill recorded once; nothing sent again |
+        """
+        s = self.begin(HOLIDAY_FRIDAY)
+        self.assertEqual(self.morning(HOLIDAY, self.sent_or_retired), 0, s.log_tail())
+        released = self.released(HOLIDAY_FRIDAY)
+        self.assert_sent_on(released, HOLIDAY)
+        s.at(AFTER_HOLIDAY, 10, 0)
+        status = self.fill_when_reconciled(released, "0001f4e8.scenario3.01.01", ny(AFTER_HOLIDAY, 10, 0))
+        self.assertEqual(status, 0, s.log_tail())
+        self.assertEqual([(f["payload"]["fill_id"], f["payload"]["quantity"]) for f in s.of(FILL)],
+                         [("0001f4e8.scenario3.01.01", released["quantity"])])
+        self.assertEqual(len(s.gateway.placed), 1, "worked, not sent again")
+
+
+class LateDeliveryTests(ScenarioTest):
+    def test_4_adapter_down_from_friday_to_wednesday_orders_nothing_for_friday(self):
+        """Scenario 4, the adapter down from Friday to Wednesday while the data job runs each morning
+        (docs/manual/paper-trading.md, "A paper day": one reading for the batch's last session; the engine decides
+        a session only from a snapshot as of its close).
+
+        | When | What happens | Checked |
+        | Friday 8:20 a.m. | The warm-up is delivered; the adapter then stops | |
+        | Monday, Tuesday, Wednesday 6:05 a.m. | The data job writes Friday's, Monday's and Tuesday's files | |
+        | Wednesday 6:10 a.m. | The adapter starts: one reading, as of Tuesday's close, behind all three files | |
+        | At each close's input | Friday and Monday are withheld (`stale-account-snapshot`): the reading is after their closes | nothing released for Friday or Monday |
+        | | Tuesday is decided; its order's day is Wednesday, the first weekday after Tuesday | sent once, on Wednesday |
+        """
+        s = self.begin(FRIDAY)
+        for day in (MONDAY, TUESDAY):
+            s.at(day, 5, 30)
+            s.executions_proof()
+            s.at(day, 6, 5)
+            s.data_job()
+        status = self.morning(WEDNESDAY, lambda: s.committed(close_id(TUESDAY)) and s.outbox_empty(), minute=10)
+        self.assertEqual(status, 0, s.log_tail())
+        for day in (FRIDAY, MONDAY):
+            decided = [d["payload"] for d in s.decisions(close_id(day)) if d["type"] == DECIDED]
+            self.assertEqual([(d["outcome"], d["withheld_reason"]) for d in decided],
+                             [("withheld", "stale-account-snapshot")])
+            self.assertEqual(s.released(close_id(day)), [])
+        self.assert_sent_on(self.released(TUESDAY), WEDNESDAY)
+
+    def test_4_fridays_close_first_recorded_on_wednesday_is_retired_session_over_and_never_sent(self):
+        """Scenario 4, Friday's close first delivered to the engine on Wednesday: Monday's reading of Friday was
+        recorded, and the adapter died before Friday's close was sent (docs/manual/paper-trading.md, "A paper day"
+        and "The link stayed down past the end of the order's day": an input first recorded later than the first
+        weekday after its close is dated by its close and retired as session over).
+
+        | When | What happens | Checked |
+        | Monday 6:05 a.m. | Friday's file and one reading as of Friday's close; the adapter dies after Friday's bar, before the mark and close are sent | Friday's close not with the engine |
+        | Monday to Wednesday | The adapter is down | |
+        | Wednesday 6:00 a.m. | The adapter starts and sends Friday's mark and close, recorded Wednesday | |
+        | At the close's input | The engine decides Friday and releases an order; its day is Friday's, long over | retired, `session over`, by the adapter |
+        | | Nothing is sent | no order at IBKR |
+        """
+        s = self.begin(FRIDAY)
+        status = self.morning(MONDAY, lambda: False, crash_after="marketdata:bar:SPY:{}".format(FRIDAY))
+        self.assertEqual(status, 1, s.log_tail())
+        self.assertFalse(s.committed(close_id(FRIDAY)))
+        s.at(WEDNESDAY, 6, 0)
+        self.assertEqual(s.adapter(lambda: bool(s.of(RETIRED)) or bool(s.gateway.placed)), 0, s.log_tail())
+        closed = [i for i in s.inputs() if i["id"] == close_id(FRIDAY)]
+        self.assertTrue(closed[0]["recorded_at"].startswith(WEDNESDAY.isoformat()))
+        released = self.released(FRIDAY)
+        self.assertEqual([(r["reason"], r["retired_by"]) for r in self.retired(released["client_order_id"])],
+                         [(relay.RETIRED_SESSION_OVER, relay.RETIRED_BY_ADAPTER)], s.log_tail())
+        self.assertEqual(s.gateway.placed, [])
+
+    def test_5_a_restart_the_next_morning_with_yesterdays_input_waiting_retires_its_order(self):
+        """Scenario 5, the adapter restarts the next morning with yesterday's input still waiting
+        (docs/manual/paper-trading.md, "A paper day": asking for the input's reply again after a restart keeps its
+        original recorded date).
+
+        | When | What happens | Checked |
+        | Tuesday 6:05 a.m. | Monday's file; the engine commits Monday's close; the adapter dies before reading the reply | nothing sent |
+        | Wednesday 6:00 a.m. | The adapter starts and asks the engine again for the waiting input's reply | |
+        | At the reply | The order's day is Tuesday, when the input was recorded: over | retired, `session over`, by the adapter |
+        | | Nothing is sent | no order at IBKR |
+        """
+        s = self.begin(MONDAY)
+        status = self.morning(TUESDAY, lambda: False, crash_after=close_id(MONDAY))
+        self.assertEqual(status, 1, s.log_tail())
+        self.assertTrue(s.committed(close_id(MONDAY)))
+        self.assertEqual(s.gateway.placed, [])
+        s.at(WEDNESDAY, 6, 0)
+        self.assertEqual(s.adapter(lambda: bool(s.of(RETIRED)) or bool(s.gateway.placed)), 0, s.log_tail())
+        released = self.released(MONDAY)
+        self.assertEqual([(r["reason"], r["retired_by"]) for r in self.retired(released["client_order_id"])],
+                         [(relay.RETIRED_SESSION_OVER, relay.RETIRED_BY_ADAPTER)], s.log_tail())
+        self.assertEqual(s.gateway.placed, [])
+
+
+class SocketClosedTests(ScenarioTest):
+    def closed_before_place_on_tuesday(self):
+        s = self.begin(MONDAY)
+        s.gateway.close_before_place = True
+        self.assertEqual(self.morning(TUESDAY, lambda: False), 1, s.log_tail())
+        self.assertIn("before placeOrder", s.log_tail())
+        self.assertEqual(s.gateway.placed, [])
+        return s, self.released(MONDAY)
+
+    def test_6_the_socket_closed_before_place_order_is_resent_the_same_day_once_allowed(self):
+        """Scenario 6, the socket closes before placeOrder; the owner allows a resend the same day
+        (docs/manual/paper-trading.md, "IB Gateway closed the connection as an order went out").
+
+        | When | What happens | Checked |
+        | Tuesday 6:05 a.m. | Monday's order is about to go; IB Gateway's socket closes before placeOrder | the adapter stops; nothing sent |
+        | Tuesday 6:20 a.m. | Started again with no decision, it stops again | nothing sent |
+        | Tuesday 6:30 a.m. | The owner runs `relay.py resolve ... --resend` on the order's day | accepted |
+        | Tuesday 6:35 a.m. | The adapter starts: the order goes out | sent once, on Tuesday |
+        """
+        s, released = self.closed_before_place_on_tuesday()
+        s.at(TUESDAY, 6, 20)
+        self.assertEqual(s.adapter(lambda: False, steps=60), 1, s.log_tail())
+        self.assertEqual(s.gateway.placed, [])
+        s.at(TUESDAY, 6, 30)
+        self.assertEqual(s.resolve(released["client_order_id"], "resend", "socket closed before placeOrder"), 0,
+                         s.resolve_error)
+        s.at(TUESDAY, 6, 35)
+        self.assertEqual(s.adapter(lambda: bool(self.accepted())), 0, s.log_tail())
+        self.assert_sent_on(released, TUESDAY)
+
+    def test_6_the_socket_closed_before_place_order_is_never_resent_the_next_day(self):
+        """Scenario 6, the socket closes before placeOrder; the owner is back only the next day
+        (docs/manual/paper-trading.md, "IB Gateway closed the connection as an order went out": a resend is refused
+        once the order's day has passed).
+
+        | When | What happens | Checked |
+        | Tuesday 6:05 a.m. | IB Gateway's socket closes before placeOrder | the adapter stops; nothing sent |
+        | Wednesday 6:00 a.m. | The owner runs `relay.py resolve ... --resend` | refused: not today's session |
+        | Wednesday 6:01 a.m. | The adapter starts | it stops; nothing sent |
+        """
+        s, released = self.closed_before_place_on_tuesday()
+        s.at(WEDNESDAY, 6, 0)
+        self.assertEqual(s.resolve(released["client_order_id"], "resend", "socket closed before placeOrder"), 1)
+        self.assertIn("not committed in today's session", s.resolve_error)
+        s.at(WEDNESDAY, 6, 1)
+        self.assertEqual(s.adapter(lambda: False, steps=60), 1, s.log_tail())
+        self.assertEqual(s.gateway.placed, [])
+
+
+class FillThenCloseTests(ScenarioTest):
+    def test_7_a_fill_then_the_next_mornings_close_reconciles_with_no_unexplained_difference(self):
+        """Scenario 7, a fill, then the next morning's close (docs/manual/paper-trading.md, "A paper day": the
+        reading after the close stands for the close; docs/manual/reconciliation.md).
+
+        | When | What happens | Checked |
+        | Tuesday 6:05 a.m. | Monday's order goes out | sent once |
+        | Tuesday 10:00 a.m. | IBKR fills it whole; its commission is reported | the fill recorded once |
+        | Tuesday 4:00 p.m. | The market closes | |
+        | Wednesday 5:30 a.m. | The Flex reader's proof lists Tuesday's 10:00 execution and none after the close | |
+        | Wednesday 6:05 a.m. | Tuesday's file; one reading as of Tuesday's close | as of the close; no cash drift, none unexplained |
+        | Within seconds | The engine reconciles IBKR's holdings and cash with its book and the fill | matched or explained by the fill; continue |
+        | At the close's input | The engine decides Tuesday | decided |
+        """
+        s = self.begin(MONDAY)
+        self.assertEqual(self.morning(TUESDAY, lambda: bool(self.accepted())), 0, s.log_tail())
+        released = self.released(MONDAY)
+        self.assert_sent_on(released, TUESDAY)
+        fill_at = ny(TUESDAY, 10, 0)
+        s.at(TUESDAY, 10, 0)
+        self.assertEqual(self.fill_when_reconciled(released, "0001f4e8.scenario7.01.01", fill_at), 0, s.log_tail())
+        # IBKR's own list of executions reaches back only to midnight (docs/manual/paper-trading.md, "A paper day").
+        s.gateway.executions = []
+        reconciled = len(s.of(RECONCILIATION))
+        status = self.morning(WEDNESDAY, lambda: s.committed(close_id(TUESDAY)) and s.outbox_empty(),
+                              executions=[("0001f4e8.scenario7.01.01", fill_at)])
+        self.assertEqual(status, 0, s.log_tail())
+        broker = s.of(BROKER_SNAPSHOT)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["as_of_close"], broker["not_as_of_close"]),
+                         (stamp(nyse_calendar.session_close(TUESDAY)), True, ""))
+        self.assertEqual((broker["cash_drift"], broker["unexplained_cash"]), (0, 0))
+        results = [d["payload"] for i in s.of(RECONCILIATION)[reconciled:] for d in s.decisions(i["id"])
+                   if d["type"] == RESULT]
+        # The fill explains the change in holdings and cash: nothing unexplained, nothing pending, Normal.
+        self.assertTrue(results)
+        self.assertLessEqual({r["classification"] for r in results}, {"matched", "explained"}, results)
+        self.assertEqual({r["action"] for r in results}, {"continue"})
+        decided = [d["payload"] for d in s.decisions(close_id(TUESDAY)) if d["type"] == DECIDED]
+        self.assertEqual([d["outcome"] for d in decided], ["decided"])
+        self.assertEqual(len(s.gateway.placed), 1)
+
+
+class IraRebalanceTests(ScenarioTest):
+    def test_8_the_iras_rebalance_day_sends_whole_share_orders_the_next_weekday_morning(self):
+        """Scenario 8, the IRA (momentum) on a rebalance day, by the same clock rules (docs/manual/paper-trading.md,
+        "A paper day"; docs/manual/momentum.md, the D7-F section: the Traditional IRA trades whole shares, ADR
+        0026, amendment of 2026-11-29).
+
+        | When | What happens | Checked |
+        | Friday 8:20 a.m. | The IRA's warm-up to Thursday's close is delivered behind one reading | |
+        | Friday 4:00 p.m. | The month's last session closes: the rebalance day | |
+        | Monday 6:05 a.m. | The day's compact file: the bars, the universe snapshot, the picks' close histories, the close | |
+        | Within seconds | One reading as of Friday's close; a mark for each pick, its contract resolved at IBKR | |
+        | At the close's input | The engine decides the month and releases its buys, each a whole number of shares | decided; every quantity whole |
+        | | Each goes to IBKR on Monday, the first weekday after Friday, as a DAY limit order | each sent once, on Monday, whole shares |
+        """
+        from scenario_harness import IraScenario
+        last, morning = date(2025, 1, 31), date(2025, 2, 3)
+        s = IraScenario(ny(last, 8, 0))
+        self.addCleanup(s.close)
+        self.s = s
+        s.start_engine(last)
+        s.executions_proof()
+        s.at(last, 8, 15)
+        warm_end = "marketdata:session-closed:2025-01-30"
+        s.write_stream(None, warm_end, date(2025, 1, 30))
+        s.at(last, 8, 20)
+        self.assertEqual(s.adapter(lambda: s.committed(warm_end) and s.outbox_empty()), 0, s.log_tail())
+        s.at(morning, 5, 30)
+        s.executions_proof()
+        s.at(morning, 6, 5)
+        s.write_stream(warm_end, close_id(last), last)
+        released = []
+
+        def done():
+            released[:] = s.released(close_id(last)) if s.committed(close_id(last)) else []
+            return bool(released) and (len(self.accepted()) == len(released) or bool(s.of(RETIRED)))
+        self.assertEqual(s.adapter(done), 0, s.log_tail())
+        decided = [d["payload"] for d in s.decisions(close_id(last)) if d["type"] == DECIDED]
+        self.assertEqual([d["outcome"] for d in decided], ["decided"])
+        self.assertTrue(released)
+        self.assertEqual(s.of(RETIRED), [])
+        # A released quantity is in its D7-F units, quantity_scale to the share (ADR 0026, D7-F).
+        shares = {o["client_order_id"]: Decimal(str(o["quantity"])) / (o.get("quantity_scale") or 1) for o in released}
+        for order in released:
+            self.assertTrue(order["send"])
+            self.assertEqual(shares[order["client_order_id"]] % 1, 0, order)
+        placed = {o.orderRef: (o, at) for (_, _, o), at in zip(s.gateway.placed, s.gateway.placed_at)}
+        self.assertEqual(sorted(placed), sorted(r["client_order_id"] for r in released))
+        for order in released:
+            sent, at = placed[order["client_order_id"]]
+            self.assertEqual(at.date(), morning)
+            self.assertEqual((sent.orderType, sent.tif, sent.account), ("LMT", "DAY", ACCOUNT))
+            self.assertEqual(Decimal(sent.totalQuantity), shares[order["client_order_id"]])
+            self.assertEqual(Decimal(sent.totalQuantity) % 1, 0, "a whole number of shares")
+
+
+if __name__ == "__main__":
+    unittest.main()

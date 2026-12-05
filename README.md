@@ -91,7 +91,8 @@ adapters, Docker for the rehearsal.
 
 ```sh
 make check          # format, vet, staticcheck, golangci-lint, race tests, coverage, govulncheck,
-                    # go mod tidy -diff and go mod verify, build, adapter suites, research-test, deploy-test
+                    # go mod tidy -diff and go mod verify, build, adapter suites (with the
+                    # whole-day scenarios on one clock), research-test, deploy-test
 deploy/rehearse.sh  # the server's first day and an IRA month, in a container
 ```
 

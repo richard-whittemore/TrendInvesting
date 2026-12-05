@@ -3,7 +3,7 @@ export GOTOOLCHAIN := local
 COVERAGE_MIN ?= 80.0
 COVERAGE_PROFILE ?= coverage.out
 
-.PHONY: adapter-test build check coverage deploy-test demo-boost-dry-run deps engine fmt fmt-check golangci lint research-test staticcheck test vet vuln
+.PHONY: adapter-test build check scenario-test coverage deploy-test demo-boost-dry-run deps engine fmt fmt-check golangci lint research-test staticcheck test vet vuln
 
 # The build stamp: every envelope's strategy version carries it (ADR 0016),
 # and cmd/engine refuses -mode dry-run, paper or live on an unstamped build
@@ -71,11 +71,18 @@ deps:
 # below, does not run it twice: make only remakes a phony target once per
 # invocation.
 # It also runs the IBKR adapter's suite (adapter/ibkr, ADR 0025), against a
-# fake TWS API client: ibapi itself is not installed here.
+# fake TWS API client: ibapi itself is not installed here. That suite
+# includes the whole-day scenarios (scenario-test, below).
 adapter-test: research-test
 	cd adapter/lean && python3 -m unittest discover -s tests
 	cd adapter/ibkr && python3 -m unittest discover -s tests
 	cd adapter && python3 -m unittest discover -s marketdata/tests -t .
+
+# The whole-day scenarios alone: the data job, the adapter's start command
+# and the real engine (built once) on one clock, against the fake gateway
+# (docs/manual/scenario-tests.md). adapter-test, and so check, runs them too.
+scenario-test:
+	cd adapter/ibkr && python3 -m unittest discover -s tests -p test_scenarios.py
 
 # The research checks that stay in the build: research/edge-search, the
 # search that produced Boost and Momentum. Its scripts that import
