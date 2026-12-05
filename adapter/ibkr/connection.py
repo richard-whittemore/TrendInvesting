@@ -314,6 +314,14 @@ class Connection:
                                                                     "none reported"))
         self.needs_reconciliation = False
 
+    def require_reconciliation(self):
+        """Mark the link as needing a reconcile before anything is sent on it again (ADR 0025 point 5).
+
+        For a read of IBKR's orders that did not end on a link that stays
+        up: nothing read on it since the last reconcile is taken as whole.
+        """
+        self.needs_reconciliation = True
+
     def now_utc(self):
         """The adapter's own wall-clock time, for receipt stamps; never IBKR's."""
         return self._wall_clock()
