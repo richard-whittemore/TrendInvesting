@@ -1319,9 +1319,12 @@ state: `Unrecognized Username or Password`, `LoginState is LOGGED_OUT`,
 `Login has completed`, `login retries stopped`, `gateway-start: starting IBC`,
 `gateway-start: cannot start IBC` and `gateway-start: reset wait:`.
 Unrelated `gateway-start:` diagnostics do not change the state.
-Reset-wait records participate only when strictly newer than the newest
-completed-login timestamp; equal or older records cannot override a completed
-login, even after a backward clock change. Among the retained matching
+The reporter reads these lines in one go, in the order the journal wrote them,
+so a clock change cannot reorder them. A reset-wait record is superseded by
+any completed login written after it, whatever their dates say. It
+participates only when strictly newer than the newest completed-login
+timestamp too; equal or older records cannot override a completed login, even
+after a backward clock change. Among the retained matching
 `gateway-start:` evidence, the newest start/reset state being
 `gateway-start: reset wait: login refused at` produces a reset-wait notice
 only on the night it was written, from 23:40 to
@@ -1357,11 +1360,27 @@ written while the reporter is reading the journals. In practice:
 - a reset-wait line dated ahead never quiets a page and holds an open page
   open, but does not open one by itself;
 - an "Existing session detected" line dated ahead is noticed once its time is
-  reached, and later real ones are still noticed.
+  reached, and later real ones are still noticed;
+- a reset-wait line written before the step and followed by a real login is
+  superseded by that login, so no outage opens when the clock reaches its
+  date.
+
+The reporter's own records are treated the same way. If the time it saved as
+the start of an open outage is ahead of the clock, it counts the outage from
+now instead and says so in its output ("the outage's stored start ... was
+ahead of the clock"), so the page still comes ten minutes after the first check
+following the step (up to five minutes later), and
+a real login after the step resolves it. If the point up to which it has
+noticed "Existing session detected" lines is ahead of the clock, it moves that
+point back to now, so a real dialog after the step is noticed; the dialog from
+before the step may then be noticed a second time, which is the safe side.
 
 So a clock step can delay the end of a page, never the page itself. To clear
 it sooner, correct the clock (see "The clock", above); the next real login or
-restored link resolves it.
+restored link resolves it. A line dated far in the future (a wildly wrong
+clock) keeps the page open even after the clock is corrected, until the clock
+reaches its date or the line rotates out of the journal: the reporter reads
+the last 14 days, and a line dated in the future always falls inside them.
 
 Install the non-secret policy for **both** the timer and the unit-failure hook:
 

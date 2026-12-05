@@ -690,11 +690,14 @@ func TestTheJournalIsAskedForShortISOTimesWithoutAPagerFourteenDaysBack(t *testi
 	}
 	raw, _ := os.ReadFile(filepath.Join(g.dir, "argv"))
 	calls := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	// IBC's login events, the start program's reset-wait lines (read apart so no
-	// other line can count as a login event), the adapter's link lines, and
+	// IBC's login events with the start program's reset-wait lines (one query,
+	// so journal order places each reset wait), the adapter's link lines, and
 	// IBC's existing-session dialogs (read apart so they never count as logins).
-	if len(calls) != 4 {
-		t.Fatalf("%d journal queries, want 4 (IBC, the reset wait, the adapter and the existing session): %q", len(calls), calls)
+	if len(calls) != 3 {
+		t.Fatalf("%d journal queries, want 3 (IBC with its reset waits, the adapter and the existing session): %q", len(calls), calls)
+	}
+	if !strings.Contains(calls[0], "Login has completed") || !strings.Contains(calls[0], "gateway-start: reset wait:") {
+		t.Fatalf("IBC's login events and reset waits are not one query: %q", calls[0])
 	}
 	for _, c := range calls {
 		for _, want := range []string{"-o short-iso-precise", "--no-pager", "--since=-14d", "-g "} {

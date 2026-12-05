@@ -17,6 +17,15 @@ type gatewaySessionNotice struct {
 }
 
 func (g gatewayTarget) sessionNotices(h *hostGateway, events []time.Time, scanned bool, host string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, record func() error) error {
+	// A cursor ahead of the clock was written before the clock stepped back;
+	// left there, a real dialog dated between the clock and it would never be
+	// noticed. Lowered to the clock, a dialog already noticed may be noticed
+	// once more, the fail-closed side (server.md, "When another login takes
+	// the Gateway's session").
+	if h.SessionNotifiedThrough != nil && h.SessionNotifiedThrough.After(now) {
+		cursor := now
+		h.SessionNotifiedThrough = &cursor
+	}
 	if scanned {
 		if h.SessionNotifiedThrough == nil {
 			cutoff := now.Add(-15 * time.Minute)
