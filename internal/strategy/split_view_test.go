@@ -7,8 +7,8 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// This file holds the event-seam test the split/dividend/symbol-change asks for alongside a split's
-// own tests (split_test.go): that signal computation reads only the
+// This file holds the event-seam test that corporate-action handling needs
+// alongside a split's own tests (split_test.go): that signal computation reads only the
 // split-adjusted view, confirmed by a split-shaped view disagreement, and
 // that using the raw view for signals is something this fixture would
 // actually catch (ADR 0004).
@@ -61,8 +61,8 @@ func swapViews(bars []event.CompletedBarPayload) []event.CompletedBarPayload {
 	return out
 }
 
-// TestSignalsReadOnlyTheSplitAdjustedView is the split/dividend/symbol-change's split-view seam
-// test: a fixture confirming channel levels — and so the resulting entry
+// TestSignalsReadOnlyTheSplitAdjustedView is the split-view seam test for
+// corporate actions (ADR 0004): a fixture confirming channel levels — and so the resulting entry
 // proposal — are unaffected by whatever the raw view holds, WITH a negative
 // case proving that claim is not vacuous.
 func TestSignalsReadOnlyTheSplitAdjustedView(t *testing.T) {

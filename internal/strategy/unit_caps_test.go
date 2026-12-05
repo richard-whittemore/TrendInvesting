@@ -30,7 +30,7 @@ import (
 
 // capsConfig is validConfigurationPayload with all four Unit caps replaced
 // by small, deliberately different numbers so each can bind on its own —
-// never the ADR 0008 Baseline defaults (4/6/10/12), which the Unit-cap defaults' own tests
+// never the ADR 0008 Baseline defaults (4/6/10/12), which the Baseline configuration's own tests
 // already cover.
 func capsConfig(maxUnits, maxUnitsPerIndustry, maxUnitsPerSector, maxUnitsTotalLong int) event.ConfigurationPayload {
 	cfg := validConfigurationPayload()
@@ -76,8 +76,8 @@ func compactFixtureHighs() []float64 {
 
 // compactHistoryPreamble is how many additional completed Sessions
 // compactEntryBars prepends before its DefaultPeriod-bar ramp, so the
-// breakout bar has the indicator.StrengthLookbackBars+1 closes the Strength history's Strength
-// needs (ADR 0010, as amended 2026-09-25). Unlike breakoutBars' own preamble,
+// breakout bar has the indicator.StrengthLookbackBars+1 closes Strength needs
+// (ADR 0010, as amended 2026-09-25). Unlike breakoutBars' own preamble,
 // nothing in this file hand-derives N independently of the reducer's own
 // output (probeCompactEntry queries it), so the preamble need not be a
 // Wilder fixed point. But the Entry Channel here is exactly
@@ -726,8 +726,8 @@ func withRawVolume(bars []event.CompletedBarPayload, count int, volume float64) 
 	return bars
 }
 
-// TestTotalLongCapBindsOnStrengthNotSymbol is the Strength history's capacity-constrained
-// event-seam test: two Signals in the same session-close pass, together
+// TestTotalLongCapBindsOnStrengthNotSymbol is the capacity-constrained
+// event-seam test for ranking by Strength (ADR 0010): two Signals in the same session-close pass, together
 // exceeding the total-long cap of 1, so only one is proposed and the other
 // is declined. AAA sorts before ZZZ alphabetically, but ZZZ's Strength is the
 // larger one (a genuine 63-Session price rise against AAA's flat close, ADR
@@ -774,7 +774,7 @@ func TestTotalLongCapBindsOnStrengthNotSymbol(t *testing.T) {
 	}
 }
 
-// TestTotalLongCapBindsOnDollarVolumeWhenStrengthTies is the Strength history's tie-break
+// TestTotalLongCapBindsOnDollarVolumeWhenStrengthTies is the Strength tie-break
 // event-seam test: two Signals with IDENTICAL Strength (both a flat 63-day
 // close, ADR 0010 as amended 2026-09-25) but different 20-day median dollar
 // volume, together exceeding the total-long cap of 1. AAA sorts before HHH

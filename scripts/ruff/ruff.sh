@@ -25,8 +25,10 @@ if ! test -x "$dir/bin/ruff"; then
   python3 -m pip install --quiet --disable-pip-version-check --no-input \
     --require-hashes --only-binary :all: --no-deps \
     --target "$tmp" -r "$requirements"
-  # A concurrent run may have finished first; either copy is the same pin.
-  mv "$tmp" "$dir" 2>/dev/null || rm -rf "$tmp"
+  # A concurrent run may have installed the same pin first: keep its copy
+  # and drop this one (mv onto an existing directory would nest inside it).
+  test -d "$dir" || mv "$tmp" "$dir"
+  rm -rf "$tmp"
 fi
 
 got=$("$dir/bin/ruff" --version)

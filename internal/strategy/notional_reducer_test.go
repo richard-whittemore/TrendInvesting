@@ -88,7 +88,7 @@ func runReducerWithAccountSnapshotsThenHighs(t *testing.T, instrumentID string, 
 // highs is extended with breakoutHistoryPreamble additional Sessions before
 // its own breakout bar, exactly as breakoutBars extends
 // breakoutFixtureHighs, so the breakout Signal has the
-// indicator.StrengthLookbackBars+1 closes the Strength history's Strength needs (ADR 0010, as
+// indicator.StrengthLookbackBars+1 closes Strength needs (ADR 0010, as
 // amended 2026-09-25); no caller here reads a specific day for the breakout
 // bar, so the preamble is simply appended in sequence rather than squeezed
 // into day(55)'s own hours the way breakoutBars must for its day(56)-naming
@@ -129,8 +129,8 @@ func runReducerWithAccountSnapshotsThenHighsFrom(t *testing.T, instrumentID stri
 // the Wilder recursion's own fixed point — N exactly as highs' first 55
 // entries leave it (stableRampWilderValue, campaign_test.go) — between
 // highs[:55] and its own final (breakout) entry, so a caller that turns the
-// result into consecutive daily bars gives the breakout the 64 closes the Strength history's
-// Strength needs without moving N or the Entry Channel high breakoutBars'
+// result into consecutive daily bars gives the breakout the 64 closes Strength
+// needs without moving N or the Entry Channel high breakoutBars'
 // own doc comment already explains this for. Only ever called with
 // breakoutFixtureHighs' own 56-element shape.
 func extendHighsWithHistoryPreamble(highs []float64) []float64 {
@@ -155,7 +155,7 @@ func snapshotBefore(bars int) time.Time {
 // threshold, in -> two strategy.drawdown-step.applied events out, with
 // correct before/after figures and 1-based step numbers, in order. A third
 // snapshot recovers most of the way back up and must apply no further step
-// (ADR 0007: not a high-water mark; recovery is the re-basing).
+// (ADR 0007: not a high-water mark; recovery comes only from the yearly re-basing).
 func TestReducerEmitsDrawdownStepEventsForAccountSnapshots(t *testing.T) {
 	t.Parallel()
 

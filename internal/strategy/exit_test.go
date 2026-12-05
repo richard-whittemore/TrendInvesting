@@ -66,7 +66,7 @@ func exitProposalID(instrumentID string, periodEnd time.Time) string {
 // exitFillGap is how far BELOW the Exit Channel level the exit fill fixtures
 // below actually fill, mirroring campaignStopGap: it proves the recorded
 // exit price is what filled, not the level (ADR 0005's gap rule), applied
-// here to the exit-channel fill just as the stop-fill applied it to the stop fill.
+// here to the exit-channel fill just as the stop-fill tests applied it to the stop fill.
 const exitFillGap = 0.5
 
 // closingExitFill is the fill that closes the Campaign openingFill opened,
@@ -385,7 +385,7 @@ func TestAfterAnExitChannelExitTheInstrumentSignalsAgain(t *testing.T) {
 
 // --- The exit proposal expires with its bar (ADR 0011, reused) ------------
 
-// TestExitProposalExpiresWhenNextBarArrivesWithoutAFill mirrors the Campaign-opening's
+// TestExitProposalExpiresWhenNextBarArrivesWithoutAFill mirrors
 // TestProposalWithNoFillOpensNoCampaignAndExpiresWithItsBar, on the exit
 // side: a breach with no fill, superseded by the next completed bar, expires
 // (Kind exit), emitted before that bar's own Campaign-evaluated decision —
@@ -455,7 +455,7 @@ func TestExitProposalExpiresWhenNextBarArrivesWithoutAFill(t *testing.T) {
 	}
 }
 
-// TestLateExitFillAfterExpiryIsRejected mirrors the Campaign-opening's
+// TestLateExitFillAfterExpiryIsRejected mirrors
 // TestFillArrivingAfterItsProposalExpiredIsRejected on the exit side: once
 // the next bar has superseded the exit proposal, a fill for it is rejected.
 func TestLateExitFillAfterExpiryIsRejected(t *testing.T) {

@@ -23,3 +23,9 @@ const D = "a string" // trailing comment, issue 12 REFUSED
 // See https://github.com/richard-whittemore/TrendInvesting/pull/775 REFUSED
 // (#81) REFUSED
 // Fixed in PR#9 too. REFUSED
+// REFUSED: a reference split across lines, alert issues
+// 201 down to 1, is still one reference.
+// REFUSED: and so is a PR
+// 45 broken after its marker.
+// See richard-whittemore/TrendInvesting#432. REFUSED
+// Tracked as GH-432. REFUSED

@@ -83,7 +83,7 @@ func laggedBreakoutBars(instrumentID string) []event.CompletedBarPayload {
 // last bar is left for the caller's own Session.
 //
 // Matching by PeriodEnd, rather than by lead[i] paired with lagged[i-1],
-// is what keeps this correct once the Strength history's preamble makes consecutive elements
+// is what keeps this correct once the Strength history preamble makes consecutive elements
 // of either series no longer exactly one calendar day apart.
 func staggered(s *stream, lead, lagged []event.CompletedBarPayload) *stream {
 	byPeriodEnd := make(map[time.Time]event.CompletedBarPayload, len(lagged))
@@ -121,7 +121,7 @@ func openingFillAs(instrumentID, fillID string) event.FillPayload {
 // breakouts filled.
 //
 // EXIT and ADD (day(1)-based) and ENTRY and BREAK (one day later) share the
-// same 55-bar ramp shape, and the Strength history's own breakoutHistoryPreamble bars once it
+// same 55-bar ramp shape, and the same breakoutHistoryPreamble Strength-history bars once it
 // ends, but each side's preamble sits at hourly offsets private to its own
 // timeline (breakoutBars' own doc comment) — EXIT/ADD's between day(55) and
 // day(56), ENTRY/BREAK's one day later, between day(56) and day(57). So
@@ -142,7 +142,7 @@ func sessionHistory(t *testing.T) *stream {
 		// what puts ADD's entry ahead of EXIT's at day(56).
 		s.session(exit[i], entry[i-1], add[i], brk[i-1])
 	}
-	// EXIT and ADD's own the history preamble: ENTRY and BREAK have no bar
+	// EXIT and ADD's own history preamble: ENTRY and BREAK have no bar
 	// yet in any of these Sessions.
 	for i := rampLen; i < rampLen+breakoutHistoryPreamble; i++ {
 		s.session(exit[i], add[i])
@@ -150,7 +150,7 @@ func sessionHistory(t *testing.T) *stream {
 	// day(56): EXIT and ADD break out; ENTRY and BREAK are still one bar from
 	// their own — their last ramp bar, unaffected by either side's preamble.
 	s.session(exit[len(exit)-1], entry[rampLen-1], add[len(add)-1], brk[rampLen-1])
-	// ENTRY and BREAK's own the history preamble, one day later than EXIT and
+	// ENTRY and BREAK's own history preamble, one day later than EXIT and
 	// ADD's: EXIT and ADD have already broken out and have no bar here.
 	for i := rampLen; i < rampLen+breakoutHistoryPreamble; i++ {
 		s.session(entry[i], brk[i])
@@ -369,7 +369,7 @@ func TestAnInstrumentIsEvaluatedOncePerSession(t *testing.T) {
 	t.Run("delisted", func(t *testing.T) {
 		t.Parallel()
 		// sessionHistory leaves ENTRY's own last completed bar at the end of
-		// its the history preamble (one Session before day(57)'s breakout,
+		// its history preamble (one Session before day(57)'s breakout,
 		// entry[len(entry)-1], which day57Bars itself reserves) — not simply
 		// day(56) now that the preamble sits between them.
 		entry := laggedBreakoutBars(sessionEntry)

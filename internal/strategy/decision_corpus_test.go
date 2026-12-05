@@ -34,8 +34,10 @@ import (
 // Its limit, honestly: it catches a rule change only when some recorded
 // scenario actually EXERCISES it. A predicate change with no scenario that
 // reaches the state it guards is exactly as invisible here as it was to
-// RuleSurfaceFingerprints — see the decision corpus's acceptance test (b) for a
-// worked example of checking whether that is the case for a given change.
+// RuleSurfaceFingerprints — docs/development.md ("The decision corpus: a
+// rule change without a RulesVersion bump") works through the 1.2.0 -> 1.3.0
+// withdrawal rule as an example of checking whether that is the case for a
+// given change.
 
 // decisionCorpusDir holds one file per strategy.RulesVersion this package
 // has ever declared, pinning {scenario name: hash}. Like

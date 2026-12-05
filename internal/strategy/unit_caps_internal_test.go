@@ -126,7 +126,7 @@ func TestCapExceededGroupsByIndustryThenSector(t *testing.T) {
 // (campaignState.classification, set once in openCampaign and never
 // re-read): this test proves that design by mutating an already-open
 // Campaign's frozen field directly — standing in for the classification
-// input that will one day deliver after the Campaign has already opened
+// input will one day deliver after the Campaign has already opened
 // — and showing every cap computation keeps using what was frozen, never a
 // fresh classificationOf call.
 func TestACampaignsClassificationIsFrozenAtOpenNotReReadLater(t *testing.T) {
@@ -148,14 +148,14 @@ func TestACampaignsClassificationIsFrozenAtOpenNotReReadLater(t *testing.T) {
 	}
 
 	// A classification input for AAA arrives AFTER its Campaign is already
-	// open (the classification input's own future input). Simulated here by mutating the
+	// open (what the future classification input could do). Simulated here by mutating the
 	// Campaign's frozen field directly, since openCampaign is the only
 	// production write site and nothing drives a second one today.
 	r.instruments["AAA"].campaign.classification = classification{Industry: "Tech", Sector: "Software"}
 
 	tx := r.begin()
 	// AAA's own Campaign no longer belongs to the Unclassified Group — this
-	// is NOT the "retroactive invalidation" the Unit caps forbids: nothing has
+	// is NOT the "retroactive invalidation" the Unit caps forbid: nothing has
 	// reopened, resized, or exited AAA's Campaign, only what group a LATER
 	// decision would count it under.
 	if got := tx.unclassifiedGroupUnits(); got != 0 {

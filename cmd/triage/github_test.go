@@ -469,11 +469,11 @@ func TestAnIssueWithoutItsCreationTimeIsAnError(t *testing.T) {
 	}
 }
 
-// TestAnAlertShiftedPastAPageByARelabelIsAnalysedAtTheNextPoll: alert issues
-// 201 down to 1 are listed a hundred to a page; once the first page is
-// read, 201 is resolved (it loses alert), so the second page begins at 100
-// and 101 is in neither listing. Nothing marks it handled: the next poll lists it
-// and it is analysed, and every alert gets exactly one comment.
+// TestAnAlertShiftedPastAPageByARelabelIsAnalysedAtTheNextPoll: alert
+// numbers 201 down to 1 are listed a hundred to a page; once the first page
+// is read, 201 is resolved (it loses alert), so the second page begins at
+// 100 and 101 is in neither listing. Nothing marks it handled: the next poll
+// lists it and it is analysed, and every alert gets exactly one comment.
 func TestAnAlertShiftedPastAPageByARelabelIsAnalysedAtTheNextPoll(t *testing.T) {
 	f, srv := newFakeGitHub(t)
 	w := newWorld(t)

@@ -28,7 +28,8 @@ def reported_lines(path):
 
 class FixtureTest(unittest.TestCase):
     def test_refused_fixtures_report_exactly_the_marked_lines(self):
-        for name in ("refused.go", "refused.py", "refused.sh"):
+        for name in ("refused.go", "refused.py", "refused.sh", "refused.toml",
+                     "refused.env", "refused.conf"):
             path = os.path.join(TESTDATA, name)
             with self.subTest(name):
                 want = marked_lines(path)
@@ -63,6 +64,9 @@ class TextTest(unittest.TestCase):
             "on this branch",
             "https://github.com/o/r/issues/41",
             "https://github.com/o/r/pull/601",
+            "richard-whittemore/TrendInvesting#432",
+            "owner/repo#12",
+            "GH-432",
         ):
             with self.subTest(text):
                 self.assertTrue(comment_refs.references(text), text)
@@ -102,6 +106,9 @@ class LanguageTest(unittest.TestCase):
             ".github/workflows/ci.yml": "shell",
             "deploy/systemd/ti.service": "shell",
             "deploy/systemd/ti.timer": "shell",
+            "adapter/ruff.toml": "shell",
+            "deploy/versions.env": "shell",
+            "deploy/chrony.conf": "shell",
             "README.md": None,
             "a/b.json": None,
         }
@@ -147,6 +154,37 @@ class MainTest(unittest.TestCase):
                 f.write("# see ADR 0026\nA = 1\n")
             code, out = self.run_main([path])
             self.assertEqual(code, 0, out)
+
+    def test_a_reference_split_across_lines_is_reported_on_its_first_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.go")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("package x\n\n// fixed in PR\n// #12 and kept\nconst A = 1\n")
+            self.assertEqual({f.line for f in comment_refs.check_file(path)}, {3})
+
+    def test_an_explicit_file_of_unknown_type_fails_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.rs")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("// PR #1\n")
+            code, out = self.run_main([path])
+            self.assertNotEqual(code, 0)
+            self.assertIn(path, out)
+            self.assertIn("not a file type", out)
+
+    def test_an_unreadable_file_is_one_line_and_exit_1(self):
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, "missing.go")
+            bad = os.path.join(d, "bad.py")
+            with open(bad, "w", encoding="utf-8") as f:
+                f.write("def f(:\n")
+            for path in (missing, bad):
+                with self.subTest(path):
+                    code, out = self.run_main([path])
+                    self.assertEqual(code, 1)
+                    self.assertIn(path, out)
+                    self.assertNotIn("Traceback", out)
+                    self.assertEqual(len(out.strip().splitlines()), 1, out)
 
     def test_the_repository_scan_runs_from_any_directory(self):
         # The make target runs it with no arguments from the repository root:

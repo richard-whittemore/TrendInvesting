@@ -38,6 +38,11 @@ PATTERNS = [
     re.compile(r"\bper review\b", re.IGNORECASE),
     re.compile(r"\bthis branch\b", re.IGNORECASE),
     re.compile(r"github\.com/[^/\s]+/[^/\s]+/(?:issues|pull)/\d+"),
+    # GitHub's short forms: an owner and repository joined to a number by a
+    # hash, and "GH-" with a number. The owner must start a word, so a URL
+    # fragment is not read as one.
+    re.compile(r"(?<![\w./:-])[\w.-]+/[\w.-]+#\d+\b"),
+    re.compile(r"\bGH-\d+\b"),
 ]
 
 OUT_OF_SCOPE_PREFIXES = (
@@ -47,7 +52,8 @@ OUT_OF_SCOPE_PREFIXES = (
     "vendor/",
 )
 
-SHELL_SUFFIXES = (".sh", ".yml", ".yaml", ".service", ".timer")
+SHELL_SUFFIXES = (".sh", ".yml", ".yaml", ".service", ".timer", ".toml",
+                  ".env", ".conf")
 SHELL_NAMES = ("Makefile", "Dockerfile")
 
 
@@ -58,12 +64,34 @@ class Finding(NamedTuple):
     match: str
 
 
+def spans(text):
+    """Return the (start, end) of every reference in text, overlaps merged."""
+    raw = sorted(m.span() for pattern in PATTERNS for m in pattern.finditer(text))
+    merged = []
+    for start, end in raw:
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def references(text):
     """Return every ticket, PR or code-review reference in comment text."""
-    found = []
-    for pattern in PATTERNS:
-        found.extend(m.group(0) for m in pattern.finditer(text))
-    return found
+    return [text[start:end] for start, end in spans(text)]
+
+
+def blocks(lines):
+    """Group (line, text) pairs on consecutive lines into one comment block,
+    so a reference broken across two comment lines is still read whole."""
+    block = []
+    for number, text in lines:
+        if block and number != block[-1][0] + 1:
+            yield block
+            block = []
+        block.append((number, text))
+    if block:
+        yield block
 
 
 def language(path):
@@ -161,8 +189,11 @@ def check_file(path):
     with open(path, encoding="utf-8") as f:
         source = f.read()
     findings = []
-    for number, text in READERS[lang](source):
-        for match in references(text):
+    for block in blocks(READERS[lang](source)):
+        joined = "\n".join(text for _, text in block)
+        for start, end in spans(joined):
+            number, text = block[joined.count("\n", 0, start)]
+            match = " ".join(joined[start:end].split())
             findings.append(Finding(path, number, text.strip(), match))
     return findings
 
@@ -186,7 +217,17 @@ def main(argv):
                  and os.path.exists(os.path.join(root, p))]
     findings = []
     for path in paths:
-        findings.extend(check_file(path))
+        if language(path) is None:
+            print(f"{path}: not a file type the checker reads "
+                  "(Go, Python, or # comments in shell, Makefile, Dockerfile, "
+                  "YAML, systemd, TOML, .env or .conf)")
+            return 2
+        try:
+            findings.extend(check_file(path))
+        except (OSError, UnicodeDecodeError, SyntaxError,
+                tokenize.TokenError) as err:
+            print(f"{path}: cannot be read: {' '.join(str(err).split())}")
+            return 1
     for f in findings:
         print(f"{f.path}:{f.line}: {f.match!r} in comment: {f.text}")
     if findings:
