@@ -104,6 +104,21 @@ class FXJobTest(unittest.TestCase):
             self.assertTrue(job.path(LAST).exists())
             self.assertEqual(skips.read_text(), first)
 
+    def test_a_no_skip_firing_whose_stream_write_fails_keeps_the_last_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=ranker)
+            build(job.data)
+            set_currency(job.data, 'USD')
+            skips = job.streams / job.instance / tidata.SKIPPED_DIVIDENDS
+            skips.parent.mkdir(parents=True, exist_ok=True)
+            last = '{"as_of":"2026-11-25","currency":"ZZZ","ex_date":"2026-11-20","reason":"not covered","skipped_dividend_version":1,"ticker":"CCC"}\n'
+            skips.write_text(last)
+            with mock.patch.object(tidata.encode, 'write_stream', side_effect=OSError('disk full')):
+                code, err = self.invoke(job, lambda url: (b'bad zip', url))
+            self.assertNotEqual(code, 0)
+            self.assertFalse(job.path(LAST).exists())
+            self.assertEqual(skips.read_text(), last)
+
     def test_a_run_with_no_skipped_dividend_writes_no_skip_file(self):
         with tempfile.TemporaryDirectory() as d:
             job = MomentumJob(d, ranker=ranker)

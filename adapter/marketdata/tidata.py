@@ -1224,17 +1224,21 @@ def _last_session_of(path):
                       "person".format(path, e)) from None
 
 
-def _write_skipped_dividends(folder, skipped, session):
+def _write_skipped_dividends(folder, skipped, session, remove=False):
     """The firing's skipped dividends (encode.iter_encode's ``skipped``) as the instance's skip file, replacing
     the last firing's: the file always says what the newest stream was built without, and is removed when it
     was built without nothing, so a dividend whose rate arrived stops being shown. Whole or not at all
-    (a synced temporary file renamed over it, ADR 0018). The firing writes it before it publishes the stream
-    (``skipped`` is complete once the encoder returns), so a stop or a failed write after the stream is
+    (a synced temporary file renamed over it, ADR 0018). The firing writes a list before it publishes the
+    stream (``skipped`` is complete once the encoder returns), so a stop or a failed write after the stream is
     published can never leave a published stream without its list: a stop before the stream is published
     leaves the newer list under its own session, and the retry, which encodes the same session again,
-    replaces it."""
+    replaces it. It removes the file only after the stream and manifest are published (``remove`` true), so a
+    failed write never hides the list of the newest published stream; a stop between the two leaves an older,
+    dated list, which says too much rather than too little."""
     path = os.path.join(folder, SKIPPED_DIVIDENDS)
     if not skipped:
+        if not remove:
+            return
         try:
             os.remove(path)
         except FileNotFoundError:
@@ -1548,6 +1552,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     manifest["files"].append(_manifest_entry(path, first, session, without))
     manifest["actions"] = actions
     _write_manifest(directory, manifest)
+    if not skipped:
+        _write_skipped_dividends(os.path.dirname(directory), skipped, session, remove=True)
     # After the stream is written, so every exclusion its encoding found is named.
     for ticker in sorted(excluded):
         for left in excluded[ticker]:
