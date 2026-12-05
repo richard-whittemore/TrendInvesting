@@ -65,8 +65,8 @@ func TestPagingManualReceiptClassAndChapterIndex(t *testing.T) {
 	for _, phrase := range []string{
 		"On entry to a quiet IBKR window, the reporter cancels only outstanding Pushover emergencies that were operational when sent; on recovery, it cancels all outstanding emergencies for that incident.",
 		"The class is recorded with each receipt at send time; a capital-safety receipt is never cancelled except on recovery.",
-		"| `<host>: IB Gateway is logged out` (the server's name) | Class: operational. urgent, reminded under the paging policy (at least hourly) while eligible |",
-		"| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (at least hourly) while eligible.",
+		"| `<host>: IB Gateway is logged out` (the server's name) | Class: operational. urgent, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible |",
+		"| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible.",
 		"Only a channel's first delivery inside a window carries the marking; a channel already told before the window opened gets no further message about the incident until the window closes, when its reminders resume.",
 		"| `<host>: <unit> failed` (the server's name and the failed unit's, such as `ti-adapter-boost.service`) | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent |",
 	} {
