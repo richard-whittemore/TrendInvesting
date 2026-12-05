@@ -31,10 +31,9 @@ type standInCheck struct{ dir string }
 func newStandInCheck(t *testing.T) standInCheck {
 	t.Helper()
 	c := standInCheck{dir: t.TempDir()}
-	script := "#!/bin/sh\necho x >>'" + c.dir + "/runs'\ncat '" + c.dir + "/message'\nif test -e '" + c.dir + "/fail'; then exit 1; fi\n"
-	if err := os.WriteFile(filepath.Join(c.dir, "check.sh"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	// The script finds its directory from the path it was run by (${0%/*}),
+	// so one copy serves every test through a link.
+	linkStandIn(t, c.dir, "check.sh", "#!/bin/sh\nd=${0%/*}\necho x >>\"$d/runs\"\ncat \"$d/message\"\nif test -e \"$d/fail\"; then exit 1; fi\n")
 	c.pass()
 	return c
 }

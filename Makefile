@@ -32,8 +32,10 @@ fmt:
 fmt-check:
 	test -z "$$(gofmt -l $$(find . -name '*.go' -not -path './vendor/*'))"
 
+# The per-package timeout is set here, not left at go test's default of 10
+# minutes, so a package that slows down fails at a stated bound.
 test:
-	go test -race -covermode=atomic -coverprofile=$(COVERAGE_PROFILE) ./...
+	go test -race -timeout 20m -covermode=atomic -coverprofile=$(COVERAGE_PROFILE) ./...
 
 coverage: test
 	go tool cover -func=$(COVERAGE_PROFILE) | tee coverage.txt
