@@ -234,11 +234,13 @@ SNAPSHOT_ATTEMPTS = 3
 # still incomplete after the last attempt is refused, never completed with zeros.
 SNAPSHOT_RETRY_WAITS = (5.0, 15.0, 30.0)
 BROKER_SNAPSHOT_ATTEMPTS = len(SNAPSHOT_RETRY_WAITS) + 1
-# How many reconciles in a row the link may be dropped during (the open
-# orders never quiet, a close) before the adapter stops for a person: a
-# Gateway that keeps the socket up while its stream never pauses would
-# otherwise drop, reconnect and reconcile without end, sending nothing and
-# telling no one (fail closed and tell a person, AGENTS.md; ADR 0025 point 5).
+# How many reconciles in a row may be cut off (the link dropped during them:
+# the open orders never quiet, a close; or IBKR's open orders or executions
+# not ended within request_timeout on a link that stays up) before the
+# adapter stops for a person: a Gateway that keeps the socket up while its
+# stream never pauses, or never ends a list, would otherwise drop, reconnect
+# or read again without end, sending nothing and telling no one (fail closed
+# and tell a person, AGENTS.md; ADR 0025 point 5).
 RECONCILE_CUTOFFS = 3
 # The source a mark names: the data job, whose delivered bar's official close
 # it is (adapter/marketdata/kinds.py SOURCE).
@@ -792,12 +794,20 @@ class AdapterLoop:
         restores them before the reads end: LinkChanged) leaves the link not reconciled and the
         adapter running: maintain() connects again and the new link is
         reconciled (Connection.drop), so nothing is sent meanwhile (ADR
-        0025 point 5). RECONCILE_CUTOFFS such cut-offs in a row, with no
-        reconcile completed between them, stop the adapter for a person
-        outside the nightly restart window
-        (ReconcileIncomplete, naming the last drop's reason): a link that
-        drops in every reconcile would otherwise cycle with nothing sent
-        and no one told (fail closed and tell a person, AGENTS.md).
+        0025 point 5). A read of IBKR's open orders or executions that does
+        not end within request_timeout on a link that stays up
+        (BrokerOrdersIncomplete; IB Gateway just after its nightly reset
+        can be that slow) is a cut-off too, outside the nightly restart
+        window (_read_again_unended): the reconcile is read again from
+        fresh reads, with nothing sent meanwhile (ADR 0025 point 5: matched
+        in full before anything is sent). RECONCILE_CUTOFFS such cut-offs
+        in a row, with no reconcile completed between them, stop the
+        adapter for a person outside the nightly restart window
+        (ReconcileIncomplete, naming the last cut-off's reason): a link that
+        drops, or a list that never ends, in every reconcile would otherwise
+        cycle with nothing sent and no one told (fail closed and tell a
+        person, AGENTS.md). Inside the window an incomplete read waits
+        through it at once (reconcile, _wait_for_nightly_reconcile).
 
         Each reconcile reads the execution zones afresh and observes the
         handshake verdict and staleness (_check_gateway_clock). A Gateway
@@ -809,9 +819,14 @@ class AdapterLoop:
         try:
             self._reconcile()
         except (NotConnected, BrokerOrdersIncomplete, ReconcileIncomplete) as err:
-            if self.conn.connected and not isinstance(err, LinkChanged):
+            unended = (isinstance(err, BrokerOrdersIncomplete) and "connection" not in err.missing
+                       and self.conn.connected and not self.conn.in_nightly_restart())
+            if self.conn.connected and not isinstance(err, LinkChanged) and not unended:
                 raise
             self._reconcile_cutoffs += 1
+            if unended:
+                self._read_again_unended(err)
+                return
             reason = self.conn.last_drop_reason or "link lost, no drop reported"
             if self._reconcile_cutoffs >= RECONCILE_CUTOFFS:
                 raise ReconcileIncomplete(
@@ -823,6 +838,31 @@ class AdapterLoop:
             log.info("ibkr reconcile cut off (%d of %d): the link went during its reads (%s, %s); it is connected "
                      "again and reconciled before anything is sent", self._reconcile_cutoffs, RECONCILE_CUTOFFS,
                      type(err).__name__, reason)
+
+    def _read_again_unended(self, err):
+        """After a reconcile cut off because IBKR's open orders or executions did not end (err): read again, or stop.
+
+        The cut-off is already counted. An unended open-order list carries no
+        request ID, so the link is dropped and the next reconcile reads on a
+        new one (see the module; ADR 0025 point 5: a late end must not
+        complete a later read). Executions alone are read again on this
+        link: they are asked under their own request ID, so the abandoned
+        request's late rows and end are never taken as the next read's.
+        RECONCILE_CUTOFFS in a row stop the adapter (ReconcileIncomplete).
+        """
+        what = ", ".join(err.missing)
+        if "open-orders" in err.missing:
+            self.conn.drop("untagged-read-interrupted")
+        if self._reconcile_cutoffs >= RECONCILE_CUTOFFS:
+            raise ReconcileIncomplete(
+                "IBKR's open orders and executions could not be read in full in {} reconciles in a row (last: "
+                "missing {}, not ended within {}s), so the link is not reconciled and nothing is sent (ADR 0025 "
+                "point 5: matched in full before anything is sent; ADR 0019: a list not read in full is unread). "
+                "Check IB Gateway is logged in and has IBKR's servers, then start the adapter again "
+                "(docs/manual/ibkr-adapter.md)".format(self._reconcile_cutoffs, what,
+                                                        self.config.request_timeout)) from None
+        log.info("ibkr reconcile read again (%d of %d): IBKR's %s did not end within %ss; nothing is sent until a "
+                 "read is complete", self._reconcile_cutoffs, RECONCILE_CUTOFFS, what, self.config.request_timeout)
 
     def _reconcile(self):
         """reconcile's reads and match, on a link that stays up.
