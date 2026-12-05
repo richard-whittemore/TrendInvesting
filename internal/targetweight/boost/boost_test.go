@@ -145,6 +145,39 @@ func TestMeansIncludeTheCloseAndWaitForTheirLength(t *testing.T) {
 	}
 }
 
+// TestWilderSeedIsTheSimpleMeanForLongerPeriods: before period changes the
+// Wilder average is the simple mean of the changes so far, and that mean
+// seeds the recursive form (QuantConnect's WilderMovingAverage,
+// template.py:54). Boost's RSI(2) cannot tell a wrong seed from a right one
+// (its only pre-period mean is of one change), so RSI(3) checks it. Changes
+// +1, -1, +2: gain averages 1, 0.5, then 2/3 + 0.5 x 2/3 = 1; loss averages
+// 0, 0.5, then 0.5 x 2/3 = 1/3; RSI = 100 - 100 / (1 + 3) = 75.
+func TestWilderSeedIsTheSimpleMeanForLongerPeriods(t *testing.T) {
+	p := params()
+	p.RSIPeriod = 3
+	ind, err := boost.NewIndicators(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r boost.Readings
+	for _, c := range []float64{10, 11, 10, 12} {
+		r = ind.Add(c)
+	}
+	if !r.RSIReady || math.Abs(r.RSI-75) > 1e-12 {
+		t.Fatalf("RSI(3) after four closes = %v (ready %v), want 75", r.RSI, r.RSIReady)
+	}
+}
+
+// TestNewIndicatorsAcceptsLengthsOfOne: every length must be at least 1, so
+// 1 itself is accepted.
+func TestNewIndicatorsAcceptsLengthsOfOne(t *testing.T) {
+	p := params()
+	p.RSIPeriod, p.TrendDays, p.ExitSMA = 1, 1, 1
+	if _, err := boost.NewIndicators(p); err != nil {
+		t.Errorf("lengths of 1 refused: %v", err)
+	}
+}
+
 func TestNewIndicatorsRefusesBadLengths(t *testing.T) {
 	for _, mutate := range []func(*boost.Parameters){
 		func(p *boost.Parameters) { p.RSIPeriod = 0 },

@@ -125,6 +125,9 @@ are what this build runs):
    the backtests decided. [scenario-tests](scenario-tests.md): whole paper
    days, with the data job, the adapter and the real engine on one clock,
    checked in every `make check`, and how to add one.
+   [mutation-testing](mutation-testing.md): the weekly run that breaks the
+   order path on purpose to find checks no test notices, how to read its
+   report and what to do with a survivor.
 9. **Runbooks**, for when something has happened (in `docs/runbooks/`):
    - [durable-log](../runbooks/durable-log.md): restarting an engine, a
      refused restart, a build upgrade;

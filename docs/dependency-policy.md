@@ -40,6 +40,15 @@ Go-based tools must be tracked with `tool` directives for the Go version this mo
 
 Dependabot doesn't see these pins. Bump them by hand, re-deriving both checksums.
 
+### Mutation testers
+
+`make mutation` (`scripts/mutation/run.py`, [mutation testing](manual/mutation-testing.md)) runs two free mutation testers over the order path, weekly in CI and never in `make check`. Neither is a runtime dependency: nothing they install reaches the engine, the adapter or the server.
+
+- **gremlins v0.6.0** (Go, Apache-2.0) is a `tool` directive like the linters above, run with `go tool gremlins`, so `go.sum` checksums it and its dependencies. The alternative considered was go-mutesting (avito-tech's fork; also maintained, v2.3.1 of 2025-12-26). gremlins was chosen because it targets one package at a time and runs that package's tests, skips code those tests never reach and reports it as "not covered" instead of spending a test run on it, and writes a JSON report with each mutant's file, line, column and kind, which the driver reads as it is. gremlins v0.7.0 followed on 2026-12-01, so it is maintained. v0.6.0 (2025-12-05, `go 1.25`) is pinned rather than v0.7.0, released four days before the pin. Its dependencies share this module's graph: under minimum version selection it raises `github.com/spf13/viper` (v1.12.0 → v1.21.0), `github.com/spf13/cast` and `github.com/subosito/gotenv`, which golangci-lint also links; golangci-lint v2.14.0 builds and reports the same result with them.
+- **mutmut 3.8.1** (Python, BSD-3-Clause) is installed into its own virtual environment under `.mutation/` from `scripts/mutation/requirements.txt`, which pins it and every package it needs (pytest, libcst, textual and the rest) by version and SHA-256, for Python 3.12, resolved with `uv pip compile --exclude-newer` two weeks before the pin; pip installs with `--require-hashes --only-binary :all: --no-deps`, so a mismatched or unlisted download stops it. Chosen over cosmic-ray: mutmut runs, for each mutant, only the tests that reach the mutated function (it records which tests call which function first), which keeps the adapter's ten-minute suite affordable per mutant; cosmic-ray runs one whole test command per mutant, and brings aiohttp, SQLAlchemy and GitPython with it. 3.8.1 (2026-10-28) is pinned rather than the newer 3.9.0 and 3.10.0, released within two weeks of the pin. It runs pytest over the adapter's unittest suites unchanged.
+
+Dependabot doesn't see the mutmut pins; bump them by hand with the command in the requirements file's header.
+
 ## GitHub Actions
 
 Third-party Actions must use immutable commit SHAs with the release version recorded in a comment. Grant the workflow only the permissions it needs.

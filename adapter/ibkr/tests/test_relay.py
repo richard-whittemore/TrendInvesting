@@ -13,6 +13,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 from datetime import date, datetime, timedelta, timezone
@@ -2467,6 +2468,51 @@ class RunIdentityTests(unittest.TestCase):
         path = self.write("c.log", [[("input", "strategy.target-weight.configuration", 7, {})],
                                     [("input", "operator.run.approved", 2, {"previous_log": "a.log"})]])
         self.assertEqual(run_identity(path), "e:2")
+
+
+class _UTCServerClock(datetime):
+    """A clock on a machine whose own zone is UTC, at 01:00 UTC on 2026-10-16: still the 15th in New York."""
+
+    @classmethod
+    def now(cls, tz=None):
+        instant = datetime(2026, 10, 16, 1, 0, tzinfo=timezone.utc)
+        return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
+
+
+class SessionDateTests(unittest.TestCase):
+    """A session's date is its New York date, never the machine's (docs/manual/paper-trading.md, "A paper day")."""
+
+    def test_today_is_new_yorks_date_on_a_utc_machine(self):
+        with mock.patch.object(relay_module, "datetime", _UTCServerClock):
+            self.assertEqual(relay_module._session_today(), date(2026, 10, 15))
+
+    def test_an_event_time_is_dated_in_new_york_whatever_the_machines_zone(self):
+        saved = os.environ.get("TZ")
+        os.environ["TZ"] = "UTC"
+        time.tzset()
+        try:
+            self.assertEqual(relay_module._session_date({"event_time": "2026-10-16T02:00:00Z"}), date(2026, 10, 15))
+        finally:
+            if saved is None:
+                del os.environ["TZ"]
+            else:
+                os.environ["TZ"] = saved
+            time.tzset()
+
+    def test_a_send_is_dated_by_its_recording_only_up_to_the_next_weekday(self):
+        # Released Monday 2026-10-12: recorded Tuesday it is Tuesday's order; recorded Wednesday it is stale and keeps
+        # Monday's date, so the sender refuses it. An event on Saturday 10-17 is good up to Monday 10-19 only.
+        def envelope(event, recorded):
+            return {"event_time": event + "T21:00:00Z", "recorded_at": recorded + "T14:00:00Z"}
+        self.assertEqual(relay_module._order_session(envelope("2026-10-12", "2026-10-13")), date(2026, 10, 13))
+        self.assertEqual(relay_module._order_session(envelope("2026-10-12", "2026-10-14")), date(2026, 10, 12))
+        self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-19")), date(2026, 10, 19))
+        self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-20")), date(2026, 10, 17))
+
+    def test_yesterdays_session_skips_the_weekend(self):
+        self.assertEqual(relay_module._yesterdays_session(date(2026, 10, 19)), date(2026, 10, 16))  # Monday
+        self.assertEqual(relay_module._yesterdays_session(date(2026, 10, 18)), date(2026, 10, 16))  # Sunday
+        self.assertEqual(relay_module._yesterdays_session(date(2026, 10, 16)), date(2026, 10, 15))  # Friday
 
 
 if __name__ == "__main__":

@@ -147,6 +147,11 @@ func TestRiskReducingSellsAreExemptFromCountSizeAndBand(t *testing.T) {
 	released(t, check(t, g, order(event.OrderSideSell, 4000, 5000))[0])
 	over := check(t, g, order(event.OrderSideSell, 4001, 5000))[0]
 	refusedFor(t, over, event.RefusedBrokerHolding)
+	// The journal records why: beyond the holding net of working sells, a
+	// sell is not risk-reducing (ADR 0026, point 4).
+	if over.Refused.Figures.RiskReducing {
+		t.Errorf("a sell beyond the holding net of working sells is recorded as risk-reducing: %+v", over.Refused.Figures)
+	}
 	if over.State == nil || over.State.State != event.EngineStateDegraded {
 		t.Errorf("a sell beyond the broker's holding is a breach: %+v", over.State)
 	}
