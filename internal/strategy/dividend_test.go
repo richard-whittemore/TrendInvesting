@@ -52,7 +52,7 @@ func decodeCampaignDividend(t *testing.T, envelope event.Envelope) event.Campaig
 var dividendAt = day(56).Add(12 * time.Hour)
 
 // TestADividendCreditsCashDuringAnOpenCampaignWithoutChangingLevels is the
-// headline reducer-seam case (issue #38's "a dividend during an open
+// headline reducer-seam case (the acceptance criterion's "a dividend during an open
 // Campaign: cash up, levels and N unchanged"). It runs the identical
 // fixture with and without the dividend and requires every decision after
 // it — the next bar's Setup evaluation, the exit proposal and the Campaign's

@@ -1,4 +1,4 @@
-"""Issue #31: a test that fails if a Go event type or schema version exists
+"""A test that fails if a Go event type or schema version exists
 that the LEAN adapter's fixtures don't cover.
 
 internal/event has no runtime registry of its own event types (there is no

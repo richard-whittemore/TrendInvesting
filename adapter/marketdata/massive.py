@@ -8,7 +8,6 @@ followed only to Massive itself over HTTPS: urllib copies the Authorization
 header onto a redirected request, so a redirect anywhere else would hand
 the key to that host.
 """
-import datetime as dt
 import json
 import logging
 import os

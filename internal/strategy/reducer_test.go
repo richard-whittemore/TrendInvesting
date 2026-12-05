@@ -20,7 +20,7 @@ import (
 const testStrategyVersion = "test-strategy-1.0.0"
 
 // testConfigurationHash is event.ConfigurationHash(validConfigurationPayload()),
-// computed once here rather than declared as a literal: #50/ADR 0016 makes
+// computed once here rather than declared as a literal: ADR 0016 makes
 // NewReducer derive the hash from the payload itself, so a fixture asserting
 // a specific hash value must derive it the same way, not restate an opaque
 // string that could silently drift from what the production code actually
@@ -55,18 +55,18 @@ func validConfigurationPayload() event.ConfigurationPayload {
 		MaxUnitsPerSector:   1_000_000,
 		MaxUnitsTotalLong:   1_000_000,
 		SlippageN:           0.05,
-		// #9: 1.0 is a Baseline-declared adaptation (ADR 0012's provenance
+		// 1.0 is a Baseline-declared adaptation (ADR 0012's provenance
 		// taxonomy), not a Faith number — used here only as a test fixture
-		// default. Whoever owns the Baseline configuration (#50) must pick
+		// default. Whoever owns the Baseline configuration must pick
 		// this deliberately.
 		TierBDistanceInN: 1.0,
-		// #10: the Baseline trades US equities, where one point of price is
+		// the Baseline trades US equities, where one point of price is
 		// exactly one dollar per share. Faith's futures examples need the
 		// contract multiplier instead (42,000 for Heating Oil, The Turtle
 		// Rules p.15), which is why this is a parameter rather than a
 		// hard-coded 1.
 		DollarsPerPoint: 1,
-		// #10: Risk at Stop is derived, never configured, under the Baseline's
+		// Risk at Stop is derived, never configured, under the Baseline's
 		// volatility-normalised Sizing Mode (ADR 0003) — so this field must
 		// be zero here, and ConfigurationPayload.Validate rejects any other
 		// value while SizingMode is volatility-normalised.
@@ -76,7 +76,7 @@ func validConfigurationPayload() event.ConfigurationPayload {
 			RebasingMonth:  1,
 			RebasingDay:    1,
 		},
-		// #18: ADR 0013's commission model, at the Baseline's declared
+		// ADR 0013's commission model, at the Baseline's declared
 		// Interactive Brokers US-stock Fixed figures. The reducer never
 		// charges a commission — the simulator does — but a hold reserves
 		// the commission a fill at its price cap would pay (ADR 0020, as
@@ -702,7 +702,7 @@ func TestReducerRejectsUnrecognizedEventType(t *testing.T) {
 // invalid-configuration-payload cases are covered by
 // TestNewReducerRequiresAStrategyVersion and
 // TestNewReducerRejectsAnInvalidConfigurationPayload in
-// configuration_hash_derivation_test.go (#50, ADR 0016).
+// configuration_hash_derivation_test.go (ADR 0016).
 
 // TestReplayingSameFixtureTwiceYieldsByteIdenticalEmissions is the property
 // test: two independent runs of the same input stream through two fresh
@@ -1239,7 +1239,7 @@ func TestReducerFlatInstrumentStaysNotReadyUntilNonZeroTrueRange(t *testing.T) {
 	}
 }
 
-// --- #9: Entry Channel and Signal emission ---
+// --- Entry Channel and Signal emission ---
 
 // breakoutFixtureHighs returns the fifty-five warm-up highs (channel warm-up,
 // ADR 0002: 55-bar Entry Channel) plus one breakout high, all hand-derivable:
@@ -1691,8 +1691,8 @@ func TestReducerSignalsExpirePerBar(t *testing.T) {
 		warmupHighs[i] = 100 + float64(i+1) // channel high after warm-up is 155
 	}
 	highs := append(append([]float64{}, warmupHighs...),
-		200, // bar 56: breakout #1 (channel high 155)
-		250, // bar 57: breakout #2 (channel now includes 200, so its high is 200)
+		200, // bar 56: breakout 1 (channel high 155)
+		250, // bar 57: breakout 2 (channel now includes 200, so its high is 200)
 		210, // bar 58: does not exceed the now-updated channel high (250)
 	)
 
@@ -1827,7 +1827,7 @@ func TestReducerRejectsConfigurationWithNegativeTierBDistanceInN(t *testing.T) {
 
 // TestReplayingBreakoutFixtureTwiceYieldsByteIdenticalEmissions is
 // TestReplayingSameFixtureTwiceYieldsByteIdenticalEmissions's counterpart for
-// #9: two independent runs of the breakout fixture (which also emits a
+// two independent runs of the breakout fixture (which also emits a
 // Signal, not just Setup-evaluated events) through two fresh Reducer
 // instances must produce byte-identical emitted envelopes.
 func TestReplayingBreakoutFixtureTwiceYieldsByteIdenticalEmissions(t *testing.T) {
@@ -1852,7 +1852,7 @@ func TestReplayingBreakoutFixtureTwiceYieldsByteIdenticalEmissions(t *testing.T)
 	}
 }
 
-// --- #10: Unit sizing and the trade proposal ---
+// --- Unit sizing and the trade proposal ---
 
 func decodeTradeProposal(t *testing.T, envelope event.Envelope) event.TradeProposalPayload {
 	t.Helper()
@@ -1881,25 +1881,25 @@ func decodeProposalDeclined(t *testing.T, envelope event.Envelope) event.Proposa
 // breakoutFixtureN is N on the breakout bar of breakoutFixtureHighs, computed
 // independently by referenceSetupSteps rather than read back from the
 // reducer, so the expected quantities below are anchored to the same
-// hand-checkable arithmetic as #8's and #9's expectations.
+// hand-checkable arithmetic as the earlier Entry Channel and Signal expectations.
 func breakoutFixtureN(t *testing.T, cfg event.ConfigurationPayload) float64 {
 	t.Helper()
 	steps := referenceSetupSteps(breakoutFixtureHighs(), indicator.DefaultPeriod, cfg.EntryChannelLength, cfg.TierBDistanceInN)
 	return steps[len(steps)-1].n
 }
 
-// TestReducerEmitsTradeProposalOnSignal is #10's primary event-seam test:
-// #9's breakout fixture in, and now a trade proposal out alongside the
+// TestReducerEmitsTradeProposalOnSignal is the Unit sizing's primary event-seam test:
+// the Entry Channel and Signal's breakout fixture in, and now a trade proposal out alongside the
 // Signal, with the emission order Setup-evaluated -> Signal -> Proposal in
 // one Apply return.
 //
 // Everything asserted here is hand-derivable from the fixture. The breakout
-// bar's high is 200 (breakoutFixtureHighs), but #79 makes the entry level the
-// Entry Channel high the breakout exceeded, not the bar's own high: the
-// preceding 55 bars top out at 155 (bar 55's high), so the entry level is 155
-// — well below the breakout bar's own 200, which is the point (see issue
-// #79's Findings). What actually fills there is #18's decision, not this
-// ticket's. The N the bar is decided against is 37.57779214788228: the
+// bar's high is 200 (breakoutFixtureHighs), but the entry-level rule makes
+// the entry level the Entry Channel high the breakout exceeded, not the
+// bar's own high: the preceding 55 bars top out at 155 (bar 55's high), so
+// the entry level is 155 — well below the breakout bar's own 200, which is
+// the point. What actually fills there is the fill-simulator's decision, not
+// this test's. The N the bar is decided against is 37.57779214788228: the
 // Wilder average of the fifty-five True Ranges BEFORE it, excluding the
 // breakout bar's own (see
 // TestReducerSizesFromNThroughThePrecedingBarNotTheSignalBar). The Baseline
@@ -2000,10 +2000,10 @@ func TestReducerEmitsTradeProposalOnSignal(t *testing.T) {
 	if proposal.SizingMode != event.SizingModeVolatilityNormalised {
 		t.Errorf("Proposal SizingMode = %q, want %q", proposal.SizingMode, event.SizingModeVolatilityNormalised)
 	}
-	// #79: the entry level is the Entry Channel high the breakout exceeded,
+	// the entry level is the Entry Channel high the breakout exceeded,
 	// not the breakout bar's own high — the level a resting buy-stop would
 	// actually sit at (The Turtle Rules p.19). What actually fills there is
-	// #18's concern (ADR 0013 puts slippage in the fill model, not in
+	// the fill-simulator's concern (ADR 0013 puts slippage in the fill model, not in
 	// sizing), so no slippage is applied here.
 	if proposal.EntryLevel != 155 {
 		t.Errorf("Proposal EntryLevel = %v, want 155 (the Entry Channel high, not the breakout bar's own high of 200)", proposal.EntryLevel)
@@ -2188,7 +2188,7 @@ func TestReducerDeclinesWhenTheAccountIsTooSmallForOneShare(t *testing.T) {
 
 // TestReducerDeclinesWhenTheProtectiveStopIntentIsNotPositive covers the
 // other fail-closed case: a Stop Multiple of 6 against N = 37.5777... puts
-// the Protective Stop at 155 - 225.4667... = -70.4667..., below zero (#79
+// the Protective Stop at 155 - 225.4667... = -70.4667..., below zero (the entry-level
 // makes the entry level 155, the Entry Channel high, rather than the
 // breakout bar's own 200 — even further below zero than before). A long
 // equity cannot fall below zero, so that stop is unreachable and the Unit
@@ -2249,7 +2249,7 @@ func TestReducerRejectsVolatilityNormalisedConfigurationThatConfiguresRiskAtStop
 	}
 }
 
-// TestReducerRejectsConfigurationWithTheSupersededSchemaVersion pins #10's
+// TestReducerRejectsConfigurationWithTheSupersededSchemaVersion pins the Unit sizing's
 // schema bump at the reducer: a configuration recorded under schema 2 (before
 // DollarsPerPoint and RiskAtStopFraction existed) must be rejected outright,
 // not decoded with both fields defaulting to the float64 zero. A zero
@@ -2282,7 +2282,7 @@ func TestReducerRejectsConfigurationWithTheSupersededSchemaVersion(t *testing.T)
 	}
 }
 
-// TestReplayingProposalFixtureTwiceYieldsByteIdenticalEmissions extends #8's
+// TestReplayingProposalFixtureTwiceYieldsByteIdenticalEmissions extends the Entry Channel's
 // replay-equivalence property to the two new emissions: two independent runs
 // of the proposal fixture through two fresh Reducer instances must produce
 // byte-identical envelopes, proving the sizing step introduces no wall-clock
@@ -2384,7 +2384,7 @@ func runReducerOverBars(t *testing.T, cfg event.ConfigurationPayload, bars []eve
 	return emitted
 }
 
-// breakoutBarsWithFinalRange builds #9's breakout fixture with the breakout
+// breakoutBarsWithFinalRange builds the Entry Channel and Signal's breakout fixture with the breakout
 // bar's True Range under the caller's control while its HIGH stays fixed at
 // 200.
 //
@@ -2398,7 +2398,7 @@ func runReducerOverBars(t *testing.T, cfg event.ConfigurationPayload, bars []eve
 //
 // breakoutHistoryPreamble additional Sessions are inserted between the ramp
 // and the breakout, at hourly offsets inside day(55) so the breakout stays at
-// day(56) — the identical #34 history the breakout Signal needs to be ranked
+// day(56) — the identical history the breakout Signal needs to be ranked
 // at all (ADR 0010, as amended 2026-09-25), built the same way
 // campaign_test.go's breakoutBars is, and leaving N and the Entry Channel
 // unchanged for the same reason that fixture's own doc comment gives.
@@ -2466,7 +2466,7 @@ func TestReducerSizesFromNThroughThePrecedingBarNotTheSignalBar(t *testing.T) {
 }
 
 // TestAddThenEvaluateNWouldShrinkTheWideBarsOwnUnit is the negative half,
-// written in the same style as #9's TestLookAheadEntryChannelWouldMissTheBreakout:
+// written in the same style as the Entry Channel and Signal's TestLookAheadEntryChannelWouldMissTheBreakout:
 // it reproduces the rejected implementation locally, from scratch, and shows
 // it produces a materially different answer on the same fixture. It calls
 // nothing in internal/strategy or internal/indicator, so it cannot pass by

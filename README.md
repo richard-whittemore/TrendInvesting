@@ -90,9 +90,10 @@ means no other version is fetched automatically), Python 3 for the
 adapters, Docker for the rehearsal.
 
 ```sh
-make check          # format, vet, staticcheck, golangci-lint, race tests, coverage, govulncheck,
-                    # go mod tidy -diff and go mod verify, build, adapter suites (with the
-                    # whole-day scenarios on one clock), research-test, deploy-test
+make check          # format, vet, staticcheck, golangci-lint, the comment-standard check,
+                    # race tests, coverage, govulncheck, go mod tidy -diff and go mod verify,
+                    # build, ruff and the adapter suites (with the whole-day scenarios on
+                    # one clock), research-test, deploy-test
 make mutation       # mutation testing of the order path (slow; weekly in CI, not in check)
 deploy/rehearse.sh  # the server's first day and an IRA month, in a container
 ```

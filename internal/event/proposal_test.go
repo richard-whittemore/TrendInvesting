@@ -427,7 +427,7 @@ func TestTradeProposalEventConstants(t *testing.T) {
 		t.Errorf("TradeProposalSchemaVersion = %d, want 3 (version 3 added Strength, ADR 0010)", event.TradeProposalSchemaVersion)
 	}
 	// The rule names say what the rule computes, not which vendor's system
-	// it resembles — #9's finding, applied to sizing: a Variant that changes
+	// it resembles — a finding applied to sizing: a Variant that changes
 	// the Stop Multiple is still volatility-normalised sizing, and the name
 	// must not imply otherwise.
 	if event.RuleUnitSizingVolatilityNormalised != "unit.sizing.volatility-normalised" {
@@ -1163,7 +1163,7 @@ func TestProposalDeclinedPayloadJSONTags(t *testing.T) {
 	}
 }
 
-// --- #11: a proposal that was never filled expires with its bar ---
+// --- a proposal that was never filled expires with its bar ---
 
 // expiredAt is the period end of the bar that supersedes the proposal above:
 // the next completed bar for the same instrument.
@@ -1195,7 +1195,7 @@ func validProposalExpired() event.ProposalExpiredPayload {
 	}
 }
 
-// validExitProposalExpired returns #13's other Kind: the expiry of an exit
+// validExitProposalExpired returns the other Kind: the expiry of an exit
 // proposal (strategy.exit.proposed) that superseded, itself superseded by the
 // next bar without an exit fill ever arriving. Unlike an entry-kind expiry, it
 // names no Signal at all: an exit proposal is not sized from one (see
@@ -1465,7 +1465,7 @@ func TestExitProposalExpiredPayloadValidate(t *testing.T) {
 	}
 }
 
-// validAddProposalExpired returns #14's third Kind: the expiry of an add
+// validAddProposalExpired returns the third Kind: the expiry of an add
 // proposal (strategy.add.proposed) that superseded, itself superseded by the
 // next bar without an add fill ever arriving. Like an exit-kind expiry, it
 // names no Signal at all: an add proposal is not sized from one (see
@@ -1633,7 +1633,7 @@ func TestProposalExpiredEventConstants(t *testing.T) {
 		t.Errorf("RuleAddProposalExpiresWithItsBar = %q", event.RuleAddProposalExpiresWithItsBar)
 	}
 	// ADR 0011 is the decision that a Signal belongs to one bar and expires
-	// with it; the proposal a Signal produced inherits that lifetime. #13
+	// with it; the proposal a Signal produced inherits that lifetime. The exit-kind test
 	// cites the same ADR for an exit proposal's expiry: the Baseline holds no
 	// persistent proposal memory of any kind, entry or exit alike.
 	if event.ADRSignalExpiry != "0011" {

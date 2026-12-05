@@ -796,7 +796,7 @@ func TestEngineRunRejectsInvalidInputEnvelope(t *testing.T) {
 
 // A wrong envelope version is the same fail-closed seam as any other invalid
 // input: the engine performs no version-specific handling of its own, it
-// just calls Envelope.Validate() on every input before applying it (#7).
+// just calls Envelope.Validate() on every input before applying it.
 func TestEngineRunRejectsInputWithWrongEnvelopeVersion(t *testing.T) {
 	t.Parallel()
 
@@ -816,7 +816,7 @@ func TestEngineRunRejectsInputWithWrongEnvelopeVersion(t *testing.T) {
 
 // A decision the handler emits is validated the same way, and an invalid
 // emission must fail closed naming the input sequence and emission index
-// (#7) even when the invalidity is a wrong envelope version.
+// even when the invalidity is a wrong envelope version.
 func TestEngineRunFailsClosedOnEmissionWithWrongEnvelopeVersion(t *testing.T) {
 	t.Parallel()
 

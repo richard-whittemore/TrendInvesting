@@ -11,7 +11,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/strategy"
 )
 
-// This file holds #68's tests: a proposal still outstanding when the input
+// This file holds the end-of-stream's tests: a proposal still outstanding when the input
 // stream ends reaches a terminal event like any other.
 //
 // The mechanism is an end-of-stream INPUT event (event.RunCompletedEventType),
@@ -108,7 +108,7 @@ func TestAProposalOutstandingWhenTheStreamEndsReachesATerminalEvent(t *testing.T
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			// build takes THIS subtest's own *testing.T (#100's decision
+			// build takes THIS subtest's own *testing.T (the decision corpus's decision
 			// corpus surfaced that this table used to close over the
 			// parent's, so every row's stream carried the parent's
 			// t.Name() and any assertion failure inside stream's own
@@ -155,7 +155,7 @@ func TestAStreamThatEndsWithNothingOutstandingEmitsNoExpiry(t *testing.T) {
 	}
 }
 
-// TestEveryProposalInACompletedRunReachesExactlyOneTerminalEvent is #68's
+// TestEveryProposalInACompletedRunReachesExactlyOneTerminalEvent is the end-of-stream's
 // own invariant, asserted directly over a run that ends holding a proposal.
 func TestEveryProposalInACompletedRunReachesExactlyOneTerminalEvent(t *testing.T) {
 	t.Parallel()

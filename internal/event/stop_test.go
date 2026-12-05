@@ -33,7 +33,7 @@ func validProtectiveStopSet() event.ProtectiveStopSetPayload {
 }
 
 // validProtectiveStopSetRaised returns a legitimate Stop Ladder raise
-// (#15): Unit 1's stop, raised by half a campaign N because a further Unit
+// — Unit 1's stop, raised by half a campaign N because a further Unit
 // was added.
 func validProtectiveStopSetRaised() event.ProtectiveStopSetPayload {
 	previous := campaignEntryPrice - float64(2*proposalN)
@@ -150,7 +150,7 @@ func TestProtectiveStopSetPayloadValidate(t *testing.T) {
 			wantErr: "previous level must not be negative",
 		},
 		{
-			// Forward-looking for #15's Stop Ladder: a non-zero previous
+			// Forward-looking for the Stop Ladder: a non-zero previous
 			// level must sit below the new one, since the baseline's stop
 			// only ever rises.
 			name: "previous level at or above the new level",
@@ -163,7 +163,7 @@ func TestProtectiveStopSetPayloadValidate(t *testing.T) {
 			// A positive previous level strictly below the new one, with
 			// Reason ProtectiveStopReasonAddLadder and Level matching
 			// sizing.RaisedStop's own derivation, is a legitimate Stop
-			// Ladder raise (#15).
+			// Ladder raise.
 			name: "a legitimate raised stop",
 			mutate: func(p *event.ProtectiveStopSetPayload) {
 				p.Reason = event.ProtectiveStopReasonAddLadder

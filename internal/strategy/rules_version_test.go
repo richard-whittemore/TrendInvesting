@@ -10,7 +10,7 @@ import (
 
 var semanticVersionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
-// TestRulesVersionIsADeclaredSemanticVersion is #50/ADR 0016's requirement
+// TestRulesVersionIsADeclaredSemanticVersion is ADR 0016's requirement
 // that the rules version is "a hand-bumped semantic version declared in
 // code" — not empty, and not derived from anything else (buildinfo.Version,
 // a git hash, a timestamp).

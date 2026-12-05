@@ -95,7 +95,7 @@ def make_key(path, func, what, text):
 
 
 def dedupe(keys):
-    """Number repeats of one key (#2, #3) so each survivor has its own key."""
+    """Suffix each repeat of one key with " #N", N counting from 2, so each survivor has its own key."""
     seen = {}
     out = []
     for key in keys:

@@ -29,18 +29,18 @@ func validConfiguration() event.ConfigurationPayload {
 		MaxUnitsPerSector:   10,
 		MaxUnitsTotalLong:   12,
 		SlippageN:           0.05,
-		// #9: 1.0 is a Baseline-declared adaptation (ADR 0012's provenance
+		// 1.0 is a Baseline-declared adaptation (ADR 0012's provenance
 		// taxonomy), not a Faith number — used here only as a test fixture
-		// default. Whoever owns the Baseline configuration (#50) must pick
+		// default. Whoever owns the Baseline configuration must pick
 		// this deliberately.
 		TierBDistanceInN: 1.0,
-		// #10: for US equities one point of price is exactly one dollar per
+		// For US equities one point of price is exactly one dollar per
 		// share, so the Baseline's multiplier is 1. It is a parameter, not a
 		// hard-coded constant, because Faith's futures examples need the
 		// contract multiplier (42,000 for Heating Oil, The Turtle Rules
 		// p.15).
 		DollarsPerPoint: 1,
-		// #10: zero, and required to be zero, while the Sizing Mode is
+		// Zero, and required to be zero, while the Sizing Mode is
 		// volatility-normalised — Risk at Stop is derived there, never
 		// configured (ADR 0003).
 		RiskAtStopFraction: 0,
@@ -49,7 +49,7 @@ func validConfiguration() event.ConfigurationPayload {
 			RebasingMonth:  1,
 			RebasingDay:    1,
 		},
-		// #18: ADR 0013's commission model, as Interactive Brokers' published
+		// ADR 0013's commission model, as Interactive Brokers' published
 		// US-stock Fixed pricing stood on 2026-09-11 — $0.005 per share, a
 		// $1.00 minimum per order, capped at 1 % of trade value
 		// (https://www.interactivebrokers.com/en/pricing/commissions-stocks.php).
@@ -165,7 +165,7 @@ func TestConfigurationPayloadValidate(t *testing.T) {
 			wantErr: "risk at stop fraction must be greater than zero and at most one under fixed-risk-at-stop sizing",
 		},
 		{
-			// #10's named negative test: Risk at Stop must not be directly
+			// The named negative test: Risk at Stop must not be directly
 			// configurable in the Baseline mode. ADR 0003 makes it a derived
 			// quantity (Unit Volatility Fraction x Stop Multiple); a
 			// configuration that also states it is rejected rather than
@@ -303,7 +303,7 @@ func TestConfigurationPayloadValidate(t *testing.T) {
 			wantErr: "slippage",
 		},
 		{
-			// #18/ADR 0013: a per-share rate of zero is a legitimate
+			// ADR 0013: a per-share rate of zero is a legitimate
 			// commission-free Variant (some venues charge nothing), so it is
 			// accepted rather than refused. It is the CAP below that fails
 			// closed, because an all-zero commission block is what an older
@@ -556,9 +556,9 @@ func TestConfigurationEventConstants(t *testing.T) {
 }
 
 // TestConfigurationSchemaVersionBumpedForSizingFields pins the explicit
-// schema bumps this payload has taken: 2 for #9's TierBDistanceInN, 3 for
-// #10's DollarsPerPoint and RiskAtStopFraction, 4 for #18's Commission, and 5
-// for #55's MaxUnitsPerIndustry/MaxUnitsPerSector/MaxUnitsTotalLong, 6
+// schema bumps this payload has taken: 2 for TierBDistanceInN, 3 for
+// DollarsPerPoint and RiskAtStopFraction, 4 for Commission, and 5
+// for MaxUnitsPerIndustry/MaxUnitsPerSector/MaxUnitsTotalLong, 6
 // for BuyOrderType and GapBufferN (ADR 0005, as amended 2026-09-24), and 7
 // for ADR 0009's three universe thresholds.
 // A new field on an existing payload always changes the schema version
@@ -687,7 +687,7 @@ func TestConfigurationPayloadValidateUniverseThresholds(t *testing.T) {
 	}
 }
 
-// TestConfigurationRecordedBeforeCommissionIsRejected is the #18 half of the
+// TestConfigurationRecordedBeforeCommissionIsRejected is the Commission half of the
 // bump above, asserted through Validate rather than through the version
 // constant: a record written before the commission block existed decodes
 // every one of its fields as zero, and the zero cap is what makes such a

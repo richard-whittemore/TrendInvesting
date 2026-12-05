@@ -162,8 +162,9 @@ func TestDrawdownStepAppliedPayloadValidate(t *testing.T) {
 // shared function on the identical NotionalBefore — nothing is chained
 // across the check, so there is nothing for a tolerance to excuse. Even a
 // last-bit difference (here, 1e-7 on an 800,000 figure) must be rejected,
-// the same exact-equality discipline #10 established for
-// TradeProposalPayload (see #65, which tracks this discipline generally).
+// the same exact-equality discipline TradeProposalPayload's derivations
+// follow (docs/development.md, "Floating-point determinism: never leave a
+// multiply-add fusible").
 func TestDrawdownStepAppliedPayloadValidateRequiresExactDerivation(t *testing.T) {
 	t.Parallel()
 

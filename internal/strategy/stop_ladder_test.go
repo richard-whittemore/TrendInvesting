@@ -15,9 +15,9 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/strategy"
 )
 
-// This file holds #15's own event-seam tests: the Stop Ladder (The Turtle
+// This file holds the Stop Ladder's own event-seam tests (The Turtle
 // Rules p.22-23), including the gap case, and the per-Unit stop fill it
-// requires. Every fixture below builds on #11/#12/#13/#14's
+// requires. Every fixture below builds on the Campaign-opening, stop-fill, Exit-Channel and Add Ladder's
 // breakoutBars/openingFill/addFill fixtures (campaign_test.go, add_test.go),
 // which open a 133-share AAPL Campaign at day(56) with campaignN ==
 // breakoutFixtureN(t, cfg) and campaignFillPrice == 201.25.
@@ -43,7 +43,7 @@ func decodeCampaignUnitsStopped(t *testing.T, envelope event.Envelope) event.Cam
 }
 
 // stopFillForUnits builds a stop-kind fill closing exactly the named Units
-// (#15) of campaignID.
+// of campaignID.
 func stopFillForUnits(instrumentID, campaignID, fillID string, unitIDs []string, price float64, quantity int64, filledAt time.Time) event.FillPayload {
 	return event.FillPayload{
 		InstrumentID: instrumentID,

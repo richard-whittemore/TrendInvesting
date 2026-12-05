@@ -49,6 +49,12 @@ Dependabot doesn't see these pins. Bump them by hand, re-deriving both checksums
 
 Dependabot doesn't see the mutmut pins; bump them by hand with the command in the requirements file's header.
 
+### Ruff
+
+**ruff 0.17.6** (Python's linter, a self-contained Rust binary in a wheel, MIT) lints the adapters' Python in `make adapter-test` (`docs/development.md`, "Python lint"). It is a development tool, not a runtime dependency: nothing it installs reaches the engine, the adapters or the server. `scripts/ruff/requirements.txt` pins it by version and by the SHA-256 of each wheel a contributor or CI machine needs (macOS arm64 and x86_64, Linux x86_64 and aarch64), copied from PyPI's published digests; `scripts/ruff/ruff.sh` installs it with pip `--require-hashes --only-binary :all: --no-deps` (ruff has no dependencies), so an unlisted or mismatched download stops the install, and refuses a binary whose `--version` is not the pin. 0.17.6 was released on 2026-11-19, the newest release at least two weeks old when pinned on 2026-12-05. Alternatives considered: flake8 with pyflakes (three packages to pin for the same `F` and `E` checks) and pyflakes alone (no `E7`/`E9`).
+
+Dependabot doesn't see this pin. Bump it by hand: choose a release at least two weeks old, copy the four wheels' SHA-256 from `https://pypi.org/pypi/ruff/<version>/json`, and change the version in the file; the cache key follows the file, so the new pin installs on the next run.
+
 ## GitHub Actions
 
 Third-party Actions must use immutable commit SHAs with the release version recorded in a comment. Grant the workflow only the permissions it needs.
