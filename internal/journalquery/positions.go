@@ -6,6 +6,7 @@ import (
 	"math/big"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
@@ -35,16 +36,20 @@ const (
 	viewMixed
 )
 
-// shareViews reads each account's view from the records that state one. A
-// journal is one run of one strategy, so an account seen in both is mixed.
+// shareViews reads each account's view from every record that names or is
+// attributed to the account and belongs to one strategy only: a Turtle
+// fill, cash-in-lieu decision or stop order's lifecycle change; or a
+// target-weight fill, planned, released, refused, skipped or withheld order,
+// or limit order's lifecycle change. A journal is one run of one strategy,
+// so an account seen in both is mixed.
 func shareViews(items []item) map[string]shareView {
 	views := map[string]shareView{}
 	for _, it := range items {
 		var v shareView
 		switch {
-		case it.fill != nil && it.fill.turtle != nil, it.cashInLieu != nil:
+		case it.fill != nil && it.fill.turtle != nil, it.cashInLieu != nil, it.lifecycle != nil && it.lifecycle.Side == "":
 			v = viewSplitAdjusted
-		case it.fill != nil, it.planned != nil, it.released != nil:
+		case it.fill != nil, it.lifecycle != nil, it.planned != nil, it.released != nil, it.refused != nil, it.skipped != nil, it.withheld != nil:
 			v = viewBroker
 		default:
 			continue
@@ -127,6 +132,7 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 	accounts := namedAccounts(items)
 	views := shareViews(items)
 	scales := map[string]int64{}
+	asOf := map[string]time.Time{}
 	books := map[string]map[string]int64{}
 	started := map[string]bool{}
 	pending := map[string][]step{}
@@ -178,7 +184,9 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 				return nil, nil, nil, fmt.Errorf("%s: record %d: the cash in lieu of campaign %q expects a position of %s in %s, but the rebuilt position is %s (ADR 0023)", j.Name, it.seq, c.CampaignID, event.FormatQuantity(c.QuantityBefore, scales[it.account]), c.InstrumentID, event.FormatQuantity(held, scales[it.account]))
 			}
 			books[it.account][c.InstrumentID] = c.QuantityAfter
-			steps = append(steps, step{it, c.InstrumentID, "cash-in-lieu", scales[it.account], -c.EngineSharesLost, c.QuantityAfter})
+			s := step{it, c.InstrumentID, "cash-in-lieu", scales[it.account], -c.EngineSharesLost, c.QuantityAfter}
+			steps = append(steps, s)
+			pending[it.account] = append(pending[it.account], s)
 		case it.split != nil:
 			held := make([]string, 0, len(books))
 			for account, book := range books {
@@ -196,6 +204,12 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 				default:
 					return nil, nil, nil, fmt.Errorf("%s: record %d: the split of %s cannot be applied to account %q: the journal does not show whether its position is counted in the engine's split-adjusted shares or the broker's own, so the position after it would be a guess (ADR 0015)", j.Name, it.seq, it.split.InstrumentID, accountCell(account))
 				}
+				// A split effective before the snapshot the book was last
+				// set from is already in it, as the engine's reconciliation
+				// judges a change dated before its book (ADR 0019).
+				if it.split.EffectiveAt.Truncate(time.Second).Before(asOf[account]) {
+					continue
+				}
 				before := book[it.split.InstrumentID]
 				after, err := splitShares(before, it.split.NewShares, it.split.OldShares, scales[account])
 				if err != nil {
@@ -204,10 +218,13 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 				book[it.split.InstrumentID] = after
 				row := it
 				row.account = account
-				steps = append(steps, step{row, it.split.InstrumentID, "split", scales[account], after - before, after})
+				s := step{row, it.split.InstrumentID, "split", scales[account], after - before, after}
+				steps = append(steps, s)
+				pending[account] = append(pending[account], s)
 			}
 		case it.snapshot != nil:
 			scales[it.account] = it.snapshot.QuantityScale
+			asOf[it.account] = it.snapshot.AsOf
 			reported := map[string]int64{}
 			for _, p := range it.snapshot.Positions {
 				reported[p.InstrumentID] = p.Quantity

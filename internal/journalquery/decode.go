@@ -185,9 +185,14 @@ func decode(j Journal) ([]item, error) {
 		if it.split != nil {
 			// One corporate action is one fact under its envelope id: a
 			// redelivery is applied once, and the id stating another fact
-			// is refused (ADR 0019, "Explained means").
+			// is refused (ADR 0019, "Explained means"). Sameness is the
+			// engine gate's: one instant in any offset, every other field
+			// equal.
 			if first, dup := splits[it.splitID]; dup {
-				if !reflect.DeepEqual(*first.split, *it.split) {
+				a, b := *first.split, *it.split
+				same := a.EffectiveAt.Equal(b.EffectiveAt)
+				a.EffectiveAt, b.EffectiveAt = time.Time{}, time.Time{}
+				if !same || a != b {
 					return nil, fmt.Errorf("%s: record %d: corporate action %q conflicts with record %d, which used the same id for another split", j.Name, record.Sequence, it.splitID, first.seq)
 				}
 				continue

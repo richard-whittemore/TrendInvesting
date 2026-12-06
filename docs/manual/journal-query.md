@@ -208,13 +208,20 @@ shares, and only once:
   engine's morning reconciliation does: 11 shares split 3 for 2 are 16, and
   the half share was paid as cash. `positions` shows a `split` row. A
   fractional account's split that would leave more than four decimal places
-  is refused.
+  is refused. A split dated before the snapshot the position was last taken
+  from is already in that snapshot, so it is not applied again, exactly as
+  the engine's reconciliation leaves out a change dated before its book; a
+  split recorded late in the journal therefore does not count twice.
 
-An account is Turtle when the journal holds its Turtle fills or cash-in-lieu
-decisions, and target-weight when it holds its target-weight fills or its
-planned or released orders. A split of a holding in an account the journal
+An account is Turtle when the journal holds its Turtle fills, cash-in-lieu
+decisions or stop-order changes, and target-weight when it holds any of its
+target-weight records: fills, planned, released, refused, skipped or
+withheld orders, or limit-order changes. A split of a holding in an account the journal
 shows as neither, or as both, is refused by record rather than guessed. A
-corporate action recorded twice under one id is applied once.
+corporate action recorded twice under one id is applied once, whatever
+offset its time was written in. A split or cash in lieu recorded after an
+account's last snapshot counts toward `N fills not yet covered by a
+snapshot`, like a fill: it changed the position and nothing has checked it.
 
 Turtle fills do not name an account. They are counted toward the journal's
 account when the journal's records name exactly one account, counting every

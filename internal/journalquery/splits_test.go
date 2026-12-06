@@ -2,6 +2,7 @@ package journalquery_test
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -260,5 +261,88 @@ func TestCashInLieuInAJournalOfSeveralAccountsIsRefused(t *testing.T) {
 	_, err := journalquery.Positions([]journalquery.Journal{load(t, "j", data)}, journalquery.Filter{})
 	if err == nil || !strings.Contains(err.Error(), "j: record 3: the cash in lieu cannot be attributed") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A redelivered split is the same fact however its instant's offset is
+// written, as the engine's gate judges it (ADR 0019, "Explained means").
+func TestASplitRedeliveredInAnotherOffsetIsAppliedOnce(t *testing.T) {
+	data := build(t,
+		cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+		split("AAA", 0, at(time.March, 3)),
+		split("AAA", 0, at(time.March, 3).In(time.FixedZone("EST", -5*3600))),
+		limitFill("f-1", "sell", 15, 0, at(time.March, 4)),
+		cashSnap(at(time.March, 5)),
+	)
+	j := load(t, "ira", data)
+	j.Records[2].Envelope.ID = j.Records[1].Envelope.ID
+	tab, err := journalquery.Reconcile([]journalquery.Journal{j}, journalquery.Filter{})
+	allOK(t, tab, err)
+}
+
+// Every record that names an account and belongs to one strategy only says
+// how that account counts shares: a target-weight account whose only orders
+// were refused, or a Turtle account with only a stop order's lifecycle.
+func TestAQuietJournalStillShowsHowItsAccountCounts(t *testing.T) {
+	d := at(time.March, 2)
+	refused := dec(event.OrderRefusedEventType, event.OrderRefusedSchemaVersion, d, event.OrderRefusedPayload{
+		AccountID: "I", ClientOrderID: "c2", PlanID: "p", InstrumentID: "AAA", Side: "buy", Quantity: 50, LimitPrice: 2.5,
+		Reason: event.RefusedInsufficientCash, Detail: "d", Figures: cashFigures,
+	})
+	stop := rec{journal.KindInput, event.OrderLifecycleEventType, 1, d, event.OrderLifecyclePayload{
+		InstrumentID: "AAA", OrderID: "o", Tag: "stop", Status: "submitted", Quantity: -7, StopPrice: 1.5, OccurredAt: d,
+	}}
+	for name, c := range map[string]struct {
+		recs []rec
+	}{
+		"target-weight": {[]rec{cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 11}), refused,
+			split("AAA", 0, at(time.March, 3)), cashSnap(at(time.March, 5), event.AccountPosition{InstrumentID: "AAA", Quantity: 16})}},
+		"turtle": {[]rec{snap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 11}), stop,
+			split("AAA", 0, at(time.March, 3)), snap(at(time.March, 5), event.AccountPosition{InstrumentID: "AAA", Quantity: 11})}},
+	} {
+		tab, err := journalquery.Reconcile([]journalquery.Journal{load(t, "j", build(t, c.recs...))}, journalquery.Filter{})
+		if err != nil {
+			t.Errorf("%s: %v %v", name, tab.Rows, err)
+		}
+	}
+}
+
+// A split effective before the snapshot the book was last set from is
+// already in that snapshot, as the engine's reconciliation judges it, so a
+// split journalled late is not applied again.
+func TestASplitTheLatestSnapshotAlreadyHoldsIsNotAppliedAgain(t *testing.T) {
+	data := build(t,
+		cashSnap(at(time.March, 5), event.AccountPosition{InstrumentID: "AAA", Quantity: 15}),
+		split("AAA", 0, at(time.March, 3)),
+		limitFill("f-1", "buy", 1, 0, at(time.March, 6)),
+		cashSnap(at(time.March, 7), event.AccountPosition{InstrumentID: "AAA", Quantity: 16}),
+	)
+	tab, err := journalquery.Reconcile([]journalquery.Journal{load(t, "ira", data)}, journalquery.Filter{})
+	allOK(t, tab, err)
+}
+
+// A split or cash in lieu after an account's last snapshot changed the
+// position with nothing to check it, as a trailing fill does.
+func TestASplitOrCashInLieuAfterTheLastSnapshotIsTrailing(t *testing.T) {
+	for name, recs := range map[string][]rec{
+		"split": {
+			cashSnap(at(time.January, 1), event.AccountPosition{InstrumentID: "AAA", Quantity: 10}),
+			limitFill("f-1", "buy", 1, 0, at(time.March, 2)),
+			cashSnap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 11}),
+			split("AAA", 0, at(time.March, 4)),
+		},
+		"cash in lieu": {
+			snap(at(time.January, 1)),
+			fillRec(event.FillKindEntry, "AAA", 100, 0, at(time.March, 2)),
+			snap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 100}),
+			split("AAA", 1, at(time.March, 4)),
+			cashInLieu("AAA", "e4", 100, at(time.March, 4)),
+		},
+	} {
+		_, err := journalquery.Reconcile([]journalquery.Journal{load(t, "j", build(t, recs...))}, journalquery.Filter{})
+		var trailing *journalquery.TrailingFillsError
+		if !errors.As(err, &trailing) || trailing.Count != 1 {
+			t.Errorf("%s: want one trailing change, got %v", name, err)
+		}
 	}
 }
