@@ -51,7 +51,7 @@ Reports:
 | `fills` | each fill with quantity, price and commission |
 | `refusals` | refused orders, withheld sales back to 98% and engine-state changes (degraded, halted) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
-| `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id |
+| `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id, and a split and its cash in lieu move it as the engine does (below) |
 | `reconcile` | whether the fills agree with the account snapshots recorded in the journal; it fails, rather than report a clean result, when the log is empty or has a torn (uncommitted) tail, any journal compared nothing, or fills came after an account's last snapshot (`-allow-trailing-fills` accepts those). This is not the engine's morning reconciliation; the [glossary](glossary.md) ("Reconciled, reconciliation") tells the three apart |
 | `operator` | your own instructions the engine recorded: kill switches and rebalance clearances, with who recorded them and the detail they gave, and fresh-run approvals, with the approver, the latch and the incident cleared or carried. Alert acknowledgements are not listed ([operator](operator.md), "Seeing what was recorded") |
 
@@ -190,6 +190,39 @@ the snapshot reports, instrument by instrument, and lists every comparison,
 not only the failures. A later snapshot of an account holding nothing, after a baseline holding nothing, is still a comparison (one row, instrument `-`, 0 against 0). Fills recorded after an account's last snapshot are not yet checked against anything: `reconcile` prints the table and then exits with status 1 and `N fills not yet covered by a snapshot`, unless you give `-allow-trailing-fills`. After a comparison the snapshot becomes the new
 starting point, so one mismatch is reported once and not repeated.
 
+A split moves the position the way the engine counts that account's
+shares, and only once:
+
+- A Turtle account counts the engine's split-adjusted shares (ADR 0004, as
+  amended), so the split itself moves nothing. When the broker paid cash for
+  a fraction of a share, the engine recorded a cash-in-lieu decision
+  (`strategy.campaign.cash-in-lieu`, ADR 0023); `positions` shows it as a
+  `cash-in-lieu` row taking the shares lost off the holding. The rebuilt
+  holding must be the decision's own "before" figure, as the engine's
+  simulated account requires, so a second copy of one decision is refused
+  rather than taken off twice. A holding of 100 that loses 1 share and then
+  exits 99 is 0, and a snapshot of nothing agrees.
+- A target-weight account (Boost or the IRAs) counts the broker's own
+  shares, so the split (`market.corporate-action`, kind `split`) converts the
+  holding at its ratio, rounded down to whole shares, exactly as the
+  engine's morning reconciliation does: 11 shares split 3 for 2 are 16, and
+  the half share was paid as cash. `positions` shows a `split` row. A
+  fractional account's split that would leave more than four decimal places
+  is refused. A split dated before the snapshot the position was last taken
+  from is already in that snapshot, so it is not applied again, exactly as
+  the engine's reconciliation leaves out a change dated before its book; a
+  split recorded late in the journal therefore does not count twice.
+
+An account is Turtle when the journal holds its Turtle fills, cash-in-lieu
+decisions or stop-order changes, and target-weight when it holds any of its
+target-weight records: fills, planned, released, refused, skipped or
+withheld orders, or limit-order changes. A split of a holding in an account the journal
+shows as neither, or as both, is refused by record rather than guessed. A
+corporate action recorded twice under one id is applied once, whatever
+offset its time was written in. A split or cash in lieu recorded after an
+account's last snapshot counts toward `N fills not yet covered by a
+snapshot`, like a fill: it changed the position and nothing has checked it.
+
 Turtle fills do not name an account. They are counted toward the journal's
 account when the journal's records name exactly one account, counting every
 record that names one (a target-weight fill included). Target-weight fills
@@ -224,6 +257,9 @@ The tool prints its error on one line and exits with status 1. Apart from
 | `...: record N: ...` naming a value (a fill with a negative quantity or an unknown kind, say) | The chain only proves the file was not altered, so each record's values are checked too; the file is refused before any figure is printed. | Keep the file; open an issue with the record named. |
 | `...: record N: fill "..." conflicts with record M, which used the same fill id differently` | Refuses. The same fill id with the same execution (an absent and an empty unit list are the same, and one instant is the same in any UTC offset) is one execution, counted once; with different content it is a conflict. | Open an issue with both records. |
 | `...: record N: the fill cannot be attributed to an account: the journal names K accounts and a fill names none` | `positions` and `reconcile` refuse rather than guess which account a Turtle fill belongs to. | Nothing for Boost or the IRAs: their fills name their account. |
+| `...: record N: the split of AAA cannot be applied to account "A1": the journal does not show whether its position is counted in the engine's split-adjusted shares or the broker's own ...` | `positions` and `reconcile` refuse rather than guess what a split did to that holding ("How `positions` and `reconcile` work"). | Name the run's whole journal (its fills and orders say which way the account counts). If it still refuses, compare with IBKR (`docs/runbooks/reconciliation.md`) and open an issue with the record named. |
+| `...: record N: the cash in lieu of campaign "..." expects a position of X in AAA, but the rebuilt position is Y (ADR 0023)` | `positions` and `reconcile` refuse: the decision was made against a holding the fills do not rebuild, or it is a second copy of one decision. | Keep the file; open an issue with the record named. |
+| `...: record N: corporate action "..." conflicts with record M, which used the same id for another split` | Refuses: one corporate action id stating two different splits. | Keep the file; open an issue with both records. |
 | `...: record N: the fill takes ... past the largest position that can be reported (int64 overflow)` (or a rename that overflows) | Refuses rather than print a wrong figure. | Open an issue: no real position is that large. |
 | `reconcile refused: ... holds no committed record`, `... ends after record N (byte B), followed by K bytes not committed (yet): if the engine is still writing, read it again once it has finished; otherwise the log was cut short`, or `... records input (...) after the run was stopped ...` | `reconcile` prints no table. A log with nothing committed, a log whose last group was never committed (a crash, or read while the engine was mid-write) or a journal or log with input after the adapter recorded that the run stopped (a delisting, say) cannot stand as the whole run, so comparing it would pass for a check it was not. The other reports still read what is committed. | A live engine mid-append shows the same state: read it again once the engine has finished writing, or use the run's other file. If it stays cut short, keep it as evidence and treat the run as unreconciled; compare with IBKR (`docs/runbooks/reconciliation.md`). |
 | `reconcile compared nothing in <journal>: no account snapshot after the baseline met the selection ...` | Exits with status 1 and prints no table: no fill in that journal was checked against any broker figure, which is not a pass. With several journals, one that compares nothing fails the whole run. | Widen `-account`, `-instrument`, `-from` and `-to`, or name only journals that hold a snapshot after the account's first. Before the first snapshot after the baseline (a first paper order, say) this is the expected result: it is no evidence yet. |
@@ -249,7 +285,10 @@ adds the pending-cash-decrease reason, and release 4 and refusal 5 use fractiona
 withheld sales back to 98% (`risk.sale.withheld`, listed by `refusals` with
 their reason, `lapsed` included), skipped trades of versions 1 and 2
 (`strategy.order.skipped`, whole-share and fractional, listed by `orders`), engine-state changes,
-kill switches, rebalance clearances, approvals, symbol changes, and account
+kill switches, rebalance clearances, approvals, symbol changes, split
+corporate actions (`market.corporate-action` versions 1 to 3, read through the
+engine's own upcaster; delistings, dividends and symbol-change actions are
+passed over), cash-in-lieu decisions (version 1), and account
 snapshots of versions 3 (whole-share positions), 4 (whole-share positions and
 cash), 5 (fractional positions) and 6 (fractional positions and cash); cash
 is not reported. The equity-and-cash snapshot (version 2), which holds no
@@ -273,5 +312,9 @@ itself.
   date and account filters, CSV and JSON, and a deliberate position
   disagreement. `internal/journalquery/journalquery_test.go` covers the query
   logic itself, among them `TestSkippedTradesAreListedWithTheOrders`.
+  `internal/journalquery/splits_test.go` covers splits and cash in lieu:
+  `TestASplitsCashInLieuThenAFullExitLeavesNothing` (100 shares, 1 lost,
+  99 exited: position 0, the empty snapshot agrees), the target-weight
+  ratio, and each refusal by record.
 - The tool opens journals read-only and its query code receives bytes, never
   a file handle, so it cannot write.
