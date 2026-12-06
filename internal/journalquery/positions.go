@@ -11,9 +11,9 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// step is the position in one instrument after one fill, or after a split
-// or its cash in lieu changed it. kind is the fill's kind, "split" or
-// "cash-in-lieu"; scale is the quantity scale of change and position.
+// step is the position in one instrument after one fill, or after a split,
+// its cash in lieu or a delisting changed it. kind is the fill's kind,
+// "split", "cash-in-lieu" or "delisting"; scale is the quantity scale of change and position.
 type step struct {
 	it         item
 	instrument string
@@ -38,7 +38,8 @@ const (
 
 // shareViews reads each account's view from every record that names or is
 // attributed to the account and belongs to one strategy only: a Turtle
-// fill, cash-in-lieu decision or stop order's lifecycle change; or a
+// fill, cash-in-lieu decision, Delisting Exit or stop order's lifecycle
+// change; or a
 // target-weight fill, planned, released, refused, skipped or withheld order,
 // or limit order's lifecycle change. A journal is one run of one strategy,
 // so an account seen in both is mixed.
@@ -47,7 +48,7 @@ func shareViews(items []item) map[string]shareView {
 	for _, it := range items {
 		var v shareView
 		switch {
-		case it.fill != nil && it.fill.turtle != nil, it.cashInLieu != nil, it.lifecycle != nil && it.lifecycle.Side == "":
+		case it.fill != nil && it.fill.turtle != nil, it.cashInLieu != nil, it.delisted != nil, it.lifecycle != nil && it.lifecycle.Side == "":
 			v = viewSplitAdjusted
 		case it.fill != nil, it.lifecycle != nil, it.planned != nil, it.released != nil, it.refused != nil, it.skipped != nil, it.withheld != nil:
 			v = viewBroker
@@ -187,6 +188,19 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 			s := step{it, c.InstrumentID, "cash-in-lieu", scales[it.account], -c.EngineSharesLost, c.QuantityAfter}
 			steps = append(steps, s)
 			pending[it.account] = append(pending[it.account], s)
+		case it.delisted != nil:
+			d := it.delisted
+			if it.account == "" && len(accounts) > 1 {
+				return nil, nil, nil, fmt.Errorf("%s: record %d: the delisting exit cannot be attributed to an account: the journal names %d accounts and the exit names none", j.Name, it.seq, len(accounts))
+			}
+			held := books[it.account][d.InstrumentID]
+			if held == 0 || d.ExitedAt.Truncate(time.Second).Before(asOf[it.account]) {
+				continue
+			}
+			delete(books[it.account], d.InstrumentID)
+			s := step{it, d.InstrumentID, "delisting", scales[it.account], -held, 0}
+			steps = append(steps, s)
+			pending[it.account] = append(pending[it.account], s)
 		case it.split != nil:
 			held := make([]string, 0, len(books))
 			for account, book := range books {
@@ -267,8 +281,8 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 // the fills and the snapshot hold nothing.
 const noHoldings = "-"
 
-// Positions lists each fill, and each split or cash in lieu that moved a
-// position (rebuild), with the position it leaves in its instrument,
+// Positions lists each fill, and each split, cash in lieu or delisting that
+// moved a position (rebuild), with the position it leaves in its instrument,
 // rebuilt from the account's baseline snapshot. The running position never
 // depends on f: a filter only chooses which rows to show.
 func Positions(journals []Journal, f Filter) (Table, error) {
