@@ -223,7 +223,8 @@ Turtle reducer records a Delisting Exit, and it runs only in backtests and
 demos: Boost and the IRAs never record one. Exits for any other reason
 follow the fill that closed the holding, so they move nothing more. A
 Campaign exits once: a second copy of its Delisting Exit closes nothing,
-and the same Campaign recorded closing differently is refused. Like a
+and a second Delisting Exit of the same Campaign stating different
+figures is refused. Like a
 split, a delisting dated before the snapshot the position was last taken
 from is already in it and is not applied again, and one recorded after the
 account's last snapshot counts toward `N fills not yet covered by a
