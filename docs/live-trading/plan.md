@@ -510,8 +510,11 @@ Lightsail VM (Ubuntu, 4 GB plan, $24/month since 2026-12-10, US East)
     response to any IMD call is to meet it within the five business days,
     by a deposit or a sale back to 98% (margin-warning runbook), so a
     restriction never starts.
-  - The Traditional IRA is not a Reg T margin account, so this is out of
-    scope for it.
+  - The Traditional IRA is a Cash account today (owner, Client Portal,
+    2026-11-29; #742), so these standards do not apply to it. If it becomes
+    a margin IRA (D5), it still never borrows, so it carries no debit and
+    cannot have an IMD; whether IBKR counts it among the client's Reg T
+    margin accounts for the across-accounts tally is to confirm (#331).
 - **Legacy pattern-day-trader rule (retired for the joint account
   2026-12-10, kept for the record)**: the joint account was a margin
   account under $25,000. Boost's normal round trip (buy at one open, sell at
