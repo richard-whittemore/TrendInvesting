@@ -609,7 +609,9 @@ Each command keeps your decision and reason in a file beside the pending
 file: `.handover.decisions`, `.corrections` or `.late-fills`. The adapter's
 other files there are `.lock` (never delete it), `.handover` (the
 hand-over marks) and `.refused` (what the sender refused and why). The
-held-reports file (`.held`), the delivery record (`.delivered`) and the kept
+held-reports file (`.held`), the delivery record (`.delivered`), the staged
+batch it names (`.delivered.staged`: the inputs of the market-data batch being
+put in the outbox a part at a time) and the kept
 previous-close books (`.basis`) sit beside the pending file too.
 
 ### The engine side after `--never-sent`
