@@ -3216,6 +3216,54 @@ class LoopTests(unittest.TestCase):
         self.assertTrue(loop.conn.connected)
         self.assertEqual([e["id"] for e in self.engine.inputs()], ["session:1"])
 
+    def test_the_send_loop_parses_only_the_log_lines_appended_since_its_last_input(self):
+        # A long batch (an IRA warm-up is ~14,000 inputs) grows the engine's
+        # log by one input per send; reading it whole for each one is
+        # quadratic. Counted in lines parsed, never in wall-clock time.
+        batch = 300
+        self.engine = LoggedEngine(self.engine_log, {})
+        loop = self.loop()
+        loop.start()
+        for n in range(batch):
+            loop.submit("market.session.closed", 1, {"period_end": SESSION_CLOSED, "n": n}, SESSION_CLOSED,
+                        input_id="session:{}".format(n))
+        parse = relay_module.engine_log._json
+        parsed = []
+
+        def counted(path, n, raw):
+            parsed.append(n)
+            return parse(path, n, raw)
+        record_run = loop.pending.record_run
+        runs = []
+
+        def recorded(input_id, run, log):
+            runs.append(run)
+            return record_run(input_id, run, log)
+        with mock.patch.object(relay_module.engine_log, "_json", counted), \
+                mock.patch.object(loop.pending, "record_run", recorded):
+            loop.step()
+        self.assertEqual([e["id"] for e in self.engine.inputs()], ["session:{}".format(n) for n in range(batch)])
+        self.assertEqual(loop.outbox.load(), [])
+        # Each input appends one record and its commit; one whole read at the
+        # start of the drain, then a handful of lines per input.
+        self.assertLess(len(parsed), 4 * batch + 50, "lines parsed for {} inputs".format(batch))
+        self.assertEqual(runs, [run_identity(self.engine_log)] * batch, "each input recorded as sent to this run")
+
+    def test_a_log_replaced_between_two_inputs_is_read_whole_again_and_the_journal_says_so(self):
+        self.engine = LoggedEngine(self.engine_log, {})
+        loop = self.loop()
+        loop.start()
+        loop.submit("market.session.closed", 1, {"n": 1}, SESSION_CLOSED, input_id="session:1")
+        loop.step()
+        copy = self.engine_log + ".copy"
+        Path(copy).write_bytes(Path(self.engine_log).read_bytes())
+        os.replace(copy, self.engine_log)
+        loop.submit("market.session.closed", 1, {"n": 2}, SESSION_CLOSED, input_id="session:2")
+        with self.assertLogs("ibkr", "INFO") as logged:
+            loop.step()
+        self.assertTrue(any("read whole again" in line for line in logged.output), logged.output)
+        self.assertEqual([e["id"] for e in self.engine.inputs()], ["session:1", "session:2"])
+
     def test_a_dry_run_sends_nothing(self):
         self.engine = LoggedEngine(self.engine_log, {"session:1": []})
         loop = self.loop(mode="dry-run", paper_sending_enabled=False)

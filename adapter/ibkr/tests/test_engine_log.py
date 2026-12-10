@@ -1,15 +1,23 @@
 """The adapter reads the engine's durable log for the run's identity and the inputs it has committed (ADR 0027)."""
+import hashlib
+import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 tests_dir = str(Path(__file__).resolve().parent)
 if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
-from relay import ResolveRefused, journalled_reports, read_engine_log
+import relay as relay_module
+from engine_double import LoggedEngine, run_approval
+from relay import FollowedEngineLog, ResolveRefused, journalled_reports, read_engine_log, run_identity
 from test_relay import LOG_CONFIGURATION, LOG_STRATEGY, fill_payload, log_group, log_header
+
+engine_log = relay_module.engine_log
 
 TESTDATA = Path(__file__).resolve().parent / "testdata"
 
@@ -62,6 +70,253 @@ class EngineLogTests(unittest.TestCase):
         self.write(log_group(2, [("input", "market.session.closed", 1, {})]))
         with self.assertRaises(ResolveRefused):
             read_engine_log(str(self.path))
+
+
+def _input(engine, n, event_type="market.session.closed"):
+    """A synthetic input envelope the stand-in engine commits as its next input."""
+    payload = {"period_end": "2026-10-16T20:00:00Z", "n": n}
+    raw = json.dumps(payload, separators=(",", ":"))
+    return {"id": "input:{}".format(n), "type": event_type, "envelope_version": 1, "schema_version": 1,
+            "event_time": "2026-10-16T20:00:00Z", "recorded_at": "2026-10-17T13:30:00Z",
+            "sequence": engine.next_sequence, "source": "ibkr-adapter", "strategy_version": engine.strategy_version,
+            "configuration_hash": engine.configuration_hash, "payload_hash": hashlib.sha256(raw.encode()).hexdigest(),
+            "payload": payload}
+
+
+class FollowedLogTests(unittest.TestCase):
+    """The send loop's reading of the engine's log, parsing only what was appended since its last read, is the
+    full read's answer for every log, and refuses every log the full read refuses."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = str(Path(self.dir.name) / "engine.log")
+        self.engine = LoggedEngine(self.path, approval=run_approval("DU0000001", starting_book=({}, 1000.0)))
+        self.parsed = []
+        parse = engine_log._json
+
+        def counted(path, n, raw):
+            self.parsed.append(n)
+            return parse(path, n, raw)
+        patcher = mock.patch.object(engine_log, "_json", counted)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def commit(self, *ns):
+        for n in ns:
+            self.engine.decide(_input(self.engine, n))
+
+    def assert_as_full_read(self, followed):
+        """followed's reading is the full read's (read_engine_log, run_identity) of the log as it stands."""
+        reading = followed.read()
+        whole = read_engine_log(self.path)
+        self.assertEqual((reading.configuration_hash, reading.strategy_version, reading.next_sequence),
+                         (whole.configuration_hash, whole.strategy_version, whole.next_sequence))
+        self.assertEqual(followed.identity(), run_identity(self.path))
+        for i in whole.inputs:
+            self.assertTrue(followed.holds(i.id), i.id)
+        self.assertFalse(followed.holds("input:never"))
+        full = engine_log.read(self.path)
+        self.assertEqual((reading.final_hash, reading.chain_break), (full.final_hash, full.chain_break))
+        return reading
+
+    def refused_alike(self, followed):
+        """The follower and the full read both refuse the log, with the same message."""
+        with self.assertRaises(ResolveRefused) as whole:
+            read_engine_log(self.path)
+        with self.assertRaises(ResolveRefused) as caught:
+            followed.read()
+        self.assertEqual(str(caught.exception), str(whole.exception))
+        return caught.exception
+
+    def test_each_read_is_the_full_reads_answer_and_parses_only_the_lines_appended(self):
+        followed = FollowedEngineLog(self.path)
+        self.assertTrue(self.assert_as_full_read(followed).restarted, "a first read reads the log whole")
+        for n in range(1, 41):
+            self.commit(n)
+            self.parsed.clear()
+            reading = followed.read()
+            self.assertFalse(reading.restarted)
+            self.assertEqual(len(self.parsed), 2, "one record and its commit appended at input {}".format(n))
+            self.assert_as_full_read(followed)
+
+    def test_a_group_not_yet_committed_is_read_once_it_is_committed(self):
+        followed = FollowedEngineLog(self.path)
+        self.commit(1)
+        followed.read()
+        with open(self.path, "rb") as f:
+            whole = f.read()
+        self.commit(2)
+        with open(self.path, "rb") as f:
+            grown = f.read()
+        tail = grown[len(whole):]
+        record = tail[:tail.index(b"\n") + 1]
+        Path(self.path).write_bytes(whole + record + b'{"commit":')
+        self.assert_as_full_read(followed)
+        self.assertFalse(followed.holds("input:2"))
+        Path(self.path).write_bytes(grown)
+        self.parsed.clear()
+        reading = followed.read()
+        self.assertFalse(reading.restarted)
+        self.assertTrue(followed.holds("input:2"))
+        self.assertEqual(reading.next_sequence, read_engine_log(self.path).next_sequence)
+
+    def edit(self, old, new):
+        """Rewrite the log in place, its inode kept, with its first old bytes replaced by new."""
+        data = Path(self.path).read_bytes()
+        self.assertIn(old, data)
+        with open(self.path, "r+b") as f:
+            f.write(data.replace(old, new, 1))
+            f.truncate()
+
+    def test_an_earlier_record_changed_so_it_no_longer_reads_is_refused_as_the_full_read_refuses_it(self):
+        followed = FollowedEngineLog(self.path)
+        self.commit(1, 2, 3)
+        followed.read()
+        self.commit(4)
+        self.edit(b'"n":2', b'"n":7')  # the payload no longer matches its hash
+        caught = self.refused_alike(followed)
+        self.assertIn("payload hash", str(caught))
+        self.refused_alike(followed)
+
+    def test_an_earlier_record_changed_so_it_still_reads_is_read_whole_again_never_from_what_was_kept(self):
+        # The full read takes a record whose envelope changed with its payload
+        # hash intact (its chain breaks there); the follower must give that
+        # same answer, not the one it kept from before the change.
+        followed = FollowedEngineLog(self.path)
+        self.commit(1, 2, 3)
+        followed.read()
+        self.edit(b'"id":"input:2"', b'"id":"input:9"')
+        reading = self.assert_as_full_read(followed)
+        self.assertTrue(reading.restarted)
+        self.assertFalse(followed.holds("input:2"))
+        self.assertTrue(followed.holds("input:9"))
+        self.assertIsNotNone(reading.chain_break)
+
+    def test_the_run_approval_changed_in_place_changes_the_identity_as_the_full_read_does(self):
+        followed = FollowedEngineLog(self.path)
+        self.commit(1)
+        followed.read()
+        before = followed.identity()
+        self.edit(b'"id":"operator-run-approved:first-run:', b'"id":"operator-run-approved:other-run:')
+        self.assert_as_full_read(followed)
+        self.assertNotEqual(followed.identity(), before)
+
+    def test_a_truncated_log_is_read_whole_again(self):
+        followed = FollowedEngineLog(self.path)
+        self.commit(1, 2, 3)
+        followed.read()
+        data = Path(self.path).read_bytes()
+        lines = data.splitlines(keepends=True)
+        # Cut back into the committed groups, at a commit and in a record.
+        for cut in (b"".join(lines[:-2]), b"".join(lines[:-1])[:-20], b"".join(lines[:1])[:-5]):
+            Path(self.path).write_bytes(data)
+            followed.read()
+            with open(self.path, "r+b") as f:
+                f.truncate(len(cut))
+            try:
+                read_engine_log(self.path)
+            except ResolveRefused:
+                self.refused_alike(followed)
+                continue
+            self.assertTrue(self.assert_as_full_read(followed).restarted)
+
+    def test_a_replaced_file_is_read_whole_again(self):
+        followed = FollowedEngineLog(self.path)
+        self.commit(1, 2)
+        followed.read()
+        other = str(Path(self.dir.name) / "other.log")
+        LoggedEngine(other, approval=run_approval("DU0000002", starting_book=({}, 5.0)))
+        os.replace(other, self.path)
+        reading = self.assert_as_full_read(followed)
+        self.assertTrue(reading.restarted)
+        self.assertFalse(followed.holds("input:1"))
+
+    def test_a_replaced_file_with_the_same_bytes_and_more_is_read_whole_again(self):
+        followed = FollowedEngineLog(self.path)
+        self.commit(1)
+        followed.read()
+        data = Path(self.path).read_bytes()
+        self.commit(2)
+        grown = Path(self.path).read_bytes()
+        os.remove(self.path)
+        Path(self.path).write_bytes(grown)
+        self.assertTrue(data and grown.startswith(data))
+        self.assertTrue(self.assert_as_full_read(followed).restarted)
+
+    def test_a_replaced_unreadable_file_is_refused(self):
+        followed = FollowedEngineLog(self.path)
+        self.commit(1)
+        followed.read()
+        os.remove(self.path)
+        Path(self.path).write_text('{"journal_version":1}\n')
+        self.refused_alike(followed)
+        os.remove(self.path)
+        with self.assertRaises(ResolveRefused):
+            followed.read()
+
+    def appended(self, line):
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(line)
+
+    def test_a_record_out_of_sequence_at_the_boundary_is_refused_as_the_full_read_refuses_it(self):
+        followed = FollowedEngineLog(self.path)
+        self.commit(1)
+        followed.read()
+        data = Path(self.path).read_bytes()
+        self.commit(2)
+        tail = Path(self.path).read_bytes()[len(data):].decode()
+        Path(self.path).write_bytes(data + tail.replace('"sequence":4,"kind"', '"sequence":5,"kind"', 1).encode())
+        caught = self.refused_alike(followed)
+        self.assertIn("does not follow", str(caught))
+
+    def test_a_commit_naming_another_record_at_the_boundary_is_refused_as_the_full_read_refuses_it(self):
+        followed = FollowedEngineLog(self.path)
+        self.commit(1)
+        followed.read()
+        self.commit(2)
+        data = Path(self.path).read_bytes()
+        last = data.rstrip(b"\n").rsplit(b"\n", 1)[1]
+        commit = json.loads(last)
+        commit["commit"]["record_hash"] = "sha256:" + "0" * 64
+        Path(self.path).write_bytes(data[:len(data) - len(last) - 1] + json.dumps(commit).encode() + b"\n")
+        caught = self.refused_alike(followed)
+        self.assertIn("not the commit", str(caught))
+
+    def test_a_chain_broken_at_the_boundary_is_reported_where_the_full_read_reports_it(self):
+        followed = FollowedEngineLog(self.path)
+        self.commit(1)
+        followed.read()
+        data = Path(self.path).read_bytes()
+        self.commit(2)
+        grown = Path(self.path).read_bytes()
+        tail = grown[len(data):].decode()
+        record_hash = json.loads(tail.splitlines()[0])["record"]["record_hash"]
+        Path(self.path).write_bytes(data + tail.replace(record_hash, "sha256:" + "a" * 64).encode())
+        self.assertEqual(engine_log.read(self.path).chain_break, 4)
+        reading = self.assert_as_full_read(followed)
+        self.assertFalse(reading.restarted)
+        self.assertEqual(reading.chain_break, 4)
+        self.commit(3)
+        self.assertEqual(self.assert_as_full_read(followed).chain_break, 4)
+
+    def test_a_log_with_no_committed_input_names_no_run(self):
+        path = Path(self.dir.name) / "empty.log"
+        path.write_text(log_header())
+        followed = FollowedEngineLog(str(path))
+        self.assertEqual(followed.read().next_sequence, 1)
+        with self.assertRaises(ResolveRefused) as caught:
+            followed.identity()
+        with self.assertRaises(ResolveRefused) as whole:
+            run_identity(str(path))
+        self.assertEqual(str(caught.exception), str(whole.exception))
+
+    def test_a_dry_run_without_an_approval_is_named_by_its_configuration(self):
+        path = str(Path(self.dir.name) / "dry.log")
+        LoggedEngine(path)
+        followed = FollowedEngineLog(path)
+        followed.read()
+        self.assertEqual(followed.identity(), run_identity(path))
 
 
 if __name__ == "__main__":

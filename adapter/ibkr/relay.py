@@ -2973,6 +2973,74 @@ def read_engine_log(path):
     return EngineLog(header["configuration_hash"], header["strategy_version"], tuple(inputs), last + 1)
 
 
+# What FollowedEngineLog.read gives: the header's configuration hash and
+# strategy version, the engine's next sequence (as read_engine_log's), the
+# last commit's record hash and where the chain first breaks (as
+# engine_log.read's), and whether the log was read whole.
+FollowedReading = namedtuple("FollowedReading", ("configuration_hash", "strategy_version", "next_sequence",
+                                                 "final_hash", "chain_break", "restarted"))
+
+
+class FollowedEngineLog:
+    """The engine's durable log at path, read before each input the send loop sends, parsing only what was appended.
+
+    Each read gives what read_engine_log gives of the log as it stands, and
+    holds and identity what its inputs and run_identity give, read by
+    engine_log.Follower: the log's earlier bytes are hashed again, never
+    parsed again, and a log whose earlier bytes changed, that shrank or
+    that is another file is read whole again, so a log a full read refuses
+    is refused with the same ResolveRefused (fail closed, AGENTS.md). It
+    keeps each committed input's ID and the two inputs a run's identity
+    is read from, never the payloads (docs/live-trading/lessons-2026-10.md
+    L1), so a caller that needs a committed input's content reads the log
+    whole (read_engine_log).
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self._follower = engine_log.Follower(path, keep=_input_head)
+        self._clear()
+
+    def _clear(self):
+        self._ids, self._last = set(), 0
+        self._first = self._approval = None
+
+    def read(self):
+        """A FollowedReading of the log as it stands now; ResolveRefused when read_engine_log would refuse it."""
+        try:
+            found = self._follower.read()
+        except engine_log.LogUnreadable as err:
+            self._clear()
+            raise _refused(err) from None
+        if found.restarted:
+            self._clear()
+        for group in found.groups:
+            envelope = group[0][2]
+            self._ids.add(envelope["id"])
+            self._last = max(self._last, envelope["sequence"])
+            if self._first is None:
+                self._first = group
+            if self._approval is None and envelope["type"] == RUN_APPROVED:
+                self._approval = group
+        header = found.header
+        return FollowedReading(header["configuration_hash"], header["strategy_version"], self._last + 1,
+                               found.final_hash, found.chain_break, found.restarted)
+
+    def holds(self, input_id):
+        """Whether the log, at the last read, commits an input under input_id."""
+        return input_id in self._ids
+
+    def identity(self):
+        """run_identity of the log at the last read; ResolveRefused, as run_identity's, when it names no run."""
+        return _identity(self.path, [g for g in (self._approval, self._first) if g is not None])
+
+
+def _input_head(group):
+    """A committed group as FollowedEngineLog keeps it: its input's line, kind, ID, type, recorded time and sequence."""
+    n, kind, envelope = group[0]
+    return [(n, kind, {k: envelope[k] for k in ("id", "type", "recorded_at", "sequence")})]
+
+
 def _committed_groups(path):
     """The durable log at path as an engine_log.CommittedLog, read strictly by the reader the data job shares.
 

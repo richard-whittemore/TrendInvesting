@@ -190,7 +190,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
 from relay import (LOG_INPUT, OUTBOX_SUFFIX, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
-                   Relay, ReleasedContracts, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
+                   FollowedEngineLog, Relay, ReleasedContracts, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, OrderReportJournal
 from quantities import quantity_scale
@@ -558,6 +558,10 @@ class AdapterLoop:
         self._engine_connect = engine_connect
         self._pending_path = pending_path
         self._engine_log_path = engine_log_path
+        # The send loop's reading of the engine's log, parsing only what was
+        # appended since its last input (relay.FollowedEngineLog).
+        self._followed_log = FollowedEngineLog(engine_log_path)
+        self._followed_once = False
         self._now = now
         # One clock drives the session's date too: from now at each use, so a run crossing New York's midnight
         # dates its next order by the new day.
@@ -1996,8 +2000,12 @@ class AdapterLoop:
                         self.delivery.dropped(batch_run)
                     self.outbox.strike_all(batch)
                     continue
-                engine_log = read_engine_log(self._engine_log_path)
-                committed = {i.id: i for i in engine_log.inputs}.get(entry["id"])
+                engine_log = self._read_followed_log()
+                committed = None
+                if self._followed_log.holds(entry["id"]):
+                    # Its content is checked against the log read whole: the
+                    # followed reading keeps no payload.
+                    committed = {i.id: i for i in read_engine_log(self._engine_log_path).inputs}.get(entry["id"])
                 if committed is not None:
                     if (committed.event_type, committed.schema_version, committed.payload) != (
                             entry["event_type"], entry["schema_version"], entry["payload"]):
@@ -2025,11 +2033,21 @@ class AdapterLoop:
                     return
                 # Recorded before it is first sent, so a restart tells this
                 # run's input from an earlier run's.
-                self.pending.record_run(entry["id"], run_identity(self._engine_log_path),
+                self.pending.record_run(entry["id"], self._followed_log.identity(),
                                         os.path.basename(self._engine_log_path))
                 self._exchange(self._envelope(entry, engine_log))
         except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
             self._hold(err)
+
+    def _read_followed_log(self):
+        """The engine's log as the send loop reads it before each input (relay.FollowedEngineLog), saying when a log
+        read before is read whole again: it is another file, it shrank, or its earlier bytes changed."""
+        reading = self._followed_log.read()
+        if reading.restarted and self._followed_once:
+            log.info("ibkr engine log %s read whole again: it is not the file, or not the bytes, read before",
+                     self._engine_log_path)
+        self._followed_once = True
+        return reading
 
     def _hold(self, err):
         """Hold the input due when the link went, or a read for its order was cut off (err); nothing was sent.
