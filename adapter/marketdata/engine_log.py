@@ -11,10 +11,9 @@ read gives the committed groups, every committed record's hash and where
 the record hash chain (LOG_CHAIN_ALGORITHM, recomputed over each record as
 internal/journal does) first breaks; head reads no further than the first
 two commits, where a run's identity is (identity); Follower reads a log
-again and again as read reads it, parsing only what was appended since
-its last read. Fail closed
-(AGENTS.md): a log not as the engine writes it raises LogUnreadable, never
-read as holding no inputs.
+again and again as read reads it, parsing only what was appended since its
+last read. Fail closed (AGENTS.md): a log not as the engine writes it raises
+LogUnreadable, never read as holding no inputs.
 
 The data job (tidata.py) imports this module from its package; the IBKR
 adapter (adapter/ibkr/relay.py) loads it by its path, installed beside it by
@@ -91,8 +90,10 @@ def read(path, keep=None):
 
 Appended = namedtuple("Appended", "header groups final_hash chain_break restarted")
 """What one Follower.read found: the header, the groups committed since the last read (kept as keep keeps them),
-the last commit's record hash and where the chain first breaks over the whole log (as CommittedLog's), and
-whether the log was read whole (a first read, or one whose earlier bytes were not the ones already read)."""
+the last commit's record hash and where the chain first breaks over the whole log (as CommittedLog's), and why
+the log was read whole, or None when only what was appended was read: "unread" (nothing read is kept: a first
+read, or the first after a refused one), "file" (another file than the one read), "shorter" (shorter than the
+part read) or "bytes" (its earlier bytes are not the ones read)."""
 
 # How much of a log's already-read bytes Follower.read hashes at a time.
 _PREFIX_CHUNK = 1 << 20
@@ -126,8 +127,7 @@ class Follower:
             with open(self.path, "rb") as f:
                 stat = os.fstat(f.fileno())
                 file = (stat.st_dev, stat.st_ino)
-                restarted = (scan is None or file != self._file or stat.st_size < scan.offset
-                             or not _same_prefix(f, scan))
+                restarted = _why_whole(f, stat, file, scan, self._file)
                 if restarted:
                     f.seek(0)
                     scan = _Scan(self.path, hashlib.sha256())
@@ -138,6 +138,19 @@ class Follower:
             raise LogUnreadable(self.path, None, err.strerror or str(err)) from None
         self._scan, self._file = scan, file
         return Appended(scan.header, groups, scan.final_hash, scan.chain_break, restarted)
+
+
+def _why_whole(f, stat, file, scan, read_file):
+    """Why the log open as f must be read whole (Appended.restarted), else None, leaving f just after scan's bytes."""
+    if scan is None:
+        return "unread"
+    if file != read_file:
+        return "file"
+    if stat.st_size < scan.offset:
+        return "shorter"
+    if not _same_prefix(f, scan):
+        return "bytes"
+    return None
 
 
 def _same_prefix(f, scan):

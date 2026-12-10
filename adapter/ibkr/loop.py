@@ -529,6 +529,13 @@ class _AskedOnItsOwnThread:
         return outcome["reply"]
 
 
+# Why the send loop read the engine's log whole again (engine_log.Appended's restarted).
+_WHY_WHOLE = {"unread": "the read before it was refused, so nothing of it is kept",
+              "file": "it is another file than the one read before",
+              "shorter": "it is shorter than the part read before",
+              "bytes": "its earlier bytes are not the ones read before"}
+
+
 class AdapterLoop:
     """One engine's adapter: config's account on IB Gateway through api, and the engine through engine_connect.
 
@@ -2006,6 +2013,10 @@ class AdapterLoop:
                     # Its content is checked against the log read whole: the
                     # followed reading keeps no payload.
                     committed = {i.id: i for i in read_engine_log(self._engine_log_path).inputs}.get(entry["id"])
+                    if committed is None:
+                        # The log changed between the two reads: nothing is
+                        # sent on either; it is read again.
+                        continue
                 if committed is not None:
                     if (committed.event_type, committed.schema_version, committed.payload) != (
                             entry["event_type"], entry["schema_version"], entry["payload"]):
@@ -2040,12 +2051,12 @@ class AdapterLoop:
             self._hold(err)
 
     def _read_followed_log(self):
-        """The engine's log as the send loop reads it before each input (relay.FollowedEngineLog), saying when a log
-        read before is read whole again: it is another file, it shrank, or its earlier bytes changed."""
+        """The engine's log as the send loop reads it before each input (relay.FollowedEngineLog), saying why when a
+        log read before is read whole again."""
         reading = self._followed_log.read()
         if reading.restarted and self._followed_once:
-            log.info("ibkr engine log %s read whole again: it is not the file, or not the bytes, read before",
-                     self._engine_log_path)
+            log.info("ibkr engine log %s read whole again: %s", self._engine_log_path,
+                     _WHY_WHOLE.get(reading.restarted, reading.restarted))
         self._followed_once = True
         return reading
 

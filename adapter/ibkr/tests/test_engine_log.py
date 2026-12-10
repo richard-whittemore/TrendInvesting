@@ -113,6 +113,7 @@ class FollowedLogTests(unittest.TestCase):
         self.assertEqual((reading.configuration_hash, reading.strategy_version, reading.next_sequence),
                          (whole.configuration_hash, whole.strategy_version, whole.next_sequence))
         self.assertEqual(followed.identity(), run_identity(self.path))
+        self.assertEqual(followed._ids, {i.id for i in whole.inputs})
         for i in whole.inputs:
             self.assertTrue(followed.holds(i.id), i.id)
         self.assertFalse(followed.holds("input:never"))
@@ -131,7 +132,7 @@ class FollowedLogTests(unittest.TestCase):
 
     def test_each_read_is_the_full_reads_answer_and_parses_only_the_lines_appended(self):
         followed = FollowedEngineLog(self.path)
-        self.assertTrue(self.assert_as_full_read(followed).restarted, "a first read reads the log whole")
+        self.assertEqual(self.assert_as_full_read(followed).restarted, "unread", "a first read reads the log whole")
         for n in range(1, 41):
             self.commit(n)
             self.parsed.clear()
@@ -161,6 +162,44 @@ class FollowedLogTests(unittest.TestCase):
         self.assertTrue(followed.holds("input:2"))
         self.assertEqual(reading.next_sequence, read_engine_log(self.path).next_sequence)
 
+    def test_a_read_that_sees_a_commit_then_an_uncommitted_record_keeps_only_the_bytes_up_to_the_commit(self):
+        # The kept hash is of the bytes up to the last commit read, never of
+        # a record after it: the next read parses only the tail.
+        followed = FollowedEngineLog(self.path)
+        followed.read()
+        self.commit(1)
+        before = Path(self.path).read_bytes()
+        self.commit(2)
+        grown = Path(self.path).read_bytes()
+        record = grown[len(before):grown.index(b"\n", len(before)) + 1]
+        Path(self.path).write_bytes(before + record)
+        reading = followed.read()
+        self.assertFalse(reading.restarted)
+        self.assertTrue(followed.holds("input:1"))
+        self.assertFalse(followed.holds("input:2"))
+        Path(self.path).write_bytes(grown)
+        self.parsed.clear()
+        reading = followed.read()
+        self.assertFalse(reading.restarted, "the bytes up to the last commit read are unchanged")
+        self.assertEqual(len(self.parsed), 2, "only the record and its commit after the last commit read")
+        self.assert_as_full_read(followed)
+
+    def test_a_refused_read_keeps_nothing_so_the_next_read_is_whole(self):
+        # A refused read may have read commits before the line it refused;
+        # what it read of them is never kept.
+        followed = FollowedEngineLog(self.path)
+        self.commit(1)
+        followed.read()
+        self.commit(2, 3)
+        good = Path(self.path).read_bytes()
+        Path(self.path).write_bytes(good + b'{"neither":1}\n')
+        self.refused_alike(followed)
+        Path(self.path).write_bytes(good)
+        self.commit(4)
+        reading = self.assert_as_full_read(followed)
+        self.assertEqual(reading.restarted, "unread")
+        self.assertTrue(followed.holds("input:2"))
+
     def edit(self, old, new):
         """Rewrite the log in place, its inode kept, with its first old bytes replaced by new."""
         data = Path(self.path).read_bytes()
@@ -188,7 +227,7 @@ class FollowedLogTests(unittest.TestCase):
         followed.read()
         self.edit(b'"id":"input:2"', b'"id":"input:9"')
         reading = self.assert_as_full_read(followed)
-        self.assertTrue(reading.restarted)
+        self.assertEqual(reading.restarted, "bytes")
         self.assertFalse(followed.holds("input:2"))
         self.assertTrue(followed.holds("input:9"))
         self.assertIsNotNone(reading.chain_break)
@@ -219,7 +258,7 @@ class FollowedLogTests(unittest.TestCase):
             except ResolveRefused:
                 self.refused_alike(followed)
                 continue
-            self.assertTrue(self.assert_as_full_read(followed).restarted)
+            self.assertEqual(self.assert_as_full_read(followed).restarted, "shorter")
 
     def test_a_replaced_file_is_read_whole_again(self):
         followed = FollowedEngineLog(self.path)
@@ -229,7 +268,7 @@ class FollowedLogTests(unittest.TestCase):
         LoggedEngine(other, approval=run_approval("DU0000002", starting_book=({}, 5.0)))
         os.replace(other, self.path)
         reading = self.assert_as_full_read(followed)
-        self.assertTrue(reading.restarted)
+        self.assertEqual(reading.restarted, "file")
         self.assertFalse(followed.holds("input:1"))
 
     def test_a_replaced_file_with_the_same_bytes_and_more_is_read_whole_again(self):
@@ -242,7 +281,7 @@ class FollowedLogTests(unittest.TestCase):
         os.remove(self.path)
         Path(self.path).write_bytes(grown)
         self.assertTrue(data and grown.startswith(data))
-        self.assertTrue(self.assert_as_full_read(followed).restarted)
+        self.assertEqual(self.assert_as_full_read(followed).restarted, "file")
 
     def test_a_replaced_unreadable_file_is_refused(self):
         followed = FollowedEngineLog(self.path)

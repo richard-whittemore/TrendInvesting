@@ -1,0 +1,127 @@
+"""engine_log.Follower: the shared reader of the engine's durable log, read again and again, gives read's answer
+and parses only the lines appended since its last read. Synthetic logs only."""
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from marketdata import engine_log
+
+AT = "2026-10-17T13:30:00Z"
+
+
+class Log:
+    """A durable log written as internal/journal writes one, each record's hash on the real chain."""
+
+    def __init__(self, path):
+        self.path = path
+        header = {"chain_algorithm": engine_log.LOG_CHAIN_ALGORITHM, "configuration_hash": "sha256:" + "1" * 64,
+                  "log_version": engine_log.LOG_VERSION, "strategy_version": "test/1.0.0"}
+        self.header = header
+        self.chain = engine_log.chain_seed(header)
+        self.sequence = 0
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(header, separators=(",", ":")) + "\n")
+
+    def group(self, input_id, decisions=0, committed=True):
+        """Append one input with its decisions, closed by its commit unless committed is false."""
+        lines, last = [], None
+        for k in range(decisions + 1):
+            self.sequence += 1
+            kind = engine_log.LOG_DECISION if k else engine_log.LOG_INPUT
+            raw = json.dumps({"n": self.sequence}, separators=(",", ":"))
+            envelope = {"id": input_id if not k else "{}:decision:{}".format(input_id, k), "type": "test.input",
+                        "envelope_version": 1, "schema_version": 1, "event_time": AT, "recorded_at": AT,
+                        "sequence": self.sequence, "source": "test", "strategy_version": self.header["strategy_version"],
+                        "configuration_hash": self.header["configuration_hash"],
+                        "payload_hash": hashlib.sha256(raw.encode()).hexdigest()}
+            self.chain = engine_log.chain_next(self.chain, kind, envelope, raw.encode())
+            last = "sha256:" + self.chain.hex()
+            head = json.dumps(envelope, separators=(",", ":"))
+            lines.append('{{"record":{{"sequence":{},"kind":"{}","envelope":{},"payload":{}}},"record_hash":"{}"}}}}\n'
+                         .format(self.sequence, kind, head[:-1], raw, last))
+        if committed:
+            lines.append(json.dumps({"commit": {"sequence": self.sequence, "record_hash": last}},
+                                    separators=(",", ":")) + "\n")
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write("".join(lines))
+
+
+def ids(groups):
+    return [g[0][2]["id"] for g in groups]
+
+
+class FollowerTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "engine.log")
+        self.log = Log(self.path)
+        self.parsed = []
+        parse = engine_log._json
+
+        def counted(path, n, raw):
+            self.parsed.append(n)
+            return parse(path, n, raw)
+        patcher = mock.patch.object(engine_log, "_json", counted)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_groups_read_since_each_read_add_up_to_reads_and_only_the_appended_lines_are_parsed(self):
+        follower = engine_log.Follower(self.path)
+        seen = []
+        first = follower.read()
+        self.assertEqual(first.restarted, "unread")
+        seen += first.groups
+        for n in range(1, 21):
+            self.log.group("input:{}".format(n), decisions=n % 3)
+            self.parsed.clear()
+            found = follower.read()
+            self.assertIsNone(found.restarted)
+            self.assertEqual(len(self.parsed), n % 3 + 2, "the input, its decisions and its commit")
+            seen += found.groups
+            whole = engine_log.read(self.path)
+            self.assertEqual(seen, whole.groups)
+            self.assertEqual((found.header, found.final_hash, found.chain_break),
+                             (whole.header, whole.final_hash, whole.chain_break))
+        self.assertIsNone(engine_log.read(self.path).chain_break)
+
+    def test_a_group_not_yet_committed_is_returned_once_it_is_committed(self):
+        follower = engine_log.Follower(self.path, keep=lambda group: group[0][2]["id"])
+        self.log.group("input:1")
+        self.assertEqual(follower.read().groups, ["input:1"])
+        self.log.group("input:2", committed=False)
+        self.assertEqual(follower.read().groups, [])
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"commit": {"sequence": self.log.sequence,
+                                           "record_hash": "sha256:" + self.log.chain.hex()}},
+                               separators=(",", ":")) + "\n")
+        found = follower.read()
+        self.assertIsNone(found.restarted)
+        self.assertEqual(found.groups, ["input:2"])
+
+    def test_changed_earlier_bytes_are_read_whole_again_and_a_refused_read_keeps_nothing(self):
+        follower = engine_log.Follower(self.path)
+        self.log.group("input:1")
+        self.log.group("input:2")
+        follower.read()
+        with open(self.path, "rb") as f:
+            data = f.read()
+        with open(self.path, "r+b") as f:
+            f.write(data.replace(b'"n":2', b'"n":9', 1))
+        with self.assertRaises(engine_log.LogUnreadable) as whole:
+            engine_log.read(self.path)
+        with self.assertRaises(engine_log.LogUnreadable) as caught:
+            follower.read()
+        self.assertEqual(str(caught.exception), str(whole.exception))
+        with open(self.path, "wb") as f:
+            f.write(data)
+        found = follower.read()
+        self.assertEqual(found.restarted, "unread")
+        self.assertEqual(ids(found.groups), ["input:1", "input:2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

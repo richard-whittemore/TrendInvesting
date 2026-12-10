@@ -2976,7 +2976,8 @@ def read_engine_log(path):
 # What FollowedEngineLog.read gives: the header's configuration hash and
 # strategy version, the engine's next sequence (as read_engine_log's), the
 # last commit's record hash and where the chain first breaks (as
-# engine_log.read's), and whether the log was read whole.
+# engine_log.read's), and why the log was read whole, or None
+# (engine_log.Appended's restarted).
 FollowedReading = namedtuple("FollowedReading", ("configuration_hash", "strategy_version", "next_sequence",
                                                  "final_hash", "chain_break", "restarted"))
 

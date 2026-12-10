@@ -3261,8 +3261,31 @@ class LoopTests(unittest.TestCase):
         loop.submit("market.session.closed", 1, {"n": 2}, SESSION_CLOSED, input_id="session:2")
         with self.assertLogs("ibkr", "INFO") as logged:
             loop.step()
-        self.assertTrue(any("read whole again" in line for line in logged.output), logged.output)
+        self.assertTrue(any("read whole again: it is another file" in line for line in logged.output), logged.output)
         self.assertEqual([e["id"] for e in self.engine.inputs()], ["session:1", "session:2"])
+
+    def test_an_input_the_followed_reading_holds_but_the_whole_read_does_not_is_read_again_before_it_is_sent(self):
+        # The log changed between the two reads: neither is taken alone, the
+        # loop reads again and sends only on a reading of the log as it is.
+        self.engine = LoggedEngine(self.engine_log, {})
+        loop = self.loop()
+        loop.start()
+        loop.submit("market.session.closed", 1, {"n": 1}, SESSION_CLOSED, input_id="session:1")
+        followed = loop._followed_log
+        held = iter([True])
+        holds = followed.holds
+        reads = []
+        read = followed.read
+
+        def counted():
+            reads.append(1)
+            return read()
+        with mock.patch.object(followed, "holds", lambda input_id: next(held, None) or holds(input_id)), \
+                mock.patch.object(followed, "read", counted):
+            loop.step()
+        self.assertEqual(len(reads), 2, "read again after the whole read did not hold it")
+        self.assertEqual([e["id"] for e in self.engine.inputs()], ["session:1"])
+        self.assertEqual(loop.outbox.load(), [])
 
     def test_a_dry_run_sends_nothing(self):
         self.engine = LoggedEngine(self.engine_log, {"session:1": []})
