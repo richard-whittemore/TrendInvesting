@@ -509,9 +509,12 @@ included; or `outcome=dropped` when a fresh run strikes an earlier run's
 batch off. A batch a stop left queued, its inputs still unsent, is taken up
 by the next start before anything is asked again, the input that awaited
 its reply at the stop included. Its queued and final lines then say
-`resumed=1`, and they count only the inputs that were still to send
-(`inputs=<remaining>`), since the total the batch was queued with is not
-kept. The probe passes such a batch when answered + struck = inputs; its
+`resumed=1`, and they count the inputs still to settle: those still in
+the outbox and those still staged (`inputs=<remaining>`), since the total
+the batch was queued with is not kept. A part a stop left in the outbox
+but not yet counted is in both, so `inputs=` can count that part twice; its
+second copies are struck off as already committed, so answered + struck =
+inputs still holds. The probe passes such a batch when answered + struck = inputs; its
 records can be judged by probing the start that queued it (that
 invocation's journal). The probe judges the latest batch by that line
 alone: delivered with its count adding up passes; waiting, dropped, or no
@@ -583,6 +586,7 @@ adapter/ibkr/relay.py ...`.
 | "cannot be matched to any run" (the adapter stops) | A log beside a stream folder cannot be read from its first records (whether or not a folder of the run's own name exists): it may be this resumed run's own first log, damaged | After a crash resume, restore the first run's log from the backup; never run a warm-up for the new name. If the log is an old run's, once its run has ended move the folder out of `streams/boost/` and its log out of the engine's log folder (beside the running log), keeping both as evidence in a folder outside both ([market data](market-data.md), "A crash resume") |
 | A warning: "stream folder ... skipped: its log's first records cannot be read, so it cannot be matched to any run" | The warning that comes with the stop in the row above | As that row |
 | "the delivery record ... cannot be read" | The `.delivered` file beside the pending file holds something the adapter did not write | Restore it from the backup as it was; never edit it |
+| "the staged batch ... cannot be read" | The `.delivered.staged` file, which holds the parts of a market-data batch still to go into the outbox, is missing, or is not the file the `.delivered` record names (its checksum or length differ). The parts already in the outbox go; nothing more of the batch is sent | Restore both files from the backup as they were; never edit either ([market data](market-data.md), "What can go wrong") |
 | IBKR error 326 | At startup, or after the 30-second grace following its own session close, another program holds this engine's client ID; the adapter stops and never picks another | Stop the other program. A transient 326 after its own close is retried as described under "Scheduled interruptions" |
 | Started in live mode | Refused until the limited-live gate | Use paper |
 | "no order the engine released explains" or "IBKR shows N unexplained open order(s) or execution(s)" | At start or after a reconnect IBKR shows an open order or a trade of today that no run of this engine released: one placed by hand or by another program, or by an earlier run no longer read. The link is not treated as matched; nothing is sent | Look at each in IBKR (the message lists them by order reference, client ID and order number). Cancel each unexplained open order that should not be there; reconcile each unexplained execution, which cannot be cancelled ([reconciliation](../runbooks/reconciliation.md), "Find the cause"). Reconcile before starting again ([paper trading](paper-trading.md), "What can go wrong") |

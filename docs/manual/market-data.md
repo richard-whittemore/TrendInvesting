@@ -1404,9 +1404,30 @@ every other input does ([re-delivery](redelivery.md)). So:
   if more than one part of it is left there, the rest moves to the staged
   file once (the log says `... moved from the outbox to its staged file`)
   and goes on in parts;
-- a fresh run that finds an earlier run's batch with parts still staged
-  drops that batch, as it drops one left in the outbox: a resume of that run
-  gets its files again behind a fresh snapshot.
+- a fresh run that finds an earlier run's last batch with parts still
+  staged drops that batch, whether or not a part of it is still in the
+  outbox (that part is then struck off unsent, as any earlier run's batch
+  left there is): a resume of that run gets its files again behind a fresh
+  snapshot.
+
+**Installing this build, and rolling it back.** The first build that sends
+in parts can be installed while an earlier build's batch is still being
+sent. On its first step it moves everything past the batch's oldest 200
+inputs out of the outbox into the staged file, in one rewrite of the
+outbox; this briefly needs about five times the outbox file's size in
+memory above what the adapter already holds (measured with synthetic
+entries: a 362 MB peak, about 220 MB above a 144 MB baseline, for a 45 MB,
+14,000-entry outbox; expect about 150 MB above the baseline for the IRA's
+30 MB one). The server has 4 GB, so this is headroom, not a limit. It is a one-way door: once this build has written a
+`.delivered` record with parts (`staged`), an earlier build refuses that
+record at start ("the delivery record ... cannot be read") and delivers
+nothing. A rollback therefore needs, with the adapter stopped: every part
+of the last batch already in the outbox and sent (the log's
+`outcome=delivered` line for it); the `.delivered` file copied aside as
+evidence; a record without the `staged` field written in its place, an
+owner's deliberate edit and the one exception to "never edit it"; and the
+`.delivered.staged` file moved aside. While parts are still staged, do not
+roll back: the earlier build cannot send them.
 
 **What you see.** In the adapter's log (`journalctl -u ti-adapter-boost`):
 `ibkr stream queued run=<TI_RUN> files=boost-<date>.jsonl inputs=<n>` when a

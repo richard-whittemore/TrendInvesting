@@ -83,7 +83,8 @@ A batch not delivered to its run is marked dropped: one a stop left queuing
 before its outbox write when a fresh run then started (nothing of it was
 recorded or sent), one whose entries a fresh run struck off the outbox
 unsent (loop.AdapterLoop._drain, through dropped), and one a fresh run finds
-with parts still staged and none in the outbox (deliver). Its files are not
+with parts still staged (deliver), whether or not a part of it is still in
+the outbox, which the loop then strikes off unsent. Its files are not
 delivered: if that run is resumed (a crash resumes the same run, ADR 0027,
 under its identity, stream_run),
 they are queued for it again behind a fresh snapshot, and any of their
@@ -357,6 +358,10 @@ class DeliveryRecord:
                 raise self._invalid("batch {} is not a batch as the adapter records one".format(n))
             if batch["state"] == QUEUING and n != len(record["batches"]):
                 raise self._invalid("batch {} is still queuing, but a later batch follows it".format(n))
+            # A new batch waits until every part of the one before it is in the outbox (see the module, "In
+            # parts"); a dropped batch's parts are never put there.
+            if batch["state"] == QUEUED and _remaining(batch) and n != len(record["batches"]):
+                raise self._invalid("batch {} still has parts staged, but a later batch follows it".format(n))
             for entry in batch["files"]:
                 if (not isinstance(entry, dict) or tuple(sorted(entry)) != FILE_FIELDS
                         or not isinstance(entry["name"], str) or not STREAM_FILE.fullmatch(entry["name"])
@@ -436,8 +441,9 @@ class DeliveryRecord:
 
 def _is_staged(staged):
     """Whether staged is a batch's staged field as the adapter records one (DeliveryRecord)."""
-    return (isinstance(staged, dict) and tuple(sorted(staged)) == STAGED_FIELDS and _is_count(staged["entries"])
-            and (staged["queued"] == 0 or _is_count(staged["queued"])) and staged["queued"] <= staged["entries"]
+    return (isinstance(staged, dict) and tuple(sorted(staged)) == STAGED_FIELDS
+            and type(staged["entries"]) is int and staged["entries"] > 0
+            and type(staged["queued"]) is int and 0 <= staged["queued"] <= staged["entries"]
             and isinstance(staged["sha256"], str) and SHA256.fullmatch(staged["sha256"]) is not None)
 
 
@@ -486,22 +492,33 @@ class StagedBatch:
 
     def read(self, staged, start, count):
         """The entries start .. start+count-1 of the staged file staged names (fewer at its end)."""
-        digest, lines, part = hashlib.sha256(), 0, []
+        return self._scan(staged, lambda n: start <= n < start + count, lambda entry: entry)
+
+    def ids(self, staged):
+        """The input ID of every entry of the staged file staged names, in order, holding only the IDs."""
+        return self._scan(staged, lambda n: True, lambda entry: entry["id"])
+
+    def _scan(self, staged, wanted, keep):
+        """keep(entry) for each entry whose line number (from 0) is wanted, in one pass that checks the whole file."""
+        digest, lines, out = hashlib.sha256(), 0, []
         try:
             with open(self.path, "rb") as f:
                 for line in f:
                     digest.update(line)
-                    if start <= lines < start + count:
+                    if wanted(lines):
                         try:
-                            part.append(json.loads(line.decode("utf-8")))
+                            entry = json.loads(line.decode("utf-8"))
                         except ValueError:
                             raise self._invalid("line {} is not JSON".format(lines + 1)) from None
+                        if not isinstance(entry, dict) or not _is_text(entry.get("id")):
+                            raise self._invalid("line {} is not an outbox entry".format(lines + 1))
+                        out.append(keep(entry))
                     lines += 1
         except FileNotFoundError:
             raise self._invalid("it does not exist") from None
         if digest.hexdigest() != staged["sha256"] or lines != staged["entries"]:
             raise self._invalid("it is not the file of {} entries the delivery record names".format(staged["entries"]))
-        return part
+        return out
 
     def _invalid(self, why):
         return DeliveryRecordInvalid(
@@ -772,10 +789,12 @@ class Deliverer:
                      batches[-1]["run"], _remaining(batches[-1]), self.run)
             self.dropped(batches[-1]["run"])
             batches = self.record.load()
-        outbox = self._outbox.load()
-        if any("envelope" in e for e in outbox):
+        # Only whether a stream entry is there is kept: the outbox an earlier
+        # adapter left whole is parsed again below, so this copy goes first.
+        sending = any("envelope" in e for e in self._outbox.load())
+        if sending:
             if batches and batches[-1]["state"] == QUEUED and "staged" not in batches[-1]:
-                self._stage_rest(batches[-1], outbox)
+                self._stage_rest(batches[-1])
             self.resume()
             return  # a batch is still being sent: the next waits behind it
         delivered = [f["name"] for b in batches if b["run"] == self.run and b["state"] != DROPPED
@@ -832,6 +851,7 @@ class Deliverer:
         write is made.
         """
         self.resume()
+        self._finish_move(batch)
         if any(_entry_run(e) is not None for e in self._outbox.load()):
             return  # a part is still being sent
         staged = batch["staged"]
@@ -846,7 +866,34 @@ class Deliverer:
             t["ids"].update(e["id"] for e in part)
             t["more"] = queued < staged["entries"]
 
-    def _stage_rest(self, batch, outbox):
+    def _finish_move(self, batch):
+        """Strike off the outbox the entries a stop left both there and in a staged rest (_stage_rest).
+
+        A staged rest is one with none of it queued whose first entry is not
+        the batch's own head (its account snapshot, broker snapshot or
+        reconciliation, which a batch staged whole begins with). strike_all
+        removes every moved entry or none, so its first entry still in the
+        outbox means the strike was not made: every staged ID the outbox
+        holds is struck off then, in one write under the outbox's lock, and
+        goes from the staged file in its parts.
+        """
+        staged = batch["staged"]
+        if staged["queued"] != 0:
+            return
+        first = self.staged.read(staged, 0, 1)[0]
+        head = {batch["snapshot"], _derived(batch["snapshot"], ACCOUNT_SNAPSHOT_TYPE),
+                _derived(batch["snapshot"], RECONCILIATION_TYPE)}
+        if first["id"] in head:
+            return
+        held = {e["id"] for e in self._outbox.load()}
+        if first["id"] not in held:
+            return
+        moved = [i for i in self.staged.ids(staged) if i in held]
+        self._outbox.strike_all(moved)
+        log.info("ibkr stream batch files=%s: %d of its inputs a stop left in the outbox and its staged file struck "
+                 "off the outbox, to go a part at a time", ",".join(f["name"] for f in batch["files"]), len(moved))
+
+    def _stage_rest(self, batch):
         """Move the rest beyond one part of a batch an earlier adapter put in the outbox whole into a staged file.
 
         Only for this run's last batch, QUEUED with no staged file, when the
@@ -856,19 +903,22 @@ class Deliverer:
         text as the outbox holds it (Outbox.load_texts), into the staged
         file, which the record then names, and only then struck off the
         outbox in one write. A stop before the record names it leaves the
-        batch as it was; a stop after, and before the strike, leaves the
-        rest both in the outbox and staged: it is sent from the outbox, and
-        put again from the staged file only once the outbox has none of it,
-        when every entry is committed and struck off unsent (_next_part).
+        batch as it was, and the move is made again; a stop after, and
+        before the strike, leaves the rest both in the outbox and staged,
+        and the next step strikes it off before anything more is sent
+        (_finish_move). Only each moved entry's ID and text are kept.
         """
         if batch["run"] != self.run:
             return
-        mine = [(e, t) for e, t in self._outbox.load_texts() if _entry_run(e) == batch["run"]]
+        texts = self._outbox.load_texts()
+        mine = [(e["id"], t) for e, t in texts if _entry_run(e) == batch["run"]]
+        del texts
         rest = mine[CHUNK_ENTRIES:]
+        del mine
         if not rest or any("\n" in t or "\r" in t for _, t in rest):
             return
         self.record.restage(self.staged.write(t for _, t in rest))
-        self._outbox.strike_all([e["id"] for e, _ in rest])
+        self._outbox.strike_all([i for i, _ in rest])
         log.info("ibkr stream batch files=%s: %d of its inputs moved from the outbox to its staged file, to go a "
                  "part at a time", ",".join(f["name"] for f in batch["files"]), len(rest))
 
@@ -878,10 +928,13 @@ class Deliverer:
         Called at start (loop.AdapterLoop.start), before the input a stop
         left awaiting its reply is asked for again, so that input is counted
         too, even when it is the batch's last; and from deliver(). The batch's
-        lines then say resumed=1 and count only the remaining inputs, its
-        entries still in the outbox: the total it was queued with is not
-        recorded there, and the start that queued it judged the inputs before
-        the stop.
+        lines then say resumed=1 and count the inputs still to settle: its
+        entries still in the outbox and those still staged. A part a stop left
+        written and uncounted is in both, so it is counted twice, and its
+        second copies are struck off as committed: answered plus struck is
+        still the count stated. The total it was queued with is not
+        recorded, and the start that queued it judged the inputs before the
+        stop.
         """
         if self._tracking is not None:
             return
