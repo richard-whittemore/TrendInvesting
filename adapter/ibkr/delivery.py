@@ -927,7 +927,8 @@ class Deliverer:
 
         Called at start (loop.AdapterLoop.start), before the input a stop
         left awaiting its reply is asked for again, so that input is counted
-        too, even when it is the batch's last; and from deliver(). The batch's
+        too, even when it is the batch's last; and from deliver(). A move to
+        parts a stop left half made is finished first (_finish_move). The batch's
         lines then say resumed=1 and count the inputs still to settle: its
         entries still in the outbox and those still staged. A part a stop left
         written and uncounted is in both, so it is counted twice, and its
@@ -942,6 +943,10 @@ class Deliverer:
         last = batches[-1] if batches else None
         if last is None or last["state"] != QUEUED or last["run"] != self.run:
             return
+        if _remaining(last):
+            # A move a stop left half made holds its entries both in the
+            # outbox and staged: finished first, each is counted once.
+            self._finish_move(last)
         ids = [e["id"] for e in self._outbox.load() if _entry_run(e) == self.run]
         if ids or _remaining(last):
             self._track([f["name"] for f in last["files"]], ids, resumed=True, inputs=len(ids) + _remaining(last),

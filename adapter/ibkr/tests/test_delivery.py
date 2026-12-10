@@ -1883,12 +1883,29 @@ class DeliveryTests(unittest.TestCase):
                         self.settle(first)
                     first.close()
                     sizes = self.outbox_writes()
-                    restarted = self.loop()
-                    restarted.start()
-                    self.settle(restarted)
+                    with self.assertLogs("ibkr", level="INFO") as logs:
+                        restarted = self.loop()
+                        restarted.start()
+                        self.settle(restarted)
                 self.assert_each_once_in_order(written)
                 self.assertLessEqual(len([n for n in sizes if n > 5]), 3,
                                      "the move is finished at once, not sent from the whole outbox: " + str(sizes))
+                # The same-day probe's contract (probe.py): one queued line and
+                # one outcome line, each counting the inputs still to settle at
+                # the stop once: the batch's own, less the two the earlier build
+                # answered and the one it left awaiting its reply, which the
+                # stopped start asked for again.
+                import re
+                queued = [line for line in logs.output if "ibkr stream queued" in line]
+                outcome = [line for line in logs.output if "outcome=" in line]
+                self.assertEqual(len(queued), 1, queued)
+                self.assertEqual(len(outcome), 1, outcome)
+                counts = {k: int(v) for k, v in re.findall(r" (inputs|answered|struck)=(\d+)", outcome[0])}
+                left = len(FIRST) + 24 + 1 - 3
+                self.assertEqual(counts["inputs"], left, outcome[0])
+                self.assertEqual(counts["answered"] + counts["struck"], counts["inputs"], outcome[0])
+                self.assertIn("outcome=delivered", outcome[0])
+                self.assertTrue(queued[0].endswith(" inputs={} resumed=1".format(left)), queued[0])
 
     def test_a_small_batch_an_earlier_build_left_in_the_outbox_goes_on_as_it_is(self):
         import delivery
