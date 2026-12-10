@@ -501,18 +501,25 @@ Lightsail VM (Ubuntu, 4 GB plan, $24/month since 2026-12-10, US East)
     balance or a short position.
   - **For Boost.** At 98% (latch off) there is no debit, so no IMD is
     possible. At 147% (latch on, a debit of about 47% of equity) a
-    deficiency needs SPY to fall roughly 55% from the boost buy's price, at
-    a maintenance rate of 25–30% (IBKR's house rate for SPY is still to be
-    confirmed, #331). A restriction would stop the boost buy, which
+    deficiency needs SPY to fall about 54–57% from the boost buy's price
+    (57.4% at a 25% maintenance rate, 54.3% at 30%; IBKR's house rate for
+    SPY is still to be confirmed, #331), and an IMD is measured only at a
+    transaction; long before such a fall the urgent alarm sells back to 98%
+    and IBKR's own liquidation would act. A restriction would stop the boost buy, which
     increases a debit balance, but not sales or holding at 98%: the same
     cost the plan accepted under the legacy rule (Boost makes no boost buy
-    while it lasts). The guard is the Excess Liquidity alarm above; the
-    response to any IMD call is to meet it within the five business days,
-    by a deposit or a sale back to 98% (margin-warning runbook), so a
-    restriction never starts.
+    while it lasts). The guard is the Excess Liquidity alarm above. The
+    response to any IMD call (margin-warning runbook): first check Excess
+    Liquidity and the call's status at IBKR, since closing trades count and
+    the urgent alarm's sale back to 98% or Boost's 5-day exit may already
+    have met it; otherwise act the same day (IBKR asks for promptly, ideally
+    within 3 business days; five is the limit, and a deposit takes days to
+    arrive), by a deposit or a hand sale back to 98% (which ends the run, so
+    the fresh run's approval states the book), so a restriction never
+    starts.
   - The Traditional IRA is a Cash account today (owner, Client Portal,
     2026-11-29; #742), so these standards do not apply to it. If it becomes
-    a margin IRA (D5), it still never borrows, so it carries no debit and
+    a margin IRA (D5's decision, not yet carried out), it still never borrows, so it carries no debit and
     cannot have an IMD; whether IBKR counts it among the client's Reg T
     margin accounts for the across-accounts tally is to confirm (#331).
 - **Legacy pattern-day-trader rule (retired for the joint account
@@ -590,7 +597,8 @@ Lightsail VM (Ubuntu, 4 GB plan, $24/month since 2026-12-10, US East)
 | Commissions | Pro (every account, since Lite has no API access; D5 revised 2026-10-16): ~$28 for Boost; for an IRA, the $100–200 a year estimate (assumed order counts) is superseded by the measured combination backtests below, about $350–490 a year on a $30k start. Fee model: IBKR Pro Fixed, $0.005 a share, at least $1 and at most 1% of the order's value (ADR 0013's model). So the commission is min(max($1, $0.005 × shares), 1% × order value): at least $1, plus $0.005 a share for every share above 200 (a 300-share order costs $1.50), unless the 1% cap is lower, which happens when the order's value is under $100 for 200 shares or fewer and under $150 for a 300-share order (300 shares at $0.25 are a $75 order and cost $0.75); a cheap stock or a bond-fund purchase can pass 200 shares. Measured at a $30k start in the combination backtests (`docs/research/commissions-30k-2026-10.md`): the average fee is $1.49 (FU, 1999-2015), $1.03 (FU, 2016-2026-06), $1.36 (F, 1999-2015) and $1.03 (F, 2016-2026-06) per order; the fee totals imply $8,257 (FU) and $6,975 (F) over 17 years (about $486 and $410 a year) and $3,896 (FU) and $3,658 (F) over 10.5 years (about $371 and $348 a year) on a $30k start, growing with the account. Scope: those are single-account backtests of the combination (one $30k account); an IRA running only the momentum sleeve could cost less, so use the measured figure for a combination IRA until paper trading shows otherwise. The planner's per-order fee allowance is $2.00, the configured value pending paper trading (above every observed average, below the $2.50 that 500 shares would cost before the 1% cap, which lowers it for a cheap stock: 500 shares at $0.25 cost $1.25). The earlier ~$28 and $100–200 figures were estimates from assumed order counts, not measured |
 
 **Decision D5** (revised 2026-10-16; section 10): **IBKR Pro for every
-account**, since Lite has no API access, and margin IRAs. The original
+account**, since Lite has no API access, and margin IRAs (decided, not yet
+carried out for the Traditional IRA: see section 10, D5). The original
 questions, kept for the record (answers in #331):
 - that Lite is allowed on both IRAs and on a joint margin account;
 - what the API's daily bars cost on Lite;
@@ -647,7 +655,11 @@ Claude reviewer stands in for it on docs-only and config-only PRs while it is ra
   purchases, so a rebalance's buys would wait for its sales to settle (and
   a buy paid with unsettled proceeds, then sold before they settle, is the
   free-riding violation that brings a 90-day restriction). The
-  planner's cash rule is therefore `total-cash` for the IRAs. Still to
+  planner's cash rule is therefore `total-cash` for the IRAs. **As found
+  on 2026-11-29 the Traditional IRA is a Cash account** (#742): the switch
+  to IRA Margin is the owner's pending step, being made in Client Portal
+  (recorded by #744). Until it is done, a cash account's settled-cash
+  limits apply to it. Still to
   confirm with IBKR (#331): SPY's house margin, whether the joint account's
   paper account mirrors its move to the intraday margin standards, and that
   each IRA's paper account is the same type. The joint account's

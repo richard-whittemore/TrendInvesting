@@ -104,7 +104,8 @@ IRA Gateway. Provisioning installs that instance disabled; the owner starts it.
 The server deliberately has no swap: `ti-secrets` and `ti-unlock` refuse
 while any swap is on ([ADR 0028](../adr/0028-server-secrets-rest-encrypted-and-are-unlocked-into-memory.md), no plain
 text on the disk). Memory pressure is met by the heap cap and the memory
-sampler, which decides whether an upgrade is needed.
+sampler. The 2 GB plan proved too small even so, and the server was
+upgraded to 4 GB on 2026-12-10 ("Memory", below).
 
 ## Users
 
@@ -126,7 +127,7 @@ Times below are New York time unless marked UTC (the memory timer uses UTC).
 | `ti-gateway.service` | IB Gateway under IBC, logged in to IBKR | Starts at boot (enabled). Restarts itself 30 seconds after IBC exits (for example when the weekly phone approval times out), except when the login file is empty or malformed, or after 3 login attempts of any kind within 24 hours ("The Gateway is logged out"). IBC restarts the Gateway nightly at 11:45 PM and logs in again from cold every Sunday at 09:00 (`/etc/trend-investing/gateway.env`) | Installed; not yet run against a real IBKR login |
 | `ti-gateway-heal@.service` | Root-owned, bounded Gateway link recovery | Adapter OnFailure hook; once per incident, no more than once in two hours; waits for the same unattended login as nightly and Sunday restarts, then starts only its own adapter; if IBKR ever requires phone approval, login times out and the existing page stands | Install with the owner's yes; see Gateway healer below |
 | `ti-data.timer` and `ti-data.service` | The daily data job: records the day's market data from Massive and writes the Boost engine's input ([market data](market-data.md), "The daily data job") | Monday to Friday at 06:05, 07:05 and 08:05, for the previous session: Massive's free plan serves a session's prices only the next morning, and the adapter's morning reading stands for the session's close only with the Flex reader's executions proof, else the session is withheld ([market data](market-data.md), "The free plan's timing"; [reconciliation](reconciliation.md), "The executions proof"). A 403 at the first two firings is a quiet wait; one that persists at 08:05 fails the unit and pages you ("The free plan's timing" in [market data](market-data.md)). A firing missed while the server was off runs when it starts again. A run is stopped after an hour | Built and installed by `provision.sh services` when `dist/ti-data` is beside `deploy/`. Until the Boost engine has been started once (no `run.env` and no run log in its folder) a firing waits quietly and succeeds; it refuses, and the unit fails, for a real fault, including a `run.env` lost after a run (a run log or a run stream folder is the sign) ("The reporter before the first run", below) |
-| `ti-engine@boost.service` (and `@trad-ira`, `@roth-ira`) | One engine per account ([engine](engine.md)) | **Never by itself.** Not started at boot, never restarted by systemd (`Restart=no`): every start is yours ([restart](restart.md)) | Boost in dry-run. `@trad-ira` starts in dry-run once you name its account and birth month ([momentum](momentum.md), "Starting the Traditional IRA's engine in dry-run"); `@roth-ira` has its configuration and starts in dry-run once you name its account and birth month |
+| `ti-engine@boost.service` (and `@trad-ira`, `@roth-ira`) | One engine per account ([engine](engine.md)) | **Never by itself.** Not started at boot, never restarted by systemd (`Restart=no`): every start is yours ([restart](restart.md)) | Boost on IBKR paper trading since 2026-11-20; `@trad-ira` on paper trading since 2026-11-30 ([momentum](momentum.md)); `@roth-ira` has its configuration and starts in dry-run once you name its account and birth month |
 | `ti-reporter@boost.timer` and `ti-reporter@boost.service` | The reporter: alerts and the daily summary ([alerts and dashboard](alerts-and-dashboard.md)). One instance per account; Boost's and both IRA reporter timers are enabled | **Every 5 minutes, around the clock, seven days a week**, so an alert reaches you within 5 minutes, overnight and at weekends too. A firing missed while the server was down runs at boot. A run is stopped after 4 minutes | Built and installed by `provision.sh services`. It reads the log named by the Boost engine's `run.env` at every firing, until the engine has been started once it logs that it is waiting for the account's first run, skips only the reading of the log, and otherwise runs as usual ("The reporter before the first run", below); it fails, with a message, until the `secrets.env` entries below are filled in |
 | `ti-memory.timer` | Triggers the memory sampler ([Measuring the server](#measuring-the-server)) | Every five minutes in UTC; the sampler appends only within the selected week | Installed; the owner enables it for the measurement week |
 | `ti-memory.service` | Records server total memory, unit counters and installed schedules | On each memory timer firing or a manual start; stopped after two minutes | Requires `memory.env`; failed samples page once and a good run resolves the episode |
@@ -687,15 +688,19 @@ nightly or owner-run restart. The rule is
 
 ## Backups
 
-Plan section 7 says the logs and journals are "copied off it nightly" and
-the server has automatic snapshots. **Not built yet**: nothing in `deploy/`
-copies anything off the server or takes a snapshot. The only backup today is
-Lightsail's automatic snapshot, which is on for the server (you turned it on
-for the 4 GB instance on 2026-12-10; it does not carry over to a new instance,
-so turn it on again after any move). Where another chapter says "restore it from the
-backup" (for a recording or a data file), that is what it means today. The
-gap is tracked in the open issue on server secrets per unit, IBC trusted
-IPs, UMask and backups.
+**Automatic Lightsail snapshots are on**: one a day, kept by Lightsail. They
+are set in the Lightsail console, not by anything in `deploy/`, and they do
+not carry over to a new instance, so turn them on again after any move
+("Moving the server to a bigger plan", below). A snapshot can be up to a day
+old, and restoring one brings the server back as if after a power cut at the
+moment it was taken: every engine's next start is a fresh run you approve
+([restart](restart.md)), and anything recorded since the snapshot is gone.
+Where another chapter says "restore it from the backup" (for a recording or
+a data file), that is what it means today.
+
+**Not built yet**: the nightly copy of the logs and journals off the server
+that plan section 7 describes. The gap is tracked in the open issue on server
+secrets per unit, IBC trusted IPs, UMask and backups.
 
 ## Memory
 
@@ -762,17 +767,28 @@ Lightsail cannot resize an instance in place: you move to a bigger plan by
 making a new instance from a snapshot of the old one. You did this on
 2026-12-10, from 2 GB to 4 GB. The steps, in order:
 
-1. **Stop everything, the order mattering.** First the adapters
-   (`sudo systemctl stop ti-adapter-boost ti-adapter@trad-ira`), then the
-   engines (`sudo systemctl stop ti-engine@boost ti-engine@trad-ira`), then
-   the dashboard, both Gateways and every `ti-*` timer. **A clean engine stop
+1. **Stop everything, the order mattering.** Open a maintenance window first
+   (`sudo ti-maintenance start 30m`, the longest allowed: [alerts and
+   dashboard](alerts-and-dashboard.md), "Maintenance windows"), so the units
+   you stop do not page. Once the instance itself is stopped nothing pings
+   the outside heartbeat, so expect Healthchecks to page you after about 20
+   minutes, and expect other pages too if the move outlasts the window.
+   First the adapters (`sudo systemctl stop ti-adapter-boost ti-adapter@trad-ira`).
+   **If an adapter's stop fails, stop there and read its journal**
+   (`journalctl -u ti-adapter-boost` or `journalctl -u ti-adapter@trad-ira`)
+   before stopping any engine. Then the engines
+   (`sudo systemctl stop ti-engine@boost ti-engine@trad-ira`), then the
+   dashboard, both Gateways and every `ti-*` timer. **A clean engine stop
    ends its run**: the engine writes its journal's end, and its next start is
    a fresh run, not a resume. So after the move each account needs a fresh
    run with your approval (`operator approve`, a new `TI_RUN` and `TI_AS_OF`
    in `run.env`: [restart](restart.md)) and a new warm-up before its adapter
-   starts. **Do the move early enough to start the fresh runs before the
-   21:00 UTC close**: an account whose run starts after the close has no
-   reading of that close, and the next morning's session is withheld
+   starts. **Finish before the close**, 16:00 New York: 21:00 UTC in winter,
+   20:00 UTC in summer, 13:00 New York on an early close ([paper
+   trading](paper-trading.md), "A paper day"). By then each account's engine
+   must be started, its warm-up delivered, and its adapter running with its
+   first reconciliation recorded. An account that misses this has no reading
+   of that close, and the next morning's session is withheld
    (`stale-account-snapshot`; [first paper order](../runbooks/first-paper-order.md),
    D15).
 2. **In the Lightsail console:** stop the instance, take a snapshot of it,
@@ -780,14 +796,19 @@ making a new instance from a snapshot of the old one. You did this on
    same Region.
 3. **Check the new server's identity before you trust it.** A new instance
    made from a snapshot has new SSH host keys, so `ssh` warns that the host
-   key changed. Do not just accept it. Over Tailscale, read the key the new
-   server offers (`ssh-keyscan` of its Tailscale address, then
-   `ssh-keygen -lf` of that output) and, where possible, compare it with the
-   fingerprint the server itself reports, `ssh-keygen -lf
-   /etc/ssh/ssh_host_ed25519_key.pub` run on the server. Only when they
-   match, drop the old saved key with `ssh-keygen -R trend-investing-1` and
-   connect again. Lightsail's browser SSH does not work on this server, so
-   do this from your own terminal.
+   key changed. That is expected: over Tailscale the machine you reach is
+   already proven by its Tailscale node key, which the snapshot carried
+   over. Still, before trusting the new SSH key, read the fingerprint it
+   offers over the Tailscale address (`ssh-keyscan` of that address, piped
+   to `ssh-keygen -lf -`) and compare it with the one `ssh` shows. If
+   available (the AWS CLI logged in on your Mac), `aws lightsail
+   get-instance-access-details` gives the instance's host keys from AWS
+   itself, a second source to compare with. Then remove every saved entry
+   for the old key, under each name you reach the server by:
+   `ssh-keygen -R trend-investing-1`, `ssh-keygen -R` with its Tailscale
+   address, and `ssh-keygen -R` with its `.ts.net` name; then connect again.
+   Lightsail's browser SSH does not work on this server, so do this from
+   your own terminal.
 4. **Delete the firewall rules Lightsail adds** to the new instance (HTTP on
    port 80 and SSH on port 22, in its Networking tab). The server is reached
    only over Tailscale, and the old instance had no Lightsail firewall rules
@@ -796,15 +817,23 @@ making a new instance from a snapshot of the old one. You did this on
    over from the old one.
 6. **Unlock the secrets** from a real terminal, since it asks for your
    passphrase: `ssh -t ubuntu@trend-investing-1 sudo ti-unlock` ("Unlocking
-   the secrets after a boot"). The server keeps its Tailscale name,
-   `trend-investing-1`.
-7. **Start everything again:** both Gateways (approve the phone prompt), then
-   each engine as a fresh run you approved, its warm-up, its adapter (for the
-   Traditional IRA, the same-day probe after it), the dashboard and the
-   timers ("What you start by hand"). Check each account's reconciliation
-   matched (`journal-query`, or the daily summary).
+   the secrets after a boot"). `ti-unlock` itself starts the joint Gateway
+   (`ti-gateway`), which sends its phone prompt: approve it. The server keeps
+   its Tailscale name, `trend-investing-1`.
+7. **Start everything else:** the IRA's Gateway by hand
+   (`sudo systemctl start ti-gateway@trad-ira`, and approve its prompt),
+   then each engine as a fresh run you approved, its warm-up, its adapter
+   (for the Traditional IRA, the same-day probe after it), the dashboard and
+   the timers ("What you start by hand"). Check each account's
+   reconciliation matched (`journal-query`, or the daily summary), and end
+   the maintenance window if it is still open (`sudo ti-maintenance end`).
 8. **Keep the old instance stopped for about a week** as the way back, then
    delete it and its snapshot. A stopped instance still costs money.
+   **Never start the old instance while the new one exists**: it is a clone,
+   with the same Tailscale identity and the same IBKR logins, so the two
+   would fight over both. To go back, stop the new one first, and know that
+   anything recorded since the move (journals, ledgers, recordings) exists
+   only on the new one.
 
 ## Measuring the server
 
@@ -1960,7 +1989,7 @@ stop, not after two sessions of silence.
 | The disk fills | An engine that cannot write its log stops deciding and releases nothing more (ADR 0027); the data job writes nothing; the reporter cannot save its state | Free space, then resume or start as `docs/runbooks/durable-log.md` says |
 | The server's clock drifts behind IBKR's | The engine counts the account reading as stale and blocks every sell (`stale-broker-snapshot`); the sale back to 98% is withheld and you are alerted to that. The reporter's own clock check pages you first, within 10 minutes of the drift ("The server's clock failed its check") | Run the clock check ("The clock", above); fix the time syncing (or, on the Mac mini, the Mac's automatic date and time), then wait for the next close |
 | `provision.sh services` is run again after paper edits | The repository's dry-run `.env` files come back, so `TI_MODE` says `dry-run` and the paper engine refuses to start. Every `.config` already on the server is kept (the shipped one is put beside it as `.config.example`), and so is the adapter's `boost.json` | Set `TI_MODE` again |
-| A disk is lost | Only a Lightsail snapshot, if any, can restore it | `docs/runbooks/durable-log.md`, "A log that cannot be read" |
+| A disk is lost | Only Lightsail's automatic snapshot can restore it: daily, so up to a day old ("Backups") | `docs/runbooks/durable-log.md`, "A log that cannot be read" |
 
 ## What is pinned
 

@@ -92,14 +92,26 @@ lowers Excess Liquidity during the day, the account's maintenance margin is
 more than its equity, the largest such shortfall that day is an intraday
 margin deficiency, and IBKR sends a call for it the next business day. At
 98% SPY there is no borrowing and no call is possible. At 147% a call
-would need SPY to fall roughly 55% from the boost buy's price, so it is
-very unlikely; the margin-cushion alarm above warns long before that.
+would need SPY to fall about 54–57% from the boost buy's price (57.4% at a
+25% maintenance rate, 54.3% at 30%), and an IMD is measured only at a
+transaction. Long before such a fall the urgent alarm sells back to 98%,
+and IBKR's own liquidation would act, so a call is very unlikely.
 
-**What you do when a call arrives:** meet it **within five business days**,
-either by depositing at least the amount called, or by selling SPY back to
-98% (stop the adapter, then the engine, first: "Selling by hand safely", as
-under "A warning"). Excess Liquidity rising by the amount, from the end of
-the day of the call's shortfall to the end of a later day, also meets it.
+**What you do when a call arrives:**
+
+1. **Check first, at IBKR:** the account's Excess Liquidity and the call's
+   status. Closing trades count toward meeting it, so the urgent alarm's
+   sale back to 98%, or Boost's own 5-day exit, may already have met it.
+2. **If it is not met, act the same day.** IBKR asks for a call to be met
+   promptly, ideally within 3 business days; five is the limit, and a
+   deposit takes days to arrive.
+3. **Then deposit at least the amount called, or sell SPY back to 98% by
+   hand**, following "Selling by hand safely" (stop the adapter, then the
+   engine, first, as under "A warning"). A hand sale ends the run: the
+   engine's next start is a fresh run whose approval states the book as it
+   now is ([restart](../manual/restart.md)). Excess Liquidity rising by the
+   amount, from the end of the day of the call's shortfall to the end of a
+   later day, also meets it.
 
 **Why it matters.** Calls not met within five business days, once IBKR
 judges it a practice (from the fourth, counted across all your Reg T margin
