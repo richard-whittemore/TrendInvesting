@@ -61,7 +61,7 @@ apply either way. Edit the file when
 IBKR's pattern changes and restart the adapter to load it; see
 `docs/manual/ibkr-adapter.md`, "Scheduled interruptions and stopping during a wait".
 
-1. **[OWNER] Create the Lightsail instance.** Ubuntu 24.04 LTS, x86_64 (not ARM: IBKR ships the Gateway for Linux x64 only), US East, the 2 GB plan (plan.md section 8), with your SSH key. Enable snapshots. This is a purchase; agents do not make it.
+1. **[OWNER] Create the Lightsail instance.** Ubuntu 24.04 LTS, x86_64 (not ARM: IBKR ships the Gateway for Linux x64 only), US East (Ohio), the 4 GB plan (plan.md section 8; the 2 GB plan ran out of memory with two Gateways), with your SSH key. Turn on automatic snapshots. This is a purchase; agents do not make it.
 2. **[OWNER] Create the Tailscale account** and install Tailscale on your phone and laptop.
 3. SSH in as `ubuntu` over the public address and fetch the repository (read-only checkout is enough): `git clone https://github.com/richard-whittemore/TrendInvesting.git`.
 4. Run the first three stages. Each is safe to repeat:
