@@ -80,18 +80,33 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    it not to, engage the kill switch or stop the
    engine.
 
-## Day trades (legacy pattern-day-trader rule)
+## An intraday margin call (IMD)
 
-Until IBKR confirms which regime applies (plan.md section 5, D5), count day
-trades by hand: a buy and a sell of SPY in the same session is one. Boost's
-normal round trip is not a day trade; an emergency same-day sell after a
-morning buy is. Keep to at most three in five sessions. **A risk-reducing
-sale always goes, even as a fourth day trade**: the urgent sale back to
-98% and a halt-driven sale are never held back for the count. A
-pattern-day-trader restriction limits new buying, not closing sales, so its
-cost is that Boost stops buying while it lasts. To count:
-`journal-query fills -account <account> -from <five sessions ago>` and look
-for a buy and a sell on one date. The program has no day-trade counter yet.
+Since 2026-12-10 IBKR applies FINRA's intraday margin standards to the joint
+account, not the pattern-day-trader rule (plan.md section 5, D5). **Day
+trades are no longer counted**, and the $25,000 minimum no longer applies;
+Reg T's $2,000 minimum still applies to trades on margin.
+
+**What a call is.** If, at or just after a trade (or a withdrawal) that
+lowers Excess Liquidity during the day, the account's maintenance margin is
+more than its equity, the largest such shortfall that day is an intraday
+margin deficiency, and IBKR sends a call for it the next business day. At
+98% SPY there is no borrowing and no call is possible. At 147% a call
+would need SPY to fall roughly 55% from the boost buy's price, so it is
+very unlikely; the margin-cushion alarm above warns long before that.
+
+**What you do when a call arrives:** meet it **within five business days**,
+either by depositing at least the amount called, or by selling SPY back to
+98% (stop the adapter, then the engine, first: "Selling by hand safely", as
+under "A warning"). Excess Liquidity rising by the amount, from the end of
+the day of the call's shortfall to the end of a later day, also meets it.
+
+**Why it matters.** Calls not met within five business days, once IBKR
+judges it a practice (from the fourth, counted across all your Reg T margin
+accounts; a call up to the lesser of 5% of equity or $1,000 does not count),
+restrict those accounts for 90 calendar days, or until met, from creating or
+increasing a debit balance or a short position. For Boost that means no
+boost buy while it lasts; sales and holding at 98% are unaffected.
 
 ## Before live money
 

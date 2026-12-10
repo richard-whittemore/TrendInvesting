@@ -64,8 +64,9 @@ failed sync stops installation.
 ## What it is and why
 
 One virtual machine at AWS Lightsail: Ubuntu 24.04 LTS, x86_64 (IBKR ships
-IB Gateway for Linux x64 only), US East, the 2 GB plan (plan sections 3 and
-8). Everything that trades runs on it: a joint IB Gateway for Boost and a separate paper Gateway for the
+IB Gateway for Linux x64 only), US East (Ohio), the 4 GB plan: $24 a month,
+2 vCPUs and an 80 GB SSD (plan sections 3 and 8). It was the 2 GB plan until
+2026-12-10, when you moved it ("Moving the server to a bigger plan", below). Everything that trades runs on it: a joint IB Gateway for Boost and a separate paper Gateway for the
 Traditional IRA, the market-data step, one engine and one IBKR adapter per account
 (the Roth remains on hold), the reporter and the dashboard. It is reachable only over
 Tailscale, your private network: the firewall refuses everything else. The
@@ -86,7 +87,8 @@ start expect an IBKR Mobile prompt). `services` copies the repository's engine
 already there (see the caution under the file table). Then check, as the owner: the Gateway log shows `Login has completed`, and `sudo grep -E '^(AcceptIncomingConnectionAction|TrustedTwsApiClientIPs)=' /run/ti-gateway/config.ini` prints `AcceptIncomingConnectionAction=reject` and `TrustedTwsApiClientIPs=` (an empty list). The guards are: the IBC files' modes; those two settings (the real guard); the Gateway's read-only API, which holds in dry-run only (once paper sending is on, the IBC `reject` setting is the only guard inside the Gateway, so add the Tailscale access rules that close ports 4001 and 4002 to tailnet devices before turning read-only off); and the firewall's deny of ports 4001 and 4002, a second layer that Tailscale's own input rules may bypass. Closing the port at the network level for tailnet devices is done with Tailscale access rules, a separate owner step. Each `provision.sh` step is safe to repeat.
 Everything that sets it up is in `deploy/`, run by `deploy/provision.sh`.
 
-One machine keeps the cost at about $170 a year (plan section 8). The price
+One machine keeps the cost at about $288 a year, plus its snapshots (plan
+section 8). The price
 is that a reporter on the same machine cannot notice the machine itself
 dying: that needs an outside watcher, a Healthchecks check that pages you
 when the reporter's pings stop ("The outside heartbeat", below).
@@ -686,19 +688,24 @@ nightly or owner-run restart. The rule is
 ## Backups
 
 Plan section 7 says the logs and journals are "copied off it nightly" and
-the server is snapshotted weekly. **Not built yet**: nothing in `deploy/`
+the server has automatic snapshots. **Not built yet**: nothing in `deploy/`
 copies anything off the server or takes a snapshot. The only backup today is
-a Lightsail snapshot, if you turned snapshots on when you created the
-instance (setup step 1). Where another chapter says "restore it from the
+Lightsail's automatic snapshot, which is on for the server (you turned it on
+for the 4 GB instance on 2026-12-10; it does not carry over to a new instance,
+so turn it on again after any move). Where another chapter says "restore it from the
 backup" (for a recording or a data file), that is what it means today. The
 gap is tracked in the open issue on server secrets per unit, IBC trusted
 IPs, UMask and backups.
 
 ## Memory
 
-The server has 2 GB and no swap by design, shared by the IB Gateways (the
+The server has 4 GB and no swap by design (2 GB until 2026-12-10), shared by the IB Gateways (the
 largest), the dashboard, the engines, the adapters and the batch jobs (the
-data job, Flex, the reporter and the memory sampler).
+data job, Flex, the reporter and the memory sampler). The 2 GB plan proved
+too small: on 2026-12-08 a fresh run's IRA warm-up delivery beside the two
+Gateways ran the server out of memory, and the kernel killed the IRA's
+reporter again and again. So you moved it to the 4 GB plan ("Moving the
+server to a bigger plan", below).
 
 **The data job's real peak.** On synthetic sessions of 10,000 instruments
 Boost's data job measured a small, flat peak ([market data](market-data.md),
@@ -749,12 +756,65 @@ anyway, pause that account's Gateway and the dashboard around the warm-up
 `sudo systemctl start ti-gateway@trad-ira ti-dashboard` (the Gateway logs in
 again and may ask for the phone approval).
 
+## Moving the server to a bigger plan
+
+Lightsail cannot resize an instance in place: you move to a bigger plan by
+making a new instance from a snapshot of the old one. You did this on
+2026-12-10, from 2 GB to 4 GB. The steps, in order:
+
+1. **Stop everything, the order mattering.** First the adapters
+   (`sudo systemctl stop ti-adapter-boost ti-adapter@trad-ira`), then the
+   engines (`sudo systemctl stop ti-engine@boost ti-engine@trad-ira`), then
+   the dashboard, both Gateways and every `ti-*` timer. **A clean engine stop
+   ends its run**: the engine writes its journal's end, and its next start is
+   a fresh run, not a resume. So after the move each account needs a fresh
+   run with your approval (`operator approve`, a new `TI_RUN` and `TI_AS_OF`
+   in `run.env`: [restart](restart.md)) and a new warm-up before its adapter
+   starts. **Do the move early enough to start the fresh runs before the
+   21:00 UTC close**: an account whose run starts after the close has no
+   reading of that close, and the next morning's session is withheld
+   (`stale-account-snapshot`; [first paper order](../runbooks/first-paper-order.md),
+   D15).
+2. **In the Lightsail console:** stop the instance, take a snapshot of it,
+   and create a new instance from the snapshot on the bigger plan, in the
+   same Region.
+3. **Check the new server's identity before you trust it.** A new instance
+   made from a snapshot has new SSH host keys, so `ssh` warns that the host
+   key changed. Do not just accept it. Over Tailscale, read the key the new
+   server offers (`ssh-keyscan` of its Tailscale address, then
+   `ssh-keygen -lf` of that output) and, where possible, compare it with the
+   fingerprint the server itself reports, `ssh-keygen -lf
+   /etc/ssh/ssh_host_ed25519_key.pub` run on the server. Only when they
+   match, drop the old saved key with `ssh-keygen -R trend-investing-1` and
+   connect again. Lightsail's browser SSH does not work on this server, so
+   do this from your own terminal.
+4. **Delete the firewall rules Lightsail adds** to the new instance (HTTP on
+   port 80 and SSH on port 22, in its Networking tab). The server is reached
+   only over Tailscale, and the old instance had no Lightsail firewall rules
+   either.
+5. **Turn on automatic snapshots** for the new instance: they do not carry
+   over from the old one.
+6. **Unlock the secrets** from a real terminal, since it asks for your
+   passphrase: `ssh -t ubuntu@trend-investing-1 sudo ti-unlock` ("Unlocking
+   the secrets after a boot"). The server keeps its Tailscale name,
+   `trend-investing-1`.
+7. **Start everything again:** both Gateways (approve the phone prompt), then
+   each engine as a fresh run you approved, its warm-up, its adapter (for the
+   Traditional IRA, the same-day probe after it), the dashboard and the
+   timers ("What you start by hand"). Check each account's reconciliation
+   matched (`journal-query`, or the daily summary).
+8. **Keep the old instance stopped for about a week** as the way back, then
+   delete it and its snapshot. A stopped instance still costs money.
+
 ## Measuring the server
 
 Boost lesson L1 requires a week of evidence with the Gateway, all three
-engines and adapters, data jobs, reporters and dashboard sharing the 2 GB
+engines and adapters, data jobs, reporters and dashboard sharing the
 server before the IRAs go live. This measures the existing server; the owner
-decides whether its figures require a larger instance (ADR 0026). Run the
+decides whether its figures require a larger instance (ADR 0026). The owner
+moved it from 2 GB to 4 GB on 2026-12-10, after the out-of-memory kills
+described under "Memory", so a week measured before that date describes the
+old server. Run the
 accounts in dry-run; the paper and restart gates remain separate.
 
 `deploy/memory.py` uses only Python's standard library and `systemctl`.
