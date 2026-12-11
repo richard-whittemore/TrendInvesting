@@ -44,8 +44,12 @@ and records everything, and marks every order "do not send".
      so only paper, bound to a paper account, releases orders to send (see
      [paper trading](paper-trading.md));
    - there is no durable log (`-log`) for a mode that can reach a broker;
-   - the configuration is a momentum (IRA) one: this program composes
-     only Boost (`compose.go`);
+   - the configuration's `strategy_id` names no live strategy: the engine
+     runs only the strategies in its one list, today `boost` and
+     `momentum`, and has no fallback (ADR 0029, point 2). The one
+     exception is `-mode backtest`, which still composes the retired Turtle
+     reducer for a configuration naming no live strategy, until the backtest
+     path leaves the tree (ADR 0029, point 4);
    - the durable log or the journal it is told to write already exists
      (a run name is never reused);
    - another engine of the instance is running: before it reads your
@@ -236,6 +240,7 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | `-mode dry-run refuses an unstamped build ("dev")` (or `paper`, `live`) | Refuses to start; writes nothing. A plain `go build` is unidentified, so its decisions could not be told from another build's. | Build with `deploy/build-engine.sh` (or `make engine` on the Mac) from a committed tree and install it with `deploy/provision.sh`. |
 | `-resume refuses build "...-dirty"` | Refuses to resume on a build that names uncommitted changes without its tree fingerprint. | Rebuild from a committed tree; see [restart](restart.md). |
 | `-mode X does not match the configuration's mode "Y"` | Refuses: the mode is part of the hashed configuration. | Make `TI_MODE` in `/etc/trend-investing/engines/<instance>.env` match the configuration's `mode`. Both are repository files: change them in the repository and run `provision.sh`; a changed configuration is a new run. |
+| `strategy_id "..." is not a live strategy: the engine runs only boost or momentum` | Refuses to start; writes nothing. The configuration names a strategy the engine does not run, and there is no fallback strategy (ADR 0029, point 2). | Correct `strategy_id` in the repository's configuration (`boost` for the joint account, `momentum` for an IRA) and provision it again. |
 | `-mode live is refused until the limited-live gate` | Refuses: no live order goes out before that gate. | Nothing. Use dry-run or paper ([paper trading](paper-trading.md)). |
 | `the configuration in ... is invalid: ... mode paper names account "...", but an IBKR paper account ID begins "DU"` (or the reverse for live) | Refuses: a paper run is bound to a paper account and a live run to a live one. | Correct the configuration's `account_id` or `mode` in the repository, then provision. |
 | `read the configuration`, `decode the target-weight configuration in ...`, or `the configuration in ... is invalid` | Refuses: the file is missing, is not JSON, has a key the engine does not know, or breaks a rule (each broken rule is listed). | Fix the configuration in the repository and provision it again. |
@@ -294,7 +299,8 @@ it sells again, sized from the 14 shares held.
 - ADRs: 0014 (socket), 0016 (configuration hash and build), 0017 (journal),
   0019 (Degraded and Halted; the instance lock, "A sale an ended run never
   sent"), 0025 (IBKR adapter), 0026 (target-weight strategies and the risk
-  gate), 0027 (durable log, restart).
+  gate), 0027 (durable log, restart), 0029 (the one list of live
+  strategies).
 - Tests of the instance lock, in `cmd/engine`:
   `TestTheEngineHoldsItsInstanceLockWhileItRunsWhateverLogItWrites`,
   `TestTheEngineRefusesToStartWhileItsInstanceLockIsHeld`,
@@ -325,6 +331,9 @@ it sells again, sized from the 14 shares held.
   `TestRulesVersionDeclaresTheDryRunBoostSyntheticReports`.
 - Tests in `cmd/engine`: `TestADryRunEngineRunsBoostAndSendsNothing`,
   `TestTheDeclaredModeMustBeTheConfiguredMode`,
+  `TestTheRegistryListsExactlyTheLiveStrategies`,
+  `TestAnUnknownStrategyIDIsRefused`,
+  `TestAnUnknownStrategyIDIsRefusedAtStart`,
   `TestTheAccountMustMatchTheMode`,
   `TestAnUnstampedBuildRefusesEveryModeButBacktest`,
   `TestTheMakefileStampsTheBuildTheEngineRecords`,
