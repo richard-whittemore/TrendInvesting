@@ -36,7 +36,12 @@ var shadowCandidate = func(c composition) replay.Handler { return c.handler }
 // passes only when every record matches, or differs as a declaration made
 // in advance expects; a log that is missing, damaged or cut inside its
 // header fails it (fail closed, AGENTS.md), and a log ending in a torn tail
-// is replayed to its last commit, as a resume is (ADR 0027). It needs no broker, socket or market data, and
+// is replayed to its last commit, as a resume is (ADR 0027). Only logs
+// recorded under the newest rules version a copied log of their strategy
+// records decide the result; one recorded under older rules is replayed and
+// reported (docs/manual/shadow-replay.md, "Logs recorded under older
+// rules"), and a log holding its header alone is reported as an abandoned
+// start, with nothing to compare. It needs no broker, socket or market data, and
 // writes nothing: the logs are only read. Everything it prints or returns is
 // masked, since production logs name the broker accounts
 // (docs/live-trading/lessons-2026-10.md, L12).
@@ -71,9 +76,18 @@ func runShadowReplay(ctx context.Context, args []string, out io.Writer, build st
 		return err
 	}
 	paths, reports := shadowLogPaths(flags.Args())
-	used := map[int]bool{}
 	for _, path := range paths {
-		reports = append(reports, shadowLog(ctx, path, build, declarations, used))
+		reports = append(reports, shadowLog(ctx, path, build))
+	}
+	// Only logs recorded under the current rules decide the result, so only
+	// their differences are declared (docs/manual/shadow-replay.md, "Logs
+	// recorded under older rules").
+	shadow.ClassifyRules(reports)
+	used := map[int]bool{}
+	for i, r := range reports {
+		if r.Failure == "" && !r.OlderRules && !r.Abandoned && !r.Undeclarable {
+			shadow.Declare(r.Strategy, &reports[i].Run, declarations, used)
+		}
 	}
 	var unused []shadow.Declaration
 	for i, d := range declarations {
@@ -151,7 +165,7 @@ func shadowLogPaths(args []string) ([]string, []shadow.LogReport) {
 }
 
 // shadowLog re-decides one durable log.
-func shadowLog(ctx context.Context, path, build string, declarations []shadow.Declaration, used map[int]bool) shadow.LogReport {
+func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	report := shadow.LogReport{Name: path}
 	fail := func(format string, args ...any) shadow.LogReport {
 		report.Failure = fmt.Sprintf(format, args...)
@@ -166,8 +180,22 @@ func shadowLog(ctx context.Context, path, build string, declarations []shadow.De
 	// released. The committed records before it are what a resume trusts
 	// (ADR 0027), so they are replayed and the tail is reported.
 	report.Torn = recovery.Torn
+	// The header names the rules the run was recorded under (ADR 0016), the
+	// rules a log is classified by (shadow.ClassifyRules).
+	report.RecordedVersion = recovery.Header.StrategyVersion
+	strategy, rules, _, err := event.DecomposeStrategyVersion(recovery.Header.StrategyVersion)
+	if err != nil {
+		return fail("its header's strategy version cannot be read: %v", err)
+	}
+	report.RecordedStrategy, report.RecordedRules = strategy, rules
+	// A log holding its header alone is what a start that crashed or was
+	// refused before its first record leaves, kept as evidence (ADR 0027,
+	// the restart model; approval.go): it decided nothing, so there is
+	// nothing to compare, and it is reported as such. A log that is empty,
+	// or cut inside its header, was refused above.
 	if len(recovery.Entries) == 0 {
-		return fail("the durable log commits no record, so it holds no run; a log is never read as one with no sessions")
+		report.Abandoned = true
+		return report
 	}
 	first := recovery.Entries[0].Envelope
 	if recovery.Entries[0].Kind != journal.KindInput || first.Type != event.TargetWeightConfigurationEventType {
@@ -185,7 +213,7 @@ func shadowLog(ctx context.Context, path, build string, declarations []shadow.De
 		return fail("%v", err)
 	}
 	report.Strategy, report.Account, report.Mode = comp.strategyID, comp.accountID, comp.mode
-	report.RecordedVersion, report.CandidateVersion = recovery.Header.StrategyVersion, comp.strategyVersion
+	report.CandidateVersion = comp.strategyVersion
 
 	// The configuration input the candidate composes is compared like a
 	// decision: a build that reads the configuration differently starts a
@@ -199,11 +227,15 @@ func shadowLog(ctx context.Context, path, build string, declarations []shadow.De
 			Type: first.Type, ID: first.ID, Detail: detail,
 		})
 	}
+	// A run is identified by its configuration hash (ADR 0016), so a build
+	// that hashes the recorded configuration differently cannot re-decide
+	// it at all. That is never declarable: the configuration kind covers
+	// only a configuration input read differently under the same hash
+	// (docs/manual/shadow-replay.md, "What can go wrong").
 	if comp.configurationHash != recovery.Header.ConfigurationHash {
-		run := shadow.Run{Records: len(recovery.Entries), Differences: configuration,
+		report.Undeclarable = true
+		report.Run = shadow.Run{Records: len(recovery.Entries), Differences: configuration,
 			Stopped: fmt.Sprintf("this build hashes the recorded configuration as %s, and the run was recorded under %s, so it cannot re-decide the run", comp.configurationHash, recovery.Header.ConfigurationHash)}
-		shadow.Declare(comp.strategyID, &run, declarations, used)
-		report.Run = run
 		return report
 	}
 	// A run started with the owner's approval decided nothing before it; the
@@ -218,7 +250,6 @@ func shadowLog(ctx context.Context, path, build string, declarations []shadow.De
 		return fail("%v", err)
 	}
 	run.Differences = append(configuration, run.Differences...)
-	shadow.Declare(comp.strategyID, &run, declarations, used)
 	report.Run = run
 	return report
 }

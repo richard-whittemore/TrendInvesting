@@ -364,3 +364,180 @@ func TestALogOfAnotherStrategyOrConfigurationIsRefused(t *testing.T) {
 		t.Fatalf("shadow-replay = %v\n%s", err, report)
 	}
 }
+
+// rewriteLog writes the committed groups of recovery, each passed through
+// change when it is set, into a new durable log under header, its record
+// hash chain computed afresh, and returns its path. A nil keep keeps every
+// group; otherwise only the groups it keeps (by position, from 0).
+func rewriteLog(t *testing.T, name string, recovery journal.Recovery, header journal.LogHeader, keep func(int) bool, change func([]journal.Entry)) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	writer, err := journal.CreateLog(file, header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groups [][]journal.Entry
+	for _, e := range recovery.Entries {
+		if e.Kind == journal.KindInput {
+			groups = append(groups, nil)
+		}
+		groups[len(groups)-1] = append(groups[len(groups)-1], e)
+	}
+	for i, g := range groups {
+		if keep != nil && !keep(i) {
+			continue
+		}
+		if change != nil {
+			change(g)
+		}
+		if err := writer.Append(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return path
+}
+
+// underRules is header naming rules instead of the rules it records.
+func underRules(t *testing.T, header journal.LogHeader, rules string) journal.LogHeader {
+	t.Helper()
+	strategy, _, build, err := event.DecomposeStrategyVersion(header.StrategyVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header.StrategyVersion = event.ComposeStrategyVersion(strategy, rules, build)
+	return header
+}
+
+// changeRecordedDecision alters the outcome of the first decision of
+// eventType in a group, as a log recorded under other rules holds it.
+func changeRecordedDecision(t *testing.T, eventType string) func([]journal.Entry) {
+	changed := false
+	return func(g []journal.Entry) {
+		for i := range g {
+			if changed || g[i].Kind != journal.KindDecision || g[i].Envelope.Type != eventType {
+				continue
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(g[i].Envelope.Payload, &payload); err != nil {
+				t.Fatal(err)
+			}
+			payload["outcome"] = "decided-under-older-rules"
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g[i].Envelope.Payload, g[i].Envelope.PayloadHash = raw, event.HashPayload(raw)
+			changed = true
+		}
+	}
+}
+
+// TestALogUnderOlderRulesIsReportedAndDoesNotFail: a log whose header
+// records an older rules version than the newest any copied log of its
+// strategy records is replayed, its differences reported in their own
+// section with its rules version, and they do not fail the replay; the
+// same log alone is its strategy's newest, and fails.
+func TestALogUnderOlderRulesIsReportedAndDoesNotFail(t *testing.T) {
+	current := boostDryRunLog(t)
+	recovery := recoverFile(t, current)
+	older := rewriteLog(t, "older.log", recovery, underRules(t, recovery.Header, "1.20.0"), nil, changeRecordedDecision(t, event.TargetsDecidedEventType))
+	report, err := shadowReplayOf(t, current, older)
+	if err != nil {
+		t.Fatalf("an older-rules log failed the replay: %v\n%s", err, report)
+	}
+	for _, want := range []string{
+		"rules 1.20.0, older than ", "Logs recorded under older rules", "reported difference: account joint",
+		`payload.outcome: recorded "decided-under-older-rules"`, "PASS: every decision of 30 session(s) in 1 log(s)", "1 log(s) recorded under older rules are reported above",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the report does not state %q:\n%s", want, report)
+		}
+	}
+	report, err = shadowReplayOf(t, older)
+	if err == nil || !strings.Contains(report, "FAIL: 1 undeclared") {
+		t.Fatalf("the only log of its strategy did not decide the result: %v\n%s", err, report)
+	}
+}
+
+// TestAChangedConfigurationHashCanNeverBeDeclared: a log recorded under a
+// configuration hash this build does not compute for its configuration
+// cannot be re-decided and fails under the current rules, whatever is
+// declared; under older rules it is reported and does not fail.
+func TestAChangedConfigurationHashCanNeverBeDeclared(t *testing.T) {
+	current := boostDryRunLog(t)
+	recovery := recoverFile(t, current)
+	header := recovery.Header
+	header.ConfigurationHash = "sha256:" + strings.Repeat("0", 64)
+	rehashed := rewriteLog(t, "rehashed.log", recovery, header, nil, nil)
+	repo, expected := writeDeclarations(t, `{"declarations":[{"reference":"docs/adr/0026-test.md#the-change","reason":"the configuration changed",`+
+		`"strategy":"boost","record_type":"`+event.TargetWeightConfigurationEventType+`","kind":"configuration"}]}`)
+	report, err := shadowReplayOf(t, "-expected", expected, "-repo", repo, rehashed)
+	if err == nil || !strings.Contains(report, "this build hashes the recorded configuration as") || !strings.Contains(report, "FAIL") {
+		t.Fatalf("a changed configuration hash passed: %v\n%s", err, report)
+	}
+	older := rewriteLog(t, "older.log", recovery, underRules(t, header, "1.20.0"), nil, nil)
+	report, err = shadowReplayOf(t, current, older)
+	if err != nil || !strings.Contains(report, "this build hashes the recorded configuration as") || !strings.Contains(report, "Logs recorded under older rules") {
+		t.Fatalf("an older-rules log with another configuration hash: %v\n%s", err, report)
+	}
+}
+
+// TestAHeaderOnlyLogIsAnAbandonedStart: a log holding its header and no
+// committed record, the evidence an abandoned start leaves, is reported as
+// nothing to compare and does not fail the replay; an empty file or one cut
+// inside its header still fails.
+func TestAHeaderOnlyLogIsAnAbandonedStart(t *testing.T) {
+	current := boostDryRunLog(t)
+	recovery := recoverFile(t, current)
+	headerOnly := rewriteLog(t, "start.log", recovery, recovery.Header, func(int) bool { return false }, nil)
+	report, err := shadowReplayOf(t, current, headerOnly)
+	if err != nil || !strings.Contains(report, "log "+headerOnly+": abandoned start, nothing to compare") || !strings.Contains(report, "PASS") {
+		t.Fatalf("a header-only log beside a run: %v\n%s", err, report)
+	}
+	good, err := os.ReadFile(headerOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{"empty": nil, "header cut": good[:len(good)/2]} {
+		path := filepath.Join(t.TempDir(), name+".log")
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		report, err := shadowReplayOf(t, current, path)
+		if err == nil || !strings.Contains(report, "cannot be replayed") {
+			t.Errorf("%s: shadow-replay = %v\n%s, want it to fail", name, err, report)
+		}
+	}
+}
+
+// TestSessionsAreCountedPerAccountAndOnce: a session two logs hold, as a
+// resumed run's log holds the one it resumed, is counted once; an account
+// whose logs compare no session fails the replay.
+func TestSessionsAreCountedPerAccountAndOnce(t *testing.T) {
+	log := boostDryRunLog(t)
+	good, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, name := range []string{"run-1.log", "run-2.log"} {
+		if err := os.WriteFile(filepath.Join(dir, name), good, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := shadowReplayOf(t, dir)
+	if err != nil || !strings.Contains(report, "PASS: every decision of 30 session(s) in 2 log(s)") || !strings.Contains(report, "account joint (boost): 30 session(s) compared, the last ") {
+		t.Fatalf("two copies of one run: %v\n%s", err, report)
+	}
+	recovery := recoverFile(t, log)
+	configurationOnly := rewriteLog(t, "configuration.log", recovery, recovery.Header, func(i int) bool { return i == 0 }, nil)
+	report, err = shadowReplayOf(t, configurationOnly, momentumDryRunLog(t))
+	if err == nil || !strings.Contains(report, "no session was compared for account(s) joint") {
+		t.Fatalf("an account with no session passed: %v\n%s", err, report)
+	}
+}

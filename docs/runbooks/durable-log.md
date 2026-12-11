@@ -20,8 +20,13 @@ procedure. An upgrade is always a new run.
    replayed up to its last commit), build the release's commit with `make
    engine`, and run `bin/ti-engine shadow-replay <copied logs folder>` with
    the release's declarations, if it has any (`-expected <file>`). Go on only
-   on **PASS**: every recorded session decided exactly as production did, or
-   differing only as declared in advance. On **FAIL**, stop here and leave
+   on **PASS**: every session recorded under the rules version production
+   runs now (the newest any copied log records) decided exactly as
+   production did, or differing only as declared in advance. Logs recorded
+   under older rules versions are replayed and their differences reported
+   in their own section, which does not fail the replay ([shadow
+   replay](../manual/shadow-replay.md), "Logs recorded under older rules");
+   read it. On **FAIL**, stop here and leave
    the old engine running ([shadow replay](../manual/shadow-replay.md), "At
    a fresh-run approval").
 2. **Wait for the end of a session.** Do not upgrade with a session in

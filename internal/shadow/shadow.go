@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"sort"
 	"time"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -105,12 +106,23 @@ func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Han
 	// New refuses only a nil handler, and recorder is not nil.
 	engine, _ := replay.New(recorder)
 	run := Run{Records: len(recovery.Entries)}
+	// The recorder keeps an input ID's first group (journal.Recorder), and
+	// the engine answers an input it has committed from that group rather
+	// than applying it again, so it never commits one ID twice. A log that
+	// does cannot have its later group compared, and the replay stops there
+	// rather than compare it with the first.
+	firstRecord := map[string]int{}
 	for i, g := range groups {
 		if err := ctx.Err(); err != nil {
 			return Run{}, err
 		}
 		input := g.entries[0].Envelope
 		session := SessionOf(input.EventTime)
+		if first, seen := firstRecord[input.ID]; seen {
+			run.Stopped = fmt.Sprintf("input %s is recorded more than once in this log (records %d and %d), which the engine never does, so its later group cannot be told from the first and the %d input(s) from it on were not compared", input.ID, first, g.start+1, len(groups)-i)
+			return run, nil
+		}
+		firstRecord[input.ID] = g.start + 1
 		run.Inputs++
 		run.Decisions += len(g.entries) - 1
 		if input.Type == event.SessionClosedEventType {
@@ -297,15 +309,22 @@ func firstDifference(want, got any, path string) string {
 	return path + ": recorded " + show(want) + ", candidate " + show(got)
 }
 
-// show renders a JSON value briefly.
+// show renders a JSON value briefly: masked whole first (Mask), so an
+// account ID the cut would split is never printed in part, then cut on a
+// character boundary.
 func show(v any) string {
 	// v was decoded from JSON, so it encodes.
 	raw, _ := json.Marshal(v)
 	const most = 160
-	if s := string(raw); len(s) > most {
-		return s[:most] + "…"
+	s := Mask(string(raw))
+	if len(s) <= most {
+		return s
 	}
-	return string(raw)
+	cut := most
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
 }
 
 // SessionOf is the New York date of an input's event time, the session a
