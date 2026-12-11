@@ -1416,6 +1416,11 @@ table), and is target-weight rules version 1.22.0 (ADR 0016).
 
 ## Amendment (2026-10-22, owner): an order the adapter can never send is retired
 
+> **Amended 2026-12-05** (see *Amendment (2026-12-05, owner decision): a
+> Momentum sell that ends unfilled pages once* below): the retirement notice
+> below stays routine, but a Momentum sell retired with shares unsold also
+> pages the owner once, separately.
+
 The owner's decision of 2026-10-22, part of the Boost-to-paper plan. It
 amends point 2, "Boost" (the re-plan of the watched order), and point 5
 (a rebalance in progress), and is target-weight rules version 1.23.0 (ADR
@@ -1834,3 +1839,27 @@ so the gap never accumulates across decisions. Charging the budget that
 half cent per order would change the Budget rule, which is the owner's
 decision; this amendment does not make it. The target-weight rules version
 moves to 1.32.0 for the reconciliation change alone (ADR 0016).
+
+## Amendment (2026-12-05, owner decision): a Momentum sell that ends unfilled pages once
+
+**Before.** A Momentum rebalance's sell that was cancelled or rejected by
+the venue, part-filled and then ended, or retired as never sent (amendment
+of 2026-10-22) with shares unsold got no urgent page; a retirement got only
+a routine notice. The IRA could sit half-rebalanced until the next
+month-end with nothing urgent telling the owner (points 2 and 5;
+`docs/manual/momentum.md`).
+
+**The decision.** Such a sell pages the owner once: urgent, capital safety,
+keyed per order, and not held by a maintenance window. The page never names
+the broker account number. Its body says what happened, how many shares are
+still held, what the buy phase did, and what to do from
+`docs/runbooks/missed-rebalance.md`.
+
+**What does not change.** The retirement notice itself stays routine and is
+never a page (amendment of 2026-10-22); for a Momentum sell retired with
+shares unsold, the unsold shares page separately. A sell that fills in
+full, one the owner's clearance ended, a dry-run's synthetic cancel, a buy
+and any Boost order never page this way.
+
+This is alerting only: no rule, rules version, durable log or engine
+change, so no fresh run.

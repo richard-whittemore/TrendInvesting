@@ -291,7 +291,7 @@ account.
 | A momentum rebalance's sell ended without filling in full: cancelled or rejected by IBKR, part-filled and then ended, or retired as never sent. Never for a sell that filled in full, one your `operator rebalance-cleared` ended, or a dry-run's own cancel | urgent | order: once |
 | An order to be sent was not acknowledged by IBKR within `-ack-within` of its commit ([order lifecycle](order-lifecycle.md)). A report that the engine reads counts as the acknowledgement. In a Boost run a fill is read by the risk gate's own rule, so a fill that names the order and fits it (part or whole, even one that arrives after IBKR canceled the order) acknowledges it, and a fill the gate refuses (past the order's size, for another account or side, or a fill number reused for a different execution) does not. A refused fill on an order already acknowledged is paged as a report the engine did not read (two rows down) | urgent | order (its client order ID) |
 | An order already alerted as unacknowledged has since been acknowledged | routine | order |
-| An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page | order; it also answers an earlier unacknowledged-order page for it |
+| An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page: the retirement notice itself is routine. A momentum sell retired with shares unsold also gets the sell-ended page (the row above for a sell that ended without filling in full) | order; it also answers an earlier unacknowledged-order page for it |
 | A report from IBKR in the log that the engine did not read: it does not validate, is at a version this build does not read (its client order ID may then be unknown, so the alert names the report itself), or does not match the order it names ([order lifecycle](order-lifecycle.md)); in a Boost run, also a fill the risk gate's rule refuses on an order already acknowledged | urgent | that report (its input ID) |
 | No sign of life from the engine | urgent | silence, keyed by the last activity |
 | The reporter cannot read the journal (its text says "The heartbeat is NOT checked" and why, whenever liveness is unmonitored) | urgent | account and problem |
@@ -454,7 +454,8 @@ from then on. A marker file that is there but is not a window in the one layout 
 always does, inside a window too: an order refused (the kill switch is a
 refusal), a Halted or Degraded account, a reconciliation that did not match
 (no install causes one, and a cash decrease is a money signal), a decision withheld, an order the venue has not
-acknowledged, a sale that failed or must be made by hand, a margin alarm. The
+acknowledged, a sale that failed or must be made by hand, a margin alarm, a
+momentum sell that ended without filling in full. The
 list is in one place, `NeverHeld` in `internal/report/maintenance.go`
 (`TestNoCapitalSafetyAlertIsHeldByAMaintenanceWindow`); every alert not named
 above (a lost heartbeat, an unreadable journal, a refused channel) is

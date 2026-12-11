@@ -13,12 +13,13 @@ package report
 // edit to the held list may add one. An order refused (the kill switch is a
 // refusal), a Halted or Degraded account, a reconciliation that did not
 // match, a decision withheld, an order the venue did not acknowledge, a sale
-// that failed or must be made by hand, and a margin alarm all concern the
-// money and wait for no one (AGENTS.md, rule 5; ADR 0019, "Alerting";
-// docs/manual/alerts-and-dashboard.md, "Maintenance windows").
+// that failed or must be made by hand, a margin alarm, and a momentum sell
+// that ended without filling in full (ADR 0026, amendment of 2026-12-05) all
+// concern the money and wait for no one (AGENTS.md, rule 5; ADR 0019,
+// "Alerting"; docs/manual/alerts-and-dashboard.md, "Maintenance windows").
 var NeverHeld = []Kind{
 	KindRefusal, KindHalted, KindDegraded, KindReconciliation, KindWithheld, KindUnacknowledged,
-	KindSaleFailed, KindSaleByHand, KindMarginAlarm,
+	KindSaleFailed, KindSaleByHand, KindMarginAlarm, KindSellEnded,
 }
 
 // heldDuringMaintenance are the kinds a window holds.

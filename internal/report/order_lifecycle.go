@@ -450,10 +450,12 @@ func (o *Order) released() event.OrderReleasedPayload {
 // its client order ID, however often the reporter runs. An acknowledged
 // order raises nothing; if its alert was already delivered (delivered
 // reports a key as sent), a routine notice says it cleared. A retired order
-// is never paged: a routine notice says it was retired and why (the owner's
-// decision of 2026-10-22). A release with
-// Send false is never sent and never alerts (ADR 0026, point 3, "Mode"; ADR
-// 0019, "Alerting").
+// raises no unacknowledged page: the retirement notice itself is routine and
+// never a page, and says it was retired and why (ADR 0026, amendment of
+// 2026-10-22); a Momentum sell retired with shares unsold is paged
+// separately by SellEndedAlerts (ADR 0026, amendment of 2026-12-05). A
+// release with Send false is never sent and never alerts (ADR 0026, point 3,
+// "Mode"; ADR 0019, "Alerting").
 func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, delivered func(key string) bool) []Alert {
 	var out []Alert
 	for _, o := range orders {

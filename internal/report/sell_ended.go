@@ -12,7 +12,9 @@ import (
 // then ended, or retired as never sent. The buys wait for every sell to
 // finish and then fit the cash available, and a retired sell or the owner's
 // clearance means the buy phase never starts, so the account can sit
-// half-rebalanced until the next month-end (docs/manual/momentum.md; ADR 0026, point 5, amended 2026-10-22).
+// half-rebalanced until the next month-end (docs/manual/momentum.md; ADR 0026,
+// point 5, amended 2026-10-22). The page is the owner's decision of ADR 0026,
+// amendment of 2026-12-05; the retirement notice itself stays routine.
 const KindSellEnded Kind = "sell-ended"
 
 // SellEndedAlerts returns one urgent page for each released sell of a
@@ -23,7 +25,9 @@ const KindSellEnded Kind = "sell-ended"
 // fills in full, one the owner's clearance ends and a dry-run's synthetic
 // cancel page nothing, nor does a run of any other strategy. A sell still
 // working is IncompleteSellAlerts' page; once it ends, that page stops and
-// this one follows. entries are the log's committed records in recording
+// this one follows. A retired sell is paged here, urgent, though its
+// retirement notice is routine (ADR 0026, amendments of 2026-10-22 and
+// 2026-12-05). entries are the log's committed records in recording
 // order. The caller supplies the deployment instance, never the journal's
 // broker account ID; empty or invalid means unknown and omits unit commands
 // (ADR 0019, "Alerting"; docs/live-trading/lessons-2026-10.md L8).
@@ -88,6 +92,7 @@ func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPha
 		}
 	}
 	label, stop := stopUnits(instance)
+	// Urgent even when retired: ADR 0026, amendment of 2026-12-05.
 	return Alert{
 		Key: fmt.Sprintf("sell-ended:%s@%s", r.ClientOrderID, r.AccountID), Kind: KindSellEnded, Severity: Urgent,
 		AccountID: r.AccountID, At: end.at.EventTime,

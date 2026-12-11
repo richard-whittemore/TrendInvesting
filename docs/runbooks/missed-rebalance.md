@@ -65,6 +65,8 @@ follows the rule in [momentum](../manual/momentum.md) (ADR 0026, points 2
 and 5): after a cancelled or rejected sell they are planned once every sell
 has finished, on the cash available without that sale's proceeds; after a
 retired sell the rebalance's buys never start and the cash waits for the next
+month-end; and once `operator rebalance-cleared` has ended the rebalance's
+remaining sells, its buys are never planned and the cash waits for the next
 month-end.
 
 If you followed the still-working page and cancelled the order at IBKR
