@@ -44,13 +44,13 @@ func TestASellThatEndsUnfilledPagesOnceSayingWhatTheBuyPhaseDid(t *testing.T) {
 		buyPhase string
 	}{
 		{"cancelled", func(r *logRun, o event.OrderReleasedPayload) { r.sellCancel(at, o, event.OrderLifecycleStatusCanceled) },
-			"cancelled", "10 shares", "buy phase went ahead on the cash available (a Degraded or Halted engine refuses its buys)"},
+			"cancelled", "10 shares", "the buys are planned now"},
 		{"rejected", func(r *logRun, o event.OrderReleasedPayload) { r.sellCancel(at, o, event.OrderLifecycleStatusInvalid) },
-			"rejected", "10 shares", "buy phase went ahead on the cash available (a Degraded or Halted engine refuses its buys)"},
+			"rejected", "10 shares", "the buys are planned now"},
 		{"part-filled", func(r *logRun, o event.OrderReleasedPayload) {
 			r.sellFill(1, o, "f-part", 4)
 			r.sellCancel(at.Add(30*time.Minute), o, event.OrderLifecycleStatusCanceled)
-		}, "part-filled (4 of 10 shares), then cancelled", "6 shares", "buy phase went ahead on the cash available (a Degraded or Halted engine refuses its buys)"},
+		}, "part-filled (4 of 10 shares), then cancelled", "6 shares", "the buys are planned now"},
 		{"retired", func(r *logRun, o event.OrderReleasedPayload) { r.sellRetire(at, o) },
 			"retired as never sent", "10 shares", "buy phase never starts"},
 	}
@@ -300,5 +300,99 @@ func TestFractionalSellEnded(t *testing.T) {
 	got := sellEnded(t, run)
 	if len(got) != 1 || !strings.Contains(got[0].Title, "3.75 shares still held") || !strings.Contains(got[0].Body, "part-filled (3.5 of 7.25 shares), then cancelled") {
 		t.Fatalf("fractional ended page: %+v", got)
+	}
+}
+
+// TestTheLastSellCancelledThenItsBuysRetiredSaysNothingWasBought: the most
+// common way a DAY sell ends unfilled is IBKR's end-of-day cancel. When it
+// was the rebalance's last working sell the engine releases the buys at once,
+// but orders go out only within their session's regular hours, so buys that
+// reach the sender after the close are retired as session over, never sent,
+// and the cash waits (docs/manual/momentum.md; ADR 0026, point 5, amended
+// 2026-10-22 and 2026-12-05). The page never says the buys went ahead when the
+// log shows them retired, nor before any buy outcome is in the log.
+func TestTheLastSellCancelledThenItsBuysRetiredSaysNothingWasBought(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+
+	got := sellEnded(t, run)
+	if len(got) != 1 {
+		t.Fatalf("pages = %+v, want one", got)
+	}
+	planned := got[0].Body
+	for _, want := range []string{"the buys are planned now", "if this report reached the engine after the session's close they are retired as session over, never sent"} {
+		if !strings.Contains(planned, want) {
+			t.Errorf("before any buy outcome the page does not say %q:\n%s", want, planned)
+		}
+	}
+	if strings.Contains(planned, "went ahead") {
+		t.Errorf("before any buy outcome the page says the buys went ahead:\n%s", planned)
+	}
+
+	buy := iraSell("tw-buy-a")
+	buy.Side, buy.InstrumentID = event.OrderSideBuy, "CCC"
+	run.add(journal.KindDecision, event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, "release:tw-buy-a", day(1).Add(time.Minute), buy)
+	run.sellRetire(day(1).Add(2*time.Minute), buy)
+
+	got = sellEnded(t, run)
+	if len(got) != 1 || got[0].Key != "sell-ended:tw-sell-a@"+sell.AccountID {
+		t.Fatalf("pages = %+v, want only the sell's page (a retired buy is not a sell)", got)
+	}
+	body := got[0].Body
+	if !strings.Contains(body, "released after the session's close and retired as session over, never sent") || !strings.Contains(body, "holds that cash until the next month-end") {
+		t.Errorf("retired buys: the page does not say nothing was bought:\n%s", body)
+	}
+	if strings.Contains(body, "went ahead") || strings.Contains(body, "planned now") {
+		t.Errorf("retired buys: the page says the buys went ahead or are planned:\n%s", body)
+	}
+	if got := report.IncompleteSellAlerts(iraInstance, run.out, event.TargetWeightStrategyMomentum); len(got) != 0 {
+		t.Errorf("the buys changed the still-working pages: %+v", got)
+	}
+}
+
+// TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead: once a
+// venue reports on a buy of the rebalance, by a lifecycle report or a fill,
+// it was sent, so the buy phase went ahead on the cash available; a buy of it
+// retired alongside is still named, since its cash waits.
+func TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	cases := map[string]struct {
+		sent    func(r *logRun, b event.OrderReleasedPayload)
+		retire  bool
+		want    string
+		notWant string
+	}{
+		"acknowledged": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.acknowledge(b, at.Add(2*time.Minute)) },
+			want: "the buy phase went ahead on the cash available", notWant: "retired"},
+		"filled": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.sellFill(1, b, "f-buy", 10) },
+			want: "the buy phase went ahead on the cash available", notWant: "retired"},
+		"one sent, one retired": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.acknowledge(b, at.Add(2*time.Minute)) }, retire: true,
+			want: "went ahead on the cash available, which lacks this sale's unsold proceeds, but 1 of its buys were released after the session's close and retired as session over, never sent", notWant: "planned now"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			run.session(0)
+			run.release(0, sell)
+			run.sellCancel(at, sell, event.OrderLifecycleStatusCanceled)
+			buy := iraSell("tw-buy-a")
+			buy.Side, buy.InstrumentID = event.OrderSideBuy, "CCC"
+			run.add(journal.KindDecision, event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, "release:tw-buy-a", at.Add(time.Minute), buy)
+			c.sent(run, buy)
+			if c.retire {
+				other := buy
+				other.ClientOrderID, other.InstrumentID = "tw-buy-b", "DDD"
+				run.add(journal.KindDecision, event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, "release:tw-buy-b", at.Add(time.Minute), other)
+				run.sellRetire(at.Add(3*time.Minute), other)
+			}
+			got := sellEnded(t, run)
+			if len(got) != 1 || !strings.Contains(got[0].Body, c.want) || strings.Contains(got[0].Body, c.notWant) {
+				t.Fatalf("pages = %+v, want one saying %q", got, c.want)
+			}
+		})
 	}
 }

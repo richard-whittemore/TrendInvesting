@@ -58,6 +58,13 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 // the owner's clearance ended its remaining sells, since the engine then
 // plans nothing more for it (ADR 0026, point 5). A retirement's sentence
 // takes precedence over a clearance's; both mean no buy phase.
+//
+// Once every sell has finished the engine releases the buys at once, but
+// orders go out only within their session's regular hours, so buys released
+// after the close are retired as session over, never sent (ADR 0026, point 5,
+// amended 2026-12-05). The page therefore says the buy phase went ahead only
+// once a venue reported on one of its buys; with no buy outcome in the log it
+// says the buys are planned now and may yet be retired.
 func (l sellLog) buyPhase(tag string) string {
 	if l.retiredTags[tag] {
 		return "The rebalance's buy phase never starts, since a sell of it was retired as never sent: the account holds that cash until the next month-end decides afresh."
@@ -70,7 +77,19 @@ func (l sellLog) buyPhase(tag string) string {
 			return "The buys wait for the rebalance's other sells to finish; then the buy phase goes ahead on the cash available, which lacks this sale's unsold proceeds (a Degraded or Halted engine refuses its buys)."
 		}
 	}
-	return "Every sell of the rebalance has finished, so the buy phase went ahead on the cash available (a Degraded or Halted engine refuses its buys), which lacks this sale's unsold proceeds."
+	retired := "retired as never sent"
+	if l.buysRetiredLate[tag] == l.buysRetired[tag] {
+		retired = "released after the session's close and retired as session over, never sent"
+	}
+	switch {
+	case l.buysRetired[tag] > 0 && l.buysSent[tag]:
+		return fmt.Sprintf("Every sell of the rebalance has finished, so the buy phase went ahead on the cash available, which lacks this sale's unsold proceeds, but %d of its buys were %s: the account holds their cash until the next month-end decides afresh.", l.buysRetired[tag], retired)
+	case l.buysRetired[tag] > 0:
+		return fmt.Sprintf("Every sell of the rebalance has finished, but its buys were %s, so nothing was bought: the account holds that cash until the next month-end decides afresh.", retired)
+	case l.buysSent[tag]:
+		return "Every sell of the rebalance has finished, so the buy phase went ahead on the cash available, which lacks this sale's unsold proceeds."
+	}
+	return "Every sell of the rebalance has finished, so the buys are planned now on the cash available, which lacks this sale's unsold proceeds (a Degraded or Halted engine refuses its buys); if this report reached the engine after the session's close they are retired as session over, never sent, and the account holds that cash until the next month-end decides afresh."
 }
 
 func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPhase string) Alert {

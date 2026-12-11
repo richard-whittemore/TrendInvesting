@@ -1932,7 +1932,16 @@ month-end with nothing urgent telling the owner (points 2 and 5;
 keyed per order, and not held by a maintenance window. The page never names
 the broker account number. Its body says what happened, how many shares are
 still held, what the buy phase did, and what to do from
-`docs/runbooks/missed-rebalance.md`.
+`docs/runbooks/missed-rebalance.md`. What the buy phase did is read from
+the rebalance's buys in the log, not assumed: orders go out only within
+their session's regular hours (amendment of 2026-12-05 above), so when the
+last sell ended by IBKR's end-of-day cancel and its report reached the
+engine after the close, the buys it released are retired as session over,
+never sent, and the page says nothing was bought and the cash waits for the
+next month-end. It says the buy phase went ahead only once a venue reported
+on one of its buys; with no buy outcome in the log yet it says the buys are
+planned now and are retired as session over if the report came after the
+close.
 
 **What does not change.** The retirement notice itself stays routine and is
 never a page (amendment of 2026-10-22); for a Momentum sell retired with

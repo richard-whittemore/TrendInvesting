@@ -45,7 +45,10 @@ func IncompleteSellAlerts(instance string, entries []journal.Entry, strategyID s
 }
 
 // sellLog is a momentum log's released sells read by the rule the engine
-// applies to the venue's reports (event.OrderReports).
+// applies to the venue's reports (event.OrderReports), and what became of
+// each rebalance's buys. The buys are followed apart from the sells, in an
+// order book of their own, so no buy is ever paged, counted or ended as a
+// sell.
 type sellLog struct {
 	reports      *event.OrderReports
 	released     map[string]time.Time // sell client order ID -> the session closed when it was released
@@ -64,6 +67,18 @@ type sellLog struct {
 	// plans nothing more for them, so a buy phase still pending is never
 	// planned (ADR 0026, point 5).
 	clearedTags map[string]bool
+	// buys follows the released buys by the same rule; buyReleased holds
+	// their client order IDs, so a re-recorded release is read once.
+	buys        *event.OrderReports
+	buyReleased map[string]bool
+	// buysSent are the rebalances with a buy a venue reported on, so it was
+	// sent; buysRetired counts, by rebalance, its buys retired as never sent
+	// and buysRetiredLate those of them retired as session over: orders go
+	// out only within their session's regular hours (ADR 0026, point 5,
+	// amended 2026-10-22 and 2026-12-05).
+	buysSent        map[string]bool
+	buysRetired     map[string]int
+	buysRetiredLate map[string]int
 }
 
 // sellEnd is how a sell ended with shares unsold and the record that ended it.
@@ -73,7 +88,8 @@ type sellEnd struct {
 }
 
 func readSells(entries []journal.Entry) sellLog {
-	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{}}
+	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
+		buys: event.NewOrderReports(), buyReleased: map[string]bool{}, buysSent: map[string]bool{}, buysRetired: map[string]int{}, buysRetiredLate: map[string]int{}}
 	for _, entry := range entries {
 		e := entry.Envelope
 		switch e.Type {
@@ -87,10 +103,13 @@ func readSells(entries []journal.Entry) sellLog {
 			}
 		case event.OrderReleasedEventType:
 			var p event.OrderReleasedPayload
-			if read(e, releasedVersions, &p) != nil || p.Side != event.OrderSideSell {
-				continue
-			}
-			if _, seen := log.released[p.ClientOrderID]; !seen {
+			ok := read(e, releasedVersions, &p) == nil
+			_, sellSeen := log.released[p.ClientOrderID]
+			switch {
+			case ok && p.Side == event.OrderSideBuy && !log.buyReleased[p.ClientOrderID]:
+				log.buys.Release(p)
+				log.buyReleased[p.ClientOrderID] = true
+			case ok && p.Side == event.OrderSideSell && !sellSeen:
 				log.reports.Release(p)
 				log.released[p.ClientOrderID] = log.lastSession
 				log.order = append(log.order, p.ClientOrderID)
@@ -99,19 +118,36 @@ func readSells(entries []journal.Entry) sellLog {
 			var p event.LimitOrderLifecyclePayload
 			venue := entry.Kind == journal.KindInput && read(e, lifecycleVersions, &p) == nil
 			if venue || entry.Kind == journal.KindDecision && read(e, syntheticVersions, &p) == nil {
-				if o, err := log.reports.Lifecycle(p); err == nil && o.Terminal && venue {
+				if log.buyReleased[p.ClientOrderID] {
+					if o, err := log.buys.Lifecycle(p); err == nil && venue {
+						log.buysSent[o.Released.Tag] = true
+					}
+				} else if o, err := log.reports.Lifecycle(p); err == nil && o.Terminal && venue {
 					log.ended[p.ClientOrderID] = sellEnd{status: p.Status, at: e}
 				}
 			}
 		case event.FillEventType:
 			var p event.TargetWeightFillPayload
 			if read(e, targetWeightFillVersions, &p) == nil {
-				_, _, _ = log.reports.Fill(p)
+				if log.buyReleased[p.ClientOrderID] {
+					if o, _, err := log.buys.Fill(p); err == nil {
+						log.buysSent[o.Released.Tag] = true
+					}
+				} else {
+					_, _, _ = log.reports.Fill(p)
+				}
 			}
 		case event.OrderRetiredEventType:
 			var p event.OrderRetiredPayload
 			if read(e, retiredVersions, &p) == nil {
-				if o, err := log.reports.Retire(p); err == nil {
+				if log.buyReleased[p.ClientOrderID] {
+					if o, err := log.buys.Retire(p); err == nil {
+						log.buysRetired[o.Released.Tag]++
+						if p.Reason == event.OrderRetiredSessionOver {
+							log.buysRetiredLate[o.Released.Tag]++
+						}
+					}
+				} else if o, err := log.reports.Retire(p); err == nil {
 					log.ended[p.ClientOrderID] = sellEnd{at: e}
 					log.retiredTags[o.Released.Tag] = true
 				}

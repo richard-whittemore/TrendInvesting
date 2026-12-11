@@ -63,7 +63,12 @@ order is no longer working, so the rebalance is not stuck and there is
 nothing to clear for it; the unsold shares stay held. What the buys did
 follows the rule in [momentum](../manual/momentum.md) (ADR 0026, points 2
 and 5): after a cancelled or rejected sell they are planned once every sell
-has finished, on the cash available without that sale's proceeds; after a
+has finished, on the cash available without that sale's proceeds. Orders go
+out only within their session's regular hours, so when the last sell ended by
+IBKR's end-of-day cancel its report reaches the engine after the close and
+the buys it releases are retired as session over, never sent: nothing is
+bought and the cash waits for the next month-end (the page says so once the
+retirements are in the log). After a
 retired sell the rebalance's buys never start and the cash waits for the next
 month-end; and once `operator rebalance-cleared` has ended the rebalance's
 remaining sells, its buys are never planned and the cash waits for the next
@@ -91,8 +96,8 @@ yourself, this page is that cancellation arriving: carry on below.
    record the clearance the tool printed with `operator rebalance-cleared`.
    If it states none, there is nothing to clear.
 
-To buy the targets a retired sell left unbought, buy by hand in the same
-stop, trade and fresh-run sequence.
+To buy the targets a retired sell, or buys retired as session over, left
+unbought, buy by hand in the same stop, trade and fresh-run sequence.
 
 ## A restart mid-rebalance
 
