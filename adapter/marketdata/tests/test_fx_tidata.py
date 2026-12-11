@@ -1,6 +1,7 @@
 """The momentum job records immutable ECB fixings; synthetic fixtures only."""
 import datetime as dt
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -42,6 +43,90 @@ class FXJobTest(unittest.TestCase):
             self.assertEqual(record.read(path)['source'], fx.SOURCE)
             code, err = self.invoke(job, get)
             self.assertEqual(code, 0, err)
+
+    def test_a_skipped_dividend_is_written_beside_the_streams_for_the_dashboard(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=lambda reqs: [dict(session=r['universe']['session'], decision_session=False,
+                                                           window=5, members=[]) for r in reqs])
+            build(job.data)
+            set_currency(job.data, 'ZZZ')
+            code, err = self.invoke(job, lambda url: (archive(synthetic_history('Date,USD,GBP\n2026-11-27,2,4\n')), url))
+            self.assertEqual(code, 0, err)
+            path = job.streams / job.instance / tidata.SKIPPED_DIVIDENDS
+            lines = [json.loads(line) for line in path.read_text().splitlines()]
+            self.assertEqual(len(lines), 1)
+            self.assertEqual({k: lines[0][k] for k in ('skipped_dividend_version', 'ticker', 'ex_date', 'currency')},
+                             {'skipped_dividend_version': 1, 'ticker': 'CCC', 'ex_date': '2026-11-27',
+                              'currency': 'ZZZ'})
+            self.assertIn('not covered', lines[0]['reason'])
+            self.assertEqual(lines[0]['as_of'], LAST.isoformat())
+
+    def test_a_firing_with_no_skips_removes_the_old_file_and_a_repeat_firing_leaves_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=ranker)
+            build(job.data)
+            set_currency(job.data, 'USD')
+            stale = job.streams / job.instance / tidata.SKIPPED_DIVIDENDS
+            stale.parent.mkdir(parents=True)
+            stale.write_text('{"skipped_dividend_version":1}\n')
+            code, err = self.invoke(job, lambda url: (b'bad zip', url))
+            self.assertEqual(code, 0, err)
+            self.assertFalse(stale.exists())
+            stale.write_text('{"skipped_dividend_version":1}\n')
+            code, err = self.invoke(job, lambda url: (b'bad zip', url))   # the session is already published
+            self.assertEqual(code, 0, err)
+            self.assertEqual(stale.read_text(), '{"skipped_dividend_version":1}\n')
+
+    def test_two_skipped_dividends_of_one_ticker_and_date_both_appear(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = [dict(ticker='CCC', ex_date='2026-11-27', currency='ZZZ', reason='ordinary'),
+                    dict(ticker='CCC', ex_date='2026-11-27', currency='ZZZ', reason='special')]
+            tidata._write_skipped_dividends(d, rows, dt.date(2026, 11, 30))
+            lines = [json.loads(x) for x in (Path(d) / tidata.SKIPPED_DIVIDENDS).read_text().splitlines()]
+            self.assertEqual([x['reason'] for x in lines], ['ordinary', 'special'])
+
+    def test_a_failed_stream_write_leaves_the_list_and_the_retry_publishes_both(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=lambda reqs: [dict(session=r['universe']['session'], decision_session=False,
+                                                           window=5, members=[]) for r in reqs])
+            build(job.data)
+            set_currency(job.data, 'ZZZ')
+            get = lambda url: (archive(synthetic_history('Date,USD,GBP\n2026-11-27,2,4\n')), url)
+            skips = job.streams / job.instance / tidata.SKIPPED_DIVIDENDS
+            with mock.patch.object(tidata.encode, 'write_stream', side_effect=OSError('disk full')):
+                code, err = self.invoke(job, get)
+            self.assertNotEqual(code, 0)
+            self.assertFalse(job.path(LAST).exists())
+            first = skips.read_text()
+            self.assertIn('CCC', first)
+            code, err = self.invoke(job, get)
+            self.assertEqual(code, 0, err)
+            self.assertTrue(job.path(LAST).exists())
+            self.assertEqual(skips.read_text(), first)
+
+    def test_a_no_skip_firing_whose_stream_write_fails_keeps_the_last_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=ranker)
+            build(job.data)
+            set_currency(job.data, 'USD')
+            skips = job.streams / job.instance / tidata.SKIPPED_DIVIDENDS
+            skips.parent.mkdir(parents=True, exist_ok=True)
+            last = '{"as_of":"2026-11-25","currency":"ZZZ","ex_date":"2026-11-20","reason":"not covered","skipped_dividend_version":1,"ticker":"CCC"}\n'
+            skips.write_text(last)
+            with mock.patch.object(tidata.encode, 'write_stream', side_effect=OSError('disk full')):
+                code, err = self.invoke(job, lambda url: (b'bad zip', url))
+            self.assertNotEqual(code, 0)
+            self.assertFalse(job.path(LAST).exists())
+            self.assertEqual(skips.read_text(), last)
+
+    def test_a_run_with_no_skipped_dividend_writes_no_skip_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            job = MomentumJob(d, ranker=ranker)
+            build(job.data)
+            set_currency(job.data, 'USD')
+            code, err = self.invoke(job, lambda url: (b'bad zip', url))
+            self.assertEqual(code, 0, err)
+            self.assertFalse((job.streams / job.instance / tidata.SKIPPED_DIVIDENDS).exists())
 
     def test_bad_ecb_download_uses_recordings_or_refuses_missing_rate(self):
         for currency in ('USD', 'GBP'):

@@ -257,8 +257,14 @@ of 10,000 instruments over the same two years, the warm-up and the daily
 firing each peak at about 43 MB of Python memory, and about 90 MB and 96 MB
 for the whole process: both the test's ~13 MB and the real size's ~43 MB
 are under the one budget, and far inside
-the 2 GB server beside the Gateway, three engines and their adapters; the
+the 4 GB server beside the Gateway, three engines and their adapters; the
 whole server's total is measured on the server before the IRAs go live.
+With 150,000 synthetic rows of the market's dividends recorded besides,
+the daily firing at the real market's size peaks at about 93 MB
+whole-process, the same as without them, because the action recordings are
+read a row at a time, so their size no longer moves the peak (the server's
+two-year recording is 96 MB: the Boost job's "Memory the data job needs",
+below).
 
 What moves the peak, at the sizes measured:
 
@@ -273,8 +279,10 @@ What moves the peak, at the sizes measured:
   named instruments' bars (SPY, IEF, SHY and the holdings, a few per
   session) and their adjustment figures, a date and a few figures per
   session for the ranking (which sessions decide, and when each universe
-  was fetched), and the span's split and dividend rows. Fourteen months
-  peak at about 11 MB, two years at about 13;
+  was fetched), and the span's split and dividend rows of the instruments
+  the stream reads (the named ones and the universe members; the market's
+  other actions, funds' distributions among them, are read a row at a time
+  and not kept). Fourteen months peak at about 11 MB, two years at about 13;
 - bad data: each stock keeps the reason for its first 3 malformed bars and
   counts the rest as runs of sessions with one shared reason, so a feed
   broken for many stocks every session adds a few entries per stock, not
@@ -563,14 +571,38 @@ the rest go before it reads the next day. Memory holds at most one day's
 recordings (two when both the grouped and the universe recording exist, as
 they are held together to check they agree) plus the kept bars, in the warm-up and in every daily
 firing alike (the daily firing re-reads the whole recorded history to check
-the files already written, so it needs the same care). Measured on synthetic
+the files already written, so it needs the same care). The split and
+dividend recordings need the same care: each holds the whole market's
+actions over its window (funds' monthly distributions included), but a
+stream reads only its own instruments' actions. On the server the two-year
+recording `dividends_2025-01-03_2026-10-23.json` is 96,151,003 bytes. The
+job reads those recordings a row at a time and keeps only the actions of
+the instruments it reads (with every copy of them, to check that two copies
+of one action agree), so its memory no longer depends on a recording's
+size: streaming a synthetic 97.8 MB recording of 390,000 rows peaks at
+about 0.5 MB. Until 2026-12-01 it read each one whole, and memory grew with
+the market's actions: on synthetic recordings with 150,000 such rows (about
+37 MB), a no-op rerun of the Boost job (its session already written, so it
+only checks the files) peaked at about 326 MB whole-process, and the
+momentum stream at about 335 MB, the scale the data jobs reached on the
+server on 2026-12-01 (440 MB and 477 MB). Measured on the same 150,000
+synthetic rows, the Boost rerun now peaks at about 53 MB and the momentum
+stream at about 93 MB at the real market's size (the same as without them),
+and a test holds the extra memory that 40,000 other listings' action rows
+may add under 2 MiB on Boost's daily firing, its rerun and the momentum
+stream. The price is time: each firing reads every action recording a row
+at a time three times (once for its windows, and twice for each kind's
+actions: the ids it needs, then their rows), so a firing takes longer than
+before, about 1.5 times as long to read the actions. Measured on synthetic
 sessions of 10,000 instruments: the job's Python-memory peak is about 10 MB
 and its whole-process peak about 53 MB (a day with both recordings peaks at
 about 16 MB of Python objects and so roughly 59 MB whole-process), the same for 150 sessions as for 456
 (the two years from 2025-01-02), where before it grew with the history, to
-about 1.1 GB at only 150 sessions. The budget is 100 MB for the job, so it
-fits beside the Gateway and the dashboard on the 2 GB server with a wide
-margin. If the server is short of memory anyway (the kernel's log,
+about 1.1 GB at only 150 sessions. The budget is 100 MB for the job. The
+real server has not kept to that figure: on 2026-12-01 the Traditional IRA's
+daily data run peaked at 477 MB, a fix is pending, and until then the batch
+jobs are the kernel's first victims when memory runs out ([the
+server](server.md), "Memory"). If the server is short of memory anyway (the kernel's log,
 `journalctl -k | grep -i "out of memory"`, shows the job killed), pause the
 two big neighbours for the warm-up and start them again afterwards:
 
@@ -1337,12 +1369,18 @@ days), it takes them all, oldest first.
 Several waiting files go behind one reading, oldest first. The next day's
 file gets its own.
 
-**Exactly once.** Before anything is sent, the adapter writes down which
-files it is about to hand over, beside its pending file
-(`/var/lib/trend-investing/adapters/boost/pending.json.delivered`). It then
-puts the snapshots (and a first file's reconciliation), the mark and every
-line of the files in its outbox in one write,
-and marks the files handed over. From the outbox each input goes once, as
+**Exactly once.** Before anything is sent, the adapter writes every input
+of the batch (the snapshots, a first file's reconciliation, every line of
+the files and the mark) to a staged file beside its pending file
+(`pending.json.delivered.staged`), then writes down which files it is about
+to hand over (`/var/lib/trend-investing/adapters/boost/pending.json.delivered`).
+It then puts the batch in its outbox a part at a time, 200 inputs to a part:
+the first part at once, and each next part only when the outbox has sent
+the last, counting in the `.delivered` file how many inputs have gone in. A
+long warm-up (an IRA's fresh run is some 14,000 inputs) therefore costs each
+input the same small amount of work as a day's file; a batch put in the
+outbox whole made every input rewrite everything still unsent, which took
+hours. From the outbox each input goes once, as
 every other input does ([re-delivery](redelivery.md)). So:
 
 - a file it has handed over is never sent again to its run, after a
@@ -1354,14 +1392,49 @@ every other input does ([re-delivery](redelivery.md)). So:
   fresh snapshot and hands them over then; if it stops just after the
   outbox write, the next start finds the snapshot there and does not hand
   them over a second time;
+- if it stops between putting a part in the outbox and counting it, the
+  next start puts that part in again once the outbox has sent it; every input
+  of it is then already in the engine's log, so each is struck off unsent
+  after the adapter checks it is what the engine holds, and none is sent
+  twice or skipped;
 - if the engine stopped after recording an input but before answering, the
   adapter asks for that input's answer again under the same name, and the
-  engine answers from its log without applying it twice.
+  engine answers from its log without applying it twice;
+- a batch an earlier build put in the outbox whole is taken up as it stands;
+  if more than one part of it is left there, the rest moves to the staged
+  file once (the log says `... moved from the outbox to its staged file`)
+  and goes on in parts;
+- a fresh run that finds an earlier run's last batch with parts still
+  staged drops that batch, whether or not a part of it is still in the
+  outbox (that part is then struck off unsent, as any earlier run's batch
+  left there is): a resume of that run gets its files again behind a fresh
+  snapshot.
+
+**Installing this build, and rolling it back.** The first build that sends
+in parts can be installed while an earlier build's batch is still being
+sent. On its first step it moves everything past the batch's oldest 200
+inputs out of the outbox into the staged file, in one rewrite of the
+outbox; this briefly needs about five times the outbox file's size in
+memory above what the adapter already holds (measured with synthetic
+entries: a 362 MB peak, about 220 MB above a 144 MB baseline, for a 45 MB,
+14,000-entry outbox; expect about 150 MB above the baseline for the IRA's
+30 MB one). The server has 4 GB, so this is headroom, not a limit. It is a one-way door: once this build has written a
+`.delivered` record with parts (`staged`), an earlier build refuses that
+record at start ("the delivery record ... cannot be read") and delivers
+nothing. A rollback therefore needs, with the adapter stopped: every part
+of the last batch already in the outbox and sent (the log's
+`outcome=delivered` line for it); the `.delivered` file copied aside as
+evidence; a record without the `staged` field written in its place, an
+owner's deliberate edit and the one exception to "never edit it"; and the
+`.delivered.staged` file moved aside. While parts are still staged, do not
+roll back: the earlier build cannot send them.
 
 **What you see.** In the adapter's log (`journalctl -u ti-adapter-boost`):
 `ibkr stream queued run=<TI_RUN> files=boost-<date>.jsonl inputs=<n>` when a
-file is handed over, then one `ibkr input=... answered with ...` line per
-input as the engine answers. In the engine's journal (`journal-query`), the
+file is handed over, `ibkr stream part queued ... entries=<from>-<to> of <n>`
+as each later part goes into the outbox, then one `ibkr input=... answered with ...` line per
+input as the engine answers, and one `ibkr stream batch ... outcome=delivered`
+line once every part is answered. In the engine's journal (`journal-query`), the
 account and broker snapshots, the bar, the mark and the session close, and
 whatever the engine decided at that close. Never edit the `.delivered` file; the adapter reads
 it strictly and stops on anything it did not write.
@@ -1417,6 +1490,11 @@ which writes the sessions again from its recordings, and start the adapter
 - **The `.delivered` file cannot be read**: something other than the adapter
   changed it. The adapter stops before delivering anything. Restore it from
   the backup as it was ([server](server.md), "Backups"); never edit it.
+- **The staged batch cannot be read** ("the staged batch ... cannot be
+  read"): the `.delivered.staged` file is missing, or is not the one the
+  `.delivered` file names (its checksum or length differ). The parts already
+  in the outbox go; nothing more of the batch is sent. Restore both files
+  from the backup as they were; never edit either.
 - **The link to IB Gateway drops while the snapshot is read**: nothing is
   written down or sent. Once the link is back and matched, the adapter takes
   a fresh snapshot and hands the file over then.
@@ -1580,7 +1658,11 @@ Recorded fixings are immutable and new fixing dates must be after the
 previously persisted coverage boundary K. A missing or malformed currency is unavailable without
 loading FX and follows the same skip handling. Encoding loads FX only for a
 valid non-USD dividend within the ticker's adjustment window and after its
-first close. The existing exclusion diagnostics name the ticker, ex-date, currency and reason. For a universe member, the
+first close. The existing exclusion diagnostics name the ticker, ex-date, currency and reason, and the
+data job also writes each skipped dividend to `skipped-dividends.jsonl` in the instance's streams folder (one
+version 1 JSON line each: ticker, ex-date, currency, reason, and the session of the stream it was found
+for; replaced whole by each stream's firing, removed when none was skipped), which the dashboard shows
+(alerts-and-dashboard.md, "Dividends skipped for want of an exchange rate"). For a universe member, the
 first trading session on or after that ex-date is omitted from its history,
 so a ranking cannot span the unadjusted jump. Required and held instruments
 retain the existing fail-closed refusal when an adjustment is unavailable.

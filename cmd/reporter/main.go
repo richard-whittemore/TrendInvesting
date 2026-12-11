@@ -113,9 +113,9 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// Deprecated and ignored: an earlier build's unit file passes it, and a binary
 	// installed alone (ti-release installs no unit files) must still start.
 	_ = flags.String("gateway-marker", "", "deprecated, ignored")
-	gatewayOwner := flags.String("gateway-owner", "", "the account whose reporter owns the Gateway check, which reads the ti-gateway and -gateway-adapters journals with -journalctl after the incident alerts: logged out for more than 10 minutes outside the Gateway's restart windows pages once for the host, hourly reminders follow, and a completed login resolves it; other instances check only their own provisioned Gateway via -gateway-instance-env")
+	gatewayOwner := flags.String("gateway-owner", "", "the account whose reporter owns the Gateway check, which reads the ti-gateway and -gateway-adapters journals with -journalctl after the incident alerts: logged out for more than 10 minutes outside the Gateway's restart windows pages for the host under the paging policy (alerts-and-dashboard.md, \"Paging invariant\"), reminded no more than hourly, or per escalation period if longer while the policy allows, and a completed login resolves it; other instances check only their own provisioned Gateway via -gateway-instance-env")
 	cashLedger := flags.String("cash-ledger", "", "the Flex reader's ledger of the account's deposits and withdrawals (/var/lib/trend-investing/flex/<instance>/cash-movements.jsonl), which the daily summary's SPY shadow account mirrors, and beside which the reader's costs.jsonl gives the summary its costs line, accepted only from the flex/<instance> folder of the engine directory the journal is in; without it, or before the reader has written it, the summary says the comparison assumes none")
-	units := flags.String("units", "", "comma-separated trading units to check with systemctl show at the start of every firing (ti-engine@<instance>.service,ti-adapter-<instance>.service): a failed unit is paged once per failure episode if the OnFailure hook has not, a failed unit is named in the state-at-start page, and the page of a unit no longer failed is resolved")
+	units := flags.String("units", "", "comma-separated trading units to check with systemctl show at the start of every firing (ti-engine@<instance>.service,ti-adapter-<instance>.service): a failed unit is paged once per failure episode if the OnFailure hook has not, a failed unit is named in the state-at-start page only while no maintenance hold is open and either a session is near or the paging policy pages at once outside a scheduled IBKR window, and the page of a unit no longer failed is resolved")
 	resolveUnits := flags.String("resolve-units", "", "comma-separated units (the data jobs, ti-data.service and ti-data@<account>.service, and the Flex readers, ti-flex@<account>.service) that systemctl show samples only to end their failure episode once a run has ended well: the reporter pages one once only when its OnFailure hook could not, never reminds or names it, and it never holds back the heartbeat; only a data job or a Flex reader is accepted, and not a unit also in -units")
 	selfUnit := flags.String("self-unit", "", "this reporter's own unit (ti-reporter@<instance>.service): its failure page is resolved by the next firing that finishes without a fault")
 	unitState := flags.String("unit-state", "", "the host's record of failed-unit pages, shared with the OnFailure hook (default: unit-failures.json beside -state)")
@@ -860,14 +860,16 @@ func deliveredAnywhere(seen map[string]bool, key string) bool {
 // orders are written with that close: a summary sent earlier would be
 // incomplete and, being keyed by the day, never replaced. With no date it is
 // the latest closed session's day, and it is not yet due when none has
-// closed. A stated date whose session has not closed is an error. A clock
-// check run in this firing adds its time and result as the summary's last line.
+// closed; a session closing before the run's declared start only warms the
+// indicators and is never summarised (report.TradingSessionDate). A stated
+// date whose session has not closed is an error. A clock check run in this
+// firing adds its time and result as the summary's last line.
 // ledger is the Flex reader's record of the owner's transfers, which the
 // equity comparison's shadow account mirrors; costs its record of
 // commissions, fees and interest, which the costs line totals.
 func summaryAlert(history report.History, ledger report.CashLedger, costs report.CostLedger, envelopes []event.Envelope, date, benchmark string, clock *report.ClockCheck) (report.Alert, bool, error) {
 	if date == "" {
-		last, ok := report.ClosedSessionDate(envelopes)
+		last, ok := report.TradingSessionDate(envelopes)
 		if !ok {
 			return report.Alert{}, false, nil
 		}

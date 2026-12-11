@@ -8,7 +8,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/fills"
 )
 
-// This file is #18's arithmetic seam: ADR 0005's three rules and ADR 0013's
+// This file is the arithmetic seam: ADR 0005's three rules and ADR 0013's
 // cost model, as pure functions, with no events, no reducer and no bar
 // stream. The event seam — the same rules driving the real reducer through
 // replay.Engine.Run — is runbar_test.go.
@@ -383,7 +383,7 @@ func TestCommissionModelCharge(t *testing.T) {
 			why:  "100,000 x 0.005 = 500, capped at 1 % of a 10,000 trade",
 		},
 		{
-			// The contract multiplier is part of trade value (#10/#63): a
+			// The contract multiplier is part of trade value: a
 			// futures contract's 1 % cap is computed on the notional the
 			// multiplier implies, not on the quoted price.
 			name: "dollars per point enters the trade value", model: baselineCommission(),

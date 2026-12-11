@@ -136,8 +136,9 @@ func (g *Gate) classifiedStandsFor(b reconcile.Book) bool {
 	}
 	for _, c := range g.changes {
 		t := c.At.Truncate(time.Second)
-		// A transfer moves cash alone, and this check compares holdings.
-		if c.Kind != reconcile.ChangeCashMovement && !t.Before(g.book.AsOf) && !t.Before(lo) && t.Before(hi) {
+		// A transfer or a cost moves cash alone, and this check compares
+		// holdings.
+		if !reconcile.MovesCashAlone(c) && !t.Before(g.book.AsOf) && !t.Before(lo) && t.Before(hi) {
 			return false
 		}
 	}
@@ -198,6 +199,63 @@ func (g *Gate) ObserveCashMovement(id string, p event.CashMovementPayload) error
 	g.cashMovements[id] = p
 	g.changes = append(g.changes, reconcile.CashMovementChange(id, p))
 	return nil
+}
+
+// recordedCost is a cost the gate holds: its latest record, that record's
+// restatement number (0 for the posting's first), and the index of its
+// change in the gate's changes.
+type recordedCost struct {
+	payload     event.CostPayload
+	restatement int
+	change      int
+}
+
+// ObserveCost records a cost the Flex reader journalled (account.cost
+// version 1), the costs ledger record id, as a change a reconciliation's
+// cash is bridged by, as a transfer is (ADR 0019, amended 2026-12-04). A
+// posting is one fact under its own ID: a redelivery of a record changes
+// nothing, and the ID stating a different posting is refused. IBKR's
+// restatement of it, the record under its next restatement's ID
+// (event.FlexCostID), replaces its value in place, so the latest counts and
+// a restatement to nothing reverses it; a restatement of a posting not
+// recorded, or out of turn, is refused, since the costs ledger records them
+// in turn. It moves no holding, so it ends no reconciliation's standing for
+// a close snapshot's holdings (CheckBook).
+func (g *Gate) ObserveCost(id string, p event.CostPayload) error {
+	if err := p.ValidateRecord(id); err != nil {
+		return fmt.Errorf("risklimit: %w", err)
+	}
+	base, restatement, _ := event.FlexCostID(id)
+	seen, ok := g.costs[base]
+	switch {
+	case ok && restatement == seen.restatement:
+		if sameCost(seen.payload, p) {
+			return nil
+		}
+		return fmt.Errorf("risklimit: cost %s is reused for a different posting", id)
+	case ok && restatement < seen.restatement:
+		// An earlier record, delivered again: the later one stands.
+		return nil
+	case !ok && restatement != 0:
+		return fmt.Errorf("risklimit: cost %s restates a posting not recorded", id)
+	case ok && restatement != seen.restatement+1:
+		return fmt.Errorf("risklimit: cost %s is not the next restatement of %s, %d", id, base, seen.restatement+1)
+	}
+	c := reconcile.CostChange(base, p)
+	if !ok {
+		g.costs[base] = recordedCost{payload: p, change: len(g.changes)}
+		g.changes = append(g.changes, c)
+		return nil
+	}
+	g.changes[seen.change] = c
+	g.costs[base] = recordedCost{payload: p, restatement: restatement, change: seen.change}
+	return nil
+}
+
+// sameCost reports whether a and b state the same posting: every term
+// equal, and the same instant whatever its time zone.
+func sameCost(a, b event.CostPayload) bool {
+	return a.AsOf.Equal(b.AsOf) && a.Kind == b.Kind && a.Amount == b.Amount && a.Currency == b.Currency && a.TransactionID == b.TransactionID
 }
 
 // ObserveFlexStatus records the Flex reader's status for the account: the
@@ -311,10 +369,14 @@ type pendingCash struct {
 	cash    event.ReconciliationComponent
 	from    time.Time
 	to      time.Time
-	counted map[string]bool
-	// transfers is the deposits and withdrawals among counted, the fills
-	// left out: with the book, the residual and the currency, they are the
-	// difference's identity (sameDifference).
+	// counted is each change the reading applied to its cash, with the
+	// cents it applied a cost at (0 for any other change): a cost IBKR
+	// restates later moves the difference by its new value less these
+	// (reconcile.TransfersIn).
+	counted map[string]int64
+	// transfers is the deposits, withdrawals and costs among counted, the
+	// fills left out: with the book, the residual and the currency, they are
+	// the difference's identity (sameDifference).
 	transfers map[string]bool
 	// alerted is set once a buy refused on this difference has raised the
 	// urgent alert: one pending difference pages once (withheldOnCash).
@@ -372,17 +434,20 @@ func (g *Gate) pend(id string, o reconcile.Outcome, p event.ReconciliationPayloa
 			cash = c
 		}
 	}
-	movements := map[string]bool{}
+	movements := map[string]reconcile.Change{}
 	for _, c := range g.changes {
-		if c.Kind == reconcile.ChangeCashMovement {
-			movements[c.ID] = true
+		if reconcile.MovesCashAlone(c) {
+			movements[c.ID] = c
 		}
 	}
-	counted, transfers := map[string]bool{}, map[string]bool{}
+	counted, transfers := map[string]int64{}, map[string]bool{}
 	for _, e := range cash.Explanations {
-		counted[e] = true
-		if movements[e] {
+		counted[e] = 0
+		if c, ok := movements[e]; ok {
 			transfers[e] = true
+			if c.Kind == reconcile.ChangeCost {
+				counted[e] = c.Cash
+			}
 		}
 	}
 	read := "has not read IBKR's statement since its reading of " + stamp(g.flex.CheckedAt) + " (" + g.flex.State + ")"
@@ -477,10 +542,12 @@ func (g *Gate) PendingCashIncrease(snapshot reconcile.Book) float64 {
 }
 
 // settlePending decides each pending cash difference reported before p, the
-// reconciliation input id, against the transfers journalled since and the
-// Flex reader's status (ADR 0019, amended 2026-10-21):
+// reconciliation input id, against the transfers and costs journalled since
+// and the Flex reader's status (ADR 0019, amended 2026-10-21 and
+// 2026-12-04):
 //
-//   - the transfers now journalled in its window explain it to the cent:
+//   - the transfers and costs now journalled in its window explain it to the
+//     cent:
 //     explained, and it is settled;
 //   - otherwise, once the reader's status covers its day, or more than
 //     pendingSessions sessions have closed since it (or the calendar cannot
@@ -508,10 +575,10 @@ func (g *Gate) settlePending(id string, p event.ReconciliationPayload) []Reconci
 		case sumErr == nil && sum == c.Residual:
 			c.Expected, c.Residual, c.Explained = c.Expected+sum, 0, true
 			r.Classification, r.Action = event.ReconciliationExplained, event.ReconciliationActionContinue
-			r.Detail = fmt.Sprintf("explained: the cash difference of %s %s that reconciliation %s found pending a reading is explained by the transfers the Flex reader has since recorded: %s",
+			r.Detail = fmt.Sprintf("explained: the cash difference of %s %s that reconciliation %s found pending a reading is explained by the transfers and costs the Flex reader has since recorded: %s",
 				cents(pc.cash.Residual), r.Currency, r.ReconciliationID, strings.Join(ids, ", "))
 		case sumErr != nil:
-			why = "the transfers recorded since cannot be summed: " + sumErr.Error()
+			why = "the transfers and costs recorded since cannot be summed: " + sumErr.Error()
 		case g.flex != nil && g.flex.Covers(pc.to):
 			why = "the Flex reader has covered " + pc.to.In(nysecalendar.NewYork).Format("20060102") + " and its records do not explain it"
 		case calErr != nil:
@@ -529,7 +596,7 @@ func (g *Gate) settlePending(id string, p event.ReconciliationPayload) []Reconci
 			}
 			r.Classification, r.Action = event.ReconciliationUnexplained, event.ReconciliationActionDegrade
 			r.ScopeCashComponents = []string{event.ReconciliationComponentCash}
-			r.Detail = fmt.Sprintf("unexplained: total cash: the difference that reconciliation %s found pending a reading, now %s %s after the transfers recorded since (%s), is not explained: %s",
+			r.Detail = fmt.Sprintf("unexplained: total cash: the difference that reconciliation %s found pending a reading, now %s %s after the transfers and costs recorded since (%s), is not explained: %s",
 				r.ReconciliationID, cents(c.Residual), r.Currency, strings.Join(ids, ", "), why)
 		}
 		r.InputID = pc.inputID

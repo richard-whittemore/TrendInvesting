@@ -416,3 +416,47 @@ func TestRulesVersionDeclaresTheContractMark(t *testing.T) {
 		t.Fatalf("targetweight.RulesVersion = %q, want 1.28.0 or later once a version-3 mark is read", targetweight.RulesVersion)
 	}
 }
+
+// TestRulesVersionDeclaresPerOrderCommissionBooking pins ADR 0016's
+// same-rules-version replay guarantee for booking an order's commission
+// rounded once over its fills (ADR 0019, amended 2026-12-02): a journal
+// holding an order whose fills' sub-cent commissions round differently fill
+// by fill reconciles differently under 1.31.0, so the build must not claim
+// it.
+func TestRulesVersionDeclaresPerOrderCommissionBooking(t *testing.T) {
+	t.Parallel()
+
+	if targetweight.RulesVersion == "1.31.0" {
+		t.Fatalf("targetweight.RulesVersion = %q, want 1.32.0 or later once commissions are booked per order", targetweight.RulesVersion)
+	}
+}
+
+// TestRulesVersionDeclaresCostsExplainCash pins ADR 0016's
+// same-rules-version replay guarantee for the Flex reader's costs (ADR 0019,
+// amended 2026-12-04): a journal holding an account.cost input reconciles
+// differently from one that cannot read it, and 1.32.0 refuses the input, so
+// the build must not claim 1.32.0 or earlier.
+func TestRulesVersionDeclaresCostsExplainCash(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.31.0", "1.32.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.33.0 or later once costs explain cash", targetweight.RulesVersion)
+		}
+	}
+}
+
+// TestRulesVersionDeclaresDayOnlyCostPlacement pins ADR 0016's
+// same-rules-version replay guarantee for the placement of a cost IBKR
+// dates by day alone (ADR 0019, amended 2026-12-04, "A cost dated by day
+// alone"): a journal holding one on the day of a book stamped at its reading
+// time reconciles differently under 1.33.0, which took it as in that book.
+func TestRulesVersionDeclaresDayOnlyCostPlacement(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.32.0", "1.33.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.34.0 or later once a day-only cost counts after a same-day read-time book", targetweight.RulesVersion)
+		}
+	}
+}

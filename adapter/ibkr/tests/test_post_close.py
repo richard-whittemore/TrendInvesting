@@ -34,7 +34,7 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,7 +51,7 @@ from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, session_envelope
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
 from loop import AdapterLoop, ReconcileIncomplete
 from relay import RELEASED
-from reports import FILL_TYPE
+from reports import FILL_TYPE, FILL_VERSION
 from snapshot import BROKER_SNAPSHOT_TYPE
 from sender import SESSION_ZONE
 
@@ -92,6 +92,26 @@ class PostCloseTests(unittest.TestCase):
         self.fake.marks = {SPY_CON_ID: IBKR_LAST}
         self.fake.server_time = EVENING
         self.new_id = Ids()
+
+    def release_in_session(self, loop, at):
+        """The day's order released by an input recorded at at, within its session's regular hours, and placed.
+
+        An order reaching the sender at or after its session's close is
+        retired, never sent (ADR 0026, amended 2026-12-05), so a test that
+        needs an order working at IBKR across the evening releases it during
+        the session.
+        """
+        released = json.loads((tests_dir / "testdata" / "paper_released.json").read_text())
+        # The market.session.closed input below is only the key the fake
+        # engine answers with this release; no real session closes here.
+        self.engine.decisions = {"in-session-release": [{"type": RELEASED, "payload": released}]}
+        self.fake.server_time = int(at.timestamp())
+        when = at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        loop.submit("market.session.closed", 1, {"period_end": when, "instrument_ids": ["SPY"]}, when,
+                    input_id="in-session-release")
+        for _ in range(10):
+            loop.step()
+        self.assertEqual(len(self.fake.placed), 1, "setup: the order is placed within its session's hours")
 
     def restart_engine(self, approval):
         """The run's engine begun afresh, its first run approved with approval (none when None)."""
@@ -169,12 +189,14 @@ class PostCloseTests(unittest.TestCase):
         self.assert_stamped_at_read_time("net liquidation", "-10")
 
     # -- the account since the previous close (ADR 0019, amended 2026-10-18) --
-    def two_closes(self, between=lambda loop: None):
-        """THURSDAY's batch read that evening, then FRIDAY's that evening, with between run in the day between."""
+    def two_closes(self, between=lambda loop: None, before=lambda loop: None):
+        """THURSDAY's batch read that evening, then FRIDAY's that evening, with before run on THURSDAY before its
+        close and between run in the day between."""
         envelopes = session_envelopes([THURSDAY, FRIDAY])
         write_stream(self.folder, THURSDAY, [dict(e, sequence=n) for n, e in enumerate(envelopes[:2], 1)])
         self.fake.server_time = EVENING - 86400
         loop = self.loop()
+        before(loop)
         loop.start()
         for _ in range(40):
             loop.step()
@@ -273,6 +295,123 @@ class PostCloseTests(unittest.TestCase):
         self.two_closes(broken)
         why = self.assert_stamped_at_read_time("Flex ledger")
         self.assertIn("line 2", why)
+
+    # -- a cost the Flex reader journalled (ADR 0019, amended 2026-12-04) --
+    def journal_cost(self, transaction_id, kind, amount, as_of, restatement=0):
+        """A commission, fee or broker-interest posting in the costs ledger beside the instance's Flex ledger, as the
+        reader writes it (amount as IBKR states it: money in positive); restatement n is its nth restatement."""
+        self.ledger = str(Path(self.dir.name) / "cash-movements.jsonl")
+        Path(self.ledger).touch()
+        record = {"event_time": as_of, "id": "ibkr-flex:" + transaction_id, "schema_version": 1, "source": "ibkr-flex",
+                  "type": "account.cost", "payload": {"amount": amount, "as_of": as_of, "currency": "USD",
+                                                      "kind": kind, "transaction_id": transaction_id}}
+        if restatement:
+            record["id"] += ":restated:{}".format(restatement)
+            record["note"] = "restated: was an earlier value"
+        with open(str(Path(self.dir.name) / "costs.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, sort_keys=True) + "\n")
+
+    def test_a_journalled_interest_credit_is_subtracted_like_a_transfer(self):
+        # A month's interest, 12.50, credited on FRIDAY's session day: the reader has it, so nothing drifts.
+        self.journal_cost("C1", "interest-received", 12.5, "2027-01-14T05:00:00Z")
+        self.two_closes(lambda loop: self.cash("100012.50"))
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["cash_drift"], broker["unexplained_cash"]), (CLOSE, 0, 0),
+                         broker["not_as_of_close"])
+
+    def test_a_restated_cost_counts_at_its_latest_value_and_a_fee_subtracts(self):
+        self.journal_cost("C1", "interest-received", 10.0, "2027-01-14T05:00:00Z")
+        self.journal_cost("C1", "interest-received", 12.5, "2027-01-14T05:00:00Z", restatement=1)
+        self.journal_cost("C2", "fee", -2.5, "2027-01-14T05:00:00Z")
+        self.two_closes(lambda loop: self.cash("100010.00"))
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["cash_drift"], broker["unexplained_cash"]), (0, 0), broker["not_as_of_close"])
+
+    def test_a_commission_posting_that_is_a_fills_own_is_not_subtracted_again(self):
+        self.journal_cost("0001f4e8.t.01.01", "commission", -1.0, "2027-01-14T15:00:00Z")
+
+        def filled(loop):
+            payload = {"account_id": ACCOUNT, "client_order_id": "tw-synthetic", "fill_id": "0001f4e8.t.01.01",
+                       "instrument_id": "SPY", "side": "buy", "quantity": 9, "price": 401.25, "commission": 1.0,
+                       "filled_at": "2027-01-14T15:00:00Z"}
+            loop.submit(FILL_TYPE, 1, payload, payload["filled_at"])
+            self.fake.positions = [(ACCOUNT, contract(), Decimal("156"), 312.5)]
+            self.cash("96387.75")
+        self.two_closes(filled)
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["cash_drift"]), (CLOSE, 0), broker["not_as_of_close"])
+
+    def test_a_later_commission_posting_for_a_fill_the_previous_close_holds_is_not_subtracted(self):
+        # The fill is THURSDAY's, so THURSDAY's close holds it; IBKR posts its
+        # commission dated FRIDAY under the execution's correction. The engine
+        # matches it against every fill the run has journalled, not only those
+        # since the previous close, so the adapter does too: nothing drifts.
+        def filled(loop):
+            payload = {"account_id": ACCOUNT, "client_order_id": "tw-synthetic", "fill_id": "0001f4e8.t.01.01",
+                       "instrument_id": "SPY", "side": "buy", "quantity": 9, "price": 401.25, "commission": 1.0,
+                       "filled_at": "2027-01-13T15:00:00Z"}
+            loop.submit(FILL_TYPE, FILL_VERSION, payload, payload["filled_at"])
+            self.fake.positions = [(ACCOUNT, contract(), Decimal("156"), 312.5)]
+            self.cash("96387.75")
+        self.journal_cost("0001f4e8.t.01.02", "commission", -1.0, "2027-01-14T15:00:00Z")
+        self.two_closes(before=filled)
+        thursday, friday = [e["payload"] for e in self.sent(BROKER_SNAPSHOT_TYPE)]
+        self.assertEqual((thursday["as_of"], thursday["cash_drift"]), ("2027-01-13T21:00:00Z", 0),
+                         "setup: " + thursday["not_as_of_close"])
+        self.assertEqual((friday["as_of"], friday["cash_drift"]), (CLOSE, 0), friday["not_as_of_close"])
+
+    def test_each_cost_is_rounded_to_the_cent_before_the_costs_are_added(self):
+        # Two commission adjustments of half a cent each: the engine books each
+        # at a cent, rounded half away from zero, so 2 cents in all, not 1.
+        self.journal_cost("900000106", "commission", -0.005, "2027-01-14T05:00:00Z")
+        self.journal_cost("900000107", "commission", -0.005, "2027-01-14T05:00:00Z")
+        self.two_closes(lambda loop: self.cash("99999.98"))
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["cash_drift"], broker["unexplained_cash"]), (CLOSE, 0, 0),
+                         broker["not_as_of_close"])
+
+    def test_a_costs_ledger_that_cannot_be_read_fails_the_cash_check(self):
+        self.journal_cost("C1", "interest-received", 12.5, "2027-01-14T05:00:00Z")
+
+        def broken(loop):
+            with open(str(Path(self.dir.name) / "costs.jsonl"), "a", encoding="utf-8") as f:
+                f.write("not a record\n")
+        self.two_closes(broken)
+        why = self.assert_stamped_at_read_time("costs ledger")
+        self.assertIn("line 2", why)
+
+    # -- a cost IBKR dates by day alone (ADR 0019, amended 2026-12-04, "A cost dated by day alone") --
+    # The reader stamps it at 00:00 New York on its day; IBKR posts it with that day's end-of-day processing, so it
+    # counts after a basis stamped at its reading time on that day, and stays in a basis stamped at that day's close,
+    # as the engine's reconcile.countedFrom places it.
+    MIDNIGHT = "2027-01-14T05:00:00Z"
+    NEXT_CLOSE = datetime(2027, 1, 15, 21, 0, tzinfo=timezone.utc)
+
+    def subtracted(self, since):
+        """What the post-close cash check subtracts from a basis as of since up to the next close."""
+        total, refused = self.loop()._transfers(since, self.NEXT_CLOSE)
+        self.assertIsNone(refused)
+        return total
+
+    def test_a_day_only_cost_counts_after_a_read_time_basis_of_its_day(self):
+        # A post-close reading withheld for its drift, stamped when it was read, 20 minutes after the close.
+        self.journal_cost("C1", "interest-received", 12.5, self.MIDNIGHT)
+        self.assertEqual(self.subtracted(datetime(2027, 1, 14, 21, 20, tzinfo=timezone.utc)), Decimal("12.50"))
+
+    def test_a_day_only_cost_counts_after_a_starting_book_stated_on_its_day(self):
+        # The owner's approval at 10:00 New York states the starting book: read before the day's business.
+        self.journal_cost("F1", "fee", -2.5, self.MIDNIGHT)
+        self.assertEqual(self.subtracted(datetime(2027, 1, 14, 15, 0, tzinfo=timezone.utc)), Decimal("-2.50"))
+
+    def test_a_day_only_cost_is_in_a_close_stamped_basis_of_its_day(self):
+        self.journal_cost("C1", "interest-received", 12.5, self.MIDNIGHT)
+        self.assertEqual(self.subtracted(datetime(2027, 1, 14, 21, 0, tzinfo=timezone.utc)), Decimal(0))
+
+    def test_only_a_day_only_cost_of_the_basis_own_day_is_placed_after_it(self):
+        # A cost IBKR timed before the read-time basis, and a day-only cost of the day before, are in the basis.
+        self.journal_cost("C2", "interest-received", 12.5, "2027-01-14T14:00:00Z")
+        self.journal_cost("C3", "interest-received", 12.5, "2027-01-13T05:00:00Z")
+        self.assertEqual(self.subtracted(datetime(2027, 1, 14, 21, 20, tzinfo=timezone.utc)), Decimal(0))
 
     def test_the_unexplained_cash_adds_up_the_drift_since_the_owners_book(self):
         # The owner's starting cash, 99,990, is the last cash explained: the
@@ -538,7 +677,7 @@ class PostCloseTests(unittest.TestCase):
         ex = execution(exec_id="0002.after.01.01", order_id=0, perm_id=5151, order_ref="", client_id=0,
                        time="20270114 16:30:01 US/Eastern")
         self.fake.executions.append((contract(), ex))
-        self.fake.commissions[ex.execId] = SimpleNamespace(execId=ex.execId, commission="1.00", currency="USD")
+        self.fake.commissions[ex.execId] = SimpleNamespace(execId=ex.execId, commissionAndFees="1.00", currency="USD")
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
         for _ in range(40):
             loop.step()
@@ -554,7 +693,7 @@ class PostCloseTests(unittest.TestCase):
         ex = execution(exec_id="0002.auction.01.01", order_id=0, perm_id=5154, order_ref="", client_id=0,
                        time="20270114 16:00:00 US/Eastern")
         self.fake.executions.append((contract(), ex))
-        self.fake.commissions[ex.execId] = SimpleNamespace(execId=ex.execId, commission="1.00", currency="USD")
+        self.fake.commissions[ex.execId] = SimpleNamespace(execId=ex.execId, commissionAndFees="1.00", currency="USD")
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
         for _ in range(40):
             loop.step()
@@ -666,7 +805,11 @@ class PostCloseTests(unittest.TestCase):
         self.assertGreaterEqual(len(observations), 1, observations)
         self.assertIn("verdict=unchecked", observations[0])
         self.assertEqual(len(self.fake.called("connect")), 2)
-        self.assertEqual(len(self.fake.placed), 1)
+        # The evening reading's release reaches the sender after the close:
+        # retired as session over, never sent (ADR 0026, amended 2026-12-05).
+        self.assertEqual(len(self.fake.placed), 0)
+        retired = self.sent("execution.order.retired")
+        self.assertEqual([r["payload"]["reason"] for r in retired], ["session over"])
 
         self.fake.drop()
         for _ in range(40):
@@ -678,7 +821,8 @@ class PostCloseTests(unittest.TestCase):
             again.step()
         self.assertEqual(len(self.sent(RECONCILIATION)), 5, "the restart reconciles once")
         self.assertEqual(len(self.fake.called("connect")), 4)
-        self.assertEqual(len(self.fake.placed), 1, "the released order is never sent twice")
+        self.assertEqual(len(self.fake.placed), 0, "the retired order is never sent after a reconnect or restart")
+        self.assertEqual(len(self.sent("execution.order.retired")), 1, "it is retired once")
         self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 2, "the streams are never delivered twice")
         ids = [e["id"] for e in self.engine.inputs()]
         self.assertEqual(len(ids), len(set(ids)))
@@ -697,9 +841,6 @@ class PostCloseTests(unittest.TestCase):
         approval = run_approval(ACCOUNT, starting_book=STARTING_BOOK)
         approval["approved_at"] = "2027-01-13T22:00:00Z"
         self.restart_engine(approval)
-        released = json.loads((tests_dir / "testdata" / "paper_released.json").read_text())
-        self.engine.decisions = {"marketdata:session-closed:{}".format(THURSDAY): [
-            {"type": RELEASED, "payload": released}]}
         self.fake.on_place = self.fake.accept
 
         def start():
@@ -709,9 +850,11 @@ class PostCloseTests(unittest.TestCase):
             loop.start()
             return loop
 
+        self.fake.server_time = int(datetime(2027, 1, 13, 14, 45, tzinfo=timezone.utc).timestamp())
+        loop = start()
+        self.release_in_session(loop, datetime(2027, 1, 13, 14, 45, tzinfo=timezone.utc))  # 9:45 a.m. New York
         self.fake.server_time = EVENING - 86400
         write_stream(self.folder, THURSDAY, session_envelopes([THURSDAY]))
-        loop = start()
         for _ in range(40):
             loop.step()
         self.assertEqual(len(self.fake.placed), 1)
@@ -778,14 +921,14 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual(len(self.fake.placed), 1)
 
     def test_a_stale_clock_keeps_a_queued_cancellation_that_will_not_be_replayed(self):
-        released = json.loads((tests_dir / "testdata" / "paper_released.json").read_text())
-        self.engine.decisions = {"marketdata:session-closed:{}".format(FRIDAY): [
-            {"type": RELEASED, "payload": released}]}
         self.fake.on_place = self.fake.accept
-        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.server_time = int(datetime(2027, 1, 14, 19, 0, tzinfo=timezone.utc).timestamp())
         loop = self.loop()
         loop._now = lambda: datetime.fromtimestamp(self.fake.server_time, timezone.utc)
         loop.start()
+        self.release_in_session(loop, datetime(2027, 1, 14, 19, 0, tzinfo=timezone.utc))  # 2 p.m. New York
+        self.fake.server_time = EVENING
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
         for _ in range(40):
             loop.step()
         self.assertEqual(len(self.fake.placed), 1)
@@ -800,14 +943,14 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual(len(self.fake.placed), 1)
 
     def test_a_passive_clock_fault_keeps_queued_fills_unchecked(self):
-        released = json.loads((tests_dir / "testdata" / "paper_released.json").read_text())
-        self.engine.decisions = {"marketdata:session-closed:{}".format(FRIDAY): [
-            {"type": RELEASED, "payload": released}]}
         self.fake.on_place = self.fake.accept
-        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        self.fake.server_time = int(datetime(2027, 1, 14, 19, 0, tzinfo=timezone.utc).timestamp())
         loop = self.loop()
         loop._now = lambda: datetime.fromtimestamp(self.fake.server_time, timezone.utc)
         loop.start()
+        self.release_in_session(loop, datetime(2027, 1, 14, 19, 0, tzinfo=timezone.utc))  # 2 p.m. New York
+        self.fake.server_time = EVENING
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
         for _ in range(40):
             loop.step()
         self.fake.server_time += 3601
@@ -856,7 +999,7 @@ class PostCloseTests(unittest.TestCase):
             loop.step()
         before = len(self.sent(RECONCILIATION))
         self.assertEqual(before, 1, "no reconciliation while the replayed fill awaits its commission")
-        self.fake.callbacks.commission_report(mock.Mock(execId="0001f4e8.t.01.01", commission=Decimal("1.00"),
+        self.fake.callbacks.commission_report(mock.Mock(execId="0001f4e8.t.01.01", commissionAndFees=Decimal("1.00"),
                                                         currency="USD"))
         for _ in range(40):
             loop.step()

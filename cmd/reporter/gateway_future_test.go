@@ -35,8 +35,10 @@
 // the logged-out grace counts from 01:00 ET unless a login or a start inside
 // the night superseded it.
 // Within: as past, but quiets only from its own time (the next firing).
-// Future: opens nothing (its time places it, so its place is unknown); keeps
-// an incident open; never quiets; cannot promote an earlier login to recovery.
+// Future: opens nothing (its date, which its night is read from, is wrong);
+// keeps an incident open; never quiets; cannot promote an earlier login to
+// recovery. Any completed login after it in journal order supersedes it, as
+// it does a past one.
 //
 // Adapter link loss.
 // Past: opens three hours after the invocation's earliest unrestored loss;

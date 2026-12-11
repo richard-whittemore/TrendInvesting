@@ -162,11 +162,15 @@ func loadHostGateway(path string) (hostGateway, error) {
 
 // gatewayStep checks the Gateway under an exclusive lock on the host's
 // gateway state, so a check is made by one reporter at a time (the caller
-// runs it only for the owning instance). A logged-out Gateway is timed from
-// the first firing that saw it, or from the end of a restart window it was
-// seen in; it pages once the time passes gatewayPagesAfter outside a window,
-// is reminded every gatewayRemindEvery, and a firing that finds it logged in
-// resolves the page and forgets it, so the next outage pages anew.
+// runs it only for the owning instance; a firing that finds the lock held
+// says so and leaves the check to the next). A logged-out Gateway is timed
+// from the first firing that saw it, from the end of a restart window it was
+// seen in, or from the end of IBKR's reset night after a reset wait; it
+// pages once the time passes gatewayPagesAfter outside a window, and is
+// reminded under the paging policy no more often than gatewayRemindEvery
+// (or its escalation period, if longer). A completed login newer than the
+// outage's start resolves the page and forgets it, so the next outage pages
+// anew (docs/manual/server.md, "The Gateway is logged out").
 func gatewayStep(path string, check gatewayChecker, sample func() (gatewayUnitSample, error), host string, sched gatewaySchedule, window func() time.Time, unitState string, note func(string), senders []sender, setAside []channelFault, clock func() time.Time, policies ...*pagingPolicy) (retErr error) {
 	return (gatewayTarget{}).step(path, check, sample, host, sched, window, unitState, note, senders, setAside, clock, policies...)
 }
@@ -179,6 +183,13 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	defer func() { _ = lock.Close() }()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		if errors.Is(err, syscall.EWOULDBLOCK) {
+			// Another reporter holds this state file: this check is skipped,
+			// not lost, as the next firing makes it; the line keeps the skip
+			// visible in the journal (docs/manual/server.md, "The Gateway is
+			// logged out").
+			if note != nil {
+				note(fmt.Sprintf("%s: check skipped: another reporter holds the lock on %s; the next firing checks again", target.name(), path))
+			}
 			return nil
 		}
 		return fmt.Errorf("reporter: the gateway state's lock: %w", err)
@@ -251,6 +262,45 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 	}
 	for k, n := range h.Repeats {
 		repeats[k] = n
+	}
+	// A stored start or delivery time ahead of the clock was written before
+	// the clock stepped back (docs/manual/server.md, "After a clock step"; ADR
+	// 0019, "Alerting"). Grace counted from such a start would postpone the
+	// page by the step, and a real login dated before it could not resolve the
+	// incident; a channel's delivery time ahead would postpone its hourly
+	// reminder by the step. Each moves to the clock, which can only make a
+	// page or reminder earlier. The escalation clock is not evidence of a
+	// step: inside a scheduled IBKR window the paging policy sets it to the
+	// window's end, ahead of the clock by design (alerts-and-dashboard.md,
+	// "Paging invariant"); it moves only with a start ahead of the clock. The
+	// note says how far the furthest was ahead: the clock stepped back by at
+	// least that much.
+	gkey := report.GatewayKey(target.scope(host))
+	escalationKey := channelKey("escalation", gkey)
+	var startAhead, ahead time.Duration
+	if h.Since != nil && h.Since.After(now) {
+		startAhead = h.Since.Sub(now)
+		if sent[escalationKey].After(now) {
+			sent[escalationKey] = now
+		}
+	}
+	ahead = startAhead
+	for k, at := range sent {
+		if _, alert, _ := strings.Cut(k, "|"); alert == gkey && k != escalationKey && at.After(now) {
+			ahead = max(ahead, at.Sub(now))
+			sent[k] = now
+		}
+	}
+	if ahead > 0 && note != nil {
+		moved := "its reminders are"
+		if startAhead > 0 {
+			moved = fmt.Sprintf("the outage's stored start %s was ahead of the clock; it and its reminders are", h.Since.UTC().Format(time.RFC3339))
+		}
+		note(fmt.Sprintf("%s: stored times were up to %s ahead of the clock (the clock stepped back by at least %s); %s counted from %s instead", target.name(), ahead, ahead, moved, now.UTC().Format(time.RFC3339)))
+	}
+	if startAhead > 0 {
+		t := now
+		h.Since = &t
 	}
 	record := func() error {
 		raw, err := json.Marshal(hostGateway{delivered: deliveredOf(seen, sent, repeats, nil), Since: h.Since, Resolving: h.Resolving, Restarts: h.Restarts, Baseline: h.Baseline, Quiet: h.Quiet, StartFailing: h.StartFailing, RestartOnly: h.RestartOnly, Held: h.Held, SessionNotifiedThrough: h.SessionNotifiedThrough, SessionNotices: h.SessionNotices})

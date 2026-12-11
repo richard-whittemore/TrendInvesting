@@ -42,7 +42,7 @@ var heatingOilTable = []struct {
 	{"2002-11-27", 0.7280, 0.7200, 0.7228, 0.0096, 0.0133},
 	{"2002-12-02", 0.7375, 0.7227, 0.7359, 0.0148, 0.0134},
 	{"2002-12-03", 0.7447, 0.7310, 0.7389, 0.0137, 0.0134},
-	// #10's golden sizing example (The Turtle Rules p.15) uses N=0.0141 from
+	// The golden sizing example (The Turtle Rules p.15) uses N=0.0141 from
 	// this row; the assertions below pin that this package produces it.
 	{"2002-12-04", 0.7420, 0.7140, 0.7162, 0.0280, 0.0141},
 }
@@ -147,7 +147,7 @@ func TestHeatingOilWilderChainedFromRowOneMatchesTable(t *testing.T) {
 }
 
 // TestHeatingOilFinalRowFeedsTicket10 pins the exact acceptance requirement
-// from #8's ticket body: N on 2002-12-04 must be 0.0141 so #10's sizing
+// from the acceptance criterion: N on 2002-12-04 must be 0.0141 so the sizing
 // golden (16 contracts at $1,000,000 and 42,000 dollars per point) can build
 // on it.
 func TestHeatingOilFinalRowFeedsTicket10(t *testing.T) {

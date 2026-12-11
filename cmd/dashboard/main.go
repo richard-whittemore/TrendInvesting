@@ -66,6 +66,8 @@ func run(args []string, log io.Writer) error {
 	benchmark := flags.String("benchmark", "SPY", "benchmark instrument for the equity comparison")
 	var cashLedgers stringList
 	flags.Var(&cashLedgers, "cash-ledger", "the Flex reader's ledger of an account's deposits and withdrawals (/var/lib/trend-investing/flex/<instance>/cash-movements.jsonl), which the equity comparison's shadow account mirrors, and beside which the reader's costs.jsonl gives the costs card: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir, always for a -journal; accepted only from the account's own flex/<instance> folder; repeat for each account")
+	var skippedDividends stringList
+	flags.Var(&skippedDividends, "skipped-dividends", "the data job's skip file for an IRA (/var/lib/trend-investing/data/streams/<instance>/skipped-dividends.jsonl), which lists dividends skipped for want of an exchange rate; the card shows them only when it lists some: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir; repeat for each IRA")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -76,11 +78,15 @@ func run(args []string, log io.Writer) error {
 	if err != nil {
 		return err
 	}
+	skips, err := skipsOf(skippedDividends, journals, engineDirs)
+	if err != nil {
+		return err
+	}
 	if err := checkListenAddr(*addr, hostInterfaces); err != nil {
 		return err
 	}
 	server := &http.Server{
-		Addr: *addr, Handler: newHandlerWith(source{journals: journals, dirs: engineDirs, ledgers: ledgers, enginesRoot: *enginesRoot, maintenance: maintenanceFileFor(engineDirs)}, *benchmark, os.ReadFile),
+		Addr: *addr, Handler: newHandlerWith(source{journals: journals, dirs: engineDirs, ledgers: ledgers, skips: skips, enginesRoot: *enginesRoot, maintenance: maintenanceFileFor(engineDirs)}, *benchmark, os.ReadFile),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
 	}
 	_, _ = fmt.Fprintf(log, "dashboard: read-only, listening on %s\n", *addr)
@@ -168,6 +174,11 @@ type account struct {
 	Summary report.Summary
 	Alerts  []alertView
 	Warning string `json:",omitempty"`
+	// SkippedDividends, from the data job's skip file, lists each dividend
+	// left out for want of an exchange rate; SkipNote says the file could not
+	// be read. Both are empty for a run with no skips, and then not shown.
+	SkippedDividends []report.SkippedDividend `json:",omitempty"`
+	SkipNote         string                   `json:",omitempty"`
 	// Name and Message, set for an engine directory that cannot be shown, are
 	// the whole card: the directory's name, and "<name>: <why>", in place of
 	// the account's figures. Every other account still renders in full.
@@ -341,7 +352,9 @@ func fail(w http.ResponseWriter, err error) {
 type source struct {
 	journals, dirs []string
 	ledgers        map[string]string
-	enginesRoot    string
+	// skips maps an account's source to its data job's skip file, if given.
+	skips       map[string]string
+	enginesRoot string
 	// maintenance is the host's maintenance marker (maintenanceFileFor).
 	maintenance string
 }
@@ -354,25 +367,37 @@ type source struct {
 // deposit mirrored on the wrong account would misstate both. Whether the
 // ledger is the account's own is checked when it is read (report.LoadCashLedgerFor).
 func ledgersOf(values, journals, dirs []string) (map[string]string, error) {
+	return placeBySource("-cash-ledger", "ledger", values, journals, dirs)
+}
+
+// skipsOf places each -skipped-dividends value as ledgersOf places a ledger:
+// a skip file shown on the wrong account would mislead about both.
+func skipsOf(values, journals, dirs []string) (map[string]string, error) {
+	return placeBySource("-skipped-dividends", "skip file", values, journals, dirs)
+}
+
+// placeBySource is the placing rule of ledgersOf, for the flag named, whose
+// file is called noun in its errors.
+func placeBySource(flagName, noun string, values, journals, dirs []string) (map[string]string, error) {
 	sources := append(append([]string{}, journals...), dirs...)
 	out := map[string]string{}
 	for _, v := range values {
 		src, path, named := strings.Cut(v, "=")
 		switch {
 		case !named && len(journals) > 0:
-			return nil, fmt.Errorf("dashboard: -cash-ledger %q must be SOURCE=PATH, naming the -journal it belongs to", v)
+			return nil, fmt.Errorf("dashboard: %s %q must be SOURCE=PATH, naming the -journal it belongs to", flagName, v)
 		case !named && len(sources) != 1:
-			return nil, fmt.Errorf("dashboard: -cash-ledger %q must be SOURCE=PATH, naming one of the %d -journal or -engine-dir values", v, len(sources))
+			return nil, fmt.Errorf("dashboard: %s %q must be SOURCE=PATH, naming one of the %d -journal or -engine-dir values", flagName, v, len(sources))
 		case !named:
 			src, path = sources[0], v
 		case !slices.Contains(sources, src):
-			return nil, fmt.Errorf("dashboard: -cash-ledger names %q, which is no -journal or -engine-dir", src)
+			return nil, fmt.Errorf("dashboard: %s names %q, which is no -journal or -engine-dir", flagName, src)
 		}
 		if path == "" {
-			return nil, fmt.Errorf("dashboard: -cash-ledger %q names no ledger file", v)
+			return nil, fmt.Errorf("dashboard: %s %q names no %s", flagName, v, noun)
 		}
 		if _, twice := out[src]; twice {
-			return nil, fmt.Errorf("dashboard: -cash-ledger is given twice for %q", src)
+			return nil, fmt.Errorf("dashboard: %s is given twice for %q", flagName, src)
 		}
 		out[src] = path
 	}
@@ -388,10 +413,10 @@ func ledgersOf(values, journals, dirs []string) (map[string]string, error) {
 func load(src source, benchmark string, logs *logCache) ([]account, error) {
 	// Ledger folders retain their account check (report.LoadCashLedgerFor);
 	// alert commands require a provisioned deployment (ADR 0019, "Alerting").
-	type current struct{ path, warning, name, message, ledger, ledgerInstance, instance string }
+	type current struct{ path, warning, name, message, ledger, ledgerInstance, instance, skips string }
 	var paths []current
 	for _, path := range src.journals {
-		paths = append(paths, current{path: path, ledger: src.ledgers[path], ledgerInstance: filepath.Base(filepath.Dir(path)), instance: deploymentInstance(filepath.Dir(path), src.enginesRoot)})
+		paths = append(paths, current{path: path, ledger: src.ledgers[path], ledgerInstance: filepath.Base(filepath.Dir(path)), instance: deploymentInstance(filepath.Dir(path), src.enginesRoot), skips: src.skips[path]})
 	}
 	for _, dir := range src.dirs {
 		path, warning, err := currentLogIn(dir, logs)
@@ -400,7 +425,7 @@ func load(src source, benchmark string, logs *logCache) ([]account, error) {
 			paths = append(paths, current{name: filepath.Base(dir), message: filepath.Base(dir) + ": " + reason(err)})
 			continue
 		}
-		paths = append(paths, current{path: path, warning: warning, name: filepath.Base(dir), ledger: src.ledgers[dir], ledgerInstance: filepath.Base(filepath.Clean(dir)), instance: deploymentInstance(dir, src.enginesRoot)})
+		paths = append(paths, current{path: path, warning: warning, name: filepath.Base(dir), ledger: src.ledgers[dir], ledgerInstance: filepath.Base(filepath.Clean(dir)), instance: deploymentInstance(dir, src.enginesRoot), skips: src.skips[dir]})
 	}
 	var out []account
 	for i, c := range paths {
@@ -417,6 +442,7 @@ func load(src source, benchmark string, logs *logCache) ([]account, error) {
 		if err != nil {
 			return nil, err
 		}
+		a.SkippedDividends, a.SkipNote = report.LoadSkippedDividends(c.skips, logs.readFile)
 		out = append(out, a)
 	}
 	return out, nil

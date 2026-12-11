@@ -236,6 +236,7 @@ func TestSaleRefusesBadInput(t *testing.T) {
 		"trigger":    func(in *orderplan.SaleInput) { in.Trigger = "" },
 		"target":     func(in *orderplan.SaleInput) { in.Target = 0 },
 		"band":       func(in *orderplan.SaleInput) { in.PriceBand = 1 },
+		"no band":    func(in *orderplan.SaleInput) { in.PriceBand = 0 },
 		"snapshot id": func(in *orderplan.SaleInput) {
 			in.SnapshotID = ""
 		},
@@ -256,6 +257,18 @@ func TestSaleRefusesBadInput(t *testing.T) {
 	tiny.Positions[0].Mark = 1e-300
 	if _, err := orderplan.PlanSale(saleInput(tiny)); err == nil {
 		t.Error("an unrepresentable share count accepted")
+	}
+}
+
+// TestASaleToAFullTargetIsAccepted: a sale's target lies in (0, 1], so a
+// target of the whole net liquidation is a valid input (ADR 0019), never
+// refused as malformed. In the worked example it keeps ceil(8530 / 90) = 95
+// of the 147 shares and sells 52.
+func TestASaleToAFullTargetIsAccepted(t *testing.T) {
+	in := saleInput(workedExample())
+	in.Target = 1
+	if o := sale(t, in).Order; o == nil || o.Quantity != 52 {
+		t.Fatalf("a full target: %+v", o)
 	}
 }
 

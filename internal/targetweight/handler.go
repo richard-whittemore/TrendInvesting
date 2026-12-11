@@ -308,7 +308,29 @@ import (
 //   - 1.31.0 accepts cash snapshot version 7 under total-cash and uses the
 //     unverifiable halt path when settled-cash requires its absent figure
 //     (ADR 0019; ADR 0026, Budget).
-const RulesVersion = "1.31.0"
+//   - 1.32.0 books a fill's commission for reconciliation rounded once per
+//     order, on the exact sum of the order's fills' commissions, through
+//     its fills in the order they were made, where 1.31.0 rounded each
+//     fill's (ADR 0019, amended 2026-12-02; reconcile.OrderFillChanges). A journal holding an order
+//     whose fills' sub-cent commissions round differently fill by fill
+//     reconciles differently under 1.31.0. The budget is unchanged.
+//   - 1.33.0 reads the Flex reader's costs (account.cost version 1: broker
+//     interest, fees and commission adjustments), which the engine delivers
+//     from the instance's costs ledger, and a reconciliation applies each
+//     to the expected cash as it does a transfer, at its latest
+//     restatement, leaving out one dated before the book and a commission
+//     that is a journalled fill's own; a pending cash difference is settled
+//     by the transfers and costs recorded since (ADR 0019, amended
+//     2026-12-04). 1.32.0 refuses the input, so a journal holding one
+//     cannot replay under it.
+//   - 1.34.0 counts a cost IBKR dates by day alone (stamped at 00:00 New
+//     York by the Flex reader) after a book stamped at its reading time on
+//     the cost's own day (a withheld post-close reading; the adapter places
+//     it the same way after a starting book stated during the day), where 1.33.0 took it as in that book; a book
+//     stamped at the close still holds its day's costs (ADR 0019, amended
+//     2026-12-04, "A cost dated by day alone"; reconcile.countedFrom). A
+//     journal holding such a cost reconciles differently under 1.33.0.
+const RulesVersion = "1.34.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -376,10 +398,11 @@ type Options struct {
 //     an order it never sent because its session was over, or the owner's,
 //     for one it can never send, which ends the order with nothing filled,
 //     so the watched order is re-planned as unfilled (applyRetired);
-//   - at any time after the configuration: account.cash-movement version 2
-//     and account.flex-status, the Flex reader's journalled transfers and its
-//     status, which a reconciliation's cash is bridged by and judged against
-//     (ADR 0019, amended 2026-10-21); market.corporate-action, which a
+//   - at any time after the configuration: account.cash-movement version 2,
+//     account.cost version 1 and account.flex-status, the Flex reader's
+//     journalled transfers, its costs and its status, which a
+//     reconciliation's cash is bridged by and judged against (ADR 0019,
+//     amended 2026-10-21 and 2026-12-04); market.corporate-action, which a
 //     reconciliation's book is bridged by; account.reconciliation, which
 //     classifies IBKR's positions and cash against the latest account
 //     snapshot and every fill and corporate action since it, and degrades or
@@ -595,6 +618,8 @@ func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope,
 		return nil, h.applyCorporateAction(in)
 	case event.CashMovementEventType:
 		return nil, h.applyCashMovement(in)
+	case event.CostEventType:
+		return nil, h.applyCost(in)
 	case event.FlexStatusEventType:
 		return nil, h.applyFlexStatus(in)
 	case event.AlertAcknowledgedEventType:
@@ -811,6 +836,18 @@ func (h *Handler) recovery(p event.TargetsDecidedPayload) (risklimit.Recovery, e
 	// An undecided order but the watched one is restored as released,
 	// latest first, so the gate keeps release order: the venue's reports on
 	// it are read, and a sell is netted, as on an order this run released.
+	// It, and each cleared and retired order below, is restored with no
+	// executions because it has none: an execution is the venue's word on
+	// an order, which takes it off the undecided ones (BoostVerdicts), and
+	// only an undecided order is cleared or retired. So a late execution of
+	// one is its order's first, and its commission is booked with no
+	// earlier fills, as in the full run (ADR 0019, amended 2026-12-02); one
+	// of a cleared or retired order is refused (contradictsClearance,
+	// contradictsRetirement). A watched or working order recovered from a
+	// decision takes that decision's fills (Watched.Fills) as its
+	// commission base, so a fill of it journalled after that decision in
+	// the earlier run is not in its base; a resume, and a fresh run started
+	// by an approval, are unaffected.
 	for i := len(p.Boost.UndecidedOrders) - 1; i >= 0; i-- {
 		r := p.Boost.UndecidedOrders[i]
 		if r.ClientOrderID != p.Boost.Watched.ClientOrderID {
@@ -1321,6 +1358,26 @@ func (h *Handler) applyCashMovement(in event.Envelope) error {
 		return err
 	}
 	if err := h.gate.ObserveCashMovement(in.ID, p); err != nil {
+		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
+	}
+	return nil
+}
+
+// applyCost records a commission, fee or broker-interest posting the Flex
+// reader journalled, account.cost version 1, as a change a reconciliation's
+// cash is bridged by (risklimit.Gate.ObserveCost): its record ID is the
+// costs ledger's, a restatement's included, and only a restatement may
+// state an amount of 0, a reversal (event.CostPayload.ValidateRecord). It
+// changes no target or order (ADR 0019, amended 2026-12-04).
+func (h *Handler) applyCost(in event.Envelope) error {
+	if in.SchemaVersion != event.CostSchemaVersion {
+		return fmt.Errorf("targetweight: %s schema version %d is not the version %d this build reads (ADR 0015)", in.Type, in.SchemaVersion, event.CostSchemaVersion)
+	}
+	var p event.CostPayload
+	if err := json.Unmarshal(in.Payload, &p); err != nil {
+		return fmt.Errorf("targetweight: decode %s %s: %w", in.Type, in.ID, err)
+	}
+	if err := h.gate.ObserveCost(in.ID, p); err != nil {
 		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
 	return nil

@@ -7,6 +7,11 @@
 // (cmd-is-composition-only, .golangci.yml; AGENTS.md rule 7).
 //
 //	engine -socket <path> -config <configuration.json> -out <journal.jsonl> -as-of <RFC3339> [-mode backtest|dry-run|paper|live] [-log <durable.log> [-resume <previous.log>]] [-approval <approval.json>] [-operator <inbox>] [-cash-ledger <cash-movements.jsonl>]
+//	engine shadow-replay [-expected <declarations.json>] [-repo <candidate tree>] <durable log or folder>...
+//
+// The second form re-decides copied durable logs with this build and
+// compares every decision with the one recorded (shadow.go;
+// docs/manual/shadow-replay.md).
 //
 // # Wire contract: the adapter's first input continues the engine's own
 //
@@ -265,9 +270,9 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		defer func() { _ = instance.Close() }()
 	}
 
-	// The configuration selects the strategy: the target-weight handler
-	// with its risk gate, or the Turtle reducer (compose.go).
-	comp, err := compose(opts.configPath, opts.build, asOf.UTC())
+	// The configuration names its strategy, selected from the registry of
+	// live strategies (compose.go; ADR 0029, point 2).
+	comp, err := composeForMode(opts.configPath, opts.build, opts.mode, asOf.UTC())
 	if err != nil {
 		return err
 	}

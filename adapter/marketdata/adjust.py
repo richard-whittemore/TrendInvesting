@@ -51,9 +51,10 @@ class SkippedDividend(CannotAdjust):
     and refuses a held or required instrument. An unknown is not zero (ADR 0019).
     """
 
-    def __init__(self, message, day, row):
+    def __init__(self, message, day, row, reason=None):
         super().__init__(message, day)
         self.row = row
+        self.reason = reason
 
 
 def _date(text):
@@ -80,7 +81,7 @@ def _cash_usd(row, ticker, day, rates):
         cash = fx.usd(cash, row.get("currency"), day, rates)
     except fx.Unavailable as e:
         raise SkippedDividend("{} dividend on {} currency {!r}: adjustment skipped: {}".format(
-            ticker, day, row.get("currency"), e), day, row) from None
+            ticker, day, row.get("currency"), e), day, row, str(e)) from None
     if not _finite(cash) or cash <= 0:
         raise CannotAdjust("{} dividend on {} has converted cash {!r}".format(ticker, day, cash), day)
     return cash

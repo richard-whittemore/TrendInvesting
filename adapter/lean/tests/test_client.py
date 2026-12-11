@@ -161,7 +161,7 @@ class ClientTests(unittest.TestCase):
         th.join()
 
     def test_a_slow_engine_times_out_and_the_connection_is_abandoned(self):
-        """Issue #31's 'timeout' case (ADR 0014's measured failure table:
+        """The 'timeout' case (ADR 0014's measured failure table:
         'Slow engine, adapter's deadline first' -> safe mode). The server
         accepts the connection but never answers; the client's own deadline
         fires first, raising Unavailable rather than blocking forever, and
@@ -190,7 +190,7 @@ class ClientTests(unittest.TestCase):
             th.join()
 
     def test_undecodable_json_reply_fails_closed_without_reuse(self):
-        """A corrupted reply (issue #31: 'corrupted payload') is refused with
+        """A corrupted reply ('corrupted payload') is refused with
         a clear, typed error, never a bare json.JSONDecodeError, and the
         connection is abandoned exactly as any other failed exchange is: the
         next call is refused too, never silently retried on the same
@@ -233,7 +233,7 @@ class ClientTests(unittest.TestCase):
             th.join()
 
     def test_a_reply_that_is_a_json_array_fails_closed_without_reuse(self):
-        """Valid JSON of the wrong shape (issue #31 review) is exactly as
+        """Valid JSON of the wrong shape is exactly as
         unusable as no reply at all: every field access below assumes a JSON
         object, and this must fail closed with a clear, typed error rather
         than a bare AttributeError from the first .get call."""

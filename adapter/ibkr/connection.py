@@ -314,6 +314,14 @@ class Connection:
                                                                     "none reported"))
         self.needs_reconciliation = False
 
+    def require_reconciliation(self):
+        """Mark the link as needing a reconcile before anything is sent on it again (ADR 0025 point 5).
+
+        For a read of IBKR's orders that did not end on a link that stays
+        up: nothing read on it since the last reconcile is taken as whole.
+        """
+        self.needs_reconciliation = True
+
     def now_utc(self):
         """The adapter's own wall-clock time, for receipt stamps; never IBKR's."""
         return self._wall_clock()
@@ -768,6 +776,10 @@ class Connection:
                 return
             if event.name in ("open_order", "order_status"):
                 quiet_until = self._monotonic() + quiet
+
+    def in_nightly_restart(self):
+        """Whether now is inside the nightly Gateway restart window (docs/manual/ibkr-adapter.md, nightly Gateway restart)."""
+        return self._nightly_restart.window_end(self.now_utc()) is not None
 
     def wait_for_nightly_restart(self):
         """On a failure inside the nightly window, close and wait; otherwise return False.

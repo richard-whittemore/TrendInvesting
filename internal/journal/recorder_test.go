@@ -49,7 +49,7 @@ func driveRecorder(t *testing.T, recorder *journal.Recorder, inputs []event.Enve
 	}
 }
 
-// TestRecorderRecordsEachInputThenTheDecisionsItCaused: #19's "every input
+// TestRecorderRecordsEachInputThenTheDecisionsItCaused: the requirement "every input
 // and decision event in a single contiguous sequence", in recording order.
 func TestRecorderRecordsEachInputThenTheDecisionsItCaused(t *testing.T) {
 	t.Parallel()

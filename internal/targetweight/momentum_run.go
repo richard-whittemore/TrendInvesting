@@ -291,6 +291,8 @@ func (r *momentumRun) apply(in event.Envelope) ([]event.Envelope, error) {
 		return nil, r.h.applyCorporateAction(in)
 	case event.CashMovementEventType:
 		return nil, r.h.applyCashMovement(in)
+	case event.CostEventType:
+		return nil, r.h.applyCost(in)
 	case event.FlexStatusEventType:
 		return nil, r.h.applyFlexStatus(in)
 	case event.AlertAcknowledgedEventType:

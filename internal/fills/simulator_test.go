@@ -11,13 +11,13 @@ import (
 // takes out of it, and what Resting reports. The sell side — each Unit's one
 // Exit Order — has its own file, exit_order_fill_test.go.
 
-// TestRestingReportsEveryOrderInForce: the book, read back. #19's driver
+// TestRestingReportsEveryOrderInForce: the book, read back. The driver
 // needs it to report what was left outstanding when a run ended, and a test
 // needs it to see the book without reaching inside the package.
 func TestRestingReportsEveryOrderInForce(t *testing.T) {
 	t.Parallel()
 
-	// #79 moves the entry fill (and so this Add's rung) down by 1 N; this
+	// Resting the entry at the Entry Channel high moves the entry fill (and so this Add's rung) down by 1 N; this
 	// bar is shifted down by the same 1.5 (matching campaignLifeBars' own
 	// bar 57) so the Add still fills at its rung rather than gapping.
 	bars := append(warmUpBars(), breakoutBar(), bar(day(57), 155.7, 156.7, 155.5, 156.5))
@@ -59,12 +59,12 @@ func TestRestingReportsEveryOrderInForce(t *testing.T) {
 //
 // It has to be direct, because this reducer never reaches it for an entry:
 // a Signal already guarantees the bar's high strictly exceeds the Entry
-// Channel high it rests at (#79), so the SAME bar that raises the proposal
+// Channel high it rests at, so the SAME bar that raises the proposal
 // always covers it too, and the simulator always fills one before ADR 0011's
 // next-bar expiry can arrive (see TestProposalsAreAlwaysCoveredByTheBarThat
 // RaisedThem). The path exists for a proposal built directly, as this test
 // does, standing in for a producer this reducer's invariant does not
-// constrain — #30's adapter — and for #15's second expiry path, a pending
+// constrain — an adapter — and for the second expiry path, a pending
 // Add cancelled the instant a stop fill partially closes the Campaign.
 func TestObserveRemovesAnExpiredProposal(t *testing.T) {
 	t.Parallel()

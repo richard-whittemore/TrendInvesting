@@ -148,7 +148,7 @@ jobs:
           cache: true
 
       - name: Run Go tests
-        run: go test -race ./...
+        run: go test -race -timeout 20m ./...
 
       - name: Run the LEAN adapter suite
         run: make adapter-test

@@ -574,9 +574,10 @@ class AdapterTemplateTests(unittest.TestCase):
     def test_boosts_unit_and_configuration_are_byte_identical(self):
         import hashlib
         # Re-pinned deliberately for the Gateway healer's veto and job bounds
-        # (docs/manual/server.md, "Gateway healer").
+        # (docs/manual/server.md, "Gateway healer"), and for its place in the
+        # kernel's out-of-memory order (docs/manual/server.md, "Memory").
         pins = {"deploy/systemd/ti-adapter-boost.service":
-                "20e42d8f0a7026d6a059a2be44f3c9f0aa8ad6448831f5c92abc9e93d698384c",
+                "019ffc9f7a7989dc21601cef5ce04f7f80e55e417b9d7f929d3b588fa7dbaa19",
                 "deploy/etc/adapters/boost.json.example":
                 "934f66330c46920a018ea6828dc6cbab16daca091c287ab6d74459e636ea3253"}
         for path, digest in pins.items():
@@ -1290,7 +1291,7 @@ class BatchOutcomeTests(IraBatchHarness):
         loop = self.loop_with()
         loop.start()
         loop.delivery._tracking = {"files": "trad-ira-2027-01-14.jsonl", "ids": {"x"}, "inputs": 1, "answered": 0,
-                                   "struck": 0, "resumed": ""}
+                                   "struck": 0, "more": False, "resumed": ""}
         with mock.patch.object(loop.pending, "load", return_value={"id": "x", "type": "market.session.closed"}), \
                 mock.patch.object(loop_module, "earlier_run", return_value=None), \
                 mock.patch.object(loop.relay, "exchange", return_value={"payload": {"decisions": []}}), \
@@ -1529,7 +1530,8 @@ class FractionalReconciliationTests(unittest.TestCase):
         positions, cash = daily.positions, daily.cash
         self.assertEqual(positions, {"AAA": Decimal("12.3456")})
         self.assertEqual(daily.refused, "")
-        fill = {"instrument_id": "AAA", "quantity": 35000, "quantity_scale": 10000,
+        fill = {"client_order_id": "tw-1", "fill_id": "f1", "filled_at": "2027-01-14T15:00:00Z", "instrument_id": "AAA",
+                "quantity": 35000, "quantity_scale": 10000,
                 "side": "sell", "price": 10, "commission": 1}
         self.assertEqual(holdings_after(positions, [fill]), {"AAA": Decimal("8.8456")})
         self.assertEqual(cash + cash_change([fill]), Decimal("1034.00"))

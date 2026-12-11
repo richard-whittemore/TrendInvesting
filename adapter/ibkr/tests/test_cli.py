@@ -1,5 +1,6 @@
 """`python3 -m adapter.ibkr run`: the adapter's start command, read strictly before anything connects."""
 import io
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -31,6 +32,12 @@ CONFIG = dict(host="127.0.0.1", port=4002, client_id=11, mode="paper", paper_sen
               connect_timeout=0.05, request_timeout=0.05, heartbeat_interval=30.0, heartbeat_timeout=10.0,
               restore_timeout=60.0, backoff_initial=1.0, backoff_max=8.0, max_connect_attempts=2,
               commission_wait=30.0, mark_timeout=15.0, con_ids={"SPY": 756733})
+
+
+# A mid-session instant, New York 12:00 on a Thursday, far outside the
+# nightly Gateway restart window (23:40-01:00 New York): the command tests
+# run on this clock so they never wait for the real one (ADR 0025).
+MIDDAY = datetime(2027, 1, 14, 17, 0, tzinfo=timezone.utc)
 
 
 class Steps:
@@ -86,8 +93,8 @@ class CommandTests(unittest.TestCase):
         self.made.append(cfg)
         return self.fake
 
-    def run_main(self, argv, steps=3):
-        return main(argv, api_factory=self.api, engine_connect=lambda path, timeout: self.engine,
+    def run_main(self, argv, steps=3, now=lambda: MIDDAY):
+        return main(argv, now=now, api_factory=self.api, engine_connect=lambda path, timeout: self.engine,
                     should_stop=Steps(steps), err=self.err, poll=0.01, ibapi_version=lambda: (10, 51, 1),
                     protobuf_version=lambda: "5.29.5")
 
@@ -406,6 +413,32 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.run_main(self.argv()), 1)
         self.assertIn("stopped", self.err.getvalue())
         self.assertIn("total-cash", self.err.getvalue())
+
+    def test_a_stop_inside_the_nightly_window_waits_and_one_outside_it_does_not(self):
+        # The wait is recorded, not slept. The command tests run on MIDDAY
+        # so the real clock never decides whether they wait.
+        inside = (datetime(2027, 1, 15, 4, 50, tzinfo=timezone.utc), datetime(2027, 1, 15, 5, 30, tzinfo=timezone.utc))
+        for clock, waits in ((inside[0], True), (inside[1], True), (MIDDAY, False)):
+            with self.subTest(clock=clock):
+                self.fake.summary = SUMMARY[:1]
+                self.err = io.StringIO()
+                with mock.patch("connection.Connection._wait", side_effect=RuntimeError("would wait")) as wait:
+                    self.run_main(self.argv(), now=lambda: clock)
+                self.assertEqual(wait.called, waits)
+
+    def test_a_stop_for_a_person_does_not_wait_even_when_the_real_clock_is_inside_the_nightly_window(self):
+        import loop
+
+        class InWindow(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2027, 1, 15, 4, 50, tzinfo=timezone.utc)  # 23:50 New York
+
+        self.fake.summary = SUMMARY[:1]
+        with mock.patch.object(loop, "datetime", InWindow), \
+                mock.patch("connection.Connection._wait", side_effect=RuntimeError("would wait")) as wait:
+            self.assertEqual(self.run_main(self.argv()), 1)
+        wait.assert_not_called()
 
     def test_a_stop_message_never_shows_the_account_number(self):
         self.fake.managed_accounts = ("DU0000002",)

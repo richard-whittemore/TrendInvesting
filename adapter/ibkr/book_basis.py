@@ -50,11 +50,24 @@ at or after its as-of time (an account snapshot's or reconciliation's as_of,
 a starting book's approval time) and before the reading (fills_since,
 internal/reconcile's window): a fill already in the book, such as an
 execution IBKR replays after the owner checked the holdings, is never
-counted twice. A fill is counted as internal/reconcile's FillChange counts
-one, each figure rounded to the cent as IBKR books it. Fail closed: a log that cannot
-be read raises relay.ResolveRefused (run_chain), an earlier run's naming
-that log.
+counted twice. A fill is counted as internal/reconcile's OrderFillChange
+counts one, as IBKR books it (ADR 0019, amended 2026-12-02): its value
+rounded to the cent fill by fill, its commission once per order, on the
+exact sum of the order's fills' commissions, so each fill books the order's
+rounded running commission through it less that before it, the order's
+fills made before it its base (filled_at to the second, the journal's order
+within one; commission_cents). A window cut
+between two fills of an order (a book taken between them, or a fill IBKR
+replays stamped before the book) still takes the earlier ones as that base,
+so each basis carries the fills booked before and with its own (Basis.booked):
+the walk goes on past the bases, for the fills of each order named by a fill
+it passed (or by one the caller names, one still in the outbox), back to the
+decision that released the order, before which no fill of it is journalled,
+or to the chain's first run. The runs before this one keep theirs in the
+kept file too. Fail closed: a log that cannot be read raises
+relay.ResolveRefused (run_chain), an earlier run's naming that log.
 """
+import itertools
 import json
 import logging
 import os
@@ -62,7 +75,7 @@ from collections import namedtuple
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from relay import LOG_DECISION, LOG_INPUT, RUN_APPROVED, is_fill, run_chain
+from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, is_fill, run_chain
 from reports import FILL_TYPE
 from quantities import shares, units, SCALE
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BASE_CURRENCY, RECONCILIATION_TYPE
@@ -74,17 +87,18 @@ EXPLAINED = ("matched", "explained")
 TOTAL_CASH_COMPONENT = "total-cash"
 CENT = Decimal("0.01")
 # The kept bases' file format (see the module).
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 log = logging.getLogger("ibkr")
 
-Basis = namedtuple("Basis", "positions cash fills source own refused as_of", defaults=("", None))
+Basis = namedtuple("Basis", "positions cash fills source own refused as_of booked", defaults=("", None, ()))
 """A book a reading is compared with: positions (symbol to shares), cash (a Decimal, or None when it was not
 recorded), the fill payloads committed after it and stamped at or after its as-of time (fills_since), what
 it is (for a person), whether it is the run now running's own account snapshot (own: the engine then holds
 it as its book), refused: why it cannot be compared with at all ("" when it can), such as a starting book
-stated in another currency, and as_of: the time it stands for (an aware datetime), its observation
-cutoff."""
+stated in another currency, as_of: the time it stands for (an aware datetime), its observation
+cutoff, and booked: the fills booked before and with its own, in journal order, each order's back to its release
+(see the module), the base its fills' commissions are booked on (cash_change)."""
 
 
 def cents(amount):
@@ -92,12 +106,48 @@ def cents(amount):
     return amount.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def cash_change(fills):
-    """The cash fills move: a buy's value and commission paid, a sell's value less commission received."""
+def commission_cents(fills, booked=None):
+    """The commission each fill of fills books, in whole cents, as internal/reconcile's OrderFillChange books it.
+
+    IBKR rounds an order's commission once, on the exact sum of its fills'
+    commissions (ADR 0019, amended 2026-12-02): a fill books the order's
+    rounded running commission through it less the rounded running
+    commission before it, the order (client order ID) its own. booked is
+    the fills in journal order (None: fills, as given); a fill not in it,
+    one still in the outbox, comes after it, in the order given. A fill ID
+    there twice (one execution redelivered) adds its commission to the
+    order's running sum once, its first occurrence's; the list returned
+    still holds one entry per fill of fills, so an ID listed twice in fills
+    gets its cents twice, and cash_change counts it twice: the caller
+    passes each execution once. The running sums follow the order the fills were made,
+    filled_at to the second, the journal's order within one second
+    (internal/reconcile's OrderFillChanges): a fill reported after one made
+    later moves that one's cents, never the order's total.
+    """
+    applied = {}
+    for fill in list(booked if booked is not None else ()) + list(fills):
+        applied.setdefault(fill["fill_id"], fill)
+    by_id = {}
+    running = {}
+    # sorted is stable: within one second, the journal's order.
+    for fill in sorted(applied.values(), key=lambda f: _time(f["filled_at"]).replace(microsecond=0)):
+        before = running.get(fill["client_order_id"], Decimal(0))
+        through = before + Decimal(str(fill["commission"]))
+        running[fill["client_order_id"]] = through
+        by_id[fill["fill_id"]] = cents(through) - cents(before)
+    return [by_id[fill["fill_id"]] for fill in fills]
+
+
+def cash_change(fills, booked=None):
+    """The cash fills move: a buy's value and commission paid, a sell's value less commission received.
+
+    Each value is rounded to the cent fill by fill, each commission as its
+    order's share (commission_cents, booked the fills booked before and with
+    them, in journal order).
+    """
     change = Decimal(0)
-    for fill in fills:
+    for fill, commission in zip(fills, commission_cents(fills, booked)):
         value = cents(Decimal(str(fill["price"])) * shares(fill["quantity"], fill.get("quantity_scale", 0)))
-        commission = cents(Decimal(str(fill["commission"])))
         change += value - commission if fill["side"] == "sell" else -(value + commission)
     return change
 
@@ -168,58 +218,112 @@ def _explained_cash(groups):
     return explained
 
 
-def _walk(runs, own):
-    """(daily, unexplained, later) of the module's walk over runs, each (log path, groups, approval), newest first.
+def _groups(runs, own):
+    """Each committed group of runs, each (log path, groups, approval), newest first, read only when reached.
 
-    Each basis found carries the fills committed after it within runs; later
-    is every fill the walk passed. own says whether runs' first is the run
-    now running. A basis not found is None; the walk stops once both are.
+    Each is (name, mine, group, by_id, explained): the log's name, whether
+    it is the run now running's (own says whether runs' first is), the
+    group, the log's inputs by ID and its explained reconciliations.
     """
-    daily = unexplained = None
-    later = []  # the fill payloads committed after the point the walk has reached
     for n, (path, groups, _) in enumerate(runs):
         name = os.path.basename(path)
-        mine = own and n == 0
         by_id = {group[0][2]["id"]: group[0][2] for group in groups if group[0][1] == LOG_INPUT}
         explained = _explained_cash(groups)
         for group in reversed(groups):
-            at, kind, envelope = group[0]
-            kind_of = envelope["type"]
-            if kind != LOG_INPUT:
-                continue
-            payload = envelope["payload"]
-            if kind_of == FILL_TYPE:
-                later.append(payload)
-            elif kind_of == ACCOUNT_SNAPSHOT_TYPE and daily is None:
-                paired = (envelope["id"][:-len(ACCOUNT_SNAPSHOT_TYPE)] + RECONCILIATION_TYPE
-                          if envelope["id"].endswith(":" + ACCOUNT_SNAPSHOT_TYPE) else None)
-                reading = by_id.get(paired, {}).get("payload") if paired else None
-                cash = (Decimal(str(reading["total_cash"])) if reading is not None
-                        and TOTAL_CASH_COMPONENT not in reading["unreadable"] else None)
-                as_of = _time(payload["as_of"])
-                daily = Basis({p["instrument_id"]: shares(p["quantity"], payload.get("quantity_scale", 0))
-                               for p in payload["positions"]}, cash,
-                              fills_since(later, as_of),
-                              "the previous close's account snapshot (as of {}) in {}".format(payload["as_of"], name),
-                              mine, "", as_of)
-            elif kind_of == RECONCILIATION_TYPE and unexplained is None and envelope["id"] in explained:
-                as_of = _time(payload["as_of"])
-                unexplained = Basis({}, Decimal(str(payload["total_cash"])), fills_since(later, as_of),
-                                    "the reconciliation {} in {}, whose cash the engine explained".format(
-                                        envelope["id"], name), mine, "", as_of)
-            elif kind_of == RUN_APPROVED and isinstance(payload.get("starting_book"), dict):
-                positions, cash, refused = _book(payload, name)
-                # The owner checks IBKR, then approves: the approval's time
-                # is the book's cutoff.
-                as_of = _time(payload["approved_at"])
-                source = "the starting book the owner stated in the Run approval of {}".format(name)
-                if daily is None:
-                    daily = Basis(positions, cash, fills_since(later, as_of), source, False, refused, as_of)
-                if unexplained is None:
-                    unexplained = Basis({}, cash, fills_since(later, as_of), source, False, refused, as_of)
-            if daily is not None and unexplained is not None:
-                return daily, unexplained, later
-    return daily, unexplained, later
+            yield name, own and n == 0, group, by_id, explained
+
+
+def _released(group):
+    """The client order IDs the decisions of group released."""
+    return {envelope["payload"]["client_order_id"] for _, kind, envelope in group[1:]
+            if kind == LOG_DECISION and envelope["type"] == RELEASED and isinstance(envelope["payload"], dict)
+            and isinstance(envelope["payload"].get("client_order_id"), str)}
+
+
+def _fill_of(group):
+    """The fill payload group commits as its input, or None."""
+    _, kind, envelope = group[0]
+    return envelope["payload"] if kind == LOG_INPUT and envelope["type"] == FILL_TYPE else None
+
+
+def _walk(stream):
+    """(daily, unexplained, later, complete) of the module's walk over stream (_groups), newest first.
+
+    Each basis found carries the fills committed after it within stream;
+    later is every fill the walk passed, newest first, and complete the
+    orders whose release it passed (every fill of theirs is in later). A
+    basis not found is None; the walk stops once both are, leaving the rest
+    of stream unread.
+    """
+    daily = unexplained = None
+    later = []  # the fill payloads committed after the point the walk has reached
+    complete = set()
+    for name, mine, group, by_id, explained in stream:
+        at, kind, envelope = group[0]
+        complete |= _released(group)
+        if kind != LOG_INPUT:
+            continue
+        kind_of = envelope["type"]
+        payload = envelope["payload"]
+        if kind_of == FILL_TYPE:
+            later.append(payload)
+        elif kind_of == ACCOUNT_SNAPSHOT_TYPE and daily is None:
+            paired = (envelope["id"][:-len(ACCOUNT_SNAPSHOT_TYPE)] + RECONCILIATION_TYPE
+                      if envelope["id"].endswith(":" + ACCOUNT_SNAPSHOT_TYPE) else None)
+            reading = by_id.get(paired, {}).get("payload") if paired else None
+            cash = (Decimal(str(reading["total_cash"])) if reading is not None
+                    and TOTAL_CASH_COMPONENT not in reading["unreadable"] else None)
+            as_of = _time(payload["as_of"])
+            daily = Basis({p["instrument_id"]: shares(p["quantity"], payload.get("quantity_scale", 0))
+                           for p in payload["positions"]}, cash,
+                          fills_since(later, as_of),
+                          "the previous close's account snapshot (as of {}) in {}".format(payload["as_of"], name),
+                          mine, "", as_of)
+        elif kind_of == RECONCILIATION_TYPE and unexplained is None and envelope["id"] in explained:
+            as_of = _time(payload["as_of"])
+            unexplained = Basis({}, Decimal(str(payload["total_cash"])), fills_since(later, as_of),
+                                "the reconciliation {} in {}, whose cash the engine explained".format(
+                                    envelope["id"], name), mine, "", as_of)
+        elif kind_of == RUN_APPROVED and isinstance(payload.get("starting_book"), dict):
+            positions, cash, refused = _book(payload, name)
+            # The owner checks IBKR, then approves: the approval's time
+            # is the book's cutoff.
+            as_of = _time(payload["approved_at"])
+            source = "the starting book the owner stated in the Run approval of {}".format(name)
+            if daily is None:
+                daily = Basis(positions, cash, fills_since(later, as_of), source, False, refused, as_of)
+            if unexplained is None:
+                unexplained = Basis({}, cash, fills_since(later, as_of), source, False, refused, as_of)
+        if daily is not None and unexplained is not None:
+            break
+    return daily, unexplained, later, complete
+
+
+def _complete(stream, later, complete, wanted):
+    """Walk stream on until every order of wanted is complete, adding its fills to later and it to complete.
+
+    The engine journals no fill of an order before the decision that
+    released it, so an order is complete once the walk passes its release,
+    or the chain's first run (stream's end). A fill already in later is not
+    added again.
+    """
+    missing = set(wanted) - complete
+    seen = {fill["fill_id"] for fill in later}
+    if missing:
+        for _, _, group, _, _ in stream:
+            fill = _fill_of(group)
+            if fill is not None and fill["client_order_id"] in missing and fill["fill_id"] not in seen:
+                later.append(fill)
+                seen.add(fill["fill_id"])
+            missing -= _released(group)
+            if not missing:
+                break
+    complete |= set(wanted)
+
+
+def _orders(fills):
+    """The client order IDs fills name."""
+    return {fill["client_order_id"] for fill in fills}
 
 
 def _key(path, approval):
@@ -279,7 +383,7 @@ def _from_json(raw):
 
 
 def _kept(cache_path, key):
-    """The (daily, unexplained) kept at cache_path under key, or None when there are none that read.
+    """The (daily, unexplained, later, complete) kept at cache_path under key, or None when there are none that read.
 
     A file that is missing, or kept for another approval, is simply walked
     again; one that is there but malformed is logged, naming it, before it
@@ -297,7 +401,13 @@ def _kept(cache_path, key):
             raise ValueError("not an object")
         if raw.get("version") != CACHE_VERSION or raw.get("key") != key:
             return None
-        return _from_json(raw["daily"]), _from_json(raw["unexplained"])
+        later, complete = raw["later"], raw["complete"]
+        # Each fill as the engine reads one, as a basis's are (_from_json).
+        if not isinstance(later, list) or not all(is_fill(fill) for fill in later):
+            raise ValueError("later")
+        if not isinstance(complete, list) or not all(isinstance(c, str) for c in complete):
+            raise ValueError("complete")
+        return _from_json(raw["daily"]), _from_json(raw["unexplained"]), later, set(complete)
     except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as err:
         log.warning("the kept bases file %s does not read (%s): walking the runs before this one again and "
                     "replacing it", cache_path, err)
@@ -305,11 +415,11 @@ def _kept(cache_path, key):
 
 
 def _keep(cache_path, key, bases):
-    """Write bases at cache_path under key, whole or not at all."""
+    """Write bases, (daily, unexplained, later, complete), at cache_path under key, whole or not at all."""
     tmp = cache_path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"version": CACHE_VERSION, "key": key, "daily": _to_json(bases[0]),
-                   "unexplained": _to_json(bases[1])}, f, separators=(",", ":"), allow_nan=False)
+                   "unexplained": _to_json(bases[1]), "later": bases[2], "complete": sorted(bases[3])}, f, separators=(",", ":"), allow_nan=False)
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, cache_path)
@@ -320,25 +430,41 @@ def _after(basis, later):
     return None if basis is None else basis._replace(fills=fills_since(later, basis.as_of) + list(basis.fills))
 
 
-def previous_close(engine_log_path, cache_path=None):
+def previous_close(engine_log_path, cache_path=None, orders=()):
     """(daily, unexplained): the two bases of the module, each a Basis, or (None, None) when the chain has neither.
 
     cache_path, when given, is where the bases of the runs before this one
-    are kept (see the module).
+    are kept (see the module). Each basis's booked holds every fill of the
+    orders its fills name, and of orders (client order IDs, those of fills
+    still in the outbox), back to each order's release (see the module).
     """
     runs = run_chain(engine_log_path)
     path, groups, approval = next(runs)
-    daily, unexplained, later = _walk([(path, groups, approval)], own=True)
+    current = _groups([(path, groups, approval)], own=True)
+    daily, unexplained, later, complete = _walk(current)
     if daily is None or unexplained is None:
+        # This run's log was walked whole; the runs before it are walked
+        # for their bases and their orders' fills once, then kept.
         key = _key(path, approval) if cache_path else None
         before = _kept(cache_path, key) if key else None
+        rest = _groups(runs, own=False)
         if before is None:
-            before = _walk(runs, own=False)[:2]
+            found = _walk(rest)
+            # One walk on for every order wanted, this run's too: rest is
+            # consumed, so a second walk would start where this one stops
+            # and miss an order's fills it passed.
+            _complete(rest, found[2], found[3], _orders(found[2]) | _orders(later) | set(orders))
+            before = found
             if key:
                 _keep(cache_path, key, before)
         daily = daily if daily is not None else _after(before[0], later)
         unexplained = unexplained if unexplained is not None else _after(before[1], later)
+        later, complete = later + list(before[2]), complete | before[3]
+    else:
+        rest = itertools.chain(current, _groups(runs, own=False))
+    _complete(rest, later, complete, _orders(later) | set(orders))
     if daily is not None and unexplained is None and daily.cash is not None:
         unexplained = daily._replace(positions={})
-    return daily, unexplained
-
+    booked = later[::-1]
+    return (None if daily is None else daily._replace(booked=booked),
+            None if unexplained is None else unexplained._replace(booked=booked))

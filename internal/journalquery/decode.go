@@ -42,6 +42,17 @@ type item struct {
 	killed    *event.KillSwitchPayload
 	cleared   *event.RebalanceClearedPayload
 	approved  *event.OperatorRunApprovedPayload
+	// split is a split corporate action, the engine's input, under its
+	// envelope id splitID; cashInLieu is the reducer's decision applying a
+	// split's cash in lieu to a Campaign (ADR 0023). Other corporate-action
+	// kinds are skipped.
+	split      *event.CorporateActionPayload
+	splitID    string
+	cashInLieu *event.CampaignCashInLieuPayload
+	// delisted is the reducer's Delisting Exit: a Campaign closed with no
+	// fill because its instrument stopped trading (ADR 0009). Exits for any
+	// other reason follow the fill that moved the holding, and are skipped.
+	delisted *event.CampaignExitedPayload
 }
 
 // fill is one execution in either fill version the queries read: a Turtle
@@ -83,6 +94,8 @@ type seenFill struct {
 func decode(j Journal) ([]item, error) {
 	var items []item
 	fills := map[string]seenFill{}
+	splits := map[string]item{}
+	delistings := map[string]item{}
 	for _, record := range j.Records {
 		env := record.Envelope
 		it := item{journal: j.Name, seq: record.Sequence, at: env.EventTime}
@@ -144,6 +157,36 @@ func decode(j Journal) ([]item, error) {
 			}
 			it.approved = &p
 			it.at, it.account = it.approved.ApprovedAt, it.approved.AccountID
+		case event.MarketCorporateActionEventType:
+			var p event.CorporateActionPayload
+			if p, err = event.UpcastCorporateActionPayload(env.SchemaVersion, env.Payload); err != nil {
+				err = fmt.Errorf("%s: %w", env.Type, err)
+			} else if p.Kind != event.CorporateActionKindSplit {
+				continue
+			}
+			it.split, it.splitID = &p, env.ID
+			it.at = p.EffectiveAt
+		case event.CampaignCashInLieuEventType:
+			it.cashInLieu = new(event.CampaignCashInLieuPayload)
+			err = read(env, []uint32{event.CampaignCashInLieuSchemaVersion}, it.cashInLieu)
+			it.at = it.cashInLieu.EffectiveAt
+		case event.CampaignExitedEventType:
+			// Only a Delisting Exit moves a holding without a fill, so only
+			// it is read; it is read at the version this build knows, and
+			// any other version is refused rather than guessed (ADR 0015).
+			var exit struct {
+				Reason string `json:"reason"`
+			}
+			if err = json.Unmarshal(env.Payload, &exit); err == nil {
+				if exit.Reason != event.ExitReasonDelisting {
+					continue
+				}
+				it.delisted = new(event.CampaignExitedPayload)
+				err = read(env, []uint32{event.CampaignExitedSchemaVersion}, it.delisted)
+				it.at = it.delisted.ExitedAt
+			} else {
+				err = fmt.Errorf("decode %s: %w", env.Type, err)
+			}
 		case event.AccountSnapshotEventType:
 			// Version 2 (equity and cash) carries no positions and is not
 			// read here. Positions and cash may use whole or fractional
@@ -160,6 +203,38 @@ func decode(j Journal) ([]item, error) {
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: record %d: %w", j.Name, record.Sequence, err)
+		}
+		if it.split != nil {
+			// One corporate action is one fact under its envelope id: a
+			// redelivery is applied once, and the id stating another fact
+			// is refused (ADR 0019, "Explained means"). Sameness is the
+			// engine gate's: one instant in any offset, every other field
+			// equal.
+			if first, dup := splits[it.splitID]; dup {
+				a, b := *first.split, *it.split
+				same := a.EffectiveAt.Equal(b.EffectiveAt)
+				a.EffectiveAt, b.EffectiveAt = time.Time{}, time.Time{}
+				if !same || a != b {
+					return nil, fmt.Errorf("%s: record %d: corporate action %q conflicts with record %d, which used the same id for another split", j.Name, record.Sequence, it.splitID, first.seq)
+				}
+				continue
+			}
+			splits[it.splitID] = it
+		}
+		if it.delisted != nil {
+			// A Campaign exits once (ADR 0009): a redelivery of its Delisting
+			// Exit closes nothing more, and the Campaign stated closing
+			// another way is refused. One instant is the same in any offset.
+			if first, dup := delistings[it.delisted.CampaignID]; dup {
+				a, b := *first.delisted, *it.delisted
+				same := a.ExitedAt.Equal(b.ExitedAt)
+				a.ExitedAt, b.ExitedAt = time.Time{}, time.Time{}
+				if !same || a != b {
+					return nil, fmt.Errorf("%s: record %d: the delisting exit of campaign %q conflicts with record %d, which closed the same campaign differently", j.Name, record.Sequence, it.delisted.CampaignID, first.seq)
+				}
+				continue
+			}
+			delistings[it.delisted.CampaignID] = it
 		}
 		if it.fill != nil {
 			// A repeated delivery of one fill is one execution (the reducer
@@ -422,6 +497,10 @@ func (it item) upcastQuantities() error {
 		for i := range it.snapshot.Positions {
 			quantities = append(quantities, &it.snapshot.Positions[i].Quantity)
 		}
+	case it.cashInLieu != nil:
+		// Its figures are whole engine shares; the decision states no scale.
+		c := it.cashInLieu
+		quantities, scale = []*int64{&c.QuantityBefore, &c.QuantityAfter, &c.EngineSharesLost}, new(int64)
 	default:
 		return nil
 	}
@@ -455,6 +534,9 @@ func (it item) quantityScale() (int64, bool) {
 		return it.lifecycle.QuantityScale, true
 	case it.skipped != nil:
 		return it.skipped.QuantityScale, true
+	case it.cashInLieu != nil:
+		// A cash-in-lieu decision counts whole engine shares (ADR 0023).
+		return 0, true
 	default:
 		return 0, false
 	}

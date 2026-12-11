@@ -799,7 +799,8 @@ func TestALabelRemovedAndRestoredStillLetsTheNextIncidentOpen(t *testing.T) {
 	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(20*time.Hour), time.Minute, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	// Issue 2 is the other alert's; the next incident of a is issue 3.
+	// The second issue is the other alert's; the next incident of a is the
+	// third.
 	if len(tr.issues) != 3 || !tr.issues[2].open {
 		t.Fatalf("%d issues, want a third, open issue for the next incident", len(tr.issues))
 	}

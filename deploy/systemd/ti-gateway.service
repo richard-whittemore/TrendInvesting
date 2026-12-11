@@ -19,6 +19,8 @@ OnFailure=ti-unit-failed@%n.service
 AssertPathExists=/run/trend-investing/secrets/secrets.env
 
 [Service]
+# docs/manual/server.md, "Memory": the Gateway is the last thing the kernel kills when memory runs out.
+OOMScoreAdjust=-900
 Type=simple
 User=ti-gateway
 Group=ti-gateway

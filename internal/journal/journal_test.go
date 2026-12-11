@@ -254,7 +254,7 @@ func TestEachRecordChainsFromThePreviousRecordHash(t *testing.T) {
 	}
 }
 
-// TestTheEnvelopeInAJournalRecordIsUnchangedByTheChain is #48's load-bearing
+// TestTheEnvelopeInAJournalRecordIsUnchangedByTheChain is a load-bearing
 // constraint: a chain field on the envelope would make the same decision
 // event hash differently depending on its position in a journal, and
 // byte-identical replay would become unsatisfiable.
@@ -420,7 +420,7 @@ func TestVerifyDetectsATruncatedFile(t *testing.T) {
 // TestDroppingWholeTrailingRecordsIsNotDetectedByTheChainAlone records the
 // limit of what a hash chain can do inside one file: a prefix of a valid
 // chain is itself a valid chain. Anchoring each run's final record hash in
-// the git-committed run registry (#39) is what closes this, and this test
+// the git-committed run registry is what closes this, and this test
 // exists so the gap is stated rather than assumed away.
 func TestDroppingWholeTrailingRecordsIsNotDetectedByTheChainAlone(t *testing.T) {
 	t.Parallel()
@@ -598,7 +598,7 @@ func TestWritingTheSameRunTwiceProducesIdenticalBytes(t *testing.T) {
 
 // editRecordLine decodes record line index (0-based among the record lines,
 // so the header is not counted), applies edit, and rewrites the line WITHOUT
-// recomputing the chain — the careless editor of #48.
+// recomputing the chain — the careless editor.
 func editRecordLine(t *testing.T, written []byte, index int, edit func(*journal.Record)) []byte {
 	t.Helper()
 

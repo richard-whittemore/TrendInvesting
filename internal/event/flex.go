@@ -13,7 +13,7 @@ import (
 
 // FlexSource is the Source of every input the engine reads from the IBKR
 // Flex reader's files (adapter/ibkr/flex.py SOURCE): the ledger's cash
-// movements and the reader's status.
+// movements, the costs ledger's costs and the reader's status.
 const FlexSource = "ibkr-flex"
 
 // FlexLedgerIDPrefix begins a ledger record's ID; the rest is IBKR's
@@ -104,6 +104,83 @@ func decodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 		return FlexLedgerRecord{}, fmt.Errorf("its event time %s is not its as of %s", l.EventTime.UTC().Format(time.RFC3339), p.AsOf.UTC().Format(time.RFC3339))
 	}
 	return FlexLedgerRecord{ID: l.ID, Payload: p}, nil
+}
+
+// FlexCostRecord is one line of the Flex reader's costs ledger
+// (adapter/ibkr/flex.py COSTS_NAME): a commission, fee or broker-interest
+// posting, account.cost version 1, under the ID the reader gave it.
+// Restatement is 0 for the posting's first record and n for its nth
+// restatement (FlexCostID), whose amount replaces the earlier one.
+type FlexCostRecord struct {
+	ID          string
+	Payload     CostPayload
+	Restatement int
+}
+
+// DecodeFlexCosts reads the Flex reader's costs ledger, raw, one record a
+// line, each checked as the reader writes it (adapter/ibkr/flex.py
+// read_costs): exactly its fields, account.cost at version 1 from
+// ibkr-flex, a payload valid for its ID (CostPayload.ValidateRecord) with no
+// field the reader does not write, its event time the payload's as of; a
+// posting's first record under its own ID with no note, and each
+// restatement after it, numbered in turn, with the reader's note. The
+// ledger is refused whole, naming the line, when one line is not so, and
+// when it does not end with a whole line: a cost the engine cannot read is
+// never skipped (ADR 0019, "Explained means"; amended 2026-12-04).
+func DecodeFlexCosts(raw []byte) ([]FlexCostRecord, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if raw[len(raw)-1] != '\n' {
+		return nil, errors.New("the costs ledger does not end with a whole line")
+	}
+	lines := bytes.Split(raw[:len(raw)-1], []byte("\n"))
+	records := make([]FlexCostRecord, 0, len(lines))
+	restatements := map[string]int{}
+	for n, line := range lines {
+		r, err := decodeFlexCostLine(line)
+		if err == nil {
+			base := FlexLedgerIDPrefix + r.Payload.TransactionID
+			seen, ok := restatements[base]
+			switch {
+			case !ok && r.Restatement != 0:
+				err = fmt.Errorf("%s restates a cost the ledger has not recorded", r.ID)
+			case ok && r.Restatement != seen+1:
+				err = fmt.Errorf("%s is not %s's next record, restatement %d", r.ID, base, seen+1)
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the costs ledger line %d is not a cost as the reader writes it: %w", n+1, err)
+		}
+		restatements[FlexLedgerIDPrefix+r.Payload.TransactionID] = r.Restatement
+		records = append(records, r)
+	}
+	return records, nil
+}
+
+func decodeFlexCostLine(line []byte) (FlexCostRecord, error) {
+	var l flexLedgerLine
+	if err := strictJSON(line, &l); err != nil {
+		return FlexCostRecord{}, err
+	}
+	if l.Type != CostEventType || l.SchemaVersion != CostSchemaVersion || l.Source != FlexSource {
+		return FlexCostRecord{}, fmt.Errorf("it is %s version %d from %q, not %s version %d from %s", l.Type, l.SchemaVersion, l.Source, CostEventType, CostSchemaVersion, FlexSource)
+	}
+	var p CostPayload
+	if err := strictJSON(l.Payload, &p); err != nil {
+		return FlexCostRecord{}, fmt.Errorf("its payload: %w", err)
+	}
+	if err := p.ValidateRecord(l.ID); err != nil {
+		return FlexCostRecord{}, err
+	}
+	_, restatement, _ := FlexCostID(l.ID)
+	if (restatement == 0) != (l.Note == "") || (restatement > 0 && !strings.HasPrefix(l.Note, FlexCostRestatedNote)) {
+		return FlexCostRecord{}, fmt.Errorf("note %q is not one the reader writes on record %s", l.Note, l.ID)
+	}
+	if !l.EventTime.Equal(p.AsOf) {
+		return FlexCostRecord{}, fmt.Errorf("its event time %s is not its as of %s", l.EventTime.UTC().Format(time.RFC3339), p.AsOf.UTC().Format(time.RFC3339))
+	}
+	return FlexCostRecord{ID: l.ID, Payload: p, Restatement: restatement}, nil
 }
 
 // strictJSON decodes one JSON object into v, refusing a field v does not

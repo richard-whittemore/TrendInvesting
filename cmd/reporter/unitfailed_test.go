@@ -46,20 +46,19 @@ const firstRun = "0123456789abcdef0123456789abcdef"
 func newStandInSystemd(t *testing.T) standInSystemd {
 	t.Helper()
 	s := standInSystemd{dir: t.TempDir()}
-	d := "'" + s.dir + "'"
-	systemctl := "#!/bin/sh\necho \"$@\" >>" + d + "/systemctl-calls\nfor a; do unit=$a; done\n" +
+	// Both stand-ins find their directory from the path they were run by
+	// (${0%/*}), so one copy of each serves every test through a link.
+	d := `"$d"`
+	systemctl := "#!/bin/sh\nd=${0%/*}\necho \"$@\" >>" + d + "/systemctl-calls\nfor a; do unit=$a; done\n" +
 		"case $1 in show) ;; *) exit 2 ;; esac\n" +
 		"if grep -qx \"$unit\" " + d + "/broken 2>/dev/null; then exit 1; fi\n" +
 		"if grep -qx \"$unit\" " + d + "/failed; then echo ActiveState=failed; elif grep -q \"^$unit=\" " + d + "/states; then grep \"^$unit=\" " + d + "/states | sed 's/^[^=]*=/ActiveState=/'; else echo ActiveState=active; fi\n" +
 		"echo ExecMainStartTimestamp=@946684800\necho NRestarts=0\necho SubState=running\necho InvocationID=$(cat " + d + "/invocation)\n"
-	journalctl := "#!/bin/sh\necho \"$@\" >>" + d + "/journalctl-calls\nf=unit-wide\nq=\n" +
+	journalctl := "#!/bin/sh\nd=${0%/*}\necho \"$@\" >>" + d + "/journalctl-calls\nf=unit-wide\nq=\n" +
 		"for a; do case $a in -q) q=1 ;; _SYSTEMD_INVOCATION_ID=*) f=own-${a#*=} ;; INVOCATION_ID=*) f=systemd-${a#*=} ;; esac; done\n" +
 		"if test -e " + d + "/$f; then cat " + d + "/$f\nelif test -z \"$q\" || test -e " + d + "/noisy; then echo '-- No entries --'; fi\nexit 0\n"
-	for name, script := range map[string]string{"systemctl": systemctl, "journalctl": journalctl} {
-		if err := os.WriteFile(filepath.Join(s.dir, name), []byte(script), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
+	linkStandIn(t, s.dir, "systemctl", systemctl)
+	linkStandIn(t, s.dir, "journalctl", journalctl)
 	s.invoke(firstRun)
 	s.fail()
 	s.say("adapter stopping: ReconcileIncomplete: IBKR's open-order stream never paused")
@@ -1481,6 +1480,11 @@ func TestGatewayGuardActiveExitedResolvesItsFailure(t *testing.T) {
 	systemd.state(unit, "active")
 	script, err := os.ReadFile(systemd.systemctl())
 	if err != nil {
+		t.Fatal(err)
+	}
+	// The stand-in is a link to a copy every test shares; this test's own
+	// copy replaces the link.
+	if err := os.Remove(systemd.systemctl()); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(systemd.systemctl(), bytes.ReplaceAll(script, []byte("SubState=running"), []byte("SubState=exited")), 0o700); err != nil {

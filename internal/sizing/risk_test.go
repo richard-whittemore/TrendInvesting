@@ -8,7 +8,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/sizing"
 )
 
-// --- #15: aggregate open risk, hand-derived on the Crude ladder ------------
+// --- aggregate open risk, hand-derived on the Crude ladder ------------
 //
 // With Unit quantities equal (q contracts each) and dollarsPerPoint 1, the
 // aggregate open risk at k Units, per contract, is:
@@ -278,8 +278,8 @@ func TestAggregateOpenRiskRejectsFreshRiskPerUnit(t *testing.T) {
 	}
 }
 
-// TestAggregateOpenRiskTreatsStopAtOrAboveEntryAsZeroRisk is the #15
-// review-round fixture ("Valid Stop Raises Fail"): repeated half-N raises
+// TestAggregateOpenRiskTreatsStopAtOrAboveEntryAsZeroRisk is the
+// "Valid Stop Raises Fail" fixture: repeated half-N raises
 // under a narrow enough Stop Multiple can legitimately lift an earlier
 // Unit's stop to or above its own entry (a break-even or
 // profit-protecting level, CONTEXT.md's "risk-free"), and such a Unit must

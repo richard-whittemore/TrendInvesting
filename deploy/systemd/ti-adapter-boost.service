@@ -23,6 +23,8 @@ ConditionPathExists=/etc/trend-investing/adapters/boost.json
 AssertPathExists=/run/trend-investing/secrets/accounts/boost.env
 
 [Service]
+# docs/manual/server.md, "Memory": protected, but killed before the Gateway when memory runs out.
+OOMScoreAdjust=-500
 Type=simple
 User=ti-trader
 Group=ti-trader

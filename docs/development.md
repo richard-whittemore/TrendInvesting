@@ -136,6 +136,8 @@ A doc comment does **not**:
 - Restate its own rationale in a second or third paragraph once the first has made the point.
 - Reference a ticket number, a PR number, a review round, or "call site N". That information is reachable from `git blame` to the commit, the linked issue, and the PR — a comment naming a ticket is stale the day it closes, and it is written for the reviewer of that week, not the maintainer of next year.
 
+`make lint` (and so `make check` and CI) enforces the last point mechanically: `scripts/comment-refs/comment_refs.py` fails on a Go or Python comment or docstring, or a whole-line `#` comment in a shell script, Makefile, Dockerfile, workflow, systemd unit, TOML, `.env` or `.conf` file, that contains a ticket or PR reference (`#123`, `PR 45`, `issue 12`, `ticket 12`, `pull request 3`, a GitHub issue or pull URL, `owner/repo#432`, `GH-432`) or review wording (`review round`, `per review`, `this branch`). It reads comments only: strings, hex colours, `# noqa` and shebangs pass. `docs/`, Markdown and `research/history/` (kept as evidence) are not read. There is no allow-list; reword the comment to cite its rule, ADR, lesson or manual chapter. A domain object that happens to be a GitHub issue (the triage job's alert issues) is described without the `#` or the word "issue" before its number, for example "alert numbers 201 down to 1". Consecutive comment lines are read as one block, so a reference broken across a line end is still found. It fails closed: a file passed by name that it cannot read or parse, or of a type it does not read, fails the run with a one-line message. Its tests and fixtures are in `scripts/comment-refs/`.
+
 When trimming an existing comment to this standard, treat every citation and every invariant as a fact, not prose: if removing a sentence would delete a fact recorded nowhere else, move the fact to the relevant ADR or the issue's Findings before deleting the sentence — never delete a fact outright.
 
 **Good**, from `internal/indicator/channel.go` — states the rule with its source, then a named invariant that exists because the opposite was a real, shipped bug:
@@ -169,6 +171,12 @@ When trimming an existing comment to this standard, treat every citation and eve
 
 The ticket numbers age the moment those tickets close, and the same fact (which field forced which version, and why an old record must be rejected rather than reinterpreted) is stated without them, in the current source: a bulleted, per-version list citing ADR 0015 once, with no ticket number anywhere.
 
+## Python lint
+
+`make adapter-test` (and so `make check` and CI) first runs ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style), and the LEAN algorithm's star import of `AlgorithmImports`. Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
+
+Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file.
+
 ## Local checks
 
 Run the same checks used by CI:
@@ -177,7 +185,7 @@ Run the same checks used by CI:
 make check
 ```
 
-To run a backtest and verify the journal it writes, see `docs/running-a-backtest.md`.
+To run a Turtle backtest and verify the journal it writes, see `docs/running-a-backtest.md` (retired with Turtle, ADR 0029).
 
 Three separate journal checks answer different questions:
 
@@ -371,6 +379,42 @@ folder.
 - Future strategy packages must not import LEAN, database, or transport implementations.
 - `adapter/lean/` documents and will contain the deliberately thin Python boundary.
 
+## Adding a strategy
+
+The engine runs only the strategies in one registry, `liveStrategies` in
+`cmd/engine/compose.go` (ADR 0029, point 2). A configuration names its
+strategy by `strategy_id`; the engine looks that id up and refuses to start
+on any id the registry does not hold. There is no fallback strategy. Today
+the registry holds `boost` and `momentum`. The retired Turtle reducer is
+composed only under `-mode backtest`, until the backtest path leaves the
+tree (ADR 0029, point 4).
+
+A new strategy is three things:
+
+1. **One package.** Its rules, behind the strategy interface: a
+   `replay.Handler` that reads the engine's inputs and returns its
+   decisions, sharing no rule and no state with another strategy
+   (AGENTS.md rules 4 and 7). A target-weight strategy keeps its pure rule
+   core in a subpackage of `internal/targetweight/`, as `boost/` and
+   `momentum/` do, and decides through that package's handler, so the order
+   planner, the risk gate and reconciliation apply to it unchanged
+   (ADR 0026).
+2. **One registry entry.** Its id and its compose function in
+   `liveStrategies`. The registry test
+   (`TestTheRegistryListsExactlyTheLiveStrategies`) lists the live ids, so it
+   changes in the same pull request.
+3. **One configuration section.** Its parameters, under its own key in the
+   configuration, validated for its id and refused for any other (as
+   `TargetWeightConfigurationPayload.Validate` does for the `boost` and
+   `momentum` sections). A new field is a new configuration schema version.
+
+Before any of that, the rule needs its ADR and its chapter in `docs/manual/`
+(ADR 0029, point 1; AGENTS.md rule 3), its golden scenarios transcribed from
+its research (AGENTS.md rule 1), and an entry in the manual's "Built today
+and not built yet" table. A configuration's hash and strategy version change
+with the strategy that composes it, so a strategy's first run on the server
+is a fresh run, approved by the owner (ADR 0027).
+
 ## Pull requests
 
 Each change should reference its GitHub issue (`#N`) and state:
@@ -378,7 +422,8 @@ Each change should reference its GitHub issue (`#N`) and state:
 - the rule, risk, or operational outcome addressed;
 - the evidence and tests added;
 - replay or audit impact;
-- any new schema or configuration version; and
+- any new schema or configuration version;
+- the `README.md` and `docs/manual/` updates it makes, or that it needs none (AGENTS.md rule 8); and
 - unresolved assumptions.
 
 Never hide a failed research result by rewriting or removing its recorded configuration and evidence.

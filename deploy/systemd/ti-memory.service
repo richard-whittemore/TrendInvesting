@@ -4,6 +4,8 @@ Description=Record the server and trading units' memory for the owner's measurem
 OnFailure=ti-unit-failed@%n.service
 
 [Service]
+# docs/manual/server.md, "Memory": a batch job is the first thing the kernel kills when memory runs out.
+OOMScoreAdjust=1000
 Type=oneshot
 User=ti-trader
 Group=ti-trader

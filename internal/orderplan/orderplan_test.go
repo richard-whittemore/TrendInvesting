@@ -178,8 +178,14 @@ func TestPlanBoostRefusesWhatItCannotPlan(t *testing.T) {
 			in.Tag = ""
 			return in
 		}(),
-		"short holding": input(decision(0.98, 0, false), 4000, -3, 400),
-		"no price":      input(decision(0.98, 0, false), 4000, 0, 0),
+		"short holding":  input(decision(0.98, 0, false), 4000, -3, 400),
+		"no price":       input(decision(0.98, 0, false), 4000, 0, 0),
+		"negative price": input(decision(0.98, 0, false), 4000, 0, -400),
+		"band of one": func() orderplan.BoostInput {
+			in := input(decision(0.98, 0, false), 4000, 0, 400)
+			in.PriceBand = 1
+			return in
+		}(),
 		"no band": func() orderplan.BoostInput {
 			in := input(decision(0.98, 0, false), 4000, 0, 400)
 			in.PriceBand = 0
@@ -198,6 +204,17 @@ func TestPlanBoostRefusesWhatItCannotPlan(t *testing.T) {
 		if _, _, err := orderplan.PlanBoost(in); err == nil {
 			t.Errorf("%s: PlanBoost accepted it", name)
 		}
+	}
+}
+
+// TestPlanBoostRefusesAZeroPriceAsAPrice: a zero reference price is refused by
+// the price check itself (ADR 0026, point 2, "Order type and price": the
+// limit is set from a finite, positive reference price), not left to fail
+// later as a share count too large to order.
+func TestPlanBoostRefusesAZeroPriceAsAPrice(t *testing.T) {
+	_, _, err := orderplan.PlanBoost(input(decision(0.98, 0, false), 4000, 0, 0))
+	if err == nil || !strings.Contains(err.Error(), "reference price") {
+		t.Fatalf("PlanBoost with a zero price: err = %v, want the reference-price refusal", err)
 	}
 }
 

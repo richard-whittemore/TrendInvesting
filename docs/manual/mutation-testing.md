@@ -1,0 +1,174 @@
+# Mutation testing: does a test notice when the order path is wrong?
+
+*For the owner. What the weekly mutation run checks, how to read its
+report, and what to do with a survivor.*
+
+## Why it exists
+
+Coverage says a line ran during the tests; it does not say a test would
+notice if that line were wrong. On the first paper morning, 2026-11-23, the
+adapter retired Boost's first order as "session over" because of a wrong
+date on a line the tests ran ([scenario tests](scenario-tests.md), "Why
+they exist").
+
+Mutation testing breaks the code on purpose, one small change at a time
+(a **mutant**): `<` becomes `<=`, `&&` becomes `||`, a `+` becomes a `-`, a
+condition is negated, a value is replaced. Each mutant is run against the
+tests. A mutant some test fails on is **killed**: a test noticed. A mutant
+every test still passes is a **survivor**: a check nobody really tests.
+
+It is too slow for every pull request, so it runs once a week, and it never
+blocks a merge.
+
+## What it covers: the order path only
+
+| Part | Files | Tester |
+| --- | --- | --- |
+| The adapter's sending and session-date rules | `adapter/ibkr/sender.py` | mutmut |
+| The relay's send, retire and resend rules and its session dates: the relay's settling of each released order, the write-ahead record's marks, resolving, retiring, and the session-date helpers (`RELAY_FUNCTIONS` in `scripts/mutation/run.py`); the rest of `relay.py` reads and records the engine's log and is left out, since its mutants would take hours | `adapter/ibkr/relay.py` | mutmut |
+| Order mapping between the engine and IBKR | `adapter/ibkr/orders.py` | mutmut |
+| The engine's order planning (Boost, the IRAs, the sale back to 98%) | `internal/orderplan` | gremlins |
+| The risk gate that releases or refuses each order | `internal/risklimit` | gremlins |
+| Boost's decision rule | `internal/targetweight/boost` | gremlins |
+| Momentum's decision rule (its backtest harness and price-history reader excluded) | `internal/targetweight/momentum` | gremlins |
+| The glide path | `internal/targetweight/glide` | gremlins |
+
+Both testers are free and pinned ([dependency policy](../dependency-policy.md),
+"Mutation testers"). gremlins runs each package's own tests against each
+mutant. mutmut runs, for each mutant, only the adapter tests that reach the
+mutated function, from the suites that import one of the three files; the
+whole-day scenarios are left out (they start the real engine for every
+test, far too slow per mutant; they stay in `make check`). mutmut does not
+mutate a line that only raises an error, logs or prints: the wording of a
+message is not an order decision, and those survivors would bury the ones
+that are. gremlins cannot skip a line, so a Go survivor that only changes
+arithmetic inside an error or message (`fmt.Errorf`, `fmt.Sprintf`,
+`errors.New`) is counted in the report as "message only" and kept out of
+the baseline and the issue.
+
+## When it runs
+
+- **Weekly**: the "Mutation testing" workflow
+  (`.github/workflows/mutation.yml`) runs every Saturday at 06:00 UTC, when
+  no session is open. It can also be started by hand from the repository's
+  Actions tab ("Run workflow").
+- **By hand, on a checkout**: `make mutation`. It needs Go and a Python 3.12
+  (`MUTATION_PYTHON=/path/to/python3.12 make mutation` when `python3` is
+  another version); it builds mutmut's own environment under `.mutation/`
+  the first time. The first run took about 5 minutes for Go and 98 minutes for Python on
+  the Mac mini, shared with other work at the time; mutmut's timeout has
+  since been cut to five times the tests' own time (it was fifteen), which
+  shortens the Python part. The weekly job allows four hours.
+
+It is not part of `make check`. `make mutation-test`, which is, tests only
+the program that reads the testers' results and compares them with the
+baseline.
+
+## Reading the report
+
+The run writes `.mutation/report.md` (in CI: the job summary, and the
+`mutation-report` artifact, kept 90 days). It has:
+
+1. **Counts** for each tester: how many mutants were killed, lived, not
+   covered, timed out, and so on.
+2. **New survivors**: survivors the baseline does not list, and any
+   baseline `not-run` mutant that now ran and lived. This is the section
+   that matters each week.
+3. **Baseline entries that no longer survive**: a test now kills them;
+   delete those lines from the baseline.
+4. **Python mutants that timed out, were suspicious, were skipped or
+   crashed** (a segfault, or killed by the system, out of memory):
+   counted, not survivors, each named so you can look at it with
+   `mutmut show`.
+5. **Every survivor, by file and line**, each with the function, the kind
+   of mutation, the line as written (or, for mutmut, as mutated) and the
+   baseline's verdict.
+
+A survivor's status is one of:
+
+| Status | Meaning |
+| --- | --- |
+| lived | The mutant ran and every test passed. |
+| not covered | gremlins found no test of the package that runs the line, so it did not run the mutant (mutmut: "no tests"). gremlins also reports every mutant in a `case` line of a `switch` this way, even when a test runs it: it reads no coverage for a case's condition. |
+
+For gremlins, the mutation reads `KIND@column`: `CONDITIONALS_BOUNDARY`
+(`<` and `<=` swapped), `CONDITIONALS_NEGATION` (`==` and `!=`, `<` and
+`>=`), `INVERT_LOGICAL` (`&&` and `||`), `ARITHMETIC_BASE` (`+` and `-`,
+`*` and `/`), `INVERT_NEGATIVES` (a minus sign dropped),
+`INCREMENT_DECREMENT` (`++` and `--`). For mutmut, the line shown is the
+mutated one; `cd .mutation/py/ibkr && ../../venv/bin/mutmut show <name>`
+prints the whole change.
+
+## The baseline
+
+`scripts/mutation/baseline.txt` lists every survivor known on the order
+path, one per line:
+
+```text
+<file> | <function> | <mutation> | <line as written> | <verdict>
+```
+
+No line number appears in the key, so moving code does not make an old
+survivor look new; changing the line itself does. The verdict is one of:
+
+- `untriaged`: not looked at yet.
+- `equivalent: <why>`: the mutant behaves exactly like the original for
+  every input the code can receive, so no test can kill it. The reason is
+  one line.
+- `not-run: <why>`: the tester reported it without running it, for a
+  reason of its own (today: gremlins' `case` lines). It covers only that:
+  if a later run does run the mutant and it lives, it is reported as new.
+
+The first run's survivors were recorded on 2026-12-05: 643 in all. Go: 390
+(9 equivalent, 252 not-run, 129 untriaged) out of 1,358 mutants. Python:
+253 (3 equivalent, 250 untriaged) out of 2,107. Before the baseline was
+recorded, 24 survivors that showed an untested check got a test that now
+kills them, among them the session's New York date read on a machine whose
+own zone is UTC, a stale order's date one weekday after its release, a
+price band of exactly 1 and a zero reference price.
+
+## What to do with a survivor
+
+The weekly job opens one issue, titled "Mutation testing: new surviving
+mutants on the order path", listing the new survivors; a later run with new
+survivors adds a comment to it while it is open. Nothing pages you. For
+each survivor:
+
+1. **Read the line and the mutation.** Ask: if the code were written the
+   mutated way, would an order, a refusal, a date or a quantity be wrong?
+2. **If yes, it is an untested check.** Write the test first: a test that
+   fails against the mutated code and passes against the real code (AGENTS.md
+   rule 1). Run `make mutation` again (or the one package:
+   `go tool gremlins unleash ./internal/<package>`) and see the survivor
+   gone. No production code changes for a survivor: if the test shows the
+   real code is wrong, that is a bug, with its own issue.
+3. **If no input can tell the two apart, it is equivalent.** Add its line
+   to the baseline with `equivalent:` and the one-line reason (for example:
+   "only reached for unequal scores, so `>` and `>=` agree").
+4. **If it cannot be dealt with now**, add it to the baseline as
+   `untriaged`, so the next run does not report it again, and say so in
+   the issue.
+
+Close the issue when every survivor it lists is tested, marked equivalent
+or recorded as untriaged. There is no score target yet: the order path's
+untriaged survivors come first.
+
+## What can go wrong, and what the program does then
+
+Mutation testing is a check on the tests; nothing it does reaches the
+engine, the adapter or the server, and nothing pages you.
+
+| What you see | What the program does | What you do |
+| --- | --- | --- |
+| The weekly "Mutation testing" run fails before its report (a tester stopped, or mutmut's environment could not be installed) | Writes no report and opens no issue; the run's log says which step failed, and `mutmut.log` or `gremlins.log` in the artifact says why | Run `make mutation` on a checkout to see the same failure; a pin that no longer installs is bumped as `scripts/mutation/requirements.txt`'s header says |
+| An issue "Mutation testing: new surviving mutants on the order path" | Lists the new survivors, links the run and its report | Triage each survivor as "What to do with a survivor" says |
+| A survivor reported as new that you recorded before | The key changed: the line, its function or the mutation's column changed | Replace the old baseline line with the new one, keeping its verdict if it still holds |
+| `make mutation` stops with "mutmut left N mutant(s) on the order path not checked" | mutmut has no result for those mutants: it ended without running them (stopped, or out of time), or pytest stopped on them ("check was interrupted by user", which includes a test file that fails to load). The report would show too few survivors, so no report is written and no issue is opened | Run `make mutation` again; if the same mutants stay unchecked, read `mutmut.log` for why |
+| `make mutation` stops with "baseline line N" | The baseline has a line with no verdict or an unknown one | Fix that line: `untriaged`, `equivalent: <reason>` or `not-run: <reason>` |
+
+## Where to look
+
+- `scripts/mutation/run.py`: the driver, its targets and the report.
+- `scripts/mutation/baseline.txt`: the known survivors and their verdicts.
+- `scripts/mutation/requirements.txt`: mutmut and its dependencies, pinned.
+- `.github/workflows/mutation.yml`: the weekly job.

@@ -141,8 +141,14 @@ where the late end of the abandoned list would complete the new one: the
 link is dropped (Connection.drop; after Gateway's restoration or
 restore_timeout if it had lost IBKR's servers), and the snapshot waits
 until it is back and reconciled. The order due is held the same way when
-the link went part-way through the relay's open-order read; a read that
-times out with the link up stops the adapter (BrokerOrdersIncomplete).
+the link went part-way through the relay's open-order read. A relay read
+that does not end within request_timeout with the link up is a cut-off too
+(_order_due_cut_off): the order due is held, the link is reconciled again
+(made again first if the open-order list was the one not ended) and the
+input is asked for again, so the order is sent only after a complete read;
+such cut-offs share the RECONCILE_CUTOFFS budget of ADR 0025 point 5. The
+start's ask for an input a stop left awaiting its reply is held the same
+way (_hold).
 Each snapshot's cutoff is logged: the last report recorded before it.
 
 The outbox goes oldest first, but a broker report recorded behind a stream
@@ -184,7 +190,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
 from relay import (LOG_INPUT, OUTBOX_SUFFIX, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
-                   Relay, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
+                   FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, OrderReportJournal
 from quantities import quantity_scale
@@ -234,11 +240,14 @@ SNAPSHOT_ATTEMPTS = 3
 # still incomplete after the last attempt is refused, never completed with zeros.
 SNAPSHOT_RETRY_WAITS = (5.0, 15.0, 30.0)
 BROKER_SNAPSHOT_ATTEMPTS = len(SNAPSHOT_RETRY_WAITS) + 1
-# How many reconciles in a row the link may be dropped during (the open
-# orders never quiet, a close) before the adapter stops for a person: a
-# Gateway that keeps the socket up while its stream never pauses would
-# otherwise drop, reconnect and reconcile without end, sending nothing and
-# telling no one (fail closed and tell a person, AGENTS.md; ADR 0025 point 5).
+# How many reconciles in a row may be cut off (the link dropped during them:
+# the open orders never quiet, a close; or IBKR's open orders or executions
+# not ended within request_timeout on a link that stays up, in a reconcile
+# or in the relay's read for an order due) before the adapter stops for a
+# person: a Gateway that keeps the socket up while its
+# stream never pauses, or never ends a list, would otherwise drop, reconnect
+# or read again without end, sending nothing and telling no one (fail closed
+# and tell a person, AGENTS.md; ADR 0025 point 5).
 RECONCILE_CUTOFFS = 3
 # The source a mark names: the data job, whose delivered bar's official close
 # it is (adapter/marketdata/kinds.py SOURCE).
@@ -520,6 +529,13 @@ class _AskedOnItsOwnThread:
         return outcome["reply"]
 
 
+# Why the send loop read the engine's log whole again (engine_log.Appended's restarted).
+_WHY_WHOLE = {"unread": "the read before it was refused, so nothing of it is kept",
+              "file": "it is another file than the one read before",
+              "shorter": "it is shorter than the part read before",
+              "bytes": "its earlier bytes are not the ones read before"}
+
+
 class AdapterLoop:
     """One engine's adapter: config's account on IB Gateway through api, and the engine through engine_connect.
 
@@ -528,13 +544,14 @@ class AdapterLoop:
     pending_path is the relay's pending-input file; every other file of the
     adapter's sits beside it. engine_log_path is the engine's durable log
     (its -log file). now returns the adapter's receipt time with its zone;
-    today the session's New York date; new_id an input ID for an event type;
+    today the session's New York date (by default, now's); new_id an input ID for an event type;
     poll how long one step waits for a callback (seconds). streams, when
     given, is the folder holding each run's stream folder (delivery.py);
     without it no stream is delivered. cash_ledger, when given, is the
     instance's Flex ledger (flex.py), whose journalled deposits and
-    withdrawals the post-close reading's cash check subtracts before its
-    bound is applied (_transfers); without it none is.
+    withdrawals, and the costs in the costs ledger beside it, the post-close
+    reading's cash check subtracts before its bound is applied (_transfers);
+    without it none is.
     """
 
     def __init__(self, config, api, engine_connect, pending_path, engine_log_path, now=_utc_now, today=None,
@@ -548,8 +565,14 @@ class AdapterLoop:
         self._engine_connect = engine_connect
         self._pending_path = pending_path
         self._engine_log_path = engine_log_path
+        # The send loop's reading of the engine's log, parsing only what was
+        # appended since its last input (relay.FollowedEngineLog).
+        self._followed_log = FollowedEngineLog(engine_log_path)
+        self._followed_once = False
         self._now = now
-        self._today = today
+        # One clock drives the session's date too: from now at each use, so a run crossing New York's midnight
+        # dates its next order by the new day.
+        self._today = today or (lambda: self._now().astimezone(NEW_YORK).date())
         self._sleep = sleep
         self._monotonic = monotonic
         self._poll = poll
@@ -579,9 +602,14 @@ class AdapterLoop:
         # How many reads in a row of that reconciliation left positions or
         # cash unread (_send_reconciliation).
         self._reconciliation_unread = 0
-        # How many reconciles in a row the link was dropped during, since it
-        # was last reconciled (reconcile, RECONCILE_CUTOFFS).
+        # How many reconciles (or relay reads for an order due) in a row were
+        # cut off, since the last complete one (reconcile, RECONCILE_CUTOFFS).
         self._reconcile_cutoffs = 0
+        # How many relay reads for an order due in a row were cut off since
+        # the last complete one: a reconcile completed between them does not
+        # end the run of cut-offs, since the order due is still unread
+        # (_order_due_cut_off).
+        self._order_due_cutoffs = 0
         # The close whose batch last logged that it waits for the executions proof (_awaits_proof).
         self._proof_waited = None
         # Set by _morning_proof when the proof failed in a way a later firing of the Flex reader can clear,
@@ -606,14 +634,19 @@ class AdapterLoop:
         cfg = self.config
         self.conn = Connection(self._api, cfg, self._status, sleep=self._sleep, monotonic=self._monotonic,
                                wall_clock=self._now, maintenance=self._maintenance, stop_event=self._stop_event)
-        sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today)
+        sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today, now=self._now)
         # The relay takes the adapter's exclusive lock first; the report
         # journal reads its held file only while that lock is held.
+        recorded_contracts = ReleasedContracts(self._engine_log_path)
+        # An order report's releases are dated by the order it ends, from
+        # this run's log (relay._order_session; ADR 0026, amended 2026-12-05).
+        released_sessions = ReleasedSessions(self._engine_log_path)
         self.relay = Relay(lambda: _AskedOnItsOwnThread(self._engine_connect(), self._await_engine), sender,
-                           self.pending, lambda: collect_broker_orders(self.conn),
-                           lambda order, session: release_to_request(order, cfg.mode, cfg.con_ids, session),
+                           self.pending, self._order_due_read,
+                           lambda order, session: release_to_request(order, cfg.mode, cfg.con_ids, session,
+                                                                     recorded_contracts=recorded_contracts),
                            today=self._today, settled=lambda envelope: self.outbox.strike(envelope["id"]),
-                           now=self._now)
+                           now=self._now, released_session=released_sessions)
         # The engine opens its socket only once its start is recorded, a
         # fresh run's Run approval included (cmd/engine), so nothing of the
         # log is read, and nothing of IBKR's journalled, before it listens:
@@ -654,7 +687,13 @@ class AdapterLoop:
                 self.reconcile()
             else:
                 self.conn.pump(self._poll)
-        self._settle_waiting()
+        # The input a stop left awaiting its reply is held as a step holds
+        # one (_hold): a read for its order cut off leaves the link to be
+        # reconciled by the first step, never the adapter stopped.
+        try:
+            self._settle_waiting()
+        except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
+            self._hold(err)
 
     def _gateway_problem(self):
         """Why IB Gateway's clock is not known to be New York's now ("" when it is): its latest check
@@ -754,8 +793,8 @@ class AdapterLoop:
                         extra={"clock_observation": True})
 
     def _session(self):
-        """Today's session date (New York) as the loop was given it, or None for the relay's own default."""
-        return self._today() if self._today is not None else None
+        """Today's session date (New York): the loop's today, else the date of its clock."""
+        return self._today()
 
     def ready(self):
         """Whether the link is up and reconciled since it last connected or was restored."""
@@ -772,6 +811,7 @@ class AdapterLoop:
             raise err
         log.info("ibkr reconcile deferred through nightly restart: %s", err)
         self._reconcile_cutoffs = 0
+        self._order_due_cutoffs = 0
         self._reconciliation_unread = 0
 
     def reconcile(self):
@@ -789,12 +829,20 @@ class AdapterLoop:
         restores them before the reads end: LinkChanged) leaves the link not reconciled and the
         adapter running: maintain() connects again and the new link is
         reconciled (Connection.drop), so nothing is sent meanwhile (ADR
-        0025 point 5). RECONCILE_CUTOFFS such cut-offs in a row, with no
-        reconcile completed between them, stop the adapter for a person
-        outside the nightly restart window
-        (ReconcileIncomplete, naming the last drop's reason): a link that
-        drops in every reconcile would otherwise cycle with nothing sent
-        and no one told (fail closed and tell a person, AGENTS.md).
+        0025 point 5). A read of IBKR's open orders or executions that does
+        not end within request_timeout on a link that stays up
+        (BrokerOrdersIncomplete; IB Gateway just after its nightly reset
+        can be that slow) is a cut-off too, outside the nightly restart
+        window (_read_again_unended): the reconcile is read again from
+        fresh reads, with nothing sent meanwhile (ADR 0025 point 5: matched
+        in full before anything is sent). RECONCILE_CUTOFFS such cut-offs
+        in a row, with no reconcile completed between them, stop the
+        adapter for a person outside the nightly restart window
+        (ReconcileIncomplete, naming the last cut-off's reason): a link that
+        drops, or a list that never ends, in every reconcile would otherwise
+        cycle with nothing sent and no one told (fail closed and tell a
+        person, AGENTS.md). Inside the window an incomplete read waits
+        through it at once (reconcile, _wait_for_nightly_reconcile).
 
         Each reconcile reads the execution zones afresh and observes the
         handshake verdict and staleness (_check_gateway_clock). A Gateway
@@ -806,9 +854,14 @@ class AdapterLoop:
         try:
             self._reconcile()
         except (NotConnected, BrokerOrdersIncomplete, ReconcileIncomplete) as err:
-            if self.conn.connected and not isinstance(err, LinkChanged):
+            unended = (isinstance(err, BrokerOrdersIncomplete) and "connection" not in err.missing
+                       and self.conn.connected and not self.conn.in_nightly_restart())
+            if self.conn.connected and not isinstance(err, LinkChanged) and not unended:
                 raise
             self._reconcile_cutoffs += 1
+            if unended:
+                self._read_again_unended(err)
+                return
             reason = self.conn.last_drop_reason or "link lost, no drop reported"
             if self._reconcile_cutoffs >= RECONCILE_CUTOFFS:
                 raise ReconcileIncomplete(
@@ -820,6 +873,31 @@ class AdapterLoop:
             log.info("ibkr reconcile cut off (%d of %d): the link went during its reads (%s, %s); it is connected "
                      "again and reconciled before anything is sent", self._reconcile_cutoffs, RECONCILE_CUTOFFS,
                      type(err).__name__, reason)
+
+    def _read_again_unended(self, err):
+        """After a reconcile cut off because IBKR's open orders or executions did not end (err): read again, or stop.
+
+        The cut-off is already counted. An unended open-order list carries no
+        request ID, so the link is dropped and the next reconcile reads on a
+        new one (see the module; ADR 0025 point 5: a late end must not
+        complete a later read). Executions alone are read again on this
+        link: they are asked under their own request ID, so the abandoned
+        request's late rows and end are never taken as the next read's.
+        RECONCILE_CUTOFFS in a row stop the adapter (ReconcileIncomplete).
+        """
+        what = ", ".join(err.missing)
+        if "open-orders" in err.missing:
+            self.conn.drop("untagged-read-interrupted")
+        if self._reconcile_cutoffs >= RECONCILE_CUTOFFS:
+            raise ReconcileIncomplete(
+                "IBKR's open orders and executions could not be read in full in {} reconciles in a row (last: "
+                "missing {}, not ended within {}s), so the link is not reconciled and nothing is sent (ADR 0025 "
+                "point 5: matched in full before anything is sent; ADR 0019: a list not read in full is unread). "
+                "Check IB Gateway is logged in and has IBKR's servers, then start the adapter again "
+                "(docs/manual/ibkr-adapter.md)".format(self._reconcile_cutoffs, what,
+                                                        self.config.request_timeout)) from None
+        log.info("ibkr reconcile read again (%d of %d): IBKR's %s did not end within %ss; nothing is sent until a "
+                 "read is complete", self._reconcile_cutoffs, RECONCILE_CUTOFFS, what, self.config.request_timeout)
 
     def _reconcile(self):
         """reconcile's reads and match, on a link that stays up.
@@ -891,7 +969,9 @@ class AdapterLoop:
                 "client, or one no run of this engine released) and reconcile the account before starting again "
                 "(docs/manual/paper-trading.md)".format(len(unexplained), "; ".join(unexplained)))
         self.conn.mark_reconciled()
-        self._reconcile_cutoffs = 0
+        # The relay's reads for an order due still cut off stay counted: the
+        # order due is unread until one of them completes (_order_due_read).
+        self._reconcile_cutoffs = self._order_due_cutoffs
         log.info("ibkr reconciled client_id=%d positions=%d open_orders=%d executions=%d", self.config.client_id,
                  len(reading.positions), len(broker.open_orders), len(broker.executions))
         # The start-of-run and reconnect reconciliation (ADR 0025 point 5,
@@ -1704,10 +1784,21 @@ class AdapterLoop:
         adopted. A cash check that cannot be bounded fails the comparison,
         and so does a basis that cannot be compared with (Basis.refused).
         """
-        daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX)
-        committed = {i.id for i in read_engine_log(self._engine_log_path).inputs}
+        inputs = read_engine_log(self._engine_log_path).inputs
+        committed = {i.id for i in inputs}
         pending = [e["payload"] for e in self.outbox.load()
                    if e["event_type"] == FILL_TYPE and e["id"] not in committed]
+        # A commission posting is a fill's own when it names any fill the
+        # engine holds: every fill this run has journalled, and those still in
+        # the outbox, which reach it first; not only those since a basis
+        # (_transfers; the engine's reconcile.fillCommissions).
+        executions = [i.payload for i in inputs if i.event_type == FILL_TYPE] + pending
+        # Each order's commission is rounded once, on its fills' exact sum, so
+        # the fills are booked on their orders' fills before them, the
+        # journal's then the outbox's (ADR 0019, amended 2026-12-02;
+        # book_basis.cash_change).
+        daily, cumulative = previous_close(self._engine_log_path, self._pending_path + BASIS_SUFFIX,
+                                           {fill["client_order_id"] for fill in pending})
         if daily is None:
             reasons.append("no account snapshot of a previous close is committed in this run or the runs its Run "
                            "approvals chain back to, and no approval states the starting book, so the reading has "
@@ -1736,14 +1827,15 @@ class AdapterLoop:
                            "unread), so the cash since cannot be checked".format(daily.source))
             return Decimal(0), Decimal(0), not daily.own
         cash = reading.balances[TOTAL_CASH].amount
-        # A deposit or withdrawal the Flex reader journalled is subtracted
-        # before the bound is applied, the bound itself unchanged (ADR 0019,
-        # amended 2026-10-21); a ledger that cannot be read fails the check.
-        transfers, refused = self._transfers(daily.as_of, reading.as_of)
+        # A deposit or withdrawal, or a cost, the Flex reader journalled is
+        # subtracted before the bound is applied, the bound itself unchanged
+        # (ADR 0019, amended 2026-10-21 and 2026-12-04); a ledger that cannot
+        # be read fails the check.
+        transfers, refused = self._transfers(daily.as_of, reading.as_of, executions)
         if refused:
             reasons.append(refused)
             failed = True
-        drift = _cents(cash - (daily.cash + cash_change(fills) + transfers))
+        drift = _cents(cash - (daily.cash + cash_change(fills, list(daily.booked) + pending) + transfers))
         # The cash bound is part of the comparison (ADR 0019 condition 2): an
         # account that cannot be valued at the close is bounded by IBKR's
         # own net liquidation at the read, and with neither the check fails
@@ -1765,32 +1857,53 @@ class AdapterLoop:
             reasons.append(cumulative.refused)
             return drift, Decimal(0), not daily.own
         since = fills_since(cumulative.fills + pending, cumulative.as_of, reading.as_of)
-        transferred, _ = self._transfers(cumulative.as_of, reading.as_of)
-        unexplained = _cents(cash - (cumulative.cash + cash_change(since) + transferred))
+        transferred, _ = self._transfers(cumulative.as_of, reading.as_of, executions)
+        booked = list(cumulative.booked) + pending
+        unexplained = _cents(cash - (cumulative.cash + cash_change(since, booked) + transferred))
         return drift, unexplained, failed and not daily.own
 
-    def _transfers(self, since, until):
-        """(total, refusal): the deposits less the withdrawals in the Flex ledger dated from the moment a basis as of
-        since holds transfers until and before until, and why the ledger cannot be read, if it cannot.
+    def _transfers(self, since, until, executions=()):
+        """(total, refusal): the deposits less the withdrawals in the Flex ledger, and the costs in the costs ledger
+        beside it, dated from the moment a basis as of since holds transfers until and before until, and why either
+        ledger cannot be read, if it cannot.
+
+        A cost counts at its latest record (flex.read_costs: IBKR's last restatement; a reversal is 0), its amount as
+        IBKR states it, money in positive, so interest received adds and interest paid, a fee or a commission
+        adjustment takes away; a commission whose transaction ID is the execution ID of one of executions, the fill
+        payloads the engine holds (every fill of this run, not only those dated in the window), or a correction of
+        it, is that fill's own commission, already in the cash the fills give, and is not counted again (ADR 0019,
+        amended 2026-12-04; the engine's reconcile.fillCommissions). Each amount is rounded to the cent, half away
+        from zero, before it is added, as the engine counts each (reconcile.Cents; book_basis.cents).
 
         A basis stamped at its session's close was read after the close, so it holds the rest of that New York day,
         as the reader takes it to (flex._held_until; ADR 0019, "the reading after the close counts as the close");
-        any other holds what came before it. Each line is checked as the reader writes it (flex.read_ledger); one
+        any other holds what came before it, except a cost IBKR dates by day alone on that basis's own day, which
+        IBKR posts that evening and so counts after it (flex.cost_counted_from). Each line is checked as the reader writes it (flex.read_ledger); one
         that is not refuses the whole ledger, and the cash check then fails rather than pass unchecked. With no
         ledger configured, or none written yet, there is nothing to subtract."""
         if self._cash_ledger is None:
             return Decimal(0), None
         try:
             ledger = flex.read_ledger(self._cash_ledger)
+            costs = flex.read_costs(flex.costs_path(self._cash_ledger))
             start = flex._held_until(since)
         except flex.StatementRefused as refused:
             return Decimal(0), "the Flex ledger cannot be read, so the cash since the previous close cannot be " \
                                "checked: {}".format(refused)
+        executions = {str(f.get("fill_id")) for f in executions}
+        bases = {e.rpartition(".")[0] for e in executions if e.rpartition(".")[0]}
         total = Decimal(0)
-        for record in ledger.values():
-            at = flex._parse_stamp(record["payload"]["as_of"])
-            if start <= at < until:
-                total += Decimal(str(record["payload"]["amount"]))
+        for record in list(ledger.values()) + list(costs.values()):
+            payload = record["payload"]
+            transaction = str(payload["transaction_id"])
+            if payload.get("kind") == "commission" and (
+                    transaction in executions or (transaction.rpartition(".")[0] or None) in bases):
+                continue
+            at = flex._parse_stamp(payload["as_of"])
+            # A cost IBKR dates by day alone counts after a basis stamped at its reading time on its day
+            # (flex.cost_counted_from); a transfer is placed by the reader itself (ADR 0019, amended 2026-12-04).
+            if (flex.cost_counted_from(start, at) if "kind" in payload else start) <= at < until:
+                total += _cents(Decimal(str(payload["amount"])))
         return total, None
 
     def _last_stamp(self, engine_log):
@@ -1897,8 +2010,16 @@ class AdapterLoop:
                         self.delivery.dropped(batch_run)
                     self.outbox.strike_all(batch)
                     continue
-                engine_log = read_engine_log(self._engine_log_path)
-                committed = {i.id: i for i in engine_log.inputs}.get(entry["id"])
+                engine_log = self._read_followed_log()
+                committed = None
+                if self._followed_log.holds(entry["id"]):
+                    # Its content is checked against the log read whole: the
+                    # followed reading keeps no payload.
+                    committed = {i.id: i for i in read_engine_log(self._engine_log_path).inputs}.get(entry["id"])
+                    if committed is None:
+                        # The log changed between the two reads: nothing is
+                        # sent on either; it is read again.
+                        continue
                 if committed is not None:
                     if (committed.event_type, committed.schema_version, committed.payload) != (
                             entry["event_type"], entry["schema_version"], entry["payload"]):
@@ -1926,25 +2047,73 @@ class AdapterLoop:
                     return
                 # Recorded before it is first sent, so a restart tells this
                 # run's input from an earlier run's.
-                self.pending.record_run(entry["id"], run_identity(self._engine_log_path),
+                self.pending.record_run(entry["id"], self._followed_log.identity(),
                                         os.path.basename(self._engine_log_path))
                 self._exchange(self._envelope(entry, engine_log))
-        except (NotReconciled, NotConnected) as err:
-            # The link went while an order was due: the input stays on disk
-            # and is asked for again once the link is back and reconciled.
-            log.info("ibkr input held until the link is reconciled: %s", err)
-        except BrokerOrdersIncomplete as err:
-            if "connection" not in err.missing:
-                raise
-            # The link went while IBKR's orders were read for an order due:
-            # nothing was marked or sent, so the input is held as above.
-            log.info("ibkr input held until the link is reconciled: %s", err)
-            if "open-orders" in err.missing:
-                # IBKR's open-order list carries no request ID, and Gateway
-                # restores a link it lost IBKR's servers on as the same
-                # socket, where the abandoned list's late end would complete
-                # the next read: the link is made again (see the module).
-                self.conn.drop("untagged-read-interrupted")
+        except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
+            self._hold(err)
+
+    def _read_followed_log(self):
+        """The engine's log as the send loop reads it before each input (relay.FollowedEngineLog), saying why when a
+        log read before is read whole again."""
+        reading = self._followed_log.read()
+        if reading.restarted and self._followed_once:
+            log.info("ibkr engine log %s read whole again: %s", self._engine_log_path,
+                     _WHY_WHOLE.get(reading.restarted, reading.restarted))
+        self._followed_once = True
+        return reading
+
+    def _hold(self, err):
+        """Hold the input due when the link went, or a read for its order was cut off (err); nothing was sent.
+
+        The input stays on disk awaiting its reply and is asked for again
+        (_settle_waiting) once the link is back and reconciled, whether it
+        was being sent by a step or by the start (ADR 0025 point 5).
+        """
+        if isinstance(err, BrokerOrdersIncomplete) and "connection" not in err.missing:
+            self._order_due_cut_off(err)
+            return
+        # The link went while an order was due, or while IBKR's orders were
+        # read for it: nothing was marked or sent.
+        log.info("ibkr input held until the link is reconciled: %s", err)
+        if isinstance(err, BrokerOrdersIncomplete) and "open-orders" in err.missing:
+            # IBKR's open-order list carries no request ID, and Gateway
+            # restores a link it lost IBKR's servers on as the same
+            # socket, where the abandoned list's late end would complete
+            # the next read: the link is made again (see the module).
+            self.conn.drop("untagged-read-interrupted")
+
+    def _order_due_read(self):
+        """The relay's read of IBKR's open orders and executions for an order due; a complete one ends any run of cut-offs."""
+        broker = collect_broker_orders(self.conn)
+        self._order_due_cutoffs = 0
+        self._reconcile_cutoffs = 0
+        return broker
+
+    def _order_due_cut_off(self, err):
+        """After the relay's read for an order due did not end within request_timeout with the link up (err).
+
+        Nothing was marked or sent, and the input stays awaiting its reply
+        on disk, so it is asked for again (_settle_waiting) only once the
+        link is reconciled again from fresh reads: no order is sent on an
+        incomplete read (ADR 0025 point 5: matched in full before anything
+        is sent; ADR 0019: a list not read in full is unread). The cut-off
+        counts against RECONCILE_CUTOFFS with the reconciles after it, and
+        stays counted until a read for the order due completes, so a
+        Gateway that never ends that read stops the adapter for a person
+        (ReconcileIncomplete; fail closed and tell a person, AGENTS.md).
+        An unended open-order list carries no request ID, so the link is
+        made again first (_read_again_unended). Inside the nightly restart
+        window the read waits through it at once, as a reconcile's does.
+        """
+        log.info("ibkr input held until the link is reconciled: %s", err)
+        if self.conn.in_nightly_restart():
+            self._wait_for_nightly_reconcile(err)
+            return
+        self.conn.require_reconciliation()
+        self._order_due_cutoffs += 1
+        self._reconcile_cutoffs += 1
+        self._read_again_unended(err)
 
     def _settled(self, entry_id, answered):
         """Tell the delivery an outbox entry is settled: answered by the engine, or struck off as committed."""

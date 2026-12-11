@@ -85,7 +85,11 @@ class PaperAdapter:
         # A lifecycle status whose journal write fails, as a stop would.
         self.fail_on = None
         self.die_after_place = False
-        self.sender = PaperSender(self.conn, self._journal_sent, today=lambda: self.today)
+        # The sender's clock reads 10 a.m. New York on today, inside that
+        # session's regular hours.
+        self.sender = PaperSender(self.conn, self._journal_sent, today=lambda: self.today,
+                                  now=lambda: datetime(self.today.year, self.today.month, self.today.day, 14,
+                                                       tzinfo=timezone.utc))
         self.engine = engine or Restarts({}, {"session:1": [{"type": RELEASED, "payload": fixture("paper_released.json")}]})
         # The relay takes the adapter's exclusive lock first (PendingInUse if
         # another adapter has it), and asks the sender's check before it marks
@@ -357,7 +361,7 @@ class PaperSendingTests(unittest.TestCase):
         self.assertEqual([r.payload.get("status") for r in a.inputs], ["submitted"], "the cancellation is held")
         a.relay.close()
         # IBKR's commission arrives after the stop, so only its replay brings it.
-        a.h.fake.commissions[exec_id] = SimpleNamespace(execId=exec_id, commission="1.00", currency="USD")
+        a.h.fake.commissions[exec_id] = SimpleNamespace(execId=exec_id, commissionAndFees="1.00", currency="USD")
         b = self.restart(a)
         b.start()
         b.exchange()
@@ -387,14 +391,14 @@ class PaperSendingTests(unittest.TestCase):
         a.h.fake.fill(7, shares="1", price=401.3, exec_id=second, cum_qty="5", commission=None,
                       time="20261017 09:30:02 US/Eastern")
         a.h.fake.open_orders = [o for o in a.h.fake.open_orders if o[0] != 7]
-        report = SimpleNamespace(execId=first, commission="1.00", currency="USD")
+        report = SimpleNamespace(execId=first, commissionAndFees="1.00", currency="USD")
         a.h.fake.commissions[first] = report
         a.h.fake.callbacks.commission_report(report)
         a.drain()
         self.assertEqual([(r.event_type, r.payload.get("fill_id")) for r in a.inputs],
                          [(LIFECYCLE_TYPE, None), (FILL_TYPE, first)], "the cancellation waits for the second")
         a.relay.close()
-        a.h.fake.commissions[second] = SimpleNamespace(execId=second, commission="0.35", currency="USD")
+        a.h.fake.commissions[second] = SimpleNamespace(execId=second, commissionAndFees="0.35", currency="USD")
         b = self.restart(a)
         b.start()
         b.exchange()
@@ -460,7 +464,7 @@ class PaperSendingTests(unittest.TestCase):
         a.h.fake.status(7, "Cancelled", filled="4", remaining="5")
         a.drain()
         a.fail_on = "canceled"
-        report = SimpleNamespace(execId=exec_id, commission="1.00", currency="USD")
+        report = SimpleNamespace(execId=exec_id, commissionAndFees="1.00", currency="USD")
         a.h.fake.commissions[exec_id] = report
         a.h.fake.callbacks.commission_report(report)
         with self.assertRaises(OSError):
@@ -973,7 +977,7 @@ class OrderReportJournalTests(unittest.TestCase):
         before, written = self.journal()
         self.sent(before)
         before.on_record(self.status("submitted"))
-        first = execution_report(contract(), execution(exec_id="0001f4e8.6512a1b2.01.01"))
+        first = execution_report(contract(), execution(exec_id="0001f4e8.6512a1b2.01.01", order_ref="tw-1"))
         before.on_record(first)
         before.on_record(CommissionReport(first.exec_id, Decimal("1"), "USD"))
         self.assertEqual(len(written), 2)
@@ -990,7 +994,8 @@ class OrderReportJournalTests(unittest.TestCase):
         after.on_record(self.status("canceled"))
         self.assertEqual([r.payload["status"] for r in inputs], ["canceled"])
         with self.assertRaises(UnreportableOrder):
-            after.on_record(execution_report(contract(), execution(exec_id="0001f4e8.6512a1b2.01.02")))
+            after.on_record(execution_report(contract(), execution(exec_id="0001f4e8.6512a1b2.01.02",
+                                                                   order_ref="tw-1")))
 
     def test_the_commission_wait_and_execution_ids_are_read_strictly(self):
         for wait in (0, -1, float("nan"), float("inf"), True, "30"):
@@ -1091,6 +1096,115 @@ class OrderReportJournalTests(unittest.TestCase):
         with self.assertRaises(UnreportableOrder):
             after.on_record(held(lmt_price=402.0))
         self.assertEqual(len(inputs), 1)
+
+    def filled_order_7(self):
+        """Order 7 (tw-1) as journalled by an earlier run: submitted, then filled in full, with no filled status."""
+        j, written = self.journal()
+        self.sent(j)
+        j.on_record(self.status("submitted"))
+        ex = execution_report(contract(), execution(order_ref="tw-1", side="SLD", shares="3", cum_qty="3",
+                                                    price=401.5))
+        j.on_record(ex)
+        j.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+        self.assertEqual([r.event_type for r in written], [LIFECYCLE_TYPE, FILL_TYPE])
+        return written
+
+    def new_order_7(self, **changed):
+        fields = dict(order_ref="tw-2", action="BUY", total_quantity=Decimal("1"), order_type="LMT",
+                      lmt_price=399.0, client_id=11)
+        fields.update(changed)
+        return open_order_record(7, contract(), order(**fields), None)
+
+    def test_an_order_id_ibkr_reuses_after_its_order_filled_is_a_new_order_not_a_change(self):
+        # IBKR's API order IDs restart low, so a later day's order can carry
+        # the ID of one an earlier run journalled. Once that order is filled
+        # in full (or ended), a different client order ID under its ID is a
+        # new order: its status and fills are journalled as its own.
+        written = self.filled_order_7()
+        for how in ("sent then shown", "shown at a restart"):
+            with self.subTest(how=how):
+                j, inputs = self.journal(journalled=list(written))
+                if how == "sent then shown":
+                    self.sent(j, client_order_id="tw-2")
+                j.on_record(self.new_order_7())
+                j.on_record(self.status("submitted", client_order_id="tw-2"))
+                ex = execution_report(contract(), execution(exec_id="0001f4e8.6512a1b9.01.01", order_ref="tw-2",
+                                                            shares="1", cum_qty="1", price=399.0))
+                j.on_record(ex)
+                j.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+                self.assertEqual([(r.event_type, r.payload["client_order_id"], r.payload.get("status"))
+                                  for r in inputs],
+                                 [(LIFECYCLE_TYPE, "tw-2", "submitted"), (FILL_TYPE, "tw-2", None)])
+                # The new order is still guarded against a change.
+                with self.assertRaises(UnreportableOrder):
+                    j.on_record(self.new_order_7(lmt_price=398.0))
+
+    def test_an_order_id_ibkr_reuses_in_the_same_run_after_its_order_filled_is_a_new_order(self):
+        # The fills that end the old order may be journalled by this run,
+        # in whole or after part of them were journalled by an earlier one.
+        for earlier in (0, 1):
+            with self.subTest(earlier=earlier):
+                self.held_path = str(Path(self.dir.name) / "held-{}".format(earlier))
+                j, written = self.journal()
+                self.sent(j)
+                j.on_record(self.status("submitted"))
+                fills = [execution_report(contract(), execution(
+                    exec_id="0001f4e8.6512a1c{}.01.01".format(n), order_ref="tw-1", side="SLD", shares=str(q),
+                    cum_qty=str(c), price=401.5)) for n, q, c in ((0, earlier, earlier), (1, 3 - earlier, 3))
+                    if q]
+                if earlier:
+                    j.on_record(fills[0])
+                    j.on_record(CommissionReport(fills[0].exec_id, Decimal("1"), "USD"))
+                    j, inputs = self.journal(journalled=list(written))
+                    fills = fills[1:]
+                else:
+                    inputs = written
+                for ex in fills:
+                    j.on_record(ex)
+                    j.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+                before = len(inputs)
+                self.sent(j, client_order_id="tw-2")
+                j.on_record(self.new_order_7())
+                j.on_record(self.status("submitted", client_order_id="tw-2"))
+                self.assertEqual([(r.payload["client_order_id"], r.payload.get("status")) for r in inputs[before:]],
+                                 [("tw-2", "submitted")])
+
+    def test_a_fill_journalled_twice_counts_its_shares_once(self):
+        # A restart can read one fill from both the engine's log and a reply
+        # not yet settled: 2 of 3 shares filled is still an order working.
+        j, written = self.journal()
+        self.sent(j)
+        j.on_record(self.status("submitted"))
+        ex = execution_report(contract(), execution(order_ref="tw-1", side="SLD", shares="2", cum_qty="2",
+                                                    price=401.5))
+        j.on_record(ex)
+        j.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+        fill = [r for r in written if r.event_type == FILL_TYPE]
+        after, _ = self.journal(journalled=list(written) + fill)
+        with self.assertRaises(UnreportableOrder):
+            after.on_record(self.new_order_7())
+
+    def test_a_status_of_a_new_order_under_a_reused_id_is_not_taken_for_the_old_orders(self):
+        # A status naming another client order ID than the one journalled
+        # under its order ID is never passed over as the old order's repeat:
+        # with neither shown nor sent, it stops.
+        written = self.filled_order_7()
+        j, inputs = self.journal(journalled=list(written))
+        with self.assertRaises(UnreportableOrder):
+            j.on_record(self.status("submitted", client_order_id="tw-2"))
+        self.assertEqual(inputs, [])
+
+    def test_an_order_id_ibkr_reuses_while_its_order_has_not_ended_stops_for_a_person(self):
+        j, written = self.journal()
+        self.sent(j)
+        j.on_record(self.status("submitted"))
+        for start in ("same run", "restart"):
+            with self.subTest(start=start):
+                k = j if start == "same run" else self.journal(journalled=list(written))[0]
+                with self.assertRaises(UnreportableOrder) as raised:
+                    k.on_record(self.new_order_7())
+                self.assertIn("tw-1", str(raised.exception))
+                self.assertIn("tw-2", str(raised.exception))
 
     def test_an_acknowledgement_names_a_correction_of_the_execution_it_corrects(self):
         first = execution_report(contract(), execution(exec_id="0001f4e8.6512a1b2.01.01"))

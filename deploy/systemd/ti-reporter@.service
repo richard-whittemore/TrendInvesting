@@ -16,6 +16,8 @@ OnFailure=ti-unit-failed@%n.service
 AssertPathExists=/run/trend-investing/secrets/secrets.env
 
 [Service]
+# docs/manual/server.md, "Memory": a batch job is the first thing the kernel kills when memory runs out.
+OOMScoreAdjust=1000
 Type=oneshot
 # Stopped well before the timer's next firing (ti-reporter@.timer, every 5
 # minutes), which systemd would otherwise skip while this run is active. The

@@ -1,0 +1,11 @@
+# Ruff, the adapter's Python linter (docs/dependency-policy.md, "Ruff").
+# Installed by scripts/ruff/ruff.sh with pip --require-hashes
+# --only-binary :all: --no-deps; ruff has no dependencies. One hash per
+# wheel a contributor or CI machine needs: macOS arm64 and x86_64, Linux
+# x86_64 and aarch64 (the CI runners). The hashes are PyPI's published
+# SHA-256 for ruff 0.17.6 (released 2026-11-19), read 2026-12-05.
+ruff==0.17.6 \
+    --hash=sha256:9fbddc08577592e283c265d865e0182de6e33db185494db7b06290d989d888e5 \
+    --hash=sha256:9d44ef2140402043fd6f689ef541858b80883a8b0a02e38539ef0614ebe57d0c \
+    --hash=sha256:aa3b08254a732acba246891089a152c47c5733dc36b8ecb76ce8602f8326e5e4 \
+    --hash=sha256:435241c61af5909a022f76219d3d1bf24730dc1bf0acabb5ddf4b569ab3cbb30

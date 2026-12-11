@@ -268,7 +268,7 @@ const KindGatewayResetWait Kind = "gateway-reset-wait"
 func GatewayResetWaitAlert(host string, now time.Time, said string) Alert {
 	return Alert{Key: GatewayKey(host), Kind: KindGatewayResetWait, Severity: Urgent, AccountID: host, At: now, Repeat: true,
 		Title: fmt.Sprintf("%s: IB Gateway reset wait", host),
-		Body:  "The Gateway start program is waiting out IBKR's reset hour after a refused login; a refusal after 01:00 ET pages as a logout. " + said}
+		Body:  "The Gateway start program is waiting out IBKR's reset hour after a refused login; if no login has completed by 01:10 ET, ten minutes after the reset night ends, it pages as a logout. " + said}
 }
 
 // ClosedSince returns the latest scheduled end after from and no later than

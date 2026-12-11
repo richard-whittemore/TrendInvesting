@@ -263,7 +263,7 @@ class MorningTests(unittest.TestCase):
         ex = execution(exec_id="0003.dawn.01.01", order_id=0, perm_id=6161, order_ref="", client_id=0,
                        time="20270115 03:00:01 US/Eastern")
         self.fake.executions.append((contract(), ex))
-        self.fake.commissions[ex.execId] = SimpleNamespace(execId=ex.execId, commission="1.00", currency="USD")
+        self.fake.commissions[ex.execId] = SimpleNamespace(execId=ex.execId, commissionAndFees="1.00", currency="USD")
         self.deliver(THURSDAY, loop)
         self.assert_withheld("0003.dawn.01.01")
 
@@ -641,12 +641,16 @@ class MorningTests(unittest.TestCase):
         for faulted in (False, True):
             with self.subTest(faulted=faulted):
                 self.setUp()
-                self.at(ny(THURSDAY, 16 if faulted else 4))
+                self.at(ny(THURSDAY, 15 if faulted else 4))
                 loop = self.loop()
                 loop.start()
+                if faulted:
+                    # Released within the session's regular hours: one
+                    # reaching the sender after the close is retired, never
+                    # sent (ADR 0026, amended 2026-12-05).
+                    self.release_clock_order(loop)
                 self.at(ny(THURSDAY, 17))
                 if faulted:
-                    self.release_clock_order(loop)
                     self.clock_execution(loop, "20270114 16:00:00 EST")
                     self.assertTrue(loop._clock_fault)
                     self.fake.positions = [(ACCOUNT, contract(), Decimal("151"), 312.5)]
@@ -683,7 +687,7 @@ class MorningTests(unittest.TestCase):
         fields.update(overrides)
         ex = execution(**fields)
         self.fake.callbacks.exec_details(req_id, contract(), ex)
-        self.fake.callbacks.commission_report(SimpleNamespace(execId=ex.execId, commission=1.0, currency="USD"))
+        self.fake.callbacks.commission_report(SimpleNamespace(execId=ex.execId, commissionAndFees=1.0, currency="USD"))
         loop._pump_all()
         return ex
 

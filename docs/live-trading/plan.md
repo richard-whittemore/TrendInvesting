@@ -193,7 +193,7 @@ decision (accepted 2026-10-15) and `docs/architecture.md` now reflects it:
 LEAN for backtests, our own IBKR adapter for live trading.
 
 ```text
-Lightsail VM (Ubuntu, $12/month, US East)
+Lightsail VM (Ubuntu, 4 GB plan, $24/month since 2026-12-10, US East)
   IB Gateway, kept logged in by IBC (nightly restart, weekly 2FA on the phone)
   market-data step: fetches each day's bars once, recorded as the input every engine reads
   one engine per account (decided 2026-10-16), three in all, each with:
@@ -477,26 +477,61 @@ Lightsail VM (Ubuntu, $12/month, US East)
     target and give the weight to the next eligible name). Whichever is
     chosen goes into the parity backtest. **Decided 2026-10-16: the
     minimum-lot rule** (section 10, D7).
-- **Day-trading margin rules**: which regime applies is to be confirmed
-  with IBKR (D5). FINRA replaced the pattern-day-trader designation and its
-  $25,000 minimum with intraday margin standards in Rule 4210(d)(2),
-  effective 2026-06-04, and lets brokers phase the change in until
-  2027-10-20 (FINRA Regulatory Notice 26-10). Under the new standards the
-  constraint is the account's intraday margin, which the Excess Liquidity
-  alarm above already watches. Under the legacy rule, which IBKR may still
-  apply during the transition, the following holds.
-- **Legacy pattern-day-trader rule**: the joint account is a margin account under
-  $25,000. Boost's normal round trip (buy at one open, sell at a later
-  open) is not a day trade, but an emergency same-day sell after a morning
-  buy is. The margin runbook counts day trades and keeps to at most three
-  in five sessions, with one exception: **a risk-reducing sale always takes
-  priority** (an urgent Excess Liquidity sale, a halt-driven flatten to
-  98%), even if it is a fourth day trade. A broker's pattern-day-trader
-  restriction limits new buying, not closing sales, so the cost is that
-  Boost stops: the system makes no boost buy while the restriction lasts,
-  and holds SPY at 98%. How long IBKR's restriction lasts and how it is
-  lifted are confirmed with IBKR (D5) and written into the runbook before
-  the joint account goes live.
+- **Day-trading margin rules: settled for the joint account (D5).** FINRA
+  replaced the pattern-day-trader designation and its $25,000 minimum with
+  intraday margin standards in Rule 4210(d)(2), effective 2026-06-04, and
+  lets brokers phase the change in until 2027-10-20 (FINRA Regulatory
+  Notice 26-10). **IBKR moved the joint account to the new standards
+  effective 2026-12-10** (IBKR's message to the owner of 2026-12-09 and
+  IBKR's FAQ, recorded on #331). The pattern-day-trader rule and its
+  $25,000 minimum no longer apply to it, and nobody counts day trades; Reg
+  T's $2,000 minimum still applies to trades on margin. What applies now:
+  - **An intraday margin deficiency (IMD)** is the largest
+    maintenance-margin deficiency at, or immediately after, a transaction
+    that reduces excess liquidity (a purchase or sale, an option expiring
+    or assigned, a withdrawal) during a trading day. IBKR issues the call
+    the next business day. It is met by net deposits or a rise in excess
+    liquidity (closing trades count) from the end of that day to the end
+    of a later day.
+  - **The restriction.** An IMD not met within five business days, by a
+    client who makes a practice of it (from the fourth instance, judged
+    across all the client's Reg T margin accounts; an IMD up to the lesser
+    of 5% of equity or $1,000 does not count), restricts all those accounts
+    for 90 calendar days, or until met, from creating or increasing a debit
+    balance or a short position.
+  - **For Boost.** At 98% (latch off) there is no debit, so no IMD is
+    possible. At 147% (latch on, a debit of about 47% of equity) a
+    deficiency needs SPY to fall about 54–57% from the boost buy's price
+    (57.4% at a 25% maintenance rate, 54.3% at 30%; IBKR's house rate for
+    SPY is still to be confirmed, #331), and an IMD is measured only at a
+    transaction; long before such a fall the urgent alarm sells back to 98%
+    and IBKR's own liquidation would act. A restriction would stop the boost buy, which
+    increases a debit balance, but not sales or holding at 98%: the same
+    cost the plan accepted under the legacy rule (Boost makes no boost buy
+    while it lasts). The guard is the Excess Liquidity alarm above. The
+    response to any IMD call (margin-warning runbook): first check Excess
+    Liquidity and the call's status at IBKR, since closing trades count and
+    the urgent alarm's sale back to 98% or Boost's 5-day exit may already
+    have met it; otherwise act the same day (IBKR asks for promptly, ideally
+    within 3 business days; five is the limit, and a deposit takes days to
+    arrive), by a deposit or a hand sale back to 98% (which ends the run, so
+    the fresh run's approval states the book), so a restriction never
+    starts.
+  - The Traditional IRA is a Cash account today (owner, Client Portal,
+    2026-11-29; #742), so these standards do not apply to it. If it becomes
+    a margin IRA (D5's decision, not yet carried out), it still never borrows, so it carries no debit and
+    cannot have an IMD; whether IBKR counts it among the client's Reg T
+    margin accounts for the across-accounts tally is to confirm (#331).
+- **Legacy pattern-day-trader rule (retired for the joint account
+  2026-12-10, kept for the record)**: the joint account was a margin
+  account under $25,000. Boost's normal round trip (buy at one open, sell at
+  a later open) is not a day trade, but an emergency same-day sell after a
+  morning buy is. The margin runbook counted day trades and kept to at most
+  three in five sessions, with one exception: **a risk-reducing sale always
+  takes priority** (an urgent Excess Liquidity sale, a halt-driven flatten
+  to 98%), even if it is a fourth day trade. A broker's pattern-day-trader
+  restriction limits new buying, not closing sales, so the cost was that
+  Boost stops: no boost buy while the restriction lasts, SPY held at 98%.
 - **Kill switch**: a file or command that stops all new orders, with one
   exception: the margin account's one sale back to 98% (D6; ADR 0019's
   2026-10-15 and 2026-10-16 amendments) still goes, so leverage is never
@@ -546,9 +581,9 @@ Lightsail VM (Ubuntu, $12/month, US East)
   `docs/manual/alerts-and-dashboard.md`.
 - Weekly: approve IBC's 2FA prompt on the phone (Sunday).
 - Monthly: momentum rebalance on the first session; report against SPY.
-- Logs and the journal are kept on the VM and copied off it nightly; a
-  weekly Lightsail snapshot (*neither is built yet: `docs/manual/server.md`,
-  "Backups"*).
+- Logs and the journal are kept on the VM and copied off it nightly (*not
+  built yet: `docs/manual/server.md`, "Backups"*); Lightsail's automatic
+  snapshots are on (since 2026-12-10).
 - Runbooks for a halted account, a missed rebalance, a gateway that will
   not log in, and a margin warning.
 
@@ -556,13 +591,14 @@ Lightsail VM (Ubuntu, $12/month, US East)
 
 | Item | Per year |
 | --- | --- |
-| Lightsail 2 GB plan, snapshots | ~$170 |
+| Lightsail 4 GB plan ($24 a month since 2026-12-10; the 2 GB plan, about $170 a year, ran out of memory), snapshots | ~$288, plus snapshots |
 | Tailscale, Healthchecks.io, ntfy (free tiers) | $0 |
 | IBKR market data for API bars, if required | about $10/month (~$120/year); daily bars come from Massive (#326), so a subscription may be needed only for the marks the price band checks; budget it until paper trading shows otherwise |
 | Commissions | Pro (every account, since Lite has no API access; D5 revised 2026-10-16): ~$28 for Boost; for an IRA, the $100–200 a year estimate (assumed order counts) is superseded by the measured combination backtests below, about $350–490 a year on a $30k start. Fee model: IBKR Pro Fixed, $0.005 a share, at least $1 and at most 1% of the order's value (ADR 0013's model). So the commission is min(max($1, $0.005 × shares), 1% × order value): at least $1, plus $0.005 a share for every share above 200 (a 300-share order costs $1.50), unless the 1% cap is lower, which happens when the order's value is under $100 for 200 shares or fewer and under $150 for a 300-share order (300 shares at $0.25 are a $75 order and cost $0.75); a cheap stock or a bond-fund purchase can pass 200 shares. Measured at a $30k start in the combination backtests (`docs/research/commissions-30k-2026-10.md`): the average fee is $1.49 (FU, 1999-2015), $1.03 (FU, 2016-2026-06), $1.36 (F, 1999-2015) and $1.03 (F, 2016-2026-06) per order; the fee totals imply $8,257 (FU) and $6,975 (F) over 17 years (about $486 and $410 a year) and $3,896 (FU) and $3,658 (F) over 10.5 years (about $371 and $348 a year) on a $30k start, growing with the account. Scope: those are single-account backtests of the combination (one $30k account); an IRA running only the momentum sleeve could cost less, so use the measured figure for a combination IRA until paper trading shows otherwise. The planner's per-order fee allowance is $2.00, the configured value pending paper trading (above every observed average, below the $2.50 that 500 shares would cost before the 1% cap, which lowers it for a cheap stock: 500 shares at $0.25 cost $1.25). The earlier ~$28 and $100–200 figures were estimates from assumed order counts, not measured |
 
 **Decision D5** (revised 2026-10-16; section 10): **IBKR Pro for every
-account**, since Lite has no API access, and margin IRAs. The original
+account**, since Lite has no API access, and margin IRAs (decided, not yet
+carried out for the Traditional IRA: see section 10, D5). The original
 questions, kept for the record (answers in #331):
 - that Lite is allowed on both IRAs and on a joint margin account;
 - what the API's daily bars cost on Lite;
@@ -574,10 +610,11 @@ questions, kept for the record (answers in #331):
 - which day-trading margin regime the joint account is under (legacy
   pattern-day-trader rule or FINRA's new intraday margin standards), and,
   under the legacy rule, how a restriction works and is lifted (section 5).
-  Settled in paper trading (#331), before the joint account goes live; it
-  does not hold up Phase 2, because the risk limits cover both regimes
-  (section 5: the Excess Liquidity alarm under the new standards, the
-  day-trade count under the legacy rule).
+  **Settled 2026-12-10**: IBKR moved the joint account to the intraday
+  margin standards, so the day-trade count is retired and the guard is the
+  Excess Liquidity alarm, with each IMD call met within five business days
+  (section 5). Still open on #331: SPY's house margin, whether the joint
+  account's paper account mirrors the migration, and D7's IRA questions.
 
 Momentum's monthly trades
 make Pro's $1 minimum matter for the smaller IRA, and the IRAs never borrow,
@@ -590,8 +627,8 @@ so Pro's margin rate does not help them.
 | 0 | Owner decisions D5 and D7 (D6 decided 2026-10-15); the broker-adapter ADR (0025, accepted 2026-10-15); this plan reviewed (owner, and an independent review on 2026-10-15) | Done: D5 revised and D7 decided 2026-10-16 (section 10); the remaining IBKR confirmations (#331) are settled in paper trading |
 | 1 | Universe parity study (research, QuantConnect free) | IWB tested and failed (2026-10-15); D8 builds the universe from all US listings. Data source chosen (Massive, 2026-10-16) and the D8 rule's comparison recorded: 96.4% agreement with QuantConnect's selection over 21 months (`docs/research/universe-massive-2026-10.md`). The sector check is done (2026-10-15). Timing decided 2026-10-16: live ranks the latest session (section 10, D8); its effect on returns was measured (+1.69 pp/yr in-sample, -1.41 pp/yr held out, drawdown slightly shallower in both, 6-7% more orders) and choice A stands (`docs/research/universe-massive-2026-10.md`) |
 | 2 | The target-weight strategy ADR (decision contract, risk limits, the risk-reducing definition in section 3); Go strategy modules and risk limits, test first; backtest parity; the glide-path backtest (section 2) | Parity passes, and the glide-path backtest passes its stated test |
-| 3 | Broker adapter, journal wiring, reporter, dashboard; dry-run on Lightsail | A clean dry-run month for Boost; for each momentum IRA, one real month-end decided cleanly plus one rehearsed month replayed through the server with the engine's `-as-of` option (2026-10-28 owner decision) |
-| 4 | IBKR paper trading sequenced on the one paper account: Boost paper, then Boost live or paused, then IRA paper (2026-10-29 owner decision; linked accounts get no separate paper account) | 2–3 clean months, per account |
+| 3 | Broker adapter, journal wiring, reporter, dashboard; dry-run on Lightsail | A clean dry-run month for Boost; for each momentum IRA, one real month-end decided cleanly plus one rehearsed month replayed through the server with the engine's `-as-of` option (2026-10-28 owner decision). For the Traditional IRA the owner amended the first half on 2026-11-04: the rehearsed month, the restart drills and about one week of clean dry-run deliveries, then paper before the 2026-11-30 close, so its first real month-end is decided in paper |
+| 4 | IBKR paper trading, each account on its own paper login: Boost in the joint account's paper account and Momentum in the Traditional IRA's, in parallel; the Roth IRA on hold (2026-11-03 owner decision, superseding the 2026-10-29 sequencing on one paper account) | 2–3 clean months, per account |
 | 5 | Limited live: each account goes live as soon as its own gates are met, in parallel, with no serialisation between accounts (owner decision 2026-10-17, superseding "one account at a time") | A clean live month for each account, judged per account. The joint account goes live only after the margin-warning runbook has been rehearsed in paper trading (an injected low Excess Liquidity reading, handled end to end) |
 
 Each phase is a ticket with its own work log, worked test-first and merged
@@ -618,10 +655,16 @@ Claude reviewer stands in for it on docs-only and config-only PRs while it is ra
   purchases, so a rebalance's buys would wait for its sales to settle (and
   a buy paid with unsettled proceeds, then sold before they settle, is the
   free-riding violation that brings a 90-day restriction). The
-  planner's cash rule is therefore `total-cash` for the IRAs. Still to
-  confirm with IBKR (#331): the joint account's day-trading regime and its
-  switch date, SPY's house margin, and that each IRA's paper account is the
-  same type. Research with sources: #331.
+  planner's cash rule is therefore `total-cash` for the IRAs. **As found
+  on 2026-11-29 the Traditional IRA is a Cash account** (#742): the switch
+  to IRA Margin is the owner's pending step, being made in Client Portal
+  (recorded by #744). Until it is done, a cash account's settled-cash
+  limits apply to it. Still to
+  confirm with IBKR (#331): SPY's house margin, whether the joint account's
+  paper account mirrors its move to the intraday margin standards, and that
+  each IRA's paper account is the same type. The joint account's
+  day-trading regime is settled: IBKR moved it to the intraday margin
+  standards effective 2026-12-10 (section 5). Research with sources: #331.
 - **D6** A Halted joint account **flattens to 98% by itself**, with an
   alert when the account freezes, when the sale is sent and when it fills
   or fails (decided 2026-10-15; section 3).

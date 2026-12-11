@@ -35,7 +35,7 @@ func TestConfigurationHashStability(t *testing.T) {
 	// for schema version 5, was
 	// sha256:bfbf4c6abc13336089e13fb46870052b82048eb7a372678390397f3401e7b272.
 	//
-	// That pin included ConfigurationSchemaVersion 5 and #55's three new
+	// That pin included ConfigurationSchemaVersion 5 and the three new
 	// Unit-cap fields (MaxUnitsPerIndustry, MaxUnitsPerSector,
 	// MaxUnitsTotalLong), alongside the Commission fields
 	// (PerShare, MinimumPerOrder, MaximumFractionOfTradeValue) schema
@@ -83,7 +83,7 @@ func TestConfigurationHashIsDeterministic(t *testing.T) {
 	}
 }
 
-// TestConfigurationHashChangesWithEveryField is the sensitivity test #50
+// TestConfigurationHashChangesWithEveryField is the sensitivity test the Baseline
 // requires: every field, mutated one at a time away from the Baseline
 // fixture, must change the hash. "Any parameter change produces a different
 // [hash]" (ADR 0012) is only as trustworthy as this table is complete.
@@ -114,7 +114,7 @@ func TestConfigurationHashChangesWithEveryField(t *testing.T) {
 		{"notional account starting equity", func(c *event.ConfigurationPayload) { c.NotionalAccount.StartingEquity = 2_000_000 }},
 		{"notional account rebasing month", func(c *event.ConfigurationPayload) { c.NotionalAccount.RebasingMonth = 6 }},
 		{"notional account rebasing day", func(c *event.ConfigurationPayload) { c.NotionalAccount.RebasingDay = 15 }},
-		// #18's Commission fields (schema version 4): no exception to "every
+		// The Commission fields (schema version 4): no exception to "every
 		// field, one at a time" just because they arrived after this test
 		// was first written.
 		{"commission per share", func(c *event.ConfigurationPayload) { c.Commission.PerShare = 0.01 }},

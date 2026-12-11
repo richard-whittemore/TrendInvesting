@@ -1374,3 +1374,207 @@ live strategy. Moot: the context's description of the Turtle reducer
 (Campaign Units, `availableCash`, ADR 0005's simulator), and each clause
 that says it does or does not apply to the Turtle reducer. ADR 0005, ADR
 0010, ADR 0012 and ADR 0020, cited above, are retired and read as history.
+
+## Amendment (2026-12-02): a commission is booked rounded once per order
+
+**Evidence.** On 2026-12-01 the Traditional IRA's paper account filled 27
+buy orders in 81 fills. Many partial fills carried sub-cent commissions,
+from 0.000003 upward. The fills' commissions sum exactly to 42.967371.
+Rounded fill by fill, half away from zero, they book 42.98; rounded order by
+order they book 42.97. IBKR's TotalCashValue, reported to the cent, matched
+42.97, and the fills' values, rounded fill by fill, matched IBKR exactly.
+The book, rounding each fill's commission, expected a cent less cash than
+IBKR showed, and the reconciliation reported a 0.01 unexplained increase
+(classified pending-cash-read) that would have degraded the account once
+the Flex reader covered the day. IBKR's commission minimum and ceiling
+apply per order, and a fill's commission is its share of the order's (ADR
+0013's model, which `internal/fills` applies per order).
+
+**What the evidence shows, and what it does not.** Rounding once per order
+reproduces IBKR's cash to the cent for 2026-12-01, which rounding fill by
+fill does not; that is why it is the rule adopted. It is not proof of how
+IBKR rounds. A second reading fits that day equally well: IBKR keeps each
+commission's exact fraction and rounds only the cash total it reports, which
+there gives the same 42.97. The two readings can part by a cent over many
+orders, when the orders' sub-cent remainders add up past a half cent that
+no single order's rounding reaches, or the reverse. What would tell them
+apart is IBKR's own per-execution commission, `ibCommission` on a Flex
+Trade Confirmation, a field the owner's saved trades query does not yet
+include. Until a day separates them, a residual cent from that divergence
+would show as a cash difference, classified pending-cash-read and then
+unexplained like any other, never absorbed or passed silently.
+
+**The booking rule.** "Any documented booking-rounding rule" (the decision,
+"Explained means") is, for a fill:
+
+- its value, the exact product of its quantity and its decimal price, is
+  rounded to the cent, half away from zero, fill by fill (unchanged);
+- its commission is rounded **once per order**: the exact commissions of the
+  order's fills (by client order ID), summed, are rounded to the cent, half
+  away from zero. The order's fills are booked in the order they were made,
+  by their execution time to the second, and in the order applied within
+  one second. Each fill books the order's rounded running total through it
+  less the rounded running total before it. Each fill's cents are whole
+  and, for a nonnegative commission, never negative; an order's fills
+  together book its once-rounded total; and since a reconciliation counts
+  the fills dated inside its window to the second, the fills of an order it
+  counts are a run in that booking order, which books the difference of the
+  rounded totals at the window's ends, the cents IBKR's cash moved by under
+  this rule. A fill reported after one made later moves that later fill's
+  cents, never the order's total. The cents depend only on the order's
+  fills and the order they were applied in, so a replay or a resumed run
+  that applies the same fills books the same cents.
+
+Every cent remains accounted for and no tolerance is introduced: the
+movement is derived from the identified fills and this declared rule, never
+an arbitrary residual labelled rounding. No event, schema or recorded
+result changes meaning: fills keep recording IBKR's exact commission, and
+results journalled under the earlier rule stay as evidence. A journal
+holding an order whose fills round differently fill by fill reconciles
+differently, so the target-weight rules version moves to 1.32.0 (ADR 0016).
+The IRA's buy budget is unchanged (ADR 0026, amendment of 2026-12-02).
+
+## Amendment (2026-12-04): the costs the Flex reader records explain cash
+
+**Evidence.** IBKR credits a cash account's broker interest once a month.
+On 2026-12-04 the Traditional IRA's paper account showed the month's
+interest credit, posted the day before, as a cash increase the book did not
+hold. The Flex reader had recorded it in its costs ledger
+(`interest-received`), and the morning reconciliation classified the
+increase pending-cash-read. But a pending cash read was settled only by
+transfers (amendment of 2026-10-21), and the engine never read the costs
+ledger, so the increase would have become unexplained, and the account
+Degraded on cash, once the reader covered the day: every month, on every
+account whose book carries cash.
+
+**Decision.** A cost the Flex reader journals (broker interest paid or
+received, a fee, a commission adjustment: `account.cost`, version 1)
+explains a cash difference to the cent, exactly as a transfer does. It
+takes the transfers' path, with no parallel mechanism:
+
+- **Delivery.** The engine reads the costs ledger beside the cash ledger
+  (`costs.jsonl`) and journals each line not yet journalled in the run as
+  an input, after the cash ledger's records and before the reader's status,
+  each restatement as its own input under the reader's ID for it. A costs
+  ledger with a line not as the reader writes it is refused whole, on its
+  own, and said once; a refused costs ledger stops no transfer being
+  delivered. The reader now writes its cash status after its costs, so a
+  status saying a day is read, which the engine reads before both ledgers,
+  is never journalled without that day's costs when the costs step
+  completes. A costs step set aside, or a costs ledger the engine refuses,
+  still lets the cash status say the day is read: the day is then covered
+  without its costs, and a difference they would have explained goes
+  Degraded (fail-closed).
+- **Sign.** The amount counts as IBKR states it: money in positive, money
+  out negative, whatever the kind. Interest received adds to the expected
+  cash; interest paid, a fee or a commission charged takes from it; a
+  refund adds.
+- **Window.** A cost is applied to the expected cash alone, dated and
+  windowed as a transfer: from the moment the book holds transfers until
+  (a close's book holds the rest of its New York day) and before the
+  observation. A cost dated before that moment is already in the book's
+  cash and is not counted.
+- **Restatements.** A cost IBKR restates counts at its latest value; a
+  restatement to nothing is a reversal and counts as nothing. A pending
+  difference that counted a cost at an earlier value is moved by the
+  difference when the cost is restated; a restatement that dates the cost
+  outside the difference's window leaves it worth nothing there, so the
+  value it was counted at comes off. Only what was counted is taken off: a
+  cost outside the window that the difference never counted adds nothing.
+- **Commissions.** A commission posting whose transaction ID is a
+  journalled fill's execution ID (any fill journalled in the run, not only
+  one in the window), or a correction of the same execution, is
+  that fill's own commission, which the fill already books (amendment of
+  2026-12-02), and is not counted again: the reporter's rule for its cost
+  totals. The reader's documented assumption stands, that Cash Transactions
+  holds only commission adjustments under IBKR's own numeric IDs; an
+  adjustment under a numeric ID is counted on top of the fill's commission,
+  as the reporter counts it, until the first live statement is checked.
+- **Pending cash reads.** A pending difference is settled by the transfers
+  and costs journalled in its window since: explained to the cent, it is
+  settled explained; a remainder still goes unexplained, Degraded on cash,
+  once the reader covers its day or more than two sessions have closed.
+
+What does not change: anything a cost does not explain is a difference
+exactly as before; a cost in a currency other than the book's is
+unverifiable, as a transfer is; a cost moves no holding and ends no close
+snapshot's standing; a dividend the journal has not recorded remains a
+difference (the reader parses dividends but does not write them). The IBKR
+adapter's cash check after the close subtracts the same costs, at their
+latest value, each rounded to the cent half away from zero before they are
+added, and without a fill's own commission (matched, as the engine matches
+it, against every fill the run has journalled and those still to be
+delivered), with the transfers, before it applies its bound, so its
+`cash_drift` and `unexplained_cash` agree with the engine.
+
+A journal holding a cost input reconciles differently from one that cannot
+read it, and 1.32.0 refuses the input, so the target-weight rules version
+moves to 1.33.0 (ADR 0016).
+
+### A cost dated by day alone (2026-12-04, a note to this amendment)
+
+**Evidence.** IBKR dates broker interest and most fees by day alone, with no
+time, and the Flex reader stamps such a posting at 00:00 New York on its day.
+The window above treats anything stamped before the moment a book holds
+transfers until as already in the book. A close's book holds the rest of its
+day, so a cost of the close's day is rightly in it. But a book stamped at its
+reading time during the day, a post-close reading withheld because its drift
+exceeded the bound, or the starting book the owner states at an approval, was
+read, as far as the evidence of 2026-12-04 shows, before IBKR's end-of-day
+processing posted that day's interest (an inference, like the reader's New
+York dating, not yet checked against a live statement), and yet
+the cost, stamped at midnight, fell before it: it was skipped, and the next
+reading found it as an unexplained cash increase: against the engine's book
+(a withheld post-close reading) a false Degraded once the reader covered the
+day; against a starting book, which only the adapter's bounded check after
+the close compares with, false cash drift, or a halt beyond the bound.
+
+**Decision.** A cost stamped at a New York midnight, the reader's stamp for a
+posting dated by day alone, counts in a window from the start of the New York
+day of the moment the book holds transfers until, not from that moment
+itself. So:
+
+- against a book stamped at its reading time on the cost's day, the cost
+  counts after the book, whatever the time of the reading (IBKR posts the
+  day's interest and fees after any reading during that day);
+- against a book stamped at that day's close, nothing changes: the close's
+  book holds the rest of its day, the window starts at the next midnight, and
+  the cost is in the book;
+- a cost IBKR timed, a cost dated by day alone on an earlier day, and every
+  transfer keep the window as before. A transfer dated by day alone is placed
+  by the reader itself against the approval (ADR 0027, amended 2026-10-18), which
+  this note does not change.
+
+The engine's reconciliation and pending cash reads, and the IBKR adapter's
+cash check after the close, apply the same placement, so they still agree.
+The rule fails closed: a cost IBKR timed at exactly midnight, which the
+stamp cannot tell from one dated by day alone, would count after a same-day
+reading-time book that already holds it, a false difference, never a missed
+one. An approval stated after IBKR's end-of-day processing could likewise
+already hold the day's interest. The engine never holds an approval's book
+(it holds only account snapshots); the adapter's bounded check after the
+close compares against it, so within that bound the difference is recorded as
+cash drift and the close's reading is adopted, and beyond it the reading is
+withheld and the engine, with no book, halts. Either way it shows, never
+hides. The window's other end is unchanged: a cost dated by day alone on the
+reading's own day would also fall inside a reading taken that day. The reader
+never records it before that day ends (the saved statement query ends the
+day before, or the last business day), so
+this cannot arise today, and would fail closed if it did.
+
+A journal holding such a cost against such a book reconciles differently
+under 1.33.0, so the target-weight rules version moves to 1.34.0 (ADR 0016).
+
+## Amendment (2026-12-05, owner decision): a same-evening reading's orders are retired, never sent
+
+To the amendment of 2026-10-18 ("the reading after the close counts as the
+close"). The owner decided on 2026-12-05 that orders go out only within
+their session's regular hours (ADR 0026, amendment of 2026-12-05). A
+reading after the close on the close's own New York date still stands for
+the close when this ADR's conditions hold, and the engine still decides
+from it; but any order that decision releases reaches the IBKR adapter's
+sender after the close and is retired as session over, never sent. Where
+the 2026-10-18 amendment and the documents built on it describe that
+evening reading as one whose orders are sent the same evening, that is
+superseded. An account trades from the next morning's reading (the
+amendment of 2026-10-27, "Flex"), which is how both accounts run.

@@ -54,36 +54,37 @@ type standInGateway struct{ dir string }
 func newStandInGateway(t *testing.T) standInGateway {
 	t.Helper()
 	g := standInGateway{dir: t.TempDir()}
+	// Both stand-ins find their directory from the path they were run by
+	// (${0%/*}), so one copy of each serves every test through a link.
 	script := `#!/bin/sh
-echo "$*" >>'` + g.dir + `/argv'
-if [ -e '` + g.dir + `/rmwin' ]; then rm -f "$(cat '` + g.dir + `/rmwin')"; fi
+d=${0%/*}
+echo "$*" >>"$d/argv"
+if [ -e "$d/rmwin" ]; then rm -f "$(cat "$d/rmwin")"; fi
 unit=""; pattern=""
 while [ $# -gt 0 ]; do case $1 in -u) unit=$2; shift;; -g) pattern=$2; shift;; esac; shift; done
-if [ "$pattern" = 'Existing session detected; event=Opened' ] && [ -e '` + g.dir + `/fail-session' ]; then echo "Session query failed" >&2; exit 2; fi
-if [ -e '` + g.dir + `/fail' ] || [ -e '` + g.dir + `/fail-'"$unit" ]; then echo "Failed to open journal files" >&2; exit 1; fi
-if [ -e '` + g.dir + `/noaccess' ] || [ -e '` + g.dir + `/noaccess-'"$unit" ]; then echo "Hint: You are currently not seeing messages from other users and the system."; echo "-- No entries --"; exit 0; fi
-out=$(cat '` + g.dir + `'/"$unit" 2>/dev/null)
-out=$(printf '%s\n' "$out" | grep -E -- "$pattern")
+if [ "$pattern" = 'Existing session detected; event=Opened' ] && [ -e "$d/fail-session" ]; then echo "Session query failed" >&2; exit 2; fi
+if [ -e "$d/fail" ] || [ -e "$d/fail-$unit" ]; then echo "Failed to open journal files" >&2; exit 1; fi
+if [ -e "$d/noaccess" ] || [ -e "$d/noaccess-$unit" ]; then echo "Hint: You are currently not seeing messages from other users and the system."; echo "-- No entries --"; exit 0; fi
+out=$(grep -E -- "$pattern" "$d/$unit" 2>/dev/null)
 if [ -z "$out" ]; then echo "-- No entries --"; exit 1; fi
 printf '%s\n' "$out"
 `
-	if err := os.WriteFile(filepath.Join(g.dir, "journalctl"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	linkStandIn(t, g.dir, "journalctl", script)
 	// systemctl show -p NRestarts -p ActiveState -p SubState ti-gateway.service
 	systemctl := `#!/bin/sh
-d='` + g.dir + `'
+d=${0%/*}
 if [ -e "$d/systemctl-fail" ]; then echo "Failed to connect to bus" >&2; exit 1; fi
 echo "$@" >>"$d/systemctl-argv"
 if [ -e "$d/systemctl-raw" ]; then cat "$d/systemctl-raw"; exit 0; fi
-echo "NRestarts=$(cat "$d/nrestarts" 2>/dev/null || echo 0)"
-echo "ActiveState=$(cat "$d/activestate" 2>/dev/null || echo active)"
-echo "UnitFileState=$(cat "$d/unitfilestate" 2>/dev/null || echo enabled)"
-echo "SubState=$(cat "$d/substate" 2>/dev/null || echo running)"
+# r sets x to a file's one line, or to the default when there is none; it
+# reads with shell builtins, since a process per value makes each sample slow.
+r() { x=$2; if [ -e "$d/$1" ]; then IFS= read -r x <"$d/$1" || :; fi; }
+r nrestarts 0; echo "NRestarts=$x"
+r activestate active; echo "ActiveState=$x"
+r unitfilestate enabled; echo "UnitFileState=$x"
+r substate running; echo "SubState=$x"
 `
-	if err := os.WriteFile(filepath.Join(g.dir, "systemctl"), []byte(systemctl), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	linkStandIn(t, g.dir, "systemctl", systemctl)
 	g.login(tuesday(0, 0))
 	return g
 }
@@ -690,11 +691,14 @@ func TestTheJournalIsAskedForShortISOTimesWithoutAPagerFourteenDaysBack(t *testi
 	}
 	raw, _ := os.ReadFile(filepath.Join(g.dir, "argv"))
 	calls := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	// IBC's login events, the start program's reset-wait lines (read apart so no
-	// other line can count as a login event), the adapter's link lines, and
+	// IBC's login events with the start program's reset-wait lines (one query,
+	// so journal order places each reset wait), the adapter's link lines, and
 	// IBC's existing-session dialogs (read apart so they never count as logins).
-	if len(calls) != 4 {
-		t.Fatalf("%d journal queries, want 4 (IBC, the reset wait, the adapter and the existing session): %q", len(calls), calls)
+	if len(calls) != 3 {
+		t.Fatalf("%d journal queries, want 3 (IBC with its reset waits, the adapter and the existing session): %q", len(calls), calls)
+	}
+	if !strings.Contains(calls[0], "Login has completed") || !strings.Contains(calls[0], "gateway-start: reset wait:") {
+		t.Fatalf("IBC's login events and reset waits are not one query: %q", calls[0])
 	}
 	for _, c := range calls {
 		for _, want := range []string{"-o short-iso-precise", "--no-pager", "--since=-14d", "-g "} {

@@ -1,7 +1,7 @@
 // Command wire_coverage fails if internal/event defines an event type (at any
 // schema version) that this file's own lists do not account for, in either
 // direction: a new type with no adapter fixture, or a stale list entry
-// internal/event no longer defines. It is issue #31's "test that fails if a
+// internal/event no longer defines. It is the "test that fails if a
 // Go event type or schema version exists that the fixtures don't cover":
 // internal/event has no runtime registry of its own event types, so this
 // program is the explicit list ADR 0015 and the ticket ask for, and it stays

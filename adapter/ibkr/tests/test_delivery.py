@@ -46,7 +46,7 @@ from delivery import (DELIVERED_SUFFIX, DeliveryRecordInvalid, SnapshotRefused, 
                       read_stream)
 from loop import BROKER_SNAPSHOT_ATTEMPTS, AdapterLoop, Outbox, ReconcileIncomplete, ReconcileMismatch
 from relay import RELEASED, EngineUnavailable, OutboxInvalid, PendingInput, read_engine_log
-from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
+from reports import FILL_TYPE, UnreportableOrder
 from snapshot import BROKER_SNAPSHOT_TYPE
 from sender import SESSION_ZONE
 
@@ -1158,7 +1158,7 @@ class DeliveryTests(unittest.TestCase):
         write_stream(self.folder, date(2027, 1, 15), session_envelopes([date(2027, 1, 15)]))
         self.settle(loop, steps=5)
         self.assertEqual(self.types().count(BROKER_SNAPSHOT_TYPE), 1, "the snapshot waits for the fill")
-        self.fake.callbacks.commission_report(mock.Mock(execId="0001f4e8.t.01.01", commission=Decimal("1.00"),
+        self.fake.callbacks.commission_report(mock.Mock(execId="0001f4e8.t.01.01", commissionAndFees=Decimal("1.00"),
                                                         currency="USD"))
         self.settle(loop)
         types = self.types()
@@ -1249,7 +1249,7 @@ class DeliveryTests(unittest.TestCase):
         self.settle(loop, steps=10)
         self.assertNotIn("marketdata:session-closed:2027-01-15", self.ids(),
                          "no stream input goes ahead of a fill the engine has not been told about")
-        self.fake.callbacks.commission_report(mock.Mock(execId="0001f4e8.t.01.01", commission=Decimal("1.00"),
+        self.fake.callbacks.commission_report(mock.Mock(execId="0001f4e8.t.01.01", commissionAndFees=Decimal("1.00"),
                                                         currency="USD"))
         self.settle(loop)
         ids = self.ids()
@@ -1566,6 +1566,434 @@ class DeliveryTests(unittest.TestCase):
             loop.step()
         self.assertIn(str(files[1]), str(caught.exception))
         self.assertEqual(self.types(), [])
+
+    # -- a large batch goes through the outbox a part at a time -------------
+    def sessions(self, count):
+        """count NYSE sessions ending at FRIDAY, oldest first: a long synthetic warm-up."""
+        import delivery
+        days, day = [], FRIDAY
+        while len(days) < count:
+            if delivery.nyse_calendar.is_trading_day(day):
+                days.append(day)
+            day -= timedelta(days=1)
+        return days[::-1]
+
+    def outbox_writes(self):
+        """Patch the outbox's writer to count the entries each write of the outbox file holds."""
+        real = Outbox._write_text
+        sizes = []
+
+        def counting(outbox, text, path):
+            if path == outbox.path:
+                sizes.append(len(json.loads(text)))
+            real(outbox, text, path)
+        patcher = mock.patch.object(Outbox, "_write_text", counting)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return sizes
+
+    def test_a_large_batch_rewrites_a_bounded_outbox_per_input(self):
+        # A long warm-up's batch is put in the outbox a part at a time, the
+        # next part once the last has drained, so every outbox write (each
+        # strike of a sent input included) holds at most one part: the
+        # work per input is bounded by the part, not by the batch.
+        import delivery
+        write_stream(self.folder, FRIDAY, session_envelopes(self.sessions(300)))
+        sizes = self.outbox_writes()
+        loop = self.loop()
+        loop.start()
+        self.settle(loop, steps=20)
+        inputs = len(FIRST) + 600 + 1
+        self.assertEqual(len(self.ids()), inputs)
+        self.assertEqual(len(set(self.ids())), inputs)
+        self.assertEqual(loop.outbox.load(), [])
+        self.assertLessEqual(max(sizes), delivery.CHUNK_ENTRIES, "no write holds more than one part")
+        self.assertLessEqual(sum(sizes), inputs * delivery.CHUNK_ENTRIES)
+        self.assertLess(sum(sizes), inputs * inputs // 4, "far less than the whole batch rewritten per input")
+
+    def stopping(self, at, commits):
+        """An engine that stops at its at-th input: after committing it when commits is true, else before."""
+        engine = self.engine
+
+        class Stops:
+            n = 0
+
+            def __call__(self):
+                return self
+
+            def decide(self, envelope):
+                self.n += 1
+                if self.n == at:
+                    if commits:
+                        engine.decide(envelope)
+                    raise EngineUnavailable("synthetic: the engine stopped")
+                if self.n > at:
+                    raise EngineUnavailable("synthetic: the engine is down")
+                return engine.decide(envelope)
+        return Stops()
+
+    def assert_each_once_in_order(self, written):
+        """Every input reached the engine once, the stream's in file order, and nothing is left to send."""
+        self.assertEqual(len(set(self.ids())), len(self.ids()), "no input twice")
+        self.assertEqual([e["id"] for e in self.engine.inputs() if e["source"] == "marketdata"],
+                         [e["id"] for e in written], "every stream input once, in order, none skipped")
+        self.assertLess(self.engine.inputs(BAR)[-1]["sequence"], self.engine.inputs(MARK)[0]["sequence"])
+        self.assertLess(self.engine.inputs(MARK)[0]["sequence"], self.engine.inputs(CLOSED)[-1]["sequence"],
+                        "the mark between the last bar and the last close")
+        self.assertEqual(Outbox(self.pending + ".outbox").load(), [])
+
+    def test_a_stop_anywhere_in_a_batch_sent_in_parts_resumes_with_each_input_once(self):
+        # Parts of four: the batch's ten inputs (three ahead of the stream,
+        # six lines, one mark) go as 4, 4 and 2. A stop at every input, before
+        # and after the engine commits it, resumes where it stopped.
+        import delivery
+        for commits in (False, True):
+            for at in range(1, 11):
+                with self.subTest(at=at, commits=commits):
+                    self.setUp()
+                    written = session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY])
+                    write_stream(self.folder, FRIDAY, written)
+                    with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+                        loop = self.loop(engine=self.stopping(at, commits))
+                        loop.start()
+                        with self.assertRaises(EngineUnavailable):
+                            self.settle(loop)
+                        loop.close()
+                        self.assertLessEqual(len(loop.outbox.load()), 4)
+                        restarted = self.loop()
+                        restarted.start()
+                        self.settle(restarted)
+                    self.assert_each_once_in_order(written)
+                    self.assertEqual(len(self.brokers()), 1, "one snapshot: the batch goes on")
+
+    def test_a_stop_between_a_parts_outbox_write_and_its_record_sends_nothing_twice(self):
+        import delivery
+        for method in ("mark_queued", "advance"):
+            with self.subTest(method=method):
+                self.setUp()
+                written = session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY])
+                write_stream(self.folder, FRIDAY, written)
+                with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+                    loop = self.loop()
+                    loop.start()
+                    with mock.patch.object(delivery.DeliveryRecord, method,
+                                           side_effect=OSError("synthetic: the machine stopped")):
+                        with self.assertRaises(OSError):
+                            self.settle(loop)
+                    loop.close()
+                    self.assertEqual(len(loop.outbox.load()), 4, "the part was written; its record was not")
+                    restarted = self.loop()
+                    restarted.start()
+                    self.settle(restarted)
+                self.assert_each_once_in_order(written)
+                self.assertEqual(len(self.brokers()), 1)
+
+    @contextlib.contextmanager
+    def stop_at_the_second_part(self):
+        """The machine stops as the batch's second part is put in the outbox: nothing of that part is written."""
+        real, parts = Outbox.extend, []
+
+        def extend(outbox, entries):
+            entries = list(entries)
+            if any("envelope" in e or "run" in e for e in entries):
+                parts.append(entries)
+                if len(parts) == 2:
+                    raise OSError("synthetic: the machine stopped")
+            real(outbox, entries)
+        with mock.patch.object(Outbox, "extend", extend):
+            yield
+
+    def test_a_stop_between_parts_resumes_with_the_next_part(self):
+        import delivery
+        written = session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY])
+        write_stream(self.folder, FRIDAY, written)
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            loop = self.loop()
+            loop.start()
+            with self.stop_at_the_second_part(), self.assertRaises(OSError):
+                self.settle(loop)
+            loop.close()
+            self.assertEqual(len(self.ids()), 4)
+            self.assertEqual(loop.outbox.load(), [])
+            with self.assertLogs("ibkr", level="INFO") as logs:
+                restarted = self.loop()
+                restarted.start()
+                self.settle(restarted)
+        self.assert_each_once_in_order(written)
+        outcome = [line for line in logs.output if "outcome=" in line]
+        self.assertEqual(len(outcome), 1, outcome)
+        self.assertIn("inputs=6 answered=6 struck=0 resumed=1 outcome=delivered", outcome[0])
+
+    def test_one_queued_line_and_one_outcome_line_for_a_batch_sent_in_parts(self):
+        # The same-day probe judges a batch by these two lines (probe.py).
+        import delivery
+        write_stream(self.folder, FRIDAY, session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY]))
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4), self.assertLogs("ibkr", level="INFO") as logs:
+            loop = self.loop()
+            loop.start()
+            self.settle(loop)
+        queued = [line for line in logs.output if "ibkr stream queued" in line]
+        outcome = [line for line in logs.output if "outcome=" in line]
+        self.assertEqual(len(queued), 1, queued)
+        self.assertTrue(queued[0].endswith(" inputs=10"), queued[0])
+        self.assertEqual(len(outcome), 1, outcome)
+        self.assertIn("inputs=10 answered=10 struck=0 outcome=delivered", outcome[0])
+
+    def test_a_fresh_run_between_parts_drops_the_earlier_batch_and_a_resume_gets_it_whole(self):
+        import delivery
+        written = session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY])
+        write_stream(self.folder, FRIDAY, written)
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            loop = self.loop()
+            loop.start()
+            with self.stop_at_the_second_part(), self.assertRaises(OSError):
+                self.settle(loop)
+            loop.close()
+            log, engine = self.fresh_run()
+            fresh = self.loop(engine=engine, engine_log=log)
+            fresh.start()
+            self.settle(fresh)
+            fresh.close()
+            self.assertEqual([e["type"] for e in engine.inputs()[1:]], FIRST + DAY, "the fresh run's own")
+            self.assertEqual(self.records(), [(RUN, "dropped"), ("run-b", "queued")])
+            resumed = self.loop()
+            resumed.start()
+            self.settle(resumed)
+        self.assert_each_once_in_order(written)
+        self.assertEqual(len(self.brokers()), 2, "the resumed run's files again behind a fresh snapshot")
+
+    def make_legacy(self):
+        """Turn the delivery record into what the earlier build wrote: the batch whole in the outbox, no parts."""
+        import delivery
+        path = Path(self.pending + DELIVERED_SUFFIX)
+        record = json.loads(path.read_text())
+        for batch in record["batches"]:
+            batch.pop("staged", None)
+        path.write_text(json.dumps(record, separators=(",", ":")))
+        staged = Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)
+        if staged.exists():
+            staged.unlink()
+
+    def test_a_batch_an_earlier_build_left_whole_in_the_outbox_goes_on_in_parts_each_input_once(self):
+        # The earlier build put the whole batch in the outbox in one write and
+        # recorded it queued with no parts; it stopped with an input awaiting
+        # its reply. This build takes it up from those files as they are: the
+        # rest beyond one part leaves the outbox for the staged file, and
+        # every input reaches the engine once, in order.
+        import delivery
+        written = session_envelopes(self.sessions(12))
+        write_stream(self.folder, FRIDAY, written)
+        loop = self.loop(engine=self.stopping(3, commits=True))
+        loop.start()
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 1000), self.assertRaises(EngineUnavailable):
+            self.settle(loop)
+        loop.close()
+        self.make_legacy()
+        self.assertEqual(len(loop.outbox.load()), len(FIRST) + 24 + 1 - 2, "the earlier build's whole batch")
+        self.assertIsNotNone(PendingInput(self.pending).load(), "an input awaits its reply")
+        sizes = self.outbox_writes()
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            restarted = self.loop()
+            restarted.start()
+            self.settle(restarted)
+        self.assert_each_once_in_order(written)
+        self.assertLessEqual(len([n for n in sizes if n > 5]), 3,
+                             "the earlier build's outbox is rewritten whole only until the rest moves out: " + str(sizes))
+        batch = restarted.delivery.record.load()[-1]
+        self.assertEqual(batch["state"], "queued")
+        self.assertEqual(batch["staged"]["queued"], batch["staged"]["entries"])
+
+    def legacy_batch(self, sessions=12, between=None):
+        """The earlier build's state: a whole batch in the outbox, recorded queued with no parts, an input awaiting
+        its reply; between, when given, a non-batch entry the outbox holds behind the batch's between-th entry."""
+        import delivery
+        written = session_envelopes(self.sessions(sessions))
+        write_stream(self.folder, FRIDAY, written)
+        loop = self.loop(engine=self.stopping(3, commits=True))
+        loop.start()
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 1000), self.assertRaises(EngineUnavailable):
+            self.settle(loop)
+        loop.close()
+        self.make_legacy()
+        if between is not None:
+            path = Path(self.pending + ".outbox")
+            entries = json.loads(path.read_text())
+            entries.insert(between, {"id": "ibkr:test.input:between", "event_type": "test.input",
+                                     "schema_version": 1, "event_time": "2027-01-14T22:05:00Z",
+                                     "payload": {"input": "between"}})
+            path.write_text(json.dumps(entries, separators=(",", ":")))
+            return written, entries[between + 1]["id"]
+        return written, None
+
+    def test_an_earlier_builds_batch_with_another_input_among_it_goes_on_in_order_each_once(self):
+        # A report the earlier build recorded behind part of the batch: the
+        # rest moves out around it, and it still goes once, never after the
+        # stream entry it was recorded ahead of.
+        import delivery
+        written, after = self.legacy_batch(between=10)
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            restarted = self.loop()
+            restarted.start()
+            self.settle(restarted)
+        self.assert_each_once_in_order(written)
+        sent = {e["id"]: e["sequence"] for e in self.engine.inputs()}
+        self.assertIn("ibkr:test.input:between", sent)
+        self.assertLess(sent["ibkr:test.input:between"], sent[after])
+
+    def test_an_earlier_builds_batch_moved_to_parts_says_one_queued_line_and_one_outcome(self):
+        import delivery
+        written, _ = self.legacy_batch()
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4), self.assertLogs("ibkr", level="INFO") as logs:
+            restarted = self.loop()
+            restarted.start()
+            self.settle(restarted)
+        self.assert_each_once_in_order(written)
+        queued = [line for line in logs.output if "ibkr stream queued" in line]
+        outcome = [line for line in logs.output if "outcome=" in line]
+        self.assertEqual(len(queued), 1, queued)
+        self.assertIn(" resumed=1", queued[0])
+        self.assertEqual(len(outcome), 1, outcome)
+        import re
+        counts = dict(re.findall(r" (inputs|answered|struck)=(\d+)", outcome[0]))
+        self.assertEqual(int(counts["answered"]) + int(counts["struck"]), int(counts["inputs"]), outcome[0])
+        self.assertIn("outcome=delivered", outcome[0])
+        self.assertTrue(queued[0].endswith(" inputs={} resumed=1".format(counts["inputs"])), queued[0])
+
+    def test_a_stop_while_an_earlier_builds_batch_moves_to_parts_sends_each_input_once(self):
+        # Stopped after the staged file is written and before the record
+        # names it, or after the record names it and before the moved
+        # entries leave the outbox: the next start finishes the move, and
+        # nothing is sent twice or skipped.
+        import delivery
+        for method in ((delivery.DeliveryRecord, "restage"), (Outbox, "strike_all")):
+            with self.subTest(method=method[1]):
+                self.setUp()
+                written, _ = self.legacy_batch()
+                real, calls = getattr(*method), []
+
+                def stops_once(*args, **kwargs):
+                    calls.append(args)
+                    if len(calls) == 1:
+                        raise OSError("synthetic: the machine stopped")
+                    return real(*args, **kwargs)
+                with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+                    first = self.loop()
+                    first.start()
+                    with mock.patch.object(*method, stops_once), self.assertRaises(OSError):
+                        self.settle(first)
+                    first.close()
+                    sizes = self.outbox_writes()
+                    with self.assertLogs("ibkr", level="INFO") as logs:
+                        restarted = self.loop()
+                        restarted.start()
+                        self.settle(restarted)
+                self.assert_each_once_in_order(written)
+                self.assertLessEqual(len([n for n in sizes if n > 5]), 3,
+                                     "the move is finished at once, not sent from the whole outbox: " + str(sizes))
+                # The same-day probe's contract (probe.py): one queued line and
+                # one outcome line, each counting the inputs still to settle at
+                # the stop once: the batch's own, less the two the earlier build
+                # answered and the one it left awaiting its reply, which the
+                # stopped start asked for again.
+                import re
+                queued = [line for line in logs.output if "ibkr stream queued" in line]
+                outcome = [line for line in logs.output if "outcome=" in line]
+                self.assertEqual(len(queued), 1, queued)
+                self.assertEqual(len(outcome), 1, outcome)
+                counts = {k: int(v) for k, v in re.findall(r" (inputs|answered|struck)=(\d+)", outcome[0])}
+                left = len(FIRST) + 24 + 1 - 3
+                self.assertEqual(counts["inputs"], left, outcome[0])
+                self.assertEqual(counts["answered"] + counts["struck"], counts["inputs"], outcome[0])
+                self.assertIn("outcome=delivered", outcome[0])
+                self.assertTrue(queued[0].endswith(" inputs={} resumed=1".format(left)), queued[0])
+
+    def test_a_small_batch_an_earlier_build_left_in_the_outbox_goes_on_as_it_is(self):
+        import delivery
+        written = session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY])
+        write_stream(self.folder, FRIDAY, written)
+        loop = self.loop(engine=self.stopping(2, commits=False))
+        loop.start()
+        with self.assertRaises(EngineUnavailable):
+            self.settle(loop)
+        loop.close()
+        self.make_legacy()
+        restarted = self.loop()
+        restarted.start()
+        self.settle(restarted)
+        self.assert_each_once_in_order(written)
+        self.assertNotIn("staged", restarted.delivery.record.load()[-1])
+        self.assertFalse(Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX).exists())
+
+    def test_a_staged_file_changed_after_it_was_recorded_stops_before_anything_more_is_sent(self):
+        import delivery
+        write_stream(self.folder, FRIDAY, session_envelopes([date(2027, 1, 12), date(2027, 1, 13), FRIDAY]))
+        with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+            loop = self.loop(engine=self.stopping(5, commits=False))
+            loop.start()
+            with self.assertRaises(EngineUnavailable):
+                self.settle(loop)
+            loop.close()
+            staged = Path(self.pending + DELIVERED_SUFFIX + delivery.STAGED_SUFFIX)
+            kept = staged.read_bytes()
+        for change in ("a line dropped", "the same length, other content", "missing"):
+            with self.subTest(change=change):
+                staged.write_bytes(kept)
+                lines = kept.decode().splitlines(keepends=True)
+                if change == "a line dropped":
+                    staged.write_text("".join(lines[:-1]))
+                elif change == "missing":
+                    staged.unlink()
+                else:
+                    last = lines[-1].replace('"SPY"', '"SPX"')
+                    self.assertNotEqual(last, lines[-1])
+                    staged.write_text("".join(lines[:-1] + [last]))
+                with mock.patch.object(delivery, "CHUNK_ENTRIES", 4):
+                    restarted = self.loop()
+                    restarted.start()
+                    with self.assertRaises(DeliveryRecordInvalid) as caught:
+                        self.settle(restarted)
+                    restarted.close()
+                self.assertIn(str(staged), str(caught.exception))
+                self.assertEqual([e["id"] for e in self.engine.inputs() if e["source"] == "marketdata"],
+                                 [e["id"] for e in session_envelopes([date(2027, 1, 12), date(2027, 1, 13),
+                                                                      FRIDAY])][:5],
+                                 "the part already in the outbox went; nothing after it")
+
+    def test_a_record_with_parts_not_as_the_adapter_writes_them_is_refused(self):
+        file = {"name": "boost-2027-01-14.jsonl", "sha256": "0" * 64, "lines": 2}
+        for staged in ({"entries": 4, "queued": 5, "sha256": "0" * 64}, {"entries": 4, "queued": 0},
+                       {"entries": 0, "queued": 0, "sha256": "0" * 64}, {"entries": 4, "queued": -1, "sha256": "0" * 64},
+                       {"entries": 4, "queued": True, "sha256": "0" * 64}, {"entries": 4, "queued": 1, "sha256": "x"},
+                       {"entries": 4, "queued": False, "sha256": "0" * 64},
+                       {"entries": 4, "queued": 0.0, "sha256": "0" * 64},
+                       {"entries": 4.0, "queued": 0, "sha256": "0" * 64},
+                       {"entries": True, "queued": 0, "sha256": "0" * 64}, "parts"):
+            with self.subTest(staged=staged):
+                Path(self.pending + DELIVERED_SUFFIX).write_text(json.dumps({"batches": [{
+                    "run": RUN, "snapshot": "s", "state": "queued", "journal_checked": "close-window",
+                    "files": [file], "staged": staged}]}))
+                from delivery import DeliveryRecord
+                with self.assertRaises(DeliveryRecordInvalid):
+                    DeliveryRecord(self.pending + DELIVERED_SUFFIX).load()
+
+
+    def test_a_record_naming_a_later_batch_behind_one_with_parts_still_staged_is_refused(self):
+        file = {"name": "boost-2027-01-13.jsonl", "sha256": "0" * 64, "lines": 2}
+        later = dict(file, name="boost-2027-01-14.jsonl")
+        from delivery import DeliveryRecord
+        for state, refused in (("queued", True), ("dropped", False)):
+            with self.subTest(state=state):
+                Path(self.pending + DELIVERED_SUFFIX).write_text(json.dumps({"batches": [
+                    {"run": RUN, "snapshot": "s1", "state": state, "journal_checked": "close-window",
+                     "files": [file], "staged": {"entries": 4, "queued": 2, "sha256": "0" * 64}},
+                    {"run": RUN, "snapshot": "s2", "state": "queued", "journal_checked": "close-window",
+                     "files": [later], "staged": {"entries": 4, "queued": 4, "sha256": "0" * 64}}]}))
+                record = DeliveryRecord(self.pending + DELIVERED_SUFFIX)
+                if refused:
+                    with self.assertRaises(DeliveryRecordInvalid):
+                        record.load()
+                else:
+                    self.assertEqual(len(record.load()), 2)
 
 
 class StreamReadTests(unittest.TestCase):
@@ -1906,7 +2334,6 @@ class StreamFolderRuleTests(unittest.TestCase):
 
     def test_a_fresh_run_with_only_configuration_approval_and_a_kill_switch_is_told_to_run_the_warm_up(self):
         from delivery import Deliverer
-        from marketdata import tidata
         self.first_run()
         fresh = self.engine("run-b")
         approve(fresh, str(self.root / "run-a.log"))
