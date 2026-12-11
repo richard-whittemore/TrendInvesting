@@ -492,7 +492,7 @@ func cashSkipOverflowConfiguration() event.ConfigurationPayload {
 // True Range of exactly overflowTrueRange on every bar — so N is exactly
 // overflowTrueRange — and then breaks out above it. breakoutHistoryPreamble
 // additional Sessions, at hourly offsets inside day(55), give the breakout
-// the indicator.StrengthLookbackBars+1 closes #34's Strength needs (ADR
+// the indicator.StrengthLookbackBars+1 closes Strength needs (ADR
 // 0010, as amended 2026-09-25) without moving it off day(56): every bar here
 // already shares the identical High/Low/Close, so unlike breakoutBars' own
 // preamble no fixed-point derivation is needed — N and the close are already

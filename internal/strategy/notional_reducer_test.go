@@ -15,10 +15,10 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/strategy"
 )
 
-// This file is #16's event seam: account.snapshot events in,
-// strategy.drawdown-step.applied events out, and #10's sizing reading the
+// This file is the Drawdown Step's event seam: account.snapshot events in,
+// strategy.drawdown-step.applied events out, and the Unit sizing reading the
 // stepped Notional Account. Kept separate from reducer_test.go so the two
-// tickets working internal/strategy in parallel (#11 and this one) do not
+// event-seam files for different rules (the Campaign-opening file and this one) do not
 // collide on the same test file.
 
 // notionalFixtureAvailableCash is the AvailableCash every account.snapshot
@@ -88,7 +88,7 @@ func runReducerWithAccountSnapshotsThenHighs(t *testing.T, instrumentID string, 
 // highs is extended with breakoutHistoryPreamble additional Sessions before
 // its own breakout bar, exactly as breakoutBars extends
 // breakoutFixtureHighs, so the breakout Signal has the
-// indicator.StrengthLookbackBars+1 closes #34's Strength needs (ADR 0010, as
+// indicator.StrengthLookbackBars+1 closes Strength needs (ADR 0010, as
 // amended 2026-09-25); no caller here reads a specific day for the breakout
 // bar, so the preamble is simply appended in sequence rather than squeezed
 // into day(55)'s own hours the way breakoutBars must for its day(56)-naming
@@ -129,8 +129,8 @@ func runReducerWithAccountSnapshotsThenHighsFrom(t *testing.T, instrumentID stri
 // the Wilder recursion's own fixed point — N exactly as highs' first 55
 // entries leave it (stableRampWilderValue, campaign_test.go) — between
 // highs[:55] and its own final (breakout) entry, so a caller that turns the
-// result into consecutive daily bars gives the breakout the 64 closes #34's
-// Strength needs without moving N or the Entry Channel high breakoutBars'
+// result into consecutive daily bars gives the breakout the 64 closes Strength
+// needs without moving N or the Entry Channel high breakoutBars'
 // own doc comment already explains this for. Only ever called with
 // breakoutFixtureHighs' own 56-element shape.
 func extendHighsWithHistoryPreamble(highs []float64) []float64 {
@@ -155,7 +155,7 @@ func snapshotBefore(bars int) time.Time {
 // threshold, in -> two strategy.drawdown-step.applied events out, with
 // correct before/after figures and 1-based step numbers, in order. A third
 // snapshot recovers most of the way back up and must apply no further step
-// (ADR 0007: not a high-water mark; recovery is #17).
+// (ADR 0007: not a high-water mark; recovery comes only from the yearly re-basing).
 func TestReducerEmitsDrawdownStepEventsForAccountSnapshots(t *testing.T) {
 	t.Parallel()
 
@@ -283,7 +283,7 @@ func TestReducerAppliesSeveralDrawdownStepsFromOneSnapshot(t *testing.T) {
 }
 
 // TestReducerSizesFromTheSteppedNotionalAccount is the seam that closes the
-// loop to #10's sizing: one account.snapshot drops the Notional Account by
+// loop to the Unit sizing: one account.snapshot drops the Notional Account by
 // one step (to 800,000), and the breakout fixture's proposal is then sized
 // from that stepped figure, not the configured starting equity.
 func TestReducerSizesFromTheSteppedNotionalAccount(t *testing.T) {
@@ -333,8 +333,8 @@ func TestReducerSizesFromTheSteppedNotionalAccount(t *testing.T) {
 }
 
 // TestReducerWithoutASnapshotSizesFromTheConfiguredStartingEquity documents
-// #16's stated invariant directly: before any account.snapshot arrives, the
-// Notional Account equals the configured StartingEquity, so #10's existing
+// the Drawdown Step's stated invariant directly: before any account.snapshot arrives, the
+// Notional Account equals the configured StartingEquity, so the Unit sizing's existing
 // fixtures produce the same quantities unchanged. (reducer_test.go's
 // TestReducerEmitsTradeProposalOnSignal already exercises this implicitly,
 // since it sends no account.snapshot event at all and compares against
@@ -614,7 +614,7 @@ func TestReducerSurfacesTheNotionalAccountAsymptoteError(t *testing.T) {
 	}
 }
 
-// --- #17: yearly re-basing, deposits, and withdrawals — event seam ---
+// --- yearly re-basing, deposits, and withdrawals — event seam ---
 //
 // jan(day, year) is defined in notional_test.go (same package): a UTC
 // midnight time.Time. validConfigurationPayload's NotionalAccount re-bases
@@ -753,7 +753,7 @@ func TestReducerRebasesAcrossAYearBoundaryThenStepsAgainstTheNewFigure(t *testin
 }
 
 // TestReducerFirstSnapshotAfterRebasingDateSizesFromTheConfiguredFigure
-// confirms #17's documented decision: the very first snapshot of a run,
+// confirms the re-basing's documented decision: the very first snapshot of a run,
 // even one well after the year's re-basing date, does not re-base, and
 // sizing continues to use the configured StartingEquity.
 func TestReducerFirstSnapshotAfterRebasingDateSizesFromTheConfiguredFigure(t *testing.T) {
@@ -789,7 +789,7 @@ func TestReducerFirstSnapshotAfterRebasingDateSizesFromTheConfiguredFigure(t *te
 }
 
 // TestReducerBreakoutAfterRebasingSizesFromTheRebasedFigure closes the loop
-// to #10's sizing after a re-basing: the account's first snapshot
+// to the Unit sizing after a re-basing: the account's first snapshot
 // establishes its period (no re-basing), a later snapshot on the re-basing
 // date re-bases it to 950,000, and the subsequent breakout is sized from
 // that re-based figure, not the configured 1,000,000.
@@ -1077,7 +1077,7 @@ func TestReducerRejectsUndecodableCashMovementPayload(t *testing.T) {
 	}
 }
 
-// TestReducerRejectsOutOfOrderAccountEventsAcrossTypes: #17's decision that
+// TestReducerRejectsOutOfOrderAccountEventsAcrossTypes: the re-basing's decision that
 // snapshots and cash movements share ONE strictly-increasing account
 // timeline (ADR 0007 rule 4). A cash movement may not share an AsOf with a
 // snapshot, in either direction.
@@ -1161,7 +1161,7 @@ func TestReducerRejectsOutOfOrderAccountEventsAcrossTypes(t *testing.T) {
 }
 
 // TestReplayingRebaseRecoveryCashMovementFixtureTwiceYieldsByteIdenticalEmissions
-// is the determinism property test for #17's whole seam: a fixture
+// is the determinism property test for the re-basing's whole seam: a fixture
 // combining a re-basing, a Drawdown Step measured against the new figure, a
 // cash movement, and a full recovery, replayed twice, must produce
 // byte-identical output.

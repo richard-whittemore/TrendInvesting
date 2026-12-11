@@ -1,0 +1,16 @@
+# Ruff's settings for the adapters' Python (docs/development.md, "Python
+# lint"). A minimal set: Pyflakes (F: unused or undefined names, unused
+# imports) and pycodestyle's error classes E4, E7 and E9 (imports,
+# statements, syntax). Style rules are left to review.
+target-version = "py312"
+
+[lint]
+select = ["E4", "E7", "E9", "F"]
+# E402: every test module puts its package on sys.path before importing it.
+# E731, E741: a named lambda and a variable called l are style, not defects.
+ignore = ["E402", "E731", "E741"]
+
+[lint.per-file-ignores]
+# LEAN's AlgorithmImports is a star import by design: its names (QCAlgorithm,
+# Resolution, OrderStatus...) are not importable one by one outside LEAN.
+"**/lean/algorithm.py" = ["F403", "F405"]

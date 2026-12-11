@@ -79,7 +79,7 @@ func TestCanonicalDecisionFieldsCoverEveryEnvelopeFieldButStrategyVersion(t *tes
 	}
 }
 
-// TestDecisionHashExcludesStrategyVersion is the property #100 asks for by
+// TestDecisionHashExcludesStrategyVersion is the property the decision corpus asks for by
 // name: two runs whose only difference is the StrategyVersion string
 // stamped on an otherwise-identical decision hash identically.
 func TestDecisionHashExcludesStrategyVersion(t *testing.T) {
@@ -110,7 +110,7 @@ func TestDecisionHashDependsOnDecisionContent(t *testing.T) {
 }
 
 // TestDecisionHashDependsOnEmissionOrder: the corpus is asked to hash "in
-// emission order" (#100), which only means something if reordering two
+// emission order", which only means something if reordering two
 // otherwise-identical decisions changes the result.
 func TestDecisionHashDependsOnEmissionOrder(t *testing.T) {
 	t.Parallel()
@@ -125,7 +125,7 @@ func TestDecisionHashDependsOnEmissionOrder(t *testing.T) {
 	}
 }
 
-// TestDecisionHashIncludesTheRunErrorText: #100 asks the hash to cover "the
+// TestDecisionHashIncludesTheRunErrorText: the decision corpus asks the hash to cover "the
 // run's error text if any", specifically so a run that used to fail and now
 // succeeds (or fails differently) is a corpus change even when the emitted
 // decisions — possibly none, on either side — are identical.

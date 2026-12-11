@@ -11,14 +11,14 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/sizing"
 )
 
-// This file holds #13's tests: the Exit-Channel exit. Every fixture below
-// builds on #11/#12's breakoutBars/openingFill fixtures (campaign_test.go),
+// This file holds the Exit-Channel exit tests. Every fixture below
+// builds on the Campaign-opening and stop-fill's breakoutBars/openingFill fixtures (campaign_test.go),
 // which open a 133-share AAPL Campaign at day(56) with campaignN ==
 // breakoutFixtureN(t, cfg) and an Exit Channel that is ALREADY warm the
 // moment the Campaign opens: breakoutBars feeds 56 completed bars, each with
 // split-adjusted Low == 100 (syntheticBar's doc comment), into the Exit
 // Channel regardless of Campaign state (see the reinterpretation stated on
-// issue #13 and in the PR: the window must be warm the instant a Campaign
+// the Exit-Channel acceptance criteria: the window must be warm the instant a Campaign
 // opens). So from the very first post-entry bar, ExitChannel.Extreme() ==
 // (100, true) — the lowest low of the last 20 of those 56 identical-100
 // bars — with no further warm-up needed in these fixtures.
@@ -56,7 +56,7 @@ func freshBreakoutBar(instrumentID string, periodEnd time.Time) event.CompletedB
 	return completedBar(instrumentID, periodEnd, 250, 150, 200)
 }
 
-// exitProposalID is the deterministic id #13's exit proposal for
+// exitProposalID is the deterministic id the Exit-Channel's exit proposal for
 // instrumentID on periodEnd carries, mirroring testDecisionID's role for
 // entry proposals.
 func exitProposalID(instrumentID string, periodEnd time.Time) string {
@@ -66,7 +66,7 @@ func exitProposalID(instrumentID string, periodEnd time.Time) string {
 // exitFillGap is how far BELOW the Exit Channel level the exit fill fixtures
 // below actually fill, mirroring campaignStopGap: it proves the recorded
 // exit price is what filled, not the level (ADR 0005's gap rule), applied
-// here to the exit-channel fill just as #12 applied it to the stop fill.
+// here to the exit-channel fill just as the stop-fill tests applied it to the stop fill.
 const exitFillGap = 0.5
 
 // closingExitFill is the fill that closes the Campaign openingFill opened,
@@ -110,7 +110,7 @@ func decodeExitProposal(t *testing.T, envelope event.Envelope) event.ExitProposa
 	return payload
 }
 
-// --- The per-bar Campaign-evaluated event (#12's gap, filled here) --------
+// --- The per-bar Campaign-evaluated event (a gap in the stop-fill tests, filled here) --------
 
 // TestCampaignEvaluatedEmittedEveryBarWhileCampaignOpenWithNoBreach covers
 // several ordinary bars in a row, none of which breach: the per-bar event
@@ -163,7 +163,7 @@ func TestCampaignEvaluatedEmittedEveryBarWhileCampaignOpenWithNoBreach(t *testin
 	}
 	// An instrument in a Campaign is not a Setup (CONTEXT.md): confirms these
 	// two bars produced no Setup-evaluated event either, the same invariant
-	// #11/#12 already established.
+	// the Campaign-opening and stop-fill already established.
 	if got, want := countFor(t, emitted, event.SetupEvaluatedEventType, "AAPL"), len(bars); got != want {
 		t.Errorf("got %d Setup-evaluated event(s), want %d (bars 1..%[2]d only)", got, want)
 	}
@@ -194,7 +194,7 @@ func TestExitChannelTieIsNotABreach(t *testing.T) {
 
 // --- The exit proposal -----------------------------------------------------
 
-// TestExitChannelBreachEmitsExitProposalForFullQuantity is #13's primary
+// TestExitChannelBreachEmitsExitProposalForFullQuantity is the Exit-Channel's primary
 // event-seam test: a bar whose low trades below the preceding-20-bar low
 // proposes closing the WHOLE Campaign, at the channel level, with reason
 // exit-channel — a proposal only, no Campaign state has moved yet (the
@@ -261,7 +261,7 @@ func TestExitChannelBreachEmitsExitProposalForFullQuantity(t *testing.T) {
 
 // --- The exit fill closes the Campaign -------------------------------------
 
-// TestExitFillClosesCampaignWithReasonExitChannel is #13's other primary
+// TestExitFillClosesCampaignWithReasonExitChannel is the Exit-Channel's other primary
 // event-seam test: a breach, then a fill executing the exit proposal, gapped
 // BELOW the channel level (ADR 0005's gap rule), closes the Campaign with
 // reason exit-channel and a hand-derivable realised result.
@@ -385,7 +385,7 @@ func TestAfterAnExitChannelExitTheInstrumentSignalsAgain(t *testing.T) {
 
 // --- The exit proposal expires with its bar (ADR 0011, reused) ------------
 
-// TestExitProposalExpiresWhenNextBarArrivesWithoutAFill mirrors #11's
+// TestExitProposalExpiresWhenNextBarArrivesWithoutAFill mirrors
 // TestProposalWithNoFillOpensNoCampaignAndExpiresWithItsBar, on the exit
 // side: a breach with no fill, superseded by the next completed bar, expires
 // (Kind exit), emitted before that bar's own Campaign-evaluated decision —
@@ -455,7 +455,7 @@ func TestExitProposalExpiresWhenNextBarArrivesWithoutAFill(t *testing.T) {
 	}
 }
 
-// TestLateExitFillAfterExpiryIsRejected mirrors #11's
+// TestLateExitFillAfterExpiryIsRejected mirrors
 // TestFillArrivingAfterItsProposalExpiredIsRejected on the exit side: once
 // the next bar has superseded the exit proposal, a fill for it is rejected.
 func TestLateExitFillAfterExpiryIsRejected(t *testing.T) {
@@ -667,15 +667,15 @@ func TestNoExitProposalWhileExitChannelNotReady(t *testing.T) {
 
 	cfg := validConfigurationPayload()
 	cfg.EntryChannelLength = 3
-	// Comfortably above the fixture's own ~65 total bars (#34's history
+	// Comfortably above the fixture's own ~65 total bars (the history
 	// preamble below, plus the warm-up and breakout), so the Exit Channel is
 	// still genuinely unready the first time the Campaign is evaluated —
 	// the property this test exists to check — rather than incidentally
-	// warmed by the very history #34 now requires before an entry can be
+	// warmed by the very history the Strength history now requires before an entry can be
 	// ranked at all (ADR 0010, as amended 2026-09-25).
 	cfg.ExitChannelLength = 100
 
-	// #34's history preamble (compactHistoryPreamble: the 20-bar-ramp form,
+	// the history preamble (compactHistoryPreamble: the 20-bar-ramp form,
 	// since this fixture's own N warm-up is 20 bars, exactly
 	// unit_caps_test.go's compactFixtureHighs shape): flat bars, all tied at
 	// the same high, so none of them is itself a breakout, ahead of the

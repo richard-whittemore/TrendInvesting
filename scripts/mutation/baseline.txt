@@ -1,0 +1,651 @@
+# The surviving mutants of the order path, and each one's verdict
+# (docs/manual/mutation-testing.md, "The baseline"). The weekly job opens an
+# issue only for a survivor not listed here. One per line:
+#   <file> | <function> | <mutation> | <line as written, or as mutated for mutmut> | <verdict>
+# where the verdict is untriaged, equivalent: <why no test can tell it
+# apart>, or not-run: <why the tester reports it without running it>.
+# Recorded 2026-12-05 from the first run (make mutation). A survivor a new
+# test kills is deleted from this file, never marked.
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@14 | case in.Tag == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@20 | case d.StrategyID != event.TargetWeightStrategyMomentum || d.Outcome != event.TargetsOutcomeDecided: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@71 | case d.StrategyID != event.TargetWeightStrategyMomentum || d.Outcome != event.TargetsOutcomeDecided: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | INVERT_LOGICAL@58 | case d.StrategyID != event.TargetWeightStrategyMomentum || d.Outcome != event.TargetsOutcomeDecided: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@29 | case in.Snapshot.AccountID != d.AccountID: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_BOUNDARY@22 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_BOUNDARY@42 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_BOUNDARY@69 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_BOUNDARY@93 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@22 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@42 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@69 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@93 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | INVERT_LOGICAL@26 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | INVERT_LOGICAL@47 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | INVERT_LOGICAL@73 | case !(in.PriceBand > 0 && in.PriceBand < 1) || !(in.RebalanceBand > 0 && in.RebalanceBand < 1): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_BOUNDARY@17 | if p.Quantity < 0 { | untriaged
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@15 | case target == 0 && held == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@28 | case target == 0 && held == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | INVERT_LOGICAL@20 | case target == 0 && held == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@15 | case target == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@13 | case held == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_BOUNDARY@22 | if math.Abs(delta) >= math.MaxInt64 { | untriaged
+internal/orderplan/ira.go | PlanIRA | CONDITIONALS_BOUNDARY@13 | if shares < 0 { | equivalent: shares is never exactly 0 here (a zero target held is negative, an entry positive, a holding at its target is inside the band and skipped above)
+internal/orderplan/ira.go | PlanIRA | INVERT_LOGICAL@35 | if side == event.OrderSideSell && delta != 0 { | untriaged
+internal/orderplan/ira.go | ScaleBuys | CONDITIONALS_BOUNDARY@11 | if total <= budget { | equivalent: at total == budget the scale is budget/total = 1, which keeps every buy whole, as the early return does
+internal/orderplan/ira.go | ScaleBuys | CONDITIONALS_BOUNDARY@10 | if cost > budget { | untriaged
+internal/orderplan/ira.go | Budget.Remaining | CONDITIONALS_BOUNDARY@18 | if b.cashBuffer > 0 { | untriaged
+internal/orderplan/ira.go | Budget.Remaining | CONDITIONALS_BOUNDARY@18 | if b.cashBuffer > 0 { #2 | untriaged
+internal/orderplan/ira.go | planFractionalIRA | CONDITIONALS_BOUNDARY@13 | if target > 0 && held > 0 { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | CONDITIONALS_BOUNDARY@25 | if target > 0 && held > 0 { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | CONDITIONALS_NEGATION@13 | if target > 0 && held > 0 { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | CONDITIONALS_NEGATION@25 | if target > 0 && held > 0 { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | INVERT_LOGICAL@17 | if target > 0 && held > 0 { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | ARITHMETIC_BASE@23 | if !(math.Abs(value/in.Snapshot.NetLiquidation-target) > float64(in.RebalanceBand*target)) { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | ARITHMETIC_BASE@50 | if !(math.Abs(value/in.Snapshot.NetLiquidation-target) > float64(in.RebalanceBand*target)) { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | CONDITIONALS_BOUNDARY@59 | if !(math.Abs(value/in.Snapshot.NetLiquidation-target) > float64(in.RebalanceBand*target)) { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | INVERT_NEGATIVES@50 | if !(math.Abs(value/in.Snapshot.NetLiquidation-target) > float64(in.RebalanceBand*target)) { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | CONDITIONALS_BOUNDARY@19 | if value.Sign() < 0 { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | CONDITIONALS_BOUNDARY@16 | if quantity > 0 && available < increment && in.WorkingSells[id] > 0 { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | CONDITIONALS_BOUNDARY@33 | if quantity > 0 && available < increment && in.WorkingSells[id] > 0 { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | CONDITIONALS_BOUNDARY@68 | if quantity > 0 && available < increment && in.WorkingSells[id] > 0 { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | INVERT_LOGICAL@20 | if quantity > 0 && available < increment && in.WorkingSells[id] > 0 { | untriaged
+internal/orderplan/ira.go | planFractionalIRA | INVERT_LOGICAL@45 | if quantity > 0 && available < increment && in.WorkingSells[id] > 0 { | untriaged
+internal/orderplan/ira.go | finiteDecimal | CONDITIONALS_NEGATION@53 | for new(big.Int).Mod(denominator, divisor).Sign() == 0 { | untriaged
+internal/orderplan/ira.go | finiteDecimal | INCREMENT_DECREMENT@13 | counts[i]++ | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | INVERT_LOGICAL@24 | if math.IsNaN(budget) || math.IsInf(budget, 0) || math.IsNaN(maxFees) || math.IsInf(maxFees, 0) || maxFees < 0 { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | INVERT_LOGICAL@49 | if math.IsNaN(budget) || math.IsInf(budget, 0) || math.IsNaN(maxFees) || math.IsInf(maxFees, 0) || maxFees < 0 { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | INVERT_LOGICAL@72 | if math.IsNaN(budget) || math.IsInf(budget, 0) || math.IsNaN(maxFees) || math.IsInf(maxFees, 0) || maxFees < 0 { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | INVERT_LOGICAL@98 | if math.IsNaN(budget) || math.IsInf(budget, 0) || math.IsNaN(maxFees) || math.IsInf(maxFees, 0) || maxFees < 0 { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@69 | if b.QuantityScale != event.FractionalQuantityScale || b.Quantity <= 0 || !(b.LimitPrice > 0) || math.IsInf(b.LimitPrice, 0) || err != nil || b.Quantity%increment != 0 { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@23 | if sizingCash.Sign() < 0 { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@41 | if ratio.Cmp(new(big.Rat).SetInt64(1)) > 0 { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@20 | if cost.Cmp(cash) > 0 { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_NEGATION@20 | if cost.Cmp(cash) > 0 { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | INVERT_LOGICAL@24 | if cost.Cmp(cash) > 0 || monetaryCost > budget || !fractionalRunningCashFits(kept, budget, maxFees) { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@23 | if exact.Cmp(cash) <= 0 && monetary <= budget && fractionalRunningCashFits(candidate, budget, maxFees) { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@40 | if exact.Cmp(cash) <= 0 && monetary <= budget && fractionalRunningCashFits(candidate, budget, maxFees) { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | INVERT_LOGICAL@28 | if exact.Cmp(cash) <= 0 && monetary <= budget && fractionalRunningCashFits(candidate, budget, maxFees) { | untriaged
+internal/orderplan/ira.go | fractionalFeeScale | CONDITIONALS_BOUNDARY@22 | if remaining.Sign() < 0 { | untriaged
+internal/orderplan/ira.go | fractionalFeeScale | CONDITIONALS_BOUNDARY@45 | if remaining.Cmp(new(big.Rat).SetInt64(1)) > 0 { | untriaged
+internal/orderplan/orderplan.go | PlanBoost | CONDITIONALS_BOUNDARY@21 | if math.Abs(delta) >= math.MaxInt64 { | untriaged
+internal/orderplan/orderplan.go | PlanBoost | CONDITIONALS_BOUNDARY@11 | if delta < 0 { | equivalent: delta == 0 has already returned just above, so < 0 and <= 0 agree
+internal/orderplan/sale.go | PlanSale | CONDITIONALS_BOUNDARY@26 | case !(s.NetLiquidation > 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | PlanSale | CONDITIONALS_NEGATION@26 | case !(s.NetLiquidation > 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | PlanSale | CONDITIONALS_BOUNDARY@51 | case held && position.MarkSet && !(position.Mark > 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | PlanSale | CONDITIONALS_NEGATION@51 | case held && position.MarkSet && !(position.Mark > 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | PlanSale | INVERT_LOGICAL@12 | case held && position.MarkSet && !(position.Mark > 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | PlanSale | INVERT_LOGICAL@32 | case held && position.MarkSet && !(position.Mark > 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | PlanSale | CONDITIONALS_BOUNDARY@25 | case position.Quantity < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | PlanSale | CONDITIONALS_NEGATION@25 | case position.Quantity < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | PlanSale | CONDITIONALS_BOUNDARY@10 | if keep >= math.MaxInt64 { | untriaged
+internal/orderplan/sale.go | StaleDetail | CONDITIONALS_BOUNDARY@11 | case age < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | StaleDetail | CONDITIONALS_NEGATION@11 | case age < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | StaleDetail | CONDITIONALS_BOUNDARY@11 | case age > maxAge: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/orderplan/sale.go | StaleDetail | CONDITIONALS_NEGATION@11 | case age > maxAge: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | sellLedger.restore | INVERT_LOGICAL@57 | if u := byID[id]; u.client == client || venueID != "" && u.client == "" && id == venueID { | untriaged
+internal/risklimit/pending.go | sellLedger.snapshot | CONDITIONALS_NEGATION@34 | if c := r.at.Compare(v.at); c != 0 { | untriaged
+internal/risklimit/pending.go | sellLedger.snapshot | ARITHMETIC_BASE@16 | return r.by - v.by | untriaged
+internal/risklimit/pending.go | sellLedger.snapshot | INVERT_NEGATIVES@16 | return r.by - v.by | untriaged
+internal/risklimit/pending.go | sellLedger.learnVenue | INVERT_LOGICAL@19 | if venueID == "" || s.venueID != "" { | untriaged
+internal/risklimit/pending.go | sellLedger.byVenue | INVERT_LOGICAL@27 | if o.ClientOrderID != "" || o.BrokerOrderID == "" { | untriaged
+internal/risklimit/pending.go | sellLedger.venueHolder | CONDITIONALS_BOUNDARY@74 | if s.venueID == venueID && client != except && (holder == "" || client < holder) { | untriaged
+internal/risklimit/pending.go | sellLedger.venueHolder | CONDITIONALS_NEGATION@74 | if s.venueID == venueID && client != except && (holder == "" || client < holder) { | untriaged
+internal/risklimit/pending.go | sellLedger.toGo | CONDITIONALS_BOUNDARY@39 | quiet = quiet && (n == 0 || s.since >= v.by) | untriaged
+internal/risklimit/pending.go | sellLedger.toGo | INVERT_LOGICAL@28 | quiet = quiet && (n == 0 || s.since >= v.by) | untriaged
+internal/risklimit/pending.go | sellLedger.toGo | CONDITIONALS_BOUNDARY@97 | if i := slices.IndexFunc(listings, func(x stamped) bool { return !v.credits(x.at, x.by) }); i >= 0 { | untriaged
+internal/risklimit/pending.go | sellLedger.toGo | CONDITIONALS_NEGATION@97 | if i := slices.IndexFunc(listings, func(x stamped) bool { return !v.credits(x.at, x.by) }); i >= 0 { | untriaged
+internal/risklimit/pending.go | sellLedger.toGo | ARITHMETIC_BASE@41 | case credited > 0 && listings[credited-1].by == latest.by: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | sellLedger.toGo | CONDITIONALS_BOUNDARY@17 | case credited > 0 && listings[credited-1].by == latest.by: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | sellLedger.toGo | CONDITIONALS_NEGATION@17 | case credited > 0 && listings[credited-1].by == latest.by: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | sellLedger.toGo | CONDITIONALS_NEGATION@48 | case credited > 0 && listings[credited-1].by == latest.by: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | sellLedger.toGo | INVERT_LOGICAL@21 | case credited > 0 && listings[credited-1].by == latest.by: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | sellLedger.toGo | INVERT_NEGATIVES@41 | case credited > 0 && listings[credited-1].by == latest.by: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | sellLedger.toGo | CONDITIONALS_BOUNDARY@17 | case credited < len(listings): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | sellLedger.toGo | CONDITIONALS_NEGATION@17 | case credited < len(listings): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | addPending | CONDITIONALS_BOUNDARY@7 | if a > math.MaxInt64-b { | untriaged
+internal/risklimit/pending.go | subtractPending | CONDITIONALS_BOUNDARY@10 | if held < math.MinInt64+pending { | untriaged
+internal/risklimit/pending.go | raised | CONDITIONALS_BOUNDARY@27 | if listings[i].quantity > listings[i-1].quantity { | untriaged
+internal/risklimit/pending.go | checkReport | CONDITIONALS_NEGATION@15 | case account != gateAccount: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | checkReport | CONDITIONALS_NEGATION@13 | case order == nil: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | checkReport | CONDITIONALS_NEGATION@26 | case order.InstrumentID != instrument || order.Side != side: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | checkReport | CONDITIONALS_NEGATION@54 | case order.InstrumentID != instrument || order.Side != side: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | checkReport | INVERT_LOGICAL@40 | case order.InstrumentID != instrument || order.Side != side: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/pending.go | Gate.ObserveFill | CONDITIONALS_NEGATION@11 | case err != nil: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.CheckBook | CONDITIONALS_NEGATION@39 | if bookErr := g.SetBook(b); bookErr != nil { | untriaged
+internal/risklimit/reconcile.go | Gate.CheckBook | CONDITIONALS_NEGATION@16 | case r.Action == event.ReconciliationActionContinue: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.CheckBook | CONDITIONALS_NEGATION@16 | case r.Action == event.ReconciliationActionHalt: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.CheckBook | INVERT_LOGICAL@32 | case g.classifiedStandsFor(b) || g.alreadyReported(r): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.classifiedStandsFor | INVERT_LOGICAL@35 | if !reconcile.MovesCashAlone(c) && !t.Before(g.book.AsOf) && !t.Before(lo) && t.Before(hi) { | untriaged
+internal/risklimit/reconcile.go | Gate.classifiedStandsFor | INVERT_LOGICAL@61 | if !reconcile.MovesCashAlone(c) && !t.Before(g.book.AsOf) && !t.Before(lo) && t.Before(hi) { | untriaged
+internal/risklimit/reconcile.go | Gate.ObserveCashMovement | INVERT_LOGICAL@30 | if seen.AsOf.Equal(p.AsOf) && seen.Amount == p.Amount && seen.Currency == p.Currency && seen.TransactionID == p.TransactionID { | untriaged
+internal/risklimit/reconcile.go | Gate.ObserveCost | CONDITIONALS_NEGATION@25 | case ok && restatement == seen.restatement: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.ObserveCost | INVERT_LOGICAL@10 | case ok && restatement == seen.restatement: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.ObserveCost | CONDITIONALS_BOUNDARY@25 | case ok && restatement < seen.restatement: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.ObserveCost | CONDITIONALS_NEGATION@25 | case ok && restatement < seen.restatement: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.ObserveCost | INVERT_LOGICAL@10 | case ok && restatement < seen.restatement: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.ObserveCost | CONDITIONALS_NEGATION@26 | case !ok && restatement != 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.ObserveCost | INVERT_LOGICAL@11 | case !ok && restatement != 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.ObserveCost | ARITHMETIC_BASE@44 | case ok && restatement != seen.restatement+1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.ObserveCost | CONDITIONALS_NEGATION@25 | case ok && restatement != seen.restatement+1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.ObserveCost | INVERT_LOGICAL@10 | case ok && restatement != seen.restatement+1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | sameCost | INVERT_LOGICAL@30 | return a.AsOf.Equal(b.AsOf) && a.Kind == b.Kind && a.Amount == b.Amount && a.Currency == b.Currency && a.TransactionID == b.TransactionID | untriaged
+internal/risklimit/reconcile.go | Gate.Reconcile | CONDITIONALS_BOUNDARY@21 | if len(bookFaults) > 0 { | untriaged
+internal/risklimit/reconcile.go | Gate.Reconcile | INVERT_LOGICAL@19 | if g.book != nil && p.Readable(event.ReconciliationComponentPositions) && | untriaged
+internal/risklimit/reconcile.go | Gate.sameDifference | INVERT_LOGICAL@39 | if pc.result.AnchorID == r.AnchorID && pc.from.Equal(from) && pc.result.Currency == r.Currency && | untriaged
+internal/risklimit/reconcile.go | Gate.sameDifference | INVERT_LOGICAL@62 | if pc.result.AnchorID == r.AnchorID && pc.from.Equal(from) && pc.result.Currency == r.Currency && | untriaged
+internal/risklimit/reconcile.go | Gate.sameDifference | INVERT_LOGICAL@98 | if pc.result.AnchorID == r.AnchorID && pc.from.Equal(from) && pc.result.Currency == r.Currency && | untriaged
+internal/risklimit/reconcile.go | Gate.sameDifference | INVERT_LOGICAL@38 | pc.cash.Residual == cash.Residual && maps.Equal(pc.transfers, transfers) { | untriaged
+internal/risklimit/reconcile.go | Gate.pend | CONDITIONALS_BOUNDARY@19 | if cash.Residual < 0 { | untriaged
+internal/risklimit/reconcile.go | Gate.stateClause | CONDITIONALS_BOUNDARY@23 | if len(g.cashScope) > 0 { | untriaged
+internal/risklimit/reconcile.go | Gate.withheldOnCash | CONDITIONALS_BOUNDARY@37 | if g.pendingCash[i].cash.Residual < 0 { | untriaged
+internal/risklimit/reconcile.go | Gate.PendingCashIncrease | CONDITIONALS_BOUNDARY@23 | if pc.cash.Residual > 0 && (err != nil || !pc.to.After(until)) { | untriaged
+internal/risklimit/reconcile.go | Gate.settlePending | CONDITIONALS_NEGATION@15 | case sumErr == nil && sum == c.Residual: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.settlePending | CONDITIONALS_NEGATION@29 | case sumErr == nil && sum == c.Residual: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.settlePending | INVERT_LOGICAL@22 | case sumErr == nil && sum == c.Residual: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.settlePending | CONDITIONALS_NEGATION@15 | case sumErr != nil: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.settlePending | CONDITIONALS_NEGATION@15 | case g.flex != nil && g.flex.Covers(pc.to): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.settlePending | INVERT_LOGICAL@22 | case g.flex != nil && g.flex.Covers(pc.to): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.settlePending | CONDITIONALS_NEGATION@15 | case calErr != nil: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.settlePending | CONDITIONALS_BOUNDARY@17 | case sessions > pendingSessions: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.settlePending | CONDITIONALS_NEGATION@17 | case sessions > pendingSessions: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | cents | CONDITIONALS_BOUNDARY@7 | if c < 0 { | untriaged
+internal/risklimit/reconcile.go | cents | ARITHMETIC_BASE@18 | sign, c = "-", -c | untriaged
+internal/risklimit/reconcile.go | cents | INVERT_NEGATIVES@18 | sign, c = "-", -c | untriaged
+internal/risklimit/reconcile.go | Gate.report | INVERT_LOGICAL@18 | if !named[id] && !asOf.Before(g.reportedAsOf[id]) { | untriaged
+internal/risklimit/reconcile.go | Gate.report | CONDITIONALS_NEGATION@23 | case c.InstrumentID == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.report | INVERT_LOGICAL@52 | if at, ok := g.reportedAsOf[c.InstrumentID]; ok && asOf.Before(at) { | untriaged
+internal/risklimit/reconcile.go | Gate.alreadyHaltedOn | INVERT_LOGICAL@28 | if g.state != StateHalted || len(r.Unverifiable) == 0 { | untriaged
+internal/risklimit/reconcile.go | Gate.consequence | CONDITIONALS_NEGATION@16 | case r.Action == event.ReconciliationActionHalt && g.state != StateHalted: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.consequence | CONDITIONALS_NEGATION@61 | case r.Action == event.ReconciliationActionHalt && g.state != StateHalted: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.consequence | INVERT_LOGICAL@50 | case r.Action == event.ReconciliationActionHalt && g.state != StateHalted: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.consequence | CONDITIONALS_NEGATION@16 | case r.Action == event.ReconciliationActionDegrade && g.state != StateHalted: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.consequence | CONDITIONALS_NEGATION@64 | case r.Action == event.ReconciliationActionDegrade && g.state != StateHalted: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/reconcile.go | Gate.consequence | INVERT_LOGICAL@53 | case r.Action == event.ReconciliationActionDegrade && g.state != StateHalted: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.RestoreRecovery | ARITHMETIC_BASE@59 | g.retiredSales[key] = max(g.retiredSales[key], s.Attempt-g.restoredRetired(s.Tag)) | untriaged
+internal/risklimit/recovery.go | Gate.RestoreRecovery | INVERT_NEGATIVES@59 | g.retiredSales[key] = max(g.retiredSales[key], s.Attempt-g.restoredRetired(s.Tag)) | untriaged
+internal/risklimit/recovery.go | recoveryStage.restoredRetired | CONDITIONALS_NEGATION@47 | if a := st.attempt; a != nil && a.IncidentID == tag { | untriaged
+internal/risklimit/recovery.go | Gate.checkRecovery | ARITHMETIC_BASE@104 | st.retiredSales[saleKey(s.Tag, s.InstrumentID)] = max(st.retired(g, s.Tag, s.InstrumentID), s.Attempt-st.restoredRetired(g, s.Tag)) | untriaged
+internal/risklimit/recovery.go | Gate.checkRecovery | INVERT_NEGATIVES@104 | st.retiredSales[saleKey(s.Tag, s.InstrumentID)] = max(st.retired(g, s.Tag, s.InstrumentID), s.Attempt-st.restoredRetired(g, s.Tag)) | untriaged
+internal/risklimit/recovery.go | Gate.checkSaleAttempt | CONDITIONALS_NEGATION@20 | case a.IncidentID == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkSaleAttempt | CONDITIONALS_BOUNDARY@17 | case a.Retired < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkSaleAttempt | CONDITIONALS_NEGATION@17 | case a.Retired < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | CONDITIONALS_NEGATION@13 | case o.Tag == "" || o.Tag != restored || !known || earlier: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | CONDITIONALS_NEGATION@28 | case o.Tag == "" || o.Tag != restored || !known || earlier: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | INVERT_LOGICAL@19 | case o.Tag == "" || o.Tag != restored || !known || earlier: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | INVERT_LOGICAL@40 | case o.Tag == "" || o.Tag != restored || !known || earlier: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | INVERT_LOGICAL@50 | case o.Tag == "" || o.Tag != restored || !known || earlier: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | CONDITIONALS_NEGATION@14 | case o.Side != event.OrderSideSell: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | CONDITIONALS_NEGATION@17 | case s.Trigger != event.SaleTriggerExit && s.Trigger != event.SaleTriggerMarginUrgent: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | CONDITIONALS_NEGATION@55 | case s.Trigger != event.SaleTriggerExit && s.Trigger != event.SaleTriggerMarginUrgent: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | INVERT_LOGICAL@42 | case s.Trigger != event.SaleTriggerExit && s.Trigger != event.SaleTriggerMarginUrgent: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | CONDITIONALS_NEGATION@24 | case s.Ended.IsZero() != (s.EndStatus == ""), | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | CONDITIONALS_NEGATION@40 | case s.Ended.IsZero() != (s.EndStatus == ""), | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkOwnSale | CONDITIONALS_NEGATION@15 | s.EndStatus != "" && s.EndStatus != event.OrderLifecycleStatusCanceled && s.EndStatus != event.OrderLifecycleStatusInvalid: | untriaged
+internal/risklimit/recovery.go | Gate.checkOwnSale | CONDITIONALS_NEGATION@36 | s.EndStatus != "" && s.EndStatus != event.OrderLifecycleStatusCanceled && s.EndStatus != event.OrderLifecycleStatusInvalid: | untriaged
+internal/risklimit/recovery.go | Gate.checkOwnSale | CONDITIONALS_NEGATION@89 | s.EndStatus != "" && s.EndStatus != event.OrderLifecycleStatusCanceled && s.EndStatus != event.OrderLifecycleStatusInvalid: | untriaged
+internal/risklimit/recovery.go | Gate.checkOwnSale | INVERT_LOGICAL@21 | s.EndStatus != "" && s.EndStatus != event.OrderLifecycleStatusCanceled && s.EndStatus != event.OrderLifecycleStatusInvalid: | untriaged
+internal/risklimit/recovery.go | Gate.checkOwnSale | INVERT_LOGICAL@74 | s.EndStatus != "" && s.EndStatus != event.OrderLifecycleStatusCanceled && s.EndStatus != event.OrderLifecycleStatusInvalid: | untriaged
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_NEGATION@19 | case o.AccountID != g.accountID: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_NEGATION@32 | case known || o.ClientOrderID == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | INVERT_LOGICAL@13 | case known || o.ClientOrderID == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_BOUNDARY@18 | case o.Quantity <= 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_NEGATION@18 | case o.Quantity <= 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_NEGATION@22 | case r.VenueOrderID != "" && o.Side == event.OrderSideSell && (g.ledger.venueTaken(r.VenueOrderID) || st.venues[r.VenueOrderID]): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_NEGATION@38 | case r.VenueOrderID != "" && o.Side == event.OrderSideSell && (g.ledger.venueTaken(r.VenueOrderID) || st.venues[r.VenueOrderID]): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | INVERT_LOGICAL@101 | case r.VenueOrderID != "" && o.Side == event.OrderSideSell && (g.ledger.venueTaken(r.VenueOrderID) || st.venues[r.VenueOrderID]): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | INVERT_LOGICAL@28 | case r.VenueOrderID != "" && o.Side == event.OrderSideSell && (g.ledger.venueTaken(r.VenueOrderID) || st.venues[r.VenueOrderID]): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | INVERT_LOGICAL@61 | case r.VenueOrderID != "" && o.Side == event.OrderSideSell && (g.ledger.venueTaken(r.VenueOrderID) || st.venues[r.VenueOrderID]): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_NEGATION@12 | case err != nil: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_NEGATION@119 | case f.AccountID != o.AccountID || f.ClientOrderID != o.ClientOrderID || f.InstrumentID != o.InstrumentID || f.Side != o.Side: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_NEGATION@20 | case f.AccountID != o.AccountID || f.ClientOrderID != o.ClientOrderID || f.InstrumentID != o.InstrumentID || f.Side != o.Side: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_NEGATION@54 | case f.AccountID != o.AccountID || f.ClientOrderID != o.ClientOrderID || f.InstrumentID != o.InstrumentID || f.Side != o.Side: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_NEGATION@91 | case f.AccountID != o.AccountID || f.ClientOrderID != o.ClientOrderID || f.InstrumentID != o.InstrumentID || f.Side != o.Side: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | INVERT_LOGICAL@109 | case f.AccountID != o.AccountID || f.ClientOrderID != o.ClientOrderID || f.InstrumentID != o.InstrumentID || f.Side != o.Side: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | INVERT_LOGICAL@35 | case f.AccountID != o.AccountID || f.ClientOrderID != o.ClientOrderID || f.InstrumentID != o.InstrumentID || f.Side != o.Side: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | INVERT_LOGICAL@73 | case f.AccountID != o.AccountID || f.ClientOrderID != o.ClientOrderID || f.InstrumentID != o.InstrumentID || f.Side != o.Side: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/recovery.go | Gate.checkRestored | ARITHMETIC_BASE@29 | if f.Quantity > o.Quantity-filled || f.Quantity == o.Quantity-filled && !filledInFull { | untriaged
+internal/risklimit/recovery.go | Gate.checkRestored | ARITHMETIC_BASE@64 | if f.Quantity > o.Quantity-filled || f.Quantity == o.Quantity-filled && !filledInFull { | untriaged
+internal/risklimit/recovery.go | Gate.checkRestored | CONDITIONALS_BOUNDARY@17 | if f.Quantity > o.Quantity-filled || f.Quantity == o.Quantity-filled && !filledInFull { | untriaged
+internal/risklimit/recovery.go | Gate.checkRestored | INVERT_NEGATIVES@29 | if f.Quantity > o.Quantity-filled || f.Quantity == o.Quantity-filled && !filledInFull { | untriaged
+internal/risklimit/recovery.go | Gate.checkRestored | INVERT_NEGATIVES@64 | if f.Quantity > o.Quantity-filled || f.Quantity == o.Quantity-filled && !filledInFull { | untriaged
+internal/risklimit/recovery.go | Gate.checkRestored | INVERT_LOGICAL@26 | if r.VenueOrderID != "" && o.Side == event.OrderSideSell { | untriaged
+internal/risklimit/risklimit.go | Gate.RestoredSaleAttempt | CONDITIONALS_NEGATION@58 | if incident == "" && (g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID)) { | untriaged
+internal/risklimit/risklimit.go | Gate.RestoredSaleAttempt | INVERT_LOGICAL@20 | if incident == "" && (g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID)) { | untriaged
+internal/risklimit/risklimit.go | Gate.RestoredSaleAttempt | INVERT_LOGICAL@75 | if incident == "" && (g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID)) { | untriaged
+internal/risklimit/risklimit.go | Gate.RestoreIncidentState | CONDITIONALS_NEGATION@13 | case state == event.EngineStateHalted && scoped: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.RestoreIncidentState | INVERT_LOGICAL@40 | case state == event.EngineStateHalted && scoped: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.RestoreIncidentState | CONDITIONALS_NEGATION@13 | case state == event.EngineStateDegraded && !scoped: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.RestoreIncidentState | INVERT_LOGICAL@42 | case state == event.EngineStateDegraded && !scoped: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.RestoreIncidentState | CONDITIONALS_NEGATION@13 | case state != event.EngineStateHalted && state != event.EngineStateDegraded: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.RestoreIncidentState | CONDITIONALS_NEGATION@49 | case state != event.EngineStateHalted && state != event.EngineStateDegraded: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.RestoreIncidentState | INVERT_LOGICAL@40 | case state != event.EngineStateHalted && state != event.EngineStateDegraded: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.Check | CONDITIONALS_BOUNDARY@29 | if o.MarkSet && (!(o.Mark > 0) || math.IsInf(o.Mark, 0)) { | untriaged
+internal/risklimit/risklimit.go | Gate.Check | INVERT_LOGICAL@34 | if o.MarkSet && (!(o.Mark > 0) || math.IsInf(o.Mark, 0)) { | untriaged
+internal/risklimit/risklimit.go | quantityBounds | CONDITIONALS_BOUNDARY@29 | if upper[p.InstrumentID] > math.MaxInt64-p.Quantity { | untriaged
+internal/risklimit/risklimit.go | quantityBounds | CONDITIONALS_BOUNDARY@29 | if lower[p.InstrumentID] < math.MinInt64+p.Quantity { | untriaged
+internal/risklimit/risklimit.go | Gate.check | INVERT_LOGICAL@11 | if g.ira && p.Side == event.OrderSideBuy { | untriaged
+internal/risklimit/risklimit.go | Gate.check | CONDITIONALS_NEGATION@15 | case g.state == StateHalted: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.check | CONDITIONALS_NEGATION@15 | case g.state == StateDegraded && (p.Side == event.OrderSideBuy || slices.Contains(g.scope, p.InstrumentID)): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.check | CONDITIONALS_NEGATION@43 | case g.state == StateDegraded && (p.Side == event.OrderSideBuy || slices.Contains(g.scope, p.InstrumentID)): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.check | INVERT_LOGICAL@32 | case g.state == StateDegraded && (p.Side == event.OrderSideBuy || slices.Contains(g.scope, p.InstrumentID)): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.check | INVERT_LOGICAL@65 | case g.state == StateDegraded && (p.Side == event.OrderSideBuy || slices.Contains(g.scope, p.InstrumentID)): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.check | CONDITIONALS_NEGATION@15 | case g.state == StateDegraded && !f.BrokerSet: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.check | INVERT_LOGICAL@32 | case g.state == StateDegraded && !f.BrokerSet: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.check | CONDITIONALS_NEGATION@14 | case p.Side == event.OrderSideBuy: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.check | INVERT_LOGICAL@25 | withheldPick := g.ira && p.Side == event.OrderSideBuy && reason == event.RefusedMissingMark | untriaged
+internal/risklimit/risklimit.go | Gate.check | INVERT_LOGICAL@57 | withheldPick := g.ira && p.Side == event.OrderSideBuy && reason == event.RefusedMissingMark | untriaged
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@31 | increases := f.ExposureAfter > f.ExposureBefore | untriaged
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@66 | case p.Side == event.OrderSideSell && f.BrokerSet && p.Quantity > brokerHeld: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@14 | case p.Side == event.OrderSideSell && f.BrokerSet && p.Quantity > brokerHeld: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@66 | case p.Side == event.OrderSideSell && f.BrokerSet && p.Quantity > brokerHeld: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@37 | case p.Side == event.OrderSideSell && f.BrokerSet && p.Quantity > brokerHeld: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@52 | case p.Side == event.OrderSideSell && f.BrokerSet && p.Quantity > brokerHeld: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@51 | case p.Side == event.OrderSideSell && p.Quantity > available: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@14 | case p.Side == event.OrderSideSell && p.Quantity > available: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@51 | case p.Side == event.OrderSideSell && p.Quantity > available: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@37 | case p.Side == event.OrderSideSell && p.Quantity > available: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@15 | case counted > g.limits.MaxOrdersPerDecision && p.Side == event.OrderSideBuy: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@15 | case counted > g.limits.MaxOrdersPerDecision && p.Side == event.OrderSideBuy: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@57 | case counted > g.limits.MaxOrdersPerDecision && p.Side == event.OrderSideBuy: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@47 | case counted > g.limits.MaxOrdersPerDecision && p.Side == event.OrderSideBuy: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@23 | case f.MarkDeviation > g.limits.PriceBand: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@23 | case f.MarkDeviation > g.limits.PriceBand: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@23 | case f.OrderFraction > g.limits.MaxOrderFraction: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@23 | case f.OrderFraction > g.limits.MaxOrderFraction: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@29 | case increases && unvalued != "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@17 | case increases && unvalued != "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@36 | case increases && f.ExposureAfter > g.limits.MaxExposure && g.ira: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@36 | case increases && f.ExposureAfter > g.limits.MaxExposure && g.ira: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@17 | case increases && f.ExposureAfter > g.limits.MaxExposure && g.ira: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@59 | case increases && f.ExposureAfter > g.limits.MaxExposure && g.ira: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@36 | case increases && f.ExposureAfter > g.limits.MaxExposure: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@36 | case increases && f.ExposureAfter > g.limits.MaxExposure: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@17 | case increases && f.ExposureAfter > g.limits.MaxExposure: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@34 | case f.CashChecked && f.BuyCost > f.CashAvailable: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@34 | case f.CashChecked && f.BuyCost > f.CashAvailable: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@21 | case f.CashChecked && f.BuyCost > f.CashAvailable: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.figures | CONDITIONALS_NEGATION@11 | case id == p.InstrumentID || book.Holdings[id] == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.figures | CONDITIONALS_NEGATION@50 | case id == p.InstrumentID || book.Holdings[id] == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.figures | INVERT_LOGICAL@29 | case id == p.InstrumentID || book.Holdings[id] == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.riskReducing | CONDITIONALS_BOUNDARY@18 | return holding > 0 && p.Quantity <= subtractPending(holding, working) | untriaged
+internal/risklimit/states.go | Gate.checkSale | CONDITIONALS_BOUNDARY@32 | if !f.BrokerSet || p.Quantity > subtractPending(f.BrokerHolding, f.WorkingSells) { | untriaged
+internal/risklimit/states.go | Gate.SetKillSwitch | INVERT_LOGICAL@17 | case p.Engaged && !g.killEngaged: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.ObserveBroker | INVERT_LOGICAL@45 | if alarm.Level != event.MarginAlarmUrgent && w != nil && !armed(g.exitWithheld, w.ClientOrderID) { | untriaged
+internal/risklimit/states.go | Gate.ObserveBroker | INVERT_LOGICAL@57 | if alarm.Level != event.MarginAlarmUrgent && w != nil && !armed(g.exitWithheld, w.ClientOrderID) { | untriaged
+internal/risklimit/states.go | Gate.alarmFor | CONDITIONALS_BOUNDARY@115 | case s.Readable(event.BrokerComponentExcessLiquidity) && s.Readable(event.BrokerComponentNetLiquidation) && !(nl > 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | CONDITIONALS_NEGATION@115 | case s.Readable(event.BrokerComponentExcessLiquidity) && s.Readable(event.BrokerComponentNetLiquidation) && !(nl > 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | INVERT_LOGICAL@107 | case s.Readable(event.BrokerComponentExcessLiquidity) && s.Readable(event.BrokerComponentNetLiquidation) && !(nl > 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | INVERT_LOGICAL@56 | case s.Readable(event.BrokerComponentExcessLiquidity) && s.Readable(event.BrokerComponentNetLiquidation) && !(nl > 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | INVERT_LOGICAL@56 | case s.Readable(event.BrokerComponentExcessLiquidity) && s.Readable(event.BrokerComponentNetLiquidation): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | CONDITIONALS_BOUNDARY@20 | case alarm.Ratio < g.limits.ExcessLiquidityUrgent: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | CONDITIONALS_NEGATION@20 | case alarm.Ratio < g.limits.ExcessLiquidityUrgent: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | CONDITIONALS_BOUNDARY@20 | case alarm.Ratio < g.limits.ExcessLiquidityWarning: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | CONDITIONALS_NEGATION@20 | case alarm.Ratio < g.limits.ExcessLiquidityWarning: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | CONDITIONALS_BOUNDARY@41 | case s.MarketOpen && s.AsOf.Sub(since) >= stale: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | CONDITIONALS_NEGATION@41 | case s.MarketOpen && s.AsOf.Sub(since) >= stale: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.alarmFor | INVERT_LOGICAL@20 | case s.MarketOpen && s.AsOf.Sub(since) >= stale: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.refusesExit | CONDITIONALS_NEGATION@43 | return g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID) || g.killEngaged | untriaged
+internal/risklimit/states.go | Gate.refusesExit | INVERT_LOGICAL@60 | return g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID) || g.killEngaged | untriaged
+internal/risklimit/states.go | sizable | CONDITIONALS_BOUNDARY@26 | return s.NetLiquidation > 0 && (!held || position.MarkSet && position.Mark > 0) | untriaged
+internal/risklimit/states.go | sizable | CONDITIONALS_BOUNDARY@77 | return s.NetLiquidation > 0 && (!held || position.MarkSet && position.Mark > 0) | untriaged
+internal/risklimit/states.go | sizable | INVERT_LOGICAL@30 | return s.NetLiquidation > 0 && (!held || position.MarkSet && position.Mark > 0) | untriaged
+internal/risklimit/states.go | sizable | INVERT_LOGICAL@60 | return s.NetLiquidation > 0 && (!held || position.MarkSet && position.Mark > 0) | untriaged
+internal/risklimit/states.go | Gate.Sale | CONDITIONALS_NEGATION@18 | case sale.Order != nil: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.RetireSale | ARITHMETIC_BASE@35 | attempt = g.restoredRetired(tag) + g.retiredSales[saleKey(tag, instrumentID)] | untriaged
+internal/risklimit/states.go | Gate.saleTag | CONDITIONALS_NEGATION@15 | case g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.saleTag | CONDITIONALS_NEGATION@41 | case g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.saleTag | INVERT_LOGICAL@30 | case g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.saleTag | INVERT_LOGICAL@58 | case g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.saleTag | CONDITIONALS_NEGATION@15 | case trigger == event.SaleTriggerMarginUrgent && g.alarmLevel == event.MarginAlarmUrgent: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.saleTag | CONDITIONALS_NEGATION@64 | case trigger == event.SaleTriggerMarginUrgent && g.alarmLevel == event.MarginAlarmUrgent: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.saleTag | INVERT_LOGICAL@48 | case trigger == event.SaleTriggerMarginUrgent && g.alarmLevel == event.MarginAlarmUrgent: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/states.go | Gate.OwnReleasedSale | INVERT_LOGICAL@57 | if o == nil || o.planned.Sale == (event.SaleFigures{}) || s == nil { | untriaged
+internal/targetweight/boost/boost.go | rsi.add | CONDITIONALS_BOUNDARY@12 | if price >= r.previous { | equivalent: an unchanged close adds 0 to both averages on either branch
+internal/targetweight/boost/boost.go | rsi.value | CONDITIONALS_BOUNDARY@18 | if r.loss.value <= 5e-11 { | untriaged
+internal/targetweight/boost/boost.go | wilder.add | CONDITIONALS_BOUNDARY@15 | if w.samples < w.period { | untriaged
+internal/targetweight/glide/schedule.go | BondShare | CONDITIONALS_BOUNDARY@18 | if len(anchors) < 2 { | untriaged
+internal/targetweight/glide/schedule.go | BondShare | CONDITIONALS_BOUNDARY@52 | if math.IsNaN(a.Share) || a.Share < 0 || a.Share > 1 { | untriaged
+internal/targetweight/glide/schedule.go | BondShare | CONDITIONALS_BOUNDARY@15 | if ageMonths <= anchors[0].AgeYears*12 { | equivalent: at exactly the first anchor the interpolation below gives its share, 0, too
+internal/targetweight/glide/schedule.go | BondShare | CONDITIONALS_BOUNDARY@16 | if ageMonths > end { | equivalent: at exactly an anchor's age the next segment starts there and gives the same share
+internal/targetweight/glide/sleeves.go | Combine | CONDITIONALS_BOUNDARY@27 | if math.Abs(fundTotal-1) > 1e-9 { | untriaged
+internal/targetweight/glide/sleeves.go | Combine | CONDITIONALS_BOUNDARY@14 | if momTotal > Invested+1e-9 { | untriaged
+internal/targetweight/glide/sleeves.go | Combine | CONDITIONALS_BOUNDARY@61 | sort.Slice(out, func(i, j int) bool { return out[i].Symbol < out[j].Symbol }) | equivalent: out is built from a map keyed by symbol, so no two symbols are equal
+internal/targetweight/glide/sleeves.go | checkWeights | CONDITIONALS_NEGATION@17 | case w.Symbol == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/glide/sleeves.go | checkWeights | CONDITIONALS_BOUNDARY@68 | case math.IsNaN(w.Weight) || math.IsInf(w.Weight, 0) || w.Weight < 0 || (!allowZero && w.Weight == 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/glide/sleeves.go | checkWeights | CONDITIONALS_NEGATION@68 | case math.IsNaN(w.Weight) || math.IsInf(w.Weight, 0) || w.Weight < 0 || (!allowZero && w.Weight == 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/glide/sleeves.go | checkWeights | CONDITIONALS_NEGATION@99 | case math.IsNaN(w.Weight) || math.IsInf(w.Weight, 0) || w.Weight < 0 || (!allowZero && w.Weight == 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/glide/sleeves.go | checkWeights | INVERT_LOGICAL@29 | case math.IsNaN(w.Weight) || math.IsInf(w.Weight, 0) || w.Weight < 0 || (!allowZero && w.Weight == 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/glide/sleeves.go | checkWeights | INVERT_LOGICAL@56 | case math.IsNaN(w.Weight) || math.IsInf(w.Weight, 0) || w.Weight < 0 || (!allowZero && w.Weight == 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/glide/sleeves.go | checkWeights | INVERT_LOGICAL@72 | case math.IsNaN(w.Weight) || math.IsInf(w.Weight, 0) || w.Weight < 0 || (!allowZero && w.Weight == 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/glide/sleeves.go | checkWeights | INVERT_LOGICAL@87 | case math.IsNaN(w.Weight) || math.IsInf(w.Weight, 0) || w.Weight < 0 || (!allowZero && w.Weight == 0): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | MinimumLot.validate | CONDITIONALS_BOUNDARY@53 | case !finite(l.NetLiquidation) || l.NetLiquidation <= 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | MinimumLot.validate | CONDITIONALS_NEGATION@53 | case !finite(l.NetLiquidation) || l.NetLiquidation <= 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | MinimumLot.validate | INVERT_LOGICAL@33 | case !finite(l.NetLiquidation) || l.NetLiquidation <= 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | MinimumLot.validate | CONDITIONALS_BOUNDARY@35 | case !finite(l.Scale) || l.Scale <= 0 || l.Scale > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | MinimumLot.validate | CONDITIONALS_BOUNDARY@51 | case !finite(l.Scale) || l.Scale <= 0 || l.Scale > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | MinimumLot.validate | CONDITIONALS_NEGATION@35 | case !finite(l.Scale) || l.Scale <= 0 || l.Scale > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | MinimumLot.validate | CONDITIONALS_NEGATION@51 | case !finite(l.Scale) || l.Scale <= 0 || l.Scale > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | MinimumLot.validate | INVERT_LOGICAL@24 | case !finite(l.Scale) || l.Scale <= 0 || l.Scale > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | MinimumLot.validate | INVERT_LOGICAL@40 | case !finite(l.Scale) || l.Scale <= 0 || l.Scale > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | MinimumLot.validate | INVERT_LOGICAL@45 | if p, ok := l.Prices[c.InstrumentID]; !ok || !finite(p) || p <= 0 { | untriaged
+internal/targetweight/momentum/book.go | selectBook | CONDITIONALS_BOUNDARY@27 | return ranked[i].Score > ranked[j].Score | equivalent: reached only when the two scores differ, so > and >= agree
+internal/targetweight/momentum/book.go | selectBook | CONDITIONALS_BOUNDARY@33 | return ranked[i].InstrumentID < ranked[j].InstrumentID | untriaged
+internal/targetweight/momentum/book.go | selectBook | CONDITIONALS_BOUNDARY@31 | if !(r.Weight > 0 && price > value) { | untriaged
+internal/targetweight/momentum/book.go | pickAndWeigh | CONDITIONALS_NEGATION@21 | case r.Volatility == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | pickAndWeigh | CONDITIONALS_BOUNDARY@75 | sort.Slice(targets, func(i, j int) bool { return targets[i].InstrumentID < targets[j].InstrumentID }) | untriaged
+internal/targetweight/momentum/book.go | Candidate.validate | CONDITIONALS_NEGATION@22 | case c.InstrumentID == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | Candidate.validate | CONDITIONALS_NEGATION@22 | case c.InstrumentID == cfg.RiskOffInstrument: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | Candidate.validate | CONDITIONALS_BOUNDARY@45 | case !finite(c.Volatility) || c.Volatility < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | Candidate.validate | CONDITIONALS_NEGATION@45 | case !finite(c.Volatility) || c.Volatility < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/book.go | Candidate.validate | INVERT_LOGICAL@29 | case !finite(c.Volatility) || c.Volatility < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@21 | case c.ListingType == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@22 | case c.UniverseSize < 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@22 | case c.UniverseSize < 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@41 | case !finite(c.MinPrice) || c.MinPrice < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@41 | case !finite(c.MinPrice) || c.MinPrice < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | INVERT_LOGICAL@27 | case !finite(c.MinPrice) || c.MinPrice < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@23 | case c.ScoreLookback < 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@23 | case c.ScoreLookback < 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@19 | case c.ScoreSkip < 0 || c.ScoreSkip >= c.ScoreLookback: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@38 | case c.ScoreSkip < 0 || c.ScoreSkip >= c.ScoreLookback: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@19 | case c.ScoreSkip < 0 || c.ScoreSkip >= c.ScoreLookback: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@38 | case c.ScoreSkip < 0 || c.ScoreSkip >= c.ScoreLookback: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | INVERT_LOGICAL@23 | case c.ScoreSkip < 0 || c.ScoreSkip >= c.ScoreLookback: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@27 | case c.VolatilityReturns < 2 || c.VolatilityReturns > c.ScoreLookback: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@54 | case c.VolatilityReturns < 2 || c.VolatilityReturns > c.ScoreLookback: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@27 | case c.VolatilityReturns < 2 || c.VolatilityReturns > c.ScoreLookback: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@54 | case c.VolatilityReturns < 2 || c.VolatilityReturns > c.ScoreLookback: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | INVERT_LOGICAL@31 | case c.VolatilityReturns < 2 || c.VolatilityReturns > c.ScoreLookback: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@14 | case c.TopN < 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@14 | case c.TopN < 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@19 | case c.SectorCap < 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@19 | case c.SectorCap < 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@41 | case !finite(c.Invested) || c.Invested <= 0 || c.Invested > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@60 | case !finite(c.Invested) || c.Invested <= 0 || c.Invested > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@41 | case !finite(c.Invested) || c.Invested <= 0 || c.Invested > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@60 | case !finite(c.Invested) || c.Invested <= 0 || c.Invested > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | INVERT_LOGICAL@27 | case !finite(c.Invested) || c.Invested <= 0 || c.Invested > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | INVERT_LOGICAL@46 | case !finite(c.Invested) || c.Invested <= 0 || c.Invested > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@25 | case c.TrendInstrument == "" || c.RiskOffInstrument == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@54 | case c.TrendInstrument == "" || c.RiskOffInstrument == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | INVERT_LOGICAL@31 | case c.TrendInstrument == "" || c.RiskOffInstrument == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@25 | case c.TrendInstrument == c.RiskOffInstrument: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@21 | case c.TrendCloses < 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@21 | case c.TrendCloses < 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@55 | case !finite(c.RiskOffFraction) || c.RiskOffFraction < 0 || c.RiskOffFraction > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@80 | case !finite(c.RiskOffFraction) || c.RiskOffFraction < 0 || c.RiskOffFraction > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@55 | case !finite(c.RiskOffFraction) || c.RiskOffFraction < 0 || c.RiskOffFraction > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@80 | case !finite(c.RiskOffFraction) || c.RiskOffFraction < 0 || c.RiskOffFraction > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | INVERT_LOGICAL@34 | case !finite(c.RiskOffFraction) || c.RiskOffFraction < 0 || c.RiskOffFraction > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | INVERT_LOGICAL@59 | case !finite(c.RiskOffFraction) || c.RiskOffFraction < 0 || c.RiskOffFraction > 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@61 | case !finite(c.MaxUnlabelledShare) || c.MaxUnlabelledShare <= 0 || c.MaxUnlabelledShare >= 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_BOUNDARY@90 | case !finite(c.MaxUnlabelledShare) || c.MaxUnlabelledShare <= 0 || c.MaxUnlabelledShare >= 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@61 | case !finite(c.MaxUnlabelledShare) || c.MaxUnlabelledShare <= 0 || c.MaxUnlabelledShare >= 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | CONDITIONALS_NEGATION@90 | case !finite(c.MaxUnlabelledShare) || c.MaxUnlabelledShare <= 0 || c.MaxUnlabelledShare >= 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | INVERT_LOGICAL@37 | case !finite(c.MaxUnlabelledShare) || c.MaxUnlabelledShare <= 0 || c.MaxUnlabelledShare >= 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/config.go | Config.Validate | INVERT_LOGICAL@66 | case !finite(c.MaxUnlabelledShare) || c.MaxUnlabelledShare <= 0 || c.MaxUnlabelledShare >= 1: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/decide.go | Decide | ARITHMETIC_BASE@33 | unlabelled, len(members), 100*float64(unlabelled)/float64(len(members)), 100*cfg.MaxUnlabelledShare) | untriaged
+internal/targetweight/momentum/decide.go | Decide | ARITHMETIC_BASE@53 | unlabelled, len(members), 100*float64(unlabelled)/float64(len(members)), 100*cfg.MaxUnlabelledShare) | untriaged
+internal/targetweight/momentum/universe.go | RankUniverse | CONDITIONALS_BOUNDARY@32 | return kept[i].DollarVolume > kept[j].DollarVolume | equivalent: reached only when the two dollar volumes differ, so > and >= agree
+internal/targetweight/momentum/universe.go | RankUniverse | CONDITIONALS_BOUNDARY@31 | return kept[i].InstrumentID < kept[j].InstrumentID | untriaged
+internal/targetweight/momentum/universe.go | RankUniverse | CONDITIONALS_BOUNDARY@15 | if len(kept) > cfg.UniverseSize { | untriaged
+internal/targetweight/momentum/universe.go | Row.validate | CONDITIONALS_NEGATION@22 | case r.InstrumentID == "": | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/universe.go | Row.validate | CONDITIONALS_BOUNDARY@35 | case !finite(r.Close) || r.Close < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/universe.go | Row.validate | CONDITIONALS_NEGATION@35 | case !finite(r.Close) || r.Close < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/universe.go | Row.validate | INVERT_LOGICAL@24 | case !finite(r.Close) || r.Close < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/universe.go | Row.validate | CONDITIONALS_BOUNDARY@37 | case !finite(r.Volume) || r.Volume < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/universe.go | Row.validate | CONDITIONALS_NEGATION@37 | case !finite(r.Volume) || r.Volume < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/targetweight/momentum/universe.go | Row.validate | INVERT_LOGICAL@25 | case !finite(r.Volume) || r.Volume < 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+adapter/ibkr/orders.py | BrokerOrdersIncomplete.__init__ | mutmut | super().__init__("BROKER ORDERS INCOMPLETE: MISSING {}".format(", ".join(missing))) | untriaged
+adapter/ibkr/orders.py | BrokerOrdersIncomplete.__init__ | mutmut | super().__init__("XXbroker orders incomplete: missing {}XX".format(", ".join(missing))) | untriaged
+adapter/ibkr/orders.py | BrokerOrdersIncomplete.__init__ | mutmut | super().__init__("broker orders incomplete: missing {}".format("XX, XX".join(missing))) | untriaged
+adapter/ibkr/orders.py | BrokerOrdersIncomplete.__init__ | mutmut | super().__init__("broker orders incomplete: missing {}".format(None)) | untriaged
+adapter/ibkr/orders.py | BrokerOrdersIncomplete.__init__ | mutmut | super().__init__(None) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "PERM:{}".format(key[2]) if key[0] == "perm" else "order:{}:{}".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "XXperm:{}XX".format(key[2]) if key[0] == "perm" else "order:{}:{}".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(None) if key[0] == "perm" else "order:{}:{}".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if (key[0] == "perm") and False else "order:{}:{}".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if (key[0] == "perm") or True else "order:{}:{}".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if key[0] != "perm" else "order:{}:{}".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if key[0] == "PERM" else "order:{}:{}".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if key[0] == "XXpermXX" else "order:{}:{}".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if key[0] == "perm" else "ORDER:{}:{}".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if key[0] == "perm" else "XXorder:{}:{}XX".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if key[0] == "perm" else "order:{}:{}".format(None, key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if key[0] == "perm" else "order:{}:{}".format(key[1], None) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if key[0] == "perm" else "order:{}:{}".format(key[2], key[2]) | untriaged
+adapter/ibkr/orders.py | order_label | mutmut | return "perm:{}".format(key[2]) if key[1] == "perm" else "order:{}:{}".format(key[1], key[2]) | untriaged
+adapter/ibkr/orders.py | order_key | mutmut | return ("ORDER", client_id, order_id) | untriaged
+adapter/ibkr/orders.py | order_key | mutmut | return ("XXorderXX", client_id, order_id) | untriaged
+adapter/ibkr/orders.py | order_key | mutmut | return ("perm", 1, perm_id) | untriaged
+adapter/ibkr/orders.py | new_york_instants | mutmut | instants = tuple(sorted({local.replace(fold=fold).astimezone(timezone.utc) for fold in (0, 1)})) | untriaged
+adapter/ibkr/orders.py | new_york_instants | mutmut | instants = tuple(sorted({local.replace(tzinfo=NEW_YORK, fold=fold).astimezone(None) for fold in (0, 1)})) | untriaged
+adapter/ibkr/orders.py | new_york_instants | mutmut | instants = tuple(sorted({local.replace(tzinfo=None, fold=fold).astimezone(timezone.utc) for fold in (0, 1)})) | untriaged
+adapter/ibkr/orders.py | new_york_instants | mutmut | if instants[0].astimezone(None).replace(tzinfo=None) != local: | untriaged
+adapter/ibkr/orders.py | gateway_clock_trusted | mutmut | and conn.now_utc().astimezone(None).utcoffset() == offset) | untriaged
+adapter/ibkr/orders.py | _price | mutmut | if value is None or (isinstance(value, float) and value > _UNSET_PRICE): | untriaged
+adapter/ibkr/orders.py | _price | mutmut | return to_decimal(value, None) | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | action=order.action, quantity=to_decimal(order.totalQuantity, "TOTALQUANTITY"), | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | action=order.action, quantity=to_decimal(order.totalQuantity, "XXtotalQuantityXX"), | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | action=order.action, quantity=to_decimal(order.totalQuantity, "totalquantity"), | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | action=order.action, quantity=to_decimal(order.totalQuantity, None), | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | order_type=order.orderType, limit_price=_price(order.lmtPrice, "LMTPRICE"), | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | order_type=order.orderType, limit_price=_price(order.lmtPrice, "XXlmtPriceXX"), | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | order_type=order.orderType, limit_price=_price(order.lmtPrice, "lmtprice"), | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | order_type=order.orderType, limit_price=_price(order.lmtPrice, None), | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | aux_price=None, tif=order.tif, | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | aux_price=_price(None, "auxPrice"), tif=order.tif, | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | aux_price=_price(order.auxPrice, "AUXPRICE"), tif=order.tif, | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | aux_price=_price(order.auxPrice, "XXauxPriceXX"), tif=order.tif, | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | aux_price=_price(order.auxPrice, "auxPrice"), tif=None, | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | aux_price=_price(order.auxPrice, "auxprice"), tif=order.tif, | untriaged
+adapter/ibkr/orders.py | open_order_record | mutmut | aux_price=_price(order.auxPrice, None), tif=order.tif, | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | broker_order_id=execution.orderId, perm_id=None, | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | client_order_id=execution.orderRef or None, con_id=None, | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | shares=to_decimal(execution.shares, "SHARES"), price=to_decimal(execution.price, "price"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | shares=to_decimal(execution.shares, "XXsharesXX"), price=to_decimal(execution.price, "price"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | shares=to_decimal(execution.shares, "shares"), price=to_decimal(execution.price, "PRICE"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | shares=to_decimal(execution.shares, "shares"), price=to_decimal(execution.price, "XXpriceXX"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | shares=to_decimal(execution.shares, "shares"), price=to_decimal(execution.price, None), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | shares=to_decimal(execution.shares, None), price=to_decimal(execution.price, "price"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | cum_qty=to_decimal(execution.cumQty, "CUMQTY"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | cum_qty=to_decimal(execution.cumQty, "XXcumQtyXX"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | cum_qty=to_decimal(execution.cumQty, "cumqty"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | cum_qty=to_decimal(execution.cumQty, None), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | avg_price=None, | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | avg_price=to_decimal(execution.avgPrice, "AVGPRICE"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | avg_price=to_decimal(execution.avgPrice, "XXavgPriceXX"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | avg_price=to_decimal(execution.avgPrice, "avgprice"), | untriaged
+adapter/ibkr/orders.py | execution_report | mutmut | avg_price=to_decimal(execution.avgPrice, None), | untriaged
+adapter/ibkr/orders.py | OrderTracker._shown | mutmut | return key in self._client_ids and key in self._last or key in self._held | untriaged
+adapter/ibkr/orders.py | OrderTracker._shown | mutmut | return key in self._client_ids or key in self._last and key in self._held | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_open_order | mutmut | if order_id > 0 and order.permId: | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_open_order | mutmut | if order_id > 1 or order.permId: | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_open_order | mutmut | if order_id >= 0 or order.permId: | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_open_order | mutmut | key = None | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_open_order | mutmut | key = order_key(None, order_id, order.permId) | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_open_order | mutmut | key = order_key(order.clientId, None, order.permId) | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_open_order | mutmut | key = order_key(order.clientId, order_id, None) | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_open_order | mutmut | self._foreign.add(None) | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_open_order | mutmut | self._held.pop(None, None) | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_open_order | mutmut | record = open_order_record(order_id, contract, order, None) | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_order_status | mutmut | self._release(None) | untriaged
+adapter/ibkr/orders.py | OrderTracker._release | mutmut | self._held.pop(None, None) | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | code = reason = "" | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | lifecycle=lifecycle, filled=to_decimal(filled, "FILLED"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | lifecycle=lifecycle, filled=to_decimal(filled, "XXfilledXX"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | lifecycle=lifecycle, filled=to_decimal(filled, None), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | remaining=to_decimal(remaining, "REMAINING"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | remaining=to_decimal(remaining, "XXremainingXX"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | remaining=to_decimal(remaining, None), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | avg_fill_price=to_decimal(avg_fill_price, "AVGFILLPRICE"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | avg_fill_price=to_decimal(avg_fill_price, "XXavgFillPriceXX"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | avg_fill_price=to_decimal(avg_fill_price, "avgfillprice"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | avg_fill_price=to_decimal(avg_fill_price, None), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | last_fill_price=None, | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | last_fill_price=to_decimal(last_fill_price, "LASTFILLPRICE"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | last_fill_price=to_decimal(last_fill_price, "XXlastFillPriceXX"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | last_fill_price=to_decimal(last_fill_price, "lastfillprice"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | last_fill_price=to_decimal(last_fill_price, None), | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | ibkr_code=None, reason=reason) | untriaged
+adapter/ibkr/orders.py | OrderTracker._status | mutmut | ibkr_code=code, reason=None) | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | if req_id < 0 or (code not in REJECTION_CODES and code not in PLACEMENT_REJECTION_CODES): | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | if req_id <= 1 or (code not in REJECTION_CODES and code not in PLACEMENT_REJECTION_CODES): | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | self._release(None) | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | previous = None | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | previous = self._last.get(None) | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | perm_id=None, | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | perm_id=previous.perm_id if (previous) and False else None, | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | filled=None, | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | filled=previous.filled if (previous) and False else None, | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | remaining=None, | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_error | mutmut | remaining=previous.remaining if (previous) and False else None, | untriaged
+adapter/ibkr/orders.py | OrderTracker._emit | mutmut | if report.lifecycle == "invalid" or previous.lifecycle == "invalid": | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_commission_report | mutmut | self._sink(CommissionReport(report.execId, to_decimal(report.commissionAndFees, "COMMISSION"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_commission_report | mutmut | self._sink(CommissionReport(report.execId, to_decimal(report.commissionAndFees, "XXcommissionXX"), | untriaged
+adapter/ibkr/orders.py | OrderTracker._on_commission_report | mutmut | self._sink(CommissionReport(report.execId, to_decimal(report.commissionAndFees, None), | untriaged
+adapter/ibkr/orders.py | collect_broker_orders | mutmut | orders_done = execs_done = None | untriaged
+adapter/ibkr/orders.py | collect_broker_orders | mutmut | key = order_key(record.client_id, None, record.perm_id) | untriaged
+adapter/ibkr/orders.py | collect_broker_orders | mutmut | report = execution_report(args[1], args[2], unverified_receipt(conn, )) | untriaged
+adapter/ibkr/orders.py | collect_broker_orders | mutmut | report = execution_report(args[1], args[2], unverified_receipt(conn, None)) | untriaged
+adapter/ibkr/orders.py | collect_broker_orders | mutmut | missing.append("CONNECTION") | untriaged
+adapter/ibkr/orders.py | collect_broker_orders | mutmut | missing.append("XXconnectionXX") | untriaged
+adapter/ibkr/orders.py | collect_settled_broker_orders | mutmut | previous = "" | untriaged
+adapter/ibkr/orders.py | collect_settled_broker_orders | mutmut | previous = "" #2 | untriaged
+adapter/ibkr/orders.py | _order_states | mutmut | return frozenset((order_key(None, r.broker_order_id, r.perm_id), r.ibkr_status) for r in broker.open_orders) | untriaged
+adapter/ibkr/orders.py | _order_states | mutmut | return frozenset((order_key(r.client_id, None, r.perm_id), r.ibkr_status) for r in broker.open_orders) | untriaged
+adapter/ibkr/orders.py | match_on_reconnect | mutmut | owner[cid] = order_key(record.client_id, record.broker_order_id, None) | untriaged
+adapter/ibkr/orders.py | match_on_reconnect | mutmut | key = order_key(report.client_id, report.broker_order_id, None) | untriaged
+adapter/ibkr/orders.py | match_on_reconnect | mutmut | if owner.setdefault(None, key) == key: | untriaged
+adapter/ibkr/relay.py | PendingInput.handovers | mutmut | with open(self.handover_path, ) as f: | untriaged
+adapter/ibkr/relay.py | PendingInput.handovers | mutmut | with open(self.handover_path, encoding="UTF-8") as f: | untriaged
+adapter/ibkr/relay.py | PendingInput.handovers | mutmut | with open(self.handover_path, encoding=None) as f: | untriaged
+adapter/ibkr/relay.py | Relay._settle | mutmut | mark = AT_BROKER if (cid in broker) and False else NEVER_SENT | untriaged
+adapter/ibkr/relay.py | Relay._settle | mutmut | break | untriaged
+adapter/ibkr/relay.py | Relay._settle | mutmut | self._sent.add(None) | untriaged
+adapter/ibkr/relay.py | Relay._settle | mutmut | self._now(), self._today(), None) | untriaged
+adapter/ibkr/relay.py | Relay._settle | mutmut | self._now(), self._today(), envelope.get("ID")) | untriaged
+adapter/ibkr/relay.py | Relay._settle | mutmut | self._now(), self._today(), envelope.get("XXidXX")) | untriaged
+adapter/ibkr/relay.py | Relay._settle | mutmut | self._now(), self._today(), envelope.get(None)) | untriaged
+adapter/ibkr/relay.py | resend_date | mutmut | return allowed_on if (allowed_on.isoformat() == text) or True else None | equivalent: RESEND_SHAPE admits only YYYY-MM-DD, which date.fromisoformat reads back to the same text or refuses
+adapter/ibkr/relay.py | retire_order | mutmut | "retired": reason, "retired_by": by, "AT": stamp, "session_date": today.isoformat(), | untriaged
+adapter/ibkr/relay.py | retire_order | mutmut | "retired": reason, "retired_by": by, "XXatXX": stamp, "session_date": today.isoformat(), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | _record_at_broker(pending, cid, None, now, today) | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | pending.record_decision({"client_order_id": cid, "decision": DECIDE_RETIRED, "REASON": p.get("detail"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | pending.record_decision({"client_order_id": cid, "decision": DECIDE_RETIRED, "XXreasonXX": p.get("detail"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | pending.record_decision({"client_order_id": cid, "decision": DECIDE_RETIRED, "reason": p.get("DETAIL"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | pending.record_decision({"client_order_id": cid, "decision": DECIDE_RETIRED, "reason": p.get("XXdetailXX"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | pending.record_decision({"client_order_id": cid, "decision": DECIDE_RETIRED, "reason": p.get(None), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "RETIRED": p.get("reason"), "retired_by": p.get("retired_by"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "XXretiredXX": p.get("reason"), "retired_by": p.get("retired_by"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "retired": p.get("REASON"), "retired_by": p.get("retired_by"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "retired": p.get("XXreasonXX"), "retired_by": p.get("retired_by"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "retired": p.get("reason"), "RETIRED_BY": p.get("retired_by"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "retired": p.get("reason"), "XXretired_byXX": p.get("retired_by"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "retired": p.get("reason"), "retired_by": p.get("RETIRED_BY"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "retired": p.get("reason"), "retired_by": p.get("XXretired_byXX"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "retired": p.get("reason"), "retired_by": p.get(None), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "retired": p.get(None), "retired_by": p.get("retired_by"), | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "at": p.get("retired_at"), "SESSION_DATE": today.isoformat(), "input_id": input_id}) | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | "at": p.get("retired_at"), "XXsession_dateXX": today.isoformat(), "input_id": input_id}) | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | pending.mark(None, NEVER_SENT) | untriaged
+adapter/ibkr/relay.py | _finish_retirement | mutmut | pending.mark(cid, None) | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | if not owners and not _found_at_broker(pending, None, input_id): | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | if not owners and not _found_at_broker(pending, cid, None): | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | "REASON": "IBKR shows an open order or execution under its tag", "at": _stamp(now), | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | "XXreasonXX": "IBKR shows an open order or execution under its tag", "at": _stamp(now), | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | "reason": "IBKR SHOWS AN OPEN ORDER OR EXECUTION UNDER ITS TAG", "at": _stamp(now), | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | "reason": "IBKR shows an open order or execution under its tag", "AT": _stamp(now), | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | "reason": "IBKR shows an open order or execution under its tag", "XXatXX": _stamp(now), | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | "reason": "XXIBKR shows an open order or execution under its tagXX", "at": _stamp(now), | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | "reason": "ibkr shows an open order or execution under its tag", "at": _stamp(now), | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | "SESSION_DATE": today.isoformat(), "input_id": input_id}) | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | "XXsession_dateXX": today.isoformat(), "input_id": input_id}) | untriaged
+adapter/ibkr/relay.py | _record_at_broker | mutmut | if pending.handovers().get(None) != AT_BROKER: | untriaged
+adapter/ibkr/relay.py | _is_queued_retirement | mutmut | or not _is_count(p["quantity"]) or p["quantity"] > INT64_MAX or not _is_number(p["limit_price"]) or p["limit_price"] <= 1): | untriaged
+adapter/ibkr/relay.py | _is_queued_retirement | mutmut | and INPUT_ID_SHAPE.fullmatch(entry["id"][len(named) + 2:]) is not None) | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | "XX{} holds entry {} as a retirement of order {!r}, {!r} by {!r} because {!r} (type {!r} version {!r}): XX" | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | "XXnot a retirement as the relay queues one ({!r} by {!r}, or {!r} by the owner named, with its reason, XX" | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | "XXunder {!r} and the order's client order ID, or that and an input ID), so nothing is settled, struck XX" | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | "under {!r} and the order's client order id, or that and an input id), so nothing is settled, struck " | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | "OR RECORDED; NEVER EDIT OR DELETE IT BY HAND: CHECK THE ORDER AT IBKR, THEN SETTLE AGAIN WITH " | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | "XXor recorded; never edit or delete it by hand: check the order at IBKR, then settle again with XX" | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | "or recorded; never edit or delete it by hand: check the order at ibkr, then settle again with " | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | "--SET-ASIDE-MALFORMED, WHICH MOVES IT INTO {} AND SETTLES THE INPUT (DOCS/MANUAL/REDELIVERY.MD)".format( | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | "XX--set-aside-malformed, which moves it into {} and settles the input (docs/manual/redelivery.md)XX".format( | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | None, e["id"], e["payload"].get("client_order_id"), e["payload"].get("reason"), | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | path, e["id"], None, e["payload"].get("reason"), | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | path, e["id"], e["payload"].get("CLIENT_ORDER_ID"), e["payload"].get("reason"), | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | path, e["id"], e["payload"].get("XXclient_order_idXX"), e["payload"].get("reason"), | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | path, e["id"], e["payload"].get("client_order_id"), None, | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | path, e["id"], e["payload"].get("client_order_id"), e["payload"].get("REASON"), | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | path, e["id"], e["payload"].get("client_order_id"), e["payload"].get("XXreasonXX"), | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | path, e["id"], e["payload"].get("client_order_id"), e["payload"].get(None), | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | path, e["id"], e["payload"].get(None), e["payload"].get("reason"), | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | None, e["payload"].get("detail"), e["event_type"], e["schema_version"], | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | e["payload"].get("RETIRED_BY"), e["payload"].get("detail"), e["event_type"], e["schema_version"], | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | e["payload"].get("XXretired_byXX"), e["payload"].get("detail"), e["event_type"], e["schema_version"], | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | e["payload"].get("retired_by"), None, e["event_type"], e["schema_version"], | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | e["payload"].get("retired_by"), e["payload"].get("DETAIL"), e["event_type"], e["schema_version"], | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | e["payload"].get("retired_by"), e["payload"].get("XXdetailXX"), e["event_type"], e["schema_version"], | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | e["payload"].get("retired_by"), e["payload"].get("detail"), None, e["schema_version"], | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | e["payload"].get("retired_by"), e["payload"].get("detail"), e["event_type"], None, | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | e["payload"].get("retired_by"), e["payload"].get(None), e["event_type"], e["schema_version"], | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | e["payload"].get(None), e["payload"].get("detail"), e["event_type"], e["schema_version"], | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | None, RETIRED_BY_ADAPTER, RETIRED_BY_OWNER, RETIRED_ID, path + SET_ASIDE_SUFFIX)) | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | RETIRED_SESSION_OVER, None, RETIRED_BY_OWNER, RETIRED_ID, path + SET_ASIDE_SUFFIX)) | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | RETIRED_SESSION_OVER, RETIRED_BY_ADAPTER, None, RETIRED_ID, path + SET_ASIDE_SUFFIX)) | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | RETIRED_SESSION_OVER, RETIRED_BY_ADAPTER, RETIRED_BY_OWNER, None, path + SET_ASIDE_SUFFIX)) | untriaged
+adapter/ibkr/relay.py | _not_a_queued_retirement | mutmut | RETIRED_SESSION_OVER, RETIRED_BY_ADAPTER, RETIRED_BY_OWNER, RETIRED_ID, None)) | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | cid = None | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | cid = entry["payload"].get("CLIENT_ORDER_ID") | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | cid = entry["payload"].get("XXclient_order_idXX") | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | cid = entry["payload"].get(None) | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | if _is_text(None): | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | named.add(None) | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | named.add(entry["id"][len(RETIRED_ID):].rsplit(":", 1)[0]) | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | named.add(entry["id"][len(RETIRED_ID):].split(":", )[0]) | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | named.add(entry["id"][len(RETIRED_ID):].split(":", 2)[0]) | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | named.add(entry["id"][len(RETIRED_ID):].split("XX:XX", 1)[0]) | untriaged
+adapter/ibkr/relay.py | _orders_retired | mutmut | named.add(entry["id"][len(RETIRED_ID):].split(None, 1)[0]) | untriaged
+adapter/ibkr/relay.py | retire | mutmut | if not by and not by.strip() or by == RETIRED_BY_ADAPTER: | untriaged
+adapter/ibkr/relay.py | retire | mutmut | _refuse_unless_owner(user, owner, "RETIRES AN ORDER") | untriaged
+adapter/ibkr/relay.py | retire | mutmut | _refuse_unless_owner(user, owner, "XXretires an orderXX") | untriaged
+adapter/ibkr/relay.py | retire | mutmut | _refuse_unless_owner(user, owner, None) | untriaged
+adapter/ibkr/relay.py | retire | mutmut | if refusal is None and refusal["input_id"] != waiting.get("id"): | untriaged
+adapter/ibkr/relay.py | retire | mutmut | today or _session_today(), None) | untriaged
+adapter/ibkr/relay.py | retire | mutmut | today or _session_today(), waiting.get("ID")) | untriaged
+adapter/ibkr/relay.py | retire | mutmut | today or _session_today(), waiting.get("XXidXX")) | untriaged
+adapter/ibkr/relay.py | retire | mutmut | today or _session_today(), waiting.get(None)) | untriaged
+adapter/ibkr/relay.py | _yesterdays_session | mutmut | if today < date.min + timedelta(days=3): | untriaged
+adapter/ibkr/relay.py | _yesterdays_session | mutmut | if today <= date.min + timedelta(days=4): | untriaged
+adapter/ibkr/relay.py | _session_date | mutmut | at = datetime.fromisoformat(text.replace("XXZXX", "+00:00")) | equivalent: Python 3.11 and later read a trailing Z in fromisoformat themselves, so the replacement changes nothing on the 3.12 the adapter runs
+adapter/ibkr/relay.py | _session_date | mutmut | at = datetime.fromisoformat(text.replace("z", "+00:00")) | equivalent: Python 3.11 and later read a trailing Z in fromisoformat themselves, so the replacement changes nothing on the 3.12 the adapter runs
+adapter/ibkr/sender.py | validate | mutmut | if not isinstance(request.limit_price, Decimal) or not request.limit_price.is_finite() and request.limit_price <= 0: | untriaged
+adapter/ibkr/sender.py | validate | mutmut | or request.limit_price < 0: | untriaged
+adapter/ibkr/sender.py | validate | mutmut | or request.limit_price <= 1: | untriaged
+adapter/ibkr/sender.py | DryRunSender.check | mutmut | validate(None) | untriaged
+adapter/ibkr/sender.py | DryRunSender.send | mutmut | record = DryRunRecord(request=request, send=None) | untriaged
+adapter/ibkr/sender.py | PaperSender._check_shape | mutmut | if not isinstance(request.symbol, str) and not request.symbol: | untriaged
+adapter/ibkr/sender.py | PaperSender._check_shape | mutmut | if not isinstance(request.con_id, int) or isinstance(request.con_id, bool) or request.con_id <= 1: | untriaged
+adapter/ibkr/sender.py | check_order_shape | mutmut | if not isinstance(quantity, Decimal) or not quantity.is_finite() or quantity <= 1: | untriaged
+adapter/ibkr/sender.py | check_order_shape | mutmut | units(quantity, scale, "ORDER QUANTITY") | untriaged
+adapter/ibkr/sender.py | check_order_shape | mutmut | units(quantity, scale, "XXorder quantityXX") | untriaged
+adapter/ibkr/sender.py | check_order_shape | mutmut | units(quantity, scale, ) | untriaged
+adapter/ibkr/sender.py | check_order_shape | mutmut | units(quantity, scale, None) | untriaged
+adapter/ibkr/sender.py | check_order_shape | mutmut | if not isinstance(order.lmtPrice, float) or not math.isfinite(order.lmtPrice) or order.lmtPrice <= 1: | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | or not 0 < recorded["con_id"] < (1 << 63) - 1 | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | or not 0 < recorded["con_id"] <= (1 << 63) + 1 | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | or not 0 < recorded["con_id"] <= (1 << 63) - 2 | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | or not 0 < recorded["con_id"] <= (1 << 64) - 1 | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | or not 0 < recorded["con_id"] <= (2 << 63) - 1 | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | or not 1 < recorded["con_id"] <= (1 << 63) - 1 | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | if not isinstance(quantity, int) and isinstance(quantity, bool) or quantity <= 0: | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | limit = to_decimal(order.get("limit_price"), "LIMIT_PRICE") | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | limit = to_decimal(order.get("limit_price"), "XXlimit_priceXX") | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | limit = to_decimal(order.get("limit_price"), None) | untriaged
+adapter/ibkr/sender.py | release_to_request | mutmut | if limit <= 1: | untriaged
+adapter/ibkr/sender.py | _is_fraction | mutmut | if isinstance(value, bool) and not isinstance(value, (int, float, Decimal)): | untriaged
+adapter/ibkr/sender.py | _is_fraction | mutmut | return True | untriaged
+adapter/ibkr/sender.py | _is_fraction | mutmut | return number.is_finite() and number > 1 and number != number.to_integral_value() | untriaged
+adapter/ibkr/sender.py | _is_fraction | mutmut | return number.is_finite() and number >= 0 and number != number.to_integral_value() | untriaged

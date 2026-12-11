@@ -50,7 +50,7 @@ func decodeInstrumentSymbolChanged(t *testing.T, envelope event.Envelope) event.
 var symbolChangeAt = day(56).Add(12 * time.Hour)
 
 // TestASymbolChangeCarriesTheCampaignAcrossMidCampaign is the headline
-// reducer-seam case (issue #38's "a symbol change mid-Campaign"). AAPL opens
+// reducer-seam case (the acceptance criterion's "a symbol change mid-Campaign"). AAPL opens
 // a Campaign, is renamed to AAPL2 before the next Session, and an Add and
 // the eventual exit both happen under the new id. The Campaign's identity
 // (CampaignID), its frozen N and Unit size, and its whole life are

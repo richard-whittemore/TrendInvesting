@@ -188,7 +188,7 @@ func TestDiffReportsAFieldPresentOnOneSideOnly(t *testing.T) {
 
 // TestDiffReportsWhereTheShorterStreamEnds is the ticket's third required
 // case, both directions: got longer than want, and want longer than got.
-// Divergence already models this with a nil Want or Got (#20); this test
+// Divergence already models this with a nil Want or Got; this test
 // asserts Report reuses that rather than attempting a field diff on it.
 func TestDiffReportsWhereTheShorterStreamEnds(t *testing.T) {
 	t.Parallel()

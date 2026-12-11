@@ -10,7 +10,7 @@ Run the complete local quality gate before opening a pull request:
 make check
 ```
 
-That command verifies module integrity, formatting, `go vet`, Staticcheck, race-enabled tests, the coverage threshold, known vulnerabilities, and compilation. The same command runs in GitHub Actions.
+That command verifies module integrity, formatting, `go vet`, Staticcheck, golangci-lint, the source-comment standard (no ticket or PR numbers in comments), race-enabled tests, the coverage threshold, known vulnerabilities, compilation, ruff over the adapters' Python, and the Python suites. The same command runs in GitHub Actions. The first run downloads the pinned ruff into `~/.cache/trendinvesting/` (`docs/development.md`, "Python lint").
 
 ## Changes
 

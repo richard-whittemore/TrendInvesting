@@ -141,8 +141,14 @@ where the late end of the abandoned list would complete the new one: the
 link is dropped (Connection.drop; after Gateway's restoration or
 restore_timeout if it had lost IBKR's servers), and the snapshot waits
 until it is back and reconciled. The order due is held the same way when
-the link went part-way through the relay's open-order read; a read that
-times out with the link up stops the adapter (BrokerOrdersIncomplete).
+the link went part-way through the relay's open-order read. A relay read
+that does not end within request_timeout with the link up is a cut-off too
+(_order_due_cut_off): the order due is held, the link is reconciled again
+(made again first if the open-order list was the one not ended) and the
+input is asked for again, so the order is sent only after a complete read;
+such cut-offs share the RECONCILE_CUTOFFS budget of ADR 0025 point 5. The
+start's ask for an input a stop left awaiting its reply is held the same
+way (_hold).
 Each snapshot's cutoff is logged: the last report recorded before it.
 
 The outbox goes oldest first, but a broker report recorded behind a stream
@@ -184,7 +190,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
 from relay import (LOG_INPUT, OUTBOX_SUFFIX, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
-                   Relay, ReleasedContracts, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
+                   FollowedEngineLog, Relay, ReleasedContracts, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, OrderReportJournal
 from quantities import quantity_scale
@@ -236,8 +242,9 @@ SNAPSHOT_RETRY_WAITS = (5.0, 15.0, 30.0)
 BROKER_SNAPSHOT_ATTEMPTS = len(SNAPSHOT_RETRY_WAITS) + 1
 # How many reconciles in a row may be cut off (the link dropped during them:
 # the open orders never quiet, a close; or IBKR's open orders or executions
-# not ended within request_timeout on a link that stays up) before the
-# adapter stops for a person: a Gateway that keeps the socket up while its
+# not ended within request_timeout on a link that stays up, in a reconcile
+# or in the relay's read for an order due) before the adapter stops for a
+# person: a Gateway that keeps the socket up while its
 # stream never pauses, or never ends a list, would otherwise drop, reconnect
 # or read again without end, sending nothing and telling no one (fail closed
 # and tell a person, AGENTS.md; ADR 0025 point 5).
@@ -522,6 +529,13 @@ class _AskedOnItsOwnThread:
         return outcome["reply"]
 
 
+# Why the send loop read the engine's log whole again (engine_log.Appended's restarted).
+_WHY_WHOLE = {"unread": "the read before it was refused, so nothing of it is kept",
+              "file": "it is another file than the one read before",
+              "shorter": "it is shorter than the part read before",
+              "bytes": "its earlier bytes are not the ones read before"}
+
+
 class AdapterLoop:
     """One engine's adapter: config's account on IB Gateway through api, and the engine through engine_connect.
 
@@ -551,6 +565,10 @@ class AdapterLoop:
         self._engine_connect = engine_connect
         self._pending_path = pending_path
         self._engine_log_path = engine_log_path
+        # The send loop's reading of the engine's log, parsing only what was
+        # appended since its last input (relay.FollowedEngineLog).
+        self._followed_log = FollowedEngineLog(engine_log_path)
+        self._followed_once = False
         self._now = now
         # One clock drives the session's date too: from now at each use, so a run crossing New York's midnight
         # dates its next order by the new day.
@@ -584,9 +602,14 @@ class AdapterLoop:
         # How many reads in a row of that reconciliation left positions or
         # cash unread (_send_reconciliation).
         self._reconciliation_unread = 0
-        # How many reconciles in a row the link was dropped during, since it
-        # was last reconciled (reconcile, RECONCILE_CUTOFFS).
+        # How many reconciles (or relay reads for an order due) in a row were
+        # cut off, since the last complete one (reconcile, RECONCILE_CUTOFFS).
         self._reconcile_cutoffs = 0
+        # How many relay reads for an order due in a row were cut off since
+        # the last complete one: a reconcile completed between them does not
+        # end the run of cut-offs, since the order due is still unread
+        # (_order_due_cut_off).
+        self._order_due_cutoffs = 0
         # The close whose batch last logged that it waits for the executions proof (_awaits_proof).
         self._proof_waited = None
         # Set by _morning_proof when the proof failed in a way a later firing of the Flex reader can clear,
@@ -616,7 +639,7 @@ class AdapterLoop:
         # journal reads its held file only while that lock is held.
         recorded_contracts = ReleasedContracts(self._engine_log_path)
         self.relay = Relay(lambda: _AskedOnItsOwnThread(self._engine_connect(), self._await_engine), sender,
-                           self.pending, lambda: collect_broker_orders(self.conn),
+                           self.pending, self._order_due_read,
                            lambda order, session: release_to_request(order, cfg.mode, cfg.con_ids, session,
                                                                      recorded_contracts=recorded_contracts),
                            today=self._today, settled=lambda envelope: self.outbox.strike(envelope["id"]),
@@ -661,7 +684,13 @@ class AdapterLoop:
                 self.reconcile()
             else:
                 self.conn.pump(self._poll)
-        self._settle_waiting()
+        # The input a stop left awaiting its reply is held as a step holds
+        # one (_hold): a read for its order cut off leaves the link to be
+        # reconciled by the first step, never the adapter stopped.
+        try:
+            self._settle_waiting()
+        except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
+            self._hold(err)
 
     def _gateway_problem(self):
         """Why IB Gateway's clock is not known to be New York's now ("" when it is): its latest check
@@ -779,6 +808,7 @@ class AdapterLoop:
             raise err
         log.info("ibkr reconcile deferred through nightly restart: %s", err)
         self._reconcile_cutoffs = 0
+        self._order_due_cutoffs = 0
         self._reconciliation_unread = 0
 
     def reconcile(self):
@@ -936,7 +966,9 @@ class AdapterLoop:
                 "client, or one no run of this engine released) and reconcile the account before starting again "
                 "(docs/manual/paper-trading.md)".format(len(unexplained), "; ".join(unexplained)))
         self.conn.mark_reconciled()
-        self._reconcile_cutoffs = 0
+        # The relay's reads for an order due still cut off stay counted: the
+        # order due is unread until one of them completes (_order_due_read).
+        self._reconcile_cutoffs = self._order_due_cutoffs
         log.info("ibkr reconciled client_id=%d positions=%d open_orders=%d executions=%d", self.config.client_id,
                  len(reading.positions), len(broker.open_orders), len(broker.executions))
         # The start-of-run and reconnect reconciliation (ADR 0025 point 5,
@@ -1975,8 +2007,16 @@ class AdapterLoop:
                         self.delivery.dropped(batch_run)
                     self.outbox.strike_all(batch)
                     continue
-                engine_log = read_engine_log(self._engine_log_path)
-                committed = {i.id: i for i in engine_log.inputs}.get(entry["id"])
+                engine_log = self._read_followed_log()
+                committed = None
+                if self._followed_log.holds(entry["id"]):
+                    # Its content is checked against the log read whole: the
+                    # followed reading keeps no payload.
+                    committed = {i.id: i for i in read_engine_log(self._engine_log_path).inputs}.get(entry["id"])
+                    if committed is None:
+                        # The log changed between the two reads: nothing is
+                        # sent on either; it is read again.
+                        continue
                 if committed is not None:
                     if (committed.event_type, committed.schema_version, committed.payload) != (
                             entry["event_type"], entry["schema_version"], entry["payload"]):
@@ -2004,25 +2044,73 @@ class AdapterLoop:
                     return
                 # Recorded before it is first sent, so a restart tells this
                 # run's input from an earlier run's.
-                self.pending.record_run(entry["id"], run_identity(self._engine_log_path),
+                self.pending.record_run(entry["id"], self._followed_log.identity(),
                                         os.path.basename(self._engine_log_path))
                 self._exchange(self._envelope(entry, engine_log))
-        except (NotReconciled, NotConnected) as err:
-            # The link went while an order was due: the input stays on disk
-            # and is asked for again once the link is back and reconciled.
-            log.info("ibkr input held until the link is reconciled: %s", err)
-        except BrokerOrdersIncomplete as err:
-            if "connection" not in err.missing:
-                raise
-            # The link went while IBKR's orders were read for an order due:
-            # nothing was marked or sent, so the input is held as above.
-            log.info("ibkr input held until the link is reconciled: %s", err)
-            if "open-orders" in err.missing:
-                # IBKR's open-order list carries no request ID, and Gateway
-                # restores a link it lost IBKR's servers on as the same
-                # socket, where the abandoned list's late end would complete
-                # the next read: the link is made again (see the module).
-                self.conn.drop("untagged-read-interrupted")
+        except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
+            self._hold(err)
+
+    def _read_followed_log(self):
+        """The engine's log as the send loop reads it before each input (relay.FollowedEngineLog), saying why when a
+        log read before is read whole again."""
+        reading = self._followed_log.read()
+        if reading.restarted and self._followed_once:
+            log.info("ibkr engine log %s read whole again: %s", self._engine_log_path,
+                     _WHY_WHOLE.get(reading.restarted, reading.restarted))
+        self._followed_once = True
+        return reading
+
+    def _hold(self, err):
+        """Hold the input due when the link went, or a read for its order was cut off (err); nothing was sent.
+
+        The input stays on disk awaiting its reply and is asked for again
+        (_settle_waiting) once the link is back and reconciled, whether it
+        was being sent by a step or by the start (ADR 0025 point 5).
+        """
+        if isinstance(err, BrokerOrdersIncomplete) and "connection" not in err.missing:
+            self._order_due_cut_off(err)
+            return
+        # The link went while an order was due, or while IBKR's orders were
+        # read for it: nothing was marked or sent.
+        log.info("ibkr input held until the link is reconciled: %s", err)
+        if isinstance(err, BrokerOrdersIncomplete) and "open-orders" in err.missing:
+            # IBKR's open-order list carries no request ID, and Gateway
+            # restores a link it lost IBKR's servers on as the same
+            # socket, where the abandoned list's late end would complete
+            # the next read: the link is made again (see the module).
+            self.conn.drop("untagged-read-interrupted")
+
+    def _order_due_read(self):
+        """The relay's read of IBKR's open orders and executions for an order due; a complete one ends any run of cut-offs."""
+        broker = collect_broker_orders(self.conn)
+        self._order_due_cutoffs = 0
+        self._reconcile_cutoffs = 0
+        return broker
+
+    def _order_due_cut_off(self, err):
+        """After the relay's read for an order due did not end within request_timeout with the link up (err).
+
+        Nothing was marked or sent, and the input stays awaiting its reply
+        on disk, so it is asked for again (_settle_waiting) only once the
+        link is reconciled again from fresh reads: no order is sent on an
+        incomplete read (ADR 0025 point 5: matched in full before anything
+        is sent; ADR 0019: a list not read in full is unread). The cut-off
+        counts against RECONCILE_CUTOFFS with the reconciles after it, and
+        stays counted until a read for the order due completes, so a
+        Gateway that never ends that read stops the adapter for a person
+        (ReconcileIncomplete; fail closed and tell a person, AGENTS.md).
+        An unended open-order list carries no request ID, so the link is
+        made again first (_read_again_unended). Inside the nightly restart
+        window the read waits through it at once, as a reconcile's does.
+        """
+        log.info("ibkr input held until the link is reconciled: %s", err)
+        if self.conn.in_nightly_restart():
+            self._wait_for_nightly_reconcile(err)
+            return
+        self.conn.require_reconciliation()
+        self._order_due_cutoffs += 1
+        self._reconcile_cutoffs += 1
+        self._read_again_unended(err)
 
     def _settled(self, entry_id, answered):
         """Tell the delivery an outbox entry is settled: answered by the engine, or struck off as committed."""

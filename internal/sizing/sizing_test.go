@@ -23,7 +23,7 @@ import (
 //	   0.0141 x 42,000        592.2
 //
 // Faith truncates; 16.88 becomes 16, never 17. N = 0.0141 on that date is
-// the value #8 pinned from the same table, so this golden is continuous with
+// the value pinned from the same table, so this golden is continuous with
 // the one before it: the N test proves the input, this test proves the
 // arithmetic that turns it into a position.
 func TestUnitQuantityHeatingOilGolden(t *testing.T) {
@@ -949,7 +949,7 @@ func TestSizeUnitGridInvariants(t *testing.T) {
 }
 
 // TestDrawdownSteppedNotionalFaithsLadder is the direct, in-package test for
-// #16's shared derivation: internal/strategy.NotionalAccount.Observe and
+// the shared derivation: internal/strategy.NotionalAccount.Observe and
 // event.DrawdownStepAppliedPayload.Validate both call this function so a
 // Drawdown Step's before/after figures are computed identically by producer
 // and validator (see the function's own doc comment). Faith's ladder (The
@@ -1017,12 +1017,12 @@ func TestDrawdownSteppedNotionalIsRepresentableForEveryFiniteAccount(t *testing.
 	}
 }
 
-// TestCashMovementScaledFigureDepositExample is #17's hand-derived deposit
+// TestCashMovementScaledFigureDepositExample is the hand-derived deposit
 // fixture: after one Drawdown Step at equity 890,000 (yearly starting figure
 // S 1,000,000, measurement base B 900,000, Notional Account A 800,000), a
 // deposit of 200,000 scales every figure by (890,000+200,000)/890,000. The
 // expected values are pinned by math.Float64bits, found by running the
-// computation once (the same discipline #16's asymptote test and #10's
+// computation once (the same discipline the asymptote test and the
 // truncation-boundary test use for a figure not practical to hand-derive to
 // the last bit), not re-derived from sizing.CashMovementScaledFigure itself
 // — that would make the assertion tautological.

@@ -8,7 +8,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/sizing"
 )
 
-// TestProtectiveStopLevelCrudeGolden is #12's required golden: Faith's own
+// TestProtectiveStopLevelCrudeGolden is a required golden: Faith's own
 // worked single-Unit Crude example, transcribed rather than invented
 // (AGENTS.md rule 1).
 //
@@ -24,7 +24,7 @@ import (
 // not the nearest float64 to the decimal 25.90 — they happen to be the same
 // float64 here, but the fixture must not depend on that coincidence, which is
 // why exact bit equality is asserted against the run-time derivation, not the
-// literal). This is the same discipline #10 recorded for the fixed-risk-at-stop
+// literal). This is the same discipline recorded for the fixed-risk-at-stop
 // proposal fixture after its first draft silently tested constant folding
 // instead of the producer's arithmetic.
 func TestProtectiveStopLevelCrudeGolden(t *testing.T) {
@@ -227,7 +227,7 @@ func TestProtectiveStopLevelFailsClosed(t *testing.T) {
 			// A stop multiple wide enough against a large N puts the derived
 			// level at or below zero: a long equity cannot be stopped out
 			// there, so the Unit would in fact risk the whole position. The
-			// same rule #10's DeclineReasonStopIntentNotPositive encodes for
+			// same rule DeclineReasonStopIntentNotPositive encodes for
 			// the proposal's stop intent.
 			name:         "derived level at or below zero",
 			entryPrice:   100,
@@ -291,7 +291,7 @@ func TestProtectiveStopLevelDirectionLongMatchesTheEventContract(t *testing.T) {
 // rounded once at the end, which can differ in the last bit from the
 // IDENTICAL expression evaluated at run time in float64 (the same
 // constant-folding-vs-runtime-float64 discipline
-// TestProtectiveStopLevelCrudeGolden's own doc comment states, and #10's
+// TestProtectiveStopLevelCrudeGolden's own doc comment states, and the
 // original finding). Declaring these as package-level variables forces
 // every arithmetic expression built from them to run at float64 runtime
 // precision, matching the production code's own arithmetic exactly.
@@ -499,10 +499,10 @@ func TestRaisedStopHandComputedCases(t *testing.T) {
 	}
 }
 
-// --- #78: one predicate for "is this Protective Stop valid" -------------
+// --- one predicate for "is this Protective Stop valid" -------------
 
 // TestValidStopLevel is the table test the predicate's own doc comment
-// promises: the conditional rule #15 introduced (initial strictly below
+// promises: the conditional rule (initial strictly below
 // entry, raised at or above accepted), plus the fail-closed cases every
 // sizing entry point shares.
 func TestValidStopLevel(t *testing.T) {
