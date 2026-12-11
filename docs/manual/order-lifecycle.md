@@ -123,13 +123,15 @@ order handed to IBKR after the close would work the next session on this
 session's limit. The usual case is an IRA rebalance whose last sell ends by
 IBKR's end-of-day cancel: that report reaches the engine after the close,
 and the buys it plans are retired, never sent late. That holds however late
-the report is first recorded: an order report (a fill or a lifecycle
-report) whose event falls on a trading day dates the orders it releases by
-that day, not by the day the adapter recorded it, so a cancel at Tuesday's
-close first recorded after midnight, Friday's recorded on Saturday, or one
-recorded on a holiday releases buys whose session is already over, and they
-are retired, never sent the next morning on stale limits (your decision of
-2026-12-05; ADR 0026, amended 2026-12-11). A morning release for a
+the report reaches the adapter: an order report (a fill, or a cancel or
+refusal) dates the orders it releases by the session of the order it
+reports on, read from the engine's durable log, never by when the adapter
+received it. So a cancel of Tuesday's sell first received after midnight,
+Friday's received on Saturday, or one received on a holiday releases buys
+whose session is already over, and they are retired, never sent the next
+morning on stale limits. If the adapter cannot find that order's session
+in the log, it sends nothing and stops for you (your decision of
+2026-12-05; ADR 0026, amended 2026-12-05, note of 2026-12-11). A morning release for a
 weekend or a holiday, as Boost's next-morning decision can be, has no
 regular hours to have ended and goes out as before (your decision of
 2026-12-05; ADR 0026, amended 2026-12-05). The adapter now
@@ -194,8 +196,9 @@ incident reach a person; an order IBKR never acknowledged is one.
 - The owner's decision of 2026-12-05 (ADR 0026 and ADR 0019, amended
   2026-12-05): an order goes out only within its session's regular hours;
   one reaching the sender at or after the close is retired as session over.
-  An order report on a trading day dates its releases by that day however
-  late it is recorded (ADR 0026, amended 2026-12-11).
+  An order report dates its releases by the session of the order it
+  reports on, however late it arrives (ADR 0026, amended 2026-12-05, note
+  of 2026-12-11).
 - The owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
   2026-10-22): an order whose session is over is retired by the adapter and
   reported as a routine notice; one IBKR can never accept stops the adapter
@@ -242,14 +245,19 @@ incident reach a person; an order IBKR never acknowledged is one.
   the close is sent; a morning release, a weekend's or a holiday's included,
   is unaffected.
 - `adapter/ibkr`, `test_relay.py`'s
-  `test_buys_a_cancel_recorded_after_midnight_releases_are_retired`, its
-  Saturday, holiday and next-morning-fill companions,
-  `test_a_report_in_its_own_session_releases_buys_that_are_sent`,
-  `test_a_morning_close_delivery_recorded_the_next_day_is_sent_as_before` and
-  `test_an_order_reports_send_is_dated_by_its_events_session`: an order
-  report's releases are dated by its event's trading day, so ones recorded
-  after that session are retired; a close delivered the next morning is
-  unaffected.
+  `test_buys_a_cancel_first_received_after_midnight_releases_are_retired`,
+  its Saturday, holiday and next-morning-fill companions,
+  `test_buys_a_cancel_in_its_orders_session_releases_are_sent`,
+  `test_a_report_ending_an_order_the_log_does_not_hold_sends_nothing`,
+  `test_a_morning_close_delivery_recorded_the_next_day_is_sent_as_before`,
+  `test_an_order_reports_send_is_dated_by_the_session_of_the_order_it_ends`,
+  `test_released_sessions_follow_a_chain_of_reports` and
+  `test_a_resend_of_an_order_a_report_released_is_dated_by_the_order_it_ends`,
+  and `test_loop.py`'s `test_the_relay_dates_a_reports_releases_by_the_engines_log`:
+  an order report's releases are dated by the session of the order it
+  reports on, so ones received after that session are retired, one whose
+  session cannot be found is never sent, and a close delivered the next
+  morning is unaffected.
 - `internal/report`, `TestARetiredOrderIsARoutineNoticeNeverAPage`: a
   retired order gets one routine notice and is never paged as
   unacknowledged; a retirement the engine refuses retires nothing; a report

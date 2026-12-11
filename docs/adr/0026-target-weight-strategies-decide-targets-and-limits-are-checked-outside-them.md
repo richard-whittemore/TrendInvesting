@@ -1881,25 +1881,29 @@ out, to work the next session.
   between check and send, and both accounts release at about 06:05 New
   York, hours before any close.
 
-### Note (2026-12-11): a late-recorded order report is judged by its event's session
+### Note (2026-12-11): an order report's releases are dated by the order it ends
 
 To "The residual" above, which left a wider gap than the seconds between
 check and send. The check judges the session an order is dated by, and an
 input's date was its recorded New York date (`docs/manual/paper-trading.md`,
-"A paper day"). An order report first recorded after midnight New York, at
-a weekend or on a holiday, was therefore dated by the new day: the buys an
-IRA rebalance's end-of-day cancel released were still sent, a day late, on
-the stale limits this amendment exists to stop. The IBKR adapter now dates
-the orders an order report releases (an `execution.fill` or
-`execution.order.lifecycle` input) by the New York date of the report's
-event when that date is an NYSE trading day, however late the report is
-first recorded (`adapter/ibkr/relay.py`, `_order_session`). Such an order
-reaching the sender on a later day, or at or after that session's close, is
-retired as session over by the same path. A date the shared calendar does
-not cover is taken as a trading day (fail closed: an order is never dated
-later than its event). A report whose event falls on a day with no session,
-and every other input (a close delivered the next morning, a reading), keep
-the recording rule, so Boost's morning releases are unchanged. The same
-date governs the owner's `--resend` (`relay.py resolve`), as it always has.
-Nothing in the engine changes, and the target-weight rules version does not
-move.
+"A paper day"). A lifecycle report's event time is the adapter's receipt
+time, so an end-of-day cancel first received after midnight New York, at a
+weekend or on a holiday (the adapter or the Gateway down from before the
+close) was dated by the new day, or by the next weekday, and the buys an
+IRA rebalance released on it were sent a day late, on the stale limits this
+amendment exists to stop. The IBKR adapter now dates the orders an order
+report releases (an `execution.fill`, or an `execution.order.lifecycle`
+input cancelling or refusing an order) by the session the order it reports
+on was released for, read from the run's durable log, a release by an
+earlier report being dated the same way (`adapter/ibkr/relay.py`,
+`ReleasedSessions` and `_order_session`), never by the report's own times.
+Such an order reaching the sender on a later day, or at or after that
+session's close, is retired as session over by the same path. If that
+session cannot be found (the log holds no such release, or its input's
+times cannot be read), the order has no session and is never sent: the
+adapter stops for a person (fail closed). Every other input (a close
+delivered the next morning, a reading) keeps the recording rule, so Boost's
+morning releases are unchanged. The owner's `relay.py resolve --resend` of
+an order a report released needs the run's durable log (`--journal`) to
+date it the same way, and is refused without it. Nothing in the engine
+changes, and the target-weight rules version does not move.

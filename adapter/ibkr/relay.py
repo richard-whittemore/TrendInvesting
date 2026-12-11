@@ -1228,7 +1228,10 @@ class Relay:
     its outbox there), so a stop between the two leaves the input awaiting
     its reply, never an outbox entry no input awaiting a reply accounts
     for. today returns the session's date (New York), against which a resend permission is
-    checked. Each relay takes its own exclusive lock on the pending file at
+    checked. released_session (ReleasedSessions on the engine's durable log)
+    dates the orders an order report releases by the session of the order
+    it ends (_order_session); without it they have no session and are
+    never sent. Each relay takes its own exclusive lock on the pending file at
     construction and holds it until close (PendingInUse if another relay or
     resolve has it, in this process or another); once closed it raises
     PendingInUse rather than edit the record or send. close_timeout (a finite
@@ -1239,7 +1242,7 @@ class Relay:
     """
 
     def __init__(self, connect, sender, pending, broker_orders, to_request, reconnects=1, today=None,
-                 close_timeout=CLOSE_TIMEOUT, settled=None, now=None):
+                 close_timeout=CLOSE_TIMEOUT, settled=None, now=None, released_session=None):
         _positive_seconds("close_timeout", close_timeout)
         if not callable(getattr(sender, "check", None)) or not callable(getattr(sender, "send", None)):
             raise TypeError("the relay's sender must have check and send: it asks check before every mark")
@@ -1253,6 +1256,7 @@ class Relay:
         self._pending = pending
         self._broker_orders = broker_orders
         self._to_request = to_request
+        self._released_session = released_session
         self._reconnects = reconnects
         self._settled = settled
         self._engine = None
@@ -1384,7 +1388,7 @@ class Relay:
             # cannot be built, or that the sender would refuse, never reaches
             # the sender's send, so it leaves no mark to stop a restart.
             try:
-                request = self._to_request(order, _order_session(envelope))
+                request = self._to_request(order, _order_session(envelope, self._released_session))
                 self._sender.check(request)
             except SessionOver as err:
                 # Its session is over, so it is never sent: retired here,
@@ -1485,7 +1489,7 @@ def released_orders(reply):
             yield decision["payload"]
 
 
-def resolve(pending, client_order_id, decision, reason, today=None):
+def resolve(pending, client_order_id, decision, reason, today=None, engine_log_path=None):
     """Settle a stopped hand-over: mark it sent, allow it to be sent again in today's session only, or never sent.
 
     not-handed-over settles, as never sent, an order the record marks
@@ -1514,9 +1518,12 @@ def resolve(pending, client_order_id, decision, reason, today=None):
     the order sent: the owner found it at IBKR after allowing it. The order's
     session is _order_session(input), exactly as on exchange: the recorded
     New York date if no later than the first weekday after the event's New
-    York date, otherwise the event's date, and an order report's trading
-    day whenever it is recorded (docs/manual/paper-trading.md, "A paper
-    day"). Either time missing or unreadable refuses the resend.
+    York date, otherwise the event's date (docs/manual/paper-trading.md,
+    "A paper day"); for an input that is an order report ending or filling
+    an order, the session that order was released for, read from the
+    engine's durable log at engine_log_path (ReleasedSessions), and with
+    no engine_log_path the resend is refused. Either time missing or
+    unreadable refuses the resend.
     A resend is recorded as a permission dated today, which the relay acts
     on only on that date. Each decision is
     kept with its UTC time and the session date it was judged against.
@@ -1530,12 +1537,12 @@ def resolve(pending, client_order_id, decision, reason, today=None):
     if held is None:
         raise ResolveRefused("the adapter holds the pending file {}; stop it first".format(pending.path))
     try:
-        _resolve(pending, client_order_id, decision, reason, today or _session_today())
+        _resolve(pending, client_order_id, decision, reason, today or _session_today(), engine_log_path)
     finally:
         os.close(held)
 
 
-def _resolve(pending, client_order_id, decision, reason, today):
+def _resolve(pending, client_order_id, decision, reason, today, engine_log_path=None):
     marks = pending.handovers()
     # Kept with the input awaiting its reply, so a settlement of its run
     # reads which input's order each decision is on (settle_ended_run).
@@ -1620,7 +1627,12 @@ def _resolve(pending, client_order_id, decision, reason, today):
         raise ResolveRefused("order {} is already allowed to be sent again ({!r}); only --sent is accepted, to "
                              "withdraw that permission if IBKR shows the order".format(client_order_id, mark))
     if decision == DECIDE_RESEND:
-        committed = _order_session(pending.load())
+        awaiting = pending.load()
+        if _reported_order(awaiting) is not None and engine_log_path is None:
+            raise ResolveRefused(
+                "order {} was released by an order report, whose orders are dated by the session of the order it "
+                "ends: give the engine's durable log with --journal ENGINE_LOG to resend it".format(client_order_id))
+        committed = _order_session(awaiting, ReleasedSessions(engine_log_path) if engine_log_path else None)
         if committed != today:
             raise ResolveRefused(
                 "order {} was not committed in today's session ({}; committed {}): an order from an earlier "
@@ -3323,43 +3335,92 @@ def _ends(envelope, client_order_id):
             and payload.get("client_order_id") == client_order_id and payload.get("status") in LIFECYCLE_TERMINAL)
 
 
-def _order_session(envelope):
+def _order_session(envelope, released_session=None):
     """Date sends and resends alike (docs/manual/paper-trading.md, "A paper day").
+
+    An order report that ends or fills an order (a fill, or a lifecycle
+    report cancelling or refusing it) dates the orders it releases by the
+    session that order was released for, released_session(client order ID)
+    (ReleasedSessions), never by the report's own times: a lifecycle
+    report's event time is the adapter's receipt time, so a cancel at a
+    session's close first received after midnight, at a weekend or on a
+    holiday would otherwise date buys a day late, on stale limits (ADR
+    0026, amended 2026-12-05, note of 2026-12-11). With no released_session,
+    or none known for that order, it has no session (fail closed: the
+    sender never takes it). Every other input is dated as follows.
 
     Use the recorded New York date only on or before the first weekday
     (Mon-Fri) after the event's New York date; otherwise use the event's
     date so the sender refuses a stale order. This is weekdays only, not
     an exchange calendar. Both times must be readable; never guess a date.
 
-    An order report (a fill or a lifecycle report) whose event falls on an
-    NYSE trading day is dated by that day whenever it is recorded, so the
-    orders it releases are judged by the session its event belongs to: a
-    cancel at that session's close first recorded after midnight, at a
-    weekend or on a holiday releases orders whose session is over, never
-    ones sent a day late on stale limits (ADR 0026, amended 2026-12-11).
-    A day the calendar cannot place is taken as the event's own (fail
-    closed: never later). A report on a day with no session keeps the
-    recording rule above.
     """
+    ended = _reported_order(envelope)
+    if ended is not None:
+        return released_session(ended) if released_session is not None and _is_text(ended) else None
     event = _session_date(envelope)
     recorded = _session_date({"event_time": (envelope or {}).get("recorded_at")})
     if event is None or recorded is None:
         return None
-    if (envelope or {}).get("type") in (FILL_TYPE, LIFECYCLE_TYPE) and _is_trading_day(event):
-        return event
     following = event + timedelta(days=1)
     while following.weekday() >= 5:
         following += timedelta(days=1)
     return recorded if recorded <= following else event
 
 
-def _is_trading_day(day):
-    """Whether day is an NYSE session by the calendar the data job shares; a year it does not cover counts as one."""
-    calendar = marketdata_module("nyse_calendar")
-    try:
-        return calendar.is_trading_day(day)
-    except calendar.OutOfRange:
-        return True
+def _reported_order(envelope):
+    """The client order ID a fill or a terminal lifecycle input reports on (False when it names none), else None."""
+    if not isinstance(envelope, dict):
+        return None
+    payload = envelope.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    if envelope.get("type") == FILL_TYPE or (envelope.get("type") == LIFECYCLE_TYPE
+                                             and payload.get("status") in LIFECYCLE_TERMINAL):
+        return payload.get("client_order_id") or False
+    return None
+
+
+class ReleasedSessions:
+    """The session each order a committed decision in the engine's durable log released to be sent was dated by.
+
+    Called with a client order ID, it returns that session, or None when
+    the log holds no such release or its session cannot be read. Each
+    release is dated by its input exactly as the relay dated it
+    (_order_session), a report's by the order it ends, found earlier in the
+    same log. Read by the shared committed-log reader, refreshed only when
+    the file changes; a log that cannot be read raises ResolveRefused (fail
+    closed, AGENTS.md).
+    """
+
+    def __init__(self, path):
+        self._path = path
+        self._stamp = None
+        self._sessions = {}
+
+    def __call__(self, client_order_id):
+        try:
+            stat = os.stat(self._path)
+        except OSError as e:
+            raise ResolveRefused("cannot read the engine's durable log {}: {}".format(self._path, e)) from e
+        stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if stamp != self._stamp:
+            self._sessions = _released_sessions(_committed_groups(self._path).groups)
+            self._stamp = stamp
+        return self._sessions.get(client_order_id)
+
+
+def _released_sessions(groups):
+    """{client order ID: the session its release was dated by, or None} for every release to be sent, in log order."""
+    sessions = {}
+    for group in groups:
+        source = group[0][2] if group and group[0][1] == LOG_INPUT else None
+        for _, kind, envelope in group:
+            payload = envelope.get("payload")
+            if (kind == LOG_DECISION and envelope.get("type") == RELEASED and isinstance(payload, dict)
+                    and payload.get("send") is True and _is_text(payload.get("client_order_id"))):
+                sessions.setdefault(payload["client_order_id"],
+                                    _order_session(source, sessions.get) if source is not None else None)
+    return sessions
 
 
 def _session_date(envelope):
@@ -3401,7 +3462,8 @@ def main(argv=None, today=None):
                        help="the input an earlier engine run left awaiting its reply, which the adapter stopped on at "
                             "a fresh run's start: refuse it and the orders it released unsent, never send them")
     cmd.add_argument("--journal", metavar="ENGINE_LOG",
-                     help="with --run-ended: the durable log of the engine run now running (its -log file)")
+                     help="with --run-ended or --resend: the durable log of the engine run now running (its -log "
+                          "file); --resend needs it for an order an order report released")
     cmd.add_argument("--set-aside-malformed", action="store_true",
                      help="with --run-ended: move each queued retirement the adapter could not have written into "
                           "the outbox's .set-aside file (kept, never sent), print it, and settle the input")
@@ -3494,11 +3556,11 @@ def main(argv=None, today=None):
                 print(_set_aside_notice(text, pending.path + OUTBOX_SUFFIX + SET_ASIDE_SUFFIX))
             print("input {} settled: refused for {}; nothing of it is sent".format(args.client_order_id, RUN_ENDED))
             return 0
-        if args.journal:
-            raise ResolveRefused("--journal is only for --run-ended")
+        if args.journal and args.decision != DECIDE_RESEND:
+            raise ResolveRefused("--journal is only for --run-ended or --resend")
         if args.set_aside_malformed:
             raise ResolveRefused("--set-aside-malformed is only for --run-ended")
-        resolve(pending, args.client_order_id, args.decision, args.reason, today=today)
+        resolve(pending, args.client_order_id, args.decision, args.reason, today=today, engine_log_path=args.journal)
     except (ResolveRefused, HandoverRecordInvalid, OutboxInvalid) as err:
         print("refused: {}".format(err), file=sys.stderr)
         return 1

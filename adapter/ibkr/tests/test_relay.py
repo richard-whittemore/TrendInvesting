@@ -286,7 +286,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(connect.engines[1].asked, ["session:0"], "it asks again for the same input, by its ID")
         self.assertIsNone(self.pending.load())
 
-    def recorded_session_relay(self, connect, today, now=None):
+    def recorded_session_relay(self, connect, today, now=None, **options):
         # The sender's clock reads now, by default 10 a.m. New York on today
         # (inside that session's regular hours).
         h = Harness(mode="paper", account_id="DU1234567")
@@ -296,7 +296,8 @@ class RelayTests(unittest.TestCase):
         at = now or datetime.combine(today, datetime.min.time(), relay_module.SESSION_ZONE).replace(hour=10)
         sender = PaperSender(h.conn, self.sent.append, today=lambda: today, now=lambda: at)
         return self.relay(connect, today=today, send=Sending(self.sent.append, check=sender.check),
-                          mapper=lambda order, session: release_to_request(order, "paper", {"SPY": 756733}, session))
+                          mapper=lambda order, session: release_to_request(order, "paper", {"SPY": 756733}, session),
+                          **options)
 
     def test_a_close_delivered_next_morning_sends_for_its_recorded_session(self):
         # docs/manual/paper-trading.md, "A paper day": the close's order
@@ -340,49 +341,74 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])
 
-    def assert_report_releases_retired(self, event_time, recorded_at, today, now, closed):
-        # ADR 0026, amended 2026-12-05 and 2026-12-11: the buys an order
-        # report releases are judged by the session its event belongs to,
-        # not the day it was first recorded, so a cancel recorded only after
+    def report_relay(self, connect, today, now, released_at="2026-11-24T11:05:00Z"):
+        # The engine's durable log holds the morning reading that released
+        # the sell tw-0 (recorded at released_at); the relay finds its
+        # session there (ReleasedSessions).
+        path = str(Path(self.dir.name) / "engine.jsonl")
+        Path(path).write_text("".join([log_header()] + log_group(
+            1, [("input", "market.session.closed", 1, {"session": "2026-11-23"}),
+                ("decision", "risk.order.released", 1, released("tw-0")["payload"] | {"limit_price": 401.5,
+                                                                                      "side": "sell"})],
+            at=released_at)), encoding="utf-8")
+        relay = self.recorded_session_relay(connect, today, now=now,
+                                            released_session=relay_module.ReleasedSessions(path))
+        return relay
+
+    def receipt(self, at, kind="execution.order.lifecycle", status="canceled", client_order_id="tw-0"):
+        # As the adapter records a report: stamped with its receipt time,
+        # first recorded at that time too.
+        payload = (dict(lifecycle_payload(client_order_id, status), occurred_at=at) if kind != "execution.fill"
+                   else dict(fill_payload("e.1.01"), client_order_id=client_order_id, filled_at=at))
+        return dict(envelope(0), type=kind, schema_version=2 if kind != "execution.fill" else 5, payload=payload,
+                    event_time=at, recorded_at=at)
+
+    def assert_buys_retired(self, released_at, received_at, today, kind="execution.order.lifecycle"):
+        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): the buys a
+        # report ending an order releases are dated by the session that
+        # order was released for, so a cancel first received after
         # midnight, at a weekend or on a holiday never sends them a day late.
-        cancel = dict(envelope(0), type="execution.order.lifecycle", event_time=event_time, recorded_at=recorded_at)
+        at = datetime.fromisoformat(received_at.replace("Z", "+00:00"))
         connect = Restarts({}, {"session:0": [released("tw-1"), released("tw-2")]})
-        relay = self.recorded_session_relay(connect, today, now=now)
-        relay.exchange(cancel)
+        relay = self.report_relay(connect, today, at + timedelta(seconds=1), released_at=released_at)
+        relay.exchange(self.receipt(received_at, kind=kind))
         self.assertEqual(self.sent, [])
         decisions = self.pending.decisions()
         self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in decisions],
                          [("tw-1", "session over", "adapter"), ("tw-2", "session over", "adapter")])
-        self.assertIn(closed, decisions[0]["reason"])
+        self.assertIn(released_at[:10], decisions[0]["reason"])
         self.assertIsNone(self.pending.load())
 
-    def test_buys_a_cancel_recorded_after_midnight_releases_are_retired(self):
-        # Tuesday's end-of-day cancel, first recorded 00:30 New York Wednesday.
-        self.assert_report_releases_retired("2026-11-24T21:04:00Z", "2026-11-25T05:30:00Z", date(2026, 11, 25),
-                                            datetime(2026, 11, 25, 5, 30, 1, tzinfo=timezone.utc), "2026-11-24")
+    def test_buys_a_cancel_first_received_after_midnight_releases_are_retired(self):
+        # Tuesday's sell, its end-of-day cancel first received 00:30 New York Wednesday.
+        self.assert_buys_retired("2026-11-24T11:05:00Z", "2026-11-25T05:30:00Z", date(2026, 11, 25))
 
-    def test_buys_a_friday_cancel_recorded_on_saturday_releases_are_retired(self):
-        self.assert_report_releases_retired("2026-11-20T21:04:00Z", "2026-11-21T15:00:00Z", date(2026, 11, 21),
-                                            datetime(2026, 11, 21, 15, 0, 1, tzinfo=timezone.utc), "2026-11-20")
+    def test_buys_a_cancel_first_received_on_saturday_releases_are_retired(self):
+        self.assert_buys_retired("2026-11-20T11:05:00Z", "2026-11-21T15:00:00Z", date(2026, 11, 21))
 
-    def test_buys_a_cancel_recorded_on_a_holiday_releases_are_retired(self):
-        # Wednesday's cancel, first recorded on Thanksgiving (2026-11-26, no session).
-        self.assert_report_releases_retired("2026-11-25T21:04:00Z", "2026-11-26T15:00:00Z", date(2026, 11, 26),
-                                            datetime(2026, 11, 26, 15, 0, 1, tzinfo=timezone.utc), "2026-11-25")
+    def test_buys_a_cancel_first_received_on_a_holiday_releases_are_retired(self):
+        # Wednesday's sell, its cancel first received on Thanksgiving (2026-11-26, no session).
+        self.assert_buys_retired("2026-11-25T11:05:00Z", "2026-11-26T15:00:00Z", date(2026, 11, 26))
 
-    def test_buys_a_fill_recorded_the_next_morning_releases_are_retired(self):
-        fill = "2026-11-24T19:00:00Z"
-        self.assert_report_releases_retired(fill, "2026-11-25T11:05:00Z", date(2026, 11, 25),
-                                            datetime(2026, 11, 25, 11, 5, 1, tzinfo=timezone.utc), "2026-11-24")
+    def test_buys_a_fill_received_the_next_morning_releases_are_retired(self):
+        self.assert_buys_retired("2026-11-24T11:05:00Z", "2026-11-25T11:05:00Z", date(2026, 11, 25),
+                                 kind="execution.fill")
 
-    def test_a_report_in_its_own_session_releases_buys_that_are_sent(self):
-        fill = dict(envelope(0), type="execution.fill", event_time="2026-11-24T15:00:00Z",
-                    recorded_at="2026-11-24T15:00:01Z")
-        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 24),
-                                            now=datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc))
-        relay.exchange(fill)
+    def test_buys_a_cancel_in_its_orders_session_releases_are_sent(self):
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        relay = self.report_relay(connect, date(2026, 11, 24), datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc))
+        relay.exchange(self.receipt("2026-11-24T15:00:00Z"))
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])
+
+    def test_a_report_ending_an_order_the_log_does_not_hold_sends_nothing(self):
+        # Fail closed: the session of the order it ends cannot be found.
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        relay = self.report_relay(connect, date(2026, 11, 24), datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc))
+        with self.assertRaises(ValueError):
+            relay.exchange(self.receipt("2026-11-24T15:00:00Z", client_order_id="tw-unknown"))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pending.handovers(), {})
 
     def test_a_morning_close_delivery_recorded_the_next_day_is_sent_as_before(self):
         # Not an order report: a close delivered the next morning dates its
@@ -605,17 +631,17 @@ class RelayTests(unittest.TestCase):
         self.relay(connect).exchange(envelope(0))
         self.assertEqual(self.sent, [])
 
-    def stopped_mid_send(self, inp, decisions, crash_on="tw-1"):
+    def stopped_mid_send(self, inp, decisions, crash_on="tw-1", **options):
         """The adapter stops after handing crash_on over; IBKR then shows nothing, and the relay stops for a person.
 
         Each relay is closed as its process ending would, releasing the pending file.
         """
         log = {}
-        crashed = self.relay(Restarts(log, decisions), send=CrashingSender(self.sent, crash_on=[crash_on]))
+        crashed = self.relay(Restarts(log, decisions), send=CrashingSender(self.sent, crash_on=[crash_on]), **options)
         with self.assertRaises(ConnectionError):
             crashed.exchange(inp)
         crashed.close()
-        restarted = self.relay(Restarts(log, decisions))
+        restarted = self.relay(Restarts(log, decisions), **options)
         with self.assertRaises(HandoverUnconfirmed):
             restarted.exchange(envelope(1))
         restarted.close()
@@ -1040,6 +1066,30 @@ class RelayTests(unittest.TestCase):
                 with self.assertRaises(ResolveRefused):
                     resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2026, 10, 16))
                 self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"}, "the mark is left as it was")
+
+    def test_a_resend_of_an_order_a_report_released_is_dated_by_the_order_it_ends(self):
+        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): as on exchange,
+        # the session is the ended order's, read from the engine's log
+        # (--journal); without it the session is unknown and the resend refused.
+        path = str(Path(self.dir.name) / "engine.jsonl")
+        Path(path).write_text("".join([log_header()] + log_group(
+            1, [("input", "market.session.closed", 1, {"session": "2026-10-15"}),
+                ("decision", "risk.order.released", 1, {"client_order_id": "tw-0", "send": True})],
+            at="2026-10-16T11:05:00Z")), encoding="utf-8")
+        cancel = dict(envelope(0), type="execution.order.lifecycle", schema_version=2,
+                      payload=lifecycle_payload("tw-0", "canceled"), event_time="2026-10-16T20:00:00Z",
+                      recorded_at="2026-10-16T20:00:00Z")
+        self.stopped_mid_send(cancel, {"session:0": [released("tw-1")]},
+                              released_session=relay_module.ReleasedSessions(path))
+        with self.assertRaises(ResolveRefused) as caught:
+            resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2026, 10, 16))
+        self.assertIn("--journal", str(caught.exception))
+        with self.assertRaises(ResolveRefused):
+            resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2026, 10, 17), engine_log_path=path)
+        self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"})
+        self.assertEqual(main(["resolve", self.pending.path, "tw-1", "--resend", "--journal", path, "--reason",
+                               "no trace in IBKR"], today=date(2026, 10, 16)), 0)
+        self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2026-10-16"})
 
     def test_resolving_an_order_the_record_does_not_hold_is_refused(self):
         decisions = {"session:0": [released("tw-1")]}
@@ -2598,25 +2648,44 @@ class SessionDateTests(unittest.TestCase):
         self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-19")), date(2026, 10, 19))
         self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-20")), date(2026, 10, 17))
 
-    def test_an_order_reports_send_is_dated_by_its_events_session(self):
-        # ADR 0026, amended 2026-12-11: a fill or lifecycle report on a
-        # trading day dates its releases by that day whenever it is
-        # recorded; one on a day with no session keeps the recording rule.
-        def report(kind, event, recorded):
-            return {"type": kind, "event_time": event, "recorded_at": recorded}
+    def test_an_order_reports_send_is_dated_by_the_session_of_the_order_it_ends(self):
+        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): a fill or a
+        # terminal lifecycle report dates its releases by the session the
+        # order it reports on was released for, never by its receipt; with
+        # no way to find that session it has none (fail closed).
+        sessions = {"tw-0": date(2026, 11, 24)}.get
+        def report(kind, status="canceled", cid="tw-0"):
+            return {"type": kind, "event_time": "2026-11-25T05:30:00Z", "recorded_at": "2026-11-25T05:30:00Z",
+                    "payload": {"client_order_id": cid, "status": status}}
         for kind in ("execution.order.lifecycle", "execution.fill"):
             with self.subTest(kind=kind):
-                self.assertEqual(relay_module._order_session(
-                    report(kind, "2026-11-24T21:04:00Z", "2026-11-25T05:30:00Z")), date(2026, 11, 24))
-                self.assertEqual(relay_module._order_session(
-                    report(kind, "2026-11-25T21:04:00Z", "2026-11-26T15:00:00Z")), date(2026, 11, 25))
-                self.assertEqual(relay_module._order_session(
-                    report(kind, "2026-11-24T15:00:00Z", "2026-11-24T15:00:01Z")), date(2026, 11, 24))
-                # Saturday 2026-11-21 has no session: recorded Monday, Monday's.
-                self.assertEqual(relay_module._order_session(
-                    report(kind, "2026-11-21T15:00:00Z", "2026-11-23T14:00:00Z")), date(2026, 11, 23))
-        self.assertEqual(relay_module._order_session(
-            report("market.session.closed", "2026-11-24T21:00:00Z", "2026-11-25T11:05:00Z")), date(2026, 11, 25))
+                self.assertEqual(relay_module._order_session(report(kind), sessions), date(2026, 11, 24))
+                self.assertIsNone(relay_module._order_session(report(kind, cid="tw-9"), sessions))
+                self.assertIsNone(relay_module._order_session(report(kind)))
+        # A lifecycle report that ends nothing keeps the recording rule.
+        self.assertEqual(relay_module._order_session(report("execution.order.lifecycle", "submitted"), sessions),
+                         date(2026, 11, 25))
+
+    def test_released_sessions_follow_a_chain_of_reports(self):
+        # A sell released by Monday's reading; buys released by its cancel,
+        # received Tuesday: the buys are Monday's orders too.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = str(Path(folder.name) / "engine.jsonl")
+        lines = [log_header()]
+        lines += log_group(1, [("input", "market.session.closed", 1, {"session": "2026-11-20"}),
+                               ("decision", "risk.order.released", 1, {"client_order_id": "tw-0", "send": True})],
+                           at="2026-11-23T11:05:00Z")
+        lines += log_group(3, [("input", "execution.order.lifecycle", 2, lifecycle_payload("tw-0", "canceled")),
+                               ("decision", "risk.order.released", 1, {"client_order_id": "tw-1", "send": True}),
+                               ("decision", "risk.order.released", 1, {"client_order_id": "tw-2", "send": False})],
+                           at="2026-11-24T05:30:00Z")
+        Path(path).write_text("".join(lines), encoding="utf-8")
+        sessions = relay_module.ReleasedSessions(path)
+        self.assertEqual(sessions("tw-0"), date(2026, 11, 23))
+        self.assertEqual(sessions("tw-1"), date(2026, 11, 23))
+        self.assertIsNone(sessions("tw-2"))
+        self.assertIsNone(sessions("tw-9"))
 
     def test_yesterdays_session_skips_the_weekend(self):
         self.assertEqual(relay_module._yesterdays_session(date(2026, 10, 19)), date(2026, 10, 16))  # Monday

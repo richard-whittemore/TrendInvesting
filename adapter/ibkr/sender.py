@@ -56,7 +56,8 @@ OrderRequest = namedtuple("OrderRequest", (
 client_order_id is the decision's tag, sent to IBKR as orderRef; IBKR's own
 order ID is never part of a request (plan.md section 5). session is the New
 York date when the adapter recorded the input that released the order,
-or the trading day of an order report's event (relay._order_session;
+or, for an order report's release, the session of the order it reports
+on (relay._order_session;
 docs/manual/paper-trading.md, "A paper day"); a released order is a limit
 order for that session only (ADR 0026 point 2), so it is never sent in
 another. quantity_scale retains the released

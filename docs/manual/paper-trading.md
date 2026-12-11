@@ -66,10 +66,12 @@ When those all agree, one order goes out like this:
    the next morning, that means the morning's session, provided it was first
    recorded no later than the first weekday (Monday to Friday) after its close.
    An input first recorded later than that is dated by its close and retired
-   as session over. An order report (a fill or a cancel from IBKR) whose
-   event falls on a trading day is dated by that day however late it is
-   recorded, so the orders it releases after that session are retired, never
-   sent the next day ([order lifecycle](order-lifecycle.md), "An order IBKR
+   as session over. An order report (a fill, or a cancel or refusal from IBKR)
+   dates the orders it releases by the session of the order it reports on,
+   read from the engine's durable log, however late the adapter receives
+   it, so the orders it releases after that session are retired, never sent
+   the next day; if that session cannot be found, nothing is sent and the
+   adapter stops for you ([order lifecycle](order-lifecycle.md), "An order IBKR
    can never accept"). Both dates are New York dates. Asking for the input's reply
    again after a restart keeps its original recorded date. Without readable
    event and recorded times, the adapter refuses the order. This uses weekdays,
@@ -325,7 +327,7 @@ job are running (New York times):
 | Next morning, 5:30 a.m. (again at 6:30 and 7:30) | The Flex reader asks IBKR for the account's cash transactions and its Trade Confirmations, and writes the **executions proof**: every execution IBKR lists, up to midnight ([reconciliation](reconciliation.md), "The executions proof") | `journalctl -u ti-flex@boost`; `executions.json` beside the Flex ledger |
 | 6:05 a.m. (again at 7:05 and 8:05) | The data job records SPY's settled session from Massive (its free plan serves a day's prices only the next morning) and writes the day's file, `boost-<date>.jsonl`, in the run's stream folder | `journalctl -u ti-data` |
 | Within seconds | The adapter reads the account at IBKR once, checks that the reading can stand for the close (below), and sends the engine, in this order: its account snapshot, the broker snapshot, the day's SPY bar, SPY's mark, then the session's close ([market data](market-data.md), "What happens to the file"). Until 9:00 it waits for the executions proof if it is not there yet | the adapter's log: `ibkr broker snapshot read_at=... as_of=...`, `ibkr stream queued ...`, then one `answered with` line per input |
-| At the close's input | The engine decides the session. If it releases an order, the adapter sends it to IB Gateway once, as a DAY limit order for the New York date when the adapter recorded the input (`recorded_at`): for a close delivered the next morning, that morning's session, provided it was first recorded no later than the first weekday (Monday to Friday) after its close. An input first recorded later than that is dated by its close and retired as session over; an order report on a trading day dates its orders by that day however late it is recorded; and an order that reaches the sender at or after its own session's close on a trading day is retired too ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept") | the adapter's log: `ibkr sent client_order_id=...`; the engine's journal (`journal-query orders`) |
+| At the close's input | The engine decides the session. If it releases an order, the adapter sends it to IB Gateway once, as a DAY limit order for the New York date when the adapter recorded the input (`recorded_at`): for a close delivered the next morning, that morning's session, provided it was first recorded no later than the first weekday (Monday to Friday) after its close. An input first recorded later than that is dated by its close and retired as session over; an order report dates its orders by the session of the order it reports on, however late it arrives; and an order that reaches the sender at or after its own session's close on a trading day is retired too ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept") | the adapter's log: `ibkr sent client_order_id=...`; the engine's journal (`journal-query orders`) |
 | Next session | IBKR works the order; its acceptance and fills reach the engine as they happen | `journal-query orders`, `journal-query fills` |
 
 **The reading after the close stands for the close** (your decision of
