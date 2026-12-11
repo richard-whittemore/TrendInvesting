@@ -731,7 +731,10 @@ order. Still to come, and not needed for it:
   each, across a restart, each later batch behind its own snapshot; a file
   stopped partway resumes at its next line; a stop between the record and
   the outbox write, or after the write and before the record closes,
-  delivers once; a stop after the engine committed and before it answered
+  delivers once; a long batch goes into the outbox a part at a time, so no
+  outbox write holds more than one part, and a stop at any input, between
+  parts, or between a part's write and its count sends each input once, in
+  order; a batch an earlier build left whole in the outbox goes on in parts; a stop after the engine committed and before it answered
   asks again under the same ID; a file of another run, configuration or
   build, a file that fails the strict read in any of ten ways, and a file
   older than one delivered are refused and nothing from them is sent; a
