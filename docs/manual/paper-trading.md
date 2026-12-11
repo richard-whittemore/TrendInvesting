@@ -68,7 +68,8 @@ When those all agree, one order goes out like this:
    An input first recorded later than that is dated by its close and retired
    as session over. An order report (a fill, or a cancel or refusal from IBKR)
    dates the orders it releases by the session of the order it reports on,
-   read from the engine's durable log, however late the adapter receives
+   read from the engine's durable log (the next session, for an order
+   released on a weekend or a holiday), however late the adapter receives
    it, so the orders it releases after that session are retired, never sent
    the next day; if that session cannot be found, nothing is sent and the
    adapter stops for you ([order lifecycle](order-lifecycle.md), "An order IBKR

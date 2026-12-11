@@ -363,7 +363,7 @@ class RelayTests(unittest.TestCase):
         return dict(envelope(0), type=kind, schema_version=2 if kind != "execution.fill" else 5, payload=payload,
                     event_time=at, recorded_at=at)
 
-    def assert_buys_retired(self, released_at, received_at, today, kind="execution.order.lifecycle"):
+    def assert_buys_retired(self, released_at, received_at, today, kind="execution.order.lifecycle", session=None):
         # ADR 0026, amended 2026-12-05 (note of 2026-12-11): the buys a
         # report ending an order releases are dated by the session that
         # order was released for, so a cancel first received after
@@ -376,7 +376,7 @@ class RelayTests(unittest.TestCase):
         decisions = self.pending.decisions()
         self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in decisions],
                          [("tw-1", "session over", "adapter"), ("tw-2", "session over", "adapter")])
-        self.assertIn(released_at[:10], decisions[0]["reason"])
+        self.assertIn(session or released_at[:10], decisions[0]["reason"])
         self.assertIsNone(self.pending.load())
 
     def test_buys_a_cancel_first_received_after_midnight_releases_are_retired(self):
@@ -401,6 +401,31 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])
 
+    def test_buys_a_sell_released_on_a_day_with_no_session_releases_work_its_next_session(self):
+        # A DAY order released for a day with no NYSE session (a holiday, a
+        # weekend) works the next session, so a report on it dates its
+        # releases by that session (ADR 0026, amended 2026-12-05, note of
+        # 2026-12-11). Friday 2027-01-01 (New Year's Day), the month-end
+        # close's morning delivery; Saturday 2026-11-21.
+        for released_at, filled_at, session in (("2027-01-01T11:05:00Z", "2027-01-04T15:00:00Z", date(2027, 1, 4)),
+                                                ("2026-11-21T11:05:00Z", "2026-11-23T15:00:00Z", date(2026, 11, 23))):
+            with self.subTest(released_at=released_at):
+                self.sent.clear()
+                self.pending.clear()
+                at = datetime.fromisoformat(filled_at.replace("Z", "+00:00"))
+                relay = self.report_relay(Restarts({}, {"session:0": [released("tw-1")]}), session,
+                                          at + timedelta(seconds=1), released_at=released_at)
+                relay.exchange(self.receipt(filled_at, kind="execution.fill"))
+                relay.close()
+                self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", session)])
+                self.assertEqual(self.pending.decisions(), [])
+
+    def test_buys_a_no_session_days_sell_releases_after_its_next_sessions_close_are_retired(self):
+        # Released on New Year's Day, cancelled at Monday 2027-01-04's
+        # close and first received 00:30 New York Tuesday.
+        self.assert_buys_retired("2027-01-01T11:05:00Z", "2027-01-05T05:30:00Z", date(2027, 1, 5),
+                                 session="2027-01-04")
+
     def test_a_report_ending_an_order_the_log_does_not_hold_sends_nothing(self):
         # Fail closed: the session of the order it ends cannot be found.
         connect = Restarts({}, {"session:0": [released("tw-1")]})
@@ -409,6 +434,26 @@ class RelayTests(unittest.TestCase):
             relay.exchange(self.receipt("2026-11-24T15:00:00Z", client_order_id="tw-unknown"))
         self.assertEqual(self.sent, [])
         self.assertEqual(self.pending.handovers(), {})
+
+    def test_an_order_with_no_session_it_was_released_in_is_settled_never_sent(self):
+        # The way out of that stop (docs/manual/redelivery.md, "What can go
+        # wrong"): the owner settles the order the relay is refusing as never
+        # sent, and the relay then passes over it and goes on.
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        now = datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc)
+        relay = self.report_relay(connect, date(2026, 11, 24), now)
+        cancel = self.receipt("2026-11-24T15:00:00Z", client_order_id="tw-unknown")
+        with self.assertRaises(ValueError) as caught:
+            relay.exchange(cancel)
+        self.assertIn("order tw-1 has no session it was released in", str(caught.exception))
+        relay.close()
+        resolve(self.pending, "tw-1", "never-sent", "the order it reports on is not in this run's log",
+                today=date(2026, 11, 24))
+        self.assertEqual(self.pending.handovers(), {"tw-1": "never-sent"})
+        again = self.report_relay(connect, date(2026, 11, 24), now)
+        again.exchange(cancel)
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(self.pending.load())
 
     def test_a_morning_close_delivery_recorded_the_next_day_is_sent_as_before(self):
         # Not an order report: a close delivered the next morning dates its
@@ -1090,6 +1135,22 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(main(["resolve", self.pending.path, "tw-1", "--resend", "--journal", path, "--reason",
                                "no trace in IBKR"], today=date(2026, 10, 16)), 0)
         self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2026-10-16"})
+
+    def test_a_resend_of_a_no_session_days_sells_buys_is_dated_by_the_session_it_works(self):
+        # The sell was released on Saturday 2026-10-17 and works Monday
+        # 10-19; buys its fill released that Monday may be resent that day.
+        path = str(Path(self.dir.name) / "engine.jsonl")
+        Path(path).write_text("".join([log_header()] + log_group(
+            1, [("input", "market.session.closed", 1, {"session": "2026-10-16"}),
+                ("decision", "risk.order.released", 1, {"client_order_id": "tw-0", "send": True})],
+            at="2026-10-17T11:05:00Z")), encoding="utf-8")
+        fill = dict(envelope(0), type="execution.fill", schema_version=5,
+                    payload=dict(fill_payload("e.1.01"), client_order_id="tw-0", filled_at="2026-10-19T15:00:00Z"),
+                    event_time="2026-10-19T15:00:00Z", recorded_at="2026-10-19T15:00:00Z")
+        self.stopped_mid_send(fill, {"session:0": [released("tw-1")]},
+                              released_session=relay_module.ReleasedSessions(path))
+        resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2026, 10, 19), engine_log_path=path)
+        self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2026-10-19"})
 
     def test_resolving_an_order_the_record_does_not_hold_is_refused(self):
         decisions = {"session:0": [released("tw-1")]}
@@ -2662,6 +2723,12 @@ class SessionDateTests(unittest.TestCase):
                 self.assertEqual(relay_module._order_session(report(kind), sessions), date(2026, 11, 24))
                 self.assertIsNone(relay_module._order_session(report(kind, cid="tw-9"), sessions))
                 self.assertIsNone(relay_module._order_session(report(kind)))
+        # An order released for a day with no session works the next one.
+        for released_on, works in ((date(2027, 1, 1), date(2027, 1, 4)), (date(2026, 11, 21), date(2026, 11, 23)),
+                                   (date(2026, 11, 26), date(2026, 11, 27))):
+            self.assertEqual(relay_module._order_session(report("execution.fill"), {"tw-0": released_on}.get), works)
+        # A release outside the calendar's years cannot be placed: no session.
+        self.assertIsNone(relay_module._order_session(report("execution.fill"), {"tw-0": date(2031, 1, 1)}.get))
         # A lifecycle report that ends nothing keeps the recording rule.
         self.assertEqual(relay_module._order_session(report("execution.order.lifecycle", "submitted"), sessions),
                          date(2026, 11, 25))

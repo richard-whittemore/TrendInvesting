@@ -1897,11 +1897,17 @@ input cancelling or refusing an order) by the session the order it reports
 on was released for, read from the run's durable log, a release by an
 earlier report being dated the same way (`adapter/ibkr/relay.py`,
 `ReleasedSessions` and `_order_session`), never by the report's own times.
+An order released for a day with no NYSE session (a weekend, a holiday: a
+morning delivery's, such as a month-end close delivered on New Year's Day)
+works the next session, so that session dates its report's releases, from
+the shared NYSE calendar; a day outside the calendar's years has none.
 Such an order reaching the sender on a later day, or at or after that
 session's close, is retired as session over by the same path. If that
-session cannot be found (the log holds no such release, or its input's
-times cannot be read), the order has no session and is never sent: the
-adapter stops for a person (fail closed). Every other input (a close
+session cannot be found (the log holds no such release, its input's times
+cannot be read, or the calendar cannot place it), the order has no session and is never sent: the
+adapter stops for a person (fail closed), who settles it with
+`relay.py resolve --never-sent` (`docs/manual/redelivery.md`, "What can go
+wrong"). Every other input (a close
 delivered the next morning, a reading) keeps the recording rule, so Boost's
 morning releases are unchanged. The owner's `relay.py resolve --resend` of
 an order a report released needs the run's durable log (`--journal`) to

@@ -3347,7 +3347,10 @@ def _order_session(envelope, released_session=None):
     holiday would otherwise date buys a day late, on stale limits (ADR
     0026, amended 2026-12-05, note of 2026-12-11). With no released_session,
     or none known for that order, it has no session (fail closed: the
-    sender never takes it). Every other input is dated as follows.
+    sender never takes it). An order released for a day with no NYSE
+    session (a holiday, a weekend: a morning delivery's) works the next
+    session, so that session dates the report's releases (_working_session).
+    Every other input is dated as follows.
 
     Use the recorded New York date only on or before the first weekday
     (Mon-Fri) after the event's New York date; otherwise use the event's
@@ -3357,7 +3360,8 @@ def _order_session(envelope, released_session=None):
     """
     ended = _reported_order(envelope)
     if ended is not None:
-        return released_session(ended) if released_session is not None and _is_text(ended) else None
+        released_on = released_session(ended) if released_session is not None and _is_text(ended) else None
+        return None if released_on is None else _working_session(released_on)
     event = _session_date(envelope)
     recorded = _session_date({"event_time": (envelope or {}).get("recorded_at")})
     if event is None or recorded is None:
@@ -3366,6 +3370,19 @@ def _order_session(envelope, released_session=None):
     while following.weekday() >= 5:
         following += timedelta(days=1)
     return recorded if recorded <= following else event
+
+
+def _working_session(day):
+    """The NYSE session a DAY order released for day works: day itself, else the next trading day after it.
+
+    By the NYSE calendar the data job shares; a day outside its years has
+    none (None, fail closed: never guessed).
+    """
+    calendar = marketdata_module("nyse_calendar")
+    try:
+        return day if calendar.is_trading_day(day) else calendar.sessions_after(day, 1)[0]
+    except calendar.OutOfRange:
+        return None
 
 
 def _reported_order(envelope):

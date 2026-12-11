@@ -129,8 +129,12 @@ reports on, read from the engine's durable log, never by when the adapter
 received it. So a cancel of Tuesday's sell first received after midnight,
 Friday's received on Saturday, or one received on a holiday releases buys
 whose session is already over, and they are retired, never sent the next
-morning on stale limits. If the adapter cannot find that order's session
-in the log, it sends nothing and stops for you (your decision of
+morning on stale limits. An order released for a day with no session (a
+weekend's or a holiday's morning delivery, such as a month-end close
+delivered on New Year's Day) works the next session, so its report's
+orders are dated by that next session and go out within it. If the adapter
+cannot find that order's session in the log, it sends nothing and stops for
+you ([re-delivery](redelivery.md), "What can go wrong", has the way out) (your decision of
 2026-12-05; ADR 0026, amended 2026-12-05, note of 2026-12-11). A morning release for a
 weekend or a holiday, as Boost's next-morning decision can be, has no
 regular hours to have ended and goes out as before (your decision of
@@ -249,14 +253,19 @@ incident reach a person; an order IBKR never acknowledged is one.
   its Saturday, holiday and next-morning-fill companions,
   `test_buys_a_cancel_in_its_orders_session_releases_are_sent`,
   `test_a_report_ending_an_order_the_log_does_not_hold_sends_nothing`,
+  `test_an_order_with_no_session_it_was_released_in_is_settled_never_sent`,
+  `test_buys_a_sell_released_on_a_day_with_no_session_releases_work_its_next_session`,
+  `test_buys_a_no_session_days_sell_releases_after_its_next_sessions_close_are_retired`,
+  `test_a_resend_of_a_no_session_days_sells_buys_is_dated_by_the_session_it_works`,
   `test_a_morning_close_delivery_recorded_the_next_day_is_sent_as_before`,
   `test_an_order_reports_send_is_dated_by_the_session_of_the_order_it_ends`,
   `test_released_sessions_follow_a_chain_of_reports` and
   `test_a_resend_of_an_order_a_report_released_is_dated_by_the_order_it_ends`,
   and `test_loop.py`'s `test_the_relay_dates_a_reports_releases_by_the_engines_log`:
   an order report's releases are dated by the session of the order it
-  reports on, so ones received after that session are retired, one whose
-  session cannot be found is never sent, and a close delivered the next
+  reports on (the next session for an order released on a day with none),
+  so ones received after that session are retired, one whose session cannot
+  be found is never sent, and a close delivered the next
   morning is unaffected.
 - `internal/report`, `TestARetiredOrderIsARoutineNoticeNeverAPage`: a
   retired order gets one routine notice and is never paged as
