@@ -257,7 +257,7 @@ of 10,000 instruments over the same two years, the warm-up and the daily
 firing each peak at about 43 MB of Python memory, and about 90 MB and 96 MB
 for the whole process: both the test's ~13 MB and the real size's ~43 MB
 are under the one budget, and far inside
-the 2 GB server beside the Gateway, three engines and their adapters; the
+the 4 GB server beside the Gateway, three engines and their adapters; the
 whole server's total is measured on the server before the IRAs go live.
 With 150,000 synthetic rows of the market's dividends recorded besides,
 the daily firing at the real market's size peaks at about 93 MB
