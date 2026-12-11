@@ -270,9 +270,9 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		defer func() { _ = instance.Close() }()
 	}
 
-	// The configuration selects the strategy: the target-weight handler
-	// with its risk gate, or the Turtle reducer (compose.go).
-	comp, err := compose(opts.configPath, opts.build, asOf.UTC())
+	// The configuration names its strategy, selected from the registry of
+	// live strategies (compose.go; ADR 0029, point 2).
+	comp, err := composeForMode(opts.configPath, opts.build, opts.mode, asOf.UTC())
 	if err != nil {
 		return err
 	}
