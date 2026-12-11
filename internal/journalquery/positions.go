@@ -1,19 +1,88 @@
 package journalquery
 
 import (
+	"errors"
 	"fmt"
+	"math/big"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// step is the position in one instrument after one fill.
+// step is the position in one instrument after one fill, or after a split,
+// its cash in lieu or a delisting changed it. kind is the fill's kind,
+// "split", "cash-in-lieu" or "delisting"; scale is the quantity scale of change and position.
 type step struct {
 	it         item
 	instrument string
+	kind       string
+	scale      int64
 	change     int64
 	position   int64
+}
+
+// shareView is whose shares an account's book counts: the engine's
+// split-adjusted shares, which a Turtle run's fills and its cash-in-lieu
+// decisions are in (ADR 0004, as amended; ADR 0023), or the broker's own,
+// which a target-weight run's fills and orders are in (ADR 0026).
+type shareView int
+
+const (
+	viewUnknown shareView = iota
+	viewSplitAdjusted
+	viewBroker
+	viewMixed
+)
+
+// shareViews reads each account's view from every record that names or is
+// attributed to the account and belongs to one strategy only: a Turtle
+// fill, cash-in-lieu decision, Delisting Exit or stop order's lifecycle
+// change; or a
+// target-weight fill, planned, released, refused, skipped or withheld order,
+// or limit order's lifecycle change. A journal is one run of one strategy,
+// so an account seen in both is mixed.
+func shareViews(items []item) map[string]shareView {
+	views := map[string]shareView{}
+	for _, it := range items {
+		var v shareView
+		switch {
+		case it.fill != nil && it.fill.turtle != nil, it.cashInLieu != nil, it.delisted != nil, it.lifecycle != nil && it.lifecycle.Side == "":
+			v = viewSplitAdjusted
+		case it.fill != nil, it.lifecycle != nil, it.planned != nil, it.released != nil, it.refused != nil, it.skipped != nil, it.withheld != nil:
+			v = viewBroker
+		default:
+			continue
+		}
+		switch views[it.account] {
+		case viewUnknown:
+			views[it.account] = v
+		case v:
+		default:
+			views[it.account] = viewMixed
+		}
+	}
+	return views
+}
+
+// splitShares is held shares after a split of newShares for oldShares in
+// the broker's own shares: the holding converted at the ratio and truncated
+// toward zero, the fraction being what the broker paid cash in lieu for.
+// At a fractional scale a remainder is refused rather than a tick discarded.
+// This is the reconciliation's own arithmetic for a split (ADR 0019,
+// "Explained means"; ADR 0023; ADR 0026 D7-F).
+func splitShares(held, newShares, oldShares, scale int64) (int64, error) {
+	scaled := new(big.Int).Mul(big.NewInt(held), big.NewInt(newShares))
+	remainder := new(big.Int)
+	scaled.QuoRem(scaled, big.NewInt(oldShares), remainder)
+	if scale != 0 && remainder.Sign() != 0 {
+		return 0, errors.New("the split produces more than four decimal places; no fractional tick may be discarded")
+	}
+	if !scaled.IsInt64() {
+		return 0, fmt.Errorf("%d shares split %d for %d is more shares than a position can count (int64 overflow)", held, newShares, oldShares)
+	}
+	return scaled.Int64(), nil
 }
 
 // check compares what the fills since the previous snapshot imply with what
@@ -51,8 +120,20 @@ func addQuantity(a, b int64) (int64, bool) {
 // single account; a journal naming several accounts has no way to say which
 // one such a fill hit, so rebuild refuses it rather than guess. A
 // target-weight fill (versions 5 and 6) names its own account (ADR 0026 D7-F).
+//
+// A split moves an account's holding by whose shares the account counts
+// (shareViews). In the engine's split-adjusted shares the split itself moves
+// nothing, and the reducer's cash-in-lieu decision takes its engine shares
+// lost off the holding once, exactly as the engine's simulated account does
+// (ADR 0004, as amended; ADR 0023). In the broker's own shares the split
+// converts the holding at its ratio (splitShares). An account whose view the
+// journal does not state, or states both ways, cannot be split without a
+// guess, so the report is refused by record (ADR 0015).
 func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []step, err error) {
 	accounts := namedAccounts(items)
+	views := shareViews(items)
+	scales := map[string]int64{}
+	asOf := map[string]time.Time{}
 	books := map[string]map[string]int64{}
 	started := map[string]bool{}
 	pending := map[string][]step{}
@@ -68,13 +149,14 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 				books[it.account] = book
 			}
 			started[it.account] = true
+			scales[it.account] = it.fill.QuantityScale
 			change := signedQuantity(it.fill.Kind, it.fill.Quantity)
 			sum, ok := addQuantity(book[it.fill.InstrumentID], change)
 			if !ok {
 				return nil, nil, nil, fmt.Errorf("%s: record %d: the fill takes %s past the largest position that can be reported (int64 overflow)", j.Name, it.seq, it.fill.InstrumentID)
 			}
 			book[it.fill.InstrumentID] = sum
-			s := step{it, it.fill.InstrumentID, change, book[it.fill.InstrumentID]}
+			s := step{it, it.fill.InstrumentID, it.fill.Kind, it.fill.QuantityScale, change, book[it.fill.InstrumentID]}
 			steps = append(steps, s)
 			pending[it.account] = append(pending[it.account], s)
 		case it.renamed != nil:
@@ -90,7 +172,73 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 					delete(book, it.renamed.InstrumentID)
 				}
 			}
+		case it.cashInLieu != nil:
+			c := it.cashInLieu
+			if it.account == "" && len(accounts) > 1 {
+				return nil, nil, nil, fmt.Errorf("%s: record %d: the cash in lieu cannot be attributed to an account: the journal names %d accounts and the decision names none", j.Name, it.seq, len(accounts))
+			}
+			// As the engine's simulated account does, the holding must be
+			// the decision's quantity before, or settling it would leave the
+			// position off its quantity after (ADR 0023). A second delivery
+			// of one decision fails here rather than reducing twice.
+			if held := books[it.account][c.InstrumentID]; held != c.QuantityBefore {
+				return nil, nil, nil, fmt.Errorf("%s: record %d: the cash in lieu of campaign %q expects a position of %s in %s, but the rebuilt position is %s (ADR 0023)", j.Name, it.seq, c.CampaignID, event.FormatQuantity(c.QuantityBefore, scales[it.account]), c.InstrumentID, event.FormatQuantity(held, scales[it.account]))
+			}
+			books[it.account][c.InstrumentID] = c.QuantityAfter
+			s := step{it, c.InstrumentID, "cash-in-lieu", scales[it.account], -c.EngineSharesLost, c.QuantityAfter}
+			steps = append(steps, s)
+			pending[it.account] = append(pending[it.account], s)
+		case it.delisted != nil:
+			d := it.delisted
+			if it.account == "" && len(accounts) > 1 {
+				return nil, nil, nil, fmt.Errorf("%s: record %d: the delisting exit cannot be attributed to an account: the journal names %d accounts and the exit names none", j.Name, it.seq, len(accounts))
+			}
+			held := books[it.account][d.InstrumentID]
+			if held == 0 || d.ExitedAt.Truncate(time.Second).Before(asOf[it.account]) {
+				continue
+			}
+			delete(books[it.account], d.InstrumentID)
+			s := step{it, d.InstrumentID, "delisting", scales[it.account], -held, 0}
+			steps = append(steps, s)
+			pending[it.account] = append(pending[it.account], s)
+		case it.split != nil:
+			held := make([]string, 0, len(books))
+			for account, book := range books {
+				if book[it.split.InstrumentID] != 0 {
+					held = append(held, account)
+				}
+			}
+			sort.Strings(held)
+			for _, account := range held {
+				book := books[account]
+				switch views[account] {
+				case viewSplitAdjusted:
+					continue
+				case viewBroker:
+				default:
+					return nil, nil, nil, fmt.Errorf("%s: record %d: the split of %s cannot be applied to account %q: the journal does not show whether its position is counted in the engine's split-adjusted shares or the broker's own, so the position after it would be a guess (ADR 0015)", j.Name, it.seq, it.split.InstrumentID, accountCell(account))
+				}
+				// A split effective before the snapshot the book was last
+				// set from is already in it, as the engine's reconciliation
+				// judges a change dated before its book (ADR 0019).
+				if it.split.EffectiveAt.Truncate(time.Second).Before(asOf[account]) {
+					continue
+				}
+				before := book[it.split.InstrumentID]
+				after, err := splitShares(before, it.split.NewShares, it.split.OldShares, scales[account])
+				if err != nil {
+					return nil, nil, nil, fmt.Errorf("%s: record %d: the split of %s in account %q: %w", j.Name, it.seq, it.split.InstrumentID, accountCell(account), err)
+				}
+				book[it.split.InstrumentID] = after
+				row := it
+				row.account = account
+				s := step{row, it.split.InstrumentID, "split", scales[account], after - before, after}
+				steps = append(steps, s)
+				pending[account] = append(pending[account], s)
+			}
 		case it.snapshot != nil:
+			scales[it.account] = it.snapshot.QuantityScale
+			asOf[it.account] = it.snapshot.AsOf
 			reported := map[string]int64{}
 			for _, p := range it.snapshot.Positions {
 				reported[p.InstrumentID] = p.Quantity
@@ -133,7 +281,8 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 // the fills and the snapshot hold nothing.
 const noHoldings = "-"
 
-// Positions lists each fill with the position it leaves in its instrument,
+// Positions lists each fill, and each split, cash in lieu or delisting that
+// moved a position (rebuild), with the position it leaves in its instrument,
 // rebuilt from the account's baseline snapshot. The running position never
 // depends on f: a filter only chooses which rows to show.
 func Positions(journals []Journal, f Filter) (Table, error) {
@@ -156,7 +305,7 @@ func Positions(journals []Journal, f Filter) (Table, error) {
 			}
 			t.Rows = append(t.Rows, []string{
 				s.it.journal, strconv.FormatUint(s.it.seq, 10), s.it.at.UTC().Format("2006-01-02"), accountCell(s.it.account),
-				s.instrument, s.it.fill.Kind, event.FormatQuantity(s.change, s.it.fill.QuantityScale), event.FormatQuantity(s.position, s.it.fill.QuantityScale),
+				s.instrument, s.kind, event.FormatQuantity(s.change, s.scale), event.FormatQuantity(s.position, s.scale),
 			})
 		}
 	}

@@ -3,7 +3,7 @@ export GOTOOLCHAIN := local
 COVERAGE_MIN ?= 80.0
 COVERAGE_PROFILE ?= coverage.out
 
-.PHONY: adapter-test build check scenario-test coverage deploy-test demo-boost-dry-run deps engine fmt fmt-check golangci lint research-test staticcheck test vet vuln
+.PHONY: adapter-test build check scenario-test coverage deploy-test demo-boost-dry-run deps engine fmt fmt-check golangci lint mutation mutation-test research-test staticcheck test vet vuln
 
 # The build stamp: every envelope's strategy version carries it (ADR 0016),
 # and cmd/engine refuses -mode dry-run, paper or live on an unstamped build
@@ -52,7 +52,16 @@ staticcheck:
 golangci:
 	go tool golangci-lint run ./...
 
-lint: fmt-check vet staticcheck golangci
+# Source comments cite a rule, an ADR, a lesson or the manual, never a
+# ticket or PR number or a code review (docs/development.md, "Source
+# comment standard"): the checker's own tests, then every tracked source
+# file.
+.PHONY: comment-refs
+comment-refs:
+	cd scripts/comment-refs && python3 -m unittest test_comment_refs
+	python3 scripts/comment-refs/comment_refs.py
+
+lint: fmt-check vet staticcheck golangci comment-refs
 
 # GOVULNDB, when set, is a local copy of Go's vulnerability database
 # (file:///...), for a check with no network: the triage job's gate
@@ -75,7 +84,11 @@ deps:
 # It also runs the IBKR adapter's suite (adapter/ibkr, ADR 0025), against a
 # fake TWS API client: ibapi itself is not installed here. That suite
 # includes the whole-day scenarios (scenario-test, below).
+# It first lints the adapters' Python with the pinned ruff
+# (docs/development.md, "Python lint").
 adapter-test: research-test
+	./scripts/ruff/test-ruff.sh
+	./scripts/ruff/ruff.sh
 	cd adapter/lean && python3 -m unittest discover -s tests
 	cd adapter/ibkr && python3 -m unittest discover -s tests
 	cd adapter && python3 -m unittest discover -s marketdata/tests -t .
@@ -140,8 +153,22 @@ deploy-test:
 	./deploy/rehearsal/test-gateway-guard.sh
 	./deploy/rehearsal/test-adapter-venv.sh
 
+# Mutation testing of the order path (docs/manual/mutation-testing.md):
+# gremlins over the engine's order packages and mutmut over the adapter's
+# sending, relay and order-mapping files, both pinned
+# (docs/dependency-policy.md, "Mutation testers"). Slow, so it is not part
+# of check: the weekly workflow (.github/workflows/mutation.yml) runs it.
+# Writes .mutation/report.md. MUTATION_PYTHON names a Python 3.12 for
+# mutmut's environment; MUTATION_WORKERS the parallel mutants.
+mutation:
+	python3 scripts/mutation/run.py
+
+# The mutation driver's own tests (its keys, baseline and line mapping).
+mutation-test:
+	cd scripts/mutation && python3 -m unittest test_run
+
 # make check runs the momentum memory-budget test on its two-year fixture;
 # a plain adapter-test runs the fourteen-month one (adapter/marketdata/tests/
 # test_memory.py), which checks the same bound in about half the time.
 check: export TI_MOMENTUM_MEMORY_FULL = 1
-check: deps lint coverage vuln build adapter-test research-test deploy-test
+check: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test

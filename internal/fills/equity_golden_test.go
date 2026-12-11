@@ -249,13 +249,13 @@ func equityGoldenBar(periodEnd time.Time, open, high, low, closeAt float64) even
 }
 
 // equityGoldenBars is the whole fixture: 55 warm-up bars at a True Range of
-// exactly 2.5, #34's history preamble (below), the breakout, and the two
+// exactly 2.5, the history preamble (below), the breakout, and the two
 // bars that reach the second Add Ladder rung the account cannot afford. See
 // this file's own derivation.
 //
 // breakoutHistoryPreamble additional Sessions follow bar 55, timestamped
 // inside day(55)'s own calendar day (strictly before day(56), the breakout),
-// giving the breakout the indicator.StrengthLookbackBars+1 closes #34's
+// giving the breakout the indicator.StrengthLookbackBars+1 closes the
 // Strength needs (ADR 0010, as amended 2026-09-25). Each one repeats bar 55's
 // own OHLC exactly — already the Wilder recursion's fixed point, a True
 // Range of 2.5 against a previous close of 155 reproducing itself — so N

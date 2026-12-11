@@ -204,7 +204,7 @@ VARIANTS = {
                                                      RISK_OFF_FRACTION=0.5, FRESH_SELECTION=True,
                                                      PARITY_MONTHS=PARITY_MONTHS_OOS)),
     "BX_PARITY": ("boost/parity_log.py", {"PARITY": True}),
-    # Commission drag at $30k (#376, slice 7): FU_COMBO, OOS_FU_COMBO, F_COMBO
+    # Commission drag at $30k: FU_COMBO, OOS_FU_COMBO, F_COMBO
     # and OOS_F_COMBO with only the starting cash changed. The templates set
     # the Interactive Brokers brokerage model, which applies LEAN's
     # InteractiveBrokersFeeModel to every equity: no fee switch is needed.

@@ -45,12 +45,12 @@ Traditional IRA on IBKR paper trading on the server:
 | Daily data job | Boost's stream, installed with its timer; the Traditional IRA's compact stream (`ti-data@trad-ira`, its own timer ten minutes after Boost's, the holdings read from the engine's log, the Go ranker built and installed for the server: [market data](market-data.md), "A job for the IRAs") | The Roth IRA's instance; the job's line in the daily summary and the dashboard |
 | IBKR adapter | Connection, account reads, the main loop, the link to the engine's socket, a start command and unit, the real client, paper sending, re-delivery and the settling commands, and delivering the data job's daily file behind one account reading after the close: the account snapshot and broker snapshot as of the close when nothing is working at IBKR and nothing has executed since (else at the read time, with the reason), and SPY's mark from the official close; for the Traditional IRA its own unit (`ti-adapter@trad-ira`, client ID 12), the account snapshot with settled and total cash, a mark and IBKR contract for every ranked stock, and the same-day probe ([IBKR adapter](ibkr-adapter.md), "The IRAs' adapter"); all against a stand-in gateway built from `ibapi`'s own shapes, rehearsed with the real engine ([paper trading](paper-trading.md), "A paper day"), and checked in `make check` by whole-day scenarios that run the data job, the adapter and the real engine on one clock ([scenario tests](scenario-tests.md)) | — |
 | Morning reconciliation | The engine's comparison, states and alert; the adapter's read delivered to the engine at a run's first delivery, every start and every reconnect | The checks after fills and before orders, and on a timer; open orders; the joint account's cash (the Boost book states none, so cash is not compared); any command to record a missed event |
-| Flex reader of deposits, withdrawals and costs | The reader and its templated unit and timer, one instance per account, writing each new transfer to the account's ledger and each interest, fee and commission adjustment to its costs ledger; the engine's reconciliation counts both (the costs once the build of 2026-12-04 is installed on the server); the daily summary and the dashboard read the deposits and withdrawals; reading the Traditional IRA's real paper statements on the server ([reconciliation](reconciliation.md), "Deposits and withdrawals, read from IBKR") | A page from the reporter when the Flex reader itself is set aside (today only the failed unit shows it); recording dividends; a reader running for the joint account (none is enabled on the server today) |
+| Flex reader of deposits, withdrawals and costs | The reader and its templated unit and timer, one instance per account, writing each new transfer to the account's ledger and each interest, fee and commission adjustment to its costs ledger; the engine's reconciliation counts both; the daily summary and the dashboard read the deposits and withdrawals; reading both accounts' real paper statements on the server (`ti-flex@boost` and `ti-flex@trad-ira`, each timer enabled) ([reconciliation](reconciliation.md), "Deposits and withdrawals, read from IBKR") | A page from the reporter when the Flex reader itself is set aside (today only the failed unit shows it); recording dividends |
 | Reporter and dashboard | Both programs, installed on the server; the reporter checks every 5 minutes, around the clock, pings the outside heartbeat (Healthchecks, which pages you through Pushover when the pings stop) at the end of every clean firing, and pages you within a minute when the engine, the adapter or the reporter unit fails | The owner's Healthchecks check and its Pushover integration (owner steps, [server](server.md)) |
 | Operator tool and journal-query | Both programs, installed on the server, and the engine's operator inbox, created by the provisioner and passed by the service file | — |
 | Server | Provisioning, two Gateways (the joint login's and the IRA's `ti-gateway@trad-ira`), the firewall, pinned downloads; a Gateway takes its IBKR session back and pages once when another login displaces it; a port guard keeps each Gateway on the server's loopback only ([server](server.md)) | Backups |
 | Mac mini rehearsal container | A local rehearsal of the server with a real systemd (`deploy/mac-mini/up.sh`): four volumes that survive a restart and a re-creation, the Gateway unit masked, the service users at fixed IDs, the clock checked every 15 minutes, not privileged, refusals of a Desktop or iCloud checkout and of a container it did not make | The arm64 programs and the adapter in it; the dashboard reachable from the Mac; the `ti` command; the operator inbox, and so the kill switch, in it ([mac-mini](mac-mini.md), "What is not built yet") |
-| Day-trade counter for the joint account | — | Counted by hand ([margin warning](../runbooks/margin-warning.md)) |
+| Day-trade counter for the joint account | Retired, not needed: since 2026-12-10 IBKR applies the intraday margin standards to the joint account, not the pattern-day-trader rule; an intraday margin call is met within five business days ([margin warning](../runbooks/margin-warning.md), "An intraday margin call") | — |
 
 **Current versions** (each chapter's "since version x" is history; these
 are what this build runs):
@@ -67,7 +67,7 @@ are what this build runs):
 | IB Gateway, pinned | 10.50.1f |
 | IBKR TWS API (`ibapi`), pinned | 10.51.01 |
 | IBC, pinned | 3.24.2 |
-| Go | 1.27.4 |
+| Go | 1.27.5 |
 
 ## Reading order
 
@@ -125,6 +125,9 @@ are what this build runs):
    the backtests decided. [scenario-tests](scenario-tests.md): whole paper
    days, with the data job, the adapter and the real engine on one clock,
    checked in every `make check`, and how to add one.
+   [mutation-testing](mutation-testing.md): the weekly run that breaks the
+   order path on purpose to find checks no test notices, how to read its
+   report and what to do with a survivor.
 9. **Runbooks**, for when something has happened (in `docs/runbooks/`):
    - [durable-log](../runbooks/durable-log.md): restarting an engine, a
      refused restart, a build upgrade;
@@ -133,7 +136,7 @@ are what this build runs):
    - [reconciliation](../runbooks/reconciliation.md): when IBKR and the
      journal disagree;
    - [margin-warning](../runbooks/margin-warning.md): the joint account's
-     margin cushion, and day trades;
+     margin cushion, and an intraday margin call;
    - [missed-rebalance](../runbooks/missed-rebalance.md): an IRA month
      withheld or stuck;
    - [gateway-login](../runbooks/gateway-login.md): the Gateway will not

@@ -6,10 +6,11 @@ account (IBKR paper account IDs begin "DU") and fails closed otherwise.
 """
 import sys
 import unittest
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 tests_dir = str(Path(__file__).resolve().parent)
 if tests_dir not in sys.path:
@@ -19,6 +20,7 @@ from fake_tws import ACCOUNT
 from test_connection import Harness, config
 from connection import NotConnected
 from orders import collect_broker_orders
+import sender as sender_module
 from sender import (OrderRequest, DryRunSender, LiveSendingDisabled, NotReconciled, PaperSender, SendRefused,
                     SessionOver, UnsendableOrder, make_sender, release_to_request)
 
@@ -422,6 +424,21 @@ class ReleaseToRequestTests(unittest.TestCase):
         for session in (None, "2026-10-16"):
             with self.subTest(session=session), self.assertRaises(ValueError):
                 release_to_request(self.released(), "paper", {"SPY": 756733}, session)
+
+
+class SessionTodayTests(unittest.TestCase):
+    """The sender's own "today" is New York's date, never the machine's (docs/manual/paper-trading.md, "A paper
+    day"): on a UTC server at 01:00 UTC on 2026-10-16 it is still the 15th."""
+
+    def test_today_is_new_yorks_date_on_a_utc_machine(self):
+        class UTCServerClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                instant = datetime(2026, 10, 16, 1, 0, tzinfo=timezone.utc)
+                return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
+
+        with mock.patch.object(sender_module, "datetime", UTCServerClock):
+            self.assertEqual(sender_module._session_today(), date(2026, 10, 15))
 
 
 if __name__ == "__main__":

@@ -9,10 +9,10 @@ import (
 )
 
 // Every strategy.NewNotionalAccount call in this file that only exercises
-// the Drawdown Step ladder (#16, unchanged by #17) passes rebasing month/day
+// the Drawdown Step ladder (unchanged by re-basing) passes rebasing month/day
 // 1/1 (January 1st) as an arbitrary but valid re-basing date: none of that
 // coverage calls ObserveSnapshot with an AsOf near it, so the re-basing date
-// is inert for those tests. #17's own re-basing/recovery/cash-movement tests
+// is inert for those tests. The re-basing's own re-basing/recovery/cash-movement tests
 // are below, starting at TestNotionalAccountRebasesAcrossAYearBoundary.
 
 // TestNotionalAccountFaithsLadder transcribes The Turtle Rules p.17's worked
@@ -389,7 +389,7 @@ func TestNotionalAccountAsymptoteDoesNotAffectTheExistingMultiStepFixtures(t *te
 	}
 }
 
-// --- #17: yearly re-basing, recovery, and cash movements (ADR 0007) ---
+// --- yearly re-basing, recovery, and cash movements (ADR 0007) ---
 
 // jan is a UTC midnight time.Time, named for readability in the tests below.
 func jan(day, year int) time.Time {
@@ -472,7 +472,7 @@ func TestNotionalAccountRebasesAcrossAYearBoundary(t *testing.T) {
 	}
 }
 
-// TestNotionalAccountFirstSnapshotAfterRebasingDateDoesNotRebase names #17's
+// TestNotionalAccountFirstSnapshotAfterRebasingDateDoesNotRebase names the re-basing's
 // documented decision directly: the very first snapshot of a run, even one
 // whose AsOf falls on or after the year's re-basing date, does not re-base.
 // The configured StartingEquity stands in as the yearly starting figure
@@ -545,7 +545,7 @@ func TestNotionalAccountSameYearSecondRebasingDateDoesNothing(t *testing.T) {
 	}
 }
 
-// TestNotionalAccountObserveSnapshotPartialRecoveryDoesNotRestore is #16's
+// TestNotionalAccountObserveSnapshotPartialRecoveryDoesNotRestore is the Drawdown Step's
 // TestNotionalAccountPartialRecoveryDoesNotRestore repeated through
 // ObserveSnapshot, confirming Recovery is nil while equity has not yet
 // regained the yearly starting figure.
@@ -859,7 +859,7 @@ func TestNewNotionalAccountRejectsAnInvalidRebasingDate(t *testing.T) {
 	}
 }
 
-// TestHighWaterMarkRecoveryDivergesFromNotionalAccountRecovery is #17's
+// TestHighWaterMarkRecoveryDivergesFromNotionalAccountRecovery is the re-basing's
 // named negative test: a high-water-mark RECOVERY rule (restore whenever
 // equity exceeds the maximum equity observed so far, regardless of the
 // yearly starting figure) is reimplemented from scratch here, independent

@@ -1,5 +1,5 @@
 // Package spike is the measurement harness for the LEAN-to-Go transport
-// spike (issue #26). It is not part of the trading path: it exists to produce
+// spike (ADR 0014). It is not part of the trading path: it exists to produce
 // the numbers recorded in docs/adr/0014-lean-go-transport.md, and to give the
 // Python side a Go peer that behaves like a real decision engine.
 //

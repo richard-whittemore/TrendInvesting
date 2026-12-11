@@ -8,7 +8,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// validNotionalAccountCashAdjusted is #17's hand-derived deposit fixture
+// validNotionalAccountCashAdjusted is the hand-derived deposit fixture
 // (also used directly by sizing_test.go's
 // TestCashMovementScaledFigureDepositExample): after one Drawdown Step at
 // equity 890,000 (S 1,000,000, B 900,000, A 800,000), a deposit of 200,000

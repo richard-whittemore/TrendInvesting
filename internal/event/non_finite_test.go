@@ -84,7 +84,7 @@ func TestNonFiniteFiguresAreRejected(t *testing.T) {
 			wantErr: "units[0]: entry price must be positive",
 		},
 		{
-			// #78 wires this check through sizing.ValidStopLevel, which
+			// This check is wired through sizing.ValidStopLevel, which
 			// wraps the reason with the predicate's own name — the unit
 			// index and the reason are both still present, just no longer
 			// contiguous as one substring.

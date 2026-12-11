@@ -748,5 +748,7 @@ the owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
   including a rebalance a fresh run's approval carried in.
 - Acknowledgements in `journal-query operator`: use the `.delivered` marker
   in the engine's notes folder.
-- A day-trade counter for the margin account (counted by hand for now: see
-  the [margin-warning runbook](../runbooks/margin-warning.md)).
+- A day-trade counter is not needed: since 2026-12-10 the joint account is
+  under the intraday margin standards, not the pattern-day-trader rule (the
+  [margin-warning runbook](../runbooks/margin-warning.md), "An intraday
+  margin call").

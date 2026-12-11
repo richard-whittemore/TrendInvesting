@@ -14,7 +14,7 @@ import (
 // campaignEntryPrice is the price the fixtures below fill at.
 //
 // It is deliberately NOT the trade proposal's entry level (200, see
-// validTradeProposal): the whole point of #11 is that a Campaign records the
+// validTradeProposal): the whole point is that a Campaign records the
 // price that actually filled, including the producer's slippage (ADR 0013),
 // rather than the level the Signal fired at. A fixture that used 200 for both
 // could not tell the two apart.
@@ -70,7 +70,7 @@ func validStopFill() event.FillPayload {
 	}
 }
 
-// validExitFill returns #13's third Kind: an exit fill closing the same
+// validExitFill returns the third Kind: an exit fill closing the same
 // Campaign as validStopFill, but referencing the exit proposal it executes
 // (Kind requires BOTH CampaignID and ProposalID for an exit — the fill names
 // the Campaign it closes AND the resting order it executed, unlike a stop
@@ -425,7 +425,7 @@ func TestFillPayloadValidateAggregatesEveryField(t *testing.T) {
 	}
 }
 
-// TestFillPayloadValidateCostFields covers #18's three additions across
+// TestFillPayloadValidateCostFields covers the three cost additions across
 // every Kind: the Level the order rested at, the slippage applied against the
 // trader, and the commission charged.
 //
@@ -436,7 +436,7 @@ func TestFillPayloadValidateAggregatesEveryField(t *testing.T) {
 // required to be finite and non-negative but MAY be zero: ADR 0013's "never
 // zero" rule is a rule about the simulator's CONFIGURATION, enforced where
 // the run is configured, not a claim this payload can make about a real
-// venue's execution (#30) — a venue that filled exactly at the level applied
+// venue's execution — a venue that filled exactly at the level applied
 // no slippage, and a commission-free venue charged nothing.
 func TestFillPayloadValidateCostFields(t *testing.T) {
 	t.Parallel()
@@ -528,7 +528,7 @@ func TestFillPayloadValidateCostFields(t *testing.T) {
 // FillPayload's own doc comment already states for the entry level, now that
 // the level is carried on the payload: this contract records what happened,
 // it does not re-derive whether the producer's fill model was honoured. ADR
-// 0005 makes #18's simulator the sole authority on fill legitimacy, and a
+// 0005 makes the simulator the sole authority on fill legitimacy, and a
 // live venue may legitimately improve on a level.
 func TestFillPayloadDoesNotPoliceThePriceAgainstTheLevel(t *testing.T) {
 	t.Parallel()
@@ -543,7 +543,7 @@ func TestFillPayloadDoesNotPoliceThePriceAgainstTheLevel(t *testing.T) {
 	}
 }
 
-// TestFillRecordedBeforeTheCostFieldsIsRejected is the #18 half of the schema
+// TestFillRecordedBeforeTheCostFieldsIsRejected is the cost-fields half of the schema
 // bump, asserted through Validate rather than through the version constant: a
 // schema-3 record decodes Level as zero, which is not a legitimate level, so
 // it fails closed rather than being silently read as a fill that rested at
@@ -569,7 +569,7 @@ func TestFillEventConstants(t *testing.T) {
 	t.Parallel()
 
 	// "execution.fill", not "strategy.*": a fill is an external fact produced
-	// by the execution venue (or, in a backtest, by #18's simulator), never a
+	// by the execution venue (or, in a backtest, by the simulator), never a
 	// decision this system made. docs/architecture.md: "Go never assumes an
 	// intended order was filled."
 	if event.FillEventType != "execution.fill" {
@@ -592,7 +592,7 @@ func TestFillEventConstants(t *testing.T) {
 	}
 }
 
-// validAddFill returns #14's fourth Kind: an add fill adding a further Unit
+// validAddFill returns the fourth Kind: an add fill adding a further Unit
 // to the same Campaign as validStopFill/validExitFill, referencing the add
 // proposal it executes (Kind requires BOTH CampaignID and ProposalID for an
 // add — like an exit, unlike a stop, it always has a specific outstanding

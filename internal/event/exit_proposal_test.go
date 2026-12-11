@@ -152,7 +152,7 @@ func TestExitProposalEventConstants(t *testing.T) {
 
 	// "strategy.*", not "execution.*": like a trade proposal, this is a
 	// decision the strategy made, not an external fact — nothing here assumes
-	// a fill (ADR 0005 and #18 own the fill model).
+	// a fill (ADR 0005 owns the fill model).
 	if event.ExitProposalEventType != "strategy.exit.proposed" {
 		t.Errorf("ExitProposalEventType = %q, want %q", event.ExitProposalEventType, "strategy.exit.proposed")
 	}

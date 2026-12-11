@@ -24,8 +24,8 @@ import (
 // on a recorded fill, and that transition emits a Campaign-opened event.
 
 // campaignFillPrice is what the fixtures below actually fill at. It is
-// deliberately different from the breakout fixture's entry level of 155 (#79:
-// the Entry Channel high the breakout exceeded, not its own high of 200 — see
+// deliberately different from the breakout fixture's entry level of 155 (the
+// Entry Channel high the breakout exceeded, not its own high of 200 — see
 // breakoutFixtureHighs), so a Campaign that recorded the intended level rather
 // than the executed price would be visible rather than indistinguishable. It
 // is above the level, which is the direction ADR 0013's slippage always pushes
@@ -34,7 +34,7 @@ const campaignFillPrice = 201.25
 
 // breakoutHistoryPreamble is how many additional completed Sessions
 // breakoutBars inserts before the breakout bar: the 55-bar warm-up alone
-// gives it only 56 total closes, and #34's Strength needs
+// gives it only 56 total closes, and Strength needs
 // indicator.StrengthLookbackBars+1 (ADR 0010, as amended 2026-09-25).
 const breakoutHistoryPreamble = indicator.StrengthLookbackBars + 1 - 56
 
@@ -148,8 +148,8 @@ func closingStopFill(instrumentID, campaignID string, campaignN float64, filledA
 		CampaignID:   campaignID,
 		FillID:       "sim-fill-0002",
 		// Every caller of this helper opens its Campaign via openingFill
-		// alone (a single Unit, #11), so the opening fill's own id is
-		// always the one Unit a whole-Campaign stop fill closes (#15
+		// alone (a single Unit), so the opening fill's own id is
+		// always the one Unit a whole-Campaign stop fill closes (the Stop Ladder
 		// requires a stop fill to name which Units it closes).
 		UnitIDs:   []string{"sim-fill-0001"},
 		Direction: event.DirectionLong,
@@ -159,11 +159,11 @@ func closingStopFill(instrumentID, campaignID string, campaignN float64, filledA
 	}
 }
 
-// withCostFields supplies #18's Level for any fixture in this package that
+// withCostFields supplies the fill-simulator's Level for any fixture in this package that
 // does not state one of its own.
 //
 // FillPayload.Level is required and positive from schema 4 onward, but what
-// level an order rested at is #18's concern, not this package's: the reducer
+// level an order rested at is the fill simulator's concern, not this package's: the reducer
 // deliberately never compares a fill's price against its level (see
 // Reducer.applyFill, "What a fill deliberately is NOT checked against"). So a
 // fixture here that says nothing about a level gets the executed price as its
@@ -190,8 +190,8 @@ func fillEnvelope(t *testing.T, sequence uint64, fill event.FillPayload) event.E
 		RecordedAt:      fill.FilledAt,
 		Sequence:        sequence,
 		// A fill is an external fact this system did not produce: in slice 1 it
-		// comes from a fixture and then #18's simulator, in slice 2 from the
-		// LEAN adapter (#30). The reducer must never be the source of one.
+		// comes from a fixture and then the fill simulator, in slice 2 from the
+		// LEAN adapter. The reducer must never be the source of one.
 		Source:            "fill-simulator",
 		StrategyVersion:   testStrategyVersion,
 		ConfigurationHash: testConfigurationHash,
@@ -333,7 +333,7 @@ func (s *stream) fillAtSchema(fill event.FillPayload, schemaVersion uint32) *str
 
 // run is the harness every scenario in this package's test suite drives the
 // reducer through. Every call is recorded into the decision corpus
-// (recordDecision, decision_corpus_test.go; #100) before returning, so a
+// (recordDecision, decision_corpus_test.go) before returning, so a
 // test's own pass/fail is never what decides whether that run entered it.
 func (s *stream) run() ([]event.Envelope, error) {
 	s.t.Helper()
@@ -484,15 +484,15 @@ func onlyEnvelopeOfType(t *testing.T, emitted []event.Envelope, eventType string
 
 // --- The headline behaviour ---------------------------------------------
 
-// TestFillOpensACampaignWithNAndUnitSizeFrozen is #11's primary event-seam
-// test: #10's breakout fixture produces a trade proposal, a fill for that
+// TestFillOpensACampaignWithNAndUnitSizeFrozen is the primary event-seam
+// test for opening a Campaign: the Unit-sizing breakout fixture produces a trade proposal, a fill for that
 // proposal arrives, and exactly one Campaign comes into being — carrying the
 // frozen campaign N and Unit share count that ADR 0006 requires to be
 // journaled, and the price that ACTUALLY filled rather than the level the
 // Signal fired at.
 //
-// The fill price (201.25) is deliberately not the entry level (155, #79's
-// Entry Channel high), so the Protective Stop the Campaign records
+// The fill price (201.25) is deliberately not the entry level (155, the
+// Entry Channel high the breakout exceeded), so the Protective Stop the Campaign records
 // (201.25 - 2N = 126.09...) differs from the proposal's stop intent
 // (155 - 2N = 79.84...). ADR 0013 puts slippage in the fill producer and
 // measures the Add Ladder from the slipped fill, so a Campaign that recorded
@@ -643,7 +643,7 @@ func TestFillOpensACampaignWithNAndUnitSizeFrozen(t *testing.T) {
 	if campaign.StopMultiple != cfg.StopMultiple {
 		t.Errorf("StopMultiple = %v, want %v", campaign.StopMultiple, cfg.StopMultiple)
 	}
-	// The stop is measured from what actually filled (#12 restates this; ADR
+	// The stop is measured from what actually filled (the stop-fill tests restate this; ADR
 	// 0013 requires it for the ladders). Exact equality, in the expression
 	// order CampaignOpenedPayload.Validate re-derives it in.
 	wantStop := campaignFillPrice - float64(cfg.StopMultiple*wantN)
@@ -962,7 +962,7 @@ func TestFillReusingAFillIDWithDifferentContentsIsRejected(t *testing.T) {
 }
 
 // TestFillReusingAFillIDWithDifferentCostFieldsIsRejected extends the rule
-// above to #18's three additions.
+// above to the fill-simulator's three additions.
 //
 // The reducer makes no decision from a fill's Level, SlippageApplied or
 // Commission — it never re-derives a price from a level, and the fill model
@@ -970,7 +970,7 @@ func TestFillReusingAFillIDWithDifferentContentsIsRejected(t *testing.T) {
 // "ignores" cannot extend to the idempotency key: a second delivery that
 // reuses a fill id while stating different costs is a different recorded
 // fact, and absorbing it as a duplicate would leave the journal claiming a
-// cost the producer has since contradicted. Same reasoning #15 applied when
+// cost the producer has since contradicted. Same reasoning the Stop Ladder tests applied when
 // it added UnitIDs to the comparison.
 func TestFillReusingAFillIDWithDifferentCostFieldsIsRejected(t *testing.T) {
 	t.Parallel()
@@ -1051,7 +1051,7 @@ func TestFillNamingADifferentProposalWhileACampaignIsOpenIsRejected(t *testing.T
 // positive — so this is a misbehaving-producer check, and failing the run is
 // the only answer that does not leave an unprotected position behind.
 //
-// #12 moved where this is caught: openCampaign now calls
+// Stop fills moved where this is caught: openCampaign now calls
 // sizing.ProtectiveStopLevel BEFORE building event.CampaignOpenedPayload at
 // all (rather than building an invalid payload and letting its own Validate
 // reject it), so the error surfaces from the arithmetic seam's own
@@ -1125,8 +1125,8 @@ func TestFillWithAMismatchedDirectionIsRejected(t *testing.T) {
 func TestReducerRejectsFillWithWrongSchemaVersion(t *testing.T) {
 	t.Parallel()
 
-	// event.FillSchemaVersion is 4 (#12 bumped it for Kind/CampaignID; #15
-	// bumped it again for UnitIDs; #18 bumped it again for Level,
+	// event.FillSchemaVersion is 4 (bumped for Kind/CampaignID with stop fills, again for UnitIDs
+	// with the Stop Ladder, and again for Level,
 	// SlippageApplied and Commission). SchemaVersion 0 would also be
 	// rejected, but at Envelope.Validate() ("schema version must be
 	// positive") rather than by the check under test, so schema 2 — a
@@ -1422,8 +1422,8 @@ func TestBarPredatingTheCampaignsOpeningFillFailsClosed(t *testing.T) {
 // instrument already in a Campaign takes no new entry. CONTEXT.md defines a
 // Setup as an Eligible instrument *not* in a Campaign, so no Setup-evaluated
 // event is emitted for it either: the reducer keeps tracking N and the Entry
-// Channel (later tickets need them) but says nothing about the bar until #12
-// adds the Campaign's own stop evaluation.
+// Channel (later rules need them) but says nothing about the bar until the stop-fill
+// rules add the Campaign's own stop evaluation.
 func TestNoSignalOrProposalWhileACampaignIsOpen(t *testing.T) {
 	t.Parallel()
 
@@ -1548,16 +1548,16 @@ func TestReplayingTheCampaignFixtureTwiceYieldsByteIdenticalEmissions(t *testing
 	}
 }
 
-// --- Stop fills close a Campaign (#12) -----------------------------------
+// --- Stop fills close a Campaign -----------------------------------
 //
 // Every test below drives the reducer through replay.Engine.Run, the same
-// event seam #11's fixtures use. None of them ever supplies a bar whose low
+// event seam the Campaign-opening fixtures use. None of them ever supplies a bar whose low
 // crosses the stop level and expects a fill to appear on its own —
 // TestABarsLowThroughTheStopWithNoStopFillLeavesTheCampaignOpen is the
 // fixture that would fail if the reducer ever started deciding fills from
-// bar data itself (ADR 0005; #18 owns that decision).
+// bar data itself (ADR 0005; the fill simulator owns that decision).
 
-// TestStopFillClosesTheCampaignWithReasonStopAndRealisedResult is #12's
+// TestStopFillClosesTheCampaignWithReasonStopAndRealisedResult is the stop-fill rules'
 // primary event-seam test: entry, then a stop fill that gaps THROUGH the
 // Protective Stop level (proving the exit records what was filled, not the
 // level — ADR 0005's gap rule), producing a Campaign-exited event with
@@ -1969,8 +1969,8 @@ func TestASecondInstrumentIsUnaffectedByAnothersStopExit(t *testing.T) {
 }
 
 // TestABarsLowThroughTheStopWithNoStopFillLeavesTheCampaignOpen is the
-// ticket's required negative test: the reducer never decides a fill for
-// itself from bar data (ADR 0005 leaves that to #18's fill simulator). A
+// required negative test: the reducer never decides a fill for
+// itself from bar data (ADR 0005 leaves that to the fill simulator). A
 // bar whose low trades straight through the Campaign's Protective Stop
 // level, with NO stop fill event ever arriving, must leave the Campaign
 // open — proving the "evaluate" half of applyCompletedBar never once reads
@@ -1986,10 +1986,10 @@ func TestABarsLowThroughTheStopWithNoStopFillLeavesTheCampaignOpen(t *testing.T)
 	// the shape a fill simulator would read as "the stop was hit" — with no
 	// corresponding stop fill in the stream at all. The low (stopLevel-10,
 	// ~116) is deliberately kept ABOVE 100, the Exit Channel low every one of
-	// the 56 warm-up/breakout bars shares (#13): this test is about the
+	// the 56 warm-up/breakout bars shares: this test is about the
 	// Protective Stop invariant specifically, and a low below 100 would also
 	// breach the Exit Channel, entangling two independent negatives in one
-	// fixture. TestLookAheadExitChannelWouldMissTheBreach and the other #13
+	// fixture. TestLookAheadExitChannelWouldMissTheBreach and the other Exit-Channel
 	// tests in exit_test.go cover the exit-channel side on their own,
 	// unrelated fixtures.
 	throughTheStop := completedBar("AAPL", day(57), stopLevel-1, stopLevel-10, stopLevel-5)
@@ -2028,7 +2028,7 @@ func TestABarsLowThroughTheStopWithNoStopFillLeavesTheCampaignOpen(t *testing.T)
 // through a full Campaign life — entry, Protective-Stop-set, and a stop
 // exit — which covers the deterministic Campaign-exited id and every
 // derived figure on it (RealisedResult, AverageMoveInN, RealisedResultInUnitN) alongside the
-// Campaign-opened and Protective-Stop-set fields #11 already covered.
+// Campaign-opened and Protective-Stop-set fields the Campaign-opening already covered.
 func TestReplayingTheEntryThenStopFixtureTwiceYieldsByteIdenticalEmissions(t *testing.T) {
 	t.Parallel()
 

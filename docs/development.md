@@ -136,6 +136,8 @@ A doc comment does **not**:
 - Restate its own rationale in a second or third paragraph once the first has made the point.
 - Reference a ticket number, a PR number, a review round, or "call site N". That information is reachable from `git blame` to the commit, the linked issue, and the PR — a comment naming a ticket is stale the day it closes, and it is written for the reviewer of that week, not the maintainer of next year.
 
+`make lint` (and so `make check` and CI) enforces the last point mechanically: `scripts/comment-refs/comment_refs.py` fails on a Go or Python comment or docstring, or a whole-line `#` comment in a shell script, Makefile, Dockerfile, workflow, systemd unit, TOML, `.env` or `.conf` file, that contains a ticket or PR reference (`#123`, `PR 45`, `issue 12`, `ticket 12`, `pull request 3`, a GitHub issue or pull URL, `owner/repo#432`, `GH-432`) or review wording (`review round`, `per review`, `this branch`). It reads comments only: strings, hex colours, `# noqa` and shebangs pass. `docs/`, Markdown and `research/history/` (kept as evidence) are not read. There is no allow-list; reword the comment to cite its rule, ADR, lesson or manual chapter. A domain object that happens to be a GitHub issue (the triage job's alert issues) is described without the `#` or the word "issue" before its number, for example "alert numbers 201 down to 1". Consecutive comment lines are read as one block, so a reference broken across a line end is still found. It fails closed: a file passed by name that it cannot read or parse, or of a type it does not read, fails the run with a one-line message. Its tests and fixtures are in `scripts/comment-refs/`.
+
 When trimming an existing comment to this standard, treat every citation and every invariant as a fact, not prose: if removing a sentence would delete a fact recorded nowhere else, move the fact to the relevant ADR or the issue's Findings before deleting the sentence — never delete a fact outright.
 
 **Good**, from `internal/indicator/channel.go` — states the rule with its source, then a named invariant that exists because the opposite was a real, shipped bug:
@@ -168,6 +170,12 @@ When trimming an existing comment to this standard, treat every citation and eve
 ```
 
 The ticket numbers age the moment those tickets close, and the same fact (which field forced which version, and why an old record must be rejected rather than reinterpreted) is stated without them, in the current source: a bulleted, per-version list citing ADR 0015 once, with no ticket number anywhere.
+
+## Python lint
+
+`make adapter-test` (and so `make check` and CI) first runs ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style), and the LEAN algorithm's star import of `AlgorithmImports`. Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
+
+Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file.
 
 ## Local checks
 

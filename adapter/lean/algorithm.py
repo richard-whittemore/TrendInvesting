@@ -2,7 +2,7 @@
 from AlgorithmImports import *  # noqa: F401,F403
 
 # Bind stdlib names after AlgorithmImports: its datetime.time shadows time.
-from datetime import datetime, timezone
+from datetime import datetime, timezone  # noqa: F401 (rebinds the name; see above)
 from decimal import Decimal
 from json import load
 from math import isfinite

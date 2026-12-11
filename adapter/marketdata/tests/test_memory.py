@@ -17,7 +17,7 @@ from pathlib import Path
 from marketdata import __main__ as cli
 from marketdata import encode, nyse_calendar, record, sectors
 from marketdata.tests.test_sectors import iwv_csv, screener
-from marketdata.tests.test_tidata import BASE, RUN, Job, after_settle, spy
+from marketdata.tests.test_tidata import BASE, Job, after_settle, spy
 
 REPO = Path(__file__).resolve().parents[3]
 

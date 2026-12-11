@@ -205,7 +205,7 @@ func TestTheExitOrderRestsAtTheHigherLevel(t *testing.T) {
 
 		cfg := validConfigurationPayload()
 		cfg.EntryChannelLength = 3
-		// Comfortably above the fixture's own ~65 total bars (#34's history
+		// Comfortably above the fixture's own ~65 total bars (the history
 		// preamble below), so the Exit Channel is still genuinely unready the
 		// first time the Campaign is evaluated — see
 		// TestNoExitProposalWhileExitChannelNotReady's identical reasoning.

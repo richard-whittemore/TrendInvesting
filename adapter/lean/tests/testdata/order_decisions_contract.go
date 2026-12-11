@@ -72,7 +72,7 @@ func contract(eventType string) (uint32, any, bool) {
 	// The decisions below carry no order of their own; orders.py's
 	// OrderDesk.act ignores them (they are not in SCHEMA_VERSIONS). They are
 	// still checked here so a fixture exists for every decision type the
-	// adapter may receive (issue #31), not only the ones it acts on.
+	// adapter may receive, not only the ones it acts on.
 	case event.CampaignEvaluatedEventType:
 		return event.CampaignEvaluatedSchemaVersion, &event.CampaignEvaluatedPayload{}, true
 	case event.DrawdownStepAppliedEventType:

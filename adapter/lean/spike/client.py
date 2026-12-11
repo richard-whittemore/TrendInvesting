@@ -1,4 +1,4 @@
-"""Python side of the LEAN-to-Go transport spike (issue #26).
+"""Python side of the LEAN-to-Go transport spike (ADR 0014).
 
 This is throwaway measurement code, not the adapter. It exists to answer one
 question with numbers: can a QCAlgorithm running inside the LEAN Docker

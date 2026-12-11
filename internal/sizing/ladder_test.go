@@ -8,7 +8,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/sizing"
 )
 
-// TestNextAddLevelGoldGolden is #14's required golden, transcribed from The
+// TestNextAddLevelGoldGolden is a required golden, transcribed from The
 // Turtle Rules p.20 (AGENTS.md rule 1: "transcribe, don't invent"):
 //
 //	First Unit added  310.00
@@ -67,7 +67,7 @@ func TestNextAddLevelGoldGolden(t *testing.T) {
 	}
 }
 
-// TestNextAddLevelCrudeGolden is #14's other required golden, The Turtle
+// TestNextAddLevelCrudeGolden is the other required golden, The Turtle
 // Rules p.20:
 //
 //	First Unit   28.30

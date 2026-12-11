@@ -12,7 +12,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/strategy"
 )
 
-// This file is #18's event seam: the real reducer and the real simulator,
+// This file is the event seam: the real reducer and the real simulator,
 // composed by fills.RunBar, driven over a real bar series. Everything
 // asserted here is asserted through events, because the ticket's criterion is
 // about events — "fill events are indistinguishable in shape from
@@ -25,7 +25,7 @@ import (
 // open. The fill price is the level the proposal named plus 0.05 N, and the
 // Campaign opens at that price, not at the level.
 //
-// #79: the level the proposal names is the Entry Channel high (155.5) that
+// The level the proposal names is the Entry Channel high (155.5) that
 // the breakout exceeded, not the breakout bar's own high (157) — the bar's
 // high sits a full 1 N above the channel here, and the fill lands at the
 // channel plus slippage, never at the bar's high.
@@ -78,7 +78,7 @@ func TestBreakoutBarFillsTheEntryInsideThatBar(t *testing.T) {
 	assertPrice(t, "campaign protective stop", opened.ProtectiveStop, 152.575)
 }
 
-// TestGapUpBreakoutBarFillsAtTheOpenPlusSlippage is #79's clearest evidence:
+// TestGapUpBreakoutBarFillsAtTheOpenPlusSlippage is the clearest evidence of the entry-level fix:
 // under the old defect, EntryLevel was the breakout bar's own high, which by
 // construction the bar itself always reaches, so a breakout bar could never
 // gap OVER its own entry level — ADR 0005 rule 1 ("gaps fill at the open")
@@ -321,7 +321,7 @@ func TestGapDownThroughAStopFillsAtTheOpen(t *testing.T) {
 	if stop.Kind != event.FillKindStop {
 		t.Fatalf("second fill Kind = %q, want %q", stop.Kind, event.FillKindStop)
 	}
-	// #79 moves the stop to 152.575 (2 N below the new 155.575 entry fill,
+	// Resting the entry at the Entry Channel high moves the stop to 152.575 (2 N below the new 155.575 entry fill,
 	// was 154.075 below the old 157.075), but the open (150) still gaps
 	// below it either way, so the executed price is unchanged.
 	assertPrice(t, "stop fill level", stop.Level, 152.575)
@@ -420,14 +420,14 @@ func TestGapFillsCarryTheProvenanceOfTheBarWhoseOpenProducedThem(t *testing.T) {
 //
 // It uses a stub handler rather than the reducer, because this reducer can
 // never reach the case: a Signal already guarantees the bar's high strictly
-// exceeds the level the entry rests at (the Entry Channel high, #79), so the
+// exceeds the level the entry rests at (the Entry Channel high), so the
 // SAME bar that raises the proposal always covers it too, and no proposal
 // ever rests into the next bar to be gapped over (see
 // TestProposalsAreAlwaysCoveredByTheBarThatRaisedThem). The path is reachable
 // for a proposal built directly, as this test does, standing in for a
-// producer this reducer's invariant does not constrain — #30's adapter — and
-// the stamping must be right for it too, so it is tested at the seam #19 and
-// #30 will actually compose.
+// producer this reducer's invariant does not constrain — an adapter — and
+// the stamping must be right for it too, so it is tested at the seam the driver and
+// adapter will actually compose.
 func TestAGapUpBuyInTheOpenInstantPassCarriesTheSameProvenance(t *testing.T) {
 	t.Parallel()
 
@@ -477,7 +477,7 @@ func TestAGapUpBuyInTheOpenInstantPassCarriesTheSameProvenance(t *testing.T) {
 func TestIntrabarStopFillsEvenThoughTheBarClosedAboveIt(t *testing.T) {
 	t.Parallel()
 
-	// #79 moves the stop to 152.575 (2 N below the entry fill of 155.575,
+	// Resting the entry at the Entry Channel high moves the stop to 152.575 (2 N below the entry fill of 155.575,
 	// was 154.075 below the old 157.075), so the low must reach below that
 	// new level to still cover it. The high is also lowered, to 156.2, so
 	// this bar stays below the Add rung of 156.325 (0.75 above the entry
@@ -506,7 +506,7 @@ func TestIntrabarStopFillsEvenThoughTheBarClosedAboveIt(t *testing.T) {
 	}
 }
 
-// --- #15's gap case: per-Unit stops at genuinely different levels ---------
+// --- the gap case: per-Unit stops at genuinely different levels ---------
 
 // TestOnlyTheUnitsWhoseOwnStopWasReachedAreStopped is The Turtle Rules
 // p.22-23's Crude example in miniature. Unit 2 fills far above its rung
@@ -518,7 +518,7 @@ func TestOnlyTheUnitsWhoseOwnStopWasReachedAreStopped(t *testing.T) {
 
 	bars := append(warmUpBars(),
 		breakoutBar(),
-		// #79: the rung is now 156.325 (0.75 above the 155.575 entry fill,
+		// The rung is now 156.325 (0.75 above the 155.575 entry fill,
 		// was 157.825 above the old 157.075 one). This bar still gaps above
 		// it either way: Unit 2 fills at the OPEN, 160.075, leaving its own
 		// stop at 157.075 (unchanged: the gap fill price never depended on
@@ -620,7 +620,7 @@ func TestSimulatorFillsAreIndistinguishableFromAdapterFills(t *testing.T) {
 
 // TestComposedRunReplaysByteIdentically: the input stream the backtest loop
 // produced is a journal, and replaying a journal must reproduce the decisions
-// exactly (#20). Two independent replays through a fresh reducer each time,
+// exactly. Two independent replays through a fresh reducer each time,
 // compared byte for byte.
 func TestComposedRunReplaysByteIdentically(t *testing.T) {
 	t.Parallel()
@@ -878,7 +878,7 @@ func TestRunBarRefusesAnInvalidBar(t *testing.T) {
 }
 
 // TestRunBarReturnsTheReducersErrorAndWhatItEmittedAlongsideIt keeps
-// replay.Handler's contract (as of #12): a handler that fails closed may emit
+// replay.Handler's contract: a handler that fails closed may emit
 // a final event explaining why, and that event must still reach the journal.
 // Here the reducer refuses a bar before any configuration has been applied.
 func TestRunBarReturnsTheReducersErrorAndWhatItEmittedAlongsideIt(t *testing.T) {
@@ -900,11 +900,11 @@ func TestRunBarReturnsTheReducersErrorAndWhatItEmittedAlongsideIt(t *testing.T) 
 // TestProposalsAreAlwaysCoveredByTheBarThatRaisedThem records a structural
 // finding, as a test so it cannot rot: under ADR 0005's fill model this
 // reducer never raises a proposal that its own bar does not already cover —
-// UNCHANGED by #79, though the reasoning for the entry case is now different.
+// UNCHANGED by resting entries at the Entry Channel high, though the reasoning for the entry case is now different.
 //
-// Before #79, an entry rested at the breakout bar's own high, which that
+// Before that change, an entry rested at the breakout bar's own high, which that
 // bar's own range trivially reaches (High >= High) — always true, but for
-// the wrong reason. After #79 an entry rests at the Entry Channel high
+// the wrong reason. After it an entry rests at the Entry Channel high
 // instead, a level fixed BEFORE the bar opened; what makes the bar still
 // cover it is the Signal's own invariant (SignalPayload.Validate: BreakoutHigh
 // strictly exceeds EntryChannelHigh, The Turtle Rules p.19's "exceeds"), which
@@ -912,8 +912,7 @@ func TestRunBarReturnsTheReducersErrorAndWhatItEmittedAlongsideIt(t *testing.T) 
 // An Add fills once the bar's high has reached its rung, and an exit once the
 // bar's low has broken the Exit Channel — so every proposal still fills
 // inside the bar that raised it, and ADR 0011's next-bar expiry remains
-// unreached by the simulator for any of the four proposal kinds (recorded in
-// issue #79's Findings).
+// unreached by the simulator for any of the four proposal kinds.
 //
 // The consequence matters for the protocol: the only orders that ever rest
 // from one bar into the next are Protective Stops.
