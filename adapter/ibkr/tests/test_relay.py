@@ -340,6 +340,60 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])
 
+    def assert_report_releases_retired(self, event_time, recorded_at, today, now, closed):
+        # ADR 0026, amended 2026-12-05 and 2026-12-11: the buys an order
+        # report releases are judged by the session its event belongs to,
+        # not the day it was first recorded, so a cancel recorded only after
+        # midnight, at a weekend or on a holiday never sends them a day late.
+        cancel = dict(envelope(0), type="execution.order.lifecycle", event_time=event_time, recorded_at=recorded_at)
+        connect = Restarts({}, {"session:0": [released("tw-1"), released("tw-2")]})
+        relay = self.recorded_session_relay(connect, today, now=now)
+        relay.exchange(cancel)
+        self.assertEqual(self.sent, [])
+        decisions = self.pending.decisions()
+        self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in decisions],
+                         [("tw-1", "session over", "adapter"), ("tw-2", "session over", "adapter")])
+        self.assertIn(closed, decisions[0]["reason"])
+        self.assertIsNone(self.pending.load())
+
+    def test_buys_a_cancel_recorded_after_midnight_releases_are_retired(self):
+        # Tuesday's end-of-day cancel, first recorded 00:30 New York Wednesday.
+        self.assert_report_releases_retired("2026-11-24T21:04:00Z", "2026-11-25T05:30:00Z", date(2026, 11, 25),
+                                            datetime(2026, 11, 25, 5, 30, 1, tzinfo=timezone.utc), "2026-11-24")
+
+    def test_buys_a_friday_cancel_recorded_on_saturday_releases_are_retired(self):
+        self.assert_report_releases_retired("2026-11-20T21:04:00Z", "2026-11-21T15:00:00Z", date(2026, 11, 21),
+                                            datetime(2026, 11, 21, 15, 0, 1, tzinfo=timezone.utc), "2026-11-20")
+
+    def test_buys_a_cancel_recorded_on_a_holiday_releases_are_retired(self):
+        # Wednesday's cancel, first recorded on Thanksgiving (2026-11-26, no session).
+        self.assert_report_releases_retired("2026-11-25T21:04:00Z", "2026-11-26T15:00:00Z", date(2026, 11, 26),
+                                            datetime(2026, 11, 26, 15, 0, 1, tzinfo=timezone.utc), "2026-11-25")
+
+    def test_buys_a_fill_recorded_the_next_morning_releases_are_retired(self):
+        fill = "2026-11-24T19:00:00Z"
+        self.assert_report_releases_retired(fill, "2026-11-25T11:05:00Z", date(2026, 11, 25),
+                                            datetime(2026, 11, 25, 11, 5, 1, tzinfo=timezone.utc), "2026-11-24")
+
+    def test_a_report_in_its_own_session_releases_buys_that_are_sent(self):
+        fill = dict(envelope(0), type="execution.fill", event_time="2026-11-24T15:00:00Z",
+                    recorded_at="2026-11-24T15:00:01Z")
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 24),
+                                            now=datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc))
+        relay.exchange(fill)
+        self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
+        self.assertEqual(self.pending.decisions(), [])
+
+    def test_a_morning_close_delivery_recorded_the_next_day_is_sent_as_before(self):
+        # Not an order report: a close delivered the next morning dates its
+        # orders by the morning's session, unchanged.
+        close = dict(envelope(0), event_time="2026-11-24T21:00:00Z", recorded_at="2026-11-25T11:05:00Z")
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 25),
+                                            now=datetime(2026, 11, 25, 11, 5, 1, tzinfo=timezone.utc))
+        relay.exchange(close)
+        self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 25))])
+        self.assertEqual(self.pending.decisions(), [])
+
     def test_a_close_first_recorded_after_the_next_weekday_is_retired(self):
         close = dict(envelope(0), event_time="2026-11-20T21:00:00Z", recorded_at="2026-11-24T11:07:53Z")
         connect = Restarts({}, {"session:0": [released("tw-1")]})
@@ -2543,6 +2597,26 @@ class SessionDateTests(unittest.TestCase):
         self.assertEqual(relay_module._order_session(envelope("2026-10-12", "2026-10-14")), date(2026, 10, 12))
         self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-19")), date(2026, 10, 19))
         self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-20")), date(2026, 10, 17))
+
+    def test_an_order_reports_send_is_dated_by_its_events_session(self):
+        # ADR 0026, amended 2026-12-11: a fill or lifecycle report on a
+        # trading day dates its releases by that day whenever it is
+        # recorded; one on a day with no session keeps the recording rule.
+        def report(kind, event, recorded):
+            return {"type": kind, "event_time": event, "recorded_at": recorded}
+        for kind in ("execution.order.lifecycle", "execution.fill"):
+            with self.subTest(kind=kind):
+                self.assertEqual(relay_module._order_session(
+                    report(kind, "2026-11-24T21:04:00Z", "2026-11-25T05:30:00Z")), date(2026, 11, 24))
+                self.assertEqual(relay_module._order_session(
+                    report(kind, "2026-11-25T21:04:00Z", "2026-11-26T15:00:00Z")), date(2026, 11, 25))
+                self.assertEqual(relay_module._order_session(
+                    report(kind, "2026-11-24T15:00:00Z", "2026-11-24T15:00:01Z")), date(2026, 11, 24))
+                # Saturday 2026-11-21 has no session: recorded Monday, Monday's.
+                self.assertEqual(relay_module._order_session(
+                    report(kind, "2026-11-21T15:00:00Z", "2026-11-23T14:00:00Z")), date(2026, 11, 23))
+        self.assertEqual(relay_module._order_session(
+            report("market.session.closed", "2026-11-24T21:00:00Z", "2026-11-25T11:05:00Z")), date(2026, 11, 25))
 
     def test_yesterdays_session_skips_the_weekend(self):
         self.assertEqual(relay_module._yesterdays_session(date(2026, 10, 19)), date(2026, 10, 16))  # Monday

@@ -1880,3 +1880,26 @@ out, to work the next session.
   the close can still reach IBKR after it; the window is the seconds
   between check and send, and both accounts release at about 06:05 New
   York, hours before any close.
+
+### Note (2026-12-11): a late-recorded order report is judged by its event's session
+
+To "The residual" above, which left a wider gap than the seconds between
+check and send. The check judges the session an order is dated by, and an
+input's date was its recorded New York date (`docs/manual/paper-trading.md`,
+"A paper day"). An order report first recorded after midnight New York, at
+a weekend or on a holiday, was therefore dated by the new day: the buys an
+IRA rebalance's end-of-day cancel released were still sent, a day late, on
+the stale limits this amendment exists to stop. The IBKR adapter now dates
+the orders an order report releases (an `execution.fill` or
+`execution.order.lifecycle` input) by the New York date of the report's
+event when that date is an NYSE trading day, however late the report is
+first recorded (`adapter/ibkr/relay.py`, `_order_session`). Such an order
+reaching the sender on a later day, or at or after that session's close, is
+retired as session over by the same path. A date the shared calendar does
+not cover is taken as a trading day (fail closed: an order is never dated
+later than its event). A report whose event falls on a day with no session,
+and every other input (a close delivered the next morning, a reading), keep
+the recording rule, so Boost's morning releases are unchanged. The same
+date governs the owner's `--resend` (`relay.py resolve`), as it always has.
+Nothing in the engine changes, and the target-weight rules version does not
+move.

@@ -122,7 +122,14 @@ the NYSE calendar the data job uses) is never sent that evening, since a DAY
 order handed to IBKR after the close would work the next session on this
 session's limit. The usual case is an IRA rebalance whose last sell ends by
 IBKR's end-of-day cancel: that report reaches the engine after the close,
-and the buys it plans are retired, never sent late. A morning release for a
+and the buys it plans are retired, never sent late. That holds however late
+the report is first recorded: an order report (a fill or a lifecycle
+report) whose event falls on a trading day dates the orders it releases by
+that day, not by the day the adapter recorded it, so a cancel at Tuesday's
+close first recorded after midnight, Friday's recorded on Saturday, or one
+recorded on a holiday releases buys whose session is already over, and they
+are retired, never sent the next morning on stale limits (your decision of
+2026-12-05; ADR 0026, amended 2026-12-11). A morning release for a
 weekend or a holiday, as Boost's next-morning decision can be, has no
 regular hours to have ended and goes out as before (your decision of
 2026-12-05; ADR 0026, amended 2026-12-05). The adapter now
@@ -187,6 +194,8 @@ incident reach a person; an order IBKR never acknowledged is one.
 - The owner's decision of 2026-12-05 (ADR 0026 and ADR 0019, amended
   2026-12-05): an order goes out only within its session's regular hours;
   one reaching the sender at or after the close is retired as session over.
+  An order report on a trading day dates its releases by that day however
+  late it is recorded (ADR 0026, amended 2026-12-11).
 - The owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
   2026-10-22): an order whose session is over is retired by the adapter and
   reported as a routine notice; one IBKR can never accept stops the adapter
@@ -232,6 +241,15 @@ incident reach a person; an order IBKR never acknowledged is one.
   included, is retired as session over and never handed to IBKR; one before
   the close is sent; a morning release, a weekend's or a holiday's included,
   is unaffected.
+- `adapter/ibkr`, `test_relay.py`'s
+  `test_buys_a_cancel_recorded_after_midnight_releases_are_retired`, its
+  Saturday, holiday and next-morning-fill companions,
+  `test_a_report_in_its_own_session_releases_buys_that_are_sent`,
+  `test_a_morning_close_delivery_recorded_the_next_day_is_sent_as_before` and
+  `test_an_order_reports_send_is_dated_by_its_events_session`: an order
+  report's releases are dated by its event's trading day, so ones recorded
+  after that session are retired; a close delivered the next morning is
+  unaffected.
 - `internal/report`, `TestARetiredOrderIsARoutineNoticeNeverAPage`: a
   retired order gets one routine notice and is never paged as
   unacknowledged; a retirement the engine refuses retires nothing; a report
