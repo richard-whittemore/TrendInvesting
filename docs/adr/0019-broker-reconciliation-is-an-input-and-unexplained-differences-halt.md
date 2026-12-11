@@ -1564,3 +1564,17 @@ this cannot arise today, and would fail closed if it did.
 
 A journal holding such a cost against such a book reconciles differently
 under 1.33.0, so the target-weight rules version moves to 1.34.0 (ADR 0016).
+
+## Amendment (2026-12-05, owner decision): a same-evening reading's orders are retired, never sent
+
+To the amendment of 2026-10-18 ("the reading after the close counts as the
+close"). The owner decided on 2026-12-05 that orders go out only within
+their session's regular hours (ADR 0026, amendment of 2026-12-05). A
+reading after the close on the close's own New York date still stands for
+the close when this ADR's conditions hold, and the engine still decides
+from it; but any order that decision releases reaches the IBKR adapter's
+sender after the close and is retired as session over, never sent. Where
+the 2026-10-18 amendment and the documents built on it describe that
+evening reading as one whose orders are sent the same evening, that is
+superseded. An account trades from the next morning's reading (the
+amendment of 2026-10-27, "Flex"), which is how both accounts run.

@@ -641,12 +641,16 @@ class MorningTests(unittest.TestCase):
         for faulted in (False, True):
             with self.subTest(faulted=faulted):
                 self.setUp()
-                self.at(ny(THURSDAY, 16 if faulted else 4))
+                self.at(ny(THURSDAY, 15 if faulted else 4))
                 loop = self.loop()
                 loop.start()
+                if faulted:
+                    # Released within the session's regular hours: one
+                    # reaching the sender after the close is retired, never
+                    # sent (ADR 0026, amended 2026-12-05).
+                    self.release_clock_order(loop)
                 self.at(ny(THURSDAY, 17))
                 if faulted:
-                    self.release_clock_order(loop)
                     self.clock_execution(loop, "20270114 16:00:00 EST")
                     self.assertTrue(loop._clock_fault)
                     self.fake.positions = [(ACCOUNT, contract(), Decimal("151"), 312.5)]

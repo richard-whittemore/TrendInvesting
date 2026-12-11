@@ -1,0 +1,279 @@
+# Shadow replay: does a new build decide the past as the old one did?
+
+## What it does and why it exists
+
+Before a new engine build is installed, you approve a fresh run on it
+([restart](restart.md); [durable-log runbook](../runbooks/durable-log.md),
+"Upgrading the build"). The shadow replay tells you, at that moment,
+whether the new build would have decided every session the server has
+already run exactly as production did.
+
+It works because the engine writes down every input it reads, each
+followed by the decisions it made from it, in its durable log (ADR 0027),
+and decides from those inputs alone. So the new build, the **candidate**,
+is given a copy of each log's inputs, in order, and decides again. Each
+record it makes is compared with the record production wrote:
+
+- the targets decided each session (`strategy.targets.decided`);
+- the orders planned, and the ones skipped and why;
+- the risk gate's outcome for each order: released, refused, and the
+  kill switch;
+- every state change (Normal, Degraded, Halted), reconciliation finding and
+  alert record.
+
+Every record the engine writes as a decision is compared, field by field.
+Two things are left out on purpose: the build's name inside each record's
+strategy version (it is the one thing a new build always changes, ADR
+0016), and each record's running number, which only moves because an
+earlier record changed, so one change is reported once and not again in
+every record after it.
+
+This replaces a second "UAT" server. IBKR allows one session per login, a
+second server would split the free market-data allowance and cost money
+each month, and weeks of live running on it would cover fewer sessions than
+the logs already hold, month-ends included. The replay re-decides every
+real session to date in minutes, but only the sessions recorded under the
+rules version production runs now decide whether it passes: those
+recorded under older rules are reported, not gated (see "Logs recorded
+under older rules" below). Right after a rule change that can be a short
+span; the report names each account's first and last gated session. It
+runs on the Mac mini (or in CI), never on
+the trading server, and needs no IBKR login and no market data: everything
+it reads is in the logs.
+
+It is `ti-engine shadow-replay`, a subcommand of the engine program itself,
+so the build you test is the same commit as the build you install,
+re-deciding through the same composition the engine uses to run
+(`cmd/engine/shadow.go`, `internal/shadow`). It is not the same binary: the
+Mac mini builds for macOS on Apple silicon, and the server installs the
+release's Linux x86_64 program, built from that commit by `release.yml`.
+
+## Running it
+
+On the Mac mini, in a checkout of the candidate (the commit you are about
+to install), while the old engine is still running: the logs of finished
+runs never change, and the running one's copy is replayed up to its last
+commit:
+
+1. **Build the candidate:** `make engine`, which writes `bin/ti-engine`
+   stamped with the commit.
+2. **Copy the logs off the server, read-only,** into a folder per account
+   outside the repository and outside iCloud. The logs name the real
+   accounts, so they never go into the repository or an issue. For example:
+
+   ```sh
+   mkdir -p ~/shadow/boost
+   ssh <server> "sudo -u ti-trader sh -c 'cd /var/lib/trend-investing/engines/boost && tar -cf - *.log'" | tar -C ~/shadow/boost -xf -
+   ```
+
+   and the same for `trad-ira`. Nothing on the server is changed. A copy
+   taken while the engine runs can end exactly between two decisions, which
+   looks like a shorter log; check that each account's last session in the
+   report is the most recent close (or that each copy's size matches the
+   server's `ls -l`), so no recent session goes uncompared.
+3. **Run it** against every copied log (a folder is read for its `*.log`
+   files):
+
+   ```sh
+   bin/ti-engine shadow-replay ~/shadow/boost ~/shadow/trad-ira
+   ```
+
+   With declared differences (below), add `-expected <file>`; run from the
+   candidate's root, or name it with `-repo <folder>`.
+
+A log may end in a **torn tail**: the part after its last commit that a
+crash left, or the end of a copy taken while the engine was writing. It was
+never committed and none of its decisions was released, so the replay
+re-decides the committed records before it, exactly what a resume trusts
+(ADR 0027), and says so: `left out a torn tail of N byte(s) at byte M`. A
+log damaged in any other way (cut inside its header, a broken record hash
+chain) fails.
+
+## Reading the result
+
+The report has one paragraph per log: the strategy, the account (masked),
+the mode, the rules version its header records, the build that recorded it
+and the candidate re-deciding it, and how many records, inputs, decisions
+and sessions it holds. Then one line per difference:
+
+```text
+difference: account <account …67>, session 2026-12-01, record 4182 (strategy.order.planned order-planned:…): changed, in the group of input session:… (market.session.closed): payload.quantity: recorded 12, candidate 11
+```
+
+That names the account, the session (its New York date), the record's place
+in the log, the record, what kind of difference it is, the input that caused
+it, and the first field that differs. The kinds are:
+
+| Kind | Means |
+| --- | --- |
+| changed | both made the record, with different content |
+| not re-decided | production made it; the candidate did not |
+| new | the candidate made a record production did not |
+| reordered | the same records, in another order |
+| configuration | the candidate reads the run's configuration input differently, under the same configuration hash |
+| input not recorded | the candidate refused an input before deciding anything from it; nothing after it in that log can be compared |
+
+After the logs, one line per account: how many sessions were compared for
+it under the current rules, the first and the last, for example `account
+joint (boost): 41 session(s) compared, the first 2026-10-20, the last
+2026-12-10`. Check that the last is the most recent close; the first shows
+how far back the gate reaches. An account whose copied logs are all under
+older rules (its running log not copied, say, while another account of the
+same strategy sets the newest rules) shows `no session compared under the
+current rules` and fails the replay. A session held by two logs is counted once: a resumed run's log
+begins with a copy of the log it resumed (ADR 0027 §6).
+
+A log holding only its header is reported as `abandoned start, nothing to
+compare`: a start that crashed or was refused before its first record
+leaves one, kept as evidence ([restart](restart.md)). It decided nothing, so
+it neither fails the replay nor counts as a log compared.
+
+The last line is the result:
+
+- **PASS** means every decision of every session in every log under the
+  current rules matched production's, except for differences declared in
+  advance, each shown with its declaration. The candidate decides the past
+  as production did. The session count is of distinct account sessions.
+- **FAIL** means at least one undeclared difference, or a log that could
+  not be read or replayed to its end, or an account with no session
+  compared under the current rules, or no log holding a run at all. A
+  missing or damaged log is never read as "no sessions": it fails.
+
+## Logs recorded under older rules
+
+Every log's header records the rules version it was recorded under (the
+middle of its strategy version, `boost/1.34.0+<build>`, ADR 0016). A rule
+change is a new rules version (AGENTS.md rule 4), and a log recorded under
+an older one may decide differently for reasons that were already decided
+and installed: the IRA's logs under 1.31.0 rounded each fill's commission,
+where 1.32.0 rounds once per order, for example. A declaration cannot be
+scoped by rules version, so those logs would fail every later replay.
+
+So, for each strategy, the replay takes the **newest rules version any of
+the copied logs records** as the rules production runs now:
+
+- Logs recorded under that version **must match**, or differ only as
+  declared. They decide PASS or FAIL.
+- Logs recorded under an **older** version are still replayed, and printed
+  after the others under `Logs recorded under older rules`, each with its
+  rules version (`rules 1.31.0, older than 1.34.0, …`). Their differences
+  are `reported difference` lines, and they do not fail the replay; nor
+  does a stop, or a log of them this build cannot replay at all.
+  Declarations are not applied to them.
+
+Read the older section anyway: a difference there that its rules change
+does not explain is worth a question. Copy the running log too: if only
+older runs are copied, the newest of them is taken as current and must
+match. An abandoned start never sets the newest version. A header whose
+rules version is not dot-separated numbers fails its log.
+
+## Declaring an expected difference
+
+A change that is meant to decide differently (a rule change, a fixed
+defect) declares each expected difference **before** the replay runs, in a
+file committed with the change and tied to the ADR or manual section that
+decides it:
+
+```json
+{"declarations": [
+  {"reference": "docs/adr/0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md#amendment-2026-10-31-owner-decision--momentum-ira-cash-buffer",
+   "reason": "the IRA now keeps 1% of net liquidation in cash, so each buy is smaller",
+   "strategy": "momentum", "record_type": "strategy.order.planned", "kind": "changed"}
+]}
+```
+
+`reference`, `reason`, `strategy` (`boost` or `momentum`), `record_type`
+and `kind` are required; `session` (a New York date) and `record_id` (an
+exact ID, or a prefix ending in `*`) narrow it. The kind is required so a
+declaration of changed records never covers records the candidate stops
+making (a candidate that stops planning orders shows `not re-decided`, which
+a `changed` declaration does not cover). A declaration names a strategy,
+never an account. The replay refuses a declaration whose section is not a
+heading of the cited file (its anchor as GitHub links it), a file the
+candidate does not hold, a reference with a `.` or `..` segment, or a field
+it does not know. Records made in another order are named `reordered` even
+when the same records also changed, so a declared change never hides a
+change of order. A declaration
+that matched nothing is listed as "declared but not seen", which does not
+fail the replay but tells you the change did not do what it said it would.
+An input the candidate refuses before deciding anything can never be
+declared, nor can a configuration this build hashes differently from the
+hash the run was recorded under: the `configuration` kind covers only a
+configuration input read differently under the same hash.
+
+## At a fresh-run approval
+
+Run it before you approve a fresh run on a new build
+([durable-log runbook](../runbooks/durable-log.md), "Upgrading the build").
+
+- **PASS, nothing declared:** the new build decides every recorded session
+  exactly as the one it replaces. Approve as usual.
+- **PASS with declared differences:** read each one. Each should be what the
+  cited ADR or manual section says the change does, and nothing else.
+- **FAIL:** do not approve the install. Each difference is either a defect
+  in the new build, to be fixed, or an intended change that was not
+  declared, to be declared in its PR and the replay run again.
+
+## What it never prints
+
+Production logs name the broker accounts. The replay masks every IBKR
+account ID in everything it prints and in its error messages (`DU`, `DF` or
+`U` followed by the ID's digits, keeping the last two characters:
+`<account …67>`), and every `account_id` value in a record it quotes
+(`docs/live-trading/lessons-2026-10.md`, L12). The copied logs themselves
+still hold the IDs: keep them out of the repository, issues and iCloud.
+
+## What it does not check
+
+- **Refusals.** The log records what an input decided, not whether the
+  engine refused it, so a refusal is compared only through the records it
+  changed. The report counts the inputs the candidate refused.
+- **The adapter, the data job and IBKR.** It re-decides the engine only;
+  the inputs are taken as production recorded them. The whole-day
+  [scenario tests](scenario-tests.md) cover the other programs.
+- **A run before the first log you copy.** Copy every log in the account's
+  folder.
+- **Sessions recorded under older rules, as a gate.** Those logs are
+  re-decided and their differences printed, but they do not fail the
+  replay. Only sessions recorded under the current rules version are
+  proved; the per-account line names the first of them.
+
+## Where it is tested
+
+`cmd/engine/shadow_test.go` records synthetic Boost and Momentum runs with
+the real engine (invented prices, never market data) and replays them: the
+same build passes on both; a deliberately changed decision fails and the
+report names its account, session and record; the same change declared in
+advance passes with its declaration shown; a missing, empty, cut-short or
+hash-chain-broken log, a folder with no log, and naming nothing all fail,
+while a log with a torn tail is replayed to its last commit, and a log
+holding its header alone is reported as an abandoned start; a log under
+older rules, a changed recorded decision or configuration hash included, is
+reported without failing, and fails when it is its strategy's newest; a
+changed configuration hash is never declared; two copies of one run count
+each session once, and an account with no session fails; a declaration
+citing a missing section, or climbing out with `..`, is refused; a paper
+account's ID is never printed, even in a mistyped flag. `internal/shadow/shadow_test.go`
+covers the pairing of records, an input recorded twice, the declarations
+file, the masking (masked whole before a long value is shortened) and the
+rules classification.
+
+## What can go wrong
+
+| What you see | What the program does | What you do |
+| --- | --- | --- |
+| `cannot be replayed: the log cannot be read` | Fails the replay; reads nothing from that path | Check the path; copy the logs again |
+| `cannot be replayed: it is damaged, not as a crash leaves a log` | Fails the replay: the log does not follow its record hash chain, so nothing in it is trusted (ADR 0027 §5) | Copy it again from the server as the engine wrote it; never edit a log. If the server's copy is damaged too, follow "An unrecoverable log" in the [durable-log runbook](../runbooks/durable-log.md) |
+| `left out a torn tail of N byte(s) at byte M` | Re-decides the committed records before the tail, as a resume does (ADR 0027); the tail itself was never committed and nothing of it was released | Nothing, if the run crashed or the log was copied while its engine ran. If the engine had stopped cleanly, copy the log again: the copy is incomplete |
+| `cannot be replayed: the folder holds no durable log` | Fails the replay | Name the folder the logs were copied into |
+| `it does not open with a target-weight configuration input` | Fails the replay: it is not a Boost or Momentum run | Leave out files that are not engine logs |
+| `difference: …` and `FAIL` | Fails the replay; lists every difference | Do not approve the install; fix the build, or declare an intended change in its PR and run again |
+| `input not recorded` and `stopped:` | Fails the replay: the candidate refused an input production read, so the rest of that log is not compared | Treat it as a defect in the candidate (often an input version it no longer reads, ADR 0015) |
+| `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |
+| `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
+| `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
+| `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | Copy the account's logs that hold a session; after an upgrade with no session closed yet, wait for one close |
+| `Logs recorded under older rules` | Reports those logs and their differences; they do not decide the result | Read them; each difference should be what a rules change since explains |
+| `declared but not seen` | Lists the declaration; does not fail the replay | Check the change does what its declaration says |
+| `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |
+| `declaration 1 cites section "…" of …, which has no heading with that anchor` | Stops before reading any log | Cite the heading's anchor as GitHub links it (lower case, punctuation dropped, spaces as `-`) |

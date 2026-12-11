@@ -414,7 +414,8 @@ One order, from the Boost engine on the paper account:
   (`orderRef`).
 - **When it goes out:** an order is for the session it was released in (New
   York date). If the link is down or not yet matched, it waits and goes out
-  when the link is back the same day. An order that cannot go out in that
+  when the link is back the same day, before that session's close (after it
+  the adapter retires the order: [order lifecycle](../manual/order-lifecycle.md), "An order IBKR can never accept"). An order that cannot go out in that
   session is refused as stale and never sent (part D).
 
 ### B6. What gets journalled [AFTER SECOND HALF]
@@ -573,7 +574,8 @@ commands below are on `main` now **[NOW]**.
 
   Only if IBKR has no trace of it, and it was released today, run the same
   command with `--resend` in place of `--sent`, then start the adapter the
-  same day. Never use `--resend` for an order IBKR shows in any form
+  same day, before that session's close (after it the adapter retires the
+  order: [order lifecycle](../manual/order-lifecycle.md), "An order IBKR can never accept"). Never use `--resend` for an order IBKR shows in any form
   (`docs/manual/redelivery.md`, "What can go wrong").
 
 ### D3. IBKR reported the same trade twice
