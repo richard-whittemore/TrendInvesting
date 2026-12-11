@@ -531,7 +531,7 @@ func TestSessionsAreCountedPerAccountAndOnce(t *testing.T) {
 		}
 	}
 	report, err := shadowReplayOf(t, dir)
-	if err != nil || !strings.Contains(report, "PASS: every decision of 30 session(s) in 2 log(s)") || !strings.Contains(report, "account joint (boost): 30 session(s) compared, the last ") {
+	if err != nil || !strings.Contains(report, "PASS: every decision of 30 session(s) in 2 log(s)") || !strings.Contains(report, "account joint (boost): 30 session(s) compared, the first 2024-01-02, the last ") {
 		t.Fatalf("two copies of one run: %v\n%s", err, report)
 	}
 	recovery := recoverFile(t, log)

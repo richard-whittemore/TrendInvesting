@@ -42,6 +42,8 @@ func TestFirstDifferenceNamesThePathAndBothValues(t *testing.T) {
 		{`{"a":"` + long + `"}`, `{"a":"y"}`, `payload.a: recorded "` + strings.Repeat("x", 159) + "…"},
 		{`{"a":1}`, `not json`, `the record: recorded {`},
 		{`not json`, `still not json`, "the canonical bytes differ"},
+		// Two account IDs ending alike mask alike, and still differ.
+		{`{"a":"DU1234567"}`, `{"a":"DU7654367"}`, `payload.a: recorded "<account …67>", candidate "<account …67>"`},
 	} {
 		says := FirstDifference(with(tc.want), with(tc.got))
 		if !strings.HasPrefix(says, tc.says) || (tc.says == "" && says != "") {

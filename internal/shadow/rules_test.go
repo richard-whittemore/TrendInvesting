@@ -132,8 +132,8 @@ func TestEveryAccountNeedsASessionAndRepeatedSessionsCountOnce(t *testing.T) {
 		t.Fatalf("WriteReport = %v, %v\n%s", pass, err, text)
 	}
 	for _, want := range []string{
-		"account joint (boost): 3 session(s) compared, the last 2026-12-03",
-		"account trad-ira (momentum): 1 session(s) compared, the last 2026-12-03",
+		"account joint (boost): 3 session(s) compared, the first 2026-12-01, the last 2026-12-03",
+		"account trad-ira (momentum): 1 session(s) compared, the first 2026-12-03, the last 2026-12-03",
 		"PASS: every decision of 4 session(s) in 3 log(s)",
 	} {
 		if !strings.Contains(text, want) {
@@ -176,5 +176,29 @@ func TestAnAbandonedStartIsReportedAndNeverFails(t *testing.T) {
 	out.Reset()
 	if pass, _ := WriteReport(&out, "c", logs[:2]); !pass || !strings.Contains(out.String(), "PASS: every decision of 1 session(s) in 1 log(s)") {
 		t.Fatalf("an abandoned start failed the replay:\n%s", out.String())
+	}
+}
+
+// TestAnAccountWhoseLogsAreAllOlderFails: rules are classified per strategy,
+// so one account's newer log can make every log of another account of the
+// same strategy older; that account then has no session compared under the
+// current rules, and the replay fails naming it rather than dropping it.
+func TestAnAccountWhoseLogsAreAllOlderFails(t *testing.T) {
+	logs := []LogReport{
+		{Name: "roth.log", Strategy: "momentum", Account: "roth-ira", Mode: "paper", RecordedStrategy: "momentum", RecordedRules: "1.34.0",
+			Run: Run{Records: 2, Inputs: 2, Sessions: []string{"2026-12-10"}}},
+		{Name: "trad.log", Strategy: "momentum", Account: "trad-ira", Mode: "paper", RecordedStrategy: "momentum", RecordedRules: "1.31.0",
+			Run: Run{Records: 2, Inputs: 2, Sessions: []string{"2026-11-20"}}},
+	}
+	ClassifyRules(logs)
+	if !logs[1].OlderRules {
+		t.Fatal("the fixture's trad-ira log is not older")
+	}
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "c", logs)
+	text := out.String()
+	if err != nil || pass || !strings.Contains(text, "account trad-ira (momentum): no session compared under the current rules") ||
+		!strings.Contains(text, "no session was compared for account(s) trad-ira") {
+		t.Fatalf("an account with only older-rules logs passed: %v, %v\n%s", pass, err, text)
 	}
 }

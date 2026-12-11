@@ -300,7 +300,12 @@ func firstDifference(want, got any, path string) string {
 		}
 		return ""
 	}
-	if show(want) == show(got) {
+	// Leaves are compared as JSON before any masking, so two account IDs
+	// that mask alike still differ; show renders them for display only.
+	// Both were decoded from JSON, so both encode.
+	wantRaw, _ := json.Marshal(want)
+	gotRaw, _ := json.Marshal(got)
+	if bytes.Equal(wantRaw, gotRaw) {
 		return ""
 	}
 	if path == "" {

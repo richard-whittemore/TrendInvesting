@@ -127,7 +127,8 @@ are what this build runs):
    days, with the data job, the adapter and the real engine on one clock,
    checked in every `make check`, and how to add one.
    [shadow-replay](shadow-replay.md): a new build re-decides every session
-   the server has run, before you approve installing it.
+   the server has run, before you approve installing it; those recorded
+   under the current rules must match.
    [mutation-testing](mutation-testing.md): the weekly run that breaks the
    order path on purpose to find checks no test notices, how to read its
    report and what to do with a survivor.

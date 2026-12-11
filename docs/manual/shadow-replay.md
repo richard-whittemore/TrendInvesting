@@ -31,8 +31,13 @@ every record after it.
 This replaces a second "UAT" server. IBKR allows one session per login, a
 second server would split the free market-data allowance and cost money
 each month, and weeks of live running on it would cover fewer sessions than
-the logs already hold, month-ends included. The replay covers every real
-session to date in minutes. It runs on the Mac mini (or in CI), never on
+the logs already hold, month-ends included. The replay re-decides every
+real session to date in minutes, but only the sessions recorded under the
+rules version production runs now decide whether it passes: those
+recorded under older rules are reported, not gated (see "Logs recorded
+under older rules" below). Right after a rule change that can be a short
+span; the report names each account's first and last gated session. It
+runs on the Mac mini (or in CI), never on
 the trading server, and needs no IBKR login and no market data: everything
 it reads is in the logs.
 
@@ -109,9 +114,13 @@ it, and the first field that differs. The kinds are:
 | input not recorded | the candidate refused an input before deciding anything from it; nothing after it in that log can be compared |
 
 After the logs, one line per account: how many sessions were compared for
-it and the last one, for example `account joint (boost): 41 session(s)
-compared, the last 2026-12-10`. Check that the last is the most recent
-close. A session held by two logs is counted once: a resumed run's log
+it under the current rules, the first and the last, for example `account
+joint (boost): 41 session(s) compared, the first 2026-10-20, the last
+2026-12-10`. Check that the last is the most recent close; the first shows
+how far back the gate reaches. An account whose copied logs are all under
+older rules (its running log not copied, say, while another account of the
+same strategy sets the newest rules) shows `no session compared under the
+current rules` and fails the replay. A session held by two logs is counted once: a resumed run's log
 begins with a copy of the log it resumed (ADR 0027 §6).
 
 A log holding only its header is reported as `abandoned start, nothing to
@@ -224,6 +233,10 @@ still hold the IDs: keep them out of the repository, issues and iCloud.
   [scenario tests](scenario-tests.md) cover the other programs.
 - **A run before the first log you copy.** Copy every log in the account's
   folder.
+- **Sessions recorded under older rules, as a gate.** Those logs are
+  re-decided and their differences printed, but they do not fail the
+  replay. Only sessions recorded under the current rules version are
+  proved; the per-account line names the first of them.
 
 ## Where it is tested
 

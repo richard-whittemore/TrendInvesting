@@ -151,6 +151,18 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 	sessions := map[string]map[string]bool{}
 	var accounts []string
 	strategyOf := map[string]string{}
+	// Every account a replayed log names is checked, an older-rules one's
+	// too: rules are classified per strategy, so another account's newer
+	// log can make all of one account's logs older, and that account must
+	// then fail for want of a session under the current rules, never drop
+	// out of the check.
+	account := func(l LogReport) {
+		if _, seen := sessions[l.Account]; !seen {
+			sessions[l.Account] = map[string]bool{}
+			accounts = append(accounts, l.Account)
+			strategyOf[l.Account] = l.Strategy
+		}
+	}
 	for _, l := range logs {
 		switch {
 		case l.Abandoned:
@@ -161,6 +173,9 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			continue
 		case l.OlderRules:
 			older++
+			if l.Failure == "" {
+				account(l)
+			}
 			continue
 		}
 		gating++
@@ -168,30 +183,26 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		if l.Failure != "" {
 			continue
 		}
-		if _, seen := sessions[l.Account]; !seen {
-			sessions[l.Account] = map[string]bool{}
-			accounts = append(accounts, l.Account)
-			strategyOf[l.Account] = l.Strategy
-		}
+		account(l)
 		for _, s := range l.Run.Sessions {
 			sessions[l.Account][s] = true
 		}
 	}
 	total := 0
 	var empty []string
-	for _, account := range accounts {
-		days := make([]string, 0, len(sessions[account]))
-		for s := range sessions[account] {
+	for _, name := range accounts {
+		days := make([]string, 0, len(sessions[name]))
+		for s := range sessions[name] {
 			days = append(days, s)
 		}
 		if len(days) == 0 {
-			empty = append(empty, account)
-			line("account %s (%s): no session compared", account, strategyOf[account])
+			empty = append(empty, name)
+			line("account %s (%s): no session compared under the current rules", name, strategyOf[name])
 			continue
 		}
 		sort.Strings(days)
 		total += len(days)
-		line("account %s (%s): %d session(s) compared, the last %s", account, strategyOf[account], len(days), days[len(days)-1])
+		line("account %s (%s): %d session(s) compared, the first %s, the last %s", name, strategyOf[name], len(days), days[0], days[len(days)-1])
 	}
 	if older > 0 {
 		line("Logs recorded under older rules: reported, and they do not decide the result (docs/manual/shadow-replay.md, \"Logs recorded under older rules\")")
