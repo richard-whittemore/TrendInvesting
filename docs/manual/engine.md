@@ -46,7 +46,10 @@ and records everything, and marks every order "do not send".
    - there is no durable log (`-log`) for a mode that can reach a broker;
    - the configuration's `strategy_id` names no live strategy: the engine
      runs only the strategies in its one list, today `boost` and
-     `momentum`, and has no fallback (ADR 0029, point 2);
+     `momentum`, and has no fallback (ADR 0029, point 2). The one
+     exception is `-mode backtest`, which still composes the retired Turtle
+     reducer for a configuration naming no live strategy, until the backtest
+     path leaves the tree (ADR 0029, point 4);
    - the durable log or the journal it is told to write already exists
      (a run name is never reused);
    - another engine of the instance is running: before it reads your

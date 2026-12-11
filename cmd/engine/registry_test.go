@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -83,5 +84,17 @@ func TestAnUnknownStrategyIDIsRefusedAtStart(t *testing.T) {
 		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 			t.Errorf("the refused run left %s behind", path)
 		}
+	}
+}
+
+// In -mode backtest a configuration that is neither a live strategy nor a
+// valid Turtle configuration names the registry's refusal, not only Turtle's
+// validation errors (ADR 0029, point 2).
+func TestAnUnknownStrategyIDInBacktestNamesTheRegistryRefusal(t *testing.T) {
+	path := writeStrategyConfiguration(t, "mean-reversion")
+	_, err := composeForMode(path, "test", modeBacktest, time.Now().UTC())
+	if err == nil || !errors.Is(err, errNotLiveStrategy) ||
+		!strings.Contains(err.Error(), `strategy_id "mean-reversion" is not a live strategy`) {
+		t.Fatalf("composeForMode(backtest) = %v, want the registry's refusal among its errors", err)
 	}
 }

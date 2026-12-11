@@ -57,7 +57,7 @@ to Boost and Momentum.
    fixed list of live strategies, today Boost and Momentum, and refuses to
    start on any id the list does not hold. There is no fallback strategy.
    This is a later change. Until it lands, the engine behaves as it does now.
-   *Note, 2026-12-05: landed. The list is `liveStrategies` in
+   *Note, 2026-12-11: landed. The list is `liveStrategies` in
    `cmd/engine/compose.go`, and `docs/development.md`, "Adding a strategy",
    says what a new entry needs. Until point 4 removes it, `-mode backtest`
    alone still composes the retired Turtle reducer, for a configuration

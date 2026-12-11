@@ -109,7 +109,13 @@ func compose(path, build string, asOf time.Time) (composition, error) {
 func composeForMode(path, build, mode string, asOf time.Time) (composition, error) {
 	comp, err := compose(path, build, asOf)
 	if mode == modeBacktest && errors.Is(err, errNotLiveStrategy) {
-		return composeTurtle(path, build, asOf)
+		turtle, turtleErr := composeTurtle(path, build, asOf)
+		if turtleErr != nil {
+			// Neither a live strategy nor a valid Turtle configuration:
+			// both refusals are named, the registry's first.
+			return composition{}, errors.Join(err, turtleErr)
+		}
+		return turtle, nil
 	}
 	return comp, err
 }

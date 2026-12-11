@@ -36,7 +36,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   from Massive. LEAN, which fed the Turtle backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
   (ADR 0029). The engine runs only the strategies in its one list of live
-  strategies, today Boost and Momentum, and refuses any other; adding one is
+  strategies, today Boost and Momentum, and refuses any other (only
+  `-mode backtest` still composes the retired Turtle); adding one is
   a package, a list entry and a configuration section
   (`docs/development.md`, "Adding a strategy").
 - Every consequential input and output is an ordered, versioned event. Each
