@@ -76,7 +76,12 @@ acknowledge-correction): the engine has no original to keep, and the
 shares are reconciled by hand. An order IBKR shows with another side,
 quantity or limit than the one already reported raises UnreportableOrder:
 IBKR changed a working order, and the engine judges each report against
-the order it released.
+the order it released. IBKR's API order IDs restart low, so an order ID an
+earlier run journalled can come back on a later day's order: a different
+client order ID under an order ID whose order ended (its last journalled
+status terminal, or its journalled fills its whole quantity) is a new
+order, and what was kept for the old one is dropped; under one whose order
+has not ended it raises UnreportableOrder.
 """
 import json
 import math
@@ -254,6 +259,8 @@ class OrderReportJournal:
         self._held = {}
         # Every fill ID journalled.
         self._fills = set()
+        # Shares journalled as filled, by client order ID.
+        self._filled = {}
         self._held_path = held_path
         self._owns_lock = owns_lock
         self._ready = ready
@@ -322,6 +329,8 @@ class OrderReportJournal:
                 raise UnreportableOrder("journalled fill quantity must be positive")
             self._seen[_exec_base(payload["fill_id"])] = payload["fill_id"]
             self._fills.add(payload["fill_id"])
+            coid = payload.get("client_order_id")
+            self._filled[coid] = self._filled.get(coid, 0) + quantity
 
     def _load_held(self):
         """Read the held reports file strictly; a report already journalled (its status seeded) is dropped."""
@@ -450,6 +459,7 @@ class OrderReportJournal:
 
     def sent(self, record):
         """Remember the request an order was sent as, for a refusal IBKR reports before any openOrder."""
+        self._take_order_id((record.client_id, record.broker_order_id), record.request.client_order_id)
         self._requests[(record.client_id, record.broker_order_id)] = record.request
 
     def awaiting_commission(self):
@@ -481,6 +491,7 @@ class OrderReportJournal:
     def _on_open_order(self, record):
         if record.account_id == self.account_id and self._ours(record.client_id, record.client_order_id):
             key = (record.client_id, record.broker_order_id)
+            self._take_order_id(key, record.client_order_id)
             described = self._described.get(key)
             if described is not None and described != _figures(record):
                 raise UnreportableOrder(
@@ -489,10 +500,30 @@ class OrderReportJournal:
                         record.client_order_id, _figures(record), described))
             self._orders[key] = record
 
+    def _take_order_id(self, key, client_order_id):
+        """Drop what was kept under an order ID IBKR gave again to another order, once the old order ended."""
+        described = self._described.get(key)
+        if described is None or described[0] == client_order_id:
+            return
+        old, quantity = described[0], described[3]
+        ended = self._status.get(key) in TERMINAL or self._filled.get(old, 0) >= quantity
+        if key in self._held or not ended:
+            raise UnreportableOrder(
+                "IBKR gave order ID {} of client {} to order {} while order {}, journalled under it, has not "
+                "ended: check both orders in IBKR (docs/manual/paper-trading.md)".format(
+                    key[1], key[0], client_order_id, old))
+        for kept in (self._described, self._status, self._orders):
+            kept.pop(key, None)
+        request = self._requests.get(key)
+        if request is not None and request.client_order_id != client_order_id:
+            del self._requests[key]
+
     def _on_status(self, report):
         key = (report.client_id, report.broker_order_id)
         if report.client_id != self.client_id or report.lifecycle is None:
             return
+        if report.client_order_id:
+            self._take_order_id(key, report.client_order_id)
         # A held terminal report is the order's last status, whatever was
         # journalled before it: only its repeat is passed over.
         if key in self._held and self._held[key][1] == report.lifecycle:
@@ -584,6 +615,7 @@ class OrderReportJournal:
                 "check the order's trades in IBKR and reconcile it (docs/manual/paper-trading.md)".format(
                     report.exec_id, first))
         key = (report.client_id, report.broker_order_id)
+        self._take_order_id(key, report.client_order_id)
         ended = self._status.get(key) in TERMINAL
         after = self._late_fills.get(report.exec_id)
         if after is not None:
@@ -662,6 +694,7 @@ class OrderReportJournal:
             "filled_at": _stamp(report.occurred_at, "execution time"),
         }))
         self._fills.add(report.exec_id)
+        self._filled[report.client_order_id] = self._filled.get(report.client_order_id, 0) + report.shares
         del self._executions[commission.exec_id]
 
 
