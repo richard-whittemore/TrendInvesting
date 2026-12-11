@@ -2180,7 +2180,9 @@ page you for an IRA, and one does not:
   phase went ahead only once IBKR reported on one of its buys; if it finds
   those buys retired it says so; with no buy outcome in the log yet it says
   the buys are planned now and are retired as session over if the report
-  came after the close. After a
+  came after the close. A buy retired as session over reached the sender
+  at or after its session's close, which is all the log shows of when it was
+  released; the page says that, not that it was released after the close. After a
   retired sell the rebalance's buys never start, and that cash waits for
   the next month-end; and once your `operator rebalance-cleared` has ended
   the rebalance's remaining sells, its buy phase is never planned and that

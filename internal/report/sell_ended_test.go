@@ -309,7 +309,8 @@ func TestFractionalSellEnded(t *testing.T) {
 // but orders go out only within their session's regular hours, so buys that
 // reach the sender after the close are retired as session over, never sent,
 // and the cash waits (docs/manual/momentum.md; ADR 0026, point 5, amended
-// 2026-10-22 and 2026-12-05). The page never says the buys went ahead when the
+// 2026-10-22; amendment of 2026-12-05, "orders go out only within their
+// session's regular hours"). The page never says the buys went ahead when the
 // log shows them retired, nor before any buy outcome is in the log.
 func TestTheLastSellCancelledThenItsBuysRetiredSaysNothingWasBought(t *testing.T) {
 	run := &logRun{t: t}
@@ -342,7 +343,7 @@ func TestTheLastSellCancelledThenItsBuysRetiredSaysNothingWasBought(t *testing.T
 		t.Fatalf("pages = %+v, want only the sell's page (a retired buy is not a sell)", got)
 	}
 	body := got[0].Body
-	if !strings.Contains(body, "released after the session's close and retired as session over, never sent") || !strings.Contains(body, "holds that cash until the next month-end") {
+	if !strings.Contains(body, "retired as session over (they reached the sender at or after their session's close), never sent") || !strings.Contains(body, "holds that cash until the next month-end") {
 		t.Errorf("retired buys: the page does not say nothing was bought:\n%s", body)
 	}
 	if strings.Contains(body, "went ahead") || strings.Contains(body, "planned now") {
@@ -370,7 +371,7 @@ func TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead(t *testing.
 		"filled": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.sellFill(1, b, "f-buy", 10) },
 			want: "the buy phase went ahead on the cash available", notWant: "retired"},
 		"one sent, one retired": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.acknowledge(b, at.Add(2*time.Minute)) }, retire: true,
-			want: "went ahead on the cash available, which lacks this sale's unsold proceeds, but 1 of its buys were released after the session's close and retired as session over, never sent", notWant: "planned now"},
+			want: "went ahead on the cash available, which lacks this sale's unsold proceeds, but 1 of its buys were retired as session over (they reached the sender at or after their session's close), never sent", notWant: "planned now"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -394,5 +395,106 @@ func TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead(t *testing.
 				t.Fatalf("pages = %+v, want one saying %q", got, c.want)
 			}
 		})
+	}
+}
+
+// retireOrder records a retirement of a released order with the given reason,
+// under an event ID of its own so a redelivery can be recorded twice.
+func (r *logRun) retireOrder(id string, at time.Time, o event.OrderReleasedPayload, reason, by string) {
+	r.add(journal.KindInput, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, id, at,
+		event.OrderRetiredPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+			Quantity: o.Quantity, LimitPrice: o.LimitPrice, Reason: reason, Detail: reason, RetiredBy: by, RetiredAt: at})
+}
+
+func (r *logRun) releaseBuy(at time.Time, id, instrument string) event.OrderReleasedPayload {
+	b := iraSell(id)
+	b.Side, b.InstrumentID = event.OrderSideBuy, instrument
+	r.add(journal.KindDecision, event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, "release:"+id, at, b)
+	return b
+}
+
+// TestARetirementTheEngineRefusesPagesNothingAndDoesNotStopTheBuyPhase: a
+// sell retirement is read by the rule the engine applies
+// (event.OrderReports.Retire): one that does not describe the order as
+// released, or that follows a venue report on it (the order was sent), ends
+// nothing, so it pages nothing and the rebalance's buy phase is not said to
+// be never started (ADR 0026, amendment of 2026-10-22, "an order the adapter
+// can never send is retired").
+func TestARetirementTheEngineRefusesPagesNothingAndDoesNotStopTheBuyPhase(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	cases := map[string]func(r *logRun, o event.OrderReleasedPayload){
+		"does not describe the sell": func(r *logRun, o event.OrderReleasedPayload) {
+			o.Quantity = 3
+			r.sellRetire(at, o)
+		},
+		"after an acknowledgement": func(r *logRun, o event.OrderReleasedPayload) {
+			r.acknowledge(o, at)
+			r.sellRetire(at.Add(time.Minute), o)
+		},
+	}
+	for name, refused := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			a, b := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+			b.InstrumentID = "BBB"
+			run.session(0)
+			run.release(0, a)
+			run.release(0, b)
+			refused(run, a)
+			if got := sellEnded(t, run); len(got) != 0 {
+				t.Fatalf("a retirement the engine refuses paged: %+v", got)
+			}
+			run.sellCancel(at.Add(time.Hour), b, event.OrderLifecycleStatusCanceled)
+			got := sellEnded(t, run)
+			if len(got) != 1 || got[0].Key != "sell-ended:tw-sell-b@"+b.AccountID {
+				t.Fatalf("pages = %+v, want only the cancelled sell's", got)
+			}
+			if strings.Contains(got[0].Body, "never starts") {
+				t.Errorf("a refused retirement stopped the buy phase:\n%s", got[0].Body)
+			}
+		})
+	}
+}
+
+// TestARedeliveredBuyRetirementIsCountedOnce: the same buy's retirement
+// recorded twice is one retired buy, not two.
+func TestARedeliveredBuyRetirementIsCountedOnce(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(at, sell, event.OrderLifecycleStatusCanceled)
+	sent := run.releaseBuy(at.Add(time.Minute), "tw-buy-a", "CCC")
+	run.acknowledge(sent, at.Add(2*time.Minute))
+	lost := run.releaseBuy(at.Add(time.Minute), "tw-buy-b", "DDD")
+	run.retireOrder("retire:tw-buy-b", at.Add(3*time.Minute), lost, event.OrderRetiredSessionOver, event.OrderRetiredByAdapter)
+	run.retireOrder("retire:tw-buy-b:again", at.Add(4*time.Minute), lost, event.OrderRetiredSessionOver, event.OrderRetiredByAdapter)
+
+	got := sellEnded(t, run)
+	if len(got) != 1 || !strings.Contains(got[0].Body, "but 1 of its buys were retired as session over") {
+		t.Fatalf("pages = %+v, want the one retired buy counted once", got)
+	}
+}
+
+// TestBuysRetiredForMixedReasonsAreNamedAsNeverSent: the session-over wording
+// is used only when every retired buy was retired for that reason; an owner's
+// retirement beside one takes the plain wording (ADR 0026, amendment of
+// 2026-10-22).
+func TestBuysRetiredForMixedReasonsAreNamedAsNeverSent(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(at, sell, event.OrderLifecycleStatusCanceled)
+	late := run.releaseBuy(at.Add(time.Minute), "tw-buy-a", "CCC")
+	owner := run.releaseBuy(at.Add(time.Minute), "tw-buy-b", "DDD")
+	run.retireOrder("retire:a", at.Add(2*time.Minute), late, event.OrderRetiredSessionOver, event.OrderRetiredByAdapter)
+	run.retireOrder("retire:b", at.Add(3*time.Minute), owner, event.OrderRetiredByOwnerReason, "owner")
+
+	got := sellEnded(t, run)
+	if len(got) != 1 || !strings.Contains(got[0].Body, "its buys were retired as never sent, so nothing was bought") || strings.Contains(got[0].Body, "session over") {
+		t.Fatalf("pages = %+v, want the plain never-sent wording", got)
 	}
 }

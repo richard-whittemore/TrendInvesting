@@ -74,8 +74,9 @@ type sellLog struct {
 	// buysSent are the rebalances with a buy a venue reported on, so it was
 	// sent; buysRetired counts, by rebalance, its buys retired as never sent
 	// and buysRetiredLate those of them retired as session over: orders go
-	// out only within their session's regular hours (ADR 0026, point 5,
-	// amended 2026-10-22 and 2026-12-05).
+	// out only within their session's regular hours (ADR 0026, amendments of
+	// 2026-10-22, "an order the adapter can never send is retired", and
+	// 2026-12-05, "orders go out only within their session's regular hours").
 	buysSent        map[string]bool
 	buysRetired     map[string]int
 	buysRetiredLate map[string]int

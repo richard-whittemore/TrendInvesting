@@ -14,7 +14,8 @@ import (
 // clearance means the buy phase never starts, so the account can sit
 // half-rebalanced until the next month-end (docs/manual/momentum.md; ADR 0026,
 // point 5, amended 2026-10-22). The page is the owner's decision of ADR 0026,
-// amendment of 2026-12-05; the retirement notice itself stays routine.
+// amendment of 2026-12-05, "a Momentum sell that ends unfilled pages once";
+// the retirement notice itself stays routine.
 const KindSellEnded Kind = "sell-ended"
 
 // SellEndedAlerts returns one urgent page for each released sell of a
@@ -26,8 +27,9 @@ const KindSellEnded Kind = "sell-ended"
 // cancel page nothing, nor does a run of any other strategy. A sell still
 // working is IncompleteSellAlerts' page; once it ends, that page stops and
 // this one follows. A retired sell is paged here, urgent, though its
-// retirement notice is routine (ADR 0026, amendments of 2026-10-22 and
-// 2026-12-05). entries are the log's committed records in recording
+// retirement notice is routine (ADR 0026, amendments of 2026-10-22, "an
+// order the adapter can never send is retired", and 2026-12-05, "a Momentum
+// sell that ends unfilled pages once"). entries are the log's committed records in recording
 // order. The caller supplies the deployment instance, never the journal's
 // broker account ID; empty or invalid means unknown and omits unit commands
 // (ADR 0019, "Alerting"; docs/live-trading/lessons-2026-10.md L8).
@@ -61,8 +63,9 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 //
 // Once every sell has finished the engine releases the buys at once, but
 // orders go out only within their session's regular hours, so buys released
-// after the close are retired as session over, never sent (ADR 0026, point 5,
-// amended 2026-12-05). The page therefore says the buy phase went ahead only
+// after the close are retired as session over, never sent (ADR 0026,
+// amendment of 2026-12-05, "orders go out only within their session's regular
+// hours"). The page therefore says the buy phase went ahead only
 // once a venue reported on one of its buys; with no buy outcome in the log it
 // says the buys are planned now and may yet be retired.
 func (l sellLog) buyPhase(tag string) string {
@@ -79,7 +82,7 @@ func (l sellLog) buyPhase(tag string) string {
 	}
 	retired := "retired as never sent"
 	if l.buysRetiredLate[tag] == l.buysRetired[tag] {
-		retired = "released after the session's close and retired as session over, never sent"
+		retired = "retired as session over (they reached the sender at or after their session's close), never sent"
 	}
 	switch {
 	case l.buysRetired[tag] > 0 && l.buysSent[tag]:
@@ -111,7 +114,8 @@ func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPha
 		}
 	}
 	label, stop := stopUnits(instance)
-	// Urgent even when retired: ADR 0026, amendment of 2026-12-05.
+	// Urgent even when retired: ADR 0026, amendment of 2026-12-05, "a Momentum
+	// sell that ends unfilled pages once".
 	return Alert{
 		Key: fmt.Sprintf("sell-ended:%s@%s", r.ClientOrderID, r.AccountID), Kind: KindSellEnded, Severity: Urgent,
 		AccountID: r.AccountID, At: end.at.EventTime,
