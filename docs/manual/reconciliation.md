@@ -650,8 +650,8 @@ needs only each transfer's amount and date, which are exact.
   coverage file that is lost is treated the same way, as a first reading:
   first put it back, unchanged, from the server's nightly backup (the
   coverage file is part of the backup set once the nightly backup is built,
-  which is not built yet; until then, from a Lightsail snapshot if you took
-  one, see the server chapter, "Backups"), and the next reading goes on from it.
+  which is not built yet; until then, from Lightsail's automatic snapshot,
+  daily and so up to a day old: see the server chapter, "Backups"), and the next reading goes on from it.
   Without a copy, the fallback is the custom-range reading below, which only
   reaches as far back as IBKR lets a custom period go: 365 days, from IBKR's
   documentation and not yet verified against the live Client Portal. When the

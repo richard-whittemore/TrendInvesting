@@ -1,6 +1,6 @@
 module github.com/richard-whittemore/TrendInvesting
 
-go 1.27.4
+go 1.27.5
 
 tool (
 	github.com/go-gremlins/gremlins/cmd/gremlins

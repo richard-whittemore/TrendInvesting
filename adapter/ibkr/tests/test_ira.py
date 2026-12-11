@@ -1291,7 +1291,7 @@ class BatchOutcomeTests(IraBatchHarness):
         loop = self.loop_with()
         loop.start()
         loop.delivery._tracking = {"files": "trad-ira-2027-01-14.jsonl", "ids": {"x"}, "inputs": 1, "answered": 0,
-                                   "struck": 0, "resumed": ""}
+                                   "struck": 0, "more": False, "resumed": ""}
         with mock.patch.object(loop.pending, "load", return_value={"id": "x", "type": "market.session.closed"}), \
                 mock.patch.object(loop_module, "earlier_run", return_value=None), \
                 mock.patch.object(loop.relay, "exchange", return_value={"payload": {"decisions": []}}), \

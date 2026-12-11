@@ -19,7 +19,7 @@ up the files of its run it has not delivered, oldest session first, reads
 each strictly (read_stream), takes one account reading for the batch's last
 session (loop.AdapterLoop._post_close_reading, given that session's close
 and each of its bars' official close, last_session) and records, in the
-outbox in one write (relay.Outbox.extend, _entries): the reconciliation
+outbox a part at a time (relay.Outbox.extend, _entries; "In parts" below): the reconciliation
 of the same reading, for the engine to classify against the book it holds
 before the batch's snapshots replace it (ADR 0019: a holding no fill
 explains is unexplained, never adopted), then the engine's account.snapshot
@@ -44,23 +44,47 @@ recorded time. Each of the adapter's own entries names the run it was read
 for, as every stream entry's envelope does, so an earlier run's batch is
 never sent to a fresh run.
 
+In parts: every change to the outbox rewrites the whole file under its
+lock, each sent input's strike included, so a batch put there whole would
+cost each input the length of the batch still unsent, quadratic over a long
+warm-up. So the batch's entries are first written, in order, to a staged
+file beside the delivery record (StagedBatch, STAGED_SUFFIX), and go into
+the outbox CHUNK_ENTRIES at a time: the first part, holding every adapter
+entry ahead of the stream, at once, and each next part only once the outbox
+holds no entry of any batch, so the order in which the engine reads them is
+the batch's own. The delivery record counts the entries put in the outbox
+(staged); the work per input is bounded by the part, however long the batch.
+
 Exactly once: before the outbox write, the delivery record (DELIVERED_SUFFIX
-beside the pending file, read strictly) names the files, their SHA-256 and
-the snapshot's input ID, marked queuing; after it, queued. A stop between
+beside the pending file, read strictly) names the files, their SHA-256, the
+snapshot's input ID and the staged file's SHA-256 and length, marked
+queuing; after the first part's write, queued. A stop between
 the two leaves it queuing, and the next start looks for the snapshot's ID in
 the outbox and among the inputs the engine committed: found, the write was
-made (it is one write) and the batch is marked queued; not found, nothing
+made (it is one write) and the batch is marked queued, its entries counted
+from none; not found, nothing
 of it was recorded or sent, and it is queued again from a fresh snapshot
-under the same ID. A file a queued batch names is never queued again, and
+under the same ID. Each later part's count is recorded after its write, so
+a stop between the two leaves the count behind and never ahead: that part is
+put again once the outbox holds no entry of it, when every entry of it has
+been answered or struck off as committed, and the loop strikes each copy off
+unsent after checking it is what the engine committed. An entry is never
+skipped, and none is sent twice. A file a queued batch names is never queued again, and
 the outbox's own rules send nothing twice across a stop (an entry the
 engine committed is struck off unsent; one awaiting its reply is asked for
-again under its ID, ADR 0027). A new batch waits until no stream entry is
-left in the outbox, so a partly sent file resumes where it stopped.
+again under its ID, ADR 0027). A new batch waits until every part of the one
+before it is in the outbox and no stream entry is
+left there, so a partly sent file resumes where it stopped. A batch an
+earlier adapter put in the outbox whole (queued, with no staged file) is
+taken up as it is; when the outbox holds more than one part of it, the rest
+is moved into a staged file once (_stage_rest), and goes on in parts.
 
 A batch not delivered to its run is marked dropped: one a stop left queuing
 before its outbox write when a fresh run then started (nothing of it was
-recorded or sent), and one whose entries a fresh run struck off the outbox
-unsent (loop.AdapterLoop._drain, through dropped). Its files are not
+recorded or sent), one whose entries a fresh run struck off the outbox
+unsent (loop.AdapterLoop._drain, through dropped), and one a fresh run finds
+with parts still staged (deliver), whether or not a part of it is still in
+the outbox, which the loop then strikes off unsent. Its files are not
 delivered: if that run is resumed (a crash resumes the same run, ADR 0027,
 under its identity, stream_run),
 they are queued for it again behind a fresh snapshot, and any of their
@@ -101,6 +125,14 @@ log = logging.getLogger("ibkr")
 
 # The delivery record, beside the pending file.
 DELIVERED_SUFFIX = ".delivered"
+# Beside the delivery record, the entries of the batch being put in the outbox
+# a part at a time (StagedBatch), one per line.
+STAGED_SUFFIX = ".staged"
+# How many of a batch's entries the outbox holds at once: every outbox change
+# rewrites the whole file, each sent input's strike included, so a part bounds
+# the work per input however long the batch (see the module, "In parts"). A
+# batch's first part also holds every adapter entry ahead of its stream.
+CHUNK_ENTRIES = 200
 # A stream file's name: <engine>-<last session>.jsonl (the data job writes
 # boost-YYYY-MM-DD.jsonl); every other name in the folder (the data job's
 # temporary *.part file, say) is left alone.
@@ -114,6 +146,12 @@ BATCH_FIELDS = ("files", "run", "snapshot", "state")
 # 0019, amended 2026-10-28). A batch an earlier adapter recorded carries none, and bounds nothing.
 JOURNAL_CHECKED = "close-window"
 MARKED_BATCH_FIELDS = ("files", "journal_checked", "run", "snapshot", "state")
+# A batch put in the outbox in parts carries staged (StagedBatch): how many entries it has, how many of them
+# have been put in the outbox at least, and the staged file's SHA-256. A batch an earlier adapter recorded carries
+# none: it was put in the outbox whole.
+STAGED_FIELDS = ("entries", "queued", "sha256")
+BATCH_SHAPES = tuple(tuple(sorted(fields + extra)) for fields in (BATCH_FIELDS, MARKED_BATCH_FIELDS)
+                     for extra in ((), ("staged",)))
 FILE_FIELDS = ("lines", "name", "sha256")
 QUEUING, QUEUED, DROPPED = "queuing", "queued", "dropped"
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -281,12 +319,17 @@ class DeliveryRecord:
     """The batches of stream files the adapter has recorded in its outbox, oldest first, in a JSON file.
 
     {"batches": [{"run", "snapshot", "files": [{"name", "sha256", "lines"}],
-    "state", "journal_checked"}]}: the run the files were written for, the input ID of the
+    "state", "journal_checked", "staged"}]}: the run the files were written for, the input ID of the
     broker snapshot recorded before them, the files in delivery order, and
-    QUEUING until the outbox write is made, then QUEUED; DROPPED for a batch
+    QUEUING until the outbox write of its first part is made, then QUEUED; DROPPED for a batch
     not delivered to its run (see the module): its files may be named again
     by a later batch of that run. journal_checked is JOURNAL_CHECKED, absent
-    from a batch an earlier adapter recorded. Read strictly: anything else raises
+    from a batch an earlier adapter recorded. staged is {"entries", "queued",
+    "sha256"}: the batch's entries in the staged file (StagedBatch), how many
+    of them, from the first, have been put in the outbox at least (a stop
+    can leave a part put and not yet counted; see the module, "In parts"),
+    and that file's SHA-256; absent from a batch an earlier adapter put in
+    the outbox whole. Read strictly: anything else raises
     DeliveryRecordInvalid. Written whole, atomically and synced, only by the
     adapter holding the pending file's lock.
     """
@@ -307,13 +350,18 @@ class DeliveryRecord:
             raise self._invalid("it is not an object holding only its batches")
         named = set()
         for n, batch in enumerate(record["batches"], 1):
-            if (not isinstance(batch, dict) or tuple(sorted(batch)) not in (BATCH_FIELDS, MARKED_BATCH_FIELDS)
+            if (not isinstance(batch, dict) or tuple(sorted(batch)) not in BATCH_SHAPES
                     or batch.get("journal_checked", JOURNAL_CHECKED) != JOURNAL_CHECKED or not _is_text(batch["run"])
                     or not _is_text(batch["snapshot"]) or batch["state"] not in (QUEUING, QUEUED, DROPPED)
-                    or not isinstance(batch["files"], list) or not batch["files"]):
+                    or not isinstance(batch["files"], list) or not batch["files"]
+                    or ("staged" in batch and not _is_staged(batch["staged"]))):
                 raise self._invalid("batch {} is not a batch as the adapter records one".format(n))
             if batch["state"] == QUEUING and n != len(record["batches"]):
                 raise self._invalid("batch {} is still queuing, but a later batch follows it".format(n))
+            # A new batch waits until every part of the one before it is in the outbox (see the module, "In
+            # parts"); a dropped batch's parts are never put there.
+            if batch["state"] == QUEUED and _remaining(batch) and n != len(record["batches"]):
+                raise self._invalid("batch {} still has parts staged, but a later batch follows it".format(n))
             for entry in batch["files"]:
                 if (not isinstance(entry, dict) or tuple(sorted(entry)) != FILE_FIELDS
                         or not isinstance(entry["name"], str) or not STREAM_FILE.fullmatch(entry["name"])
@@ -332,9 +380,26 @@ class DeliveryRecord:
         """Record batch, about to be written to the outbox, as QUEUING."""
         self._write(self.load() + [dict(batch, state=QUEUING)])
 
-    def mark_queued(self):
-        """Mark the last batch QUEUED: its outbox write was made."""
-        self._mark(QUEUED)
+    def mark_queued(self, queued=None):
+        """Mark the last batch QUEUED: its (first part's) outbox write was made; queued, when given, counts the
+        entries of its staged file put in the outbox."""
+        batches = self.load()
+        batches[-1] = dict(batches[-1], state=QUEUED)
+        if queued is not None:
+            batches[-1]["staged"] = dict(batches[-1]["staged"], queued=queued)
+        self._write(batches)
+
+    def advance(self, queued):
+        """Count queued entries of the last batch's staged file as put in the outbox: its next part was written."""
+        batches = self.load()
+        batches[-1] = dict(batches[-1], staged=dict(batches[-1]["staged"], queued=queued))
+        self._write(batches)
+
+    def restage(self, staged):
+        """Name staged, a new staged file's {"entries", "queued", "sha256"}, as the last batch's remaining entries."""
+        batches = self.load()
+        batches[-1] = dict(batches[-1], staged=staged)
+        self._write(batches)
 
     def mark_dropped(self):
         """Mark the last batch DROPPED: an earlier run's, never written to the outbox."""
@@ -372,6 +437,99 @@ class DeliveryRecord:
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def _is_staged(staged):
+    """Whether staged is a batch's staged field as the adapter records one (DeliveryRecord)."""
+    return (isinstance(staged, dict) and tuple(sorted(staged)) == STAGED_FIELDS
+            and type(staged["entries"]) is int and staged["entries"] > 0
+            and type(staged["queued"]) is int and 0 <= staged["queued"] <= staged["entries"]
+            and isinstance(staged["sha256"], str) and SHA256.fullmatch(staged["sha256"]) is not None)
+
+
+def _remaining(batch):
+    """How many entries of batch's staged file are still to be put in the outbox; 0 for a batch put whole."""
+    staged = batch.get("staged")
+    return staged["entries"] - staged["queued"] if staged else 0
+
+
+class StagedBatch:
+    """The entries of the batch being put in the outbox a part at a time, one JSON text per line, in outbox order.
+
+    Written whole, atomically and synced, before the delivery record names
+    it, and never changed after: the record names its SHA-256 and the number
+    of its lines, and a part is read only from a file that has both (fail
+    closed, AGENTS.md: anything else raises DeliveryRecordInvalid). Each
+    read streams the file, so only the part asked for is held in memory.
+    One file serves the last batch alone: a new batch waits until every part
+    of the one before it is in the outbox and sent.
+    """
+
+    def __init__(self, path):
+        self.path = path
+
+    def write(self, texts):
+        """Write texts (each one entry's JSON, with no line end in it) as the staged file; its record's staged."""
+        digest, count = hashlib.sha256(), 0
+        tmp = self.path + ".tmp"
+        with open(tmp, "wb") as f:
+            for text in texts:
+                if "\n" in text or "\r" in text:
+                    raise ValueError("an entry's text holds a line end; it cannot be staged")
+                line = text.encode("utf-8") + b"\n"
+                digest.update(line)
+                f.write(line)
+                count += 1
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.path)
+        fd = os.open(os.path.dirname(os.path.abspath(self.path)), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        return {"entries": count, "queued": 0, "sha256": digest.hexdigest()}
+
+    def read(self, staged, start, count):
+        """The entries start .. start+count-1 of the staged file staged names (fewer at its end)."""
+        return self._scan(staged, lambda n: start <= n < start + count, lambda entry: entry)
+
+    def ids(self, staged):
+        """The input ID of every entry of the staged file staged names, in order, holding only the IDs."""
+        return self._scan(staged, lambda n: True, lambda entry: entry["id"])
+
+    def _scan(self, staged, wanted, keep):
+        """keep(entry) for each entry whose line number (from 0) is wanted, in one pass that checks the whole file."""
+        digest, lines, out = hashlib.sha256(), 0, []
+        try:
+            with open(self.path, "rb") as f:
+                for line in f:
+                    digest.update(line)
+                    if wanted(lines):
+                        try:
+                            entry = json.loads(line.decode("utf-8"))
+                        except ValueError:
+                            raise self._invalid("line {} is not JSON".format(lines + 1)) from None
+                        if not isinstance(entry, dict) or not _is_text(entry.get("id")):
+                            raise self._invalid("line {} is not an outbox entry".format(lines + 1))
+                        out.append(keep(entry))
+                    lines += 1
+        except FileNotFoundError:
+            raise self._invalid("it does not exist") from None
+        if digest.hexdigest() != staged["sha256"] or lines != staged["entries"]:
+            raise self._invalid("it is not the file of {} entries the delivery record names".format(staged["entries"]))
+        return out
+
+    def _invalid(self, why):
+        return DeliveryRecordInvalid(
+            "the staged batch {} cannot be read: {}. Nothing more of the batch is delivered: never edit it; restore "
+            "it and the delivery record from the backup as they were (docs/manual/market-data.md, \"What happens to "
+            "the file\")".format(self.path, why))
+
+
+def _text(entry):
+    """An outbox entry's JSON text, as the outbox writes it."""
+    return json.dumps(entry, separators=(",", ":"), allow_nan=False)
 
 
 def run_name(engine_log_path):
@@ -587,6 +745,7 @@ class Deliverer:
         self.run = run_name(engine_log_path)
         self.folder = os.path.join(streams, self.run)
         self.record = DeliveryRecord(record_path)
+        self.staged = StagedBatch(record_path + STAGED_SUFFIX)
         self._outbox = outbox
         self._engine_log_path = engine_log_path
         self._snapshot = snapshot
@@ -620,7 +779,22 @@ class Deliverer:
             if not self._finish(batches[-1]):
                 return
             batches = self.record.load()
-        if any("envelope" in e for e in self._outbox.load()):
+        if batches and batches[-1]["state"] == QUEUED and _remaining(batches[-1]):
+            if batches[-1]["run"] == self.run:
+                self._next_part(batches[-1])
+                return  # the batch's next part goes before any new batch
+            # An earlier run's batch with parts never put in the outbox: the
+            # run now running is a fresh run with its own stream.
+            log.info("ibkr stream batch of run %s left %d inputs unqueued; the engine now runs %s",
+                     batches[-1]["run"], _remaining(batches[-1]), self.run)
+            self.dropped(batches[-1]["run"])
+            batches = self.record.load()
+        # Only whether a stream entry is there is kept: the outbox an earlier
+        # adapter left whole is parsed again below, so this copy goes first.
+        sending = any("envelope" in e for e in self._outbox.load())
+        if sending:
+            if batches and batches[-1]["state"] == QUEUED and "staged" not in batches[-1]:
+                self._stage_rest(batches[-1])
             self.resume()
             return  # a batch is still being sent: the next waits behind it
         delivered = [f["name"] for b in batches if b["run"] == self.run and b["state"] != DROPPED
@@ -651,22 +825,117 @@ class Deliverer:
         batch = {"run": self.run, "snapshot": self._new_id(BROKER_SNAPSHOT_TYPE),
                  "files": [{"name": s.name, "sha256": s.sha256, "lines": len(s.envelopes)} for s in streams],
                  "journal_checked": JOURNAL_CHECKED}
-        self.record.begin(batch)
         entries = _entries(self.run, batch["snapshot"], snapshot, streams, self._holds_book())
-        self._outbox.extend(entries)
-        self.record.mark_queued()
-        self._track([s.name for s in streams], [e["id"] for e in entries])
+        batch["staged"] = self.staged.write(_text(e) for e in entries)
+        self.record.begin(batch)
+        self._queue_first(batch, entries)
+
+    def _queue_first(self, batch, entries):
+        """Put a batch's first part in the outbox and mark it QUEUED; its rest waits in the staged file."""
+        first = entries[:max(CHUNK_ENTRIES, _head(entries))]
+        self._outbox.extend(first)
+        self.record.mark_queued(len(first))
+        self._track([f["name"] for f in batch["files"]], [e["id"] for e in first], inputs=len(entries),
+                    more=len(first) < len(entries))
+
+    def _next_part(self, batch):
+        """Put the next part of this run's batch in the outbox once none of its entries is left there.
+
+        The part starts at the entries counted as queued. A stop after a
+        part's outbox write and before its count leaves the count behind:
+        that part is then put again once the outbox has none of it, every
+        entry of it being committed by then (each was sent and answered, or
+        struck off as committed), so the loop strikes each off unsent after
+        checking it is what the engine holds (loop.AdapterLoop._drain). An
+        entry is never left out: the count only moves past a part once its
+        write is made.
+        """
+        self.resume()
+        self._finish_move(batch)
+        if any(_entry_run(e) is not None for e in self._outbox.load()):
+            return  # a part is still being sent
+        staged = batch["staged"]
+        part = self.staged.read(staged, staged["queued"], CHUNK_ENTRIES)
+        self._outbox.extend(part)
+        queued = staged["queued"] + len(part)
+        self.record.advance(queued)
+        log.info("ibkr stream part queued run=%s files=%s entries=%d-%d of %d", self.run,
+                 ",".join(f["name"] for f in batch["files"]), staged["queued"] + 1, queued, staged["entries"])
+        t = self._tracking
+        if t is not None:
+            t["ids"].update(e["id"] for e in part)
+            t["more"] = queued < staged["entries"]
+
+    def _finish_move(self, batch):
+        """Strike off the outbox the entries a stop left both there and in a staged rest (_stage_rest).
+
+        A staged rest is one with none of it queued whose first entry is not
+        the batch's own head (its account snapshot, broker snapshot or
+        reconciliation, which a batch staged whole begins with). strike_all
+        removes every moved entry or none, so its first entry still in the
+        outbox means the strike was not made: every staged ID the outbox
+        holds is struck off then, in one write under the outbox's lock, and
+        goes from the staged file in its parts.
+        """
+        staged = batch["staged"]
+        if staged["queued"] != 0:
+            return
+        first = self.staged.read(staged, 0, 1)[0]
+        head = {batch["snapshot"], _derived(batch["snapshot"], ACCOUNT_SNAPSHOT_TYPE),
+                _derived(batch["snapshot"], RECONCILIATION_TYPE)}
+        if first["id"] in head:
+            return
+        held = {e["id"] for e in self._outbox.load()}
+        if first["id"] not in held:
+            return
+        moved = [i for i in self.staged.ids(staged) if i in held]
+        self._outbox.strike_all(moved)
+        log.info("ibkr stream batch files=%s: %d of its inputs a stop left in the outbox and its staged file struck "
+                 "off the outbox, to go a part at a time", ",".join(f["name"] for f in batch["files"]), len(moved))
+
+    def _stage_rest(self, batch):
+        """Move the rest beyond one part of a batch an earlier adapter put in the outbox whole into a staged file.
+
+        Only for this run's last batch, QUEUED with no staged file, when the
+        outbox holds more than CHUNK_ENTRIES of its entries. The oldest
+        CHUNK_ENTRIES stay, the input being sent among them (the loop sends
+        a batch's entries oldest first); the rest is copied, each entry's
+        text as the outbox holds it (Outbox.load_texts), into the staged
+        file, which the record then names, and only then struck off the
+        outbox in one write. A stop before the record names it leaves the
+        batch as it was, and the move is made again; a stop after, and
+        before the strike, leaves the rest both in the outbox and staged,
+        and the next step strikes it off before anything more is sent
+        (_finish_move). Only each moved entry's ID and text are kept.
+        """
+        if batch["run"] != self.run:
+            return
+        texts = self._outbox.load_texts()
+        mine = [(e["id"], t) for e, t in texts if _entry_run(e) == batch["run"]]
+        del texts
+        rest = mine[CHUNK_ENTRIES:]
+        del mine
+        if not rest or any("\n" in t or "\r" in t for _, t in rest):
+            return
+        self.record.restage(self.staged.write(t for _, t in rest))
+        self._outbox.strike_all([i for i, _ in rest])
+        log.info("ibkr stream batch files=%s: %d of its inputs moved from the outbox to its staged file, to go a "
+                 "part at a time", ",".join(f["name"] for f in batch["files"]), len(rest))
 
     def resume(self):
         """Take up a batch a stop left queued with entries unsent, before anything of it is sent again.
 
         Called at start (loop.AdapterLoop.start), before the input a stop
         left awaiting its reply is asked for again, so that input is counted
-        too, even when it is the batch's last; and from deliver(). The batch's
-        lines then say resumed=1 and count only the remaining inputs, its
-        entries still in the outbox: the total it was queued with is not
-        recorded there, and the start that queued it judged the inputs before
-        the stop.
+        too, even when it is the batch's last; and from deliver(). A move to
+        parts a stop left half made is finished first (_finish_move). The batch's
+        lines then say resumed=1 and count the inputs still to settle: its
+        entries still in the outbox and those still staged. A part a stop left
+        written and uncounted is in both, so it is counted twice, and its
+        second copies are struck off as committed: answered plus struck is
+        still the count stated. The total it was queued with is not
+        recorded, and the start that queued it judged the inputs before the
+        stop.
         """
         if self._tracking is not None:
             return
@@ -674,17 +943,23 @@ class Deliverer:
         last = batches[-1] if batches else None
         if last is None or last["state"] != QUEUED or last["run"] != self.run:
             return
+        if _remaining(last):
+            # A move a stop left half made holds its entries both in the
+            # outbox and staged: finished first, each is counted once.
+            self._finish_move(last)
         ids = [e["id"] for e in self._outbox.load() if _entry_run(e) == self.run]
-        if ids:
-            self._track([f["name"] for f in last["files"]], ids, resumed=True)
+        if ids or _remaining(last):
+            self._track([f["name"] for f in last["files"]], ids, resumed=True, inputs=len(ids) + _remaining(last),
+                        more=_remaining(last) > 0)
 
-    def _track(self, files, ids, resumed=False):
-        """Say the batch of files is queued as the entries ids, and account for each as the loop settles it."""
-        self._tracking = {"files": ",".join(files), "ids": set(ids), "inputs": len(ids), "answered": 0, "struck": 0,
-                          "resumed": " resumed=1" if resumed else ""}
+    def _track(self, files, ids, resumed=False, inputs=None, more=False):
+        """Say the batch of files is queued as inputs entries (ids, by default), the outbox holding ids now and
+        more still to be put there when more is true, and account for each as the loop settles it."""
+        self._tracking = {"files": ",".join(files), "ids": set(ids), "inputs": len(ids) if inputs is None else inputs,
+                          "answered": 0, "struck": 0, "more": more, "resumed": " resumed=1" if resumed else ""}
         self._waiting_said = None
-        log.info("ibkr stream queued run=%s files=%s inputs=%d%s", self.run, self._tracking["files"], len(ids),
-                 self._tracking["resumed"])
+        log.info("ibkr stream queued run=%s files=%s inputs=%d%s", self.run, self._tracking["files"],
+                 self._tracking["inputs"], self._tracking["resumed"])
 
     def settled(self, entry_id, answered):
         """The loop sent entry_id and the engine answered it (answered true), or struck it off unsent as already
@@ -697,7 +972,7 @@ class Deliverer:
             return
         t["ids"].discard(entry_id)
         t["answered" if answered else "struck"] += 1
-        if not t["ids"]:
+        if not t["ids"] and not t["more"]:
             self._tracking = None
             log.info("ibkr stream batch files=%s inputs=%d answered=%d struck=%d%s outcome=delivered reason=every "
                      "input answered or already committed", t["files"], t["inputs"], t["answered"], t["struck"],
@@ -789,16 +1064,20 @@ class Deliverer:
                 self._waiting([s.name for s in streams])
                 return False
             entries = _entries(self.run, batch["snapshot"], snapshot, streams, self._holds_book())
-            self._outbox.extend(entries)
-            ids = [e["id"] for e in entries]
-        else:
-            # Written before the stop: the batch's entries are those of its run
-            # still in the outbox (any already committed are struck off as the
-            # loop finds them, and counted so).
-            ids = [e["id"] for e in self._outbox.load() if _entry_run(e) == batch["run"]]
-        self.record.mark_queued()
+            self.record.restage(self.staged.write(_text(e) for e in entries))
+            self._queue_first(batch, entries)
+            return True
+        # Written before the stop: the batch's entries are those of its run
+        # still in the outbox (any already committed are struck off as the
+        # loop finds them, and counted so). Its first part was put whole, but
+        # is counted from none: it is put again only once the outbox has none
+        # of it, every entry committed and struck off unsent (_next_part).
+        ids = [e["id"] for e in self._outbox.load() if _entry_run(e) == batch["run"]]
+        staged = batch.get("staged")
+        self.record.mark_queued(0 if staged else None)
         if batch["run"] == self.run:
-            self._track([f["name"] for f in batch["files"]], ids)
+            rest = staged["entries"] if staged else 0
+            self._track([f["name"] for f in batch["files"]], ids, inputs=len(ids) + rest, more=rest > 0)
         return True
 
 
@@ -806,6 +1085,11 @@ def _entry_run(entry):
     """The run an outbox entry of a batch was recorded for: its envelope's, or the adapter entry's own."""
     envelope = entry.get("envelope")
     return envelope.get("correlation_id") if isinstance(envelope, dict) else entry.get("run")
+
+
+def _head(entries):
+    """How many adapter entries lead a batch's entries, ahead of its stream: its first part holds them all."""
+    return next((n for n, e in enumerate(entries) if "envelope" in e), len(entries))
 
 
 def _repeats(first, envelope):

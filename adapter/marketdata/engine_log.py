@@ -10,9 +10,10 @@ writing, or a crash's torn tail, and hold no input.
 read gives the committed groups, every committed record's hash and where
 the record hash chain (LOG_CHAIN_ALGORITHM, recomputed over each record as
 internal/journal does) first breaks; head reads no further than the first
-two commits, where a run's identity is (identity). Fail closed
-(AGENTS.md): a log not as the engine writes it raises LogUnreadable, never
-read as holding no inputs.
+two commits, where a run's identity is (identity); Follower reads a log
+again and again as read reads it, parsing only what was appended since its
+last read. Fail closed (AGENTS.md): a log not as the engine writes it raises
+LogUnreadable, never read as holding no inputs.
 
 The data job (tidata.py) imports this module from its package; the IBKR
 adapter (adapter/ibkr/relay.py) loads it by its path, installed beside it by
@@ -21,6 +22,7 @@ imports of the package: the adapter loads it on its own.
 """
 import hashlib
 import json
+import os
 import re
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
@@ -77,9 +79,90 @@ def read(path, keep=None):
     passes one that drops the rest."""
     try:
         with open(path, "rb") as f:
-            return _read_lines(path, f, keep)
+            scan = _Scan(path, None)
+            scan.read_header(f)
+            groups, hashes = [], []
+            scan.read_groups(f, keep, groups, hashes)
+            return CommittedLog(scan.header, groups, scan.final_hash, tuple(hashes), scan.chain_break)
     except OSError as err:
         raise LogUnreadable(path, None, err.strerror or str(err)) from None
+
+
+Appended = namedtuple("Appended", "header groups final_hash chain_break restarted")
+"""What one Follower.read found: the header, the groups committed since the last read (kept as keep keeps them),
+the last commit's record hash and where the chain first breaks over the whole log (as CommittedLog's), and why
+the log was read whole, or None when only what was appended was read: "unread" (nothing read is kept: a first
+read, or the first after a refused one), "file" (another file than the one read), "shorter" (shorter than the
+part read) or "bytes" (its earlier bytes are not the ones read)."""
+
+# How much of a log's already-read bytes Follower.read hashes at a time.
+_PREFIX_CHUNK = 1 << 20
+
+
+class Follower:
+    """The durable log at path, read again and again as read reads it, parsing only the lines appended since.
+
+    It keeps what read had reached at the last commit it read: the file's
+    identity, how many bytes it had read, a SHA-256 of those bytes, the
+    line number, sequence, last record hash and record hash chain there. A
+    later read hashes those bytes again and parses only the lines after
+    them; when the file is another (device and inode), is shorter, or its
+    bytes there are not exactly the ones read, it reads the log whole
+    again, as read does. Identical earlier bytes leave read in identical
+    state at that point, so every reading is read's own, and every log read
+    refuses is refused with the same LogUnreadable (fail closed,
+    AGENTS.md); a refused read keeps nothing, so the next one is whole.
+    Only the groups since the last read are returned, so memory holds what
+    the caller keeps of them, never the log.
+    """
+
+    def __init__(self, path, keep=None):
+        self.path, self._keep = path, keep
+        self._scan = self._file = None
+
+    def read(self):
+        """An Appended for the log as it stands now; LogUnreadable when read would refuse it."""
+        scan, self._scan = self._scan, None
+        try:
+            with open(self.path, "rb") as f:
+                stat = os.fstat(f.fileno())
+                file = (stat.st_dev, stat.st_ino)
+                restarted = _why_whole(f, stat, file, scan, self._file)
+                if restarted:
+                    f.seek(0)
+                    scan = _Scan(self.path, hashlib.sha256())
+                    scan.read_header(f)
+                groups = []
+                scan.read_groups(f, self._keep, groups, None)
+        except OSError as err:
+            raise LogUnreadable(self.path, None, err.strerror or str(err)) from None
+        self._scan, self._file = scan, file
+        return Appended(scan.header, groups, scan.final_hash, scan.chain_break, restarted)
+
+
+def _why_whole(f, stat, file, scan, read_file):
+    """Why the log open as f must be read whole (Appended.restarted), else None, leaving f just after scan's bytes."""
+    if scan is None:
+        return "unread"
+    if file != read_file:
+        return "file"
+    if stat.st_size < scan.offset:
+        return "shorter"
+    if not _same_prefix(f, scan):
+        return "bytes"
+    return None
+
+
+def _same_prefix(f, scan):
+    """Whether f's first scan.offset bytes are the ones scan read (their SHA-256), leaving f just after them."""
+    digest, left = hashlib.sha256(), scan.offset
+    while left:
+        chunk = f.read(min(left, _PREFIX_CHUNK))
+        if not chunk:
+            return False
+        digest.update(chunk)
+        left -= len(chunk)
+    return digest.digest() == scan.prefix.digest()
 
 
 def _complete(f):
@@ -91,57 +174,86 @@ def _complete(f):
         yield raw[:-1]
 
 
-def _read_lines(path, f, keep):
-    lines = _complete(f)
-    first = next(lines, None)
-    if first is None:
-        raise LogUnreadable(path, 1, "it has no complete header line")
-    header = _json(path, 1, first)
-    if isinstance(header, dict) and "journal_version" in header:
-        raise LogUnreadable(path, 1, "it is the journal the engine writes when it stops, not the durable log it "
-                                     "streams as it runs (its -log file)")
-    if (not isinstance(header, dict) or tuple(sorted(header)) != LOG_HEADER_FIELDS
-            or not is_count(header["log_version"]) or header["log_version"] != LOG_VERSION
-            or header["chain_algorithm"] != LOG_CHAIN_ALGORITHM or not is_text(header["configuration_hash"])
-            or not is_text(header["strategy_version"])):
-        raise LogUnreadable(path, 1, "it is not a durable log header of version {}".format(LOG_VERSION))
-    groups, group, hashes, pending = [], [], [], []
-    sequence, last_hash, final_hash = 0, None, None
-    chain = chain_seed(header)
-    chain_break = pending_break = None
-    for n, raw in enumerate(lines, 2):
-        line = _json(path, n, raw)
-        if not isinstance(line, dict) or len(line) != 1 or not set(line) <= {"record", "commit"}:
-            raise LogUnreadable(path, n, "a line is exactly one of a record and a commit")
-        if "record" in line:
-            record = line["record"]
-            if not isinstance(record, dict) or tuple(sorted(record)) != LOG_RECORD_FIELDS:
-                raise LogUnreadable(path, n, "it is not a record as the engine writes one")
-            if not is_count(record["sequence"]) or record["sequence"] != sequence + 1:
-                raise LogUnreadable(path, n, "its sequence does not follow {}".format(sequence))
-            if record["kind"] != (LOG_DECISION if group else LOG_INPUT):
-                raise LogUnreadable(path, n, "a group is one input followed by its decisions")
-            if not isinstance(record["record_hash"], str) or not RECORD_HASH.fullmatch(record["record_hash"]):
-                raise LogUnreadable(path, n, "its record hash is not a SHA-256")
-            payload = _payload(path, n, raw, record)
-            if pending_break is None and chain_break is None:
-                chain = chain_next(chain, record["kind"], record["envelope"], payload)
-                if chain is None or "sha256:" + chain.hex() != record["record_hash"]:
-                    pending_break = record["sequence"]
-            sequence, last_hash = record["sequence"], record["record_hash"]
-            group.append((n, record["kind"], record["envelope"]))
-            pending.append(last_hash)
-            continue
-        commit = line["commit"]
-        if (not isinstance(commit, dict) or tuple(sorted(commit)) != LOG_COMMIT_FIELDS or not group
-                or commit["sequence"] != sequence or commit["record_hash"] != last_hash):
-            raise LogUnreadable(path, n, "it is not the commit of the group before it")
-        groups.append(group if keep is None else keep(group))
-        hashes.extend(pending)
+class _Scan:
+    """read's state at the last commit it read (or the header): what the next line is read against.
+
+    prefix, when kept (Follower), is a SHA-256 over every byte read up to
+    that point, offset bytes."""
+
+    def __init__(self, path, prefix):
+        self.path, self.prefix = path, prefix
+        self.header = self.final_hash = self.chain = self.chain_break = None
+        self.n, self.offset, self.sequence = 0, 0, 0
+
+    def read_header(self, f):
+        path = self.path
+        first = next(_complete(f), None)
+        if first is None:
+            raise LogUnreadable(path, 1, "it has no complete header line")
+        header = _json(path, 1, first)
+        if isinstance(header, dict) and "journal_version" in header:
+            raise LogUnreadable(path, 1, "it is the journal the engine writes when it stops, not the durable log it "
+                                         "streams as it runs (its -log file)")
+        if (not isinstance(header, dict) or tuple(sorted(header)) != LOG_HEADER_FIELDS
+                or not is_count(header["log_version"]) or header["log_version"] != LOG_VERSION
+                or header["chain_algorithm"] != LOG_CHAIN_ALGORITHM or not is_text(header["configuration_hash"])
+                or not is_text(header["strategy_version"])):
+            raise LogUnreadable(path, 1, "it is not a durable log header of version {}".format(LOG_VERSION))
+        self.header, self.n, self.offset, self.chain = header, 1, len(first) + 1, chain_seed(header)
+        if self.prefix is not None:
+            self.prefix.update(first + b"\n")
+
+    def read_groups(self, f, keep, groups, hashes):
+        """Read f's complete lines from just after the state's point, appending each committed group (as keep keeps
+        it) to groups and its records' hashes to hashes (unless None), and moving the state to each commit."""
+        path = self.path
         group, pending = [], []
-        final_hash = last_hash
-        chain_break = chain_break if chain_break is not None else pending_break
-    return CommittedLog(header, groups, final_hash, tuple(hashes), chain_break)
+        n, offset, sequence, last_hash = self.n, self.offset, self.sequence, self.final_hash
+        chain, chain_break = self.chain, self.chain_break
+        # At a commit, a break found in the group is the log's break.
+        pending_break = chain_break
+        digest = self.prefix.copy() if self.prefix is not None else None
+        for raw in _complete(f):
+            n += 1
+            offset += len(raw) + 1
+            if digest is not None:
+                digest.update(raw)
+                digest.update(b"\n")
+            line = _json(path, n, raw)
+            if not isinstance(line, dict) or len(line) != 1 or not set(line) <= {"record", "commit"}:
+                raise LogUnreadable(path, n, "a line is exactly one of a record and a commit")
+            if "record" in line:
+                record = line["record"]
+                if not isinstance(record, dict) or tuple(sorted(record)) != LOG_RECORD_FIELDS:
+                    raise LogUnreadable(path, n, "it is not a record as the engine writes one")
+                if not is_count(record["sequence"]) or record["sequence"] != sequence + 1:
+                    raise LogUnreadable(path, n, "its sequence does not follow {}".format(sequence))
+                if record["kind"] != (LOG_DECISION if group else LOG_INPUT):
+                    raise LogUnreadable(path, n, "a group is one input followed by its decisions")
+                if not isinstance(record["record_hash"], str) or not RECORD_HASH.fullmatch(record["record_hash"]):
+                    raise LogUnreadable(path, n, "its record hash is not a SHA-256")
+                payload = _payload(path, n, raw, record)
+                if pending_break is None and chain_break is None:
+                    chain = chain_next(chain, record["kind"], record["envelope"], payload)
+                    if chain is None or "sha256:" + chain.hex() != record["record_hash"]:
+                        pending_break = record["sequence"]
+                sequence, last_hash = record["sequence"], record["record_hash"]
+                group.append((n, record["kind"], record["envelope"]))
+                pending.append(last_hash)
+                continue
+            commit = line["commit"]
+            if (not isinstance(commit, dict) or tuple(sorted(commit)) != LOG_COMMIT_FIELDS or not group
+                    or commit["sequence"] != sequence or commit["record_hash"] != last_hash):
+                raise LogUnreadable(path, n, "it is not the commit of the group before it")
+            groups.append(group if keep is None else keep(group))
+            if hashes is not None:
+                hashes.extend(pending)
+            group, pending = [], []
+            chain_break = chain_break if chain_break is not None else pending_break
+            self.n, self.offset, self.sequence, self.final_hash = n, offset, sequence, last_hash
+            self.chain, self.chain_break = chain, chain_break
+            if digest is not None:
+                self.prefix = digest.copy()
 
 
 def head(path):

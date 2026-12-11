@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -36,25 +37,52 @@ type composition struct {
 }
 
 // configurationKind is the one field read before a configuration is decoded:
-// a target-weight configuration names its target-weight strategy (ADR 0026,
-// point 6), and anything naming none of them is a Turtle configuration
-// (AGENTS.md rule 4: the two share no rule and no state).
+// the id of the strategy it names, looked up in liveStrategies.
 type configurationKind struct {
 	StrategyID string `json:"strategy_id"`
 }
 
-// compose reads the configuration at path and composes its strategy:
-//
-//   - a target-weight configuration (strategy_id "boost" for the joint
-//     account, "momentum" for an IRA) gets the target-weight handler, which
-//     decides that strategy, plans each decision's orders and passes them
-//     through the risk gate (internal/targetweight, internal/orderplan,
-//     internal/risklimit; ADR 0026, points 1 to 3 and 6). Its first session
-//     decided is asOf: sessions before it only feed the indicators, and
-//     asOf is the configuration input's own time, so a replay reads it back
-//     from the journal;
-//   - any other is the Turtle reducer (internal/strategy), as cmd/backtest
-//     composes it (AGENTS.md rule 4: the two share no rule and no state).
+// liveStrategy is one entry of the registry the engine selects from: the
+// strategy_id a configuration names, and how that strategy is composed from
+// the configuration's bytes (ADR 0029, point 2).
+type liveStrategy struct {
+	id      string
+	compose func(path string, raw []byte, build string, asOf time.Time) (composition, error)
+}
+
+// liveStrategies is the one registry of the strategies the engine runs
+// (ADR 0029, point 2). Each is its own module behind the strategy interface
+// (AGENTS.md rule 4): Boost and Momentum are the target-weight strategies of
+// ADR 0026, both composed by composeTargetWeight. An id not listed here is
+// refused at start; there is no fallback strategy. docs/development.md,
+// "Adding a strategy", says what a new entry needs.
+var liveStrategies = []liveStrategy{
+	{id: event.TargetWeightStrategyBoost, compose: composeTargetWeight},
+	{id: event.TargetWeightStrategyMomentum, compose: composeTargetWeight},
+}
+
+// liveStrategyIDs lists the registry's ids in registry order.
+func liveStrategyIDs() []string {
+	ids := make([]string, 0, len(liveStrategies))
+	for _, s := range liveStrategies {
+		ids = append(ids, s.id)
+	}
+	return ids
+}
+
+// errNotLiveStrategy marks a configuration whose strategy_id the registry
+// does not hold.
+var errNotLiveStrategy = errors.New("not a live strategy")
+
+// compose reads the configuration at path and composes the live strategy
+// its strategy_id names (ADR 0029, point 2). Boost ("boost", the joint
+// account) and Momentum ("momentum", an IRA) get the target-weight handler,
+// which decides that strategy, plans each decision's orders and passes them
+// through the risk gate (internal/targetweight, internal/orderplan,
+// internal/risklimit; ADR 0026, points 1 to 3 and 6). Its first session
+// decided is asOf: sessions before it only feed the indicators, and asOf is
+// the configuration input's own time, so a replay reads it back from the
+// journal. Any other id is refused, wrapping errNotLiveStrategy.
 func compose(path, build string, asOf time.Time) (composition, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -64,11 +92,32 @@ func compose(path, build string, asOf time.Time) (composition, error) {
 	if err := json.Unmarshal(raw, &kind); err != nil {
 		return composition{}, fmt.Errorf("engine: decode the configuration in %s: %w", path, err)
 	}
-	switch kind.StrategyID {
-	case event.TargetWeightStrategyBoost, event.TargetWeightStrategyMomentum:
-		return composeTargetWeight(path, raw, build, asOf)
+	for _, s := range liveStrategies {
+		if s.id == kind.StrategyID {
+			return s.compose(path, raw, build, asOf)
+		}
 	}
-	return composeTurtle(path, build, asOf)
+	return composition{}, fmt.Errorf("engine: the configuration in %s: strategy_id %q is %w: the engine runs only %s (ADR 0029, point 2); the retired Turtle reducer runs only in -mode backtest",
+		path, kind.StrategyID, errNotLiveStrategy, strings.Join(liveStrategyIDs(), " or "))
+}
+
+// composeForMode composes the run's strategy. Every mode that can reach a
+// broker selects only from liveStrategies. -mode backtest also accepts the
+// retired Turtle reducer (ADR 0002, retired by ADR 0029) for a configuration
+// naming no live strategy, as cmd/backtest composes it, until the backtest
+// path leaves the tree (ADR 0029, point 4 and its consequences).
+func composeForMode(path, build, mode string, asOf time.Time) (composition, error) {
+	comp, err := compose(path, build, asOf)
+	if mode == modeBacktest && errors.Is(err, errNotLiveStrategy) {
+		turtle, turtleErr := composeTurtle(path, build, asOf)
+		if turtleErr != nil {
+			// Neither a live strategy nor a valid Turtle configuration:
+			// both refusals are named, the registry's first.
+			return composition{}, errors.Join(err, turtleErr)
+		}
+		return turtle, nil
+	}
+	return comp, err
 }
 
 func composeTurtle(path, build string, asOf time.Time) (composition, error) {
@@ -148,14 +197,11 @@ func checkSendingGate(declared string) error {
 // checkModeBinding refuses a run whose declared -mode is not the mode its
 // configuration was hashed with: the mode is part of the configuration's
 // identity (ADR 0026, point 6), so a dry-run configuration can never be
-// started as paper or live, nor the reverse. A Turtle configuration declares
-// no mode and runs only as a backtest.
+// started as paper or live, nor the reverse. The retired Turtle reducer
+// declares no mode and is composed only in -mode backtest (composeForMode).
 func checkModeBinding(declared string, c composition) error {
 	if declared == c.mode {
 		return nil
-	}
-	if c.mode == modeBacktest {
-		return fmt.Errorf("engine: -mode %s with a Turtle configuration: the Turtle reducer runs only in -mode backtest", declared)
 	}
 	return fmt.Errorf("engine: -mode %s does not match the configuration's mode %q; the mode is part of the hashed configuration (ADR 0026, point 6), so start the engine with the mode the configuration declares", declared, c.mode)
 }

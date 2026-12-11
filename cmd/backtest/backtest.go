@@ -1149,6 +1149,21 @@ func checkJournalPathFree(path string) error {
 	return nil
 }
 
+// dirAsSpelled is the directory part of path exactly as written: everything
+// up to and including its last separator, or "." when there is none.
+// filepath.Dir cleans, and cleaning resolves "link/.." lexically to the
+// link's parent, while the file system climbs from the link's target; only
+// the uncleaned spelling names the directory that really holds the file, so
+// only it can be the one flushed for the file's name to be durable
+// (ADR 0018).
+func dirAsSpelled(path string) string {
+	dir, _ := filepath.Split(path)
+	if dir == "" {
+		return "."
+	}
+	return dir
+}
+
 func journalExistsError(path string) error {
 	return fmt.Errorf("backtest: %s already exists: a journal is recorded evidence and is never overwritten (ADR 0018); move it aside or choose another path", path)
 }
@@ -1184,8 +1199,14 @@ func journalExistsError(path string) error {
 // anchoring a journal whose name did not survive — an anchor pointing at
 // nothing, in the record that exists so a chain head can be trusted from
 // outside the journal (ADR 0017).
+//
+// Both the temporary file's directory and the flushed one are the path's
+// directory as spelled (dirAsSpelled), never filepath.Dir's cleaned one:
+// through a symbolic link followed by "..", cleaning names a different
+// directory from the one that holds the journal (ADR 0018).
 func writeJournal(path string, header journal.Header, entries []journal.Entry) (bool, error) {
-	file, err := os.CreateTemp(filepath.Dir(path), ".journal-*.partial")
+	directory := dirAsSpelled(path)
+	file, err := os.CreateTemp(directory, ".journal-*.partial")
 	if err != nil {
 		return false, fmt.Errorf("backtest: create the journal: %w", err)
 	}
@@ -1215,7 +1236,6 @@ func writeJournal(path string, header journal.Header, entries []journal.Entry) (
 		}
 		return false, fmt.Errorf("backtest: install the journal at %s: %w", path, err)
 	}
-	directory := filepath.Dir(path)
 	if err := syncDir(directory); err != nil {
 		return true, fmt.Errorf("backtest: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; the run is recorded either way, and committing the journal and the registry to git is what makes the record durable (ADR 0017): %w", path, directory, err)
 	}
