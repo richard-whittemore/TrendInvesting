@@ -1,0 +1,339 @@
+// Package shadow re-decides a recorded run with a candidate build and
+// compares every decision record with the one the run recorded: the shadow
+// replay (docs/manual/shadow-replay.md).
+//
+// A durable log holds every input a run read, each followed by the decisions
+// it caused, in the order the engine committed them (ADR 0027), and the
+// engine decides from its inputs alone (ADR 0016; AGENTS.md, determinism).
+// So a candidate handler given the log's inputs, through the same Recorder
+// and replay.Engine the engine composes, must make the same records; any
+// record it makes differently is a change in what the candidate decides.
+package shadow
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+	"unicode/utf8"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+)
+
+// The kinds of difference a replay names.
+const (
+	// KindChanged is a record both made, with different content.
+	KindChanged = "changed"
+	// KindMissing is a record the log holds that the candidate did not make.
+	KindMissing = "not re-decided"
+	// KindNew is a record the candidate made that the log does not hold.
+	KindNew = "new"
+	// KindReordered is a group whose records match but in another order.
+	KindReordered = "reordered"
+	// KindConfiguration is a configuration input the candidate composes
+	// differently from the one the log opens with.
+	KindConfiguration = "configuration"
+	// KindNotRecorded is a recorded input the candidate's engine refused
+	// before its handler read it, after which nothing can be compared. It is
+	// never declarable: it is a replay that could not be made.
+	KindNotRecorded = "input not recorded"
+)
+
+// Difference is one record the candidate made differently, named by the
+// session and the log record it falls in.
+type Difference struct {
+	Kind string
+	// Session is the New York date of the input that caused the record.
+	Session string
+	// Record is the record's position in the log, from 1; for a record
+	// only the candidate made, the position of the last record of its
+	// input's group, which it would follow.
+	Record int
+	// Input and InputType name the input whose group holds the record.
+	Input, InputType string
+	// Type and ID name the record.
+	Type, ID string
+	// Detail says what differs.
+	Detail string
+	// Declared is the declaration that expected this difference, or nil.
+	Declared *Declaration
+}
+
+// Run is one log's replay: what it holds and every difference found.
+type Run struct {
+	Records, Inputs, Decisions int
+	// Sessions are the New York dates of the log's session closes, in order.
+	Sessions    []string
+	Differences []Difference
+	// Refusals counts inputs the candidate's handler refused. A log does
+	// not record a refusal, so a refusal is compared only through the
+	// records it changes.
+	Refusals int
+	// Stopped says why the replay ended before the log's last input.
+	Stopped string
+}
+
+// group is one committed input with its decisions, and where it starts in
+// the log (from 0).
+type group struct {
+	start   int
+	entries []journal.Entry
+}
+
+// Replay applies every input of recovery to candidate, composed exactly as
+// the engine composes its handler (a journal.Recorder behind a
+// replay.Engine, cmd/engine's run), and compares the group each input
+// commits with the group the log holds for it. Records are paired by ID
+// within the group; the strategy version, which names the build (ADR 0016),
+// and the output sequence, which follows from the records before, are not
+// compared, so one difference is named once and not again in every record
+// after it.
+//
+// A log that commits nothing, or opens with a decision, is refused: it is
+// not a run, and is never read as one with no sessions.
+func Replay(ctx context.Context, recovery journal.Recovery, candidate replay.Handler) (Run, error) {
+	groups, err := groupsOf(recovery.Entries)
+	if err != nil {
+		return Run{}, err
+	}
+	recorder := journal.NewRecorder(candidate)
+	// New refuses only a nil handler, and recorder is not nil.
+	engine, _ := replay.New(recorder)
+	run := Run{Records: len(recovery.Entries)}
+	// The recorder keeps an input ID's first group (journal.Recorder), and
+	// the engine answers an input it has committed from that group rather
+	// than applying it again, so it never commits one ID twice. A log that
+	// does cannot have its later group compared, and the replay stops there
+	// rather than compare it with the first.
+	firstRecord := map[string]int{}
+	for i, g := range groups {
+		if err := ctx.Err(); err != nil {
+			return Run{}, err
+		}
+		input := g.entries[0].Envelope
+		session := SessionOf(input.EventTime)
+		if first, seen := firstRecord[input.ID]; seen {
+			run.Stopped = fmt.Sprintf("input %s is recorded more than once in this log (records %d and %d), which the engine never does, so its later group cannot be told from the first and the %d input(s) from it on were not compared", input.ID, first, g.start+1, len(groups)-i)
+			return run, nil
+		}
+		firstRecord[input.ID] = g.start + 1
+		run.Inputs++
+		run.Decisions += len(g.entries) - 1
+		if input.Type == event.SessionClosedEventType {
+			run.Sessions = append(run.Sessions, session)
+		}
+		_, applyErr := engine.Apply(ctx, input)
+		committed, ok := recorder.Committed(input.ID)
+		if !ok || !bytes.Equal(event.CanonicalEnvelopeBytes(committed.Input), event.CanonicalEnvelopeBytes(input)) {
+			reason := "the candidate's engine refused it"
+			if applyErr != nil {
+				reason += ": " + applyErr.Error()
+			}
+			run.Differences = append(run.Differences, Difference{
+				Kind: KindNotRecorded, Session: session, Record: g.start + 1, Input: input.ID, InputType: input.Type,
+				Type: input.Type, ID: input.ID, Detail: reason,
+			})
+			run.Stopped = fmt.Sprintf("the candidate did not record input %s (record %d), so the %d input(s) after it were not compared", input.ID, g.start+1, len(groups)-i-1)
+			return run, nil
+		}
+		if committed.Refusal != "" {
+			run.Refusals++
+		}
+		run.Differences = append(run.Differences, compareGroup(g, committed.Decisions, committed.Refusal, session)...)
+	}
+	return run, nil
+}
+
+// groupsOf splits a log's committed entries into its groups.
+func groupsOf(entries []journal.Entry) ([]group, error) {
+	if len(entries) == 0 {
+		return nil, errors.New("shadow: the durable log commits no record, so it holds no run to replay")
+	}
+	var groups []group
+	for i, entry := range entries {
+		switch {
+		case entry.Kind == journal.KindInput:
+			groups = append(groups, group{start: i, entries: []journal.Entry{entry}})
+		case len(groups) == 0:
+			return nil, fmt.Errorf("shadow: record %d of the durable log is a decision before any input", i+1)
+		default:
+			last := &groups[len(groups)-1]
+			last.entries = append(last.entries, entry)
+		}
+	}
+	return groups, nil
+}
+
+// compareGroup names every difference between the decisions a log recorded
+// for one input and the ones the candidate made for it.
+func compareGroup(g group, candidate []event.Envelope, refusal, session string) []Difference {
+	input := g.entries[0].Envelope
+	refused := ""
+	if refusal != "" {
+		refused = "; the candidate refused the input: " + refusal
+	}
+	at := func(kind string, record int, e event.Envelope, detail string) Difference {
+		return Difference{Kind: kind, Session: session, Record: record, Input: input.ID, InputType: input.Type, Type: e.Type, ID: e.ID, Detail: detail}
+	}
+	var out []Difference
+	used := make([]bool, len(candidate))
+	var order []int
+	for i, entry := range g.entries[1:] {
+		want, record := entry.Envelope, g.start+i+2
+		match := -1
+		for j, got := range candidate {
+			if !used[j] && got.ID == want.ID {
+				match = j
+				break
+			}
+		}
+		if match < 0 {
+			out = append(out, at(KindMissing, record, want, "the log records it and the candidate did not decide it"+refused))
+			continue
+		}
+		used[match] = true
+		order = append(order, match)
+		got := candidate[match]
+		got.StrategyVersion, got.Sequence = want.StrategyVersion, want.Sequence
+		if detail := FirstDifference(want, got); detail != "" {
+			out = append(out, at(KindChanged, record, want, detail))
+		}
+	}
+	last := g.start + len(g.entries)
+	for j, got := range candidate {
+		if !used[j] {
+			out = append(out, at(KindNew, last, got, fmt.Sprintf("the candidate decided it after record %d and the log does not record it%s", last, refused)))
+		}
+	}
+	// Order is checked whatever else differs, so a declared change never
+	// hides records the candidate made in another order.
+	if !sort.IntsAreSorted(order) {
+		out = append(out, at(KindReordered, g.start+2, g.entries[1].Envelope, "the candidate made the same records in another order"))
+	}
+	return out
+}
+
+// FirstDifference names the first field, in key order, at which got differs
+// from want, as "path: recorded X, candidate Y", or "" when the two are the
+// same envelope by canonical bytes (ADR 0016, the journal's definition).
+func FirstDifference(want, got event.Envelope) string {
+	if bytes.Equal(event.CanonicalEnvelopeBytes(want), event.CanonicalEnvelopeBytes(got)) {
+		return ""
+	}
+	if d := firstDifference(decoded(want), decoded(got), ""); d != "" {
+		return d
+	}
+	return "the canonical bytes differ"
+}
+
+// decoded is an envelope as generic JSON, numbers kept as written.
+func decoded(e event.Envelope) any {
+	raw, err := json.Marshal(e)
+	if err != nil {
+		// A payload that is not JSON: the envelope is compared by its
+		// canonical bytes alone.
+		return nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var v any
+	// raw is what json.Marshal has just written, so it decodes.
+	_ = decoder.Decode(&v)
+	return v
+}
+
+func firstDifference(want, got any, path string) string {
+	join := func(key string) string {
+		if path == "" {
+			return key
+		}
+		return path + "." + key
+	}
+	switch w := want.(type) {
+	case map[string]any:
+		g, ok := got.(map[string]any)
+		if !ok {
+			break
+		}
+		keys := make([]string, 0, len(w))
+		for k := range w {
+			keys = append(keys, k)
+		}
+		for k := range g {
+			if _, seen := w[k]; !seen {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			wv, inWant := w[k]
+			gv, inGot := g[k]
+			switch {
+			case !inWant:
+				return join(k) + ": not recorded, candidate " + show(gv)
+			case !inGot:
+				return join(k) + ": recorded " + show(wv) + ", candidate has none"
+			}
+			if d := firstDifference(wv, gv, join(k)); d != "" {
+				return d
+			}
+		}
+		return ""
+	case []any:
+		g, ok := got.([]any)
+		if !ok {
+			break
+		}
+		for i := 0; i < len(w) && i < len(g); i++ {
+			if d := firstDifference(w[i], g[i], fmt.Sprintf("%s[%d]", path, i)); d != "" {
+				return d
+			}
+		}
+		if len(w) != len(g) {
+			return fmt.Sprintf("%s: recorded %d item(s), candidate %d", path, len(w), len(g))
+		}
+		return ""
+	}
+	// Leaves are compared as JSON before any masking, so two account IDs
+	// that mask alike still differ; show renders them for display only.
+	// Both were decoded from JSON, so both encode.
+	wantRaw, _ := json.Marshal(want)
+	gotRaw, _ := json.Marshal(got)
+	if bytes.Equal(wantRaw, gotRaw) {
+		return ""
+	}
+	if path == "" {
+		path = "the record"
+	}
+	return path + ": recorded " + show(want) + ", candidate " + show(got)
+}
+
+// show renders a JSON value briefly: masked whole first (Mask), so an
+// account ID the cut would split is never printed in part, then cut on a
+// character boundary.
+func show(v any) string {
+	// v was decoded from JSON, so it encodes.
+	raw, _ := json.Marshal(v)
+	const most = 160
+	s := Mask(string(raw))
+	if len(s) <= most {
+		return s
+	}
+	cut := most
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
+}
+
+// SessionOf is the New York date of an input's event time, the session a
+// record it caused belongs to.
+func SessionOf(at time.Time) string {
+	return at.In(nysecalendar.NewYork).Format(time.DateOnly)
+}

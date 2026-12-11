@@ -190,7 +190,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
 from relay import (LOG_INPUT, OUTBOX_SUFFIX, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
-                   Relay, ReleasedContracts, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
+                   FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, OrderReportJournal
 from quantities import quantity_scale
@@ -529,6 +529,13 @@ class _AskedOnItsOwnThread:
         return outcome["reply"]
 
 
+# Why the send loop read the engine's log whole again (engine_log.Appended's restarted).
+_WHY_WHOLE = {"unread": "the read before it was refused, so nothing of it is kept",
+              "file": "it is another file than the one read before",
+              "shorter": "it is shorter than the part read before",
+              "bytes": "its earlier bytes are not the ones read before"}
+
+
 class AdapterLoop:
     """One engine's adapter: config's account on IB Gateway through api, and the engine through engine_connect.
 
@@ -558,6 +565,10 @@ class AdapterLoop:
         self._engine_connect = engine_connect
         self._pending_path = pending_path
         self._engine_log_path = engine_log_path
+        # The send loop's reading of the engine's log, parsing only what was
+        # appended since its last input (relay.FollowedEngineLog).
+        self._followed_log = FollowedEngineLog(engine_log_path)
+        self._followed_once = False
         self._now = now
         # One clock drives the session's date too: from now at each use, so a run crossing New York's midnight
         # dates its next order by the new day.
@@ -623,16 +634,19 @@ class AdapterLoop:
         cfg = self.config
         self.conn = Connection(self._api, cfg, self._status, sleep=self._sleep, monotonic=self._monotonic,
                                wall_clock=self._now, maintenance=self._maintenance, stop_event=self._stop_event)
-        sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today)
+        sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today, now=self._now)
         # The relay takes the adapter's exclusive lock first; the report
         # journal reads its held file only while that lock is held.
         recorded_contracts = ReleasedContracts(self._engine_log_path)
+        # An order report's releases are dated by the order it ends, from
+        # this run's log (relay._order_session; ADR 0026, amended 2026-12-05).
+        released_sessions = ReleasedSessions(self._engine_log_path)
         self.relay = Relay(lambda: _AskedOnItsOwnThread(self._engine_connect(), self._await_engine), sender,
                            self.pending, self._order_due_read,
                            lambda order, session: release_to_request(order, cfg.mode, cfg.con_ids, session,
                                                                      recorded_contracts=recorded_contracts),
                            today=self._today, settled=lambda envelope: self.outbox.strike(envelope["id"]),
-                           now=self._now)
+                           now=self._now, released_session=released_sessions)
         # The engine opens its socket only once its start is recorded, a
         # fresh run's Run approval included (cmd/engine), so nothing of the
         # log is read, and nothing of IBKR's journalled, before it listens:
@@ -1996,8 +2010,16 @@ class AdapterLoop:
                         self.delivery.dropped(batch_run)
                     self.outbox.strike_all(batch)
                     continue
-                engine_log = read_engine_log(self._engine_log_path)
-                committed = {i.id: i for i in engine_log.inputs}.get(entry["id"])
+                engine_log = self._read_followed_log()
+                committed = None
+                if self._followed_log.holds(entry["id"]):
+                    # Its content is checked against the log read whole: the
+                    # followed reading keeps no payload.
+                    committed = {i.id: i for i in read_engine_log(self._engine_log_path).inputs}.get(entry["id"])
+                    if committed is None:
+                        # The log changed between the two reads: nothing is
+                        # sent on either; it is read again.
+                        continue
                 if committed is not None:
                     if (committed.event_type, committed.schema_version, committed.payload) != (
                             entry["event_type"], entry["schema_version"], entry["payload"]):
@@ -2025,11 +2047,21 @@ class AdapterLoop:
                     return
                 # Recorded before it is first sent, so a restart tells this
                 # run's input from an earlier run's.
-                self.pending.record_run(entry["id"], run_identity(self._engine_log_path),
+                self.pending.record_run(entry["id"], self._followed_log.identity(),
                                         os.path.basename(self._engine_log_path))
                 self._exchange(self._envelope(entry, engine_log))
         except (NotReconciled, NotConnected, BrokerOrdersIncomplete) as err:
             self._hold(err)
+
+    def _read_followed_log(self):
+        """The engine's log as the send loop reads it before each input (relay.FollowedEngineLog), saying why when a
+        log read before is read whole again."""
+        reading = self._followed_log.read()
+        if reading.restarted and self._followed_once:
+            log.info("ibkr engine log %s read whole again: %s", self._engine_log_path,
+                     _WHY_WHOLE.get(reading.restarted, reading.restarted))
+        self._followed_once = True
+        return reading
 
     def _hold(self, err):
         """Hold the input due when the link went, or a read for its order was cut off (err); nothing was sent.

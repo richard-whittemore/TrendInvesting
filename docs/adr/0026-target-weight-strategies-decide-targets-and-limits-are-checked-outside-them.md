@@ -1834,3 +1834,82 @@ so the gap never accumulates across decisions. Charging the budget that
 half cent per order would change the Budget rule, which is the owner's
 decision; this amendment does not make it. The target-weight rules version
 moves to 1.32.0 for the reconciliation change alone (ADR 0016).
+
+## Amendment (2026-12-05, owner decision): orders go out only within their session's regular hours
+
+To point 2 ("Order type and price": a DAY limit order for its own session)
+and to the amendment of 2026-10-22 ("Its session is over"). The owner
+decided on 2026-12-05 that **a released order that reaches the IBKR
+adapter's sender at or after its session's close is retired as session
+over, never sent**. The close is 4 p.m. New York, 1 p.m. on an early close,
+from the NYSE calendar the data job and the adapter share
+(`adapter/marketdata/nyse_calendar.py`). The session is the one the order
+is dated by (the input's recorded New York date, `docs/manual/paper-trading.md`,
+"A paper day"); a day with no session (a weekend, a holiday) has no
+regular hours to have ended, so a morning release dated by it still goes
+out, to work the next session.
+
+- **Why.** A DAY order handed to IBKR after the close works the next
+  session on this session's limit, and the next morning's reading then
+  cannot stand for the close (an order working at IBKR), so that session
+  is withheld. The case that found it: an IRA rebalance whose last sell
+  ends by IBKR's end-of-day cancel, a report that reaches the engine after
+  the close, so the buys planned on it were sent that evening.
+- **The retirement.** The same path as an order released for an earlier
+  day: after the same check at IBKR, the adapter records
+  `execution.order.retired`, reason `session over`, retired by `adapter`,
+  and goes on; the owner gets the routine notice. The engine reads it by
+  the rules already in force (the amendment of 2026-10-22): every strategy
+  ends the order with nothing filled; a momentum rebalance's retired order
+  ends its buying, and the next decision decides afresh. When the engine
+  plans buys is unchanged.
+- **The same-evening send path is removed.** This supersedes the
+  amendment of 2026-10-18 ("the account snapshot as of the close") where it
+  lets a decision taken from a reading after the close on the close's own
+  New York date send its orders that evening. Such a reading still stands
+  for the close when ADR 0019's conditions hold, and the engine still
+  decides from it, but every order that decision releases reaches the
+  sender after the close and is retired. An account trades only from a
+  reading taken before its session's close: in practice the next morning's
+  (ADR 0019, amended 2026-10-27, "Flex"), which is how both accounts run.
+- **Nothing in the engine changes.** No rule of the strategy, the planner
+  or the gate changes and the target-weight rules version does not move:
+  the check is the adapter's (`adapter/ibkr/sender.py`, `PaperSender.check`).
+- **The residual.** There is no margin before the close: the check runs
+  just before the hand-over, so an order checked in the last seconds before
+  the close can still reach IBKR after it; the window is the seconds
+  between check and send, and both accounts release at about 06:05 New
+  York, hours before any close.
+
+### Note (2026-12-11): an order report's releases are dated by the order it ends
+
+To "The residual" above, which left a wider gap than the seconds between
+check and send. The check judges the session an order is dated by, and an
+input's date was its recorded New York date (`docs/manual/paper-trading.md`,
+"A paper day"). A lifecycle report's event time is the adapter's receipt
+time, so an end-of-day cancel first received after midnight New York, at a
+weekend or on a holiday (the adapter or the Gateway down from before the
+close) was dated by the new day, or by the next weekday, and the buys an
+IRA rebalance released on it were sent a day late, on the stale limits this
+amendment exists to stop. The IBKR adapter now dates the orders an order
+report releases (an `execution.fill`, or an `execution.order.lifecycle`
+input cancelling or refusing an order) by the session the order it reports
+on was released for, read from the run's durable log, a release by an
+earlier report being dated the same way (`adapter/ibkr/relay.py`,
+`ReleasedSessions` and `_order_session`), never by the report's own times.
+An order released for a day with no NYSE session (a weekend, a holiday: a
+morning delivery's, such as a month-end close delivered on New Year's Day)
+works the next session, so that session dates its report's releases, from
+the shared NYSE calendar; a day outside the calendar's years has none.
+Such an order reaching the sender on a later day, or at or after that
+session's close, is retired as session over by the same path. If that
+session cannot be found (the log holds no such release, its input's times
+cannot be read, or the calendar cannot place it), the order has no session and is never sent: the
+adapter stops for a person (fail closed), who settles it with
+`relay.py resolve --never-sent` (`docs/manual/redelivery.md`, "What can go
+wrong"). Every other input (a close
+delivered the next morning, a reading) keeps the recording rule, so Boost's
+morning releases are unchanged. The owner's `relay.py resolve --resend` of
+an order a report released needs the run's durable log (`--journal`) to
+date it the same way, and is refused without it. Nothing in the engine
+changes, and the target-weight rules version does not move.

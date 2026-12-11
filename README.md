@@ -34,6 +34,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - The **IBKR adapter** (`adapter/ibkr/`, Python) owns live market data and
   brokerage through IB Gateway (ADR 0025); a data job fetches daily prices
   from Massive. LEAN, which fed the Turtle backtests, is retired (ADR 0029).
+- Each strategy is its own package behind one strategy interface
+  (ADR 0029). The engine runs only the strategies in its one list of live
+  strategies, today Boost and Momentum, and refuses any other (only
+  `-mode backtest` still composes the retired Turtle); adding one is
+  a package, a list entry and a configuration section
+  (`docs/development.md`, "Adding a strategy").
 - Every consequential input and output is an ordered, versioned event. Each
   engine streams its inputs to a hash-chained durable log before answering,
   and a crash resumes from that log (ADR 0027). Projections are rebuilt
@@ -44,11 +50,18 @@ each piece does, which decision backs it, and what can go wrong. Its table
   clearances. All of it runs on one Lightsail server under systemd
   (`deploy/`), with a rehearsal container that replays a first day and a
   month, which the owner runs before shipping a change.
+- Before a new engine build is installed, a **shadow replay** has it
+  re-decide the sessions in copies of the server's durable logs and
+  compares each decision with production's; only sessions recorded under
+  the current rules version gate it (`ti-engine shadow-replay`,
+  `docs/manual/shadow-replay.md`); any undeclared difference in a log
+  recorded under the current rules blocks the install, and logs recorded
+  under older rules versions are reported without blocking it.
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain
-  cash moves the engine did not make; so will the interest and fees it
-  records, once the build of 2026-12-04 is installed on the server. A bounded difference
+  cash moves the engine did not make, and so do the interest and fees it
+  records. A bounded difference
   nothing explains makes the account Degraded: it stops buying until the
   owner reviews and clears it. A difference that cannot be checked or
   bounded halts it.
@@ -74,7 +87,7 @@ account).
 
 ## What runs on the server
 
-The server is an AWS Lightsail Ubuntu host, reached only over Tailscale. It
+The server is an AWS Lightsail Ubuntu host on the 4 GB plan, reached only over Tailscale. It
 runs one engine per account, each in its own mode. It runs eight Go programs
 (`ti-engine`, `ti-reporter`, `ti-dashboard`, `operator`, `journal-query`,
 `ti-gateway-start`, `ti-gateway-heal` and `universe-rank`), the Python IBKR
@@ -85,7 +98,7 @@ repository. When something goes wrong, start with `docs/runbooks/halted-account.
 
 ## Quick start
 
-Requirements: Go 1.27.4 (the exact version in `.go-version`; `GOTOOLCHAIN=local`
+Requirements: Go 1.27.5 (the exact version in `.go-version`; `GOTOOLCHAIN=local`
 means no other version is fetched automatically), Python 3 for the
 adapters, Docker for the rehearsal.
 

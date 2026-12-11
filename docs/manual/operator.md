@@ -660,7 +660,7 @@ nothing when it refuses.
 | You record the switch while the engine is stopped | The engine records it before its first input from the adapter after it starts | Nothing more |
 | The engine is restarted fresh while the switch was on | The fresh run starts with the switch off; `operator approve` warns you | Record the switch again before starting it |
 | A Boost order refused under the switch, after you release it | Planned again at the next close, for the difference to Boost's target | Nothing; check the next close's release with `journal-query` |
-| An order is already working at IBKR when you engage the switch | The switch stops only new orders from this program; it does not cancel anything at IBKR | Cancel it in IBKR's own app. Stopping the Gateway is not a cancel: an order the engine released goes out once the Gateway is back the same day |
+| An order is already working at IBKR when you engage the switch | The switch stops only new orders from this program; it does not cancel anything at IBKR | Cancel it in IBKR's own app. Stopping the Gateway is not a cancel: an order the engine released goes out once the Gateway is back the same day, before that session's close (after it the adapter retires the order: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept") |
 
 ## What backs this
 
@@ -748,5 +748,7 @@ the owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
   including a rebalance a fresh run's approval carried in.
 - Acknowledgements in `journal-query operator`: use the `.delivered` marker
   in the engine's notes folder.
-- A day-trade counter for the margin account (counted by hand for now: see
-  the [margin-warning runbook](../runbooks/margin-warning.md)).
+- A day-trade counter is not needed: since 2026-12-10 the joint account is
+  under the intraday margin standards, not the pattern-day-trader rule (the
+  [margin-warning runbook](../runbooks/margin-warning.md), "An intraday
+  margin call").
