@@ -47,8 +47,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain
-  cash moves the engine did not make; so will the interest and fees it
-  records, once the build of 2026-12-04 is installed on the server. A bounded difference
+  cash moves the engine did not make, and so do the interest and fees it
+  records. A bounded difference
   nothing explains makes the account Degraded: it stops buying until the
   owner reviews and clears it. A difference that cannot be checked or
   bounded halts it.
@@ -74,7 +74,7 @@ account).
 
 ## What runs on the server
 
-The server is an AWS Lightsail Ubuntu host, reached only over Tailscale. It
+The server is an AWS Lightsail Ubuntu host on the 4 GB plan, reached only over Tailscale. It
 runs one engine per account, each in its own mode. It runs eight Go programs
 (`ti-engine`, `ti-reporter`, `ti-dashboard`, `operator`, `journal-query`,
 `ti-gateway-start`, `ti-gateway-heal` and `universe-rank`), the Python IBKR
@@ -85,7 +85,7 @@ repository. When something goes wrong, start with `docs/runbooks/halted-account.
 
 ## Quick start
 
-Requirements: Go 1.27.4 (the exact version in `.go-version`; `GOTOOLCHAIN=local`
+Requirements: Go 1.27.5 (the exact version in `.go-version`; `GOTOOLCHAIN=local`
 means no other version is fetched automatically), Python 3 for the
 adapters, Docker for the rehearsal.
 
