@@ -85,7 +85,7 @@ repository. When something goes wrong, start with `docs/runbooks/halted-account.
 
 ## Quick start
 
-Requirements: Go 1.27.4 (the exact version in `.go-version`; `GOTOOLCHAIN=local`
+Requirements: Go 1.27.5 (the exact version in `.go-version`; `GOTOOLCHAIN=local`
 means no other version is fetched automatically), Python 3 for the
 adapters, Docker for the rehearsal.
 
