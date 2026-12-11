@@ -1369,12 +1369,18 @@ days), it takes them all, oldest first.
 Several waiting files go behind one reading, oldest first. The next day's
 file gets its own.
 
-**Exactly once.** Before anything is sent, the adapter writes down which
-files it is about to hand over, beside its pending file
-(`/var/lib/trend-investing/adapters/boost/pending.json.delivered`). It then
-puts the snapshots (and a first file's reconciliation), the mark and every
-line of the files in its outbox in one write,
-and marks the files handed over. From the outbox each input goes once, as
+**Exactly once.** Before anything is sent, the adapter writes every input
+of the batch (the snapshots, a first file's reconciliation, every line of
+the files and the mark) to a staged file beside its pending file
+(`pending.json.delivered.staged`), then writes down which files it is about
+to hand over (`/var/lib/trend-investing/adapters/boost/pending.json.delivered`).
+It then puts the batch in its outbox a part at a time, 200 inputs to a part:
+the first part at once, and each next part only when the outbox has sent
+the last, counting in the `.delivered` file how many inputs have gone in. A
+long warm-up (an IRA's fresh run is some 14,000 inputs) therefore costs each
+input the same small amount of work as a day's file; a batch put in the
+outbox whole made every input rewrite everything still unsent, which took
+hours. From the outbox each input goes once, as
 every other input does ([re-delivery](redelivery.md)). So:
 
 - a file it has handed over is never sent again to its run, after a
@@ -1386,14 +1392,49 @@ every other input does ([re-delivery](redelivery.md)). So:
   fresh snapshot and hands them over then; if it stops just after the
   outbox write, the next start finds the snapshot there and does not hand
   them over a second time;
+- if it stops between putting a part in the outbox and counting it, the
+  next start puts that part in again once the outbox has sent it; every input
+  of it is then already in the engine's log, so each is struck off unsent
+  after the adapter checks it is what the engine holds, and none is sent
+  twice or skipped;
 - if the engine stopped after recording an input but before answering, the
   adapter asks for that input's answer again under the same name, and the
-  engine answers from its log without applying it twice.
+  engine answers from its log without applying it twice;
+- a batch an earlier build put in the outbox whole is taken up as it stands;
+  if more than one part of it is left there, the rest moves to the staged
+  file once (the log says `... moved from the outbox to its staged file`)
+  and goes on in parts;
+- a fresh run that finds an earlier run's last batch with parts still
+  staged drops that batch, whether or not a part of it is still in the
+  outbox (that part is then struck off unsent, as any earlier run's batch
+  left there is): a resume of that run gets its files again behind a fresh
+  snapshot.
+
+**Installing this build, and rolling it back.** The first build that sends
+in parts can be installed while an earlier build's batch is still being
+sent. On its first step it moves everything past the batch's oldest 200
+inputs out of the outbox into the staged file, in one rewrite of the
+outbox; this briefly needs about five times the outbox file's size in
+memory above what the adapter already holds (measured with synthetic
+entries: a 362 MB peak, about 220 MB above a 144 MB baseline, for a 45 MB,
+14,000-entry outbox; expect about 150 MB above the baseline for the IRA's
+30 MB one). The server has 4 GB, so this is headroom, not a limit. It is a one-way door: once this build has written a
+`.delivered` record with parts (`staged`), an earlier build refuses that
+record at start ("the delivery record ... cannot be read") and delivers
+nothing. A rollback therefore needs, with the adapter stopped: every part
+of the last batch already in the outbox and sent (the log's
+`outcome=delivered` line for it); the `.delivered` file copied aside as
+evidence; a record without the `staged` field written in its place, an
+owner's deliberate edit and the one exception to "never edit it"; and the
+`.delivered.staged` file moved aside. While parts are still staged, do not
+roll back: the earlier build cannot send them.
 
 **What you see.** In the adapter's log (`journalctl -u ti-adapter-boost`):
 `ibkr stream queued run=<TI_RUN> files=boost-<date>.jsonl inputs=<n>` when a
-file is handed over, then one `ibkr input=... answered with ...` line per
-input as the engine answers. In the engine's journal (`journal-query`), the
+file is handed over, `ibkr stream part queued ... entries=<from>-<to> of <n>`
+as each later part goes into the outbox, then one `ibkr input=... answered with ...` line per
+input as the engine answers, and one `ibkr stream batch ... outcome=delivered`
+line once every part is answered. In the engine's journal (`journal-query`), the
 account and broker snapshots, the bar, the mark and the session close, and
 whatever the engine decided at that close. Never edit the `.delivered` file; the adapter reads
 it strictly and stops on anything it did not write.
@@ -1449,6 +1490,11 @@ which writes the sessions again from its recordings, and start the adapter
 - **The `.delivered` file cannot be read**: something other than the adapter
   changed it. The adapter stops before delivering anything. Restore it from
   the backup as it was ([server](server.md), "Backups"); never edit it.
+- **The staged batch cannot be read** ("the staged batch ... cannot be
+  read"): the `.delivered.staged` file is missing, or is not the one the
+  `.delivered` file names (its checksum or length differ). The parts already
+  in the outbox go; nothing more of the batch is sent. Restore both files
+  from the backup as they were; never edit either.
 - **The link to IB Gateway drops while the snapshot is read**: nothing is
   written down or sent. Once the link is back and matched, the adapter takes
   a fresh snapshot and hands the file over then.
