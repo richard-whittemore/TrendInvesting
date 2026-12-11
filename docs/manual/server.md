@@ -1876,7 +1876,7 @@ row). `--never-sent` is only for an order the adapter refuses before it wrote
 already at IBKR in IBKR's own app.
   Do not treat stopping the Gateway (`sudo systemctl stop ti-gateway`) as a
   kill switch: it only delays. An order the engine has released waits in the
-  adapter and goes out once the Gateway is back the same day, before that session's close (after it
+  adapter and goes out once the Gateway is back the same day, more than 5 minutes before that session's close (from then on
   the adapter retires the order: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept"), and an order already at IBKR keeps
   working until you cancel it in IBKR's app.
 

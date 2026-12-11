@@ -1913,3 +1913,22 @@ morning releases are unchanged. The owner's `relay.py resolve --resend` of
 an order a report released needs the run's durable log (`--journal`) to
 date it the same way, and is refused without it. Nothing in the engine
 changes, and the target-weight rules version does not move.
+
+### Amendment (2026-12-10, owner decision): a 5-minute pre-close send margin
+
+To "The residual" above. The owner chose on 2026-12-10 a **pre-close send
+margin of 5 minutes**: a released order that reaches the IBKR adapter's
+sender within 5 minutes of its session's close (at or after 3:55 p.m. New
+York, 12:55 p.m. on an early close, from the same NYSE calendar) is retired
+as session over exactly as one after the close is: never handed to IBKR,
+and the engine told by the same journalled `execution.order.retired`,
+reason `session over`, retired by `adapter`, so the momentum rules end a
+rebalance's buying as they already do for a retired release. This closes
+the residual except for the seconds between check and hand-over, which now
+fall 5 minutes before the close rather than at it. The margin is a named
+constant of the sender (`adapter/ibkr/sender.py`, `PRE_CLOSE_MARGIN`,
+passed to `PaperSender`), not the adapter's configuration, because the
+close it is taken from is the shared calendar's, not a configured value.
+A day with no session keeps its behaviour, and Boost's and the IRA's
+morning releases (about 06:05 New York) are unaffected. Nothing in the
+engine changes, and the target-weight rules version does not move.

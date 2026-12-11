@@ -333,10 +333,30 @@ class RelayTests(unittest.TestCase):
                          [("tw-1", "session over"), ("tw-2", "session over")])
         self.assertIsNone(self.pending.load())
 
-    def test_buys_released_before_the_close_are_sent_as_today(self):
-        fill = dict(envelope(0), event_time="2026-11-24T20:54:59Z", recorded_at="2026-11-24T20:55:00Z")
+    def test_buys_released_within_the_pre_close_margin_are_retired_never_sent(self):
+        # ADR 0026, amended 2026-12-10 (owner decision): a release reaching
+        # the sender within 5 minutes of its session's close is retired as
+        # session over through the same journalled path as one after it.
+        fill = dict(envelope(0), event_time="2026-11-24T20:55:59Z", recorded_at="2026-11-24T20:56:00Z")
         relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 24),
-                                            now=datetime(2026, 11, 24, 20, 55, 1, tzinfo=timezone.utc))
+                                            now=datetime(2026, 11, 24, 20, 56, 1, tzinfo=timezone.utc))
+        relay.exchange(fill)
+        self.assertEqual(self.sent, [])
+        decisions = self.pending.decisions()
+        self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in decisions],
+                         [("tw-1", "session over", "adapter")])
+        self.assertIn("within 5 minutes of its session's 16:00 close", decisions[0]["reason"])
+        retired = [e for e in Outbox(self.pending.path + OUTBOX_SUFFIX).load()
+                   if e["event_type"] == "execution.order.retired"]
+        self.assertEqual([(e["payload"]["client_order_id"], e["payload"]["reason"]) for e in retired],
+                         [("tw-1", "session over")])
+        self.assertIsNone(self.pending.load())
+
+    def test_buys_released_before_the_pre_close_margin_are_sent_as_today(self):
+        # 15:54:59 New York, the last second before the 5-minute margin.
+        fill = dict(envelope(0), event_time="2026-11-24T20:54:57Z", recorded_at="2026-11-24T20:54:58Z")
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 24),
+                                            now=datetime(2026, 11, 24, 20, 54, 59, tzinfo=timezone.utc))
         relay.exchange(fill)
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])

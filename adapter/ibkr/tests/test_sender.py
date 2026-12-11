@@ -6,7 +6,7 @@ account (IBKR paper account IDs begin "DU") and fails closed otherwise.
 """
 import sys
 import unittest
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -431,64 +431,84 @@ class ReleaseToRequestTests(unittest.TestCase):
 
 
 class RegularHoursTests(unittest.TestCase):
-    """A release whose session's regular hours have ended is retired as session over, never sent late.
+    """A release that reaches the sender within 5 minutes of its session's close, or after it, is retired as session over.
 
     ADR 0026, amended 2026-12-05 (owner decision): orders go out only
     within their session's regular hours; one reaching the sender at or
     after the close is retired as session over (the amendment of
-    2026-10-22, "Its session is over"). The session ends at its close, 4 p.m. New York, 1 p.m. on an early close
-    (docs/manual/order-lifecycle.md, "An order IBKR can never accept").
+    2026-10-22, "Its session is over"). Amended 2026-12-10 (owner
+    decision): a pre-close send margin of 5 minutes, so the cut-off is the
+    close less 5 minutes. The session closes at 4 p.m. New York, 1 p.m. on
+    an early close (docs/manual/order-lifecycle.md, "An order IBKR can
+    never accept").
     """
 
-    def check_at(self, session, hour, minute=0):
+    def check_at(self, session, hour, minute=0, second=0, **options):
         h = paper_harness()
         journal = []
-        at = datetime.combine(session, time(hour, minute), NEW_YORK)
-        sender = paper_sender(h, journal, today=session, now=at)
+        at = datetime.combine(session, time(hour, minute, second), NEW_YORK)
+        sender = PaperSender(h.conn, journal.append, today=lambda: session, now=lambda: at, **options)
         return h, journal, sender
 
-    def test_a_buy_released_after_its_sessions_close_is_retired_not_sent(self):
-        for hour, minute in ((16, 0), (16, 5), (20, 30), (23, 59)):
-            with self.subTest(at="{}:{:02}".format(hour, minute)):
-                h, journal, sender = self.check_at(SESSION, hour, minute)
+    def test_the_pre_close_margin_is_5_minutes(self):
+        self.assertEqual(sender_module.PRE_CLOSE_MARGIN, timedelta(minutes=5))
+
+    def test_a_buy_reaching_the_sender_within_the_margin_or_after_the_close_is_retired_not_sent(self):
+        for hour, minute, second in ((15, 55, 0), (15, 57, 30), (15, 59, 59), (16, 0, 0), (16, 5, 0),
+                                     (20, 30, 0), (23, 59, 0)):
+            with self.subTest(at="{}:{:02}:{:02}".format(hour, minute, second)):
+                h, journal, sender = self.check_at(SESSION, hour, minute, second)
                 with self.assertRaises(SessionOver) as over:
                     sender.check(limit_request())
                 self.assertIn("2026-10-16", str(over.exception))
-                self.assertIn("16:00", str(over.exception))
+                self.assertIn("within 5 minutes of its session's 16:00 close", str(over.exception))
                 self.assertNotIn("--never-sent", str(over.exception), "a session over is retired, never settled "
                                  "by hand")
                 self.assertEqual(h.fake.placed, [])
                 self.assertEqual(h.conn.next_order_id, 7, "no IBKR order ID is used")
                 self.assertEqual(journal, [])
 
-    def test_a_buy_released_after_an_early_close_is_retired_not_sent(self):
-        # The day after Thanksgiving and a Thursday Christmas Eve close at
-        # 1 p.m. New York (adapter/marketdata/nyse_calendar.py).
-        for early in (date(2026, 11, 27), date(2026, 12, 24)):
-            with self.subTest(session=early):
-                h, _, sender = self.check_at(early, 13, 30)
-                with self.assertRaises(SessionOver) as over:
-                    sender.check(limit_request(session=early))
-                self.assertIn("13:00", str(over.exception))
-                self.assertEqual(h.fake.placed, [])
-                _, _, sender = self.check_at(early, 12, 59)
-                self.assertEqual(sender.check(limit_request(session=early)).session, early)
-
-    def test_a_buy_released_before_the_close_is_sent_as_today(self):
-        h, journal, sender = self.check_at(SESSION, 15, 59)
+    def test_a_buy_reaching_the_sender_just_before_the_margin_is_sent(self):
+        h, journal, sender = self.check_at(SESSION, 15, 54, 59)
         record = sender.send(sender.check(limit_request()))
         self.assertEqual(len(h.fake.placed), 1)
         self.assertEqual(journal, [record])
 
+    def test_on_an_early_close_the_margin_ends_sending_at_12_55(self):
+        # The day after Thanksgiving and a Thursday Christmas Eve close at
+        # 1 p.m. New York (adapter/marketdata/nyse_calendar.py).
+        for early in (date(2026, 11, 27), date(2026, 12, 24)):
+            for hour, minute, second in ((12, 55, 0), (12, 59, 59), (13, 30, 0)):
+                with self.subTest(session=early, at="{}:{:02}:{:02}".format(hour, minute, second)):
+                    h, _, sender = self.check_at(early, hour, minute, second)
+                    with self.assertRaises(SessionOver) as over:
+                        sender.check(limit_request(session=early))
+                    self.assertIn("within 5 minutes of its session's 13:00 close", str(over.exception))
+                    self.assertEqual(h.fake.placed, [])
+            with self.subTest(session=early, at="12:54:59"):
+                h, _, sender = self.check_at(early, 12, 54, 59)
+                sender.send(sender.check(limit_request(session=early)))
+                self.assertEqual(len(h.fake.placed), 1)
+
+    def test_the_margin_is_the_one_the_sender_is_given(self):
+        h, _, sender = self.check_at(SESSION, 15, 50, pre_close_margin=timedelta(minutes=10))
+        with self.assertRaises(SessionOver) as over:
+            sender.check(limit_request())
+        self.assertIn("within 10 minutes of its session's 16:00 close", str(over.exception))
+        h, _, sender = self.check_at(SESSION, 15, 49, 59, pre_close_margin=timedelta(minutes=10))
+        self.assertEqual(sender.check(limit_request()).session, SESSION)
+
     def test_boosts_morning_releases_are_unaffected(self):
         # Boost decides a close the next morning and sends for that
-        # morning's session (docs/manual/paper-trading.md, "A paper day"):
-        # before the open on a trading day, and on a Saturday or a holiday,
-        # which has no regular hours to have ended.
-        for session, hour in ((date(2026, 10, 16), 6), (date(2026, 10, 16), 9), (date(2026, 10, 17), 7),
-                              (date(2026, 10, 17), 18), (date(2026, 11, 26), 7)):
-            with self.subTest(session=session, hour=hour):
-                h, _, sender = self.check_at(session, hour, 10)
+        # morning's session at about 06:05 New York
+        # (docs/manual/paper-trading.md, "A paper day"): before the open on
+        # a trading day, and on a Saturday or a holiday, which has no
+        # regular hours to have ended.
+        for session, hour, minute in ((date(2026, 10, 16), 6, 5), (date(2026, 10, 16), 9, 10),
+                                      (date(2026, 10, 17), 7, 10), (date(2026, 10, 17), 18, 10),
+                                      (date(2026, 11, 26), 7, 10), (date(2026, 11, 27), 6, 5)):
+            with self.subTest(session=session, hour=hour, minute=minute):
+                h, _, sender = self.check_at(session, hour, minute)
                 sender.send(sender.check(limit_request(session=session)))
                 self.assertEqual(len(h.fake.placed), 1)
 
@@ -501,11 +521,11 @@ class RegularHoursTests(unittest.TestCase):
 
     def test_the_default_clock_reads_the_close_from_the_same_instant_as_today(self):
         h = paper_harness()
-        after = datetime(2026, 10, 16, 20, 1, tzinfo=timezone.utc)
-        sender = PaperSender(h.conn, [].append, now=lambda: after)
+        within = datetime(2026, 10, 16, 19, 55, tzinfo=timezone.utc)  # 15:55 New York
+        sender = PaperSender(h.conn, [].append, now=lambda: within)
         with self.assertRaises(SessionOver):
             sender.check(limit_request())
-        before = datetime(2026, 10, 16, 19, 59, tzinfo=timezone.utc)
+        before = datetime(2026, 10, 16, 19, 54, 59, tzinfo=timezone.utc)
         sender = make_sender(h.conn.config, [].append, h.conn, now=lambda: before)
         self.assertEqual(sender.check(limit_request()).session, SESSION)
 

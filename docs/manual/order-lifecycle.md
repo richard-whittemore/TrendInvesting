@@ -120,7 +120,12 @@ that day's regular hours have ended: an order that reaches the sender at or
 after its session's close (4 p.m. New York, 1 p.m. on an early close, from
 the NYSE calendar the data job uses) is never sent that evening, since a DAY
 order handed to IBKR after the close would work the next session on this
-session's limit. The usual case is an IRA rebalance whose last sell ends by
+session's limit. Sending already ends **5 minutes before the close** (from
+3:55 p.m. New York, 12:55 p.m. on an early close): an order that reaches the
+sender within those 5 minutes is retired the same way, so an order checked
+in the last seconds can never reach IBKR after the close (your decision of
+2026-12-10; ADR 0026, amended 2026-12-10). The adapter's message says so:
+"reached the sender within 5 minutes of its session's 16:00 close". The usual case is an IRA rebalance whose last sell ends by
 IBKR's end-of-day cancel: that report reaches the engine after the close,
 and the buys it plans are retired, never sent late. That holds however late
 the report reaches the adapter: an order report (a fill, or a cancel or
@@ -200,6 +205,9 @@ incident reach a person; an order IBKR never acknowledged is one.
 - The owner's decision of 2026-12-05 (ADR 0026 and ADR 0019, amended
   2026-12-05): an order goes out only within its session's regular hours;
   one reaching the sender at or after the close is retired as session over.
+  The owner's decision of 2026-12-10 (ADR 0026, amended 2026-12-10): a
+  5-minute pre-close send margin, so one reaching the sender within 5
+  minutes of the close is retired the same way.
   An order report dates its releases by the session of the order it
   reports on, however late it arrives (ADR 0026, amended 2026-12-05, note
   of 2026-12-11).
@@ -242,12 +250,14 @@ incident reach a person; an order IBKR never acknowledged is one.
   unreadable report raises its own alert once and the unacknowledged-order
   alert still reaches you.
 - `adapter/ibkr`, `test_sender.py`'s `RegularHoursTests` and
-  `test_relay.py`'s `test_buys_released_after_the_close_are_retired_never_sent_late`
-  and `test_buys_released_before_the_close_are_sent_as_today`: an order
-  reaching the sender at or after its session's close, an early close
-  included, is retired as session over and never handed to IBKR; one before
-  the close is sent; a morning release, a weekend's or a holiday's included,
-  is unaffected.
+  `test_relay.py`'s `test_buys_released_after_the_close_are_retired_never_sent_late`,
+  `test_buys_released_within_the_pre_close_margin_are_retired_never_sent`
+  and `test_buys_released_before_the_pre_close_margin_are_sent_as_today`: an
+  order reaching the sender within 5 minutes of its session's close or after
+  it (from 15:55:00, or 12:55:00 on an early close), is retired as session
+  over and never handed to IBKR; one at 15:54:59 (12:54:59) is sent; a
+  morning release (about 06:05 New York), a weekend's or a holiday's
+  included, is unaffected.
 - `adapter/ibkr`, `test_relay.py`'s
   `test_buys_a_cancel_first_received_after_midnight_releases_are_retired`,
   its Saturday, holiday and next-morning-fill companions,
