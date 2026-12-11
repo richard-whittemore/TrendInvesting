@@ -80,7 +80,7 @@ class ConfigMigrationTests(unittest.TestCase):
     def test_migration_updates_both_policies_and_preserves_permissions(self):
         self.migrate()
         self.assertEqual(json.loads(self.engine.read_text())["execution"], {
-            "share_quantity": "fractional", "fractional_increment": "0.0001"})
+            "share_quantity": "fractional", "fractional_increment": "1"})
         self.assertEqual(json.loads(self.adapter.read_text())["account_snapshot_version"], 6)
         self.assertEqual(self.engine.stat().st_mode & 0o777, 0o640)
         self.assertEqual(self.adapter.stat().st_mode & 0o777, 0o600)

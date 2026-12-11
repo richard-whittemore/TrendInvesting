@@ -686,7 +686,9 @@ order. Still to come, and not needed for it:
   envelope and schema versions the adapter reads.
 - `adapter/ibkr/tests/test_orders.py`: IBKR's refusal of an order this
   adapter placed (error 321 and the other placement codes) recorded as
-  `invalid` with IBKR's reason, and the same codes on anything else not.
+  `invalid` with IBKR's reason, and the same codes on anything else not;
+  IBKR's fractional-size refusal (error 10243) recorded as `invalid` before
+  or after IBKR showed the order.
 - `adapter/ibkr/tests/test_sender.py`: a link down or not yet matched is
   reported as such, before the sending switch is asked.
 - `adapter/ibkr/tests/test_engine_log.py`: the run's identity and the

@@ -48,8 +48,13 @@ INACTIVE = "Inactive"
 # IBKR's statuses of an order no longer working: an open-order list may
 # still show it, but the account's records list no such order.
 FINISHED = frozenset({"Cancelled", "ApiCancelled", "Filled"})
-# IBKR message code 201: "Order rejected - reason: ...".
-REJECTION_CODES = frozenset({201})
+# IBKR message codes that reject an order whenever they name one: 201
+# "Order rejected - reason: ...", and 10243 "Fractional-sized order cannot
+# be placed via API", IBKR's refusal of a fractional stock quantity (ADR
+# 0026, amendment of 2026-11-29). Either is read even after IBKR has shown
+# the order, so the Inactive status that follows ends it as refused rather
+# than stopping the adapter, and the order is never left working.
+REJECTION_CODES = frozenset({201, 10243})
 # IBKR message codes that refuse a newly placed order before it works, but
 # that IBKR also uses for other requests ("Message Codes" in IBKR's TWS API
 # documentation): 103 duplicate order ID, 110 price not a multiple of the

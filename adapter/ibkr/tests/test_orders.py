@@ -117,6 +117,34 @@ class OrderStatusTests(unittest.TestCase):
         self.assertEqual([(s.lifecycle, s.ibkr_code, s.broker_order_id) for s in statuses], [("invalid", 321, 7)])
         self.assertIn("Read-Only", statuses[0].reason)
 
+    def test_a_fractional_size_refusal_of_a_placed_order_is_invalid_with_ibkr_reason(self):
+        # IBKR refuses a fractional stock quantity over the API with code
+        # 10243 (ADR 0026, amendment of 2026-11-29). The order ends as
+        # refused through the ordinary rejection path: never left working,
+        # and the Inactive status that follows does not stop the adapter.
+        t = Tracked()
+        t.tracker.placed(7)
+        t.cb.error(7, 10243, "Fractional-sized order cannot be placed via API.")
+        status(t.cb, 7, "Inactive", "0", "0.5")
+        t.drain()
+        statuses = t.of(OrderStatusReport)
+        self.assertEqual([(s.lifecycle, s.ibkr_code, s.broker_order_id) for s in statuses], [("invalid", 10243, 7)])
+        self.assertIn("Fractional-sized", statuses[0].reason)
+
+    def test_a_fractional_size_refusal_after_ibkr_showed_the_order_is_invalid(self):
+        # Whether IBKR shows the order (openOrder, PreSubmitted) before code
+        # 10243 is not confirmed, so the refusal ends the order either way.
+        t = Tracked()
+        t.tracker.placed(7)
+        t.cb.open_order(7, contract(), order(total_quantity=Decimal("0.5")), STATE)
+        status(t.cb, 7, "PreSubmitted", "0", "0.5")
+        t.cb.error(7, 10243, "Fractional-sized order cannot be placed via API.")
+        status(t.cb, 7, "Inactive", "0", "0.5")
+        t.drain()
+        statuses = t.of(OrderStatusReport)
+        self.assertEqual([(s.lifecycle, s.ibkr_code) for s in statuses], [("submitted", None), ("invalid", 10243)])
+        self.assertEqual(statuses[1].client_order_id, "tag-1")
+
     def test_an_order_level_code_on_anything_but_an_order_placed_and_not_yet_shown_is_no_order_report(self):
         # Code 321 also answers other requests, whose IDs may equal an order's.
         t = Tracked()
