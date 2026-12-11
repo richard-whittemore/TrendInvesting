@@ -278,8 +278,11 @@ class FollowedLogTests(unittest.TestCase):
         data = Path(self.path).read_bytes()
         self.commit(2)
         grown = Path(self.path).read_bytes()
-        os.remove(self.path)
-        Path(self.path).write_bytes(grown)
+        # Written beside the original, then renamed over it, so the
+        # replacement never reuses the original's inode.
+        other = Path(self.dir.name) / "other.log"
+        other.write_bytes(grown)
+        os.replace(other, self.path)
         self.assertTrue(data and grown.startswith(data))
         self.assertEqual(self.assert_as_full_read(followed).restarted, "file")
 
