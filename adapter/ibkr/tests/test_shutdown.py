@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from datetime import date
+from datetime import date, datetime, timezone
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -42,13 +42,14 @@ class ExchangeStopTests(unittest.TestCase):
             pending_path = str(root / "pending.json")
             settled, sent = [], []
             session = date(2026, 10, 16)
+            inside_hours = datetime(2026, 10, 16, 14, tzinfo=timezone.utc)  # 10 a.m. New York
 
             def start(engine):
                 h = Harness(mode="paper")
                 h.conn.connect()
                 h.conn.mark_reconciled()
                 pending = PendingInput(pending_path)
-                relay = Relay(engine, PaperSender(h.conn, sent.append, today=lambda: session), pending,
+                relay = Relay(engine, PaperSender(h.conn, sent.append, today=lambda: session, now=lambda: inside_hours), pending,
                               lambda: collect_broker_orders(h.conn),
                               lambda order, day: release_to_request(order, "paper", h.conn.config.con_ids, session=day),
                               settled=settled.append)

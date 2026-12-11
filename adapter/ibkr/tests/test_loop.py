@@ -292,6 +292,20 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(loop.relay._today(), date(2026, 3, 2))
         self.assertEqual(loop.relay._sender._today(), date(2026, 3, 2))
 
+    def test_the_relay_dates_a_reports_releases_by_the_engines_log(self):
+        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): the orders an
+        # order report releases are dated by the session of the order it
+        # ends, which the relay reads from this run's durable log.
+        self.received = datetime(2026, 3, 2, 15, 0, tzinfo=timezone.utc)
+        loop = AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT),
+                           self.fake, self.engine, self.pending, self.engine_log, now=lambda: self.received,
+                           sleep=lambda seconds: None, monotonic=Clock(), poll=0, new_id=Ids())
+        self.addCleanup(loop.close)
+        loop.start()
+        released_session = loop.relay._released_session
+        self.assertIsInstance(released_session, relay_module.ReleasedSessions)
+        self.assertEqual(released_session._path, self.engine_log)
+
     def test_incomplete_broker_orders_in_nightly_window_wait_and_reread(self):
         self.received = datetime(2026, 11, 18, 4, 55, tzinfo=timezone.utc)
         self.fake.end_open_orders = False

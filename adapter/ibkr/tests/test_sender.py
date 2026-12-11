@@ -6,11 +6,12 @@ account (IBKR paper account IDs begin "DU") and fails closed otherwise.
 """
 import sys
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 tests_dir = str(Path(__file__).resolve().parent)
 if tests_dir not in sys.path:
@@ -28,6 +29,7 @@ from sender import (OrderRequest, DryRunSender, LiveSendingDisabled, NotReconcil
 # The New York date of the session the test orders are released in, and the
 # adapter's current session unless a test moves it.
 SESSION = date(2026, 10, 16)
+NEW_YORK = ZoneInfo("America/New_York")
 
 
 def request(**overrides):
@@ -52,8 +54,10 @@ def paper_harness(reconciled=True):
     return h
 
 
-def paper_sender(h, journal, today=SESSION):
-    return PaperSender(h.conn, journal.append, today=lambda: today)
+def paper_sender(h, journal, today=SESSION, now=None):
+    """A paper sender whose clock reads now, by default 10 a.m. New York on today (inside its regular hours)."""
+    at = now or datetime.combine(today, time(10), NEW_YORK)
+    return PaperSender(h.conn, journal.append, today=lambda: today, now=lambda: at)
 
 
 class SenderTests(unittest.TestCase):
@@ -424,6 +428,86 @@ class ReleaseToRequestTests(unittest.TestCase):
         for session in (None, "2026-10-16"):
             with self.subTest(session=session), self.assertRaises(ValueError):
                 release_to_request(self.released(), "paper", {"SPY": 756733}, session)
+
+
+class RegularHoursTests(unittest.TestCase):
+    """A release whose session's regular hours have ended is retired as session over, never sent late.
+
+    ADR 0026, amended 2026-12-05 (owner decision): orders go out only
+    within their session's regular hours; one reaching the sender at or
+    after the close is retired as session over (the amendment of
+    2026-10-22, "Its session is over"). The session ends at its close, 4 p.m. New York, 1 p.m. on an early close
+    (docs/manual/order-lifecycle.md, "An order IBKR can never accept").
+    """
+
+    def check_at(self, session, hour, minute=0):
+        h = paper_harness()
+        journal = []
+        at = datetime.combine(session, time(hour, minute), NEW_YORK)
+        sender = paper_sender(h, journal, today=session, now=at)
+        return h, journal, sender
+
+    def test_a_buy_released_after_its_sessions_close_is_retired_not_sent(self):
+        for hour, minute in ((16, 0), (16, 5), (20, 30), (23, 59)):
+            with self.subTest(at="{}:{:02}".format(hour, minute)):
+                h, journal, sender = self.check_at(SESSION, hour, minute)
+                with self.assertRaises(SessionOver) as over:
+                    sender.check(limit_request())
+                self.assertIn("2026-10-16", str(over.exception))
+                self.assertIn("16:00", str(over.exception))
+                self.assertNotIn("--never-sent", str(over.exception), "a session over is retired, never settled "
+                                 "by hand")
+                self.assertEqual(h.fake.placed, [])
+                self.assertEqual(h.conn.next_order_id, 7, "no IBKR order ID is used")
+                self.assertEqual(journal, [])
+
+    def test_a_buy_released_after_an_early_close_is_retired_not_sent(self):
+        # The day after Thanksgiving and a Thursday Christmas Eve close at
+        # 1 p.m. New York (adapter/marketdata/nyse_calendar.py).
+        for early in (date(2026, 11, 27), date(2026, 12, 24)):
+            with self.subTest(session=early):
+                h, _, sender = self.check_at(early, 13, 30)
+                with self.assertRaises(SessionOver) as over:
+                    sender.check(limit_request(session=early))
+                self.assertIn("13:00", str(over.exception))
+                self.assertEqual(h.fake.placed, [])
+                _, _, sender = self.check_at(early, 12, 59)
+                self.assertEqual(sender.check(limit_request(session=early)).session, early)
+
+    def test_a_buy_released_before_the_close_is_sent_as_today(self):
+        h, journal, sender = self.check_at(SESSION, 15, 59)
+        record = sender.send(sender.check(limit_request()))
+        self.assertEqual(len(h.fake.placed), 1)
+        self.assertEqual(journal, [record])
+
+    def test_boosts_morning_releases_are_unaffected(self):
+        # Boost decides a close the next morning and sends for that
+        # morning's session (docs/manual/paper-trading.md, "A paper day"):
+        # before the open on a trading day, and on a Saturday or a holiday,
+        # which has no regular hours to have ended.
+        for session, hour in ((date(2026, 10, 16), 6), (date(2026, 10, 16), 9), (date(2026, 10, 17), 7),
+                              (date(2026, 10, 17), 18), (date(2026, 11, 26), 7)):
+            with self.subTest(session=session, hour=hour):
+                h, _, sender = self.check_at(session, hour, 10)
+                sender.send(sender.check(limit_request(session=session)))
+                self.assertEqual(len(h.fake.placed), 1)
+
+    def test_a_session_outside_the_calendar_is_refused_for_a_person(self):
+        h, _, sender = self.check_at(date(2031, 1, 6), 10)
+        with self.assertRaises(SendRefused) as refused:
+            sender.check(limit_request(session=date(2031, 1, 6)))
+        self.assertNotIsInstance(refused.exception, SessionOver)
+        self.assertEqual(h.fake.placed, [])
+
+    def test_the_default_clock_reads_the_close_from_the_same_instant_as_today(self):
+        h = paper_harness()
+        after = datetime(2026, 10, 16, 20, 1, tzinfo=timezone.utc)
+        sender = PaperSender(h.conn, [].append, now=lambda: after)
+        with self.assertRaises(SessionOver):
+            sender.check(limit_request())
+        before = datetime(2026, 10, 16, 19, 59, tzinfo=timezone.utc)
+        sender = make_sender(h.conn.config, [].append, h.conn, now=lambda: before)
+        self.assertEqual(sender.check(limit_request()).session, SESSION)
 
 
 class SessionTodayTests(unittest.TestCase):

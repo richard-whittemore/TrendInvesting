@@ -6,7 +6,10 @@
 # start command, with --streams, delivers each behind one account reading
 # as of the day's close (the owner's decision of 2026-10-18: the account and
 # broker snapshots, then the bar, the mark from its official close and the
-# close), with a paper configuration and sending switched on. The engine
+# close), with a paper configuration and sending switched on. The day is
+# read the next morning, before the open, with the Flex reader's executions
+# proof, since an order reaching the sender after its session's close is
+# retired, never sent (ADR 0026, amended 2026-12-05). The engine
 # decides the day and releases one order, which goes out once to the fake
 # gateway, is accepted and reconciled across a reconnect and a restart;
 # the next day it fills after the close, so that day's reading stands at
