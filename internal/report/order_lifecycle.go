@@ -396,13 +396,15 @@ func (b *boostFills) accept(p event.TargetWeightFillPayload) error {
 
 // applyClearance applies the owner's clearance as the momentum engine
 // does, by event.OrderReports' Clear, so the orders it made terminal there
-// are terminal here. A clearance the engine refuses, one it cannot read
-// included, clears nothing and raises no alert: it is not a venue report.
-func applyClearance(e event.Envelope, reports *event.OrderReports) {
+// are terminal here, and returns the rebalance (the orders' Tag) it
+// cleared. A clearance the engine refuses, one it cannot read included,
+// clears nothing, returns "" and raises no alert: it is not a venue report.
+func applyClearance(e event.Envelope, reports *event.OrderReports) string {
 	var p event.RebalanceClearedPayload
-	if read(e, clearedVersions, &p) == nil {
-		_ = reports.Clear(p)
+	if read(e, clearedVersions, &p) != nil || reports.Clear(p) != nil {
+		return ""
 	}
+	return p.DecisionID
 }
 
 // retire applies a retirement (execution.order.retired) as the engine reads

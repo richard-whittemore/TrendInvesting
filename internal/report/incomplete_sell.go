@@ -60,6 +60,10 @@ type sellLog struct {
 	// retired as never sent: their buy phase is never started (ADR 0026,
 	// point 5, amended 2026-10-22).
 	retiredTags map[string]bool
+	// clearedTags are the rebalances the owner's clearance ended: the engine
+	// plans nothing more for them, so a buy phase still pending is never
+	// planned (ADR 0026, point 5).
+	clearedTags map[string]bool
 }
 
 // sellEnd is how a sell ended with shares unsold and the record that ended it.
@@ -69,7 +73,7 @@ type sellEnd struct {
 }
 
 func readSells(entries []journal.Entry) sellLog {
-	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, retiredTags: map[string]bool{}}
+	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{}}
 	for _, entry := range entries {
 		e := entry.Envelope
 		switch e.Type {
@@ -113,7 +117,9 @@ func readSells(entries []journal.Entry) sellLog {
 				}
 			}
 		case event.RebalanceClearedEventType:
-			applyClearance(e, log.reports)
+			if tag := applyClearance(e, log.reports); tag != "" {
+				log.clearedTags[tag] = true
+			}
 		}
 	}
 	return log

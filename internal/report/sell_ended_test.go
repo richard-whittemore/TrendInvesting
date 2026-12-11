@@ -201,6 +201,33 @@ func TestAnEndedSellWhileAnotherSellWorksSaysTheBuysWait(t *testing.T) {
 	}
 }
 
+// TestAnEndedSellOfAClearedRebalanceSaysTheBuysAreNeverPlanned: the owner's
+// clearance ends the rebalance's remaining sells and the engine plans
+// nothing more for it, so its buy phase, if still pending, is never planned
+// (ADR 0026, point 5; docs/runbooks/missed-rebalance.md, "A stuck
+// rebalance"). The cleared sell itself pages nothing; the venue-cancelled one
+// must not say the buys went ahead.
+func TestAnEndedSellOfAClearedRebalanceSaysTheBuysAreNeverPlanned(t *testing.T) {
+	run := &logRun{t: t}
+	first, second := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+	second.InstrumentID = "BBB"
+	run.session(0)
+	run.release(0, first)
+	run.release(0, second)
+	run.sellCancel(day(1).Add(-3*time.Hour), first, event.OrderLifecycleStatusCanceled)
+	at := day(1).Add(-2 * time.Hour)
+	run.add(journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", at,
+		event.RebalanceClearedPayload{AccountID: second.AccountID, AsOf: at, DecisionID: second.Tag, ClientOrderIDs: []string{second.ClientOrderID},
+			Operator: "owner", Detail: "sold by hand"})
+	got := sellEnded(t, run)
+	if len(got) != 1 {
+		t.Fatalf("pages = %+v, want one for the cancelled sell", got)
+	}
+	if body := got[0].Body; !strings.Contains(body, "The owner's clearance ended the rebalance's remaining sells, so its buy phase is never planned: the account holds that cash until the next month-end decides afresh.") || strings.Contains(body, "went ahead") {
+		t.Errorf("a cleared rebalance's page: %s", body)
+	}
+}
+
 // TestAStillWorkingSellThatLaterEndsHandsOverToTheEndedPage: while the sell
 // works past a session the still-working page comes once per session; when
 // it then ends with shares unsold, the still-working pages stop and the

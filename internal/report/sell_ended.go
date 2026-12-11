@@ -10,9 +10,9 @@ import (
 // KindSellEnded pages, once per order, a momentum rebalance's sell that
 // ended with shares unsold: cancelled or rejected by the venue, part-filled
 // then ended, or retired as never sent. The buys wait for every sell to
-// finish and then fit the cash available, and a retired sell means the buy
-// phase never starts, so the account can sit half-rebalanced until the next
-// month-end (docs/manual/momentum.md; ADR 0026, point 5, amended 2026-10-22).
+// finish and then fit the cash available, and a retired sell or the owner's
+// clearance means the buy phase never starts, so the account can sit
+// half-rebalanced until the next month-end (docs/manual/momentum.md; ADR 0026, point 5, amended 2026-10-22).
 const KindSellEnded Kind = "sell-ended"
 
 // SellEndedAlerts returns one urgent page for each released sell of a
@@ -50,10 +50,16 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 // buyPhase says what the rebalance tagged tag does about its buys, from the
 // log as it stands: the buys are planned only once every sell has finished,
 // and never once a sell of it was retired as never sent
-// (docs/manual/momentum.md; ADR 0026, point 5, amended 2026-10-22).
+// (docs/manual/momentum.md; ADR 0026, point 5, amended 2026-10-22), nor once
+// the owner's clearance ended its remaining sells, since the engine then
+// plans nothing more for it (ADR 0026, point 5). A retirement's sentence
+// takes precedence over a clearance's; both mean no buy phase.
 func (l sellLog) buyPhase(tag string) string {
 	if l.retiredTags[tag] {
 		return "The rebalance's buy phase never starts, since a sell of it was retired as never sent: the account holds that cash until the next month-end decides afresh."
+	}
+	if l.clearedTags[tag] {
+		return "The owner's clearance ended the rebalance's remaining sells, so its buy phase is never planned: the account holds that cash until the next month-end decides afresh."
 	}
 	for _, id := range l.order {
 		if o, _ := l.reports.Order(id); o.Released.Tag == tag && !o.Terminal {
