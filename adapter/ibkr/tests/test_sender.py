@@ -454,14 +454,22 @@ class RegularHoursTests(unittest.TestCase):
         self.assertEqual(sender_module.PRE_CLOSE_MARGIN, timedelta(minutes=5))
 
     def test_a_buy_reaching_the_sender_within_the_margin_or_after_the_close_is_retired_not_sent(self):
+        # The message names the instant the sender read and which of the
+        # two cases it is: inside the margin, or at or after the close.
         for hour, minute, second in ((15, 55, 0), (15, 57, 30), (15, 59, 59), (16, 0, 0), (16, 5, 0),
                                      (20, 30, 0), (23, 59, 0)):
-            with self.subTest(at="{}:{:02}:{:02}".format(hour, minute, second)):
+            at = "{}:{:02}:{:02}".format(hour, minute, second)
+            with self.subTest(at=at):
                 h, journal, sender = self.check_at(SESSION, hour, minute, second)
                 with self.assertRaises(SessionOver) as over:
                     sender.check(limit_request())
                 self.assertIn("2026-10-16", str(over.exception))
-                self.assertIn("within 5 minutes of its session's 16:00 close", str(over.exception))
+                self.assertIn("at {} New York".format(at), str(over.exception))
+                if hour < 16:
+                    self.assertIn("within 5 minutes of its session's 16:00 close", str(over.exception))
+                else:
+                    self.assertIn("at or after its session's 16:00 close", str(over.exception))
+                    self.assertNotIn("within", str(over.exception))
                 self.assertNotIn("--never-sent", str(over.exception), "a session over is retired, never settled "
                                  "by hand")
                 self.assertEqual(h.fake.placed, [])
@@ -483,7 +491,8 @@ class RegularHoursTests(unittest.TestCase):
                     h, _, sender = self.check_at(early, hour, minute, second)
                     with self.assertRaises(SessionOver) as over:
                         sender.check(limit_request(session=early))
-                    self.assertIn("within 5 minutes of its session's 13:00 close", str(over.exception))
+                    self.assertIn("within 5 minutes of its session's 13:00 close" if hour < 13 else
+                                  "at or after its session's 13:00 close", str(over.exception))
                     self.assertEqual(h.fake.placed, [])
             with self.subTest(session=early, at="12:54:59"):
                 h, _, sender = self.check_at(early, 12, 54, 59)
@@ -497,6 +506,25 @@ class RegularHoursTests(unittest.TestCase):
         self.assertIn("within 10 minutes of its session's 16:00 close", str(over.exception))
         h, _, sender = self.check_at(SESSION, 15, 49, 59, pre_close_margin=timedelta(minutes=10))
         self.assertEqual(sender.check(limit_request()).session, SESSION)
+
+    def test_a_margin_that_is_not_a_positive_whole_number_of_seconds_under_3_5_hours_is_refused_at_construction(
+            self):
+        # Fail closed: a negative or zero margin would move the cut-off to
+        # or past the close (ADR 0026, amended 2026-12-05 and 2026-12-10);
+        # a value that is not a timedelta would fail only at the first
+        # check, as neither a refusal nor a session over; a margin of an
+        # early close's whole regular hours (09:30 to 13:00) or more would
+        # retire every release of that session.
+        for margin in (timedelta(minutes=-5), timedelta(0), timedelta(seconds=-1), timedelta(milliseconds=500),
+                       timedelta(minutes=5, microseconds=1), timedelta(hours=3, minutes=30), timedelta(days=1),
+                       timedelta.max, None, 300, 300.0, float("nan"), float("inf"), "5m", True):
+            with self.subTest(margin=margin):
+                h = paper_harness()
+                with self.assertRaises(ValueError):
+                    PaperSender(h.conn, [].append, pre_close_margin=margin)
+        h = paper_harness()
+        PaperSender(h.conn, [].append, pre_close_margin=timedelta(seconds=1))
+        PaperSender(h.conn, [].append, pre_close_margin=timedelta(hours=3, minutes=29, seconds=59))
 
     def test_boosts_morning_releases_are_unaffected(self):
         # Boost decides a close the next morning and sends for that
@@ -528,6 +556,17 @@ class RegularHoursTests(unittest.TestCase):
         before = datetime(2026, 10, 16, 19, 54, 59, tzinfo=timezone.utc)
         sender = make_sender(h.conn.config, [].append, h.conn, now=lambda: before)
         self.assertEqual(sender.check(limit_request()).session, SESSION)
+
+    def test_the_sender_make_sender_builds_retires_inside_the_margin(self):
+        # The production construction: make_sender's paper sender keeps the
+        # 5-minute margin (ADR 0026, amended 2026-12-10).
+        h = paper_harness()
+        within = datetime(2026, 10, 16, 19, 55, tzinfo=timezone.utc)  # 15:55 New York
+        sender = make_sender(h.conn.config, [].append, h.conn, now=lambda: within)
+        with self.assertRaises(SessionOver) as over:
+            sender.check(limit_request())
+        self.assertIn("within 5 minutes of its session's 16:00 close", str(over.exception))
+        self.assertEqual(h.fake.placed, [])
 
 
 class SessionTodayTests(unittest.TestCase):

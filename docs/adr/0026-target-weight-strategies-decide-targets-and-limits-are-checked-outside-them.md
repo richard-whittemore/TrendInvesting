@@ -1932,3 +1932,22 @@ close it is taken from is the shared calendar's, not a configured value.
 A day with no session keeps its behaviour, and Boost's and the IRA's
 morning releases (about 06:05 New York) are unaffected. Nothing in the
 engine changes, and the target-weight rules version does not move.
+
+### Note (2026-12-11): the pre-close margin's reach and wording
+
+To the amendment of 2026-12-10 above, which is recorded after the note of
+2026-12-11 although it is older. It also governs that note: where the note
+says an order reaching the sender "at or after that session's close" is
+retired, the cut-off is the close less the 5-minute margin. The margin is
+`PaperSender`'s default (`PRE_CLOSE_MARGIN`); the sender the adapter runs
+(`make_sender`) is built with that default and passes none of its own, and
+a margin that is not a positive whole number of seconds under an early
+close's regular hours (3 hours 30 minutes) is refused when the sender is
+built. "Closes the residual except for the seconds between check and
+hand-over" holds only while the hand-over follows the check within the
+margin and the server's clock is right: the sender reads the time once, at
+the check, from the machine's clock alone, so a hand-over delayed longer
+than the margin, or a clock slow by the margin or more, can still put an
+order at IBKR after the close (`docs/manual/order-lifecycle.md`, "An order
+IBKR can never accept"). No rule changes: the margin stays 5 minutes, and
+the target-weight rules version does not move.

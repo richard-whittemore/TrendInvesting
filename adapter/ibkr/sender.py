@@ -54,6 +54,10 @@ SESSION_ZONE = ZoneInfo("America/New_York")
 # send margin). Not in the adapter's configuration: the close it is taken
 # from is the shared NYSE calendar's, not a configured value.
 PRE_CLOSE_MARGIN = timedelta(minutes=5)
+# The longest margin a sender accepts, exclusive: an early close's whole
+# regular hours (09:30 to 13:00 New York, adapter/marketdata/nyse_calendar.py),
+# so no margin can retire every release of a session.
+_MARGIN_LIMIT = timedelta(hours=3, minutes=30)
 
 OrderRequest = namedtuple("OrderRequest", (
     "client_order_id account_id con_id symbol action quantity order_type limit_price tif session quantity_scale"),
@@ -124,6 +128,20 @@ def _now_utc():
 
 def _session_today():
     return _now_utc().astimezone(SESSION_ZONE).date()
+
+
+def _valid_margin(margin):
+    """margin if it is a positive whole number of seconds under _MARGIN_LIMIT, else ValueError.
+
+    Fails closed at construction: a zero or negative margin would move the
+    cut-off to or past the close (ADR 0026, amended 2026-12-05 and
+    2026-12-10), and a value that is not a timedelta would fail only at the
+    first check, as neither a refusal nor a session over.
+    """
+    if not isinstance(margin, timedelta) or not timedelta(0) < margin < _MARGIN_LIMIT or margin.microseconds:
+        raise ValueError("the pre-close margin must be a positive whole number of seconds under {}, not {!r}".format(
+            _MARGIN_LIMIT, margin))
+    return margin
 
 
 def _span(margin):
@@ -235,7 +253,7 @@ class PaperSender:
         _require_paper(conn.config)
         self._conn = conn
         self._journal = journal
-        self._pre_close_margin = pre_close_margin
+        self._pre_close_margin = _valid_margin(pre_close_margin)
         self._now = now or _now_utc
         self._today = today or (_session_today if now is None else
                                 (lambda: self._now().astimezone(SESSION_ZONE).date()))
@@ -273,17 +291,23 @@ class PaperSender:
         # would work the next session on this session's limit, so it is
         # retired (ADR 0026, amended 2026-12-05: orders go out only within
         # their session's regular hours; amended 2026-12-10: the owner's
-        # 5-minute pre-close margin, so an order checked in the last seconds
-        # cannot reach IBKR after the close). A day with no session (a
-        # weekend, a holiday) has no hours to end, so a morning release for
-        # it goes out as before.
+        # 5-minute pre-close margin, so the seconds between this check and
+        # the hand-over end before the close). The margin does not cover a
+        # hand-over delayed longer than it, nor a machine clock wrong by
+        # more than it: this reads the machine's clock alone
+        # (docs/manual/order-lifecycle.md, "An order IBKR can never
+        # accept"). A day with no session (a weekend, a holiday) has no
+        # hours to end, so a morning release for it goes out as before.
         close = _regular_close(request.session)
-        if close is not None and self._now() >= close - self._pre_close_margin:
-            raise SessionOver("order {} was released for the session of {} and reached the sender within {} of "
-                              "its session's {} close (New York); its session is over, so it is never sent "
-                              "(docs/manual/order-lifecycle.md)".format(
-                                  request.client_order_id, request.session, _span(self._pre_close_margin),
-                                  close.strftime("%H:%M")))
+        now = self._now()
+        if close is not None and now >= close - self._pre_close_margin:
+            when = ("at or after its session's {} close" if now >= close else
+                    "within " + _span(self._pre_close_margin) + " of its session's {} close").format(
+                        close.strftime("%H:%M"))
+            raise SessionOver("order {} was released for the session of {} and reached the sender at {} New York, "
+                              "{}; its session is over, so it is never sent (docs/manual/order-lifecycle.md)".format(
+                                  request.client_order_id, request.session,
+                                  now.astimezone(SESSION_ZONE).strftime("%H:%M:%S"), when))
         # The link first: a link down or not yet reconciled holds the input
         # until it is back (NotConnected, NotReconciled), where the switch's
         # refusal below stops the adapter for a person.

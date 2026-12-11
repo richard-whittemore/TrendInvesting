@@ -122,10 +122,26 @@ the NYSE calendar the data job uses) is never sent that evening, since a DAY
 order handed to IBKR after the close would work the next session on this
 session's limit. Sending already ends **5 minutes before the close** (from
 3:55 p.m. New York, 12:55 p.m. on an early close): an order that reaches the
-sender within those 5 minutes is retired the same way, so an order checked
-in the last seconds can never reach IBKR after the close (your decision of
-2026-12-10; ADR 0026, amended 2026-12-10). The adapter's message says so:
-"reached the sender within 5 minutes of its session's 16:00 close". The usual case is an IRA rebalance whose last sell ends by
+sender within those 5 minutes is retired the same way, so the last order
+that passes the check still has 5 minutes before the close to be handed to
+IBKR (your decision of 2026-12-10; ADR 0026, amended 2026-12-10). The
+adapter's message names the time the sender read and which case it was:
+"reached the sender at 15:57:30 New York, within 5 minutes of its session's
+16:00 close", or "... at 16:05:00 New York, at or after its session's 16:00
+close".
+
+What the margin does not cover. The sender reads the time once, when it
+checks the order, and does not read it again at the hand-over, so an order
+whose hand-over is held up for longer than the margin after its check (a
+stalled disk write of "about to send", a paused process, a blocked call to
+IB Gateway) can still reach IBKR after the close. And the time it reads is
+the server's own clock alone: a clock running slow eats into the margin,
+and one slow by 5 minutes or more lets an order through at or after the
+close. The adapter's checks of IB Gateway's clock (a difference of up to 5
+minutes is accepted, [IBKR adapter](ibkr-adapter.md)) only withhold a
+post-close account reading; they never stop a send. What keeps the clock
+right is the server's time service and the reporter's clock check
+([server](server.md), "The clock"). The usual case is an IRA rebalance whose last sell ends by
 IBKR's end-of-day cancel: that report reaches the engine after the close,
 and the buys it plans are retired, never sent late. That holds however late
 the report reaches the adapter: an order report (a fill, or a cancel or
@@ -257,7 +273,10 @@ incident reach a person; an order IBKR never acknowledged is one.
   it (from 15:55:00, or 12:55:00 on an early close), is retired as session
   over and never handed to IBKR; one at 15:54:59 (12:54:59) is sent; a
   morning release (about 06:05 New York), a weekend's or a holiday's
-  included, is unaffected.
+  included, is unaffected. The sender `make_sender` builds, the one the
+  adapter runs, keeps the 5-minute margin; a margin that is not a positive
+  whole number of seconds under 3 hours 30 minutes (an early close's regular
+  hours) is refused when the sender is built, so the adapter does not start.
 - `adapter/ibkr`, `test_relay.py`'s
   `test_buys_a_cancel_first_received_after_midnight_releases_are_retired`,
   its Saturday, holiday and next-morning-fill companions,
