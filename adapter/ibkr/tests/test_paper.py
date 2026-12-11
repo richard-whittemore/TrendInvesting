@@ -1165,6 +1165,21 @@ class OrderReportJournalTests(unittest.TestCase):
                 self.assertEqual([(r.payload["client_order_id"], r.payload.get("status")) for r in inputs[before:]],
                                  [("tw-2", "submitted")])
 
+    def test_a_fill_journalled_twice_counts_its_shares_once(self):
+        # A restart can read one fill from both the engine's log and a reply
+        # not yet settled: 2 of 3 shares filled is still an order working.
+        j, written = self.journal()
+        self.sent(j)
+        j.on_record(self.status("submitted"))
+        ex = execution_report(contract(), execution(order_ref="tw-1", side="SLD", shares="2", cum_qty="2",
+                                                    price=401.5))
+        j.on_record(ex)
+        j.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+        fill = [r for r in written if r.event_type == FILL_TYPE]
+        after, _ = self.journal(journalled=list(written) + fill)
+        with self.assertRaises(UnreportableOrder):
+            after.on_record(self.new_order_7())
+
     def test_a_status_of_a_new_order_under_a_reused_id_is_not_taken_for_the_old_orders(self):
         # A status naming another client order ID than the one journalled
         # under its order ID is never passed over as the old order's repeat:

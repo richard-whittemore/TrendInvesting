@@ -327,10 +327,13 @@ class OrderReportJournal:
                 raise UnreportableOrder(str(err)) from None
             if quantity <= 0:
                 raise UnreportableOrder("journalled fill quantity must be positive")
+            if payload["fill_id"] not in self._fills:
+                # A fill journalled twice (in the engine's log and a reply
+                # not yet settled) counts its shares once.
+                coid = payload.get("client_order_id")
+                self._filled[coid] = self._filled.get(coid, 0) + quantity
             self._seen[_exec_base(payload["fill_id"])] = payload["fill_id"]
             self._fills.add(payload["fill_id"])
-            coid = payload.get("client_order_id")
-            self._filled[coid] = self._filled.get(coid, 0) + quantity
 
     def _load_held(self):
         """Read the held reports file strictly; a report already journalled (its status seeded) is dropped."""
@@ -501,7 +504,13 @@ class OrderReportJournal:
             self._orders[key] = record
 
     def _take_order_id(self, key, client_order_id):
-        """Drop what was kept under an order ID IBKR gave again to another order, once the old order ended."""
+        """Drop what was kept under an order ID IBKR gave again to another order, once the old order ended.
+
+        Each report is judged against the order the engine released, named
+        by its client order ID (ADR 0022; ADR 0026 point 2, "Order
+        identity"), not by IBKR's order ID, which IBKR reuses. An order ID
+        whose old order has not ended, or holds a report, stops the run.
+        """
         described = self._described.get(key)
         if described is None or described[0] == client_order_id:
             return
