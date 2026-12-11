@@ -50,6 +50,13 @@ each piece does, which decision backs it, and what can go wrong. Its table
   clearances. All of it runs on one Lightsail server under systemd
   (`deploy/`), with a rehearsal container that replays a first day and a
   month, which the owner runs before shipping a change.
+- Before a new engine build is installed, a **shadow replay** has it
+  re-decide the sessions in copies of the server's durable logs and
+  compares each decision with production's; only sessions recorded under
+  the current rules version gate it (`ti-engine shadow-replay`,
+  `docs/manual/shadow-replay.md`); any undeclared difference in a log
+  recorded under the current rules blocks the install, and logs recorded
+  under older rules versions are reported without blocking it.
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain

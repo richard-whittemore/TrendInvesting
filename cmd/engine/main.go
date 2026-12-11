@@ -41,6 +41,9 @@ func parseAndRun(ctx context.Context, args []string, out io.Writer) error {
 // parseAndRunWithBuild is parseAndRun with the build identity given, so a
 // test can run a parsed invocation as a stamped build would.
 func parseAndRunWithBuild(ctx context.Context, args []string, out io.Writer, build string) error {
+	if len(args) > 0 && args[0] == shadowReplayCommand {
+		return shadowReplay(ctx, args[1:], out, build)
+	}
 	flags := flag.NewFlagSet("engine", flag.ContinueOnError)
 	flags.SetOutput(out)
 	socketPath := flags.String("socket", "", "Unix-domain socket path to listen on (ADR 0014)")
