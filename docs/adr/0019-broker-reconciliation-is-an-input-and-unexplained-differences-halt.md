@@ -1652,14 +1652,23 @@ symbol). The engine upgrade that reads the file maps these records to ADR
   written. So a switch turned on long after the approval day, or dividends
   set aside past the statement's window, are refused until a statement
   reaches back, never read with a hole.
-- **A new row with no symbol** (tax withheld on broker interest names no
-  security) cannot be attributed to a symbol. It is not written; its
+- **A new row with no symbol** is handled by what it is. A new dividend or
+  payment-in-lieu row with no symbol is refused: the reading raises a
+  refusal naming its transaction ID, nothing is written, the dividends are
+  set aside, and their period is kept, never marked covered. A new
+  withholding row with no symbol (tax withheld on broker interest names no
+  security) cannot be attributed to a symbol, so it is not written; its
   transaction ID is listed in the dividends status (`unattributed`) and said
   on every reading while it is in the statement, and the reading goes on
   with the other rows. Its cash is left the unexplained difference it is,
   bounded to that row, and the list empties when the row leaves the
-  statement's window. A restatement that cannot be written still sets the
-  dividends aside.
+  statement's window. The refusal rests on one assumption: a dividend always
+  names its security, so a dividend with no symbol means the saved query
+  does not export Symbol, and the withholding list cannot hide a dividend.
+  If IBKR ever states a dividend with no symbol while the query already
+  exports Symbol, the reading refuses on every run until the owner tells the
+  developer. A restatement that cannot be written still sets the dividends
+  aside.
 - **The dividends step is its own**, after the costs and before the cash
   status, with its own status file: a refused dividends file, a coverage gap
   or no statement read sets aside the dividends alone, and never stops a
