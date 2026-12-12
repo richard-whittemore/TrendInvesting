@@ -25,10 +25,12 @@ programs = re.findall(r'mv bin/([^ ]+) "\$out/[^\"]+"', build)
 tools = re.search(r'for tool in (.*); do', build).group(1).split()
 programs += [tool.split(':')[1] for tool in tools]
 assert len(programs) == 8, programs
-release = re.search(r'^programs="([^"]+)"', (work / 'source/deploy/release.sh').read_text(), re.M).group(1)
-managed = re.search(r'^  local release_programs="([^"]+)"', s, re.M)
-assert managed and managed.group(1).split() == release.split(), 'release program lists differ'
-(work / 'release-programs').write_text('\n'.join(release.split()) + '\n')
+import subprocess
+release = [line.split()[0] for line in subprocess.run(
+    [str(work / 'source/deploy/release.sh'), '--programs'],
+    check=True, capture_output=True, text=True).stdout.splitlines()]
+assert sorted(release) == sorted(programs), ('release and build program lists differ', release, programs)
+(work / 'release-programs').write_text('\n'.join(release) + '\n')
 (work / 'programs').write_text('\n'.join(programs) + '\n')
 PY
 mkdir -p "$work/dist" "$work/override" "$work/root/opt/trend-investing/bin" "$work/root/etc/systemd/system"
@@ -163,7 +165,7 @@ check_units() {
 }
 
 export TI_DIST=$work/dist
-# A release-managed installation keeps its six programs while provisioning services
+# A release-managed installation keeps every release program while provisioning services
 # and the data step (docs/manual/server.md, Installing a build).
 while IFS= read -r program; do
   printf 'installed %s\n' "$program" >"$bin/$program"
@@ -173,34 +175,92 @@ printf 'installed-build\n' >"$bin/BUILD"
 cp -R "$bin" "$work/managed-bin"
 mkdir -p "$work/root/opt/trend-investing/releases"
 printf 'v1.2.3\n' >"$work/root/opt/trend-investing/releases/current"
+mkdir -p "$work/root/opt/trend-investing/releases/v1.2.3"
+while IFS= read -r program; do
+  printf '0  %s\n' "$program"
+  printf 'kept %s\n' "$program" >"$work/root/opt/trend-investing/releases/v1.2.3/$program"
+done <"$work/release-programs" >"$work/root/opt/trend-investing/releases/v1.2.3/checksums.txt"
 for staged_engine in present absent; do
   rm -rf "$bin"
   cp -R "$work/managed-bin" "$bin"
   if test "$staged_engine" = absent; then mv "$work/dist/ti-engine" "$work/staged-engine"; fi
   rm -f "$work/root/etc/systemd/system/ti-engine@.service"
   run_services
-  grep -Fq 'programs are managed by ti-release (releases/current names v1.2.3); skipping ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start; services installs ti-gateway-heal and universe-rank (docs/manual/server.md, Installing a build)' "$work/out" || fail 'missing release-managed diagnostic'
+  grep -Fq "programs are managed by ti-release (releases/current names v1.2.3); skipping $(tr '\n' ' ' <"$work/release-programs" | sed 's/ $//') (docs/manual/server.md, Installing a release)" "$work/out" || fail 'missing release-managed diagnostic'
   while IFS= read -r program; do
     cmp -s "$work/managed-bin/$program" "$bin/$program" || fail "managed installation changed $program"
   done <"$work/release-programs"
-  for program in ti-gateway-heal universe-rank; do
-    cmp -s "$work/dist/$program" "$bin/$program" || fail "managed installation skipped $program"
-  done
   cmp -s "$work/managed-bin/BUILD" "$bin/BUILD" || fail 'managed installation changed BUILD'
   cmp -s "$work/dist/ti-data" "$bin/ti-data" || fail 'managed installation skipped data'
   test -f "$work/root/etc/systemd/system/ti-engine@.service" || fail 'managed installation skipped units'
   check_units
   if test "$staged_engine" = absent; then mv "$work/staged-engine" "$work/dist/ti-engine"; fi
 done
-# Service-owned programs still require native builds on managed installations.
+# A release-managed installation installs no staged Go program, so a staged
+# build for another machine does not stop services (ti-release checks the
+# release's programs itself).
 for program in ti-gateway-heal universe-rank; do
   cp "$work/dist/$program" "$work/saved-program"
   printf 'wrong architecture' >"$work/dist/$program"
   run_scenario
-  test "$status" != 0 || fail "managed installation accepted invalid $program"
-  if grep -q '^install ' "$work/calls"; then fail 'invalid managed program installed files'; fi
+  test "$status" = 0 || { cat "$work/out" >&2; fail "managed installation was stopped by a staged $program it does not install"; }
+  cmp -s "$work/managed-bin/$program" "$bin/$program" || fail "managed installation installed $program"
   mv "$work/saved-program" "$work/dist/$program"
 done
+# A release saved by the six-program ti-release carries neither
+# ti-gateway-heal nor universe-rank: services installs those two from TI_DIST
+# (never the engine), so their units do not point at missing programs.
+sums=$work/root/opt/trend-investing/releases/v1.2.3/checksums.txt
+cp "$sums" "$work/full-sums"
+grep -v -e ti-gateway-heal -e universe-rank "$work/full-sums" >"$sums"
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+run_services
+grep -Fq "except universe-rank ti-gateway-heal, which that release does not carry" "$work/out" || fail 'missing six-program release diagnostic'
+for program in ti-gateway-heal universe-rank; do
+  cmp -s "$work/dist/$program" "$bin/$program" || fail "services did not install $program the six-program release lacks"
+done
+for program in ti-engine ti-reporter ti-gateway-start; do
+  cmp -s "$work/managed-bin/$program" "$bin/$program" || fail "services changed $program the six-program release carries"
+done
+cp "$work/dist/universe-rank" "$work/saved-program"
+printf 'wrong architecture' >"$work/dist/universe-rank"
+run_scenario
+test "$status" != 0 || fail 'services installed a universe-rank for another machine'
+mv "$work/saved-program" "$work/dist/universe-rank"
+# The six-program ti-release keeps an eight-program release's whole
+# checksums.txt but only its own six programs: a listed program whose file is
+# not in the release folder is not carried, so services installs it.
+cp "$work/full-sums" "$sums"
+rel=$work/root/opt/trend-investing/releases/v1.2.3
+mv "$rel/ti-gateway-heal" "$work/kept-heal"; mv "$rel/universe-rank" "$work/kept-rank"
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+run_services
+for program in ti-gateway-heal universe-rank; do
+  cmp -s "$work/dist/$program" "$bin/$program" || fail "services did not install $program listed but absent from the release folder"
+done
+cmp -s "$work/managed-bin/ti-reporter" "$bin/ti-reporter" || fail 'services changed ti-reporter the release carries'
+# Every engine-class program is left to ti-release, whatever its name, and an
+# unknown class is refused (ADR 0027 section 6).
+release_sh=$work/source/deploy/release.sh
+cp "$release_sh" "$work/saved-release.sh"
+{ printf '#!/bin/bash\ncat <<LIST\n'; "$work/saved-release.sh" --programs | sed 's/^universe-rank .*/universe-rank engine/'; printf 'LIST\n'; } >"$release_sh"
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+run_services
+cmp -s "$work/managed-bin/universe-rank" "$bin/universe-rank" || fail 'services installed an engine-class program'
+cmp -s "$work/dist/ti-gateway-heal" "$bin/ti-gateway-heal" || fail 'services did not install ti-gateway-heal beside an engine-class program'
+{ printf '#!/bin/bash\ncat <<LIST\n'; "$work/saved-release.sh" --programs | sed 's/^universe-rank .*/universe-rank bogus/'; printf 'LIST\n'; } >"$release_sh"
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+run_scenario
+test "$status" != 0 || fail 'services accepted a release program with an unknown install class'
+grep -Fq "universe-rank has the install class 'bogus'" "$work/out" || fail "missing unknown-class diagnostic: $(cat "$work/out")"
+cmp -s "$work/managed-bin/universe-rank" "$bin/universe-rank" || fail 'services installed a program with an unknown class'
+mv "$work/saved-release.sh" "$release_sh"
+mv "$work/kept-heal" "$rel/ti-gateway-heal"; mv "$work/kept-rank" "$rel/universe-rank"
+# A current release whose checksums are missing is refused loudly.
+rm "$sums"
+run_scenario
+test "$status" != 0 || fail 'services accepted a current release with no checksums'
+cp "$work/full-sums" "$sums"
 rm "$work/root/opt/trend-investing/releases/current"
 # Engine transitions and a failed query preserve the installed engine and BUILD
 # (docs/manual/server.md, Installing a build).

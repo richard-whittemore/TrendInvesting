@@ -1,0 +1,69 @@
+#!/bin/bash
+# Tests for the one list of the Go programs a release carries
+# (`ti-release --programs`; docs/manual/server.md, "Installing a release"):
+# every program has exactly one install class (auto, weekend or engine), the
+# engine's class is engine and no other program's is, and the release
+# workflow, the build script and the provisioner all take their program list
+# from it, so none of them can carry a list of its own that drifts.
+set -euo pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$here/../.." && pwd)
+script=$repo/deploy/release.sh
+wf=$repo/.github/workflows/release.yml
+build=$repo/deploy/build-engine.sh
+provision=$repo/deploy/provision.sh
+
+failures=0
+fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
+expect() { # description expected actual
+  if test "$2" != "$3"; then fail "$1: want '$2', got '$3'"; fi
+}
+
+# The list itself: what the server runs from a Go build, each with its class.
+s=0
+list=$("$script" --programs 2>&1) || s=$?
+expect "ti-release --programs succeeds without root" 0 "$s"
+want="ti-engine engine
+ti-reporter auto
+ti-dashboard auto
+operator auto
+journal-query auto
+universe-rank auto
+ti-gateway-start weekend
+ti-gateway-heal weekend"
+expect "the release programs and their install classes" "$want" "$list"
+names=$(printf '%s\n' "$list" | awk '{ print $1 }')
+
+# Exactly one class per program, from the three classes, and the engine alone
+# is class engine.
+while read -r -a fields; do
+  test "${#fields[@]}" -eq 2 || fail "'${fields[*]}' is not one program and one class"
+  case ${fields[1]:-} in auto | weekend | engine) ;; *) fail "${fields[0]:-?} has the class '${fields[1]:-}', not auto, weekend or engine" ;; esac
+done <<<"$list"
+expect "no program is listed twice" "" "$(printf '%s\n' "$names" | sort | uniq -d)"
+expect "the engine's class" engine "$(printf '%s\n' "$list" | awk '$1 == "ti-engine" { print $2 }')"
+expect "only the engine has the engine class" ti-engine "$(printf '%s\n' "$list" | awk '$2 == "engine" { print $1 }')"
+
+# The workflow's list is ti-release's: it reads the list, and names no
+# program itself.
+grep -Fq 'deploy/release.sh --programs' "$wf" || fail "the release workflow does not read ti-release's program list"
+for p in $names; do
+  if grep -Eq "(^|[^A-Za-z0-9_.-])$p([^A-Za-z0-9_-]|$)" "$wf"; then fail "the release workflow names $p itself instead of reading the list"; fi
+done
+grep -Fq 'subject-checksums:' "$wf" || fail "the release workflow does not attest every program in checksums.txt"
+if grep -Fq 'subject-path:' "$wf"; then fail "the release workflow attests a fixed list of paths"; fi
+
+# The build script builds exactly the listed programs: the engine through
+# make, the rest in its loop.
+built=$({ echo ti-engine; sed -n 's/^for tool in \(.*\); do$/\1/p' "$build" | tr ' ' '\n' | sed 's/^[^:]*://'; } | sort)
+expect "deploy/build-engine.sh builds the listed programs" "$(printf '%s\n' "$names" | sort)" "$built"
+
+# The provisioner takes the release-managed programs from the same list.
+grep -Fq 'release.sh" --programs' "$provision" || fail "provision.sh does not read ti-release's program list"
+if grep -Fq 'release_programs="ti-engine' "$provision"; then fail "provision.sh carries its own copy of the release program list"; fi
+
+if test "$failures" -gt 0; then
+  echo "test-release-programs: $failures failure(s)" >&2
+  exit 1
+fi
+echo "test-release-programs: ok"

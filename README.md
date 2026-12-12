@@ -96,6 +96,17 @@ ntfy server. Alerts go to Pushover (urgent pages), a Healthchecks heartbeat,
 the project's own ntfy (the daily summary) and issues in a private alerts
 repository. When something goes wrong, start with `docs/runbooks/halted-account.md`.
 
+The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
+`.github/workflows/release.yml`) and installed on the server with
+`sudo ti-release vX.Y.Z`; `sudo ti-release --rollback` puts the previous build
+back and `ti-release --status` says what is installed. The engine is installed
+only with `--engine`, at an owner-approved fresh run. `ti-release --programs`
+is the one list of what a release carries, each program with its install
+class: `auto` (reporter, dashboard, operator, journal-query, universe-rank),
+`weekend` (the Gateway path: gateway-start, gateway-heal) or `engine`. The
+Python adapters and the data jobs still install with `provision.sh`
+(`docs/manual/server.md`, "Upgrading the programs").
+
 ## Quick start
 
 Requirements: Go 1.27.5 (the exact version in `.go-version`; `GOTOOLCHAIN=local`

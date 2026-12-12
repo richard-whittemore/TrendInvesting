@@ -582,8 +582,8 @@ elf_machine() {
 # Includes ti-engine, installed atomically by services (docs/manual/server.md,
 # "Installing a build").
 require_native_programs() {
-  local dist=$1 machine want b got
-  local programs=${2:-"ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start ti-gateway-heal universe-rank"}
+  # PROGRAMS is required: the caller reads it from ti-release's one list.
+  local dist=$1 programs=$2 machine want b got
   machine=$(uname -m)
   case $machine in
     x86_64) want=62 ;;
@@ -776,11 +776,45 @@ $busy"
   # (docs/manual/server.md, Installing a build).
   local current=/opt/trend-investing/releases/current
   local dist=${TI_DIST:-$here/../dist} b
-  # Match deploy/release.sh's programs list (server.md, Installing a build).
-  local release_programs="ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start"
-  local programs="$release_programs ti-gateway-heal universe-rank"
-  if test -e "$current"; then programs="ti-gateway-heal universe-rank"; fi
-  require_native_programs "$dist" "$programs"
+  # The programs a release carries are ti-release's one list (server.md,
+  # Installing a release); on a release-managed server ti-release installs
+  # every one the installed release carries. A release saved by an older
+  # ti-release may lack some (ti-gateway-heal, universe-rank): services
+  # installs those from TI_DIST as before, so no unit is left pointing at a
+  # missing program until a release that carries them is installed. A program
+  # is carried when the release lists it and its file is in the release
+  # folder: the six-program ti-release kept an eight-program release's whole
+  # checksums.txt but only its own six files. On a release-managed server
+  # services never installs an engine-class program, whatever its name;
+  # ti-release installs those only with --engine after a fresh-run approval
+  # (ADR 0027 section 6). On a server with no release, services installs every
+  # listed program, ti-engine by its own atomic path below. An unknown class
+  # is refused.
+  local list release_programs='' engine_programs='' entry class
+  list=$("$here/release.sh" --programs) || die "could not read the release program list from $here/release.sh"
+  while read -r entry class; do
+    case $class in
+      engine) engine_programs="$engine_programs $entry" ;;
+      auto | weekend) ;;
+      *) die "$entry has the install class '$class', not auto, weekend or engine, in the release program list from $here/release.sh; nothing installed" ;;
+    esac
+    release_programs="$release_programs $entry"
+  done <<<"$list"
+  release_programs=${release_programs# }
+  local programs=$release_programs
+  if test -e "$current"; then
+    local sums
+    sums=/opt/trend-investing/releases/$(cat "$current")/checksums.txt
+    test -f "$sums" || die "releases/current names $(cat "$current"), whose $sums is missing; run sudo ti-release --status; nothing installed"
+    programs=
+    for b in $release_programs; do
+      case " $engine_programs " in *" $b "*) continue ;; esac
+      if ! awk -v f="$b" '$2 == f { found = 1 } END { exit !found }' "$sums" || test ! -f "$(dirname "$sums")/$b"; then programs="$programs $b"; fi
+    done
+    programs=${programs# }
+  fi
+  # Only the programs services installs are checked.
+  if test -n "$programs"; then require_native_programs "$dist" "$programs"; fi
   # Validate identities before installation (docs/manual/server.md, Installing a build).
   local bin=/opt/trend-investing/bin old_build=none new_build=
   if ! test -e "$current" && test -f "$dist/ti-engine"; then
@@ -890,7 +924,7 @@ CONF
   # journal-query ...` and `sudo -u ti-trader operator approve ...`: sudo's
   # PATH includes /usr/local/bin, where each is linked.
   if test -e "$current"; then
-    log "programs are managed by ti-release (releases/current names $(cat "$current")); skipping $release_programs; services installs ti-gateway-heal and universe-rank (docs/manual/server.md, Installing a build)"
+    log "programs are managed by ti-release (releases/current names $(cat "$current")); skipping $release_programs${programs:+ except $programs, which that release does not carry} (docs/manual/server.md, Installing a release)"
   fi
   for b in $programs; do
     if test -f "$dist/$b"; then

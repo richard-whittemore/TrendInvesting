@@ -55,7 +55,7 @@ jobs:
           # program.
           cache: false
 
-      - name: Build the six stamped programs
+      - name: Build the stamped programs
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -64,22 +64,23 @@ jobs:
           # tag: build-engine.sh refuses a dirty tree, and the stamp must be
           # exactly the tag.
           test "$(scripts/build-stamp.sh)" = "$TAG"
+          # The programs a release carries are ti-release's one list
+          # (docs/manual/server.md, "Installing a release"), never a copy here.
+          deploy/release.sh --programs | awk '{ print $1 }' >"$RUNNER_TEMP/programs"
           # Outside the checkout so the build output cannot dirty the tree.
           deploy/build-engine.sh --out "$RUNNER_TEMP/release"
           cd "$RUNNER_TEMP/release"
-          sha256sum ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start > checksums.txt
+          # Every listed program, and nothing else, is checksummed; a listed
+          # program the build did not make fails here.
+          xargs sha256sum <"$RUNNER_TEMP/programs" >checksums.txt
 
       - name: Attest the build
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            ${{ runner.temp }}/release/ti-engine
-            ${{ runner.temp }}/release/ti-reporter
-            ${{ runner.temp }}/release/ti-dashboard
-            ${{ runner.temp }}/release/operator
-            ${{ runner.temp }}/release/journal-query
-            ${{ runner.temp }}/release/ti-gateway-start
+          # Every program checksums.txt lists, so the attestation covers the
+          # same list ti-release verifies.
+          subject-checksums: ${{ runner.temp }}/release/checksums.txt
 
       - name: Publish the release
         env:
@@ -89,7 +90,8 @@ jobs:
         run: |
           set -euo pipefail
           cp "$BUNDLE" "$RUNNER_TEMP/release/attestation.sigstore.json"
+          mapfile -t programs <"$RUNNER_TEMP/programs"
           cd "$RUNNER_TEMP/release"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
             --notes "Install on the server with: sudo ti-release $TAG" \
-            ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start checksums.txt attestation.sigstore.json
+            "${programs[@]}" checksums.txt attestation.sigstore.json

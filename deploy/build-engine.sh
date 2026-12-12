@@ -38,8 +38,8 @@
 # `sudo deploy/provision.sh services`. It validates the architecture of all
 # eight programs and requires the engine's embedded stamp to match BUILD.
 # On a ti-release-managed server (releases/current exists), install builds
-# with ti-release. Services still installs units, settings, ti-data,
-# ti-gateway-heal and universe-rank. A running engine picks up the new binary
+# with ti-release, which installs all eight (its --programs list). Services
+# still installs units, settings and ti-data. A running engine picks up the new binary
 # at its next fresh run (docs/manual/server.md, Installing a build).
 set -euo pipefail
 
