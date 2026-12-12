@@ -423,15 +423,17 @@ func atoi(t *testing.T, s string) int {
 
 // TestTheProvisionerInstallsAndEnablesTheReporter: provisioning installs the
 // reporter, the dashboard and the two owner tools from the build beside
-// deploy/ (the server has no Go), and enables the Boost account's reporter
-// timer, the one account with an engine configuration.
+// deploy/ (the server has no Go), taking their names from ti-release's one
+// program list (docs/manual/server.md, "What a release carries"), and enables
+// the Boost account's reporter timer, the one account with an engine
+// configuration.
 func TestTheProvisionerInstallsAndEnablesTheReporter(t *testing.T) {
 	raw, err := os.ReadFile(provisionPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, want := range []string{"ti-reporter@boost.timer", "ti-reporter ti-dashboard operator journal-query"} {
+	for _, want := range []string{"ti-reporter@boost.timer", `release.sh" --programs`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("deploy/provision.sh does not mention %q", want)
 		}
