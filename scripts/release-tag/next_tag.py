@@ -7,7 +7,8 @@ imports), other than a _test.go file (docs/manual/server.md, "Tagging a
 release"). The programs are ti-release's one list, read with
 `deploy/release.sh --programs`, the same list the release workflow builds,
 so the two cannot drift. The next tag is the patch after the highest
-vMAJOR.MINOR.PATCH tag, v0.1.0 if there is none. Tags not in exactly that
+vMAJOR.MINOR.PATCH tag anywhere in the repository (not only in AFTER's
+history), v0.1.0 if there is none. Tags not in exactly that
 form (no leading zeros, no suffix) are ignored when finding the highest.
 
 The change is read from the commit of the highest version tag in AFTER's
