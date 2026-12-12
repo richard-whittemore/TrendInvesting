@@ -329,3 +329,33 @@ func TestDashboardSettledCash(t *testing.T) {
 		})
 	}
 }
+
+// TestDashboardShowsAnEndedSell: a sell cancelled with shares unsold shows as
+// the sell-ended alert, and the still-working one no longer shows.
+func TestDashboardShowsAnEndedSell(t *testing.T) {
+	entries := iraEntries(t, "trad-ira")
+	var released event.OrderReleasedPayload
+	if err := json.Unmarshal(entries[3].Envelope.Payload, &released); err != nil {
+		t.Fatal(err)
+	}
+	at := sessions.Add(30 * time.Hour)
+	cancel := event.LimitOrderLifecyclePayload{AccountID: released.AccountID, ClientOrderID: released.ClientOrderID, OrderID: "7", InstrumentID: released.InstrumentID,
+		Side: released.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: released.Quantity, LimitPrice: released.LimitPrice, OccurredAt: at}
+	entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: iraEnvelope(t, 6, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "cancel", at, cancel)})
+	var buf bytes.Buffer
+	if err := journal.Write(&buf, journal.NewHeader("h", "v", sessions.Add(-time.Hour), at), entries); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "ira.journal")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newHandlerFor([]string{path}, nil)
+	for _, url := range []string{"/", "/api/summary.json"} {
+		rec := get(h, http.MethodGet, url)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK || !strings.Contains(body, "sell of AAA ended cancelled, 10 shares still held") || strings.Contains(body, "sell of AAA incomplete") {
+			t.Errorf("%s: status %d, want the ended sell and no still-working sell: %s", url, rec.Code, body)
+		}
+	}
+}

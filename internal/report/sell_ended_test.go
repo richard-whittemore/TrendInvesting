@@ -1,0 +1,500 @@
+package report_test
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
+)
+
+func (r *logRun) sellCancel(at time.Time, o event.OrderReleasedPayload, status string) {
+	r.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "end:"+o.ClientOrderID, at,
+		event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "7", InstrumentID: o.InstrumentID,
+			Side: o.Side, Status: status, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at})
+}
+
+func (r *logRun) sellRetire(at time.Time, o event.OrderReleasedPayload) {
+	r.add(journal.KindInput, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retire:"+o.ClientOrderID, at,
+		event.OrderRetiredPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+			Quantity: o.Quantity, LimitPrice: o.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over",
+			RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at})
+}
+
+func sellEnded(t *testing.T, r *logRun) []report.Alert {
+	t.Helper()
+	return report.SellEndedAlerts(iraInstance, r.out, event.TargetWeightStrategyMomentum)
+}
+
+// TestASellThatEndsUnfilledPagesOnceSayingWhatTheBuyPhaseDid: a momentum
+// rebalance's sell that reaches a terminal state with shares still unsold
+// pages once for that order, urgently, as capital safety: the buys wait for
+// every sell to finish and then fit the cash available, and a retired sell
+// means the buy phase never starts (docs/manual/momentum.md; ADR 0026,
+// point 5, amended 2026-10-22).
+func TestASellThatEndsUnfilledPagesOnceSayingWhatTheBuyPhaseDid(t *testing.T) {
+	at := day(1).Add(-2 * time.Hour)
+	cases := []struct {
+		name     string
+		end      func(r *logRun, o event.OrderReleasedPayload)
+		how      string
+		unsold   string
+		buyPhase string
+	}{
+		{"cancelled", func(r *logRun, o event.OrderReleasedPayload) { r.sellCancel(at, o, event.OrderLifecycleStatusCanceled) },
+			"cancelled", "10 shares", "the buys are planned now"},
+		{"rejected", func(r *logRun, o event.OrderReleasedPayload) { r.sellCancel(at, o, event.OrderLifecycleStatusInvalid) },
+			"rejected", "10 shares", "the buys are planned now"},
+		{"part-filled", func(r *logRun, o event.OrderReleasedPayload) {
+			r.sellFill(1, o, "f-part", 4)
+			r.sellCancel(at.Add(30*time.Minute), o, event.OrderLifecycleStatusCanceled)
+		}, "part-filled (4 of 10 shares), then cancelled", "6 shares", "the buys are planned now"},
+		{"retired", func(r *logRun, o event.OrderReleasedPayload) { r.sellRetire(at, o) },
+			"retired as never sent", "10 shares", "buy phase never starts"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			run.session(0)
+			run.release(0, sell)
+			if got := sellEnded(t, run); len(got) != 0 {
+				t.Fatalf("a working sell paged as ended: %+v", got)
+			}
+			c.end(run, sell)
+			got := sellEnded(t, run)
+			if len(got) != 1 {
+				t.Fatalf("pages = %+v, want one", got)
+			}
+			a := got[0]
+			if a.Kind != report.KindSellEnded || a.Severity != report.Urgent || a.Repeat || a.Standing {
+				t.Errorf("page = %+v, want one urgent page", a)
+			}
+			if a.Class(false) != report.CapitalSafety || a.Class(true) != report.CapitalSafety {
+				t.Errorf("class = %s/%s, want capital-safety", a.Class(false), a.Class(true))
+			}
+			if a.Key != "sell-ended:tw-sell-a@"+sell.AccountID {
+				t.Errorf("key = %q, want one per order", a.Key)
+			}
+			text := a.Title + "\n" + a.Body
+			for _, want := range []string{"AAA", c.how, c.unsold + " still held", c.buyPhase, "tw-sell-a",
+				"docs/runbooks/missed-rebalance.md", "by hand", "fresh run", "rebalance-cleared", "ti-adapter@" + iraInstance} {
+				if !strings.Contains(text, want) {
+					t.Errorf("the page does not say %q:\n%s", want, text)
+				}
+			}
+			if strings.Contains(strings.ToLower(text), "boost") {
+				t.Errorf("the page names Boost:\n%s", text)
+			}
+
+			// Once only: later sessions and later records do not page again
+			// under another key.
+			run.session(1)
+			run.session(2)
+			later := sellEnded(t, run)
+			if len(later) != 1 || later[0].Key != a.Key {
+				t.Errorf("later firings = %+v, want the same single incident", later)
+			}
+		})
+	}
+}
+
+// TestAFullyFilledClearedDryRunOrBoostSellPagesNothing: a sell that fills in
+// full ended as planned; the owner's clearance is the owner's own act; a
+// dry-run's synthetic cancel ends an order never sent (ADR 0026, point 3,
+// "Mode"); a Boost run has no such sells; and a buy is not a sell.
+func TestAFullyFilledClearedDryRunOrBoostSellPagesNothing(t *testing.T) {
+	at := day(1).Add(time.Hour)
+	ends := map[string]func(r *logRun, o event.OrderReleasedPayload){
+		"filled": func(r *logRun, o event.OrderReleasedPayload) {
+			r.sellFill(1, o, "f-a", 4)
+			r.sellFill(1, o, "f-b", 6)
+			// A cancel after the order completed is refused as on a terminal order.
+			r.sellCancel(at, o, event.OrderLifecycleStatusCanceled)
+		},
+		"cleared": func(r *logRun, o event.OrderReleasedPayload) {
+			r.add(journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", at,
+				event.RebalanceClearedPayload{AccountID: o.AccountID, AsOf: at, DecisionID: "targets", ClientOrderIDs: []string{o.ClientOrderID},
+					Operator: "owner", Detail: "sold by hand"})
+		},
+		"synthetic": func(r *logRun, o event.OrderReleasedPayload) {
+			r.add(journal.KindDecision, event.OrderLifecycleEventType, event.OrderLifecycleSyntheticVersion, "end", at,
+				event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID,
+					Side: o.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at,
+					Message: "dry run: never sent", Synthetic: true})
+		},
+		"refused synthetic input": func(r *logRun, o event.OrderReleasedPayload) {
+			r.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleSyntheticVersion, "end", at,
+				event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID,
+					Side: o.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at,
+					Message: "refused input", Synthetic: true})
+		},
+		"not described": func(r *logRun, o event.OrderReleasedPayload) {
+			o.Quantity = 3
+			r.sellCancel(at, o, event.OrderLifecycleStatusCanceled)
+		},
+	}
+	for name, end := range ends {
+		run := &logRun{t: t}
+		sell := iraSell("tw-sell-a")
+		run.session(0)
+		run.release(0, sell)
+		end(run, sell)
+		if got := sellEnded(t, run); len(got) != 0 {
+			t.Errorf("%s: paged: %+v", name, got)
+		}
+	}
+
+	buy := &logRun{t: t}
+	b := releasedOrder("tw-buy", event.TradingModePaper)
+	b.AccountID = iraInstance
+	buy.session(0)
+	buy.release(0, b)
+	buy.sellCancel(at, b, event.OrderLifecycleStatusCanceled)
+	if got := sellEnded(t, buy); len(got) != 0 {
+		t.Errorf("a cancelled buy paged as a sell: %+v", got)
+	}
+
+	boost := &logRun{t: t}
+	s := iraSell("tw-sell-c")
+	boost.session(0)
+	boost.release(0, s)
+	boost.sellCancel(at, s, event.OrderLifecycleStatusCanceled)
+	if got := report.SellEndedAlerts("joint", boost.out, event.TargetWeightStrategyBoost); len(got) != 0 {
+		t.Errorf("a Boost run paged an ended sell: %+v", got)
+	}
+}
+
+// TestAnEndedSellWhileAnotherSellWorksSaysTheBuysWait: the buys are planned
+// only once every sell of the rebalance has finished, and never once one of
+// its sells was retired (docs/manual/momentum.md; ADR 0026, point 5, amended
+// 2026-10-22), so the page says so from the log as it stands.
+func TestAnEndedSellWhileAnotherSellWorksSaysTheBuysWait(t *testing.T) {
+	run := &logRun{t: t}
+	first, second := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+	second.InstrumentID = "BBB"
+	run.session(0)
+	run.release(0, first)
+	run.release(0, second)
+	run.sellCancel(day(1).Add(-3*time.Hour), first, event.OrderLifecycleStatusCanceled)
+	got := sellEnded(t, run)
+	if len(got) != 1 || !strings.Contains(got[0].Body, "buys wait for the rebalance's other sells") {
+		t.Fatalf("pages = %+v, want one saying the buys wait", got)
+	}
+
+	retired := &logRun{t: t}
+	retired.session(0)
+	retired.release(0, first)
+	retired.release(0, second)
+	retired.sellRetire(day(1).Add(-3*time.Hour), second)
+	retired.sellCancel(day(1).Add(-2*time.Hour), first, event.OrderLifecycleStatusCanceled)
+	got = sellEnded(t, retired)
+	if len(got) != 2 {
+		t.Fatalf("pages = %+v, want one per ended sell", got)
+	}
+	for _, a := range got {
+		if !strings.Contains(a.Body, "buy phase never starts") {
+			t.Errorf("a rebalance with a retired sell: %s", a.Body)
+		}
+	}
+}
+
+// TestAnEndedSellOfAClearedRebalanceSaysTheBuysAreNeverPlanned: the owner's
+// clearance ends the rebalance's remaining sells and the engine plans
+// nothing more for it, so its buy phase, if still pending, is never planned
+// (ADR 0026, point 5; docs/runbooks/missed-rebalance.md, "A stuck
+// rebalance"). The cleared sell itself pages nothing; the venue-cancelled one
+// must not say the buys went ahead.
+func TestAnEndedSellOfAClearedRebalanceSaysTheBuysAreNeverPlanned(t *testing.T) {
+	run := &logRun{t: t}
+	first, second := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+	second.InstrumentID = "BBB"
+	run.session(0)
+	run.release(0, first)
+	run.release(0, second)
+	run.sellCancel(day(1).Add(-3*time.Hour), first, event.OrderLifecycleStatusCanceled)
+	at := day(1).Add(-2 * time.Hour)
+	run.add(journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", at,
+		event.RebalanceClearedPayload{AccountID: second.AccountID, AsOf: at, DecisionID: second.Tag, ClientOrderIDs: []string{second.ClientOrderID},
+			Operator: "owner", Detail: "sold by hand"})
+	got := sellEnded(t, run)
+	if len(got) != 1 {
+		t.Fatalf("pages = %+v, want one for the cancelled sell", got)
+	}
+	if body := got[0].Body; !strings.Contains(body, "The owner's clearance ended the rebalance's remaining sells, so its buy phase is never planned: the account holds that cash until the next month-end decides afresh.") || strings.Contains(body, "went ahead") {
+		t.Errorf("a cleared rebalance's page: %s", body)
+	}
+}
+
+// TestAStillWorkingSellThatLaterEndsHandsOverToTheEndedPage: while the sell
+// works past a session the still-working page comes once per session; when
+// it then ends with shares unsold, the still-working pages stop and the
+// ended page comes once, saying the order is no longer working.
+func TestAStillWorkingSellThatLaterEndsHandsOverToTheEndedPage(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.session(0)
+	run.release(0, sell)
+	run.session(1)
+	if got := report.IncompleteSellAlerts(iraInstance, run.out, event.TargetWeightStrategyMomentum); len(got) != 1 {
+		t.Fatalf("still-working pages = %+v, want one", got)
+	}
+	if got := sellEnded(t, run); len(got) != 0 {
+		t.Fatalf("a working sell paged as ended: %+v", got)
+	}
+	run.sellCancel(day(2).Add(-4*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+	run.session(2)
+	if got := report.IncompleteSellAlerts(iraInstance, run.out, event.TargetWeightStrategyMomentum); len(got) != 0 {
+		t.Errorf("still-working page after the sell ended: %+v", got)
+	}
+	got := sellEnded(t, run)
+	if len(got) != 1 || !strings.Contains(got[0].Body, "no longer working") || !strings.Contains(got[0].Body, "still-working page") {
+		t.Fatalf("ended pages = %+v, want one that supersedes the still-working page", got)
+	}
+}
+
+func TestSellEndedPageNamesNoBrokerNumber(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("tw-broker")
+	sell.AccountID = "DU0000001"
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(day(1).Add(-time.Hour), sell, event.OrderLifecycleStatusCanceled)
+	for _, instance := range []string{iraInstance, "", "trad;ira"} {
+		got := report.SellEndedAlerts(instance, run.out, event.TargetWeightStrategyMomentum)
+		if len(got) != 1 {
+			t.Fatalf("%q: pages = %+v", instance, got)
+		}
+		page := got[0].Title + "\n" + got[0].Body
+		if strings.Contains(page, "DU") {
+			t.Errorf("%q: broker number in page: %s", instance, page)
+		}
+		if got[0].AccountID != sell.AccountID || !strings.HasSuffix(got[0].Key, "@"+sell.AccountID) {
+			t.Errorf("%q: incident lost its broker identity: %+v", instance, got[0])
+		}
+		if instance == iraInstance {
+			if !strings.Contains(page, "sudo systemctl stop ti-adapter@trad-ira") || !strings.Contains(page, "ti-engine@trad-ira") {
+				t.Errorf("missing the instance's units: %s", page)
+			}
+		} else if !strings.Contains(page, "instance unknown") || strings.Contains(page, "systemctl stop") {
+			t.Errorf("%q: an unknown instance must not guess units: %s", instance, page)
+		}
+	}
+}
+
+// TestFractionalSellEnded keeps ADR 0026 D7-F's partial-fill difference
+// exact on the ended page.
+func TestFractionalSellEnded(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("fractional-sale")
+	sell.Quantity, sell.QuantityScale = 72500, 10000
+	run.session(0)
+	run.add(journal.KindDecision, event.OrderReleasedEventType, sell.SchemaVersion(), "release:fractional", day(0), sell)
+	fill := event.TargetWeightFillPayload{AccountID: sell.AccountID, ClientOrderID: sell.ClientOrderID, FillID: "fractional-fill", InstrumentID: sell.InstrumentID, Side: sell.Side, Quantity: 35000, QuantityScale: 10000, Price: 100, FilledAt: day(1).Add(-3 * time.Hour)}
+	run.add(journal.KindInput, event.FillEventType, 6, "fractional-fill", fill.FilledAt, fill)
+	end := event.LimitOrderLifecyclePayload{AccountID: sell.AccountID, ClientOrderID: sell.ClientOrderID, OrderID: "7", InstrumentID: sell.InstrumentID,
+		Side: sell.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: sell.Quantity, QuantityScale: sell.QuantityScale, LimitPrice: sell.LimitPrice, OccurredAt: day(1).Add(-2 * time.Hour)}
+	run.add(journal.KindInput, event.OrderLifecycleEventType, end.SchemaVersion(), "end:fractional", end.OccurredAt, end)
+	got := sellEnded(t, run)
+	if len(got) != 1 || !strings.Contains(got[0].Title, "3.75 shares still held") || !strings.Contains(got[0].Body, "part-filled (3.5 of 7.25 shares), then cancelled") {
+		t.Fatalf("fractional ended page: %+v", got)
+	}
+}
+
+// TestTheLastSellCancelledThenItsBuysRetiredSaysNothingWasBought: the most
+// common way a DAY sell ends unfilled is IBKR's end-of-day cancel. When it
+// was the rebalance's last working sell the engine releases the buys at once,
+// but orders go out only within their session's regular hours, so buys that
+// reach the sender after the close are retired as session over, never sent,
+// and the cash waits (docs/manual/momentum.md; ADR 0026, point 5, amended
+// 2026-10-22; amendment of 2026-12-05, "orders go out only within their
+// session's regular hours"). The page never says the buys went ahead when the
+// log shows them retired, nor before any buy outcome is in the log.
+func TestTheLastSellCancelledThenItsBuysRetiredSaysNothingWasBought(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+
+	got := sellEnded(t, run)
+	if len(got) != 1 {
+		t.Fatalf("pages = %+v, want one", got)
+	}
+	planned := got[0].Body
+	for _, want := range []string{"the buys are planned now", "if this report reached the engine after the session's close they are retired as session over, never sent"} {
+		if !strings.Contains(planned, want) {
+			t.Errorf("before any buy outcome the page does not say %q:\n%s", want, planned)
+		}
+	}
+	if strings.Contains(planned, "went ahead") {
+		t.Errorf("before any buy outcome the page says the buys went ahead:\n%s", planned)
+	}
+
+	buy := iraSell("tw-buy-a")
+	buy.Side, buy.InstrumentID = event.OrderSideBuy, "CCC"
+	run.add(journal.KindDecision, event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, "release:tw-buy-a", day(1).Add(time.Minute), buy)
+	run.sellRetire(day(1).Add(2*time.Minute), buy)
+
+	got = sellEnded(t, run)
+	if len(got) != 1 || got[0].Key != "sell-ended:tw-sell-a@"+sell.AccountID {
+		t.Fatalf("pages = %+v, want only the sell's page (a retired buy is not a sell)", got)
+	}
+	body := got[0].Body
+	if !strings.Contains(body, "retired as session over (they reached the sender at or after their session's close), never sent") || !strings.Contains(body, "holds that cash until the next month-end") {
+		t.Errorf("retired buys: the page does not say nothing was bought:\n%s", body)
+	}
+	if strings.Contains(body, "went ahead") || strings.Contains(body, "planned now") {
+		t.Errorf("retired buys: the page says the buys went ahead or are planned:\n%s", body)
+	}
+	if got := report.IncompleteSellAlerts(iraInstance, run.out, event.TargetWeightStrategyMomentum); len(got) != 0 {
+		t.Errorf("the buys changed the still-working pages: %+v", got)
+	}
+}
+
+// TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead: once a
+// venue reports on a buy of the rebalance, by a lifecycle report or a fill,
+// it was sent, so the buy phase went ahead on the cash available; a buy of it
+// retired alongside is still named, since its cash waits.
+func TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	cases := map[string]struct {
+		sent    func(r *logRun, b event.OrderReleasedPayload)
+		retire  bool
+		want    string
+		notWant string
+	}{
+		"acknowledged": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.acknowledge(b, at.Add(2*time.Minute)) },
+			want: "the buy phase went ahead on the cash available", notWant: "retired"},
+		"filled": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.sellFill(1, b, "f-buy", 10) },
+			want: "the buy phase went ahead on the cash available", notWant: "retired"},
+		"one sent, one retired": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.acknowledge(b, at.Add(2*time.Minute)) }, retire: true,
+			want: "went ahead on the cash available, which lacks this sale's unsold proceeds, but 1 of its buys were retired as session over (they reached the sender at or after their session's close), never sent", notWant: "planned now"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			run.session(0)
+			run.release(0, sell)
+			run.sellCancel(at, sell, event.OrderLifecycleStatusCanceled)
+			buy := iraSell("tw-buy-a")
+			buy.Side, buy.InstrumentID = event.OrderSideBuy, "CCC"
+			run.add(journal.KindDecision, event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, "release:tw-buy-a", at.Add(time.Minute), buy)
+			c.sent(run, buy)
+			if c.retire {
+				other := buy
+				other.ClientOrderID, other.InstrumentID = "tw-buy-b", "DDD"
+				run.add(journal.KindDecision, event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, "release:tw-buy-b", at.Add(time.Minute), other)
+				run.sellRetire(at.Add(3*time.Minute), other)
+			}
+			got := sellEnded(t, run)
+			if len(got) != 1 || !strings.Contains(got[0].Body, c.want) || strings.Contains(got[0].Body, c.notWant) {
+				t.Fatalf("pages = %+v, want one saying %q", got, c.want)
+			}
+		})
+	}
+}
+
+// retireOrder records a retirement of a released order with the given reason,
+// under an event ID of its own so a redelivery can be recorded twice.
+func (r *logRun) retireOrder(id string, at time.Time, o event.OrderReleasedPayload, reason, by string) {
+	r.add(journal.KindInput, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, id, at,
+		event.OrderRetiredPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+			Quantity: o.Quantity, LimitPrice: o.LimitPrice, Reason: reason, Detail: reason, RetiredBy: by, RetiredAt: at})
+}
+
+func (r *logRun) releaseBuy(at time.Time, id, instrument string) event.OrderReleasedPayload {
+	b := iraSell(id)
+	b.Side, b.InstrumentID = event.OrderSideBuy, instrument
+	r.add(journal.KindDecision, event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, "release:"+id, at, b)
+	return b
+}
+
+// TestARetirementTheEngineRefusesPagesNothingAndDoesNotStopTheBuyPhase: a
+// sell retirement is read by the rule the engine applies
+// (event.OrderReports.Retire): one that does not describe the order as
+// released, or that follows a venue report on it (the order was sent), ends
+// nothing, so it pages nothing and the rebalance's buy phase is not said to
+// be never started (ADR 0026, amendment of 2026-10-22, "an order the adapter
+// can never send is retired").
+func TestARetirementTheEngineRefusesPagesNothingAndDoesNotStopTheBuyPhase(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	cases := map[string]func(r *logRun, o event.OrderReleasedPayload){
+		"does not describe the sell": func(r *logRun, o event.OrderReleasedPayload) {
+			o.Quantity = 3
+			r.sellRetire(at, o)
+		},
+		"after an acknowledgement": func(r *logRun, o event.OrderReleasedPayload) {
+			r.acknowledge(o, at)
+			r.sellRetire(at.Add(time.Minute), o)
+		},
+	}
+	for name, refused := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			a, b := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+			b.InstrumentID = "BBB"
+			run.session(0)
+			run.release(0, a)
+			run.release(0, b)
+			refused(run, a)
+			if got := sellEnded(t, run); len(got) != 0 {
+				t.Fatalf("a retirement the engine refuses paged: %+v", got)
+			}
+			run.sellCancel(at.Add(time.Hour), b, event.OrderLifecycleStatusCanceled)
+			got := sellEnded(t, run)
+			if len(got) != 1 || got[0].Key != "sell-ended:tw-sell-b@"+b.AccountID {
+				t.Fatalf("pages = %+v, want only the cancelled sell's", got)
+			}
+			if strings.Contains(got[0].Body, "never starts") {
+				t.Errorf("a refused retirement stopped the buy phase:\n%s", got[0].Body)
+			}
+		})
+	}
+}
+
+// TestARedeliveredBuyRetirementIsCountedOnce: the same buy's retirement
+// recorded twice is one retired buy, not two.
+func TestARedeliveredBuyRetirementIsCountedOnce(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(at, sell, event.OrderLifecycleStatusCanceled)
+	sent := run.releaseBuy(at.Add(time.Minute), "tw-buy-a", "CCC")
+	run.acknowledge(sent, at.Add(2*time.Minute))
+	lost := run.releaseBuy(at.Add(time.Minute), "tw-buy-b", "DDD")
+	run.retireOrder("retire:tw-buy-b", at.Add(3*time.Minute), lost, event.OrderRetiredSessionOver, event.OrderRetiredByAdapter)
+	run.retireOrder("retire:tw-buy-b:again", at.Add(4*time.Minute), lost, event.OrderRetiredSessionOver, event.OrderRetiredByAdapter)
+
+	got := sellEnded(t, run)
+	if len(got) != 1 || !strings.Contains(got[0].Body, "but 1 of its buys were retired as session over") {
+		t.Fatalf("pages = %+v, want the one retired buy counted once", got)
+	}
+}
+
+// TestBuysRetiredForMixedReasonsAreNamedAsNeverSent: the session-over wording
+// is used only when every retired buy was retired for that reason; an owner's
+// retirement beside one takes the plain wording (ADR 0026, amendment of
+// 2026-10-22).
+func TestBuysRetiredForMixedReasonsAreNamedAsNeverSent(t *testing.T) {
+	at := day(1).Add(-3 * time.Hour)
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(at, sell, event.OrderLifecycleStatusCanceled)
+	late := run.releaseBuy(at.Add(time.Minute), "tw-buy-a", "CCC")
+	owner := run.releaseBuy(at.Add(time.Minute), "tw-buy-b", "DDD")
+	run.retireOrder("retire:a", at.Add(2*time.Minute), late, event.OrderRetiredSessionOver, event.OrderRetiredByAdapter)
+	run.retireOrder("retire:b", at.Add(3*time.Minute), owner, event.OrderRetiredByOwnerReason, "owner")
+
+	got := sellEnded(t, run)
+	if len(got) != 1 || !strings.Contains(got[0].Body, "its buys were retired as never sent, so nothing was bought") || strings.Contains(got[0].Body, "session over") {
+		t.Fatalf("pages = %+v, want the plain never-sent wording", got)
+	}
+}
