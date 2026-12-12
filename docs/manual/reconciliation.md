@@ -429,7 +429,45 @@ one cash movement (`account.cash-movement`, version 2) in the account's
 the date, the currency, IBKR's transaction ID, and the account's equity
 before it. A posting whose type the reader does not know is counted in the
 status file (`unknown_types`) and named in its log, never dropped without a
-word. Dividends and withholding tax are read but not written.
+word. Dividends and withholding tax are written only with the dividends
+switch on (below, "The dividends file"); with it off, as on the server
+today, they are read but not written.
+
+**The dividends file (built 2026-12-12, switched off).** Run with
+`--dividends`, the reader also writes each dividend, payment in lieu of a
+dividend and withholding-tax row to a file of its own,
+`/var/lib/trend-investing/flex/<instance>/dividends.jsonl`, beside the costs
+ledger, never in it (ADR 0019, amended 2026-12-12). Each row is one record
+(`market.corporate-action`, version 3, kind `dividend`, the event ADR 0024
+describes): the symbol IBKR names, the amount as IBKR states it (a
+withholding is negative), the date, the currency, IBKR's transaction ID, and
+`posting`, which says whether the row is the dividend or the tax withheld
+from it. A dividend and its withholding are two records, and the records of
+a day add up exactly to the cash the dividends moved. A dividend on a stock
+the account does not hold is recorded all the same, and the unit's log
+names its symbol (every record written is named there, with its symbol). The
+rules are the costs ledger's: a row already recorded is never written again,
+so reading the same statement twice adds nothing; a row IBKR later states
+differently is recorded again as a numbered restatement
+(`ibkr-flex:<ID>:restated:1`), never changed, and the latest value counts; a
+restatement to zero is a reversal, so the dividend then counts as nothing,
+and a reversal IBKR posts as a row of its own is one more record that nets
+the first to zero. A row dated before the New York day you approved the first
+run is not written. The dividends are their own step, after the costs and
+before the cash status, with their own status file
+(`dividends.jsonl.status.json`: "read" with `dividends_written` and the
+`symbols` written, or "set-aside" with the reason): a damaged dividends file
+or a row with no symbol sets aside the dividends alone, and the unit fails so
+you see it, but every transfer and cost is still recorded.
+
+**Why it is switched off.** The engine installed on the server does not
+read the dividends file, so until an engine that does is installed (by hand,
+with its own fresh run), recording them changes nothing it decides: a
+dividend is still a cash difference it cannot explain (the table under
+"What to do when it goes wrong"). The switch stays off on the server until
+then, and with it off the reader writes exactly what it wrote before,
+byte for byte, in every file the engine reads. Turning it on is adding
+`--dividends` to the `ti-flex@` unit's command, after that engine is in.
 
 **The costs ledger.** Each commission, fee and broker-interest posting not
 already recorded becomes one cost (`account.cost`, version 1) in
@@ -1160,6 +1198,9 @@ reading has checked everything, so a stopped reading leaves it as it was.
   dashboard total them (alerts and dashboard chapter, "Costs"). That narrows
   what the cash-drift bound has to allow for, since a fee or an interest
   posting is now a recorded posting rather than an unknown one; the bound
-  itself is unchanged. Still not recorded: the dividends and withholding tax
-  the reader parses. An IRA's reader runs only once
-  that IRA's engine runs (its `run.env`) and you fill in its account file.
+  itself is unchanged. Built since, switched off: the dividends file
+  (above, "The dividends file"). Still not read by the engine: the dividends
+  and withholding tax, so a dividend is still a cash difference until an
+  engine that reads the dividends file is installed and the switch is on.
+  An IRA's reader runs only once that IRA's engine runs (its `run.env`)
+  and you fill in its account file.
