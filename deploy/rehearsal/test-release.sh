@@ -1052,6 +1052,50 @@ expect "the previous ti-gateway-heal is put back after the failed upgrade" "echo
 expect "the previous universe-rank is put back after the failed upgrade" "echo universe-rank previous" "$(installed universe-rank)"
 expect "the six-program reporter is put back after the failed upgrade" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
 
+# The six-program ti-release, installing a release built from the eight-name
+# list, keeps that release's whole checksums.txt but only its own six
+# programs: a listed ti-gateway-heal or universe-rank whose file is absent is
+# not carried, so the build is still valid to upgrade from, roll back to and
+# put back (docs/manual/server.md, "Installing a release").
+make_six_full_sums() { # TAG: the saved build with all eight checksum lines
+  local d=$TI_PREFIX/releases/$1
+  rm -f "$d/ti-gateway-heal" "$d/universe-rank"
+  printf 'six\n' >"$d/.programs"
+}
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six_full_sums v1.0.0
+expect "an upgrade from a six-program build with eight checksum lines succeeds" 0 "$(run --engine v1.1.0)"
+all_are "the upgrade from a six-program build with eight lines installed every program" v1.1.0
+expect "rollback to a six-program build with eight checksum lines succeeds" 0 "$(run --rollback)"
+expect "rollback to it puts its reporter back" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
+expect "rollback to it leaves ti-gateway-heal as installed" "echo ti-gateway-heal v1.1.0" "$(installed ti-gateway-heal)"
+expect "rollback to it leaves universe-rank as installed" "echo universe-rank v1.1.0" "$(installed universe-rank)"
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six_full_sums v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank previous"
+expect "a failed upgrade from a six-program build with eight lines is refused" nonzero "$(nonzero "$(run v1.2.0)")"
+grep -q "were put back" "$work/out" || fail "the failed upgrade did not put the six-program build back: $(cat "$work/out")"
+expect "its previous ti-gateway-heal is put back" "echo ti-gateway-heal previous" "$(installed ti-gateway-heal)"
+expect "its previous universe-rank is put back" "echo universe-rank previous" "$(installed universe-rank)"
+expect "its reporter is put back" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
+
+# A copy kept for a failed upgrade is removed once it is put back, so a
+# program provision.sh services installs later is the one a second failed
+# upgrade keeps and puts back, not the stale copy.
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+expect "the first failed upgrade from a six-program build is refused" nonzero "$(nonzero "$(run v1.2.0)")"
+expect "the first failed upgrade puts the previous healer back" "echo ti-gateway-heal previous" "$(installed ti-gateway-heal)"
+test ! -e "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed" || fail "the kept healer copy was left after it was put back"
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal provisioned"
+expect "the second failed upgrade from a six-program build is refused" nonzero "$(nonzero "$(run v1.2.0)")"
+expect "the second failed upgrade puts the healer installed since back" "echo ti-gateway-heal provisioned" "$(installed ti-gateway-heal)"
+
 # A six-program build is still checked: a listed program that does not match,
 # or a name the list does not know, refuses it.
 fresh_server

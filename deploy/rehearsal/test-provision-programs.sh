@@ -176,7 +176,10 @@ cp -R "$bin" "$work/managed-bin"
 mkdir -p "$work/root/opt/trend-investing/releases"
 printf 'v1.2.3\n' >"$work/root/opt/trend-investing/releases/current"
 mkdir -p "$work/root/opt/trend-investing/releases/v1.2.3"
-while IFS= read -r program; do printf '0  %s\n' "$program"; done <"$work/release-programs" >"$work/root/opt/trend-investing/releases/v1.2.3/checksums.txt"
+while IFS= read -r program; do
+  printf '0  %s\n' "$program"
+  printf 'kept %s\n' "$program" >"$work/root/opt/trend-investing/releases/v1.2.3/$program"
+done <"$work/release-programs" >"$work/root/opt/trend-investing/releases/v1.2.3/checksums.txt"
 for staged_engine in present absent; do
   rm -rf "$bin"
   cp -R "$work/managed-bin" "$bin"
@@ -224,6 +227,35 @@ printf 'wrong architecture' >"$work/dist/universe-rank"
 run_scenario
 test "$status" != 0 || fail 'services installed a universe-rank for another machine'
 mv "$work/saved-program" "$work/dist/universe-rank"
+# The six-program ti-release keeps an eight-program release's whole
+# checksums.txt but only its own six programs: a listed program whose file is
+# not in the release folder is not carried, so services installs it.
+cp "$work/full-sums" "$sums"
+rel=$work/root/opt/trend-investing/releases/v1.2.3
+mv "$rel/ti-gateway-heal" "$work/kept-heal"; mv "$rel/universe-rank" "$work/kept-rank"
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+run_services
+for program in ti-gateway-heal universe-rank; do
+  cmp -s "$work/dist/$program" "$bin/$program" || fail "services did not install $program listed but absent from the release folder"
+done
+cmp -s "$work/managed-bin/ti-reporter" "$bin/ti-reporter" || fail 'services changed ti-reporter the release carries'
+# Every engine-class program is left to ti-release, whatever its name, and an
+# unknown class is refused (ADR 0027 section 6).
+release_sh=$work/source/deploy/release.sh
+cp "$release_sh" "$work/saved-release.sh"
+{ printf '#!/bin/bash\ncat <<LIST\n'; "$work/saved-release.sh" --programs | sed 's/^universe-rank .*/universe-rank engine/'; printf 'LIST\n'; } >"$release_sh"
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+run_services
+cmp -s "$work/managed-bin/universe-rank" "$bin/universe-rank" || fail 'services installed an engine-class program'
+cmp -s "$work/dist/ti-gateway-heal" "$bin/ti-gateway-heal" || fail 'services did not install ti-gateway-heal beside an engine-class program'
+{ printf '#!/bin/bash\ncat <<LIST\n'; "$work/saved-release.sh" --programs | sed 's/^universe-rank .*/universe-rank bogus/'; printf 'LIST\n'; } >"$release_sh"
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+run_scenario
+test "$status" != 0 || fail 'services accepted a release program with an unknown install class'
+grep -Fq "universe-rank has the install class 'bogus'" "$work/out" || fail "missing unknown-class diagnostic: $(cat "$work/out")"
+cmp -s "$work/managed-bin/universe-rank" "$bin/universe-rank" || fail 'services installed a program with an unknown class'
+mv "$work/saved-release.sh" "$release_sh"
+mv "$work/kept-heal" "$rel/ti-gateway-heal"; mv "$work/kept-rank" "$rel/universe-rank"
 # A current release whose checksums are missing is refused loudly.
 rm "$sums"
 run_scenario

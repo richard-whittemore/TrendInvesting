@@ -780,12 +780,25 @@ $busy"
   # Installing a release); on a release-managed server ti-release installs
   # every one the installed release carries. A release saved by an older
   # ti-release may lack some (ti-gateway-heal, universe-rank): services
-  # installs those, never the engine, from TI_DIST as before, so no unit is
-  # left pointing at a missing program until a release that carries them is
-  # installed.
-  local release_programs
-  release_programs=$("$here/release.sh" --programs | awk '{ print $1 }' | tr '\n' ' ') || die "could not read the release program list from $here/release.sh"
-  release_programs=${release_programs% }
+  # installs those from TI_DIST as before, so no unit is left pointing at a
+  # missing program until a release that carries them is installed. A program
+  # is carried when the release lists it and its file is in the release
+  # folder: the six-program ti-release kept an eight-program release's whole
+  # checksums.txt but only its own six files. Services never installs an
+  # engine-class program, whatever its name; ti-release installs those only
+  # with --engine after a fresh-run approval (ADR 0027 section 6), and an
+  # unknown class is refused.
+  local list release_programs='' engine_programs='' entry class
+  list=$("$here/release.sh" --programs) || die "could not read the release program list from $here/release.sh"
+  while read -r entry class; do
+    case $class in
+      engine) engine_programs="$engine_programs $entry" ;;
+      auto | weekend) ;;
+      *) die "$entry has the install class '$class', not auto, weekend or engine, in the release program list from $here/release.sh; nothing installed" ;;
+    esac
+    release_programs="$release_programs $entry"
+  done <<<"$list"
+  release_programs=${release_programs# }
   local programs=$release_programs
   if test -e "$current"; then
     local sums
@@ -793,8 +806,8 @@ $busy"
     test -f "$sums" || die "releases/current names $(cat "$current"), whose $sums is missing; run sudo ti-release --status; nothing installed"
     programs=
     for b in $release_programs; do
-      test "$b" != ti-engine || continue
-      awk -v f="$b" '$2 == f { found = 1 } END { exit !found }' "$sums" || programs="$programs $b"
+      case " $engine_programs " in *" $b "*) continue ;; esac
+      if ! awk -v f="$b" '$2 == f { found = 1 } END { exit !found }' "$sums" || test ! -f "$(dirname "$sums")/$b"; then programs="$programs $b"; fi
     done
     programs=${programs# }
   fi

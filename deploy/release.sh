@@ -480,26 +480,34 @@ trap 'close_window; rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true; rm -rf
 read_state() { cat "$releases/$1" 2>/dev/null || true; }
 write_state() { printf '%s\n' "$2" >"$releases/$1.new" && mv "$releases/$1.new" "$releases/$1"; }
 
-# listed DIR: the programs DIR/checksums.txt lists, in install order.
+# listed DIR: the programs DIR carries, in install order (see lists).
 listed() {
   local p
   for p in $programs; do
-    if awk -v f="$p" '$2 == f { found = 1 } END { exit !found }' "$1/checksums.txt"; then printf '%s\n' "$p"; fi
+    if lists "$1" "$p"; then printf '%s\n' "$p"; fi
   done
 }
 
-# lists DIR PROGRAM: DIR/checksums.txt lists PROGRAM. No pipe from listed: a
-# reader that stops at the first match would end it early, and under pipefail
-# that SIGPIPE reads as "not listed" whenever PROGRAM is not the last one.
-lists() { awk -v f="$2" '$2 == f { found = 1 } END { exit !found }' "$1/checksums.txt"; }
+# lists DIR PROGRAM: DIR carries PROGRAM: its checksums.txt lists it and its
+# file is in DIR. The six-program ti-release saved an eight-program release's
+# whole checksums.txt but only its own six files, so a line alone does not
+# mean the build holds the program (docs/manual/server.md, "Installing a
+# release"); check_dir decides whether a missing file is allowed. No pipe
+# from listed: a reader that stops at the first match would end it early, and
+# under pipefail that SIGPIPE reads as "not listed" whenever PROGRAM is not
+# the last one.
+lists() { awk -v f="$2" '$2 == f { found = 1 } END { exit !found }' "$1/checksums.txt" && test -f "$1/$2"; }
 
 # check_dir DIR [strict]: every program DIR/checksums.txt lists is a known
 # program, present and matching, and all are listed; only the hand-installed
 # build (initial) may lack one, so a lost line cannot mix two builds. A build
 # saved by an older ti-release (its .programs marker: none for five programs,
 # "six" for six) is still valid when it is not "strict" and lacks only the
-# programs that release did not carry (lacks_five, lacks_six); every program it
-# does list is still checked. A freshly fetched release ("strict") must list
+# programs that release did not carry (lacks_five, lacks_six), whether or not
+# its checksums.txt lists them: the six-program ti-release kept an
+# eight-program release's whole checksums.txt but only its own six files, so
+# such a program whose file is absent is not carried. Every program it holds
+# is still checked. A freshly fetched release ("strict") must list
 # every program, and is saved with the marker "eight", so a full build that
 # loses a line is damaged, not old. A five-program build is put back only
 # after a failed upgrade (the starter installed before it is restored); a
@@ -529,7 +537,11 @@ check_dir() {
       echo "$p is not listed in checksums.txt" >&2
       return 1
     fi
-    test -f "$dir/$p" || { echo "$p is missing" >&2; return 1; }
+    if test ! -f "$dir/$p"; then
+      case " $may_lack " in *" $p "*) continue ;; esac
+      echo "$p is missing" >&2
+      return 1
+    fi
     got=$(sha "$dir/$p")
     test "$want" = "$got" || { echo "$p does not match its checksum" >&2; return 1; }
     n=$((n + 1))
@@ -715,6 +727,10 @@ put_back() {
         log "ALERT: the previous $p could not be put back; the programs in $bin may be a mix of builds: run $remedy"
         return 1
       fi
+      # Put back, the installed program now equals the copy: drop it, so the
+      # next upgrade keeps whatever is installed then (provision.sh services
+      # may install a newer one meanwhile) instead of restoring this one.
+      rm -f "$k" || log "WARNING: could not remove the kept copy $k; remove it by hand before the next upgrade"
     fi
   done
   restart_dashboard_verified || log "the dashboard is still not active on $1: check journalctl -u ti-dashboard"
