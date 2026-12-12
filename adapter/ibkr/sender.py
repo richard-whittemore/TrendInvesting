@@ -195,10 +195,14 @@ class NotReconciled(Exception):
 def send_clock_problem(conn, max_age=SEND_CLOCK_CHECK_MAX_AGE):
     """Why conn's link has no recent passing clock check for a send ("" when it has one).
 
-    The check is IBKR's latest server time on the link against the
-    adapter's wall clock when it arrived: none on this link, one older than
-    max_age (by default SEND_CLOCK_CHECK_MAX_AGE), or one off by more than
+    The check is IBKR's latest server time on the link: none on this link,
+    one older than max_age (by default SEND_CLOCK_CHECK_MAX_AGE) by
+    monotonic or by wall-clock time, or one whose offset is more than
     SEND_CLOCK_TOLERANCE is a problem (ADR 0026, amended 2026-12-11).
+    Invariant: both ages are bounded, and the offset is taken against the
+    wall clock now (IBKR's time advanced by the monotonic age), so a wall
+    clock stepped after the check cannot pass on an offset measured against
+    the old one; a wall clock set back since is unchecked.
     """
     if conn.server_clock_reading is None:
         return "IBKR has answered no clock check (reqCurrentTime) on this link"
@@ -207,7 +211,11 @@ def send_clock_problem(conn, max_age=SEND_CLOCK_CHECK_MAX_AGE):
     if not 0 <= age <= max_age.total_seconds():
         return "the last clock check is {:g} seconds old, more than the {:g} allowed".format(
             age, max_age.total_seconds())
-    off = datetime.fromtimestamp(server, timezone.utc) - received_at
+    wall_age = (conn.now_utc() - received_at).total_seconds()
+    if not 0 <= wall_age <= max_age.total_seconds():
+        return ("the last clock check is {:g} seconds old by the server's wall clock against {:g} by its monotonic "
+                "clock, outside 0 to {:g} allowed").format(wall_age, age, max_age.total_seconds())
+    off = datetime.fromtimestamp(server, timezone.utc) + timedelta(seconds=age) - conn.now_utc()
     if abs(off) > SEND_CLOCK_TOLERANCE:
         return ("IBKR's server time at the last clock check was {:g} seconds {} the server's clock, outside the {} "
                 "tolerated").format(abs(off.total_seconds()), "ahead of" if off > timedelta(0) else "behind",
@@ -343,11 +351,12 @@ class PaperSender:
         # retired (ADR 0026, amended 2026-12-05: orders go out only within
         # their session's regular hours; amended 2026-12-10: the owner's
         # 5-minute pre-close margin, so the seconds between this check and
-        # the hand-over end before the close). The margin does not cover a
-        # hand-over delayed longer than it, nor a machine clock wrong by
-        # more than it: this reads the machine's clock alone
-        # (docs/manual/order-lifecycle.md, "An order IBKR can never
-        # accept"). A day with no session (a weekend, a holiday) has no
+        # the hand-over end before the close). This reads the machine's
+        # clock; the clock check below holds a send unless that clock was
+        # recently within SEND_CLOCK_TOLERANCE of IBKR's, and send times the
+        # check again at the hand-over (ADR 0026, amended 2026-12-11;
+        # docs/manual/order-lifecycle.md, "What the margin does not
+        # cover"). A day with no session (a weekend, a holiday) has no
         # hours to end, so a morning release for it goes out as before.
         close = _regular_close(request.session)
         now = self._now()
@@ -377,7 +386,7 @@ class PaperSender:
         if self._conn.next_order_id is None:
             raise SendRefused("IBKR has not given this session an order ID (nextValidId); nothing is sent")
         # Last, so a link down is reported as such: the server's clock,
-        # which the pre-close cut-off above reads alone, must have a recent
+        # which the pre-close cut-off above reads, must have a recent
         # passing check against IBKR's, or the release is held, never sent
         # unchecked (ADR 0026, amended 2026-12-11).
         problem = send_clock_problem(self._conn)

@@ -268,14 +268,29 @@ class LoopTests(unittest.TestCase):
 
         def sleep(seconds):
             clock.now += seconds
-        # IBKR answers the clock check on the loop's own clock (sender.send_clock_problem).
-        (fake or self.fake).server_clock = lambda: self.received
         loop = AdapterLoop(config(**values), fake or self.fake, engine or self.engine, self.pending,
                            engine_log or self.engine_log,
                            now=lambda: self.received, today=today or (lambda: RECEIVED.date()), sleep=sleep,
                            monotonic=clock, poll=0, new_id=Ids())
+        # IBKR answers the clock check on the adapter's own wall clock,
+        # following any move of it (sender.send_clock_problem).
+        (fake or self.fake).server_clock = lambda: loop.conn.now_utc()
         self.addCleanup(loop.close)
         return loop
+
+    def test_the_server_clock_fixture_follows_the_tests_own_moves_of_ibkr_time(self):
+        # The fixture answers on the adapter's own wall clock, so a test that
+        # moves that clock moves IBKR's with it, and one that sets IBKR's
+        # time itself keeps it: the fixture never undoes a test's move.
+        answers = []
+        loop = self.loop()
+        loop.start()
+        self.fake.callbacks = type("Answers", (), {"current_time": lambda _, t: answers.append(t)})()
+        later = self.received = RECEIVED + timedelta(days=1)
+        self.fake.req_current_time()
+        self.fake.server_time = int((later + timedelta(days=1)).timestamp())
+        self.fake.req_current_time()
+        self.assertEqual(answers, [int(later.timestamp()), int((later + timedelta(days=1)).timestamp())])
 
     def test_session_date_follows_the_injected_clock_when_today_is_not_given(self):
         # One clock drives the loop, its sender and its relay: given only now, the session is now's New York date.
@@ -957,6 +972,40 @@ class LoopTests(unittest.TestCase):
         fake.connected = True
         self.settle(loop)
         self.assertEqual(len(fake.placed), 1)
+        self.assertIsNone(PendingInput(self.pending).load())
+
+    def test_a_release_with_no_passing_clock_check_is_held_asked_for_again_and_sent_once_a_fresh_check_passes(self):
+        # ADR 0026, amended 2026-12-11: IBKR's server time 6 minutes behind
+        # the adapter's clock fails the clock check before the send, so the
+        # release is held (ClockUnchecked, a NotReconciled refusal) and asked
+        # for again; once IBKR's next answer passes it goes out exactly once.
+        from sender import ClockUnchecked
+        self.fake.on_place = self.fake.accept
+        loop = self.loop()
+        loop.start()
+        self.fake.server_time = int((self.received - timedelta(minutes=6)).timestamp())
+        loop.conn.request_server_time()
+        self.settle(loop, 3)
+        held = []
+        relay_exchange = loop.relay.exchange
+
+        def exchange(envelope):
+            try:
+                return relay_exchange(envelope)
+            except ClockUnchecked as err:
+                held.append(err)
+                raise
+        loop.relay.exchange = exchange
+        self.session_closed(loop)
+        self.settle(loop)
+        self.assertEqual(self.fake.placed, [])
+        self.assertGreater(len(held), 1, "held, then asked for again while the check still fails")
+        self.assertIsNotNone(PendingInput(self.pending).load(), "the input is held on disk")
+        self.fake.server_clock = lambda: loop.conn.now_utc()
+        # The next heartbeat comes due; IBKR's answer to it passes.
+        self.clock.now += loop.conn.config.heartbeat_interval
+        self.settle(loop)
+        self.assertEqual(len(self.fake.placed), 1, "sent exactly once, after a fresh check passed")
         self.assertIsNone(PendingInput(self.pending).load())
 
     def test_an_order_read_cut_off_by_gateway_losing_ibkrs_servers_is_never_followed_on_the_same_link(self):

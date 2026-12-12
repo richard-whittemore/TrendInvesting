@@ -331,10 +331,11 @@ class IraBatchHarness(unittest.TestCase):
             self.fake.waited()
         values = dict(IRA)
         values.update(overrides)
-        self.fake.server_clock = lambda: datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc)
         loop = AdapterLoop(config(**values), self.fake, self.engine, self.pending, self.engine_log,
                            now=lambda: datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc), today=lambda: FRIDAY,
                            sleep=sleep, monotonic=clock, poll=0, new_id=Ids(), streams=str(self.streams))
+        # IBKR answers on the adapter's own wall clock, following any move of it.
+        self.fake.server_clock = lambda: loop.conn.now_utc()
         self.addCleanup(loop.close)
         write_stream(self.folder, FRIDAY, ira_session(FRIDAY, held=held), prefix="trad-ira")
         loop.start()
@@ -1175,10 +1176,11 @@ class BatchOutcomeTests(IraBatchHarness):
         def sleep(seconds):
             clock.now += seconds
             self.fake.waited()
-        self.fake.server_clock = lambda: now
         loop = AdapterLoop(config(**IRA), self.fake, self.engine, self.pending, self.engine_log, now=lambda: now,
                            today=lambda: FRIDAY, sleep=sleep, monotonic=clock, poll=0, new_id=Ids(),
                            streams=str(self.streams))
+        # IBKR answers on the adapter's own wall clock, following any move of it.
+        self.fake.server_clock = lambda: loop.conn.now_utc()
         self.addCleanup(loop.close)
         return loop
 

@@ -55,8 +55,13 @@ def clock_checked(h, offset=timedelta(0)):
 
 
 def paper_harness(reconciled=True, checked=True):
-    """A paper link, connected and by default reconciled, with a passing clock check just made on it."""
+    """A paper link, connected and by default reconciled, with a passing clock check just made on it.
+
+    Its wall clock advances with its monotonic clock, as a server's does.
+    """
     h = Harness(mode="paper")
+    start, at = h.clock.now, h.conn.now_utc()
+    h.conn._wall_clock = lambda: at + timedelta(seconds=h.clock.now - start)
     h.conn.connect()
     if reconciled:
         h.conn.mark_reconciled()
@@ -640,6 +645,45 @@ class ClockCheckBeforeSendTests(unittest.TestCase):
         h = paper_harness()
         clock_checked(h, -timedelta(minutes=6))
         self.refused(h)
+
+    def stepped(self, h, step):
+        # The adapter's wall clock stepped by step after the check, with no
+        # monotonic time elapsed.
+        at = h.conn.now_utc() + step
+        h.conn._wall_clock = lambda: at
+
+    def test_a_wall_clock_stepped_back_after_the_check_is_refused(self):
+        # Wall-clock elapsed time since the check is bounded as monotonic
+        # is, so a clock set back cannot make the check look recent.
+        h = paper_harness()
+        self.stepped(h, -timedelta(seconds=1))
+        self.assertIn("wall clock", self.refused(h))
+
+    def test_a_wall_clock_stepped_forward_past_the_limit_after_the_check_is_refused(self):
+        h = paper_harness()
+        self.stepped(h, timedelta(seconds=61))
+        self.assertIn("wall clock", self.refused(h))
+
+    def test_the_offset_is_derived_again_against_the_wall_clock_now(self):
+        # A check 4 minutes 50 seconds behind passed when it was made; a
+        # wall clock stepped 30 seconds forward since puts IBKR's time now
+        # 5 minutes 20 seconds behind it, outside the tolerance.
+        h = paper_harness(checked=False)
+        clock_checked(h, -timedelta(minutes=4, seconds=50))
+        self.stepped(h, timedelta(seconds=30))
+        self.assertIn("320 seconds behind", self.refused(h))
+
+    def test_a_wall_clock_step_after_the_check_is_caught_again_at_the_hand_over(self):
+        from relay import HandoverUnconfirmed
+        h = paper_harness()
+        journal = []
+        sender = paper_sender(h, journal)
+        checked = sender.check(limit_request())
+        self.stepped(h, -timedelta(seconds=1))
+        with self.assertRaises(HandoverUnconfirmed) as caught:
+            sender.send(checked)
+        self.assertIs(caught.exception.handed_over, False)
+        self.assertEqual((h.fake.placed, journal), ([], []))
 
     def test_a_recent_passing_check_sends_as_before(self):
         for age, offset in ((0, timedelta(0)), (60, timedelta(minutes=5)), (60, -timedelta(minutes=5))):

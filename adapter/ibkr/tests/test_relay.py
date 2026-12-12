@@ -1477,6 +1477,35 @@ class RelayTests(unittest.TestCase):
         restarted.exchange(close)
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "sent once, after a fresh check passed")
 
+    def test_a_hand_over_stalled_past_its_clock_check_is_recorded_not_handed_over_by_the_real_send(self):
+        # ADR 0026, amended 2026-12-11: PaperSender.send times the clock
+        # check again after the relay's mark; stalled past the allowance it
+        # raises HandoverStalled, nothing reaches IB Gateway, the mark stays
+        # and the relay records the order as not handed over.
+        from relay import HandoverStalled
+        today = date(2026, 11, 23)
+        h = Harness(mode="paper", account_id="DU1234567")
+        h.fake.managed_accounts = ("DU1234567",)
+        h.conn.connect()
+        h.conn.mark_reconciled()
+        clock_checked(h)
+        at = datetime.combine(today, datetime.min.time(), relay_module.SESSION_ZONE).replace(hour=10)
+        sender = PaperSender(h.conn, self.sent.append, today=lambda: today, now=lambda: at)
+
+        def stalled(request):
+            # Past the check's limit plus the hand-over allowance (120 seconds).
+            h.clock.now += 121
+            return sender.send(request)
+        relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), today=today,
+                           send=Sending(stalled, check=sender.check))
+        close = dict(envelope(0), event_time="2026-11-20T21:00:00Z", recorded_at="2026-11-23T11:07:53Z")
+        with self.assertRaises(HandoverStalled):
+            relay.exchange(close)
+        relay.close()
+        self.assertEqual((h.fake.placed, self.sent), ([], []))
+        self.assertEqual(self.pending.not_handed_over()["client_order_id"], "tw-1")
+        self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"})
+
     def test_the_relay_asks_the_senders_check_before_the_mark_whatever_the_mapper(self):
         log = {}
         decisions = {"session:0": [released("tw-1")]}
