@@ -101,8 +101,8 @@ The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
 `go.mod`/`go.sum`, is tagged with the next patch version automatically
 (`.github/workflows/release-tag.yml`, which then starts the release build on
 the tag); a docs, tests or Python change is not. The change is read since the
-last version tag (with no version tag yet, the first merge to run is tagged
-v0.1.0 whatever it changed), so a merge whose own run was dropped or failed is
+last version tag (a merge with no version tag in its own history is tagged
+whatever it changed, with the usual next patch tag, v0.1.0 if there is none), so a merge whose own run was dropped or failed is
 released by the next one, and re-running a run that tagged but started no release
 starts it.
 Releases are installed on the server with

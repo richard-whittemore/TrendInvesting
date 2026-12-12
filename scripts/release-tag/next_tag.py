@@ -14,9 +14,9 @@ The change is read from the commit of the highest version tag in AFTER's
 history to AFTER, not from the push's BEFORE, so a merge whose own run was
 cancelled, failed or never started is still seen by the next run. With no
 version tag in AFTER's history there is no change to read: AFTER is tagged
-v0.1.0 whenever the release programs exist at it, whatever the push
-changed, so a dropped first release is not lost to a later docs merge. A commit that a
-version tag already contains (the tag is on it or on a later commit) gets
+whatever the push changed, so a dropped first release is not lost to a later
+docs merge. The tag is the next patch after the highest version tag anywhere
+in the repository, v0.1.0 if there is none. A commit that a version tag already contains (the tag is on it or on a later commit) gets
 no tag: a late run for an older merge must never give it a version above a
 newer release's. A commit that itself carries a version tag is named with
 that tag, so a re-run can start a release that was never started.
@@ -105,8 +105,8 @@ def program_dirs(listing, root):
 def plan(before, after, package_dirs, cwd=None):
     """decide() for the merge AFTER, reading the repository at cwd. BEFORE is
     only validated by the caller: the change is read from the last version
-    tag, and with no version tag the release programs existing at AFTER
-    (package_dirs) are enough."""
+    tag, and with no version tag in AFTER's history nothing is read: AFTER is
+    tagged. An empty package_dirs is an error."""
 
     def git(*args):
         return subprocess.run(["git", *args], cwd=cwd, check=True,
@@ -122,8 +122,8 @@ def plan(before, after, package_dirs, cwd=None):
         start = None
     changed = (git("diff", "--name-only", "--no-renames", start, after).splitlines()
                if start else None)
-    if changed is None and not package_dirs:
-        return None
+    if not package_dirs:
+        raise ValueError("the release package list is empty")
     return decide(changed, tags, head_tags, containing, package_dirs)
 
 

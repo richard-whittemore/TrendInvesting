@@ -142,9 +142,10 @@ class Plan(unittest.TestCase):
         docs = self.commit("docs/a.md")
         self.assertEqual(self.plan(self.root, docs), ("create", "v0.1.0"))
 
-    def test_with_no_version_tag_and_no_release_program_it_gives_no_tag(self):
+    def test_with_no_version_tag_and_no_release_package_it_is_an_error(self):
         docs = self.commit("docs/a.md")
-        self.assertIsNone(plan(self.root, docs, set(), cwd=self.repo))
+        with self.assertRaises(ValueError):
+            plan(self.root, docs, set(), cwd=self.repo)
 
     def test_with_no_version_tag_and_no_previous_commit_it_still_tags(self):
         self.assertEqual(self.plan("0" * 40, self.root), ("create", "v0.1.0"))
