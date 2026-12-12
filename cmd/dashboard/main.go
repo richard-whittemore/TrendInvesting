@@ -760,6 +760,7 @@ func view(history report.History, ledger report.CashLedger, costs report.CostLed
 		return account{}, err
 	}
 	alerts = append(alerts, report.IncompleteSellAlerts(instance, entries, summary.StrategyID)...)
+	alerts = append(alerts, report.SellEndedAlerts(instance, entries, summary.StrategyID)...)
 	a := account{Summary: summary}
 	for _, al := range alerts {
 		a.Alerts = append(a.Alerts, alertView{Kind: al.Kind, Severity: al.Severity, At: al.At, Title: al.Title, Body: al.Body})
