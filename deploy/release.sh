@@ -1,5 +1,5 @@
 #!/bin/bash
-# ti-release: put a tagged release of the server's six programs on the
+# ti-release: put a tagged release of the server's eight Go programs on the
 # server, or put the previous build back. Pull-based: the owner runs it over
 # Tailscale; nothing is pushed to the server and nothing deploys on a merge.
 #
@@ -7,7 +7,7 @@
 #                              (no token), check its checksums, that each
 #                              program is a Linux program for this machine,
 #                              and its build attestation, keep the build now
-#                              installed as the previous one, install the five
+#                              installed as the previous one, install the seven
 #                              non-engine programs, restart the dashboard, and say what
 #                              changed
 #   sudo ti-release --engine v1.2.3
@@ -15,6 +15,8 @@
 #                              instances stopped for an approved fresh run
 #   sudo ti-release --rollback put the previous non-engine build back
 #   sudo ti-release --engine --rollback install the previous programs release's engine
+#   ti-release --programs      print the programs a release carries and
+#                              each one's install class; read-only
 #   ti-release --status        print the programs and engine builds separately,
 #                              the previous programs tag, and whether a
 #                              kept build (.replaced or .rescue-*) is waiting;
@@ -98,15 +100,38 @@ max_bytes=${TI_RELEASE_MAX_BYTES:-209715200}
 max_time=300
 bin=$prefix/bin
 releases=$prefix/releases
-programs="ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start"
+# The one list of the Go programs a release carries, in install order, each
+# with exactly one install class (docs/manual/server.md, "Installing a
+# release"): auto (non-trading, safe to install on any release), weekend (the
+# Gateway path, installed only when the Gateways are down) or engine (never
+# automatic: only with --engine at an owner-approved fresh run, ADR 0027 §6).
+# The release workflow and provision.sh read it with --programs, and
+# deploy/rehearsal/test-release-programs.sh fails if they drift from it.
+release_programs="ti-engine engine
+ti-reporter auto
+ti-dashboard auto
+operator auto
+journal-query auto
+universe-rank auto
+ti-gateway-start weekend
+ti-gateway-heal weekend"
+programs=$(printf '%s\n' "$release_programs" | awk '{ print $1 }' | tr '\n' ' ')
+programs=${programs% }
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
 log() { printf 'ti-release: %s\n' "$*"; }
-usage() { echo "usage: ti-release [--engine] <tag> | [--engine] --rollback | --status | --install" >&2; exit 1; }
+usage() { echo "usage: ti-release [--engine] <tag> | [--engine] --rollback | --status | --programs | --install" >&2; exit 1; }
 
 sha() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
+
+# --programs: print the list, one "program class" line each; read-only, needs
+# nothing installed.
+if test "$#" -eq 1 && test "$1" = --programs; then
+  printf '%s\n' "$release_programs"
+  exit 0
+fi
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 mode=
@@ -439,12 +464,17 @@ listed() {
   done
 }
 
+# lists DIR PROGRAM: DIR/checksums.txt lists PROGRAM. No pipe from listed: a
+# reader that stops at the first match would end it early, and under pipefail
+# that SIGPIPE reads as "not listed" whenever PROGRAM is not the last one.
+lists() { awk -v f="$2" '$2 == f { found = 1 } END { exit !found }' "$1/checksums.txt"; }
+
 # check_dir DIR [strict]: every program DIR/checksums.txt lists is present and
-# matches, and all six are listed; only the hand-installed build (initial)
+# matches, and all are listed; only the hand-installed build (initial)
 # may lack one, so a lost line cannot mix two builds. A build saved before
 # ti-gateway-start joined the release (five programs, no .programs marker) is
 # still valid when it is not "strict": a freshly fetched release must list all
-# six, and is saved with the marker, so a six-program build that loses the
+# of them, and is saved with the marker, so a marked build that loses the
 # starter's line is damaged, not old. A five-program build is put back only
 # after a failed upgrade (the starter installed before it is restored); a
 # deliberate rollback to one is refused.
@@ -626,7 +656,7 @@ put_back() {
     log "ALERT: putting $1 back failed partway; the programs in $bin may be a mix of builds: run $remedy"
     return 1
   fi
-  if test -f "$releases/$1/.starter-installed" && ! listed "$releases/$1" | grep -qx ti-gateway-start; then
+  if test -f "$releases/$1/.starter-installed" && ! lists "$releases/$1" ti-gateway-start; then
     if ! install -m 0755 "$releases/$1/.starter-installed" "$bin/.ti-gateway-start.new" || ! mv -f "$bin/.ti-gateway-start.new" "$bin/ti-gateway-start"; then
       log "ALERT: the previous ti-gateway-start could not be put back; the programs in $bin may be a mix of builds: run $remedy"
       return 1
@@ -729,7 +759,7 @@ if test "$mode" = release; then
     fetch "$base_url/$tag/$f" "$stage/$f" || die "could not fetch $base_url/$tag/$f (or it is over $max_bytes bytes); nothing installed"
   done
   check_dir "$stage" strict || die "$tag failed its checksums; nothing installed"
-  printf 'six\n' >"$stage/.programs" || die "could not mark the build $tag as a six-program build; nothing installed"
+  printf 'eight\n' >"$stage/.programs" || die "could not mark the build $tag as a full release build; nothing installed"
   require_native_programs "$stage"
   if test "$unverified" = 0; then
     commit=$(tag_commit) || die "could not read the commit $tag names from $api_url (a rate limit, the network, or a bad answer); nothing installed; try again later"
@@ -767,7 +797,7 @@ if test "$mode" = release; then
   # installed in that build's folder, so a failed upgrade can put it back. A
   # copy kept by an upgrade that was interrupted is the original and is never
   # overwritten by a retry.
-  if ! listed "$releases/$cur" | grep -qx ti-gateway-start && test -f "$bin/ti-gateway-start" && test ! -f "$releases/$cur/.starter-installed"; then
+  if ! lists "$releases/$cur" ti-gateway-start && test -f "$bin/ti-gateway-start" && test ! -f "$releases/$cur/.starter-installed"; then
     # Copied to a name of its own and renamed into place, so a copy that was
     # cut short is never mistaken for the original.
     rm -f "$releases/$cur/.starter-installed.tmp"
@@ -832,7 +862,7 @@ cur=$(read_state current)
 prev=$(read_state previous)
 test -n "$prev" && test -d "$releases/$prev" || die "no previous build to roll back to"
 check_dir "$releases/$prev" || die "the previous build ($prev) is damaged; nothing changed"
-if ! listed "$releases/$prev" | grep -qx ti-gateway-start; then
+if ! lists "$releases/$prev" ti-gateway-start; then
   die "rolling back to $prev is refused: it holds no ti-gateway-start (it was saved, or installed by hand, before the starter joined the release), so its ti-reporter predates the flags the installed reporter unit passes and would fail every firing. Roll forward instead: sudo ti-release $(read_state current) or a newer tag; nothing changed"
 fi
 test -n "$cur" && test -d "$releases/$cur" || die "the current build's folder is missing, so it could not be put back; nothing changed"

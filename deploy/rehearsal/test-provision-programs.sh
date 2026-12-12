@@ -25,10 +25,12 @@ programs = re.findall(r'mv bin/([^ ]+) "\$out/[^\"]+"', build)
 tools = re.search(r'for tool in (.*); do', build).group(1).split()
 programs += [tool.split(':')[1] for tool in tools]
 assert len(programs) == 8, programs
-release = re.search(r'^programs="([^"]+)"', (work / 'source/deploy/release.sh').read_text(), re.M).group(1)
-managed = re.search(r'^  local release_programs="([^"]+)"', s, re.M)
-assert managed and managed.group(1).split() == release.split(), 'release program lists differ'
-(work / 'release-programs').write_text('\n'.join(release.split()) + '\n')
+import subprocess
+release = [line.split()[0] for line in subprocess.run(
+    [str(work / 'source/deploy/release.sh'), '--programs'],
+    check=True, capture_output=True, text=True).stdout.splitlines()]
+assert sorted(release) == sorted(programs), ('release and build program lists differ', release, programs)
+(work / 'release-programs').write_text('\n'.join(release) + '\n')
 (work / 'programs').write_text('\n'.join(programs) + '\n')
 PY
 mkdir -p "$work/dist" "$work/override" "$work/root/opt/trend-investing/bin" "$work/root/etc/systemd/system"
@@ -163,7 +165,7 @@ check_units() {
 }
 
 export TI_DIST=$work/dist
-# A release-managed installation keeps its six programs while provisioning services
+# A release-managed installation keeps every release program while provisioning services
 # and the data step (docs/manual/server.md, Installing a build).
 while IFS= read -r program; do
   printf 'installed %s\n' "$program" >"$bin/$program"
@@ -179,26 +181,25 @@ for staged_engine in present absent; do
   if test "$staged_engine" = absent; then mv "$work/dist/ti-engine" "$work/staged-engine"; fi
   rm -f "$work/root/etc/systemd/system/ti-engine@.service"
   run_services
-  grep -Fq 'programs are managed by ti-release (releases/current names v1.2.3); skipping ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start; services installs ti-gateway-heal and universe-rank (docs/manual/server.md, Installing a build)' "$work/out" || fail 'missing release-managed diagnostic'
+  grep -Fq "programs are managed by ti-release (releases/current names v1.2.3); skipping $(tr '\n' ' ' <"$work/release-programs" | sed 's/ $//') (docs/manual/server.md, Installing a release)" "$work/out" || fail 'missing release-managed diagnostic'
   while IFS= read -r program; do
     cmp -s "$work/managed-bin/$program" "$bin/$program" || fail "managed installation changed $program"
   done <"$work/release-programs"
-  for program in ti-gateway-heal universe-rank; do
-    cmp -s "$work/dist/$program" "$bin/$program" || fail "managed installation skipped $program"
-  done
   cmp -s "$work/managed-bin/BUILD" "$bin/BUILD" || fail 'managed installation changed BUILD'
   cmp -s "$work/dist/ti-data" "$bin/ti-data" || fail 'managed installation skipped data'
   test -f "$work/root/etc/systemd/system/ti-engine@.service" || fail 'managed installation skipped units'
   check_units
   if test "$staged_engine" = absent; then mv "$work/staged-engine" "$work/dist/ti-engine"; fi
 done
-# Service-owned programs still require native builds on managed installations.
+# A release-managed installation installs no staged Go program, so a staged
+# build for another machine does not stop services (ti-release checks the
+# release's programs itself).
 for program in ti-gateway-heal universe-rank; do
   cp "$work/dist/$program" "$work/saved-program"
   printf 'wrong architecture' >"$work/dist/$program"
   run_scenario
-  test "$status" != 0 || fail "managed installation accepted invalid $program"
-  if grep -q '^install ' "$work/calls"; then fail 'invalid managed program installed files'; fi
+  test "$status" = 0 || { cat "$work/out" >&2; fail "managed installation was stopped by a staged $program it does not install"; }
+  cmp -s "$work/managed-bin/$program" "$bin/$program" || fail "managed installation installed $program"
   mv "$work/saved-program" "$work/dist/$program"
 done
 rm "$work/root/opt/trend-investing/releases/current"

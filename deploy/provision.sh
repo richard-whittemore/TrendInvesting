@@ -776,11 +776,16 @@ $busy"
   # (docs/manual/server.md, Installing a build).
   local current=/opt/trend-investing/releases/current
   local dist=${TI_DIST:-$here/../dist} b
-  # Match deploy/release.sh's programs list (server.md, Installing a build).
-  local release_programs="ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start"
-  local programs="$release_programs ti-gateway-heal universe-rank"
-  if test -e "$current"; then programs="ti-gateway-heal universe-rank"; fi
-  require_native_programs "$dist" "$programs"
+  # The programs a release carries are ti-release's one list (server.md,
+  # Installing a release); on a release-managed server ti-release installs
+  # every one of them and services installs none.
+  local release_programs
+  release_programs=$("$here/release.sh" --programs | awk '{ print $1 }' | tr '\n' ' ') || die "could not read the release program list from $here/release.sh"
+  release_programs=${release_programs% }
+  local programs=$release_programs
+  if test -e "$current"; then programs=; fi
+  # A release-managed server installs no staged Go program, so none is checked.
+  if test -n "$programs"; then require_native_programs "$dist" "$programs"; fi
   # Validate identities before installation (docs/manual/server.md, Installing a build).
   local bin=/opt/trend-investing/bin old_build=none new_build=
   if ! test -e "$current" && test -f "$dist/ti-engine"; then
@@ -890,7 +895,7 @@ CONF
   # journal-query ...` and `sudo -u ti-trader operator approve ...`: sudo's
   # PATH includes /usr/local/bin, where each is linked.
   if test -e "$current"; then
-    log "programs are managed by ti-release (releases/current names $(cat "$current")); skipping $release_programs; services installs ti-gateway-heal and universe-rank (docs/manual/server.md, Installing a build)"
+    log "programs are managed by ti-release (releases/current names $(cat "$current")); skipping $release_programs (docs/manual/server.md, Installing a release)"
   fi
   for b in $programs; do
     if test -f "$dist/$b"; then
