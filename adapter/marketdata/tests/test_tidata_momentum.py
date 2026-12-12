@@ -663,10 +663,11 @@ class TemplateUnitTest(unittest.TestCase):
         build = (REPO / "deploy/build-engine.sh").read_text()
         self.assertIn("universe-rank:universe-rank", build)
         provision = (REPO / "deploy/provision.sh").read_text()
-        # The architecture check lists it; services installs it from the
-        # release program list, and where ti-release manages the server a
-        # release carries it (docs/manual/server.md, "Installing a build").
-        self.assertRegex(provision, r'local programs=\$\{2:-"ti-engine ti-reporter ti-dashboard operator journal-query [a-z -]*universe-rank"\}')
+        # Services installs it from the release program list, the one list
+        # the architecture check is given (no copy of its own), and where
+        # ti-release manages the server a release carries it
+        # (docs/manual/server.md, "What a release carries").
+        self.assertNotIn('local programs=${2:-', provision)
         self.assertIn('release.sh" --programs', provision)
         listed = subprocess.run([str(REPO / "deploy/release.sh"), "--programs"], check=True,
                                 capture_output=True, text=True).stdout.split("\n")
