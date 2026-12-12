@@ -762,6 +762,7 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 	}
 	alerts = append(alerts, report.UnreadReportAlerts(account, unread)...)
 	alerts = append(alerts, report.IncompleteSellAlerts(instance, entries, strategy)...)
+	alerts = append(alerts, report.SellEndedAlerts(instance, entries, strategy)...)
 	alerts = append(alerts, report.UnacknowledgedAlerts(orders, now, ackWithin, func(key string) bool { return deliveredAnywhere(seen, key) })...)
 	var notice *report.Alert
 	history, notice = reporterHistory(path, raw, account, now)

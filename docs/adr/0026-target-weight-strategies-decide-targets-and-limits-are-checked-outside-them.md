@@ -1416,6 +1416,11 @@ table), and is target-weight rules version 1.22.0 (ADR 0016).
 
 ## Amendment (2026-10-22, owner): an order the adapter can never send is retired
 
+> **Amended 2026-12-05** (see *Amendment (2026-12-05, owner decision): a
+> Momentum sell that ends unfilled pages once* below): the retirement notice
+> below stays routine, but a Momentum sell retired with shares unsold also
+> pages the owner once, separately.
+
 The owner's decision of 2026-10-22, part of the Boost-to-paper plan. It
 amends point 2, "Boost" (the re-plan of the watched order), and point 5
 (a rebalance in progress), and is target-weight rules version 1.23.0 (ADR
@@ -1951,3 +1956,36 @@ than the margin, or a clock slow by the margin or more, can still put an
 order at IBKR after the close (`docs/manual/order-lifecycle.md`, "An order
 IBKR can never accept"). No rule changes: the margin stays 5 minutes, and
 the target-weight rules version does not move.
+
+## Amendment (2026-12-05, owner decision): a Momentum sell that ends unfilled pages once
+
+**Before.** A Momentum rebalance's sell that was cancelled or rejected by
+the venue, part-filled and then ended, or retired as never sent (amendment
+of 2026-10-22) with shares unsold got no urgent page; a retirement got only
+a routine notice. The IRA could sit half-rebalanced until the next
+month-end with nothing urgent telling the owner (points 2 and 5;
+`docs/manual/momentum.md`).
+
+**The decision.** Such a sell pages the owner once: urgent, capital safety,
+keyed per order, and not held by a maintenance window. The page never names
+the broker account number. Its body says what happened, how many shares are
+still held, what the buy phase did, and what to do from
+`docs/runbooks/missed-rebalance.md`. What the buy phase did is read from
+the rebalance's buys in the log, not assumed: orders go out only within
+their session's regular hours (amendment of 2026-12-05 above), so when the
+last sell ended by IBKR's end-of-day cancel and its report reached the
+engine after the close, the buys it released are retired as session over,
+never sent, and the page says nothing was bought and the cash waits for the
+next month-end. It says the buy phase went ahead only once a venue reported
+on one of its buys; with no buy outcome in the log yet it says the buys are
+planned now and are retired as session over if the report came after the
+close.
+
+**What does not change.** The retirement notice itself stays routine and is
+never a page (amendment of 2026-10-22); for a Momentum sell retired with
+shares unsold, the unsold shares page separately. A sell that fills in
+full, one the owner's clearance ended, a dry-run's synthetic cancel, a buy
+and any Boost order never page this way.
+
+This is alerting only: no rule, rules version, durable log or engine
+change, so no fresh run.

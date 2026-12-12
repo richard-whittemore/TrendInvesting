@@ -53,3 +53,15 @@ func TestNoReconciliationIsHeldByAMaintenanceWindow(t *testing.T) {
 		}
 	}
 }
+
+// A momentum sell that ended without filling in full is capital safety: it is
+// named in NeverHeld, so no later edit to the held list can hold it (ADR 0026,
+// amendment of 2026-12-05).
+func TestASellEndedPageIsNamedNeverHeld(t *testing.T) {
+	for _, k := range report.NeverHeld {
+		if k == report.KindSellEnded {
+			return
+		}
+	}
+	t.Errorf("%s is capital safety and is not in NeverHeld", report.KindSellEnded)
+}
