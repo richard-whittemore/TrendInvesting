@@ -304,8 +304,11 @@ the order ends as refused (`invalid`) with IBKR's reason, the same as IBKR's
 code 201 rejection, so it neither stays working nor stops the adapter
 ([IBKR adapter](ibkr-adapter.md), "Reports"). Not yet observed against
 IBKR: only a what-if order was checked, so the order of IBKR's messages
-for a placed fractional order is unconfirmed; the adapter takes the refusal
-and an Inactive or Cancelled status in either order. Replacing a refused
+for a placed fractional order is unconfirmed. The adapter takes the refusal
+and an Inactive or Cancelled status in either order only while IBKR has not
+shown the order (no openOrder yet); after IBKR has shown it, such a status
+before the refusal stops the adapter, fail closed, and you reconcile the
+order. Replacing a refused
 fractional order with the whole-share one is not built yet.
 
 Before starting the IRA, enable fractional trading for that account in IBKR

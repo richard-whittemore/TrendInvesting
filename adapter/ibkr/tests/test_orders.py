@@ -178,6 +178,27 @@ class OrderStatusTests(unittest.TestCase):
                 self.assertEqual([(s.lifecycle, s.ibkr_code) for s in t.of(OrderStatusReport)],
                                  [("invalid", 10243)])
 
+    def test_an_inactive_status_before_the_refusal_of_a_shown_order_stops_the_adapter(self):
+        # Once IBKR has shown the order (openOrder), an Inactive status that
+        # comes before the refusal is unclassified: the adapter stops, fail
+        # closed, with nothing recorded, and the owner reconciles. Holding an
+        # Inactive status for a later refusal is only for an order IBKR has
+        # not shown.
+        for order_of_callbacks in ("shown, then inactive", "inactive held, then shown"):
+            with self.subTest(order_of_callbacks):
+                t = Tracked()
+                t.tracker.placed(7)
+                if order_of_callbacks == "shown, then inactive":
+                    t.cb.open_order(7, contract(), order(total_quantity=Decimal("0.5")), STATE)
+                    status(t.cb, 7, "Inactive", "0", "0.5")
+                else:
+                    status(t.cb, 7, "Inactive", "0", "0.5")
+                    t.cb.open_order(7, contract(), order(total_quantity=Decimal("0.5")), STATE)
+                t.cb.error(7, 10243, "Fractional-sized order cannot be placed via API.")
+                with self.assertRaises(UnrecognisedOrderReport):
+                    t.drain()
+                self.assertEqual(t.of(OrderStatusReport), [])
+
     def test_inactive_held_for_an_order_with_no_refusal_is_never_recorded(self):
         # An Inactive status with no refusal naming the order stays
         # unclassified: a refusal of another order does not release it.

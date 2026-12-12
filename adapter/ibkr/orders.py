@@ -58,11 +58,16 @@ FINISHED = frozenset({"Cancelled", "ApiCancelled", "Filled"})
 # "Order rejected - reason: ...", and 10243 "Fractional-sized order cannot
 # be placed via API", IBKR's refusal of a fractional stock quantity (ADR
 # 0026, amendment of 2026-11-29). Either is read even after IBKR has shown
-# the order, and an Inactive or Cancelled status of the order, before or
-# after the refusal, ends it as refused rather than stopping the adapter
-# (ENDED_BY_REJECTION); the order is never left working. IBKR's callback
-# order for 10243 on a placed order is not yet observed: only a what-if
-# order was checked.
+# the order. An Inactive or Cancelled status that follows the refusal ends
+# the order as refused (ENDED_BY_REJECTION), once. One that comes before the
+# refusal is held and then ends the order as refused only while IBKR has not
+# shown the order with an openOrder; once it has, that status is not held,
+# and the adapter stops, fail closed, with nothing recorded as refused: an
+# Inactive status raises UnrecognisedOrderReport, and a Cancelled one is
+# recorded as cancelled, so the refusal after it is a second end that the
+# account's records refuse (reports.UnreportableOrder). The owner then
+# reconciles. IBKR's callback order for 10243 on a placed order is not yet
+# observed: only a what-if order was checked.
 REJECTION_CODES = frozenset({201, 10243})
 # IBKR message codes that refuse a newly placed order before it works, but
 # that IBKR also uses for other requests ("Message Codes" in IBKR's TWS API
