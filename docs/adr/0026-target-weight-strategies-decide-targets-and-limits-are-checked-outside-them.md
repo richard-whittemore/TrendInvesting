@@ -1969,8 +1969,10 @@ two gaps it names. Before each send the adapter needs a passing check of
 the server's clock against IBKR's server time that is recent: the latest
 reqCurrentTime answer on the link (the heartbeat asks for one every 30
 seconds in the deployed configurations), no more than 60 seconds old by
-the server's monotonic clock, and within the 5 minutes the Gateway clock
-check tolerates. With none, the release is held, never sent unchecked: it
+the server's monotonic clock and by its wall clock (a wall clock set back
+since the answer, or stepped forward past the limit, counts as no check), and,
+with IBKR's time carried forward to now, within the 5 minutes the Gateway
+clock check tolerates. With none, the release is held, never sent unchecked: it
 goes out once a fresh check passes, or is retired as session over at the
 pre-close cut-off. A new link, and so a restart, starts with no check of
 its own, so a release refused before is refused again until IBKR answers
@@ -1979,7 +1981,9 @@ each time it is held, and pages once through the existing urgent page for
 an order the venue has not acknowledged in time. The check's age is read
 again at the hand-over, after the relay's "about to send" mark, with a
 60-second allowance: a hand-over stalled past it hands nothing to IB
-Gateway and stops the adapter for a person, recorded as not handed over.
+Gateway and stops the adapter for a person, recorded as not handed over;
+the same stop applies at the hand-over when the wall-clock age is outside 0
+to 60 seconds.
 So the check-to-send gap is at most 2 minutes, inside the 5-minute margin. It does not correct the
 cut-off for a clock within the tolerance: a clock slow by up to 5 minutes
 still passes and still eats into the margin

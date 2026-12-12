@@ -56,7 +56,8 @@ SESSION_ZONE = ZoneInfo("America/New_York")
 PRE_CLOSE_MARGIN = timedelta(minutes=5)
 # A send needs a passing check of the server's clock against IBKR's server
 # time (the heartbeat's reqCurrentTime answer, Connection.server_clock_reading)
-# no older than this, by monotonic time, and within SEND_CLOCK_TOLERANCE;
+# no older than this by monotonic and by wall-clock time (a wall clock set
+# back since is unchecked), and within SEND_CLOCK_TOLERANCE;
 # with none the release is held, never sent unchecked (ADR 0026, amended
 # 2026-12-11: the owner's fail-closed decision). Two heartbeat intervals
 # (30 seconds in the deployed configurations): one late probe does not hold
@@ -217,7 +218,7 @@ def send_clock_problem(conn, max_age=SEND_CLOCK_CHECK_MAX_AGE):
                 "clock, outside 0 to {:g} allowed").format(wall_age, age, max_age.total_seconds())
     off = datetime.fromtimestamp(server, timezone.utc) + timedelta(seconds=age) - conn.now_utc()
     if abs(off) > SEND_CLOCK_TOLERANCE:
-        return ("IBKR's server time at the last clock check was {:g} seconds {} the server's clock, outside the {} "
+        return ("IBKR's server time, carried forward from the last clock check, is {:g} seconds {} the server's clock, outside the {} "
                 "tolerated").format(abs(off.total_seconds()), "ahead of" if off > timedelta(0) else "behind",
                                    _span(SEND_CLOCK_TOLERANCE))
     return ""

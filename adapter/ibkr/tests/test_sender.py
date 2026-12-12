@@ -671,7 +671,7 @@ class ClockCheckBeforeSendTests(unittest.TestCase):
         h = paper_harness(checked=False)
         clock_checked(h, -timedelta(minutes=4, seconds=50))
         self.stepped(h, timedelta(seconds=30))
-        self.assertIn("320 seconds behind", self.refused(h))
+        self.assertIn("carried forward from the last clock check, is 320 seconds behind", self.refused(h))
 
     def test_a_wall_clock_step_after_the_check_is_caught_again_at_the_hand_over(self):
         from relay import HandoverUnconfirmed
