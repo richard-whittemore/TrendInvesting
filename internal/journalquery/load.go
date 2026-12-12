@@ -3,20 +3,22 @@
 // fills with their quantities, prices and commissions, the positions those
 // fills build, and the refusals and engine-state changes along the way.
 //
-// It is read-only by construction: every function takes bytes already read
-// and returns a table, except the directory listing (ListLogs), which only
-// reads a directory's entries, so nothing here can write to a journal or
-// reach an engine. A journal is trusted only after journal.Verify accepts it; a file
-// whose hash chain does not verify is refused whole, naming the record where
-// it breaks, and no figure from it is reported (ADR 0017). Any index a caller
-// builds from these tables is a disposable copy, never a second source of
-// truth.
+// It is read-only by construction: every function takes bytes already read,
+// or a reader it only reads (LoadFrom), and returns a table, except the
+// directory listing (ListLogs), which only reads a directory's entries, so
+// nothing here can write to a journal or reach an engine. A journal is
+// trusted only after journal.Verify accepts it; a file whose hash chain does
+// not verify is refused whole, naming the record where it breaks, and no
+// figure from it is reported (ADR 0017). Any index a caller builds from
+// these tables is a disposable copy, never a second source of truth.
 package journalquery
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -60,6 +62,34 @@ func Load(name string, data []byte) (Journal, error) {
 	// Verify has just parsed these same bytes, so Read cannot fail on them.
 	header, records, _ := journal.Read(bytes.NewReader(data))
 	return Journal{Name: name, Header: header, Records: records, Verification: &verification}, nil
+}
+
+// headerPeek is how much of a file LoadFrom looks at to tell a durable log
+// from an end-of-run journal by its first line, as Load does.
+const headerPeek = 64 << 10
+
+// LoadFrom is Load reading the file from r. A durable log is recovered as it
+// streams (ADR 0027), so a long run's log is never held whole beside its
+// records: the reader's memory follows the records it keeps, not the file's
+// size. An end-of-run journal, which is verified before it is read
+// (journal.Verify), and a file whose first line does not end within
+// headerPeek bytes, are read whole and given to Load. Either way the result,
+// and the refusal of a file that does not verify, is exactly Load's of the
+// same bytes.
+func LoadFrom(name string, r io.Reader) (Journal, error) {
+	br := bufio.NewReaderSize(r, headerPeek)
+	head, err := br.Peek(headerPeek)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return Journal{}, fmt.Errorf("%s: read: %w", name, err)
+	}
+	if (bytes.IndexByte(head, '\n') >= 0 || len(head) < headerPeek) && isDurableLog(head) {
+		return loadDurableLogFrom(name, br)
+	}
+	data, err := io.ReadAll(br)
+	if err != nil {
+		return Journal{}, fmt.Errorf("%s: read: %w", name, err)
+	}
+	return Load(name, data)
 }
 
 // distinct refuses journals that hold one run's history twice, which a

@@ -16,9 +16,14 @@ const kindAccountChanged = report.KindAccountChanged
 // (manual, "The history across restarts"). FollowChain checks the approved
 // hash before account identity: only an intact log of a known different
 // account is a boundary. Missing, altered or unknown logs keep their alert.
-func reporterHistory(path string, raw []byte, account string, at time.Time) (report.History, *report.Alert) {
+// recovery is the current durable log's, already recovered by the read of
+// its records; nil, an end-of-run journal, follows no chain.
+func reporterHistory(path string, recovery *journal.Recovery, account string, at time.Time) (report.History, *report.Alert) {
+	if recovery == nil {
+		return report.History{}, nil
+	}
 	previousAccount := ""
-	history := report.EarlierRunsOf(path, raw, func(previous string) (journal.Recovery, error) {
+	history := report.EarlierRunsOfRecovery(path, *recovery, func(previous string) (journal.Recovery, error) {
 		previousAccount = ""
 		recovered, err := recoverLogFile(previous)
 		if err == nil {
