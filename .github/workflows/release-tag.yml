@@ -3,7 +3,7 @@ name: Release tag
 # On a merge to main that changed a release program or its build inputs,
 # create the next vX.Y.Z tag and build that release (docs/manual/server.md,
 # "Tagging a release"). A tag pushed with the workflow's own token starts no
-# other workflow, so the release workflow is called here instead.
+# other workflow, so the release workflow is then started on the tag.
 on:
   push:
     branches: [main]
@@ -67,12 +67,19 @@ jobs:
   release:
     needs: tag
     if: needs.tag.outputs.tag != ''
+    runs-on: ubuntu-24.04
     permissions:
-      # What the release workflow's job needs: a called workflow gets no
-      # more than its caller grants.
-      contents: write
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/release.yml
-    with:
-      tag: ${{ needs.tag.outputs.tag }}
+      # Start the release workflow; this job writes nothing else.
+      actions: write
+    steps:
+      - name: Start the release build on the new tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Started on the tag, so the attestation's source ref is the tag,
+          # which ti-release requires (docs/manual/server.md, "Tagging a
+          # release"); a started run, unlike a tag pushed with this token,
+          # does run.
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "refs/tags/$TAG"

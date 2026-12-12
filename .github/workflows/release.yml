@@ -1,26 +1,21 @@
 name: Release
 
-# Runs when a version tag is pushed by hand, or is called by release-tag.yml
-# with the tag it created after a merge (docs/manual/server.md, "Tagging a
-# release"). Nothing is deployed: the server pulls a release by tag with
-# deploy/release.sh (`ti-release`).
+# Runs when a version tag is pushed, or is started on a version tag by
+# release-tag.yml after a merge (docs/manual/server.md, "Tagging a release"):
+# started, not called, because ti-release requires the attestation's source
+# ref to be the tag, and a called workflow records its caller's ref. Nothing
+# is deployed: the server pulls a release by tag with deploy/release.sh
+# (`ti-release`).
 on:
   push:
     tags: ["v*"]
-  workflow_call:
-    inputs:
-      tag:
-        description: The vX.Y.Z tag to build and publish
-        required: true
-        type: string
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 env:
   GOTOOLCHAIN: local
-  # The tag being released: the caller's input, else the pushed tag.
-  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   release:
@@ -38,11 +33,18 @@ jobs:
           # git describe needs the tag and its history to stamp the build.
           fetch-depth: 0
           persist-credentials: false
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
 
       - name: Refuse a tag that is not an annotated tag on main
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          # A started run must be on a version tag, never a branch: the
+          # release is the tag (fail closed, AGENTS.md rule 5).
+          case $GITHUB_REF in
+            refs/tags/v*) ;;
+            *) echo "$GITHUB_REF is not a v* tag: start a release only on a version tag" >&2; exit 1 ;;
+          esac
           # The stamp is `git describe --always --dirty` (ADR 0016), which
           # names only annotated tags, so a lightweight tag would be stamped
           # with a commit hash and could not be told apart from the tag.
@@ -51,9 +53,7 @@ jobs:
             exit 1
           }
           git fetch --no-tags origin main
-          # The checked-out tag, not GITHUB_SHA: when called, that is the
-          # caller's commit.
-          git merge-base --is-ancestor HEAD FETCH_HEAD || {
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || {
             echo "$TAG is not on main: only a commit that passed review is released" >&2
             exit 1
           }
@@ -67,6 +67,8 @@ jobs:
           cache: false
 
       - name: Build the stamped programs
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           # Never from a dirty tree, and never under a stamp other than the
@@ -94,6 +96,7 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           set -euo pipefail

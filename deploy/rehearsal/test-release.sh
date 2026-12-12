@@ -1393,7 +1393,8 @@ if grep -Fq -- '--unverified' "$book" && grep -F -- '--unverified' "$book" | gre
 # programs are built from source), and valid to actionlint when installed.
 wf=$repo/.github/workflows/release.yml
 grep -Eq '^on:' "$wf" || fail "the release workflow has no trigger"
-if grep -Eq 'branches:|pull_request|workflow_dispatch|schedule:' "$wf"; then fail "the release workflow runs on more than a version tag"; fi
+if grep -Eq 'branches:|pull_request|workflow_call|schedule:' "$wf"; then fail "the release workflow runs on more than a version tag"; fi
+grep -q 'refs/tags/v\*) ;;' "$wf" || fail "a started release run does not refuse a ref other than a v* tag"
 grep -Eq 'tags: \["v\*"\]' "$wf" || fail "the release workflow is not triggered by a v* tag"
 grep -q 'actions/attest-build-provenance@' "$wf" || fail "the release workflow does not attest the build"
 if grep -E '^\s*(- )?uses:' "$wf" | grep -Ev '@[0-9a-f]{40} #'; then fail "an action in the release workflow is not pinned by SHA"; fi
@@ -1403,13 +1404,16 @@ if command -v actionlint >/dev/null 2>&1; then
   (cd "$repo" && actionlint .github/workflows/release.yml) || fail "actionlint rejects the release workflow"
 fi
 # The tag workflow (docs/manual/server.md, "Tagging a release"): actions
-# pinned by SHA, write access only where it tags or calls the release, and
+# pinned by SHA, write access only where it tags or starts the release, and
 # never a forced push, a tag deletion or a personal token.
 tw=$repo/.github/workflows/release-tag.yml
-if grep -E '^\s*(- )?uses:' "$tw" | grep -Ev '@[0-9a-f]{40} #|uses: \./\.github/workflows/release\.yml$'; then fail "an action in the tag workflow is not pinned by SHA"; fi
+if grep -E '^\s*(- )?uses:' "$tw" | grep -Ev '@[0-9a-f]{40} #'; then fail "an action in the tag workflow is not pinned by SHA"; fi
 if grep -Eq -- '--force|-f |--delete|:refs/tags|tag -d|secrets\.' "$tw"; then fail "the tag workflow could move or delete a tag, or uses a secret"; fi
-test "$(grep -c 'contents: write' "$tw")" = 2 || fail "the tag workflow grants contents: write outside its tag and release jobs"
-grep -q 'workflow_call:' "$wf" || fail "the release workflow cannot be called by the tag workflow"
+test "$(grep -c 'contents: write' "$tw")" = 1 || fail "the tag workflow grants contents: write outside its tag job"
+test "$(grep -c 'actions: write' "$tw")" = 1 || fail "the tag workflow grants actions: write outside its release job"
+if grep -Eq 'id-token: write|attestations: write|workflow_call' "$tw"; then fail "the tag workflow calls the release workflow instead of starting it on the tag"; fi
+grep -q 'gh workflow run release.yml .*--ref "refs/tags/' "$tw" || fail "the tag workflow does not start the release on the tag"
+grep -q 'workflow_dispatch:' "$wf" || fail "the release workflow cannot be started by the tag workflow"
 if command -v actionlint >/dev/null 2>&1; then
   (cd "$repo" && actionlint .github/workflows/release-tag.yml) || fail "actionlint rejects the tag workflow"
 fi

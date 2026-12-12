@@ -99,7 +99,8 @@ repository. When something goes wrong, start with `docs/runbooks/halted-account.
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
 `.github/workflows/release.yml`). A merge that changes one of them, or
 `go.mod`/`go.sum`, is tagged with the next patch version automatically
-(`.github/workflows/release-tag.yml`); a docs, tests or Python change is not.
+(`.github/workflows/release-tag.yml`, which then starts the release build on
+the tag); a docs, tests or Python change is not.
 Releases are installed on the server with
 `sudo ti-release vX.Y.Z`; `sudo ti-release --rollback` puts the previous build
 back and `ti-release --status` says what is installed. The engine is installed
