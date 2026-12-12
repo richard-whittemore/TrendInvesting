@@ -874,11 +874,14 @@ repository, a chat or a ticket (`docs/live-trading/lessons-2026-10.md` L12).
 
 ### I-1. Name the account and your birth month in the IRA's configuration
 
-Enable **fractional trading** on the IRA account in IBKR and keep **dividend
-reinvestment (DRIP) off**. The owner selected D7-F (ADR 0026):
+Enable **fractional trading** on the IRA account in IBKR (needed only at an
+increment below one share; the Traditional IRA's increment of one share
+sends whole shares) and keep **dividend reinvestment (DRIP) off**. The owner selected D7-F (ADR 0026):
 `execution.share_quantity` must be `"fractional"` and
-`execution.fractional_increment` must be `"0.0001"`. The shipped template
-sets both; the block below also updates an existing installed template
+`execution.fractional_increment` must be `"1"`: IBKR refuses fractional
+stock orders over the API (error 10243), so the owner set the IRA's
+increment to one whole share on 2026-11-29 (ADR 0026, amendment of
+2026-11-29). The shipped template sets both; the block below also updates an existing installed template
 and sets the adapter's `account_snapshot_version` to 6. Provisioning never
 overwrites an installed adapter configuration; if the preflight above
 shows 4, complete this update before starting the adapter. The block stops
@@ -929,7 +932,7 @@ adapter_path = Path("/etc/trend-investing/adapters/trad-ira.json")
 config = json.loads(path.read_text())
 adapter = json.loads(adapter_path.read_text())
 config["execution"]["share_quantity"] = "fractional"
-config["execution"]["fractional_increment"] = "0.0001"
+config["execution"]["fractional_increment"] = "1"
 adapter["account_snapshot_version"] = 6
 staged = []
 try:

@@ -158,6 +158,9 @@ func TestFractionalAdapterRecordsInSummary(t *testing.T) {
 	}
 }
 
+// TestShippedIRAUsesFractionalShares: the shipped Traditional IRA keeps D7-F
+// with a one-share increment, because IBKR refuses fractional stock orders
+// over the API (ADR 0026, amendment of 2026-11-29).
 func TestShippedIRAUsesFractionalShares(t *testing.T) {
 	raw, err := os.ReadFile("../../deploy/etc/engines/trad-ira.config")
 	if err != nil {
@@ -167,8 +170,8 @@ func TestShippedIRAUsesFractionalShares(t *testing.T) {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Execution.ShareQuantity != event.ShareQuantityFractional || cfg.Execution.FractionalIncrement != "0.0001" {
-		t.Fatalf("IRA execution = %+v; want D7-F with increment 0.0001", cfg.Execution)
+	if cfg.Execution.ShareQuantity != event.ShareQuantityFractional || cfg.Execution.FractionalIncrement != "1" {
+		t.Fatalf("IRA execution = %+v; want D7-F with increment 1", cfg.Execution)
 	}
 }
 

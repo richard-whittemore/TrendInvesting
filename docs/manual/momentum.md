@@ -36,8 +36,8 @@ holdings and fills. The configuration's hard limits (`max_orders_per_decision`
 40, `max_order_fraction` 0.6) and its cash rule and share quantity
 (`total-cash`, `fractional`: decisions D5 and D7) are recorded in the
 configuration. The owner selected fractional shares (D7-F) on 2026-10-29;
-the shipped increment is `0.0001` share. The Traditional IRA's server
-configuration uses an increment of `1` share (owner decision 2026-11-29),
+the Traditional IRA's shipped and server configurations use an increment of
+`1` share (owner decision 2026-11-29; ADR 0026, amendment of 2026-11-29),
 because IBKR refuses fractional stock orders over the API (below). So the "one IRA month" walk-through
 below stops at sending.
 
@@ -146,7 +146,8 @@ section 5; ADR 0026, point 2):
    more), and then trade back to the target. So a stock targeted at 4% is
    left alone between 3% and 5%.
 5. Under D7-F, every quantity is rounded **toward zero** to the configured
-   fractional increment (`0.0001` share in `trad-ira.config`). D7-L rounds
+   fractional increment (`1` share in `trad-ira.config`, ADR 0026,
+   amendment of 2026-11-29). D7-L rounds
    to whole shares. A trade that rounds to nothing is recorded as
    `strategy.order.skipped` with its reason, never dropped silently.
 6. No sell is larger than the holding minus every sell already working.
@@ -264,17 +265,18 @@ and record both halves in the [IRA drill checklist](../runbooks/ira-drill-checkl
 Each account paper-trades on its own paper login (2026-11-03, superseding the
 2026-10-29 sequencing on one paper account).
 The real IRA is No Borrow Margin with fractional trading enabled, and the
-shipped IRA configuration trades fractional shares (D7-F, increment 0.0001;
-ADR 0026, D7-F amendment). The minimum-lot rule is kept for whole-share
+shipped IRA configuration uses D7-F with an increment of one share (ADR 0026, D7-F amendment and
+amendment of 2026-11-29). The minimum-lot rule is kept for whole-share
 accounts only ([minimum lot](momentum-minimum-lot.md)).
 
 With D7-F (`execution.share_quantity: "fractional"`), the engine plans
 fractional quantities for both phases. It divides each trade value by the
-reference price and rounds down to `fractional_increment` (default
-`"0.0001"` share), then rounds to that increment again if cash scales the
+reference price and rounds down to `fractional_increment` (the engine's
+default is `"0.0001"` share; the Traditional IRA ships `"1"`), then rounds to that increment again if cash scales the
 buys. A costly share does not cause the D7-L minimum-lot substitution.
-For example, an order for 7.25 shares filled by 3.5 leaves exactly 3.75
-outstanding. The journal records these as integer ten-thousandths with
+For example, at an increment below one share (not the Traditional IRA's;
+IBKR refuses such orders over the API, below), an order for 7.25 shares
+filled by 3.5 would leave exactly 3.75 outstanding. The journal records these as integer ten-thousandths with
 `quantity_scale: 10000`; the incomplete-sell page shows decimal shares.
 The adapter reads IBKR quantities as exact decimals, refuses more than four
 decimal places, and journals the scale with the integer units. The reporter,
@@ -296,6 +298,18 @@ requires settled cash. At this increment a holding of less than one share
 (from a fill at a finer increment, a dividend reinvestment or a hand trade)
 is never sold: each month skips it as `below-increment`, so sell it by hand
 ([states and kill switch](states-and-kill-switch.md#selling-by-hand-safely)).
+Should a fractional order still reach IBKR (a configuration with a finer
+increment), the adapter reads IBKR's error 10243 as that order's refusal:
+the order ends as refused (`invalid`) with IBKR's reason, the same as IBKR's
+code 201 rejection, so it neither stays working nor stops the adapter
+([IBKR adapter](ibkr-adapter.md), "Reports"). Not yet observed against
+IBKR: only a what-if order was checked, so the order of IBKR's messages
+for a placed fractional order is unconfirmed. The adapter takes the refusal
+and an Inactive or Cancelled status in either order only while IBKR has not
+shown the order (no openOrder yet); after IBKR has shown it, such a status
+before the refusal stops the adapter, fail closed, and you reconcile the
+order. Replacing a refused
+fractional order with the whole-share one is not built yet.
 
 Before starting the IRA, enable fractional trading for that account in IBKR
 (needed only at an increment below one share; the Traditional IRA's increment
