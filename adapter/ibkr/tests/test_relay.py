@@ -424,8 +424,8 @@ class RelayTests(unittest.TestCase):
     def test_buys_a_sell_released_on_a_day_with_no_session_releases_work_its_next_session(self):
         # A DAY order released for a day with no NYSE session (a holiday, a
         # weekend) works the next session, so a report on it dates its
-        # releases by that session (ADR 0026, amended 2026-12-05, note of
-        # 2026-12-11). Friday 2027-01-01 (New Year's Day), the month-end
+        # releases by that session (ADR 0026, amended 2026-12-05,
+        # release-dating note of 2026-12-11). Friday 2027-01-01 (New Year's Day), the month-end
         # close's morning delivery; Saturday 2026-11-21.
         for released_at, filled_at, session in (("2027-01-01T11:05:00Z", "2027-01-04T15:00:00Z", date(2027, 1, 4)),
                                                 ("2026-11-21T11:05:00Z", "2026-11-23T15:00:00Z", date(2026, 11, 23))):
