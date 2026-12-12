@@ -207,7 +207,7 @@ engine
 and follow [states-and-kill-switch](states-and-kill-switch.md), "Selling by hand
 safely". Stopping the engine alone is not enough: an order it has released
 waits in the adapter, and goes out once the Gateway is back the same day,
-before that session's close (after it the adapter retires the order: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept"). A
+more than 5 minutes before that session's close (from then on the adapter retires the order: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept"). A
 fresh run's adapter never sends an earlier run's order: it stops naming it,
 and you settle it with `relay.py resolve --run-ended` ([paper
 trading](paper-trading.md), "What can go wrong"); one the adapter refuses

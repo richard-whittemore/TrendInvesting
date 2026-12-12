@@ -1886,7 +1886,7 @@ out, to work the next session.
   between check and send, and both accounts release at about 06:05 New
   York, hours before any close.
 
-### Note (2026-12-11): an order report's releases are dated by the order it ends
+### Note (2026-12-11, release dating): an order report's releases are dated by the order it ends
 
 To "The residual" above, which left a wider gap than the seconds between
 check and send. The check judges the session an order is dated by, and an
@@ -1918,6 +1918,49 @@ morning releases are unchanged. The owner's `relay.py resolve --resend` of
 an order a report released needs the run's durable log (`--journal`) to
 date it the same way, and is refused without it. Nothing in the engine
 changes, and the target-weight rules version does not move.
+
+### Amendment (2026-12-10, owner decision): a 5-minute pre-close send margin
+
+To "The residual" above. The owner chose on 2026-12-10 a **pre-close send
+margin of 5 minutes**: a released order that reaches the IBKR adapter's
+sender within 5 minutes of its session's close (at or after 3:55 p.m. New
+York, 12:55 p.m. on an early close, from the same NYSE calendar) is retired
+as session over exactly as one after the close is: never handed to IBKR,
+and the engine told by the same journalled `execution.order.retired`,
+reason `session over`, retired by `adapter`, so the momentum rules end a
+rebalance's buying as they already do for a retired release. This closes
+the residual except for the seconds between check and hand-over, which now
+fall 5 minutes before the close rather than at it. The margin is a named
+constant of the sender (`adapter/ibkr/sender.py`, `PRE_CLOSE_MARGIN`,
+passed to `PaperSender`), not the adapter's configuration, because the
+close it is taken from is the shared calendar's, not a configured value.
+A day with no session keeps its behaviour, and Boost's and the IRA's
+morning releases (about 06:05 New York) are unaffected. Nothing in the
+engine changes, and the target-weight rules version does not move.
+
+### Note (2026-12-11, pre-close margin): the pre-close margin's reach and wording
+
+To the amendment of 2026-12-10 above, which is recorded after the release-dating
+note of 2026-12-11 although it is older. It also governs that note: where the note
+says an order reaching the sender "at or after that session's close" is
+retired, the cut-off is the close less the 5-minute margin. The same holds
+for the Momentum unfilled-sell amendment of 2026-12-05 below: where it says
+the buys are retired as session over "if the report came after the close",
+"after the close" there means at or after the close less the margin, so a
+session-over buy reached the sender within 5 minutes of its session's close
+or after it. That amendment's text is left as recorded. The margin is
+`PaperSender`'s default (`PRE_CLOSE_MARGIN`); the sender the adapter runs
+(`make_sender`) is built with that default and passes none of its own, and
+a margin that is not a positive whole number of seconds under an early
+close's regular hours (3 hours 30 minutes) is refused when the sender is
+built. "Closes the residual except for the seconds between check and
+hand-over" holds only while the hand-over follows the check within the
+margin and the server's clock is right: the sender reads the time once, at
+the check, from the machine's clock alone, so a hand-over delayed longer
+than the margin, or a clock slow by the margin or more, can still put an
+order at IBKR after the close (`docs/manual/order-lifecycle.md`, "An order
+IBKR can never accept"). No rule changes: the margin stays 5 minutes, and
+the target-weight rules version does not move.
 
 ## Amendment (2026-12-05, owner decision): a Momentum sell that ends unfilled pages once
 

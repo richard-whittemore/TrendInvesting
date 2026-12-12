@@ -3345,7 +3345,7 @@ def _order_session(envelope, released_session=None):
     report's event time is the adapter's receipt time, so a cancel at a
     session's close first received after midnight, at a weekend or on a
     holiday would otherwise date buys a day late, on stale limits (ADR
-    0026, amended 2026-12-05, note of 2026-12-11). With no released_session,
+    0026, amended 2026-12-05, release-dating note of 2026-12-11). With no released_session,
     or none known for that order, it has no session (fail closed: the
     sender never takes it). An order released for a day with no NYSE
     session (a holiday, a weekend: a morning delivery's) works the next

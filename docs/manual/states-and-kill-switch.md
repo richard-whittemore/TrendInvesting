@@ -156,7 +156,7 @@ can never turn the switch off.
 The kill switch stops new orders from this program. To cancel orders already
 at the broker, cancel them in IBKR's own app. Stopping the Gateway is not a
 cancel: it only delays an order the engine has released, which goes out once
-the Gateway is back the same day, before that session's close (after it the
+the Gateway is back the same day, more than 5 minutes before that session's close (from then on the
 adapter retires the order: [order lifecycle](order-lifecycle.md), "An order IBKR can never accept"). Nor does the switch stop the margin
 account's sale back to 98%: that sale goes through it, and while the switch
 is on, a Boost exit it refuses fires that sale. So before you sell by hand,
