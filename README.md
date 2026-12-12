@@ -61,7 +61,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain
   cash moves the engine did not make, and so do the interest and fees it
-  records. A bounded difference
+  records. It can also record dividends and withholding tax in a file of
+  their own, behind a switch that stays off until an engine that reads them
+  is installed. A bounded difference
   nothing explains makes the account Degraded: it stops buying until the
   owner reviews and clears it. A difference that cannot be checked or
   bounded halts it.

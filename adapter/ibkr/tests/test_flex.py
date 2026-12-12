@@ -1964,5 +1964,241 @@ class DeploymentTests(unittest.TestCase):
         self.assertRegex(example, r"(?m)^TI_IBKR_FLEX_TRADES_QUERY_ID=$")
 
 
+
+class DividendTests(ReadOnceHarness):
+    """The dividends file (ADR 0019, amended 2026-12-12): the reader's own dividend record, one per IBKR row, which
+    an engine upgrade maps to ADR 0024's dividend; written only with the dividends switch on. Every row is
+    synthetic."""
+
+    DIVIDEND_ROW = (b'        <CashTransaction accountId="DU0000001" currency="USD" type="Dividends" '
+                    b'dateTime="20270113" amount="12.34" transactionID="900000103" levelOfDetail="DETAIL" '
+                    b'symbol="SPY"/>\n')
+
+    @property
+    def dividends_file(self):
+        return self.dir / flex.DIVIDENDS_NAME
+
+    def dividends(self):
+        return [json.loads(line) for line in self.dividends_file.read_text().splitlines()]
+
+    def dividends_status(self):
+        return json.loads(Path(str(self.dividends_file) + flex.STATUS_SUFFIX).read_text())
+
+    def with_dividends(self, *rows):
+        """statement.xml with its one dividend row replaced by rows, each (ID, type, dateTime, amount, symbol)."""
+        xml = fixture("statement.xml")
+        assert self.DIVIDEND_ROW in xml
+        lines = b"".join('        <CashTransaction accountId="DU0000001" currency="USD" type="{}" dateTime="{}" '
+                         'amount="{}" transactionID="{}" levelOfDetail="DETAIL" symbol="{}"/>\n'.format(
+                             ibkr_type, when, amount, ident, symbol).encode()
+                         for ident, ibkr_type, when, amount, symbol in rows)
+        return xml.replace(self.DIVIDEND_ROW, lines)
+
+    def read_dividends(self, statement, on=True):
+        return flex.read_once(TOKEN, QUERY, ACCOUNT, str(self.log), str(self.ledger),
+                              get=FakeFlex(statements=(statement,)), sleep=lambda s: None,
+                              now=lambda: datetime(2027, 1, 16, 2, 30, tzinfo=timezone.utc), err=self.out,
+                              dividends=on)
+
+    @staticmethod
+    def latest_total(records):
+        """The sum of each posting's latest value: a restatement replaces the value before it."""
+        latest = {}
+        for record in records:
+            latest[record["payload"]["transaction_id"]] = Decimal(repr(record["payload"]["cash_amount"]))
+        return sum(latest.values(), Decimal(0))
+
+    def test_a_dividend_and_its_withholding_explain_exactly_the_net_cash_change(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"),
+            ("900000302", "Withholding Tax", "20270113", "-15.00", "SPY"))), self.out.getvalue())
+        self.assertEqual(self.dividends(), [
+            {"id": "ibkr-flex:900000301", "type": "ibkr-flex.dividend", "schema_version": 1,
+             "event_time": "2027-01-13T05:00:00Z", "source": "ibkr-flex",
+             "payload": {"kind": "dividend", "posting": "dividend", "symbol": "SPY",
+                         "effective_at": "2027-01-13T05:00:00Z", "cash_amount": 100.0, "currency": "USD",
+                         "transaction_id": "900000301"}},
+            {"id": "ibkr-flex:900000302", "type": "ibkr-flex.dividend", "schema_version": 1,
+             "event_time": "2027-01-13T05:00:00Z", "source": "ibkr-flex",
+             "payload": {"kind": "dividend", "posting": "withholding-tax", "symbol": "SPY",
+                         "effective_at": "2027-01-13T05:00:00Z", "cash_amount": -15.0, "currency": "USD",
+                         "transaction_id": "900000302"}},
+        ])
+        self.assertEqual(self.latest_total(self.dividends()), Decimal("85.00"),
+                         "the two records together are the net cash the dividend moved")
+        self.assertEqual(self.dividends_status()["state"], "read")
+        self.assertEqual(self.dividends_status()["dividends_written"], 2)
+
+    def test_re_reading_the_same_statement_records_nothing_new(self):
+        statement = self.with_dividends(("900000301", "Dividends", "20270113", "100.00", "SPY"),
+                                        ("900000302", "Withholding Tax", "20270113", "-15.00", "SPY"))
+        self.assertTrue(self.read_dividends(statement))
+        first = self.dividends_file.read_bytes()
+        self.assertTrue(self.read_dividends(statement))
+        self.assertEqual(self.dividends_file.read_bytes(), first)
+        self.assertEqual(self.dividends_status()["dividends_written"], 0)
+
+    def test_a_reversal_restates_and_nets_to_zero(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "0", "SPY"))), self.out.getvalue())
+        records = self.dividends()
+        self.assertEqual([r["id"] for r in records], ["ibkr-flex:900000301", "ibkr-flex:900000301:restated:1"])
+        self.assertEqual(records[0]["payload"]["cash_amount"], 100.0, "the first record is never changed")
+        self.assertEqual(records[1]["payload"]["cash_amount"], 0.0)
+        self.assertTrue(records[1]["note"].startswith(flex.RESTATED_NOTE))
+        self.assertEqual(self.latest_total(records), Decimal(0))
+        self.assertEqual(self.dividends_status()["restated"], 1)
+        self.assertIn("900000301", self.out.getvalue())
+
+    def test_a_reversal_ibkr_posts_as_a_row_of_its_own_nets_to_zero(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"),
+            ("900000303", "Dividends", "20270114", "-100.00", "SPY"))))
+        self.assertEqual(len(self.dividends()), 2)
+        self.assertEqual(self.latest_total(self.dividends()), Decimal(0))
+
+    def test_a_dividend_on_a_symbol_not_held_is_recorded_and_named(self):
+        # The first run's starting book holds nothing (ReadOnceHarness.chain), so no symbol is held.
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000304", "Payment In Lieu Of Dividends", "20270113", "7.50", "XYZQ"))))
+        self.assertEqual([r["payload"]["symbol"] for r in self.dividends()], ["XYZQ"])
+        self.assertIn("XYZQ", self.out.getvalue())
+
+    def test_a_dividend_before_the_first_runs_approval_day_is_not_written(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000306", "Dividends", "20270111", "5.00", "SPY"),
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
+        self.assertEqual([r["id"] for r in self.dividends()], ["ibkr-flex:900000301"])
+
+    def test_with_the_switch_off_nothing_is_written_and_the_engines_inputs_are_byte_identical(self):
+        statement = self.with_dividends(("900000301", "Dividends", "20270113", "100.00", "SPY"),
+                                        ("900000302", "Withholding Tax", "20270113", "-15.00", "SPY"))
+
+        engines = {p.name for p in self.dir.iterdir()}  # the first run's own files, before any reading
+
+        def files():
+            return {p.name: p.read_bytes() for p in self.dir.iterdir() if p.name not in engines}
+
+        def clear():
+            for p in self.dir.iterdir():
+                if p.name not in engines:
+                    p.unlink()
+
+        self.assertTrue(self.read_dividends(statement, on=False))
+        off = files()
+        self.assertFalse(any(name.startswith(flex.DIVIDENDS_NAME) for name in off), "no dividends file, no status")
+        # The same statement with no dividend row at all: the reader's files before dividends were recorded.
+        clear()
+        self.assertTrue(self.read_dividends(self.with_dividends(), on=False))
+        without = files()
+        clear()
+        self.assertTrue(self.read_dividends(statement, on=True))
+        on = files()
+        self.assertEqual({n: on[n] for n in off}, off,
+                         "switching dividends on changes no byte of a file the installed engine reads")
+        self.assertEqual(set(on) - set(off), {flex.DIVIDENDS_NAME, flex.DIVIDENDS_NAME + flex.STATUS_SUFFIX,
+                                              flex.DIVIDENDS_NAME + flex.COVERAGE_SUFFIX})
+        self.assertEqual(set(without), set(off))
+        for name in set(off) - {"cash-movements.jsonl" + flex.STATUS_SUFFIX}:
+            self.assertEqual(off[name], without[name], name)
+
+    def test_a_first_dividends_reading_that_starts_after_the_approval_day_is_a_coverage_gap(self):
+        # The cash ledger read the approval day before the switch was on; the dividends file keeps its own period.
+        self.assertTrue(self.read_dividends(self.with_dividends(), on=False))
+        late = self.with_dividends(("900000301", "Dividends", "20270114", "100.00", "SPY")).replace(
+            b'fromDate="20270112"', b'fromDate="20270113"')
+        self.assertFalse(self.read_dividends(late))
+        self.assertEqual(self.dividends_status()["state"], "coverage-gap")
+        self.assertFalse(self.dividends_file.exists())
+        self.assertEqual(self.status()["state"], "read", "the transfers are still recorded")
+
+    def test_the_dividends_status_names_its_period(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
+        self.assertEqual(self.dividends_status()["period"], ["20270112", "20270115"])
+        self.assertEqual(self.dividends_status()["covered_to"], "20270114")
+
+    def test_re_reading_after_restatements_writes_nothing_and_numbers_the_next(self):
+        for amount in ("100.00", "0", "0"):
+            self.assertTrue(self.read_dividends(self.with_dividends(
+                ("900000301", "Dividends", "20270113", amount, "SPY"))), self.out.getvalue())
+        self.assertEqual(len(self.dividends()), 2, "an unchanged re-read after a restatement writes nothing")
+        self.assertEqual(self.dividends_status()["state"], "read")
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "40.00", "SPY"))), self.out.getvalue())
+        self.assertEqual([r["id"] for r in self.dividends()], [
+            "ibkr-flex:900000301", "ibkr-flex:900000301:restated:1", "ibkr-flex:900000301:restated:2"])
+
+    def test_a_damaged_dividends_file_sets_the_dividends_aside_alone(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
+        first = json.loads(self.dividends_file.read_text().splitlines()[0])
+        oversized = dict(first, id="ibkr-flex:900000399",
+                         payload=dict(first["payload"], transaction_id="900000399", cash_amount=10 ** 400))
+        for damage in (b'{"id": "torn', b'{"id": "foreign"}\n', (json.dumps(oversized) + "\n").encode()):
+            with self.subTest(damage=damage):
+                kept = self.dividends_file.read_bytes()
+                self.dividends_file.write_bytes(kept + damage)
+                self.assertFalse(self.read_dividends(self.with_dividends(
+                    ("900000302", "Withholding Tax", "20270113", "-15.00", "SPY"))))
+                self.assertEqual(self.dividends_status()["state"], "set-aside")
+                self.assertEqual(self.dividends_file.read_bytes(), kept + damage, "never appended to")
+                self.assertEqual(self.status()["state"], "read")
+                costs_status = Path(str(self.dir / "costs.jsonl") + flex.STATUS_SUFFIX)
+                self.assertEqual(json.loads(costs_status.read_text())["state"], "read")
+                self.dividends_file.write_bytes(kept)
+
+    def test_with_the_cash_reading_refused_the_dividends_are_set_aside_with_it(self):
+        self.assertFalse(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY")).replace(
+                b'accountId="DU0000001"', b'accountId="DU0000999"')))
+        self.assertNotEqual(self.status()["state"], "read")
+        self.assertEqual(self.dividends_status()["state"], "set-aside")
+        self.assertFalse(self.dividends_file.exists())
+
+    def test_a_withholding_without_a_symbol_is_named_unattributed_and_the_rest_written(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"),
+            ("900000305", "Withholding Tax", "20270113", "-0.40", ""))), self.out.getvalue())
+        self.assertEqual([r["id"] for r in self.dividends()], ["ibkr-flex:900000301"])
+        self.assertEqual(self.dividends_status()["state"], "read")
+        self.assertEqual(self.dividends_status()["unattributed"], ["900000305"])
+        self.assertIn("900000305", self.out.getvalue())
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"),
+            ("900000305", "Withholding Tax", "20270113", "-0.40", ""))))
+        self.assertEqual(len(self.dividends()), 1, "never written on a later reading either")
+
+    def test_a_dividend_without_a_symbol_sets_the_dividends_aside_and_keeps_their_period(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
+        kept = self.dividends_file.read_bytes()
+        coverage = Path(str(self.dividends_file) + flex.COVERAGE_SUFFIX)
+        covered = coverage.read_bytes()
+        for kind in ("Dividends", "Payment In Lieu Of Dividends"):
+            with self.subTest(kind=kind):
+                self.assertFalse(self.read_dividends(self.with_dividends(
+                    ("900000301", "Dividends", "20270113", "100.00", "SPY"),
+                    ("900000307", kind, "20270114", "12.00", ""))), self.out.getvalue())
+                self.assertEqual(self.dividends_status()["state"], "set-aside")
+                self.assertIn("900000307", self.dividends_status()["reason"])
+                self.assertEqual(self.dividends_file.read_bytes(), kept, "nothing written")
+                self.assertEqual(coverage.read_bytes(), covered, "the dividends period does not advance")
+                self.assertEqual(self.status()["state"], "read", "the transfers are still recorded")
+
+    def test_the_cli_switch_is_off_unless_asked_for(self):
+        from cli import _parser as parser
+        args = parser().parse_args(["flex", "--ledger", "x"])
+        self.assertFalse(args.dividends)
+        self.assertTrue(parser().parse_args(["flex", "--ledger", "x", "--dividends"]).dividends)
+
+    def test_the_servers_unit_keeps_the_switch_off_until_an_engine_reads_the_file(self):
+        unit = (repo / "deploy" / "systemd" / "ti-flex@.service").read_text()
+        self.assertIn(" flex ", unit)
+        self.assertNotIn("--dividends", unit, "ADR 0019, amended 2026-12-12: off until the engine reads the file")
+
+
 if __name__ == "__main__":
     unittest.main()

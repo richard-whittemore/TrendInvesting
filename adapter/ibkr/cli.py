@@ -158,6 +158,10 @@ def _parser():
     reader.add_argument("--ledger", required=True, metavar="FILE",
                         help="the instance's cash-movement ledger, one record a line; its status file is beside it "
                              "(on the server: /var/lib/trend-investing/flex/<instance>/cash-movements.jsonl)")
+    reader.add_argument("--dividends", action="store_true",
+                        help="also record each dividend and withholding-tax row in the dividends file beside the "
+                             "ledger (dividends.jsonl). Off by default, and kept off until an engine that reads the "
+                             "file is installed (docs/manual/reconciliation.md; ADR 0019, amended 2026-12-12)")
     reader.add_argument("--resolve", action="append", metavar="TRANSACTION_ID=DECISION",
                         help="record the owner's decision on a transfer IBKR dates by day alone on the day of a "
                              "first-run approval given after that session's close: in-first-book (the starting book "
