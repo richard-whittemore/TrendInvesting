@@ -874,8 +874,9 @@ repository, a chat or a ticket (`docs/live-trading/lessons-2026-10.md` L12).
 
 ### I-1. Name the account and your birth month in the IRA's configuration
 
-Enable **fractional trading** on the IRA account in IBKR and keep **dividend
-reinvestment (DRIP) off**. The owner selected D7-F (ADR 0026):
+Enable **fractional trading** on the IRA account in IBKR (needed only at an
+increment below one share; the Traditional IRA's increment of one share
+sends whole shares) and keep **dividend reinvestment (DRIP) off**. The owner selected D7-F (ADR 0026):
 `execution.share_quantity` must be `"fractional"` and
 `execution.fractional_increment` must be `"1"`: IBKR refuses fractional
 stock orders over the API (error 10243), so the owner set the IRA's

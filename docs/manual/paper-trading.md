@@ -688,7 +688,9 @@ order. Still to come, and not needed for it:
   adapter placed (error 321 and the other placement codes) recorded as
   `invalid` with IBKR's reason, and the same codes on anything else not;
   IBKR's fractional-size refusal (error 10243) recorded as `invalid` before
-  or after IBKR showed the order.
+  or after IBKR showed the order, and before or after an Inactive or
+  Cancelled status of it, once; an Inactive no refusal names still stops
+  the adapter.
 - `adapter/ibkr/tests/test_sender.py`: a link down or not yet matched is
   reported as such, before the sending switch is asked.
 - `adapter/ibkr/tests/test_engine_log.py`: the run's identity and the

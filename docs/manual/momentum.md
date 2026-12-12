@@ -274,8 +274,9 @@ fractional quantities for both phases. It divides each trade value by the
 reference price and rounds down to `fractional_increment` (the engine's
 default is `"0.0001"` share; the Traditional IRA ships `"1"`), then rounds to that increment again if cash scales the
 buys. A costly share does not cause the D7-L minimum-lot substitution.
-For example, an order for 7.25 shares filled by 3.5 leaves exactly 3.75
-outstanding. The journal records these as integer ten-thousandths with
+For example, at an increment below one share (not the Traditional IRA's;
+IBKR refuses such orders over the API, below), an order for 7.25 shares
+filled by 3.5 would leave exactly 3.75 outstanding. The journal records these as integer ten-thousandths with
 `quantity_scale: 10000`; the incomplete-sell page shows decimal shares.
 The adapter reads IBKR quantities as exact decimals, refuses more than four
 decimal places, and journals the scale with the integer units. The reporter,
@@ -301,7 +302,10 @@ Should a fractional order still reach IBKR (a configuration with a finer
 increment), the adapter reads IBKR's error 10243 as that order's refusal:
 the order ends as refused (`invalid`) with IBKR's reason, the same as IBKR's
 code 201 rejection, so it neither stays working nor stops the adapter
-([IBKR adapter](ibkr-adapter.md), "Reports"). Replacing a refused
+([IBKR adapter](ibkr-adapter.md), "Reports"). Not yet observed against
+IBKR: only a what-if order was checked, so the order of IBKR's messages
+for a placed fractional order is unconfirmed; the adapter takes the refusal
+and an Inactive or Cancelled status in either order. Replacing a refused
 fractional order with the whole-share one is not built yet.
 
 Before starting the IRA, enable fractional trading for that account in IBKR

@@ -45,6 +45,12 @@ STATUS_LIFECYCLE = {
     "Filled": None,
 }
 INACTIVE = "Inactive"
+# IBKR's statuses that end an order IBKR has rejected (REJECTION_CODES or
+# PLACEMENT_REJECTION_CODES): each is that same refusal, `invalid` with
+# IBKR's code and message, so the order ends as refused once whichever
+# arrives first. A Cancelled or Inactive of an order with no rejection is
+# classified as STATUS_LIFECYCLE says, or fails closed.
+ENDED_BY_REJECTION = frozenset({INACTIVE, "Cancelled", "ApiCancelled"})
 # IBKR's statuses of an order no longer working: an open-order list may
 # still show it, but the account's records list no such order.
 FINISHED = frozenset({"Cancelled", "ApiCancelled", "Filled"})
@@ -52,8 +58,11 @@ FINISHED = frozenset({"Cancelled", "ApiCancelled", "Filled"})
 # "Order rejected - reason: ...", and 10243 "Fractional-sized order cannot
 # be placed via API", IBKR's refusal of a fractional stock quantity (ADR
 # 0026, amendment of 2026-11-29). Either is read even after IBKR has shown
-# the order, so the Inactive status that follows ends it as refused rather
-# than stopping the adapter, and the order is never left working.
+# the order, and an Inactive or Cancelled status of the order, before or
+# after the refusal, ends it as refused rather than stopping the adapter
+# (ENDED_BY_REJECTION); the order is never left working. IBKR's callback
+# order for 10243 on a placed order is not yet observed: only a what-if
+# order was checked.
 REJECTION_CODES = frozenset({201, 10243})
 # IBKR message codes that refuse a newly placed order before it works, but
 # that IBKR also uses for other requests ("Message Codes" in IBKR's TWS API
@@ -364,11 +373,11 @@ class OrderTracker:
     def _status(self, key, order_id, status, filled, remaining, avg_fill_price, perm_id,
                 parent_id, last_fill_price, client_id, why_held, mkt_cap_price):
         code = reason = None
-        if status in STATUS_LIFECYCLE:
-            lifecycle = STATUS_LIFECYCLE[status]
-        elif status == INACTIVE and key in self._rejections:
+        if status in ENDED_BY_REJECTION and key in self._rejections:
             lifecycle = "invalid"
             code, reason = self._rejections[key]
+        elif status in STATUS_LIFECYCLE:
+            lifecycle = STATUS_LIFECYCLE[status]
         else:
             raise UnrecognisedOrderReport(
                 "order {} of client {} reported status {!r}".format(order_id, client_id, status))
@@ -390,11 +399,12 @@ class OrderTracker:
             return
         if code in PLACEMENT_REJECTION_CODES and (key not in self._placed or self._shown(key)):
             return
+        # IBKR's rejection is remembered first, even if sink fails below: it
+        # is what classifies an Inactive or Cancelled status of the order,
+        # whether that status came after it or is held from before it.
+        self._rejections[key] = (code, message)
         # Statuses held before the rejection arrived precede it.
         self._release(key)
-        # IBKR's rejection is remembered even if sink fails below: it is what
-        # classifies the Inactive status that follows it.
-        self._rejections[key] = (code, message)
         previous = self._last.get(key)
         self._emit(key, OrderStatusReport(
             client_id=self.client_id, broker_order_id=req_id,
