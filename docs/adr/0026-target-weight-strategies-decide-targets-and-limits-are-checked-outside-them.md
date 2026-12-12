@@ -1943,7 +1943,12 @@ engine changes, and the target-weight rules version does not move.
 To the amendment of 2026-12-10 above, which is recorded after the release-dating
 note of 2026-12-11 although it is older. It also governs that note: where the note
 says an order reaching the sender "at or after that session's close" is
-retired, the cut-off is the close less the 5-minute margin. The margin is
+retired, the cut-off is the close less the 5-minute margin. The same holds
+for the Momentum unfilled-sell amendment of 2026-12-05 below: where it says
+the buys are retired as session over "if the report came after the close",
+"after the close" there means at or after the close less the margin, so a
+session-over buy reached the sender within 5 minutes of its session's close
+or after it. That amendment's text is left as recorded. The margin is
 `PaperSender`'s default (`PRE_CLOSE_MARGIN`); the sender the adapter runs
 (`make_sender`) is built with that default and passes none of its own, and
 a margin that is not a positive whole number of seconds under an early

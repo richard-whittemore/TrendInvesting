@@ -324,7 +324,7 @@ func TestTheLastSellCancelledThenItsBuysRetiredSaysNothingWasBought(t *testing.T
 		t.Fatalf("pages = %+v, want one", got)
 	}
 	planned := got[0].Body
-	for _, want := range []string{"the buys are planned now", "if this report reached the engine after the session's close they are retired as session over, never sent"} {
+	for _, want := range []string{"the buys are planned now", "if this report reached the engine within 5 minutes of the session's close or after it they are retired as session over, never sent"} {
 		if !strings.Contains(planned, want) {
 			t.Errorf("before any buy outcome the page does not say %q:\n%s", want, planned)
 		}
@@ -343,7 +343,7 @@ func TestTheLastSellCancelledThenItsBuysRetiredSaysNothingWasBought(t *testing.T
 		t.Fatalf("pages = %+v, want only the sell's page (a retired buy is not a sell)", got)
 	}
 	body := got[0].Body
-	if !strings.Contains(body, "retired as session over (they reached the sender at or after their session's close), never sent") || !strings.Contains(body, "holds that cash until the next month-end") {
+	if !strings.Contains(body, "retired as session over (they reached the sender within 5 minutes of their session's close or after it), never sent") || !strings.Contains(body, "holds that cash until the next month-end") {
 		t.Errorf("retired buys: the page does not say nothing was bought:\n%s", body)
 	}
 	if strings.Contains(body, "went ahead") || strings.Contains(body, "planned now") {
@@ -371,7 +371,7 @@ func TestTheLastSellCancelledThenItsBuysSentSaysTheBuyPhaseWentAhead(t *testing.
 		"filled": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.sellFill(1, b, "f-buy", 10) },
 			want: "the buy phase went ahead on the cash available", notWant: "retired"},
 		"one sent, one retired": {sent: func(r *logRun, b event.OrderReleasedPayload) { r.acknowledge(b, at.Add(2*time.Minute)) }, retire: true,
-			want: "went ahead on the cash available, which lacks this sale's unsold proceeds, but 1 of its buys were retired as session over (they reached the sender at or after their session's close), never sent", notWant: "planned now"},
+			want: "went ahead on the cash available, which lacks this sale's unsold proceeds, but 1 of its buys were retired as session over (they reached the sender within 5 minutes of their session's close or after it), never sent", notWant: "planned now"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
