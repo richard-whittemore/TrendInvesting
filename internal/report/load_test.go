@@ -181,3 +181,27 @@ func TestLoadEntriesWithRecoveryReadsAnEndOfRunJournal(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadEntriesWithRecoveryFromIsTheSameRead pins that reading a file as a
+// stream gives what reading its bytes gives, for a durable log, a journal and
+// a log whose records name another run alike.
+func TestLoadEntriesWithRecoveryFromIsTheSameRead(t *testing.T) {
+	mixed := buildDay(t)
+	mixed[3].ConfigurationHash = "another"
+	for name, raw := range map[string][]byte{
+		"durable log": logBytes(t, buildDay(t), false),
+		"journal":     journalBytes(t, buildDay(t)),
+		"mixed runs":  logBytes(t, mixed, false),
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantHeader, wantEntries, wantRecovery, wantErr := report.LoadEntriesWithRecovery(raw)
+			header, entries, recovery, err := report.LoadEntriesWithRecoveryFrom(bytes.NewReader(raw))
+			if (err == nil) != (wantErr == nil) || (err != nil && err.Error() != wantErr.Error()) {
+				t.Fatalf("error %v, want %v", err, wantErr)
+			}
+			if !reflect.DeepEqual(header, wantHeader) || !reflect.DeepEqual(entries, wantEntries) || !reflect.DeepEqual(recovery, wantRecovery) {
+				t.Fatal("the stream's read differs from the bytes' read")
+			}
+		})
+	}
+}

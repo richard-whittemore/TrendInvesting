@@ -735,12 +735,19 @@ var journalReader = readJournal
 // broken chain of them refuses nothing: it is one more alert, delivered once
 // (ADR 0019, "Alerting"). instance comes from -account, never from the
 // journal's broker account ID.
+//
+// The file is read as a stream and a durable log is recovered once, for its
+// records and for the chain of runs alike, so a firing's memory follows the
+// records kept and never holds the whole log beside them (manual, "The
+// reporter's memory"): on a 2 GB server a long run's log held whole, and
+// recovered twice, is what got the reporter killed.
 func readJournal(path, instance string, now time.Time, ackWithin time.Duration, seen map[string]bool) (history report.History, envelopes []event.Envelope, account string, alerts []report.Alert, err error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal: %w", err)
 	}
-	_, entries, err := report.LoadEntries(raw)
+	defer func() { _ = f.Close() }()
+	_, entries, recovery, err := report.LoadEntriesWithRecoveryFrom(f)
 	if err != nil {
 		return report.History{}, nil, "", nil, err
 	}
@@ -765,7 +772,7 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 	alerts = append(alerts, report.SellEndedAlerts(instance, entries, strategy)...)
 	alerts = append(alerts, report.UnacknowledgedAlerts(orders, now, ackWithin, func(key string) bool { return deliveredAnywhere(seen, key) })...)
 	var notice *report.Alert
-	history, notice = reporterHistory(path, raw, account, now)
+	history, notice = reporterHistory(path, recovery, account, now)
 	if notice != nil {
 		alerts = append(alerts, *notice)
 	}
@@ -829,19 +836,39 @@ func forget(prefix string, seen map[string]bool, sent map[string]time.Time, repe
 	}
 }
 
-// recoverLogFile recovers the durable log at path.
+// recoverLogFile recovers the durable log at path, read as a stream so an
+// earlier run's log is never held whole beside its records. The reason a
+// file cannot be read reaches the alert channels, which are not told the
+// host's paths, so a path error is reduced to its cause, whether opening or
+// reading failed.
 func recoverLogFile(path string) (journal.Recovery, error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
-		// The reason reaches the alert channels, which are not told the
-		// host's paths.
-		var pathErr *fs.PathError
-		if errors.As(err, &pathErr) {
-			err = pathErr.Err
-		}
-		return journal.Recovery{}, err
+		return journal.Recovery{}, withoutPath(err)
 	}
-	return journal.RecoverLog(bytes.NewReader(raw))
+	defer func() { _ = f.Close() }()
+	return journal.RecoverLog(pathlessReader{f})
+}
+
+// withoutPath is err reduced to its cause when it is a path error.
+func withoutPath(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	return err
+}
+
+// pathlessReader reads a file, reducing a read's path error to its cause
+// (withoutPath).
+type pathlessReader struct{ r io.Reader }
+
+func (p pathlessReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = withoutPath(err)
+	}
+	return n, err
 }
 
 // deliveredAnywhere reports whether any channel took the alert keyed key, so
