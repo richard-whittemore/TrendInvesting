@@ -1982,8 +1982,8 @@ an order the venue has not acknowledged in time. The check's age is read
 again at the hand-over, after the relay's "about to send" mark, with a
 60-second allowance: a hand-over stalled past it hands nothing to IB
 Gateway and stops the adapter for a person, recorded as not handed over;
-the same stop applies at the hand-over when the wall-clock age is outside 0
-to 60 seconds.
+the same stop applies at the hand-over when the wall-clock age is negative
+(a wall clock set back since the answer) or past the same 2 minutes.
 So the check-to-send gap is at most 2 minutes, inside the 5-minute margin. It does not correct the
 cut-off for a clock within the tolerance: a clock slow by up to 5 minutes
 still passes and still eats into the margin

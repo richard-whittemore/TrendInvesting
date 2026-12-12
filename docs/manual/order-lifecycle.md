@@ -148,8 +148,9 @@ logged each time it is held, and pages once, as any order the venue has not
 acknowledged in time. So a server clock wrong by more than 5 minutes, or a
 link whose answers have stopped, sends nothing. The check is timed again at
 the hand-over, after the "about to send" mark: if it is by then more than 2
-minutes old (60 seconds plus a 60-second allowance for the hand-over), or
-the wall clock has moved as above, nothing goes to IBKR and the adapter
+minutes old (60 seconds plus a 60-second allowance for the hand-over), by
+the monotonic clock or by the wall clock (a wall clock set back since the
+answer counts as too old), nothing goes to IBKR and the adapter
 stops for a person, who settles the order with `relay.py resolve` as for a
 socket closed before the order was placed ([redelivery](redelivery.md)).
 What is still not covered: a clock wrong by less than 5 minutes passes and
