@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1159,5 +1160,86 @@ func TestTheRegistryRootThisCommandCreatedIsFlushedWhereItsNameLives(t *testing.
 	found := runsUnder(t, root, fixtureConfiguration(t))
 	if len(found) != 1 {
 		t.Fatalf("the registry holds %d runs, want the entry the link installed", len(found))
+	}
+}
+
+// TestARecordedJournalPathNamesWhereTheJournalLanded: a ".." after a
+// symbolic link climbs from the link's target, so link/../run.journal lands
+// in the target's parent (ADR 0018). Cleaning the path lexically would name
+// the link's parent instead, so the registry entry would anchor a location
+// that holds no journal; the recorded path must resolve, from the registry
+// root, to the journal this run installed.
+func TestARecordedJournalPathNamesWhereTheJournalLanded(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links differ on Windows")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "runs")
+	nested := filepath.Join(dir, "other", "nested")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatalf("make the link's target: %v", err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(nested, link); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	sep := string(filepath.Separator)
+	journalPath := link + sep + ".." + sep + "run.journal"
+
+	header := journal.NewHeader("sha256:abc", "turtle-baseline/1.1.0+test", time.Unix(0, 0).UTC(), time.Unix(0, 0).UTC())
+	entries := []journal.Entry{{Kind: journal.KindInput, Envelope: validEnvelopeForWrite()}}
+	if _, err := writeJournal(journalPath, header, entries); err != nil {
+		t.Fatalf("writeJournal(%s) = %v", journalPath, err)
+	}
+
+	artefacts, err := anchorJournal(root, journalPath)
+	if err != nil {
+		t.Fatalf("anchorJournal(%s, %s) = %v", root, journalPath, err)
+	}
+	if filepath.IsAbs(artefacts.JournalPath) {
+		t.Fatalf("recorded journal path = %q, want one relative to the registry root", artefacts.JournalPath)
+	}
+	recorded := filepath.Join(root, filepath.FromSlash(artefacts.JournalPath))
+	landed, err := os.Stat(filepath.Join(dir, "other", "run.journal"))
+	if err != nil {
+		t.Fatalf("the journal is not in the link target's parent: %v", err)
+	}
+	named, err := os.Stat(recorded)
+	if err != nil || !os.SameFile(named, landed) {
+		t.Fatalf("the recorded path %q resolves to %q (%v), want the journal that landed in %s", artefacts.JournalPath, recorded, err, filepath.Join(dir, "other"))
+	}
+}
+
+// TestLandedAtClimbsFromALinksTarget: a ".." after a symbolic link climbs
+// from the link's target, relative targets included (ADR 0018); a path
+// with no such ".." comes back cleaned and nothing more; and a cycle of
+// links is reported rather than followed forever.
+func TestLandedAtClimbsFromALinksTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links differ on Windows")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "a", "b", "c"), 0o700); err != nil {
+		t.Fatalf("make the tree: %v", err)
+	}
+	if err := os.Symlink(filepath.Join("a", "b", "c"), filepath.Join(dir, "rel")); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	if err := os.Symlink("loop", filepath.Join(dir, "loop")); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	sep := string(filepath.Separator)
+	for _, tc := range []struct{ path, want string }{
+		{dir + sep + "rel" + sep + ".." + sep + "x", filepath.Join(dir, "a", "b", "x")},
+		{dir + sep + "rel" + sep + "y", filepath.Join(dir, "rel", "y")},
+		{dir + sep + "a" + sep + "." + sep + "b" + sep + ".." + sep + "z", filepath.Join(dir, "a", "z")},
+	} {
+		got, err := landedAt(tc.path)
+		if err != nil || got != tc.want {
+			t.Errorf("landedAt(%s) = (%s, %v), want %s", tc.path, got, err, tc.want)
+		}
+	}
+	if got, err := landedAt(dir + sep + "loop" + sep + ".." + sep + "x"); err == nil {
+		t.Errorf("landedAt through a cycle of links = %s, want an error", got)
 	}
 }

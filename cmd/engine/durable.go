@@ -29,7 +29,7 @@ func createLogFile(path string) (*os.File, error) {
 		}
 		return nil, fmt.Errorf("engine: create the durable log: %w", err)
 	}
-	dir, _ := splitAsSpelled(path)
+	dir, _ := journal.SplitAsSpelled(path)
 	if err := syncDir(dir); err != nil {
 		_ = file.Close()
 		return nil, fmt.Errorf("engine: flush the durable log's directory %s: %w", dir, err)

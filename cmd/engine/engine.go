@@ -91,7 +91,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -659,25 +658,14 @@ func checkJournalPathFree(path string) error {
 // cannot be examined cannot hold the file either path names, so the paths
 // are then treated as distinct and creating the file reports the error.
 func samePath(a, b string) bool {
-	dirA, nameA := splitAsSpelled(a)
-	dirB, nameB := splitAsSpelled(b)
+	dirA, nameA := journal.SplitAsSpelled(a)
+	dirB, nameB := journal.SplitAsSpelled(b)
 	if !strings.EqualFold(nameA, nameB) {
 		return false
 	}
 	infoA, errA := os.Stat(dirA)
 	infoB, errB := os.Stat(dirB)
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
-}
-
-// splitAsSpelled splits path after its last separator. filepath.Split,
-// unlike filepath.Dir, does not clean, so the directory keeps every
-// component the file system must resolve.
-func splitAsSpelled(path string) (dir, name string) {
-	dir, name = filepath.Split(path)
-	if dir == "" {
-		dir = "."
-	}
-	return dir, name
 }
 
 func journalExistsError(path string) error {
@@ -690,8 +678,14 @@ func journalExistsError(path string) error {
 // hard-linked into place, so an interrupted write can never leave a partial
 // file that reads like a complete journal and a concurrent writer can never
 // replace one that already arrived. There is deliberately no overwrite path.
+//
+// Both the temporary file's directory and the flushed one are the path's
+// directory as spelled (journal.SplitAsSpelled), never filepath.Dir's
+// cleaned one: through a symbolic link followed by "..", cleaning names a
+// different directory from the one that holds the journal (ADR 0018).
 func writeJournal(path string, header journal.Header, entries []journal.Entry) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".journal-*.partial")
+	directory, _ := journal.SplitAsSpelled(path)
+	file, err := os.CreateTemp(directory, ".journal-*.partial")
 	if err != nil {
 		return fmt.Errorf("engine: create the journal: %w", err)
 	}
@@ -718,7 +712,6 @@ func writeJournal(path string, header journal.Header, entries []journal.Entry) e
 		}
 		return fmt.Errorf("engine: install the journal at %s: %w", path, err)
 	}
-	directory := filepath.Dir(path)
 	if err := syncDir(directory); err != nil {
 		return fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; committing the journal to git is what makes the record durable (ADR 0017): %w", path, directory, err)
 	}

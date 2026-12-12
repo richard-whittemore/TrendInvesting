@@ -378,10 +378,41 @@ func registerRun(opts options, cfg event.ConfigurationPayload, strategyVersion s
 // moment the repository was cloned. A journal and a registry root that cannot
 // be expressed relative to one another — one absolute and one relative, or
 // two volumes — are refused rather than recorded as an absolute path.
+//
+// The path recorded names where the journal actually landed. filepath.Rel
+// cleans lexically, and cleaning resolves "link/.." to the link's parent
+// while the file system climbs from the link's target (ADR 0018), so every
+// ".." in the journal's path that follows a symbolic link is first resolved
+// as the file system resolves it (landedAt). The registry root is left
+// lexical, because that is how the recorded path is read back: joined onto
+// the root as given.
 func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
-	relative, err := filepath.Rel(root, journalPath)
+	unexpressible := func(err error) error {
+		return fmt.Errorf("backtest: journal %s cannot be recorded relative to registry %s, so it would only mean anything on this machine; give both as absolute paths or both as paths relative to the same directory: %w", journalPath, root, err)
+	}
+	if filepath.IsAbs(root) != filepath.IsAbs(journalPath) {
+		return registry.Artefacts{}, unexpressible(errors.New("one path is absolute and the other relative"))
+	}
+	absoluteRoot, err := filepath.Abs(root)
 	if err != nil {
-		return registry.Artefacts{}, fmt.Errorf("backtest: journal %s cannot be recorded relative to registry %s, so it would only mean anything on this machine; give both as absolute paths or both as paths relative to the same directory: %w", journalPath, root, err)
+		return registry.Artefacts{}, unexpressible(err)
+	}
+	absoluteJournal := journalPath
+	if !filepath.IsAbs(absoluteJournal) {
+		working, err := os.Getwd()
+		if err != nil {
+			return registry.Artefacts{}, unexpressible(err)
+		}
+		// Joined by hand: filepath.Join would clean the ".." this resolves.
+		absoluteJournal = working + string(filepath.Separator) + journalPath
+	}
+	landed, err := landedAt(absoluteJournal)
+	if err != nil {
+		return registry.Artefacts{}, fmt.Errorf("backtest: resolve where the journal %s landed: %w", journalPath, err)
+	}
+	relative, err := filepath.Rel(absoluteRoot, landed)
+	if err != nil {
+		return registry.Artefacts{}, unexpressible(err)
 	}
 
 	verification, err := verifyWritten(journalPath)
@@ -393,6 +424,56 @@ func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
 		RecordCount:     verification.RecordCount,
 		FinalRecordHash: verification.FinalRecordHash,
 	}, nil
+}
+
+// maxLinksFollowed bounds how many symbolic links landedAt expands, so a
+// cycle of links is reported rather than followed forever.
+const maxLinksFollowed = 255
+
+// landedAt is the absolute path the file system reaches when it opens path,
+// spelled so that cleaning it changes nothing: each ".." that follows a
+// symbolic link climbs from the link's target, as the file system climbs
+// (ADR 0018), rather than from where the link sits. A link not followed by
+// ".." is kept as spelled, so a path with no such ".." comes back exactly as
+// filepath.Clean would give it.
+func landedAt(path string) (string, error) {
+	sep := string(filepath.Separator)
+	out := filepath.VolumeName(path) + sep
+	pending := strings.Split(path[len(filepath.VolumeName(path)):], sep)
+	followed := 0
+	for len(pending) > 0 {
+		component := pending[0]
+		pending = pending[1:]
+		switch component {
+		case "", ".":
+			continue
+		case "..":
+			info, err := os.Lstat(out)
+			if err != nil || info.Mode()&os.ModeSymlink == 0 {
+				out = filepath.Dir(out)
+				continue
+			}
+			followed++
+			if followed > maxLinksFollowed {
+				return "", fmt.Errorf("more than %d symbolic links in %s", maxLinksFollowed, path)
+			}
+			target, err := os.Readlink(out)
+			if err != nil {
+				return "", err
+			}
+			if filepath.IsAbs(target) {
+				out = filepath.VolumeName(target) + sep
+				target = target[len(filepath.VolumeName(target)):]
+			} else {
+				out = filepath.Dir(out)
+			}
+			// The link's target replaces it, and the ".." then climbs from there.
+			pending = append(append(strings.Split(target, sep), ".."), pending...)
+		default:
+			out = filepath.Join(out, component)
+		}
+	}
+	return out, nil
 }
 
 // verifyWritten reports what the journal at path says about itself.
@@ -1149,21 +1230,6 @@ func checkJournalPathFree(path string) error {
 	return nil
 }
 
-// dirAsSpelled is the directory part of path exactly as written: everything
-// up to and including its last separator, or "." when there is none.
-// filepath.Dir cleans, and cleaning resolves "link/.." lexically to the
-// link's parent, while the file system climbs from the link's target; only
-// the uncleaned spelling names the directory that really holds the file, so
-// only it can be the one flushed for the file's name to be durable
-// (ADR 0018).
-func dirAsSpelled(path string) string {
-	dir, _ := filepath.Split(path)
-	if dir == "" {
-		return "."
-	}
-	return dir
-}
-
 func journalExistsError(path string) error {
 	return fmt.Errorf("backtest: %s already exists: a journal is recorded evidence and is never overwritten (ADR 0018); move it aside or choose another path", path)
 }
@@ -1201,11 +1267,11 @@ func journalExistsError(path string) error {
 // outside the journal (ADR 0017).
 //
 // Both the temporary file's directory and the flushed one are the path's
-// directory as spelled (dirAsSpelled), never filepath.Dir's cleaned one:
+// directory as spelled (journal.SplitAsSpelled), never filepath.Dir's cleaned one:
 // through a symbolic link followed by "..", cleaning names a different
 // directory from the one that holds the journal (ADR 0018).
 func writeJournal(path string, header journal.Header, entries []journal.Entry) (bool, error) {
-	directory := dirAsSpelled(path)
+	directory, _ := journal.SplitAsSpelled(path)
 	file, err := os.CreateTemp(directory, ".journal-*.partial")
 	if err != nil {
 		return false, fmt.Errorf("backtest: create the journal: %w", err)
