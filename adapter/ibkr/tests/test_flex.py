@@ -2134,7 +2134,10 @@ class DividendTests(ReadOnceHarness):
     def test_a_damaged_dividends_file_sets_the_dividends_aside_alone(self):
         self.assertTrue(self.read_dividends(self.with_dividends(
             ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
-        for damage in (b'{"id": "torn', b'{"id": "foreign"}\n'):
+        first = json.loads(self.dividends_file.read_text().splitlines()[0])
+        oversized = dict(first, id="ibkr-flex:900000399",
+                         payload=dict(first["payload"], transaction_id="900000399", cash_amount=10 ** 400))
+        for damage in (b'{"id": "torn', b'{"id": "foreign"}\n', (json.dumps(oversized) + "\n").encode()):
             with self.subTest(damage=damage):
                 kept = self.dividends_file.read_bytes()
                 self.dividends_file.write_bytes(kept + damage)
@@ -2167,6 +2170,23 @@ class DividendTests(ReadOnceHarness):
             ("900000301", "Dividends", "20270113", "100.00", "SPY"),
             ("900000305", "Withholding Tax", "20270113", "-0.40", ""))))
         self.assertEqual(len(self.dividends()), 1, "never written on a later reading either")
+
+    def test_a_dividend_without_a_symbol_sets_the_dividends_aside_and_keeps_their_period(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
+        kept = self.dividends_file.read_bytes()
+        coverage = Path(str(self.dividends_file) + flex.COVERAGE_SUFFIX)
+        covered = coverage.read_bytes()
+        for kind in ("Dividends", "Payment In Lieu Of Dividends"):
+            with self.subTest(kind=kind):
+                self.assertFalse(self.read_dividends(self.with_dividends(
+                    ("900000301", "Dividends", "20270113", "100.00", "SPY"),
+                    ("900000307", kind, "20270114", "12.00", ""))), self.out.getvalue())
+                self.assertEqual(self.dividends_status()["state"], "set-aside")
+                self.assertIn("900000307", self.dividends_status()["reason"])
+                self.assertEqual(self.dividends_file.read_bytes(), kept, "nothing written")
+                self.assertEqual(coverage.read_bytes(), covered, "the dividends period does not advance")
+                self.assertEqual(self.status()["state"], "read", "the transfers are still recorded")
 
     def test_the_cli_switch_is_off_unless_asked_for(self):
         from cli import _parser as parser

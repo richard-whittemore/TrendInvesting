@@ -85,8 +85,9 @@ read from IBKR"). One reading:
    are. Its own step, after the costs and before the cash status, with its
    own status file and its own period (COVERAGE_SUFFIX beside it), checked
    as the costs ledger's is: a refusal sets aside the dividends alone. A new
-   row with no symbol is not written and is named in the status
-   (unattributed); the reading goes on. The installed
+   dividend row with no symbol is refused (the dividends are set aside); a
+   new withholding row with no symbol is not written and is named in the
+   status (unattributed); the reading goes on. The installed
    engine never reads the file, so the switch stays off until an engine that
    does is installed; off, nothing of the file is read or written.
 5. writes the executions proof (EXECUTIONS_NAME, in the cash ledger's
@@ -902,7 +903,13 @@ def read_chain(engine_log_path):
 
 
 def _number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    """Whether value is a finite int or float, never a bool. An int too large for a float is refused, never raised,
+    so a damaged file is refused by its own reader (ADR 0019, amended 2026-12-12: a refused dividends file sets
+    aside the dividends alone)."""
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _is_close_stamp(moment):
@@ -1846,9 +1853,13 @@ def new_dividends(statement, dividends, approved_at):
     """(records to write, restatements, unattributed): each dividend and withholding-tax row of statement not yet
     in dividends, in time order, one record per row; a row already recorded that IBKR now states differently is
     its restatement instead, never a change. A row dated before the New York day of the first run's approval is
-    not written: it belongs to the account before the book was stated. A new row IBKR states with no symbol (tax
-    withheld on broker interest names no security) is not written and its transaction ID is among unattributed:
-    the reading goes on, and its cash stays the unexplained difference it is (ADR 0019, amended 2026-12-12)."""
+    not written: it belongs to the account before the book was stated. A new dividend row with no symbol is
+    StatementRefused: a dividend always names its security, so the statement is not as required (the query lacks
+    Symbol, docs/manual/reconciliation.md, "What you set up once") and the dividends are set aside with their period
+    kept, never marked covered. A new withholding row with no symbol (tax withheld on broker interest names no
+    security) is not written and its transaction ID is among unattributed: the reading goes on, and its cash stays
+    the unexplained difference it is (ADR 0019, amended 2026-12-12). That is safe only because a query without
+    Symbol is refused at its first dividend row, so unattributed cannot hide one."""
     first_day = approved_at.astimezone(NEW_YORK).date()
     written, restatements, unattributed = [], [], []
     for posting in sorted((p for p in statement.postings if p.kind in DIVIDEND_POSTINGS),
@@ -1865,6 +1876,10 @@ def new_dividends(statement, dividends, approved_at):
         if posting.as_of.astimezone(NEW_YORK).date() < first_day or posting.amount == 0:
             continue
         if not posting.symbol.strip():
+            if posting.kind == DIVIDEND:
+                raise StatementRefused("dividend {} names no symbol, so the statement is not as required (its query "
+                                       "must export Symbol); nothing is written and the dividends' period is "
+                                       "kept".format(posting.transaction_id))
             unattributed.append(posting.transaction_id)
             continue
         written.append(_dividend_record(posting))
@@ -1895,7 +1910,7 @@ def _read_dividends_once(statement, approved_at, status, dividends_file, now, sa
                                                sort_keys=True) + "\n")
         if unattributed:
             dividends_status["unattributed"] = unattributed
-            say("flex: withholding or dividend {} names no symbol, so it is not written; its cash is left an "
+            say("flex: withholding {} names no symbol, so it is not written; its cash is left an "
                 "unexplained difference (docs/manual/reconciliation.md)".format(", ".join(unattributed)))
         for record in records:
             payload = record["payload"]
