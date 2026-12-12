@@ -2075,6 +2075,35 @@ class RetireTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertEqual(self.retired_entries(), [])
 
+    def test_an_order_outside_a_hard_limit_stops_the_relay_and_is_never_handed_over(self):
+        # ADR 0026 point 3: the adapter's own limit check runs before the
+        # write-ahead mark; a refusal is recorded with the limit's name and
+        # the relay stops at that order, on every restart, until the owner
+        # retires it. It is given the reply's releases, to count each decision.
+        from limits import LimitRefused
+        log = {}
+        decisions = {"session:0": [released("tw-1"), released("tw-2")]}
+        seen = []
+
+        def refuse_tw2(order, releases):
+            seen.append((order["client_order_id"], [r["client_order_id"] for r in releases]))
+            if order["client_order_id"] == "tw-2":
+                raise LimitRefused("price-band", "reference price outside the band")
+
+        for attempt in ("first", "restart"):
+            with self.subTest(attempt=attempt):
+                relay = self.relay(Restarts(log, decisions), limit_check=refuse_tw2)
+                with self.assertRaises(OrderUnsendable) as stopped:
+                    relay.exchange(envelope(0))
+                relay.close()
+                self.assertIn("relay.py retire", str(stopped.exception))
+                refusal = self.pending.refusal()
+                self.assertEqual((refusal["client_order_id"], refusal["unsendable"]), ("tw-2", True))
+                self.assertIn("adapter-limit:price-band", refusal["reason"])
+        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "tw-2 is never handed to IBKR")
+        self.assertNotIn("tw-2", self.pending.handovers())
+        self.assertEqual(seen[0], ("tw-1", ["tw-1", "tw-2"]))
+
     def test_the_owners_retire_clears_the_stopped_order_and_the_relay_goes_on(self):
         log = {}
         decisions = {"session:0": [released("tw-1")]}

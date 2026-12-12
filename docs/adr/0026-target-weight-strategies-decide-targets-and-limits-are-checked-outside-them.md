@@ -1994,3 +1994,45 @@ and any Boost order never page this way.
 
 This is alerting only: no rule, rules version, durable log or engine
 change, so no fresh run.
+
+### Note (2026-12-12): how the adapter's check is built
+
+Not an amendment: point 3 already decides the rule (the adapter checks the
+same values, from the same hashed configuration, before calling IBKR). These
+are the supervisor's build choices within it.
+
+1. **Scope.** The adapter repeats order size as a share of V, the price band,
+   orders per decision, IRA exposure at most 100% with buy cost within cash
+   under D5, and the joint account's 150% for an order that increases
+   exposure. Broker holding, snapshot freshness for sells, the kill switch and
+   the journalled-decision check stay engine-only: they need journal state the
+   adapter does not hold. Notional and an instrument allow-list are not rows of
+   the table and are not checked.
+2. **Values.** From the engine's own configuration file, never adapter keys.
+   The adapter derives its hash as the engine does (ADR 0016's derivation,
+   ported and pinned to the engine's golden hashes) and uses it only while it
+   equals the configuration hash in the run's log; a file it cannot read, or a
+   hash that differs, refuses every order (fail closed).
+3. **Inputs.** The adapter classifies risk-reducing itself (a sell of no more
+   than the latest snapshot's holding) and refuses an order whose release says
+   otherwise. The mark is the latest IBKR mark in the engine's log; V and cash
+   are the latest account snapshot's; both no older than `MaxSnapshotAge`.
+   With no usable mark or V, a non-risk-reducing order is refused and a
+   risk-reducing one is exempt. Orders per decision groups the reply's
+   releases by tag, counting only non-risk-reducing ones.
+4. **Refusal** (option B, replacing an earlier answer). No engine change. The
+   adapter refuses before the write-ahead mark, as for an order IBKR can never
+   accept: it records the refusal with `adapter-limit:<limit>`, stops at that
+   order, and the reporter's unacknowledged-order page follows; the owner
+   retires it with `relay.py retire`. Nothing makes the account Degraded
+   automatically: the engine checked every limit first, so a refusal here is a
+   defect in the order path, and stopping is stricter than Degraded. An
+   automatic refusal with Degraded would need an engine change and an
+   amendment.
+5. **Deploy order.** The supervisor's answer was units first, then code.
+   An adapter build without the check refuses the unknown `--engine-config`
+   argument and does not start, so the units and the code are installed
+   together; if they cannot be, the code goes first (it then refuses every
+   order until the unit passes the file). Each unit points at its engine's
+   `-config` file. A failed check stops paper sending and pages, as intended.
+

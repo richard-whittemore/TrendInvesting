@@ -195,6 +195,8 @@ from relay import (LOG_INPUT, OUTBOX_SUFFIX, EarlierRunInput, Outbox, OutboxInva
 from reports import FILL_TYPE, LIFECYCLE_TYPE, OrderReportJournal
 from quantities import quantity_scale
 from sender import NotReconciled, make_sender, release_to_request
+from engine_config import load_limits
+from limits import LimitCheck
 from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH
 from book_basis import cash_change, fills_since, holdings_after, previous_close
 from book_basis import cents as _cents
@@ -536,6 +538,12 @@ _WHY_WHOLE = {"unread": "the read before it was refused, so nothing of it is kep
               "bytes": "its earlier bytes are not the ones read before"}
 
 
+# AdapterLoop's engine_config default: no limit check at all, for tests and
+# rehearsals that drive the loop without an engine configuration. The command
+# line always passes a path or None, and None refuses every order (fail closed).
+UNCHECKED = object()
+
+
 class AdapterLoop:
     """One engine's adapter: config's account on IB Gateway through api, and the engine through engine_connect.
 
@@ -556,8 +564,9 @@ class AdapterLoop:
 
     def __init__(self, config, api, engine_connect, pending_path, engine_log_path, now=_utc_now, today=None,
                  sleep=time.sleep, monotonic=time.monotonic, poll=1.0, new_id=_new_id, streams=None, cash_ledger=None,
-                 maintenance=None, stop_event=None):
+                 maintenance=None, stop_event=None, engine_config=UNCHECKED):
         self.config = config
+        self._engine_config = engine_config
         self._maintenance = maintenance
         self._stop_event = stop_event
         self._cash_ledger = cash_ledger
@@ -629,6 +638,20 @@ class AdapterLoop:
             streams, pending_path + DELIVERED_SUFFIX, self.outbox, engine_log_path, self._batch_reading, new_id,
             wait_reason=lambda: self._last_wait)
 
+    def _limit_check(self):
+        """The relay's check of each order against the engine configuration's hard limits (ADR 0026 point 3).
+
+        The file and the engine log's header are read at each check, after
+        the engine listens, so the hash compared is the running run's. With
+        no engine configuration (None) every order is refused; only
+        UNCHECKED, which the command line never passes, leaves the check out.
+        """
+        if self._engine_config is UNCHECKED:
+            return None
+        path, log = self._engine_config, self._engine_log_path
+        load = None if path is None else (lambda: load_limits(path, read_engine_log(log).configuration_hash))
+        return LimitCheck(load, lambda: read_engine_log(log).inputs, self._now)
+
     def start(self):
         """Take the pending file's lock, connect, reconcile, and settle any input left awaiting its reply."""
         cfg = self.config
@@ -646,7 +669,7 @@ class AdapterLoop:
                            lambda order, session: release_to_request(order, cfg.mode, cfg.con_ids, session,
                                                                      recorded_contracts=recorded_contracts),
                            today=self._today, settled=lambda envelope: self.outbox.strike(envelope["id"]),
-                           now=self._now, released_session=released_sessions)
+                           now=self._now, released_session=released_sessions, limit_check=self._limit_check())
         # The engine opens its socket only once its start is recorded, a
         # fresh run's Run approval included (cmd/engine), so nothing of the
         # log is read, and nothing of IBKR's journalled, before it listens:

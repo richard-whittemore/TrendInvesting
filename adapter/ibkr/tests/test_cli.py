@@ -585,6 +585,17 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.run_main(self.argv("--cash-ledger", str(own / "cash-movements.jsonl"))), 0,
                          self.err.getvalue())
 
+    def test_the_engine_configuration_reaches_the_loop_for_the_limit_check(self):
+        # ADR 0026 point 3: the adapter checks the limits of the file the
+        # engine runs with. Left out, the loop is told there is none, and
+        # its limit check refuses every order (fail closed).
+        import cli
+        for extra, want in ((("--engine-config", "/etc/trend-investing/engines/boost.config"),
+                             "/etc/trend-investing/engines/boost.config"), ((), None)):
+            with self.subTest(extra=extra), mock.patch.object(cli, "AdapterLoop") as made:
+                self.run_main(self.argv(*extra))
+                self.assertEqual(made.call_args.kwargs["engine_config"], want)
+
     def test_an_engine_log_that_cannot_be_read_stops_before_connecting(self):
         self.engine_log.unlink()
         self.assertEqual(self.run_main(self.argv()), 1)

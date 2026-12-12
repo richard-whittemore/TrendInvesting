@@ -1231,7 +1231,12 @@ class Relay:
     checked. released_session (ReleasedSessions on the engine's durable log)
     dates the orders an order report releases by the session of the order
     it ends (_order_session); without it they have no session and are
-    never sent. Each relay takes its own exclusive lock on the pending file at
+    never sent. limit_check, when given, is called with each released order
+    and every release of its reply before the order is built or marked, and
+    raises limits.LimitRefused (an UnsendableOrder) for one outside a hard
+    limit: the relay then stops at that order as for any order IBKR can
+    never accept (ADR 0026 point 3, "how the adapter's check is built";
+    docs/manual/momentum.md, "Hard limits"). Each relay takes its own exclusive lock on the pending file at
     construction and holds it until close (PendingInUse if another relay or
     resolve has it, in this process or another); once closed it raises
     PendingInUse rather than edit the record or send. close_timeout (a finite
@@ -1242,7 +1247,7 @@ class Relay:
     """
 
     def __init__(self, connect, sender, pending, broker_orders, to_request, reconnects=1, today=None,
-                 close_timeout=CLOSE_TIMEOUT, settled=None, now=None, released_session=None):
+                 close_timeout=CLOSE_TIMEOUT, settled=None, now=None, released_session=None, limit_check=None):
         _positive_seconds("close_timeout", close_timeout)
         if not callable(getattr(sender, "check", None)) or not callable(getattr(sender, "send", None)):
             raise TypeError("the relay's sender must have check and send: it asks check before every mark")
@@ -1257,6 +1262,7 @@ class Relay:
         self._broker_orders = broker_orders
         self._to_request = to_request
         self._released_session = released_session
+        self._limit_check = limit_check
         self._reconnects = reconnects
         self._settled = settled
         self._engine = None
@@ -1330,7 +1336,8 @@ class Relay:
         reply = self._ask(envelope)
         marks = self._pending.handovers()
         broker = None
-        for order in released_orders(reply):
+        releases = list(released_orders(reply))
+        for order in releases:
             cid = order["client_order_id"]
             mark = marks.get(cid)
             if cid in self._sent or mark == SENT:
@@ -1388,6 +1395,8 @@ class Relay:
             # cannot be built, or that the sender would refuse, never reaches
             # the sender's send, so it leaves no mark to stop a restart.
             try:
+                if self._limit_check is not None:
+                    self._limit_check(order, releases)
                 request = self._to_request(order, _order_session(envelope, self._released_session))
                 self._sender.check(request)
             except SessionOver as err:

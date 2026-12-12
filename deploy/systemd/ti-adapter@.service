@@ -60,7 +60,11 @@ ExecStartPre=/usr/bin/python3 /usr/local/libexec/trend-investing/check-adapter-p
 # amended 2026-10-27).
 LoadCredential=account:/run/trend-investing/secrets/accounts/%i.env
 WorkingDirectory=/opt/trend-investing/adapter
-ExecStart=/opt/trend-investing/adapter-venv/bin/python3 -m adapter.ibkr run --config /etc/trend-investing/adapters/%i.json --client-id ${TI_ADAPTER_CLIENT_ID} --secrets %d/account --account-key ${TI_ADAPTER_ACCOUNT_KEY} --pending /var/lib/trend-investing/adapters/%i/pending.json --engine-log /var/lib/trend-investing/engines/%i/${TI_RUN}.log --socket /run/ti-engine-%i/engine.sock --streams /var/lib/trend-investing/data/streams/%i --cash-ledger /var/lib/trend-investing/flex/%i/cash-movements.jsonl --ibapi-record /opt/trend-investing/twsapi/INSTALLED --versions /opt/trend-investing/adapter/versions.env
+# --engine-config: the engine's own -config file. The adapter checks every
+# order against its hard limits before sending, and refuses every order when
+# the file cannot be read or its hash is not the run's journalled one (ADR 0026
+# point 3; docs/manual/momentum.md, "Hard limits").
+ExecStart=/opt/trend-investing/adapter-venv/bin/python3 -m adapter.ibkr run --config /etc/trend-investing/adapters/%i.json --client-id ${TI_ADAPTER_CLIENT_ID} --secrets %d/account --account-key ${TI_ADAPTER_ACCOUNT_KEY} --pending /var/lib/trend-investing/adapters/%i/pending.json --engine-log /var/lib/trend-investing/engines/%i/${TI_RUN}.log --engine-config /etc/trend-investing/engines/%i.config --socket /run/ti-engine-%i/engine.sock --streams /var/lib/trend-investing/data/streams/%i --cash-ledger /var/lib/trend-investing/flex/%i/cash-movements.jsonl --ibapi-record /opt/trend-investing/twsapi/INSTALLED --versions /opt/trend-investing/adapter/versions.env
 # To veto recovery of a failed unit, use sudo systemctl reset-failed <adapter>
 # (docs/manual/server.md, Gateway healer). Only the exit-3 Gateway remedy can
 # start this adapter through the bounded healer (docs/manual/server.md,

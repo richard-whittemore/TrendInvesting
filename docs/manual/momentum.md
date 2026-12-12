@@ -248,9 +248,61 @@ What Degraded and Halted then stop is in
 [states-and-kill-switch](states-and-kill-switch.md); the reasons and what
 to do are in `docs/runbooks/halted-account.md`.
 
-The adapter is meant to check the same limits again before it calls IBKR
-(ADR 0026, point 3). **Not built yet**: the adapter's sender checks the
-order's shape, account and mode, not these limits (`adapter/ibkr/sender.py`).
+The adapter checks the limits again before it calls IBKR (ADR 0026,
+point 3; "how the adapter's check is built", 2026-12-12). It reads the very
+file the engine runs with (`--engine-config`, the engine's `-config`), and
+uses it only while the file's configuration hash equals the hash the run's
+log records; if the file is missing, unreadable or changed, every order is
+refused (fail closed). Each order is checked, before "about to send" is
+written, against the account's latest snapshot in the engine's log (net
+liquidation, cash, holdings) and IBKR's latest marks, neither older than
+`max_snapshot_age_minutes`:
+
+| Adapter limit (`adapter-limit:<name>`) | What it checks |
+| --- | --- |
+| `max-order-fraction` | the order's value at its reference price, over net liquidation, is no more than `max_order_fraction` |
+| `price-band` | the order's reference price is within `price_band` of IBKR's latest mark (its last price when it carries one) |
+| `max-orders-per-decision` | the reply's orders for one decision (its tag), not counting risk-reducing ones, are no more than `max_orders_per_decision` |
+| `max-exposure` | a buy leaves the holdings and the order, over net liquidation, at no more than `max_exposure` (100% for an IRA, 150% for the joint account); a sell is never refused by it |
+| `cash` | an IRA buy's cost at its limit price plus `max_fees_per_order` fits the snapshot's cash under the configured cash rule |
+| `risk-reducing-flag` | the engine's `risk_reducing` mark agrees with the adapter's own reading: a sell of no more than the snapshot's holding |
+| `mark-unavailable`, `net-liquidation-unavailable` | a buy with no usable mark or no usable net liquidation is refused; a risk-reducing sell needs neither |
+| `configuration` | the engine's configuration could not be used (above) |
+
+A risk-reducing sell is exempt from the band, the count and exposure, as
+in the engine. The holding check, snapshot freshness for sells, the kill
+switch and the recorded-decision check are checked once, by the engine
+only: they need the engine's journal state, which the adapter does not hold.
+
+The engine checks every one of these first, so a refusal here means a
+defect in the order path. The adapter does not send the order and **stops
+at it**, as for an order IBKR can never accept: the refusal, with the
+limit's name, is in `PENDING_FILE.refused`, the adapter's stop names the
+order and the retire command, and, since the order never reaches IBKR, the
+reporter pages you urgently, "order ... not acknowledged" ([paper
+trading](paper-trading.md), "What can go wrong"). Nothing makes the account Degraded by itself. Read the
+refusal, find the defect, then retire the order with `relay.py retire`
+([operator](operator.md), "Retiring an order the adapter can never send")
+and start the adapter. For `configuration`, put the right file in place
+first; no retirement is needed if no order was refused.
+
+**Deploy order** for this check: the units that carry `--engine-config` and
+the adapter code that reads it go in together, in one install, with no
+order released between them. The supervisor's order of 2026-12-12 was
+units first, then code; but an adapter build without this check refuses
+the unknown `--engine-config` argument and does not start at all. If they
+cannot go together, install the code first: until its unit passes
+`--engine-config` it reconciles as before and refuses every order
+(`adapter-limit:configuration`). Before the units go in, make sure each
+points at the file its engine runs with
+(`/etc/trend-investing/engines/<instance>.config`). If the check fails
+closed, paper sending stops and pages: that is intended.
+
+The adapter values the holdings at the latest marks and divides by the
+latest snapshot's net liquidation, where the engine uses the previous
+close. A large move between the two can make the adapter refuse a buy the
+engine passed close to a limit (Boost's 147% against 150%); that stop is a
+false alarm to read, not a defect, and is retired the same way.
 
 ## One IRA month, end to end
 
