@@ -6,11 +6,10 @@ account (IBKR paper account IDs begin "DU") and fails closed otherwise.
 """
 import sys
 import unittest
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from unittest import mock
 from zoneinfo import ZoneInfo
 
 tests_dir = str(Path(__file__).resolve().parent)
@@ -22,8 +21,8 @@ from test_connection import Harness, config
 from connection import NotConnected
 from orders import collect_broker_orders
 import sender as sender_module
-from sender import (OrderRequest, DryRunSender, LiveSendingDisabled, NotReconciled, PaperSender, SendRefused,
-                    SessionOver, UnsendableOrder, make_sender, release_to_request)
+from sender import (ClockUnchecked, OrderRequest, DryRunSender, LiveSendingDisabled, NotReconciled, PaperSender,
+                    SendRefused, SessionOver, UnsendableOrder, make_sender, release_to_request)
 
 
 # The New York date of the session the test orders are released in, and the
@@ -46,18 +45,40 @@ def limit_request(**overrides):
     return request(**values)
 
 
-def paper_harness(reconciled=True):
+def clock_checked(h, offset=timedelta(0)):
+    """Answer one reqCurrentTime on h's link with IBKR's server time offset from the adapter's own clock."""
+    h.fake.server_time = int((h.conn.now_utc() + offset).timestamp())
+    h.conn.request_server_time()
+    while h.conn.pump(0) is not None:
+        pass
+
+
+def wall_clock_at(h, at):
+    """Set h's link's wall clock to read at now and advance with its monotonic clock, as a server's does."""
+    start = h.clock.now
+    h.conn._wall_clock = lambda: at + timedelta(seconds=h.clock.now - start)
+
+
+def paper_harness(reconciled=True, checked=True, at=None):
+    """A paper link, connected and by default reconciled, with a passing clock check just made on it.
+
+    Its wall clock reads at when made, by default 10 a.m. New York on
+    SESSION (inside its regular hours), and advances with its monotonic
+    clock, as a server's does. The sender's cut-off reads this clock.
+    """
     h = Harness(mode="paper")
+    wall_clock_at(h, at or datetime.combine(SESSION, time(10), NEW_YORK))
     h.conn.connect()
     if reconciled:
         h.conn.mark_reconciled()
+    if checked:
+        clock_checked(h)
     return h
 
 
-def paper_sender(h, journal, today=SESSION, now=None):
-    """A paper sender whose clock reads now, by default 10 a.m. New York on today (inside its regular hours)."""
-    at = now or datetime.combine(today, time(10), NEW_YORK)
-    return PaperSender(h.conn, journal.append, today=lambda: today, now=lambda: at)
+def paper_sender(h, journal, today=SESSION):
+    """A paper sender on h's link for the session today; its clock is the link's."""
+    return PaperSender(h.conn, journal.append, today=lambda: today)
 
 
 class SenderTests(unittest.TestCase):
@@ -431,64 +452,117 @@ class ReleaseToRequestTests(unittest.TestCase):
 
 
 class RegularHoursTests(unittest.TestCase):
-    """A release whose session's regular hours have ended is retired as session over, never sent late.
+    """A release that reaches the sender within 5 minutes of its session's close, or after it, is retired as session over.
 
     ADR 0026, amended 2026-12-05 (owner decision): orders go out only
     within their session's regular hours; one reaching the sender at or
     after the close is retired as session over (the amendment of
-    2026-10-22, "Its session is over"). The session ends at its close, 4 p.m. New York, 1 p.m. on an early close
-    (docs/manual/order-lifecycle.md, "An order IBKR can never accept").
+    2026-10-22, "Its session is over"). Amended 2026-12-10 (owner
+    decision): a pre-close send margin of 5 minutes, so the cut-off is the
+    close less 5 minutes. The session closes at 4 p.m. New York, 1 p.m. on
+    an early close (docs/manual/order-lifecycle.md, "An order IBKR can
+    never accept").
     """
 
-    def check_at(self, session, hour, minute=0):
-        h = paper_harness()
+    def check_at(self, session, hour, minute=0, second=0, **options):
+        h = paper_harness(at=datetime.combine(session, time(hour, minute, second), NEW_YORK))
         journal = []
-        at = datetime.combine(session, time(hour, minute), NEW_YORK)
-        sender = paper_sender(h, journal, today=session, now=at)
+        sender = PaperSender(h.conn, journal.append, today=lambda: session, **options)
         return h, journal, sender
 
-    def test_a_buy_released_after_its_sessions_close_is_retired_not_sent(self):
-        for hour, minute in ((16, 0), (16, 5), (20, 30), (23, 59)):
-            with self.subTest(at="{}:{:02}".format(hour, minute)):
-                h, journal, sender = self.check_at(SESSION, hour, minute)
+    def test_the_pre_close_margin_is_5_minutes(self):
+        self.assertEqual(sender_module.PRE_CLOSE_MARGIN, timedelta(minutes=5))
+
+    def test_a_buy_reaching_the_sender_within_the_margin_or_after_the_close_is_retired_not_sent(self):
+        # The message names the instant the sender read and which of the
+        # two cases it is: inside the margin, or at or after the close.
+        for hour, minute, second in ((15, 55, 0), (15, 57, 30), (15, 59, 59), (16, 0, 0), (16, 5, 0),
+                                     (20, 30, 0), (23, 59, 0)):
+            at = "{}:{:02}:{:02}".format(hour, minute, second)
+            with self.subTest(at=at):
+                h, journal, sender = self.check_at(SESSION, hour, minute, second)
                 with self.assertRaises(SessionOver) as over:
                     sender.check(limit_request())
                 self.assertIn("2026-10-16", str(over.exception))
-                self.assertIn("16:00", str(over.exception))
+                self.assertIn("at {} New York".format(at), str(over.exception))
+                if hour < 16:
+                    self.assertIn("within 5 minutes of its session's 16:00 close", str(over.exception))
+                else:
+                    self.assertIn("at or after its session's 16:00 close", str(over.exception))
+                    self.assertNotIn("within", str(over.exception))
                 self.assertNotIn("--never-sent", str(over.exception), "a session over is retired, never settled "
                                  "by hand")
                 self.assertEqual(h.fake.placed, [])
                 self.assertEqual(h.conn.next_order_id, 7, "no IBKR order ID is used")
                 self.assertEqual(journal, [])
 
-    def test_a_buy_released_after_an_early_close_is_retired_not_sent(self):
-        # The day after Thanksgiving and a Thursday Christmas Eve close at
-        # 1 p.m. New York (adapter/marketdata/nyse_calendar.py).
-        for early in (date(2026, 11, 27), date(2026, 12, 24)):
-            with self.subTest(session=early):
-                h, _, sender = self.check_at(early, 13, 30)
-                with self.assertRaises(SessionOver) as over:
-                    sender.check(limit_request(session=early))
-                self.assertIn("13:00", str(over.exception))
-                self.assertEqual(h.fake.placed, [])
-                _, _, sender = self.check_at(early, 12, 59)
-                self.assertEqual(sender.check(limit_request(session=early)).session, early)
-
-    def test_a_buy_released_before_the_close_is_sent_as_today(self):
-        h, journal, sender = self.check_at(SESSION, 15, 59)
+    def test_a_buy_reaching_the_sender_just_before_the_margin_is_sent(self):
+        h, journal, sender = self.check_at(SESSION, 15, 54, 59)
         record = sender.send(sender.check(limit_request()))
         self.assertEqual(len(h.fake.placed), 1)
         self.assertEqual(journal, [record])
 
+    def test_on_an_early_close_the_margin_ends_sending_at_12_55(self):
+        # The day after Thanksgiving and a Thursday Christmas Eve close at
+        # 1 p.m. New York (adapter/marketdata/nyse_calendar.py).
+        for early in (date(2026, 11, 27), date(2026, 12, 24)):
+            for hour, minute, second in ((12, 55, 0), (12, 59, 59), (13, 30, 0)):
+                with self.subTest(session=early, at="{}:{:02}:{:02}".format(hour, minute, second)):
+                    h, _, sender = self.check_at(early, hour, minute, second)
+                    with self.assertRaises(SessionOver) as over:
+                        sender.check(limit_request(session=early))
+                    self.assertIn("within 5 minutes of its session's 13:00 close" if hour < 13 else
+                                  "at or after its session's 13:00 close", str(over.exception))
+                    self.assertEqual(h.fake.placed, [])
+            with self.subTest(session=early, at="12:54:59"):
+                h, _, sender = self.check_at(early, 12, 54, 59)
+                sender.send(sender.check(limit_request(session=early)))
+                self.assertEqual(len(h.fake.placed), 1)
+
+    def test_the_margin_is_the_one_the_sender_is_given(self):
+        h, _, sender = self.check_at(SESSION, 15, 50, pre_close_margin=timedelta(minutes=10))
+        with self.assertRaises(SessionOver) as over:
+            sender.check(limit_request())
+        self.assertIn("within 10 minutes of its session's 16:00 close", str(over.exception))
+        h, _, sender = self.check_at(SESSION, 15, 49, 59, pre_close_margin=timedelta(minutes=10))
+        self.assertEqual(sender.check(limit_request()).session, SESSION)
+
+    def test_a_one_second_margin_is_worded_in_the_singular(self):
+        h, _, sender = self.check_at(SESSION, 15, 59, 59, pre_close_margin=timedelta(seconds=1))
+        with self.assertRaises(SessionOver) as over:
+            sender.check(limit_request())
+        self.assertIn("within 1 second of its session's 16:00 close", str(over.exception))
+
+    def test_a_margin_that_is_not_a_positive_whole_number_of_seconds_under_3_5_hours_is_refused_at_construction(
+            self):
+        # Fail closed: a negative or zero margin would move the cut-off to
+        # or past the close (ADR 0026, amended 2026-12-05 and 2026-12-10);
+        # a value that is not a timedelta would fail only at the first
+        # check, as neither a refusal nor a session over; a margin of an
+        # early close's whole regular hours (09:30 to 13:00) or more would
+        # retire every release of that session.
+        for margin in (timedelta(minutes=-5), timedelta(0), timedelta(seconds=-1), timedelta(milliseconds=500),
+                       timedelta(minutes=5, microseconds=1), timedelta(hours=3, minutes=30), timedelta(days=1),
+                       timedelta.max, None, 300, 300.0, float("nan"), float("inf"), "5m", True):
+            with self.subTest(margin=margin):
+                h = paper_harness()
+                with self.assertRaises(ValueError):
+                    PaperSender(h.conn, [].append, pre_close_margin=margin)
+        h = paper_harness()
+        PaperSender(h.conn, [].append, pre_close_margin=timedelta(seconds=1))
+        PaperSender(h.conn, [].append, pre_close_margin=timedelta(hours=3, minutes=29, seconds=59))
+
     def test_boosts_morning_releases_are_unaffected(self):
         # Boost decides a close the next morning and sends for that
-        # morning's session (docs/manual/paper-trading.md, "A paper day"):
-        # before the open on a trading day, and on a Saturday or a holiday,
-        # which has no regular hours to have ended.
-        for session, hour in ((date(2026, 10, 16), 6), (date(2026, 10, 16), 9), (date(2026, 10, 17), 7),
-                              (date(2026, 10, 17), 18), (date(2026, 11, 26), 7)):
-            with self.subTest(session=session, hour=hour):
-                h, _, sender = self.check_at(session, hour, 10)
+        # morning's session at about 06:05 New York
+        # (docs/manual/paper-trading.md, "A paper day"): before the open on
+        # a trading day, and on a Saturday or a holiday, which has no
+        # regular hours to have ended.
+        for session, hour, minute in ((date(2026, 10, 16), 6, 5), (date(2026, 10, 16), 9, 10),
+                                      (date(2026, 10, 17), 7, 10), (date(2026, 10, 17), 18, 10),
+                                      (date(2026, 11, 26), 7, 10), (date(2026, 11, 27), 6, 5)):
+            with self.subTest(session=session, hour=hour, minute=minute):
+                h, _, sender = self.check_at(session, hour, minute)
                 sender.send(sender.check(limit_request(session=session)))
                 self.assertEqual(len(h.fake.placed), 1)
 
@@ -499,15 +573,217 @@ class RegularHoursTests(unittest.TestCase):
         self.assertNotIsInstance(refused.exception, SessionOver)
         self.assertEqual(h.fake.placed, [])
 
-    def test_the_default_clock_reads_the_close_from_the_same_instant_as_today(self):
-        h = paper_harness()
-        after = datetime(2026, 10, 16, 20, 1, tzinfo=timezone.utc)
-        sender = PaperSender(h.conn, [].append, now=lambda: after)
+    def test_the_default_today_reads_the_close_from_the_same_instant(self):
+        h = paper_harness(at=datetime(2026, 10, 16, 19, 55, tzinfo=timezone.utc))  # 15:55 New York
         with self.assertRaises(SessionOver):
-            sender.check(limit_request())
-        before = datetime(2026, 10, 16, 19, 59, tzinfo=timezone.utc)
-        sender = make_sender(h.conn.config, [].append, h.conn, now=lambda: before)
+            PaperSender(h.conn, [].append).check(limit_request())
+        h = paper_harness(at=datetime(2026, 10, 16, 19, 54, 59, tzinfo=timezone.utc))
+        sender = make_sender(h.conn.config, [].append, h.conn)
         self.assertEqual(sender.check(limit_request()).session, SESSION)
+
+    def test_the_sender_make_sender_builds_retires_inside_the_margin(self):
+        # The production construction: make_sender's paper sender keeps the
+        # 5-minute margin (ADR 0026, amended 2026-12-10).
+        h = paper_harness(at=datetime(2026, 10, 16, 19, 55, tzinfo=timezone.utc))  # 15:55 New York
+        sender = make_sender(h.conn.config, [].append, h.conn)
+        with self.assertRaises(SessionOver) as over:
+            sender.check(limit_request())
+        self.assertIn("within 5 minutes of its session's 16:00 close", str(over.exception))
+        self.assertEqual(h.fake.placed, [])
+
+
+class OneClockTests(unittest.TestCase):
+    """The pre-close cut-off and the clock check read one clock: the connection's.
+
+    ADR 0026, amended 2026-12-11: the clock check holds a send unless the
+    clock the cut-off reads was recently within SEND_CLOCK_TOLERANCE of
+    IBKR's, so the cut-off reads the clock the check validates.
+    """
+
+    def test_the_cut_off_reads_the_connections_clock(self):
+        h = paper_harness(at=datetime.combine(SESSION, time(15, 55), NEW_YORK))
+        with self.assertRaises(SessionOver) as over:
+            PaperSender(h.conn, [].append, today=lambda: SESSION).check(limit_request())
+        self.assertIn("at 15:55:00 New York", str(over.exception))
+        self.assertEqual(h.fake.placed, [])
+
+    def test_today_is_the_new_york_date_of_the_connections_clock(self):
+        h = paper_harness()
+        for sender in (PaperSender(h.conn, [].append), make_sender(h.conn.config, [].append, h.conn)):
+            with self.subTest(sender=sender):
+                self.assertEqual(sender.check(limit_request()).session, SESSION)
+
+    def test_the_sender_takes_no_clock_of_its_own(self):
+        h = paper_harness()
+        with self.assertRaises(TypeError):
+            PaperSender(h.conn, [].append, now=lambda: datetime.combine(SESSION, time(10), NEW_YORK))
+        with self.assertRaises(TypeError):
+            make_sender(h.conn.config, [].append, h.conn, now=lambda: datetime.combine(SESSION, time(10), NEW_YORK))
+
+
+class ClockCheckBeforeSendTests(unittest.TestCase):
+    """A send needs a recent passing clock check: the server's clock against IBKR's server time.
+
+    ADR 0026, amended 2026-12-11 (owner decision, fail closed): before each
+    send the adapter needs a check, within the tolerated offset, no older
+    than SEND_CLOCK_CHECK_MAX_AGE; with none the release is held, never
+    sent unchecked, until a fresh check passes or the pre-close cut-off
+    retires it as session over (docs/manual/order-lifecycle.md, "What the
+    margin does not cover").
+    """
+
+    def refused(self, h):
+        journal = []
+        sender = paper_sender(h, journal)
+        with self.assertRaises(ClockUnchecked) as caught:
+            sender.check(limit_request())
+        self.assertEqual(h.fake.placed, [])
+        self.assertEqual(journal, [])
+        self.assertEqual(h.conn.next_order_id, 7)
+        return str(caught.exception)
+
+    def test_the_recent_limit_is_60_seconds_and_the_tolerance_is_the_gateway_clock_checks(self):
+        from loop import GATEWAY_CLOCK_TOLERANCE
+        self.assertEqual(sender_module.SEND_CLOCK_CHECK_MAX_AGE, timedelta(seconds=60))
+        self.assertEqual(sender_module.SEND_CLOCK_TOLERANCE, GATEWAY_CLOCK_TOLERANCE)
+        # Check-to-send gap stays inside the pre-close margin.
+        self.assertLess(sender_module.SEND_CLOCK_CHECK_MAX_AGE, sender_module.PRE_CLOSE_MARGIN)
+
+    def test_a_release_with_no_passing_check_is_session_over_at_the_cut_off_not_held(self):
+        # The cut-off comes before the clock check: a release with no
+        # check, or a failing one, is retired as session over inside the
+        # margin and at or after the close, never held for ever.
+        for problem in ("none", "offset"):
+            for hour, minute, second in ((15, 55, 0), (15, 59, 59), (16, 0, 0), (16, 5, 0)):
+                with self.subTest(problem=problem, at=(hour, minute, second)):
+                    h = paper_harness(checked=False, at=datetime.combine(SESSION, time(hour, minute, second),
+                                                                         NEW_YORK))
+                    if problem == "offset":
+                        clock_checked(h, timedelta(minutes=6))
+                    journal = []
+                    with self.assertRaises(SessionOver) as over:
+                        paper_sender(h, journal).check(limit_request())
+                    self.assertNotIsInstance(over.exception, ClockUnchecked)
+                    self.assertEqual((h.fake.placed, journal, h.conn.next_order_id), ([], [], 7))
+
+    def test_a_held_refusal_is_a_hold_not_a_stop(self):
+        # The loop holds a NotReconciled input and asks for it again (loop._hold).
+        self.assertTrue(issubclass(ClockUnchecked, NotReconciled))
+
+    def test_no_clock_check_on_the_link_is_refused_and_nothing_is_sent(self):
+        message = self.refused(paper_harness(checked=False))
+        self.assertIn("no clock check", message)
+
+    def test_a_clock_check_older_than_the_limit_is_refused(self):
+        h = paper_harness()
+        h.clock.now += 61
+        message = self.refused(h)
+        self.assertIn("61 seconds old", message)
+
+    def test_a_clock_check_outside_the_tolerance_is_refused_either_way(self):
+        for offset in (timedelta(minutes=5, seconds=1), -timedelta(minutes=5, seconds=1)):
+            with self.subTest(offset=offset):
+                h = paper_harness(checked=False)
+                clock_checked(h, offset)
+                message = self.refused(h)
+                self.assertIn("outside the 5 minutes tolerated", message)
+
+    def test_a_failing_check_after_a_passing_one_is_refused(self):
+        h = paper_harness()
+        clock_checked(h, -timedelta(minutes=6))
+        self.refused(h)
+
+    def stepped(self, h, step):
+        # The adapter's wall clock stepped by step after the check, with no
+        # monotonic time elapsed.
+        at = h.conn.now_utc() + step
+        h.conn._wall_clock = lambda: at
+
+    def test_a_wall_clock_stepped_back_after_the_check_is_refused(self):
+        # Wall-clock elapsed time since the check is bounded as monotonic
+        # is, so a clock set back cannot make the check look recent.
+        h = paper_harness()
+        self.stepped(h, -timedelta(seconds=1))
+        self.assertIn("wall clock", self.refused(h))
+
+    def test_a_wall_clock_stepped_forward_past_the_limit_after_the_check_is_refused(self):
+        h = paper_harness()
+        self.stepped(h, timedelta(seconds=61))
+        self.assertIn("wall clock", self.refused(h))
+
+    def test_the_offset_is_derived_again_against_the_wall_clock_now(self):
+        # A check 4 minutes 50 seconds behind passed when it was made; a
+        # wall clock stepped 30 seconds forward since puts IBKR's time now
+        # 5 minutes 20 seconds behind it, outside the tolerance.
+        h = paper_harness(checked=False)
+        clock_checked(h, -timedelta(minutes=4, seconds=50))
+        self.stepped(h, timedelta(seconds=30))
+        self.assertIn("carried forward from the last clock check, is 320 seconds behind", self.refused(h))
+
+    def test_a_wall_clock_step_after_the_check_is_caught_again_at_the_hand_over(self):
+        from relay import HandoverUnconfirmed
+        h = paper_harness()
+        journal = []
+        sender = paper_sender(h, journal)
+        checked = sender.check(limit_request())
+        self.stepped(h, -timedelta(seconds=1))
+        with self.assertRaises(HandoverUnconfirmed) as caught:
+            sender.send(checked)
+        self.assertIs(caught.exception.handed_over, False)
+        self.assertEqual((h.fake.placed, journal), ([], []))
+
+    def test_a_recent_passing_check_sends_as_before(self):
+        for age, offset in ((0, timedelta(0)), (60, timedelta(minutes=5)), (60, -timedelta(minutes=5))):
+            with self.subTest(age=age, offset=offset):
+                h = paper_harness(checked=False)
+                clock_checked(h, offset)
+                h.clock.now += age
+                journal = []
+                sender = paper_sender(h, journal)
+                record = sender.send(sender.check(limit_request()))
+                self.assertEqual(len(h.fake.placed), 1)
+                self.assertEqual(journal, [record])
+
+    def test_a_hand_over_stalled_past_the_allowance_after_its_check_is_not_handed_over(self):
+        # A stall between the check and the hand-over (the relay's mark
+        # written in between) is timed again at send: past the allowance
+        # nothing reaches IBKR, and the relay records it as not handed over.
+        from relay import HandoverUnconfirmed
+        self.assertEqual(sender_module.SEND_HANDOVER_ALLOWANCE, timedelta(seconds=60))
+        self.assertLess(sender_module.SEND_CLOCK_CHECK_MAX_AGE + sender_module.SEND_HANDOVER_ALLOWANCE,
+                        sender_module.PRE_CLOSE_MARGIN)
+        for stall, sent in ((120, True), (121, False)):
+            with self.subTest(stall=stall):
+                h = paper_harness()
+                journal = []
+                sender = paper_sender(h, journal)
+                checked = sender.check(limit_request())
+                h.clock.now += stall
+                if sent:
+                    sender.send(checked)
+                    self.assertEqual(len(h.fake.placed), 1)
+                    continue
+                with self.assertRaises(HandoverUnconfirmed) as caught:
+                    sender.send(checked)
+                self.assertIs(caught.exception.handed_over, False)
+                self.assertEqual(caught.exception.client_order_id, "tag-1")
+                self.assertEqual((h.fake.placed, journal, h.conn.next_order_id), ([], [], 7))
+
+    def test_a_reconnect_or_restart_starts_with_no_clock_check(self):
+        # A restart, or the link made again, has no check of its own yet: a
+        # release refused before is refused again, never sent unchecked.
+        h = paper_harness()
+        h.conn.connect()
+        h.conn.mark_reconciled()
+        self.refused(h)
+
+    def test_the_sender_make_sender_builds_refuses_without_a_check(self):
+        h = paper_harness(checked=False)
+        journal = []
+        sender = make_sender(h.conn.config, journal.append, h.conn, today=lambda: SESSION)
+        with self.assertRaises(ClockUnchecked):
+            sender.check(limit_request())
+        self.assertEqual(h.fake.placed, [])
 
 
 class SessionTodayTests(unittest.TestCase):
@@ -515,14 +791,11 @@ class SessionTodayTests(unittest.TestCase):
     day"): on a UTC server at 01:00 UTC on 2026-10-16 it is still the 15th."""
 
     def test_today_is_new_yorks_date_on_a_utc_machine(self):
-        class UTCServerClock(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                instant = datetime(2026, 10, 16, 1, 0, tzinfo=timezone.utc)
-                return instant.astimezone(tz) if tz is not None else instant.replace(tzinfo=None)
-
-        with mock.patch.object(sender_module, "datetime", UTCServerClock):
-            self.assertEqual(sender_module._session_today(), date(2026, 10, 15))
+        h = paper_harness(at=datetime(2026, 10, 16, 1, 0, tzinfo=timezone.utc))
+        sender = PaperSender(h.conn, [].append)
+        with self.assertRaises(SendRefused) as refused:
+            sender.check(limit_request(session=date(2026, 10, 16)))
+        self.assertIn("not today's (2026-10-15)", str(refused.exception))
 
 
 if __name__ == "__main__":

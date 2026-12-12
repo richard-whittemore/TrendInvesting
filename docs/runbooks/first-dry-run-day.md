@@ -16,7 +16,7 @@ its close. Dry-run sends nothing to IBKR, ever.*
 > `services` installs the programs in `dist/`, including `ti-engine`, using
 > the BUILD identity and atomic replacement described in
 > [server](../manual/server.md), "Installing a build". Once `ti-release`
-> manages the server, `services` skips the six programs ti-release installs (it still installs ti-gateway-heal and universe-rank from TI_DIST) and still
+> manages the server, `services` skips the eight Go programs ti-release installs (`ti-release --programs`) (except `ti-gateway-heal` and `universe-rank` while the installed release was saved by the six-program `ti-release` and does not carry them: see [server](../manual/server.md), "Upgrading from the six-program `ti-release`") and still
 > provisions units, libexec scripts, settings and configuration stubs.
 > The data step is installed as usual. Existing engine settings are kept.
 
@@ -802,7 +802,7 @@ timer's doing):
   (rewritten every run), and the staged programs including `ti-engine`.
   Follow [server](../manual/server.md), "Installing a build", for the BUILD
   requirement and atomic engine replacement. On a ti-release-managed server,
-  `services` skips the six programs ti-release installs (it still installs ti-gateway-heal and universe-rank from TI_DIST) and still installs the data step and
+  `services` skips the eight Go programs ti-release installs (`ti-release --programs`) (except `ti-gateway-heal` and `universe-rank` while the installed release was saved by the six-program `ti-release` and does not carry them: see [server](../manual/server.md), "Upgrading from the six-program `ti-release`") and still installs the data step and
   provisions the service files. What it **keeps**,
   byte for byte: every engine configuration (`engines/*.config`), every
   settings file already on the server (`engines/*.env`; the shipped one is
@@ -874,11 +874,14 @@ repository, a chat or a ticket (`docs/live-trading/lessons-2026-10.md` L12).
 
 ### I-1. Name the account and your birth month in the IRA's configuration
 
-Enable **fractional trading** on the IRA account in IBKR and keep **dividend
-reinvestment (DRIP) off**. The owner selected D7-F (ADR 0026):
+Enable **fractional trading** on the IRA account in IBKR (needed only at an
+increment below one share; the Traditional IRA's increment of one share
+sends whole shares) and keep **dividend reinvestment (DRIP) off**. The owner selected D7-F (ADR 0026):
 `execution.share_quantity` must be `"fractional"` and
-`execution.fractional_increment` must be `"0.0001"`. The shipped template
-sets both; the block below also updates an existing installed template
+`execution.fractional_increment` must be `"1"`: IBKR refuses fractional
+stock orders over the API (error 10243), so the owner set the IRA's
+increment to one whole share on 2026-11-29 (ADR 0026, amendment of
+2026-11-29). The shipped template sets both; the block below also updates an existing installed template
 and sets the adapter's `account_snapshot_version` to 6. Provisioning never
 overwrites an installed adapter configuration; if the preflight above
 shows 4, complete this update before starting the adapter. The block stops
@@ -929,7 +932,7 @@ adapter_path = Path("/etc/trend-investing/adapters/trad-ira.json")
 config = json.loads(path.read_text())
 adapter = json.loads(adapter_path.read_text())
 config["execution"]["share_quantity"] = "fractional"
-config["execution"]["fractional_increment"] = "0.0001"
+config["execution"]["fractional_increment"] = "1"
 adapter["account_snapshot_version"] = 6
 staged = []
 try:

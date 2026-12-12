@@ -57,6 +57,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   `docs/manual/shadow-replay.md`); any undeclared difference in a log
   recorded under the current rules blocks the install, and logs recorded
   under older rules versions are reported without blocking it.
+- The adapter **sends an order only on a recent passing clock check**: IBKR's
+  server time, answered on the current link within the last 60 seconds and
+  within 5 minutes of the server's clock. Without one the order is held,
+  never sent, until a fresh check passes or the pre-close cut-off retires
+  it; a hand-over by which IBKR's answer is more than 2 minutes old sends
+  nothing and stops for a person (ADR 0026; `docs/manual/order-lifecycle.md`).
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain
@@ -97,6 +103,17 @@ adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
 ntfy server. Alerts go to Pushover (urgent pages), a Healthchecks heartbeat,
 the project's own ntfy (the daily summary) and issues in a private alerts
 repository. When something goes wrong, start with `docs/runbooks/halted-account.md`.
+
+The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
+`.github/workflows/release.yml`) and installed on the server with
+`sudo ti-release vX.Y.Z`; `sudo ti-release --rollback` puts the previous build
+back and `ti-release --status` says what is installed. The engine is installed
+only with `--engine`, at an owner-approved fresh run. `ti-release --programs`
+is the one list of what a release carries, each program with its install
+class: `auto` (reporter, dashboard, operator, journal-query, universe-rank),
+`weekend` (the Gateway path: gateway-start, gateway-heal) or `engine`. The
+Python adapters and the data jobs still install with `provision.sh`
+(`docs/manual/server.md`, "Upgrading the programs").
 
 ## Quick start
 

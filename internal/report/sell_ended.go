@@ -62,10 +62,13 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 // takes precedence over a clearance's; both mean no buy phase.
 //
 // Once every sell has finished the engine releases the buys at once, but
-// orders go out only within their session's regular hours, so buys released
-// after the close are retired as session over, never sent (ADR 0026,
-// amendment of 2026-12-05, "orders go out only within their session's regular
-// hours"). The page therefore says the buy phase went ahead only
+// orders go out only within their session's regular hours, so buys reaching
+// the sender within 5 minutes of the close or after it are retired as session
+// over, never sent (ADR 0026, amendment of 2026-12-05, "orders go out only
+// within their session's regular hours", and amendment of 2026-12-10, the
+// 5-minute pre-close send margin). A session-over retirement therefore does
+// not mean the release came after the close, and the page never says it did.
+// The page therefore says the buy phase went ahead only
 // once a venue reported on one of its buys; with no buy outcome in the log it
 // says the buys are planned now and may yet be retired.
 func (l sellLog) buyPhase(tag string) string {
@@ -82,7 +85,7 @@ func (l sellLog) buyPhase(tag string) string {
 	}
 	retired := "retired as never sent"
 	if l.buysRetiredLate[tag] == l.buysRetired[tag] {
-		retired = "retired as session over (they reached the sender at or after their session's close), never sent"
+		retired = "retired as session over (they reached the sender within 5 minutes of their session's close or after it), never sent"
 	}
 	switch {
 	case l.buysRetired[tag] > 0 && l.buysSent[tag]:
@@ -92,7 +95,7 @@ func (l sellLog) buyPhase(tag string) string {
 	case l.buysSent[tag]:
 		return "Every sell of the rebalance has finished, so the buy phase went ahead on the cash available, which lacks this sale's unsold proceeds."
 	}
-	return "Every sell of the rebalance has finished, so the buys are planned now on the cash available, which lacks this sale's unsold proceeds (a Degraded or Halted engine refuses its buys); if this report reached the engine after the session's close they are retired as session over, never sent, and the account holds that cash until the next month-end decides afresh."
+	return "Every sell of the rebalance has finished, so the buys are planned now on the cash available, which lacks this sale's unsold proceeds (a Degraded or Halted engine refuses its buys); if this report reached the engine within 5 minutes of the session's close or after it they are retired as session over, never sent, and the account holds that cash until the next month-end decides afresh."
 }
 
 func sellEndedAlert(instance string, end sellEnd, o *event.ReportedOrder, buyPhase string) Alert {

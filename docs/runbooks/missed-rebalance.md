@@ -64,9 +64,11 @@ nothing to clear for it; the unsold shares stay held. What the buys did
 follows the rule in [momentum](../manual/momentum.md) (ADR 0026, points 2
 and 5): after a cancelled or rejected sell they are planned once every sell
 has finished, on the cash available without that sale's proceeds. Orders go
-out only within their session's regular hours, so when the last sell ended by
-IBKR's end-of-day cancel its report reaches the engine after the close and
-the buys it releases are retired as session over, never sent: nothing is
+out only within their session's regular hours, and sending ends 5 minutes
+before the close (the owner's decision of 2026-12-10; ADR 0026, amended
+2026-12-10), so when the last sell ended by IBKR's end-of-day cancel, or its
+report reached the engine within 5 minutes of the close, the buys it releases
+are retired as session over, never sent: nothing is
 bought and the cash waits for the next month-end (the page says so once the
 retirements are in the log). After a
 retired sell the rebalance's buys never start and the cash waits for the next

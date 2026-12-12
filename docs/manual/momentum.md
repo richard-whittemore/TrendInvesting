@@ -36,8 +36,8 @@ holdings and fills. The configuration's hard limits (`max_orders_per_decision`
 40, `max_order_fraction` 0.6) and its cash rule and share quantity
 (`total-cash`, `fractional`: decisions D5 and D7) are recorded in the
 configuration. The owner selected fractional shares (D7-F) on 2026-10-29;
-the shipped increment is `0.0001` share. The Traditional IRA's server
-configuration uses an increment of `1` share (owner decision 2026-11-29),
+the Traditional IRA's shipped and server configurations use an increment of
+`1` share (owner decision 2026-11-29; ADR 0026, amendment of 2026-11-29),
 because IBKR refuses fractional stock orders over the API (below). So the "one IRA month" walk-through
 below stops at sending.
 
@@ -146,7 +146,8 @@ section 5; ADR 0026, point 2):
    more), and then trade back to the target. So a stock targeted at 4% is
    left alone between 3% and 5%.
 5. Under D7-F, every quantity is rounded **toward zero** to the configured
-   fractional increment (`0.0001` share in `trad-ira.config`). D7-L rounds
+   fractional increment (`1` share in `trad-ira.config`, ADR 0026,
+   amendment of 2026-11-29). D7-L rounds
    to whole shares. A trade that rounds to nothing is recorded as
    `strategy.order.skipped` with its reason, never dropped silently.
 6. No sell is larger than the holding minus every sell already working.
@@ -264,17 +265,18 @@ and record both halves in the [IRA drill checklist](../runbooks/ira-drill-checkl
 Each account paper-trades on its own paper login (2026-11-03, superseding the
 2026-10-29 sequencing on one paper account).
 The real IRA is No Borrow Margin with fractional trading enabled, and the
-shipped IRA configuration trades fractional shares (D7-F, increment 0.0001;
-ADR 0026, D7-F amendment). The minimum-lot rule is kept for whole-share
+shipped IRA configuration uses D7-F with an increment of one share (ADR 0026, D7-F amendment and
+amendment of 2026-11-29). The minimum-lot rule is kept for whole-share
 accounts only ([minimum lot](momentum-minimum-lot.md)).
 
 With D7-F (`execution.share_quantity: "fractional"`), the engine plans
 fractional quantities for both phases. It divides each trade value by the
-reference price and rounds down to `fractional_increment` (default
-`"0.0001"` share), then rounds to that increment again if cash scales the
+reference price and rounds down to `fractional_increment` (the engine's
+default is `"0.0001"` share; the Traditional IRA ships `"1"`), then rounds to that increment again if cash scales the
 buys. A costly share does not cause the D7-L minimum-lot substitution.
-For example, an order for 7.25 shares filled by 3.5 leaves exactly 3.75
-outstanding. The journal records these as integer ten-thousandths with
+For example, at an increment below one share (not the Traditional IRA's;
+IBKR refuses such orders over the API, below), an order for 7.25 shares
+filled by 3.5 would leave exactly 3.75 outstanding. The journal records these as integer ten-thousandths with
 `quantity_scale: 10000`; the incomplete-sell page shows decimal shares.
 The adapter reads IBKR quantities as exact decimals, refuses more than four
 decimal places, and journals the scale with the integer units. The reporter,
@@ -296,6 +298,18 @@ requires settled cash. At this increment a holding of less than one share
 (from a fill at a finer increment, a dividend reinvestment or a hand trade)
 is never sold: each month skips it as `below-increment`, so sell it by hand
 ([states and kill switch](states-and-kill-switch.md#selling-by-hand-safely)).
+Should a fractional order still reach IBKR (a configuration with a finer
+increment), the adapter reads IBKR's error 10243 as that order's refusal:
+the order ends as refused (`invalid`) with IBKR's reason, the same as IBKR's
+code 201 rejection, so it neither stays working nor stops the adapter
+([IBKR adapter](ibkr-adapter.md), "Reports"). Not yet observed against
+IBKR: only a what-if order was checked, so the order of IBKR's messages
+for a placed fractional order is unconfirmed. The adapter takes the refusal
+and an Inactive or Cancelled status in either order only while IBKR has not
+shown the order (no openOrder yet); after IBKR has shown it, such a status
+before the refusal stops the adapter, fail closed, and you reconcile the
+order. Replacing a refused
+fractional order with the whole-share one is not built yet.
 
 Before starting the IRA, enable fractional trading for that account in IBKR
 (needed only at an increment below one share; the Traditional IRA's increment
@@ -312,7 +326,7 @@ for configuration and the same-day probe.
 | 2 | the morning after the last session of the month | The same job writes the compact stream, exactly as `encode --ranker`: bars for the named instruments, the universe snapshot, and the 500 ranked stocks' price histories ([momentum universe](momentum-universe.md)). | Built |
 | 3 | the same morning | The IRA's own adapter, `ti-adapter@trad-ira` (client ID 12), reads the account once and delivers that stream behind it: the account snapshot the engine reads (version 6 for D7-F, or 7 when settled cash is unavailable: exact scaled positions, net liquidation and total cash from the same reading), and, before the session's close, a mark for every name the engine can decide, each ranked stock at its universe close and SPY, IEF, SHY and the holdings at their bars, each with the IBKR contract the adapter resolved for it by name; a name IBKR cannot resolve to one US-dollar stock gets no mark ([IBKR adapter](ibkr-adapter.md), "The IRAs' adapter" and "Contracts and marks for an IRA"). The morning reading stands for the close only with the IRA's own Flex executions proof (`ti-flex@trad-ira`, 05:45, 06:45, 07:45). | Built; the order to start the engine, its warm-up, the adapter and the same-day probe is `docs/runbooks/first-dry-run-day.md`, "The Traditional IRA" |
 | 4 | at the close | The engine decides the month and plans the sells, checked against the limits; a buy for a name without a mark as of the close is refused (`missing-mark`) and recorded as a withheld pick. Its allocation stays in cash for the month; the account stays Normal and the other buys proceed subject to the other limits. | Built and tested on recorded inputs, and against the real IRA adapter with the scripted Gateway |
-| 5 | next session | In dry-run (now): nothing is sent; the engine records a synthetic cancel for each order it releases, so the buys are planned at the same close from the snapshot's total cash. In paper (later): the adapter sends the sells; when every sell has finished, the engine plans and releases the buys under `execution.cash_rule`. With the selected `total-cash` choice, these sells' realised proceeds net of commission fund the buys (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). When the last sell ends by IBKR's end-of-day cancel, its report reaches the engine after the close, so the buys it releases are retired as session over, never sent late: the buys are dated by the sell's own session (the next session, for sells released on a holiday morning such as New Year's Day), however late the adapter receives the cancel (after midnight, at a weekend, on a holiday), and the next decision plans afresh ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept"; ADR 0026, amended 2026-12-05, note of 2026-12-11). | Dry-run built and rehearsed: the IRA adapter runs and the engine decides a dry-run month. The sender takes a configured `con_ids` contract, or the latest version-3 mark contract for that stock before the release in the engine's durable log. Conflicting IDs, invalid recorded contracts and no contract are refused ([IBKR adapter](ibkr-adapter.md), "Contracts and marks for an IRA"). **Stops here today**: no IRA order is sent before the paper gate (AGENTS.md rule 5) |
+| 5 | next session | In dry-run (now): nothing is sent; the engine records a synthetic cancel for each order it releases, so the buys are planned at the same close from the snapshot's total cash. In paper (later): the adapter sends the sells; when every sell has finished, the engine plans and releases the buys under `execution.cash_rule`. With the selected `total-cash` choice, these sells' realised proceeds net of commission fund the buys (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). When the last sell ends by IBKR's end-of-day cancel, its report reaches the engine after the close, so the buys it releases are retired as session over, never sent late: the buys are dated by the sell's own session (the next session, for sells released on a holiday morning such as New Year's Day), however late the adapter receives the cancel (after midnight, at a weekend, on a holiday), and the next decision plans afresh ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept"; ADR 0026, amended 2026-12-05, release-dating note of 2026-12-11). Sending ends 5 minutes before the close (3:55 p.m. New York, 12:55 p.m. on an early close): buys released when the last sell finishes within those 5 minutes are retired as session over the same way, never sent (your decision of 2026-12-10; ADR 0026, amended 2026-12-10). | Dry-run built and rehearsed: the IRA adapter runs and the engine decides a dry-run month. The sender takes a configured `con_ids` contract, or the latest version-3 mark contract for that stock before the release in the engine's durable log. Conflicting IDs, invalid recorded contracts and no contract are refused ([IBKR adapter](ibkr-adapter.md), "Contracts and marks for an IRA"). **Stops here today**: no IRA order is sent before the paper gate (AGENTS.md rule 5) |
 | 6 | after | Fills come back; the reporter and the dashboard show the month. | As for Boost ([boost](boost.md#one-boost-day-from-the-data-to-ibkr-and-back)) |
 
 A missing mark is a per-pick exception, under ADR 0026's amendment of
@@ -362,7 +376,7 @@ latest decision and any `missing-mark` refusal.
 | Alert `<account>: decision withheld (all-unaffordable)` (urgent), or a trade recorded as skipped | No pick could be bought in whole shares, or a trade rounded to no share. Explained in [minimum lot](momentum-minimum-lot.md), "What can go wrong" | As that chapter says |
 | `rebalance-in-progress`. Alert `<account>: decision withheld (rebalance-in-progress)` (routine): last month's rebalance is still working | The month's decision is withheld and nothing more is sent until IBKR reports every order of the rebalance finished or you clear it. An order settled `--never-sent` never finishes, so it holds the next rebalance until you clear it ([paper trading](paper-trading.md), the row "The link stayed down past the end of the order's day") | `docs/runbooks/missed-rebalance.md`; [operator](operator.md), "A rebalance clearance" |
 | The sells finish but `journal-query orders` shows smaller buys than planned, or a buy recorded as skipped | The buys were scaled down to fit the cash; a buy left with no share is recorded as skipped | Nothing; the next month decides afresh |
-| `journal-query orders` shows a sell failed or was cancelled part-filled | The buys wait for every sell to finish, then are budgeted under `execution.cash_rule`; the selected `total-cash` choice includes only these sells' realised proceeds net of commission (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). Nothing is ever borrowed. When the last sell ends by IBKR's end-of-day cancel, the buys released after the close are retired as session over, never sent the next day, and the next decision plans afresh ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept") | Check the order at IBKR; for buys retired as session over, nothing more |
+| `journal-query orders` shows a sell failed or was cancelled part-filled | The buys wait for every sell to finish, then are budgeted under `execution.cash_rule`; the selected `total-cash` choice includes only these sells' realised proceeds net of commission (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). Nothing is ever borrowed. When the last sell ends by IBKR's end-of-day cancel, the buys released after the close are retired as session over, never sent the next day, and the next decision plans afresh; so are buys released within 5 minutes before the close (your decision of 2026-12-10) ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept") | Check the order at IBKR; for buys retired as session over, nothing more |
 | Any other refusal: `<account>: order refused (order-count)`, `(order-size)`, `(price-band)`, `(sell-exceeds-holding)`, `(broker-holding)`, `(stale-broker-snapshot)`, `(undecided-order)` or `(kill-switch)` | Refused; the state that follows (Degraded, Halted or none) is in the hard-limits table above. Explained in [states-and-kill-switch](states-and-kill-switch.md), "What can go wrong" | `docs/runbooks/halted-account.md` |
 | A fresh run started while a rebalance was working | `operator approve` states the rebalance in progress in the approval, the engine checks it against the previous log, and the fresh run sends nothing for it and withholds every month as `rebalance-in-progress` until you clear it (ADR 0026, point 5) | `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance" |
 

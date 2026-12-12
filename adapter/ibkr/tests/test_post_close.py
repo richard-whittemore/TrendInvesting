@@ -989,6 +989,9 @@ class PostCloseTests(unittest.TestCase):
         self.engine.decisions = {"marketdata:session-closed:{}".format(FRIDAY): [{"type": RELEASED,
                                                                                "payload": released}]}
         self.fake.on_place = self.fake.accept
+        # IBKR's server time on the adapter's clock, so the clock check before the send passes
+        # (sender.send_clock_problem).
+        self.fake.server_clock = lambda: RECEIVED
         loop = self.deliver()
         self.assertEqual(len(self.fake.placed), 1, "setup: the day's order is placed")
         self.fake.fill(7, shares="9", price=401.25, exec_id="0001f4e8.t.01.01", cum_qty="9", commission=None,

@@ -27,6 +27,7 @@ if str(tests_dir) not in sys.path:
 
 from fake_tws import ACCOUNT, contract, execution, order
 from test_connection import Harness
+from test_sender import clock_checked
 from test_relay import Restarts, log_group, log_header
 from connection import AccountNotManaged
 from orders import (CommissionReport, OrderStatusReport, OrderTracker, collect_broker_orders, execution_report,
@@ -85,11 +86,11 @@ class PaperAdapter:
         # A lifecycle status whose journal write fails, as a stop would.
         self.fail_on = None
         self.die_after_place = False
-        # The sender's clock reads 10 a.m. New York on today, inside that
-        # session's regular hours.
-        self.sender = PaperSender(self.conn, self._journal_sent, today=lambda: self.today,
-                                  now=lambda: datetime(self.today.year, self.today.month, self.today.day, 14,
-                                                       tzinfo=timezone.utc))
+        # The link's clock, which the sender reads, reads 10 a.m. New York
+        # on today, inside that session's regular hours.
+        self.conn._wall_clock = lambda: datetime(self.today.year, self.today.month, self.today.day, 14,
+                                                 tzinfo=timezone.utc)
+        self.sender = PaperSender(self.conn, self._journal_sent, today=lambda: self.today)
         self.engine = engine or Restarts({}, {"session:1": [{"type": RELEASED, "payload": fixture("paper_released.json")}]})
         # The relay takes the adapter's exclusive lock first (PendingInUse if
         # another adapter has it), and asks the sender's check before it marks
@@ -139,6 +140,8 @@ class PaperAdapter:
             self.conn.connect()
         collect_broker_orders(self.conn)
         self.conn.mark_reconciled()
+        # A passing clock check on the link before any send (sender.send_clock_problem).
+        clock_checked(self.h)
 
     def exchange(self):
         return self.relay.exchange({"id": "session:1", "type": "market.session.closed", "sequence": 3,
@@ -801,6 +804,69 @@ class OrderReportJournalTests(unittest.TestCase):
             j.on_record(self.status("submitted"))
         self.assertIn("after reporting it canceled", str(raised.exception))
         self.assertEqual([r.payload.get("status") for r in inputs], ["submitted"])
+
+    def test_a_cancelled_status_before_the_refusal_of_a_shown_order_stops_for_a_person(self):
+        # Once IBKR has shown the order (openOrder), a Cancelled status that
+        # comes before IBKR's refusal (code 10243) is recorded as cancelled,
+        # and the refusal after it is a second end of the order, which the
+        # journal refuses: the adapter stops, fail closed, with the order
+        # recorded as cancelled and not as refused, and the owner reconciles
+        # (orders.REJECTION_CODES; docs/manual/ibkr-adapter.md, "Reports").
+        j, inputs = self.journal()
+        self.sent(j)
+        h = Harness()
+        h.conn.connect()
+        tracker = OrderTracker(ACCOUNT, 11, j.on_record, unverified_receipt=lambda: None)
+        h.conn.subscribe(tracker.on_event)
+        tracker.placed(7)
+        cb = h.fake.callbacks
+        cb.open_order(7, contract(), order(order_ref="tw-1", action="SELL", total_quantity=Decimal("3"),
+                                           order_type="LMT", lmt_price=401.5), SimpleNamespace(status="Submitted"))
+        cb.order_status(7, "Cancelled", Decimal("0"), Decimal("3"), 0.0, 9001, 0, 0.0, 11, "", 0.0)
+        cb.error(7, 10243, "Fractional-sized order cannot be placed via API.")
+        with self.assertRaises(UnreportableOrder) as raised:
+            while h.conn.pump(0.001) is not None:
+                pass
+        self.assertIn("as invalid after reporting it canceled", str(raised.exception))
+        self.assertEqual([r.payload.get("status") for r in inputs], ["canceled"])
+
+    def test_a_status_held_before_the_refusal_of_an_unshown_order_is_journalled_as_refused_once(self):
+        # For an order IBKR has not shown, an Inactive or Cancelled status
+        # that comes before IBKR's refusal (code 10243) is held, then released
+        # as that refusal: an `invalid` report that carries IBKR's status and
+        # permId but no client order ID, since no openOrder named it. The
+        # journal records it from the request the order was sent as, once,
+        # with IBKR's reason (orders.REJECTION_CODES; docs/manual/ibkr-adapter.md,
+        # "Reports").
+        for held_status in ("Inactive", "Cancelled", "ApiCancelled"):
+            with self.subTest(held_status):
+                self.held_path = str(Path(self.dir.name) / "{}.held".format(held_status))
+                j, inputs = self.journal()
+                self.sent(j)
+                h = Harness()
+                h.conn.connect()
+                seen = []
+
+                def sink(record, j=j, seen=seen):
+                    seen.append(record)
+                    j.on_record(record)
+                tracker = OrderTracker(ACCOUNT, 11, sink, unverified_receipt=lambda: None)
+                h.conn.subscribe(tracker.on_event)
+                tracker.placed(7)
+                cb = h.fake.callbacks
+                cb.order_status(7, held_status, Decimal("0"), Decimal("3"), 0.0, 9001, 0, 0.0, 11, "", 0.0)
+                cb.error(7, 10243, "Fractional-sized order cannot be placed via API.")
+                while h.conn.pump(0.001) is not None:
+                    pass
+                released = [r for r in seen if isinstance(r, OrderStatusReport)]
+                self.assertEqual([(r.lifecycle, r.ibkr_status, r.perm_id, r.client_order_id, r.ibkr_code)
+                                  for r in released], [("invalid", held_status, 9001, None, 10243)],
+                                 "the report under test is the held status released as the refusal")
+                self.assertEqual([(r.event_type, r.payload["status"], r.payload["client_order_id"],
+                                   r.payload["order_id"], r.payload["side"], r.payload["instrument_id"],
+                                   r.payload["quantity"], r.payload["limit_price"]) for r in inputs],
+                                 [(LIFECYCLE_TYPE, "invalid", "tw-1", "order:11:7", "sell", "SPY", 3, 401.5)])
+                self.assertIn("Fractional-sized", inputs[0].payload["message"])
 
     def test_a_status_after_an_orders_terminal_report_stops_for_a_person(self):
         self.held_cancellation()

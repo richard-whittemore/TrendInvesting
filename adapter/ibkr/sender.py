@@ -20,7 +20,7 @@ names adapter ibkr will carry (ADR 0025 point 3).
 """
 import math
 from collections import namedtuple
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -47,6 +47,35 @@ EXCHANGE = "SMART"
 # A session's date is its New York date, the calendar relay.py dates
 # sessions by.
 SESSION_ZONE = ZoneInfo("America/New_York")
+# A release reaching the sender this close to its session's regular close,
+# or after it, is retired as session over, never handed to IBKR, so the
+# seconds between the check and the hand-over end before the close, not
+# across it (ADR 0026, amended 2026-12-10: the owner's 5-minute pre-close
+# send margin). Not in the adapter's configuration: the close it is taken
+# from is the shared NYSE calendar's, not a configured value.
+PRE_CLOSE_MARGIN = timedelta(minutes=5)
+# A send needs a passing check of the server's clock against IBKR's server
+# time (the heartbeat's reqCurrentTime answer, Connection.server_clock_reading)
+# no older than this by monotonic and by wall-clock time (a wall clock set
+# back since is unchecked), and within SEND_CLOCK_TOLERANCE;
+# with none the release is held, never sent unchecked (ADR 0026, amended
+# 2026-12-11: the owner's fail-closed decision). Two heartbeat intervals
+# (30 seconds in the deployed configurations): one late probe does not hold
+# a send, and the check-to-send gap stays far inside PRE_CLOSE_MARGIN.
+SEND_CLOCK_CHECK_MAX_AGE = timedelta(seconds=60)
+# Added to SEND_CLOCK_CHECK_MAX_AGE for the limit on the check's age at the
+# hand-over: the sender times the check again in send, after the relay's
+# mark, and a check older than the two together (2 minutes) hands nothing
+# over. The two together stay under PRE_CLOSE_MARGIN (ADR 0026, amended
+# 2026-12-11).
+SEND_HANDOVER_ALLOWANCE = timedelta(seconds=60)
+# The offset tolerated between the two clocks: the Gateway clock check's
+# (loop.GATEWAY_CLOCK_TOLERANCE; ADR 0019, amended 2026-10-28).
+SEND_CLOCK_TOLERANCE = timedelta(minutes=5)
+# The longest margin a sender accepts, exclusive: an early close's whole
+# regular hours (09:30 to 13:00 New York, adapter/marketdata/nyse_calendar.py),
+# so no margin can retire every release of a session.
+_MARGIN_LIMIT = timedelta(hours=3, minutes=30)
 
 OrderRequest = namedtuple("OrderRequest", (
     "client_order_id account_id con_id symbol action quantity order_type limit_price tif session quantity_scale"),
@@ -111,12 +140,27 @@ class UnsendableOrder(ValueError):
     """
 
 
-def _now_utc():
-    return datetime.now(timezone.utc)
+def _valid_margin(margin):
+    """margin if it is a positive whole number of seconds under _MARGIN_LIMIT, else ValueError.
+
+    Fails closed at construction: a zero or negative margin would move the
+    cut-off to or past the close (ADR 0026, amended 2026-12-05 and
+    2026-12-10), and a value that is not a timedelta would fail only at the
+    first check, as neither a refusal nor a session over.
+    """
+    if not isinstance(margin, timedelta) or not timedelta(0) < margin < _MARGIN_LIMIT or margin.microseconds:
+        raise ValueError("the pre-close margin must be a positive whole number of seconds under {}, not {!r}".format(
+            _MARGIN_LIMIT, margin))
+    return margin
 
 
-def _session_today():
-    return _now_utc().astimezone(SESSION_ZONE).date()
+def _span(margin):
+    """margin in words, as the session-over message states it: "5 minutes"."""
+    seconds = int(margin.total_seconds())
+    if seconds % 60:
+        return "1 second" if seconds == 1 else "{} seconds".format(seconds)
+    minutes = seconds // 60
+    return "1 minute" if minutes == 1 else "{} minutes".format(minutes)
 
 
 def _regular_close(session):
@@ -140,6 +184,49 @@ def _regular_close(session):
 
 class NotReconciled(Exception):
     """The link has not been reconciled since it connected or was restored; no order is sent (ADR 0025 point 5)."""
+
+
+def send_clock_problem(conn, max_age=SEND_CLOCK_CHECK_MAX_AGE):
+    """Why conn's link has no recent passing clock check for a send ("" when it has one).
+
+    The check is IBKR's latest server time on the link: none on this link,
+    one older than max_age (by default SEND_CLOCK_CHECK_MAX_AGE) by
+    monotonic or by wall-clock time, or one whose offset is more than
+    SEND_CLOCK_TOLERANCE is a problem (ADR 0026, amended 2026-12-11).
+    Invariant: both ages are bounded, and the offset is taken against the
+    wall clock now (IBKR's time advanced by the monotonic age), so a wall
+    clock stepped after the check cannot pass on an offset measured against
+    the old one; a wall clock set back since is unchecked.
+    """
+    if conn.server_clock_reading is None:
+        return "IBKR has answered no clock check (reqCurrentTime) on this link"
+    server, received_at, _ = conn.server_clock_reading
+    age = conn.server_clock_age()
+    if not 0 <= age <= max_age.total_seconds():
+        return "the last clock check is {:g} seconds old, more than the {:g} allowed".format(
+            age, max_age.total_seconds())
+    wall_age = (conn.now_utc() - received_at).total_seconds()
+    if not 0 <= wall_age <= max_age.total_seconds():
+        return ("the last clock check is {:g} seconds old by the server's wall clock against {:g} by its monotonic "
+                "clock, outside 0 to {:g} allowed").format(wall_age, age, max_age.total_seconds())
+    off = datetime.fromtimestamp(server, timezone.utc) + timedelta(seconds=age) - conn.now_utc()
+    if abs(off) > SEND_CLOCK_TOLERANCE:
+        return ("IBKR's server time, carried forward from the last clock check, is {:g} seconds {} the server's clock, outside the {} "
+                "tolerated").format(abs(off.total_seconds()), "ahead of" if off > timedelta(0) else "behind",
+                                   _span(SEND_CLOCK_TOLERANCE))
+    return ""
+
+
+class ClockUnchecked(NotReconciled):
+    """The server's clock has no recent passing check against IBKR's server time; nothing is sent.
+
+    ADR 0026, amended 2026-12-11 (owner decision, fail closed): a send needs
+    a check of the server's clock against IBKR's no older than
+    SEND_CLOCK_CHECK_MAX_AGE and within SEND_CLOCK_TOLERANCE. A subclass of
+    NotReconciled, so the loop holds the input and asks for it again
+    (loop._hold) until a fresh check passes or the pre-close cut-off retires
+    it as session over; it is never sent unchecked.
+    """
 
 
 def validate(request):
@@ -207,19 +294,21 @@ class PaperSender:
     once whatever place_order does: a call that raised may still have
     reached IBKR. journal receives the SentRecord only after place_order
     returns; the write-ahead record of the hand-over is the relay's
-    (relay.py), which never hands one client order ID over twice. now
-    returns the current instant (an aware datetime; by default the
-    machine's clock) and today the current session's New York date (by
-    default, now's).
+    (relay.py), which never hands one client order ID over twice. Its one
+    clock is conn's (Connection.now_utc), the clock the clock check
+    validates against IBKR's (ADR 0026, amended 2026-12-11); today returns
+    the current session's New York date (by default, that clock's).
+    pre_close_margin is how long before its session's
+    close a release is already retired as session over (by default
+    PRE_CLOSE_MARGIN, 5 minutes).
     """
 
-    def __init__(self, conn, journal, today=None, now=None):
+    def __init__(self, conn, journal, today=None, pre_close_margin=PRE_CLOSE_MARGIN):
         _require_paper(conn.config)
         self._conn = conn
         self._journal = journal
-        self._now = now or _now_utc
-        self._today = today or (_session_today if now is None else
-                                (lambda: self._now().astimezone(SESSION_ZONE).date()))
+        self._pre_close_margin = _valid_margin(pre_close_margin)
+        self._today = today or (lambda: conn.now_utc().astimezone(SESSION_ZONE).date())
 
     def check(self, request):
         """Return request if send would take it now, else raise as send would; sends nothing.
@@ -249,17 +338,30 @@ class PaperSender:
                               "and the adapter stops here until a person settles it with relay.py resolve "
                               "--never-sent (docs/manual/paper-trading.md)".format(
                                   request.client_order_id, request.session, today))
-        # Today's session is over once its regular hours end: a DAY order
-        # handed over after the close would work the next session on this
-        # session's limit, so it is retired (ADR 0026, amended 2026-12-05:
-        # orders go out only within their session's regular hours). A day
-        # with no session (a weekend, a holiday) has no hours to end, so a
-        # morning release for it goes out as before.
+        # Today's session is over for sending from the pre-close margin
+        # before its regular close: a DAY order handed over after the close
+        # would work the next session on this session's limit, so it is
+        # retired (ADR 0026, amended 2026-12-05: orders go out only within
+        # their session's regular hours; amended 2026-12-10: the owner's
+        # 5-minute pre-close margin, so the seconds between this check and
+        # the hand-over end before the close). This reads the connection's
+        # clock, the one the clock check below validates: it holds a send
+        # unless that clock was recently within SEND_CLOCK_TOLERANCE of
+        # IBKR's, and send times the
+        # check again at the hand-over (ADR 0026, amended 2026-12-11;
+        # docs/manual/order-lifecycle.md, "What the margin does not
+        # cover"). A day with no session (a weekend, a holiday) has no
+        # hours to end, so a morning release for it goes out as before.
         close = _regular_close(request.session)
-        if close is not None and self._now() >= close:
-            raise SessionOver("order {} was released for the session of {}, whose regular hours ended at {} New "
-                              "York; its session is over, so it is never sent (docs/manual/order-lifecycle.md)"
-                              .format(request.client_order_id, request.session, close.strftime("%H:%M")))
+        now = self._conn.now_utc()
+        if close is not None and now >= close - self._pre_close_margin:
+            when = ("at or after its session's {} close" if now >= close else
+                    "within " + _span(self._pre_close_margin) + " of its session's {} close").format(
+                        close.strftime("%H:%M"))
+            raise SessionOver("order {} was released for the session of {} and reached the sender at {} New York, "
+                              "{}; its session is over, so it is never sent (docs/manual/order-lifecycle.md)".format(
+                                  request.client_order_id, request.session,
+                                  now.astimezone(SESSION_ZONE).strftime("%H:%M:%S"), when))
         # The link first: a link down or not yet reconciled holds the input
         # until it is back (NotConnected, NotReconciled), where the switch's
         # refusal below stops the adapter for a person.
@@ -277,6 +379,15 @@ class PaperSender:
                               "sent".format(config.account_id))
         if self._conn.next_order_id is None:
             raise SendRefused("IBKR has not given this session an order ID (nextValidId); nothing is sent")
+        # Last, so a link down is reported as such: the connection's clock,
+        # which the pre-close cut-off above reads, must have a recent
+        # passing check against IBKR's, or the release is held, never sent
+        # unchecked (ADR 0026, amended 2026-12-11).
+        problem = send_clock_problem(self._conn)
+        if problem:
+            raise ClockUnchecked("order {} is held, not sent: {}; it goes out once a fresh clock check passes, or "
+                                 "is retired as session over at the pre-close cut-off "
+                                 "(docs/manual/order-lifecycle.md)".format(request.client_order_id, problem))
         return request
 
     def _check_shape(self, request):
@@ -300,8 +411,19 @@ class PaperSender:
         return config
 
     def send(self, request):
-        """Place a request check has passed: only its shape is checked again, never the link (see check)."""
+        """Place a request check has passed: its shape and its clock check's age are checked again, never the link.
+
+        The clock check is timed again, a pure read that pumps nothing, so a
+        hand-over stalled after check (the relay's mark written in between)
+        sends nothing once the check is older than SEND_CLOCK_CHECK_MAX_AGE
+        and SEND_HANDOVER_ALLOWANCE together (ADR 0026, amended 2026-12-11):
+        relay.HandoverStalled, which stops the adapter for a person.
+        """
         config = self._check_shape(request)
+        problem = send_clock_problem(self._conn, SEND_CLOCK_CHECK_MAX_AGE + SEND_HANDOVER_ALLOWANCE)
+        if problem:
+            from relay import HandoverStalled  # relay imports this module
+            raise HandoverStalled(request.client_order_id, "at the hand-over " + problem)
         order_id = self._conn.next_order_id
         self._conn.next_order_id = order_id + 1
         self._conn.placing(order_id)
@@ -427,14 +549,14 @@ def _is_date(value):
     return isinstance(value, date) and not isinstance(value, datetime)
 
 
-def make_sender(config, journal, conn=None, today=None, now=None):
+def make_sender(config, journal, conn=None, today=None):
     """Return the sender for a configuration: dry-run journals only, paper sends on conn, live is refused."""
     if config.mode == "dry-run":
         return DryRunSender(journal)
     if config.mode == "paper":
         if conn is None or conn.config != config:
             raise SendRefused("paper sends only on the connection built from this configuration")
-        return PaperSender(conn, journal, today, now)
+        return PaperSender(conn, journal, today)
     if config.mode == "live":
         raise LiveSendingDisabled("mode 'live' is disabled until the limited-live gate (AGENTS.md rule 5)")
     raise ValueError("unknown mode {!r}".format(config.mode))

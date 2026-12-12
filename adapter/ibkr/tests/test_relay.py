@@ -30,8 +30,10 @@ from relay import (MAX_CLOSE_TIMEOUT, OUTBOX_SUFFIX, log_chain_next, log_chain_s
                    acknowledge_correction, acknowledge_late_fill, earlier_run, journalled_fills, journalled_reports,
                    main, resolve, resolve_run_ended, retire, run_chain, run_identity, run_logs)
 import relay as relay_module
-from sender import OrderRequest, PaperSender, SendRefused, SessionOver, UnsendableOrder, release_to_request
+from sender import (ClockUnchecked, OrderRequest, PaperSender, SendRefused, SessionOver, UnsendableOrder,
+                    release_to_request)
 from test_connection import Harness
+from test_sender import clock_checked, wall_clock_at
 
 TESTDATA = Path(__file__).resolve().parent / "testdata"
 
@@ -286,15 +288,18 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(connect.engines[1].asked, ["session:0"], "it asks again for the same input, by its ID")
         self.assertIsNone(self.pending.load())
 
-    def recorded_session_relay(self, connect, today, now=None, **options):
-        # The sender's clock reads now, by default 10 a.m. New York on today
-        # (inside that session's regular hours).
-        h = Harness(mode="paper", account_id="DU1234567")
+    def recorded_session_relay(self, connect, today, now=None, checked=True, harness=None, **options):
+        # The link's clock, which the sender reads, reads now, by default
+        # 10 a.m. New York on today (inside that session's regular hours),
+        # with a passing clock check just made unless checked is False.
+        h = harness or Harness(mode="paper", account_id="DU1234567")
         h.fake.managed_accounts = ("DU1234567",)
+        wall_clock_at(h, now or datetime.combine(today, datetime.min.time(), relay_module.SESSION_ZONE).replace(hour=10))
         h.conn.connect()
         h.conn.mark_reconciled()
-        at = now or datetime.combine(today, datetime.min.time(), relay_module.SESSION_ZONE).replace(hour=10)
-        sender = PaperSender(h.conn, self.sent.append, today=lambda: today, now=lambda: at)
+        if checked:
+            clock_checked(h)
+        sender = PaperSender(h.conn, self.sent.append, today=lambda: today)
         return self.relay(connect, today=today, send=Sending(self.sent.append, check=sender.check),
                           mapper=lambda order, session: release_to_request(order, "paper", {"SPY": 756733}, session),
                           **options)
@@ -333,10 +338,55 @@ class RelayTests(unittest.TestCase):
                          [("tw-1", "session over"), ("tw-2", "session over")])
         self.assertIsNone(self.pending.load())
 
-    def test_buys_released_before_the_close_are_sent_as_today(self):
-        fill = dict(envelope(0), event_time="2026-11-24T20:54:59Z", recorded_at="2026-11-24T20:55:00Z")
+    def test_buys_released_within_the_pre_close_margin_are_retired_never_sent(self):
+        # ADR 0026, amended 2026-12-10 (owner decision): a release reaching
+        # the sender within 5 minutes of its session's close is retired as
+        # session over through the same journalled path as one after it.
+        fill = dict(envelope(0), event_time="2026-11-24T20:55:59Z", recorded_at="2026-11-24T20:56:00Z")
         relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 24),
-                                            now=datetime(2026, 11, 24, 20, 55, 1, tzinfo=timezone.utc))
+                                            now=datetime(2026, 11, 24, 20, 56, 1, tzinfo=timezone.utc))
+        relay.exchange(fill)
+        self.assertEqual(self.sent, [])
+        decisions = self.pending.decisions()
+        self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in decisions],
+                         [("tw-1", "session over", "adapter")])
+        self.assertIn("within 5 minutes of its session's 16:00 close", decisions[0]["reason"])
+        retired = [e for e in Outbox(self.pending.path + OUTBOX_SUFFIX).load()
+                   if e["event_type"] == "execution.order.retired"]
+        self.assertEqual([(e["payload"]["client_order_id"], e["payload"]["reason"]) for e in retired],
+                         [("tw-1", "session over")])
+        self.assertIsNone(self.pending.load())
+
+    def test_a_release_held_for_its_clock_check_is_retired_as_session_over_at_the_cut_off(self):
+        # ADR 0026, amended 2026-12-11: a release held for want of a passing
+        # clock check is retired as session over at the pre-close cut-off,
+        # through the same journalled path, never held past it.
+        fill = dict(envelope(0), event_time="2026-11-24T20:53:59Z", recorded_at="2026-11-24T20:54:00Z")
+        h = Harness(mode="paper", account_id="DU1234567")
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 24),
+                                            now=datetime(2026, 11, 24, 20, 54, 1, tzinfo=timezone.utc),
+                                            checked=False, harness=h)
+        with self.assertRaises(ClockUnchecked):
+            relay.exchange(fill)
+        self.assertEqual((self.pending.handovers(), self.sent, self.pending.decisions()), ({}, [], []))
+        h.clock.now += 60  # 15:55:01 New York, inside the margin, still no check
+        relay.exchange(fill)
+        self.assertEqual(self.sent, [])
+        decisions = self.pending.decisions()
+        self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in decisions],
+                         [("tw-1", "session over", "adapter")])
+        self.assertIn("within 5 minutes of its session's 16:00 close", decisions[0]["reason"])
+        retired = [e for e in Outbox(self.pending.path + OUTBOX_SUFFIX).load()
+                   if e["event_type"] == "execution.order.retired"]
+        self.assertEqual([(e["payload"]["client_order_id"], e["payload"]["reason"]) for e in retired],
+                         [("tw-1", "session over")])
+        self.assertIsNone(self.pending.load())
+
+    def test_buys_released_before_the_pre_close_margin_are_sent_as_today(self):
+        # 15:54:59 New York, the last second before the 5-minute margin.
+        fill = dict(envelope(0), event_time="2026-11-24T20:54:57Z", recorded_at="2026-11-24T20:54:58Z")
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 24),
+                                            now=datetime(2026, 11, 24, 20, 54, 59, tzinfo=timezone.utc))
         relay.exchange(fill)
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])
@@ -364,7 +414,7 @@ class RelayTests(unittest.TestCase):
                     event_time=at, recorded_at=at)
 
     def assert_buys_retired(self, released_at, received_at, today, kind="execution.order.lifecycle", session=None):
-        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): the buys a
+        # ADR 0026, amended 2026-12-05 (release-dating note of 2026-12-11): the buys a
         # report ending an order releases are dated by the session that
         # order was released for, so a cancel first received after
         # midnight, at a weekend or on a holiday never sends them a day late.
@@ -404,8 +454,8 @@ class RelayTests(unittest.TestCase):
     def test_buys_a_sell_released_on_a_day_with_no_session_releases_work_its_next_session(self):
         # A DAY order released for a day with no NYSE session (a holiday, a
         # weekend) works the next session, so a report on it dates its
-        # releases by that session (ADR 0026, amended 2026-12-05, note of
-        # 2026-12-11). Friday 2027-01-01 (New Year's Day), the month-end
+        # releases by that session (ADR 0026, amended 2026-12-05,
+        # release-dating note of 2026-12-11). Friday 2027-01-01 (New Year's Day), the month-end
         # close's morning delivery; Saturday 2026-11-21.
         for released_at, filled_at, session in (("2027-01-01T11:05:00Z", "2027-01-04T15:00:00Z", date(2027, 1, 4)),
                                                 ("2026-11-21T11:05:00Z", "2026-11-23T15:00:00Z", date(2026, 11, 23))):
@@ -1113,7 +1163,7 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"}, "the mark is left as it was")
 
     def test_a_resend_of_an_order_a_report_released_is_dated_by_the_order_it_ends(self):
-        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): as on exchange,
+        # ADR 0026, amended 2026-12-05 (release-dating note of 2026-12-11): as on exchange,
         # the session is the ended order's, read from the engine's log
         # (--journal); without it the session is unknown and the resend refused.
         path = str(Path(self.dir.name) / "engine.jsonl")
@@ -1429,6 +1479,57 @@ class RelayTests(unittest.TestCase):
                       to_request=to_request)
         # The pending file was never held, so a well-formed relay starts.
         self.relay(Restarts({}, {}))
+
+    def test_a_release_with_no_recent_clock_check_is_held_unmarked_and_a_restart_does_not_send_it_unchecked(self):
+        # ADR 0026, amended 2026-12-11: a send needs a recent passing clock
+        # check; without one the input is held (a NotReconciled refusal the
+        # loop asks for again), nothing is marked or sent, and a restart's
+        # new link has no check of its own until IBKR answers on it.
+        log, decisions, today = {}, {"session:0": [released("tw-1")]}, date(2026, 11, 23)
+        close = dict(envelope(0), event_time="2026-11-20T21:00:00Z", recorded_at="2026-11-23T11:07:53Z")
+        relay = self.recorded_session_relay(Restarts(log, decisions), today, checked=False)
+        with self.assertRaises(ClockUnchecked):
+            relay.exchange(close)
+        self.assertEqual((self.pending.handovers(), self.sent), ({}, []))
+        self.assertEqual(self.pending.refusal()["client_order_id"], "tw-1")
+        relay.close()
+        h = Harness(mode="paper", account_id="DU1234567")
+        restarted = self.recorded_session_relay(Restarts(log, decisions), today, checked=False, harness=h)
+        with self.assertRaises(ClockUnchecked):
+            restarted.exchange(close)
+        self.assertEqual((self.pending.handovers(), self.sent), ({}, []))
+        clock_checked(h)
+        restarted.exchange(close)
+        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "sent once, after a fresh check passed")
+
+    def test_a_hand_over_stalled_past_its_clock_check_is_recorded_not_handed_over_by_the_real_send(self):
+        # ADR 0026, amended 2026-12-11: PaperSender.send times the clock
+        # check again after the relay's mark; stalled past the allowance it
+        # raises HandoverStalled, nothing reaches IB Gateway, the mark stays
+        # and the relay records the order as not handed over.
+        from relay import HandoverStalled
+        today = date(2026, 11, 23)
+        h = Harness(mode="paper", account_id="DU1234567")
+        h.fake.managed_accounts = ("DU1234567",)
+        wall_clock_at(h, datetime.combine(today, datetime.min.time(), relay_module.SESSION_ZONE).replace(hour=10))
+        h.conn.connect()
+        h.conn.mark_reconciled()
+        clock_checked(h)
+        sender = PaperSender(h.conn, self.sent.append, today=lambda: today)
+
+        def stalled(request):
+            # Past the check's limit plus the hand-over allowance (120 seconds).
+            h.clock.now += 121
+            return sender.send(request)
+        relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), today=today,
+                           send=Sending(stalled, check=sender.check))
+        close = dict(envelope(0), event_time="2026-11-20T21:00:00Z", recorded_at="2026-11-23T11:07:53Z")
+        with self.assertRaises(HandoverStalled):
+            relay.exchange(close)
+        relay.close()
+        self.assertEqual((h.fake.placed, self.sent), ([], []))
+        self.assertEqual(self.pending.not_handed_over()["client_order_id"], "tw-1")
+        self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"})
 
     def test_the_relay_asks_the_senders_check_before_the_mark_whatever_the_mapper(self):
         log = {}
@@ -2710,7 +2811,7 @@ class SessionDateTests(unittest.TestCase):
         self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-20")), date(2026, 10, 17))
 
     def test_an_order_reports_send_is_dated_by_the_session_of_the_order_it_ends(self):
-        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): a fill or a
+        # ADR 0026, amended 2026-12-05 (release-dating note of 2026-12-11): a fill or a
         # terminal lifecycle report dates its releases by the session the
         # order it reports on was released for, never by its receipt; with
         # no way to find that session it has none (fail closed).

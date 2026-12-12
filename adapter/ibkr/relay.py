@@ -413,6 +413,29 @@ class HandoverUnconfirmed(Exception):
         self.client_order_id = client_order_id
 
 
+class HandoverStalled(HandoverUnconfirmed):
+    """The hand-over came too long after its clock check, so nothing was handed to IB Gateway.
+
+    The sender times the check again at the hand-over (sender.PaperSender.send;
+    ADR 0026, amended 2026-12-11: a send needs a recent passing clock check),
+    after the relay's mark "about to send": the mark stays and the adapter
+    stops for a person. Nothing reached IBKR, so handed_over is False, which
+    the relay records beside its mark for resolve's resend or not-handed-over
+    decision, as for a socket closed before placeOrder.
+    """
+
+    handed_over = False
+
+    def __init__(self, client_order_id, problem):
+        Exception.__init__(self, (
+            "order {0}: {1}, so nothing was handed to IB Gateway and IBKR cannot have the order; it is not taken "
+            "as sent and nothing else is sent. With the adapter stopped, settle it with python3 "
+            "adapter/ibkr/relay.py resolve PENDING_FILE {0} --resend in the session the order was committed, or "
+            "--not-handed-over once IBKR's order history shows no order whose orderRef is {0} "
+            "(docs/manual/order-lifecycle.md)").format(client_order_id, problem))
+        self.client_order_id = client_order_id
+
+
 class NeverSentAtBroker(HandoverUnconfirmed):
     """An order settled as never sent appears in IBKR's open orders or executions; nothing more is sent.
 
@@ -3345,7 +3368,7 @@ def _order_session(envelope, released_session=None):
     report's event time is the adapter's receipt time, so a cancel at a
     session's close first received after midnight, at a weekend or on a
     holiday would otherwise date buys a day late, on stale limits (ADR
-    0026, amended 2026-12-05, note of 2026-12-11). With no released_session,
+    0026, amended 2026-12-05, release-dating note of 2026-12-11). With no released_session,
     or none known for that order, it has no session (fail closed: the
     sender never takes it). An order released for a day with no NYSE
     session (a holiday, a weekend: a morning delivery's) works the next
