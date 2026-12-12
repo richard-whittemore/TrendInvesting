@@ -130,15 +130,31 @@ class Plan(unittest.TestCase):
         a = self.commit("docs/a.md")
         self.assertIsNone(self.plan(prog, a))
 
-    def test_with_no_version_tag_the_push_range_is_diffed(self):
-        prog = self.commit("internal/engine/run.go")
+    def test_with_no_version_tag_a_docs_merge_after_a_program_merge_is_tagged(self):
+        # No version tag yet: the first release does not depend on which
+        # merge changed a program, so a dropped first run is not lost.
+        self.commit("internal/engine/run.go")
         docs = self.commit("docs/a.md")
-        self.assertIsNone(self.plan(prog, docs))
-        self.assertEqual(self.plan(self.root, prog), ("create", "v0.1.0"))
+        before = sh(self.repo, "git", "rev-parse", "HEAD~1")
+        self.assertEqual(self.plan(before, docs), ("create", "v0.1.0"))
 
-    def test_with_no_version_tag_and_no_previous_commit_it_refuses(self):
-        with self.assertRaises(SystemExit):
-            self.plan("0" * 40, self.root)
+    def test_with_no_version_tag_a_docs_only_history_is_still_tagged(self):
+        docs = self.commit("docs/a.md")
+        self.assertEqual(self.plan(self.root, docs), ("create", "v0.1.0"))
+
+    def test_with_no_version_tag_and_no_release_program_it_gives_no_tag(self):
+        docs = self.commit("docs/a.md")
+        self.assertIsNone(plan(self.root, docs, set(), cwd=self.repo))
+
+    def test_with_no_version_tag_and_no_previous_commit_it_still_tags(self):
+        self.assertEqual(self.plan("0" * 40, self.root), ("create", "v0.1.0"))
+
+    def test_version_tag_off_this_history_does_not_stop_the_first_tag(self):
+        side = self.commit("docs/side.md")
+        sh(self.repo, "git", "checkout", "-q", "-b", "other", self.root)
+        other = self.commit("docs/b.md")
+        self.tag("v0.1.0", side)
+        self.assertEqual(self.plan(self.root, other), ("create", "v0.1.1"))
 
     def test_older_merge_rerun_after_a_newer_tag_gets_no_tag(self):
         self.tag("v0.1.0", self.root)

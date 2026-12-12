@@ -16,7 +16,9 @@ env:
 
 # One run at a time, so two merges never compute the same next tag. A run
 # this drops or that fails is covered by the next one: next_tag.py reads the
-# change since the last version tag, not since the previous push.
+# change since the last version tag, not since the previous push. With no
+# version tag yet it tags v0.1.0 whenever the release programs exist, whatever
+# the push changed.
 concurrency:
   group: release-tag
   cancel-in-progress: false

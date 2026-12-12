@@ -12,8 +12,10 @@ form (no leading zeros, no suffix) are ignored when finding the highest.
 
 The change is read from the commit of the highest version tag in AFTER's
 history to AFTER, not from the push's BEFORE, so a merge whose own run was
-cancelled, failed or never started is still seen by the next run. Only with
-no version tag in AFTER's history is BEFORE..AFTER read. A commit that a
+cancelled, failed or never started is still seen by the next run. With no
+version tag in AFTER's history there is no change to read: AFTER is tagged
+v0.1.0 whenever the release programs exist at it, whatever the push
+changed, so a dropped first release is not lost to a later docs merge. A commit that a
 version tag already contains (the tag is on it or on a later commit) gets
 no tag: a late run for an older merge must never give it a version above a
 newer release's. A commit that itself carries a version tag is named with
@@ -57,7 +59,9 @@ def highest(tags):
 
 def decide(changed, tags, head_tags, containing_tags, package_dirs):
     """("create", tag) for a merge to tag, ("existing", tag) for a merge
-    already tagged, or None. head_tags are the tags on the merge itself,
+    already tagged, or None. changed is None when no version tag is in the
+    merge's history: the first release is then not read from any diff.
+    head_tags are the tags on the merge itself,
     containing_tags those whose commit has the merge in its history (git
     counts the merge's own tags among them)."""
     own = highest(head_tags)
@@ -65,7 +69,7 @@ def decide(changed, tags, head_tags, containing_tags, package_dirs):
         return ("existing", own)
     if highest(containing_tags):
         return None
-    if not any(touches_build(p, package_dirs) for p in changed):
+    if changed is not None and not any(touches_build(p, package_dirs) for p in changed):
         return None
     top = highest(tags)
     if not top:
@@ -99,8 +103,10 @@ def program_dirs(listing, root):
 
 
 def plan(before, after, package_dirs, cwd=None):
-    """decide() for the merge AFTER pushed over BEFORE, reading the
-    repository at cwd."""
+    """decide() for the merge AFTER, reading the repository at cwd. BEFORE is
+    only validated by the caller: the change is read from the last version
+    tag, and with no version tag the release programs existing at AFTER
+    (package_dirs) are enough."""
 
     def git(*args):
         return subprocess.run(["git", *args], cwd=cwd, check=True,
@@ -112,11 +118,12 @@ def plan(before, after, package_dirs, cwd=None):
     base = highest(git("tag", "--list", "--merged", after, "v*").splitlines())
     if base:
         start = git("rev-parse", "--verify", f"refs/tags/{base}^{{commit}}").strip()
-    elif set(before) == {"0"}:
-        sys.exit("next_tag: no version tag and no previous commit to compare against; tag by hand")
     else:
-        start = before
-    changed = git("diff", "--name-only", "--no-renames", start, after).splitlines()
+        start = None
+    changed = (git("diff", "--name-only", "--no-renames", start, after).splitlines()
+               if start else None)
+    if changed is None and not package_dirs:
+        return None
     return decide(changed, tags, head_tags, containing, package_dirs)
 
 
