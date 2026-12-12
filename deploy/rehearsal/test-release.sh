@@ -965,12 +965,14 @@ fake_program "$TI_PREFIX/bin/ti-gateway-start" "echo ti-gateway-start previous"
 expect "an upgrade whose dashboard fails is refused" nonzero "$(nonzero "$(run --engine v1.2.0)")"
 expect "the previous starter is put back after the failed upgrade" "echo ti-gateway-start previous" "$(installed ti-gateway-start)"
 
-# An upgrade that was interrupted left the original starter with the build; a
-# retry that then fails puts that one back, not the candidate it had installed.
+# An upgrade that was interrupted left the original starter with the build,
+# with its recorded checksum; a retry that then fails puts that one back, not
+# the candidate it had installed.
 fresh_server
 run --engine v1.0.0 >/dev/null
 make_five v1.0.0
 fake_program "$TI_PREFIX/releases/v1.0.0/.starter-installed" "echo ti-gateway-start original"
+sha "$TI_PREFIX/releases/v1.0.0/.starter-installed" >"$TI_PREFIX/releases/v1.0.0/.starter-installed.sha256"
 fake_program "$TI_PREFIX/bin/ti-gateway-start" "echo ti-gateway-start candidate-from-the-interrupted-upgrade"
 expect "a retried upgrade whose dashboard fails is refused" nonzero "$(nonzero "$(run --engine v1.2.0)")"
 expect "the original starter is put back, not the interrupted candidate" "echo ti-gateway-start original" "$(installed ti-gateway-start)"
@@ -1062,6 +1064,98 @@ expect "the failed rollback puts the installed ti-gateway-heal back" "echo ti-ga
 expect "the failed rollback puts the installed universe-rank back" "echo universe-rank provisioned" "$(installed universe-rank)"
 expect "the failed rollback puts the six-program reporter back" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
 expect "current is still v1.0.0 after the failed rollback" v1.0.0 "$(state current)"
+test ! -e "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed" || fail "the kept healer copy was left after the failed rollback put it back"
+test ! -e "$TI_PREFIX/releases/v1.0.0/.universe-rank-installed" || fail "the kept ranker copy was left after the failed rollback put it back"
+
+# A failed rollback to a six-program build puts the current build's healer
+# and ranker back, and the copies kept with the six-program build stay with
+# it, so a later rollback still puts them back.
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank previous"
+expect "an upgrade from a six-program build before the failed rollback to it succeeds" 0 "$(run --engine v1.1.0)"
+fake_program "$TI_PREFIX/releases/v1.0.0/ti-dashboard" "echo BAD"
+(cd "$TI_PREFIX/releases/v1.0.0" && : >checksums.txt && for p in $programs; do test -f "$p" || continue; printf '%s  %s\n' "$(sha "$p")" "$p" >>checksums.txt; done)
+expect "a rollback to a six-program build whose dashboard fails is refused" nonzero "$(nonzero "$(run --rollback)")"
+all_are "the failed rollback to a six-program build puts the current build back" v1.1.0
+expect "current is still v1.1.0 after the failed rollback to a six-program build" v1.1.0 "$(state current)"
+test -f "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed" || fail "the kept healer copy was lost by the failed rollback to the six-program build"
+test -f "$TI_PREFIX/releases/v1.0.0/.universe-rank-installed" || fail "the kept ranker copy was lost by the failed rollback to the six-program build"
+fake_program "$TI_PREFIX/releases/v1.0.0/ti-dashboard" "echo ti-dashboard v1.0.0"
+(cd "$TI_PREFIX/releases/v1.0.0" && : >checksums.txt && for p in $programs; do test -f "$p" || continue; printf '%s  %s\n' "$(sha "$p")" "$p" >>checksums.txt; done)
+expect "a later rollback to the six-program build succeeds" 0 "$(run --rollback)"
+expect "the later rollback puts the kept healer back" "echo ti-gateway-heal previous" "$(installed ti-gateway-heal)"
+expect "the later rollback puts the kept ranker back" "echo universe-rank previous" "$(installed universe-rank)"
+
+# A run refused after its first look at the window keeps nothing: the
+# installed healer and ranker are kept only just before the install, so a
+# later failed upgrade puts back what is installed then, not what was
+# installed at a refused run.
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank previous"
+expect "an upgrade refused when an engine goes mid-restart during the wait" nonzero "$(nonzero "$(FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 FAKE_BUSY_AFTER_SLEEP=1 run v1.1.0)")"
+rm -f "$work/ctl.log.busy"
+test ! -e "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed" || fail "a refused upgrade left a kept healer copy"
+test ! -e "$TI_PREFIX/releases/v1.0.0/.universe-rank-installed" || fail "a refused upgrade left a kept ranker copy"
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal provisioned"
+fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank provisioned"
+expect "a failed upgrade after the refused one is refused" nonzero "$(nonzero "$(run v1.2.0)")"
+expect "the failed upgrade after a refused one puts the healer installed then back" "echo ti-gateway-heal provisioned" "$(installed ti-gateway-heal)"
+expect "the failed upgrade after a refused one puts the ranker installed then back" "echo universe-rank provisioned" "$(installed universe-rank)"
+# The same for a refused rollback from a six-program build.
+fresh_server
+run --engine v1.0.0 >/dev/null
+run --engine v1.1.0 >/dev/null
+make_six v1.0.0
+expect "rollback to a six-program build before the refused rollback succeeds" 0 "$(run --rollback)"
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal provisioned"
+expect "a rollback refused when an engine goes mid-restart during the wait" nonzero "$(nonzero "$(FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=30 FAKE_BUSY_AFTER_SLEEP=1 run --rollback)")"
+rm -f "$work/ctl.log.busy"
+test ! -e "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed" || fail "a refused rollback left a kept healer copy"
+
+# A kept copy is checked against the checksum recorded when it was kept
+# before it is installed: a damaged copy, or one with no recorded checksum,
+# refuses the run with nothing installed (docs/manual/server.md, "Upgrading
+# from the six-program ti-release").
+for damage in changed unrecorded; do
+  fresh_server
+  run --engine v1.0.0 >/dev/null
+  make_six v1.0.0
+  fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+  expect "an upgrade from a six-program build before a $damage kept copy succeeds" 0 "$(run --engine v1.1.0)"
+  test -f "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed.sha256" || fail "no checksum was recorded for the kept healer copy"
+  case $damage in
+    changed) fake_program "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed" "echo ti-gateway-heal TAMPERED" ;;
+    unrecorded) rm -f "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed.sha256" ;;
+  esac
+  expect "a rollback to a six-program build with a $damage kept copy is refused" nonzero "$(nonzero "$(run --rollback)")"
+  grep -q "\.ti-gateway-heal-installed" "$work/out" || fail "the refusal for a $damage kept copy does not name it: $(cat "$work/out")"
+  grep -q "nothing changed" "$work/out" || fail "the refusal for a $damage kept copy does not say nothing changed: $(cat "$work/out")"
+  all_are "bin untouched by a rollback refused for a $damage kept copy" v1.1.0
+  expect "current is still v1.1.0 after a refusal for a $damage kept copy" v1.1.0 "$(state current)"
+done
+# A copy damaged after the checks is not installed: restore_kept checks it
+# again and says which one failed.
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+expect "an upgrade before a kept copy damaged mid-run succeeds" 0 "$(run --engine v1.1.0)"
+cat >"$work/stub/ti-maintenance-damage" <<STUB
+#!/bin/bash
+if test "\$1" = left; then printf 'x\n' >>"$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed"; fi
+exec "$work/stub/ti-maintenance" "\$@"
+STUB
+chmod +x "$work/stub/ti-maintenance-damage"
+expect "a rollback whose kept copy is damaged during the run is refused" nonzero "$(nonzero "$(TI_MAINTENANCE=$work/stub/ti-maintenance-damage run --rollback)")"
+grep -q "does not match the checksum recorded" "$work/out" || fail "the failed rollback does not say the kept copy is damaged: $(cat "$work/out")"
+expect "the damaged kept healer copy is not installed" "echo ti-gateway-heal v1.1.0" "$(installed ti-gateway-heal)"
+expect "current is still v1.1.0 after a kept copy damaged mid-run" v1.1.0 "$(state current)"
 
 # A failed upgrade from a six-program release puts back the ti-gateway-heal
 # and universe-rank that were installed before it.

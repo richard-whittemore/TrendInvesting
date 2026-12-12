@@ -690,30 +690,75 @@ kept_name() { if test "$1" = ti-gateway-start; then echo .starter-installed; els
 # rollback, can put it back (docs/manual/server.md, "Upgrading from the
 # six-program ti-release"). A copy already kept is the original and is never
 # overwritten. Engine-class programs are skipped: keep_engine keeps ti-engine
-# and BUILD, and no other engine-class program is kept anywhere.
+# and BUILD, and no other engine-class program is kept anywhere. It runs only
+# after the last refusal, just before the install: a refused run must leave no
+# copy behind, or a later put-back would install the program kept then instead
+# of the one installed at that later run. Each copy's sha256 is recorded beside
+# it, as NAME.sha256, before the copy is renamed into place, so a copy is never
+# without its checksum; a copy that cannot be kept is removed with the others
+# this run kept, and the run is refused with nothing installed.
 keep_uncarried() {
   local p k
+  local -a made=()
   for p in $programs; do
     test "$(class_of "$p")" != engine || continue
     k=$releases/$1/$(kept_name "$p")
     if ! lists "$releases/$1" "$p" && test -f "$bin/$p" && test ! -f "$k"; then
       # Copied to a name of its own and renamed into place, so a copy that was
       # cut short is never mistaken for the original.
-      rm -f "$k.tmp"
-      if ! cp -p "$bin/$p" "$k.tmp" || ! flush "$k.tmp" || ! mv -f "$k.tmp" "$k" || ! flush "$releases/$1"; then
+      rm -f "$k.tmp" "$k.sha256.tmp"
+      if ! cp -p "$bin/$p" "$k.tmp" || ! flush "$k.tmp" || ! cmp -s "$bin/$p" "$k.tmp" \
+        || ! printf '%s\n' "$(sha "$k.tmp")" >"$k.sha256.tmp" || ! flush "$k.sha256.tmp" \
+        || ! mv -f "$k.sha256.tmp" "$k.sha256" || ! mv -f "$k.tmp" "$k" || ! flush "$releases/$1"; then
+        rm -f "$k.tmp" "$k.sha256.tmp" "$k.sha256" ${made[@]+"${made[@]}"} || true
         die "could not keep the installed $p with $1; nothing installed"
       fi
+      made+=("$k" "$k.sha256")
+    fi
+  done
+}
+
+# kept_ok NAME PROGRAM: the copy of PROGRAM kept with NAME matches the sha256
+# recorded when it was kept; says which copy failed and why. A copy with no
+# recorded checksum cannot be told from a damaged one and fails too (fail
+# closed, docs/manual/server.md, "Upgrading from the six-program ti-release").
+kept_ok() {
+  local k want
+  k=$releases/$1/$(kept_name "$2")
+  if test ! -f "$k.sha256"; then
+    echo "the kept copy $k has no recorded checksum, so it cannot be checked" >&2
+    return 1
+  fi
+  want=$(head -n 1 "$k.sha256")
+  if test "$(sha "$k")" != "$want"; then
+    echo "the kept copy $k does not match the checksum recorded when it was kept" >&2
+    return 1
+  fi
+}
+
+# check_kept NAME: every copy kept with NAME that restore_kept would install
+# matches its recorded checksum.
+check_kept() {
+  local p
+  for p in $programs; do
+    if test -f "$releases/$1/$(kept_name "$p")" && ! lists "$releases/$1" "$p"; then
+      kept_ok "$1" "$p" || return 1
     fi
   done
 }
 
 # restore_kept NAME: install the copies keep_uncarried kept in NAME's folder,
-# for the programs NAME does not carry; says which one failed.
+# for the programs NAME does not carry, each only once it matches its recorded
+# checksum (kept_ok); says which one failed.
 restore_kept() {
   local p k
   for p in $programs; do
     k=$releases/$1/$(kept_name "$p")
     if test -f "$k" && ! lists "$releases/$1" "$p"; then
+      if ! kept_ok "$1" "$p"; then
+        log "ALERT: the previous $p was NOT put back: its kept copy failed its check"
+        return 1
+      fi
       if ! install -m 0755 "$k" "$bin/.$p.new" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
         log "ALERT: the previous $p could not be put back"
         return 1
@@ -731,6 +776,7 @@ drop_kept() {
   for p in $programs; do
     k=$releases/$1/$(kept_name "$p")
     if test -f "$k"; then rm -f "$k" || log "WARNING: could not remove the kept copy $k; remove it by hand before the next upgrade"; fi
+    rm -f "$k.sha256" || true
   done
 }
 
@@ -902,15 +948,16 @@ if test "$mode" = release; then
   if test -z "$cur"; then snapshot_installed; cur=initial; fi
   test -d "$releases/$cur" || die "the current build's folder $releases/$cur is missing; nothing installed"
   check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums, so it could not be put back; nothing installed"
+  check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing installed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
 
   open_window
+  refuse_if_engine_busy
+  ensure_window
+  keep_engine
   refuse_if_engine_busy
   # A build saved by an older ti-release lacks some programs (the starter,
   # ti-gateway-heal, universe-rank): keep each one now installed with it.
   keep_uncarried "$cur"
-  ensure_window
-  keep_engine
-  refuse_if_engine_busy
   if ! install_from "$stage" "$tag" || ! restart_dashboard_verified; then
     log "$tag did not install, or the dashboard did not stay up on it; putting $cur back"
     put_back "$cur" || true
@@ -971,15 +1018,17 @@ if ! lists "$releases/$prev" ti-gateway-start; then
 fi
 test -n "$cur" && test -d "$releases/$cur" || die "the current build's folder is missing, so it could not be put back; nothing changed"
 check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums, so it could not be put back; nothing changed"
+check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing changed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
+check_kept "$prev" || die "a copy kept with the previous build ($prev) failed its check, so it could not be installed; nothing changed. Roll forward instead, or remove that copy and its .sha256 by hand and install the program it stood for with provision.sh services"
 if test "$engine" = 1 && test "$(cat "$bin/BUILD" 2>/dev/null || true)" != "$cur"; then
   log "WARNING: installed engine build $(cat "$bin/BUILD" 2>/dev/null || echo unknown) differs from current programs build $cur; --engine --rollback installs the engine from previous programs release $prev, which may not be the engine that was running. Compare engine: with previous: in --status first."
 fi
 open_window
 refuse_if_engine_busy
-keep_uncarried "$cur"
 ensure_window
 keep_engine
 refuse_if_engine_busy
+keep_uncarried "$cur"
 if ! install_from "$releases/$prev" || ! restore_kept "$prev" || ! restart_dashboard_verified; then
   log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back"
   put_back "$cur" || true
