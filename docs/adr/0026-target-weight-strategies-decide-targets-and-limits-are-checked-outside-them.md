@@ -1962,6 +1962,30 @@ order at IBKR after the close (`docs/manual/order-lifecycle.md`, "An order
 IBKR can never accept"). No rule changes: the margin stays 5 minutes, and
 the target-weight rules version does not move.
 
+### Note (2026-12-11, owner decision): a send needs a recent passing clock check
+
+To the note above. The owner chose on 2026-12-11 to fail closed on the
+two gaps it names. Before each send the adapter needs a passing check of
+the server's clock against IBKR's server time that is recent: the latest
+reqCurrentTime answer on the link (the heartbeat asks for one every 30
+seconds in the deployed configurations), no more than 60 seconds old by
+the server's monotonic clock, and within the 5 minutes the Gateway clock
+check tolerates. With none, the release is held, never sent unchecked: it
+goes out once a fresh check passes, or is retired as session over at the
+pre-close cut-off. A new link, and so a restart, starts with no check of
+its own, so a release refused before is refused again until IBKR answers
+on the new link. The refusal is recorded as the relay's refusal and logged
+each time it is held, and pages once through the existing urgent page for
+an order the venue has not acknowledged in time. The check's age is read
+again at the hand-over, after the relay's "about to send" mark, with a
+60-second allowance: a hand-over stalled past it hands nothing to IB
+Gateway and stops the adapter for a person, recorded as not handed over.
+So the check-to-send gap is at most 2 minutes, inside the 5-minute margin. It does not correct the
+cut-off for a clock within the tolerance: a clock slow by up to 5 minutes
+still passes and still eats into the margin
+(`docs/manual/order-lifecycle.md`, "What the margin does not cover"). No
+strategy rule changes, and the target-weight rules version does not move.
+
 ## Amendment (2026-12-05, owner decision): a Momentum sell that ends unfilled pages once
 
 **Before.** A Momentum rebalance's sell that was cancelled or rejected by

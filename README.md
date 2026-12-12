@@ -57,6 +57,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   `docs/manual/shadow-replay.md`); any undeclared difference in a log
   recorded under the current rules blocks the install, and logs recorded
   under older rules versions are reported without blocking it.
+- The adapter **sends an order only on a recent passing clock check**: IBKR's
+  server time, answered on the current link within the last 60 seconds and
+  within 5 minutes of the server's clock. Without one the order is held,
+  never sent, until a fresh check passes or the pre-close cut-off retires
+  it; a hand-over more than 2 minutes after the check sends nothing and
+  stops for a person (ADR 0026; `docs/manual/order-lifecycle.md`).
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain

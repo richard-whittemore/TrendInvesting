@@ -268,6 +268,8 @@ class LoopTests(unittest.TestCase):
 
         def sleep(seconds):
             clock.now += seconds
+        # IBKR answers the clock check on the loop's own clock (sender.send_clock_problem).
+        (fake or self.fake).server_clock = lambda: self.received
         loop = AdapterLoop(config(**values), fake or self.fake, engine or self.engine, self.pending,
                            engine_log or self.engine_log,
                            now=lambda: self.received, today=today or (lambda: RECEIVED.date()), sleep=sleep,

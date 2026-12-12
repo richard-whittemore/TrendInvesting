@@ -27,6 +27,7 @@ if str(tests_dir) not in sys.path:
 
 from fake_tws import ACCOUNT, contract, execution, order
 from test_connection import Harness
+from test_sender import clock_checked
 from test_relay import Restarts, log_group, log_header
 from connection import AccountNotManaged
 from orders import (CommissionReport, OrderStatusReport, OrderTracker, collect_broker_orders, execution_report,
@@ -139,6 +140,8 @@ class PaperAdapter:
             self.conn.connect()
         collect_broker_orders(self.conn)
         self.conn.mark_reconciled()
+        # A passing clock check on the link before any send (sender.send_clock_problem).
+        clock_checked(self.h)
 
     def exchange(self):
         return self.relay.exchange({"id": "session:1", "type": "market.session.closed", "sequence": 3,

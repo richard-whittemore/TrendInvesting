@@ -137,11 +137,27 @@ stalled disk write of "about to send", a paused process, a blocked call to
 IB Gateway) can still reach IBKR after the close. And the time it reads is
 the server's own clock alone: a clock running slow eats into the margin,
 and one slow by 5 minutes or more lets an order through at or after the
-close. The adapter's checks of IB Gateway's clock (a difference of up to 5
-minutes is accepted, [IBKR adapter](ibkr-adapter.md)) only withhold a
-post-close account reading; they never stop a send. What keeps the clock
-right is the server's time service and the reporter's clock check
-([server](server.md), "The clock"). The usual case is an IRA rebalance whose last sell ends by
+close. Since 2026-12-11 (owner decision, ADR 0026) a send needs a recent
+passing clock check: IBKR's server time, which the adapter's heartbeat asks
+for every 30 seconds, must have been answered on the current link no more
+than 60 seconds before the check, and must be within 5 minutes of the
+server's clock (the tolerance of the adapter's check of IB Gateway's clock,
+[IBKR adapter](ibkr-adapter.md)). Without one the order is held, not sent:
+it goes out once a fresh check passes, or is retired as session over at the
+cut-off. A restart, or the link made again, starts with no check, so the
+order waits for IBKR's first answer on the new link. A held order is
+recorded as the relay's refusal and logged each time it is held, and pages
+once, as any order the venue has not acknowledged in time. So a server
+clock wrong by more than 5 minutes, or a link whose answers have stopped,
+sends nothing. The check's age is read again at the hand-over, after the
+"about to send" mark: if the check is by then more than 2 minutes old (60
+seconds plus a 60-second allowance for the hand-over), nothing goes to
+IBKR and the adapter stops for a person, who settles the order with
+`relay.py resolve` as for a socket closed before the order was placed
+([redelivery](redelivery.md)). What it does not cover: a clock wrong by
+less than 5 minutes still passes and still eats into the margin, and a call
+to IB Gateway that blocks inside the hand-over itself is not timed. What keeps the clock right is the server's time
+service and the reporter's clock check ([server](server.md), "The clock"). The usual case is an IRA rebalance whose last sell ends by
 IBKR's end-of-day cancel: that report reaches the engine after the close,
 and the buys it plans are retired, never sent late. That holds however late
 the report reaches the adapter: an order report (a fill, or a cancel or

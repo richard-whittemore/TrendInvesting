@@ -210,6 +210,11 @@ class Connection:
         self.next_order_id = None
         self.managed_accounts = frozenset()
         self.last_server_time = None
+        # The latest IBKR server time answered on this link, as (IBKR's
+        # epoch seconds, the adapter's wall clock and monotonic time at its
+        # receipt), None until one is: the sender's clock check before each
+        # send (sender.send_clock_problem; ADR 0026, amended 2026-12-11).
+        self.server_clock_reading = None
         self._probe_sent_at = None
         self._last_probe_at = None
         # Monotonic time Gateway reported losing IBKR's servers (1100/2110);
@@ -338,6 +343,16 @@ class Connection:
         interval = self.config.gateway_clock_check_interval
         return (0 <= (self.now_utc() - self.connected_at).total_seconds() <= interval
                 and 0 <= self._monotonic() - self._connected_monotonic <= interval)
+
+    def server_clock_age(self):
+        """Seconds of monotonic time since the latest server-time answer on this link, None with none.
+
+        Monotonic, so a wall clock set back or forward cannot make an old
+        check look recent (ADR 0026, amended 2026-12-11).
+        """
+        if self.server_clock_reading is None:
+            return None
+        return self._monotonic() - self.server_clock_reading[2]
 
     def request_server_time(self):
         """Ask IBKR for its server time; return the ticket its answer will carry.
@@ -674,6 +689,8 @@ class Connection:
         self._drop_when_restored = None
         self.time_requests = 0
         self.time_answers = 0
+        # A new link has no clock check of its own until IBKR answers on it.
+        self.server_clock_reading = None
         self._time_restored_at = None
         self._lists_requested = 0
         self._lists_noted = 0
@@ -985,6 +1002,9 @@ class Connection:
         elif event.name == "current_time":
             self.time_answers += 1
             self.last_server_time = event.args[0]
+            received_at = event.received_at or self.now_utc()
+            received = event.received_monotonic if event.received_monotonic is not None else self._monotonic()
+            self.server_clock_reading = (event.args[0], received_at, received)
             self._probe_sent_at = None
         elif event.name == "error":
             self._apply_error(event.args[1], event.received_at, event.received_monotonic)

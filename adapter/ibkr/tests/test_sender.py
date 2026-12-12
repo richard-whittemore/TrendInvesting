@@ -22,8 +22,8 @@ from test_connection import Harness, config
 from connection import NotConnected
 from orders import collect_broker_orders
 import sender as sender_module
-from sender import (OrderRequest, DryRunSender, LiveSendingDisabled, NotReconciled, PaperSender, SendRefused,
-                    SessionOver, UnsendableOrder, make_sender, release_to_request)
+from sender import (ClockUnchecked, OrderRequest, DryRunSender, LiveSendingDisabled, NotReconciled, PaperSender,
+                    SendRefused, SessionOver, UnsendableOrder, make_sender, release_to_request)
 
 
 # The New York date of the session the test orders are released in, and the
@@ -46,11 +46,22 @@ def limit_request(**overrides):
     return request(**values)
 
 
-def paper_harness(reconciled=True):
+def clock_checked(h, offset=timedelta(0)):
+    """Answer one reqCurrentTime on h's link with IBKR's server time offset from the adapter's own clock."""
+    h.fake.server_time = int((h.conn.now_utc() + offset).timestamp())
+    h.conn.request_server_time()
+    while h.conn.pump(0) is not None:
+        pass
+
+
+def paper_harness(reconciled=True, checked=True):
+    """A paper link, connected and by default reconciled, with a passing clock check just made on it."""
     h = Harness(mode="paper")
     h.conn.connect()
     if reconciled:
         h.conn.mark_reconciled()
+    if checked:
+        clock_checked(h)
     return h
 
 
@@ -572,6 +583,116 @@ class RegularHoursTests(unittest.TestCase):
         with self.assertRaises(SessionOver) as over:
             sender.check(limit_request())
         self.assertIn("within 5 minutes of its session's 16:00 close", str(over.exception))
+        self.assertEqual(h.fake.placed, [])
+
+
+class ClockCheckBeforeSendTests(unittest.TestCase):
+    """A send needs a recent passing clock check: the server's clock against IBKR's server time.
+
+    ADR 0026, amended 2026-12-11 (owner decision, fail closed): before each
+    send the adapter needs a check, within the tolerated offset, no older
+    than SEND_CLOCK_CHECK_MAX_AGE; with none the release is held, never
+    sent unchecked, until a fresh check passes or the pre-close cut-off
+    retires it as session over (docs/manual/order-lifecycle.md, "What the
+    margin does not cover").
+    """
+
+    def refused(self, h):
+        journal = []
+        sender = paper_sender(h, journal)
+        with self.assertRaises(ClockUnchecked) as caught:
+            sender.check(limit_request())
+        self.assertEqual(h.fake.placed, [])
+        self.assertEqual(journal, [])
+        self.assertEqual(h.conn.next_order_id, 7)
+        return str(caught.exception)
+
+    def test_the_recent_limit_is_60_seconds_and_the_tolerance_is_the_gateway_clock_checks(self):
+        from loop import GATEWAY_CLOCK_TOLERANCE
+        self.assertEqual(sender_module.SEND_CLOCK_CHECK_MAX_AGE, timedelta(seconds=60))
+        self.assertEqual(sender_module.SEND_CLOCK_TOLERANCE, GATEWAY_CLOCK_TOLERANCE)
+        # Check-to-send gap stays inside the pre-close margin.
+        self.assertLess(sender_module.SEND_CLOCK_CHECK_MAX_AGE, sender_module.PRE_CLOSE_MARGIN)
+
+    def test_a_held_refusal_is_a_hold_not_a_stop(self):
+        # The loop holds a NotReconciled input and asks for it again (loop._hold).
+        self.assertTrue(issubclass(ClockUnchecked, NotReconciled))
+
+    def test_no_clock_check_on_the_link_is_refused_and_nothing_is_sent(self):
+        message = self.refused(paper_harness(checked=False))
+        self.assertIn("no clock check", message)
+
+    def test_a_clock_check_older_than_the_limit_is_refused(self):
+        h = paper_harness()
+        h.clock.now += 61
+        message = self.refused(h)
+        self.assertIn("61 seconds old", message)
+
+    def test_a_clock_check_outside_the_tolerance_is_refused_either_way(self):
+        for offset in (timedelta(minutes=5, seconds=1), -timedelta(minutes=5, seconds=1)):
+            with self.subTest(offset=offset):
+                h = paper_harness(checked=False)
+                clock_checked(h, offset)
+                message = self.refused(h)
+                self.assertIn("outside the 5 minutes tolerated", message)
+
+    def test_a_failing_check_after_a_passing_one_is_refused(self):
+        h = paper_harness()
+        clock_checked(h, -timedelta(minutes=6))
+        self.refused(h)
+
+    def test_a_recent_passing_check_sends_as_before(self):
+        for age, offset in ((0, timedelta(0)), (60, timedelta(minutes=5)), (60, -timedelta(minutes=5))):
+            with self.subTest(age=age, offset=offset):
+                h = paper_harness(checked=False)
+                clock_checked(h, offset)
+                h.clock.now += age
+                journal = []
+                sender = paper_sender(h, journal)
+                record = sender.send(sender.check(limit_request()))
+                self.assertEqual(len(h.fake.placed), 1)
+                self.assertEqual(journal, [record])
+
+    def test_a_hand_over_stalled_past_the_allowance_after_its_check_is_not_handed_over(self):
+        # A stall between the check and the hand-over (the relay's mark
+        # written in between) is timed again at send: past the allowance
+        # nothing reaches IBKR, and the relay records it as not handed over.
+        from relay import HandoverUnconfirmed
+        self.assertEqual(sender_module.SEND_HANDOVER_ALLOWANCE, timedelta(seconds=60))
+        self.assertLess(sender_module.SEND_CLOCK_CHECK_MAX_AGE + sender_module.SEND_HANDOVER_ALLOWANCE,
+                        sender_module.PRE_CLOSE_MARGIN)
+        for stall, sent in ((120, True), (121, False)):
+            with self.subTest(stall=stall):
+                h = paper_harness()
+                journal = []
+                sender = paper_sender(h, journal)
+                checked = sender.check(limit_request())
+                h.clock.now += stall
+                if sent:
+                    sender.send(checked)
+                    self.assertEqual(len(h.fake.placed), 1)
+                    continue
+                with self.assertRaises(HandoverUnconfirmed) as caught:
+                    sender.send(checked)
+                self.assertIs(caught.exception.handed_over, False)
+                self.assertEqual(caught.exception.client_order_id, "tag-1")
+                self.assertEqual((h.fake.placed, journal, h.conn.next_order_id), ([], [], 7))
+
+    def test_a_reconnect_or_restart_starts_with_no_clock_check(self):
+        # A restart, or the link made again, has no check of its own yet: a
+        # release refused before is refused again, never sent unchecked.
+        h = paper_harness()
+        h.conn.connect()
+        h.conn.mark_reconciled()
+        self.refused(h)
+
+    def test_the_sender_make_sender_builds_refuses_without_a_check(self):
+        h = paper_harness(checked=False)
+        journal = []
+        sender = make_sender(h.conn.config, journal.append, h.conn, today=lambda: SESSION,
+                             now=lambda: datetime.combine(SESSION, time(10), NEW_YORK))
+        with self.assertRaises(ClockUnchecked):
+            sender.check(limit_request())
         self.assertEqual(h.fake.placed, [])
 
 
