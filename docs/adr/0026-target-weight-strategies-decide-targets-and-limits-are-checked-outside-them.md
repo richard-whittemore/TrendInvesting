@@ -1979,12 +1979,14 @@ its own, so a release refused before is refused again until IBKR answers
 on the new link. The refusal is recorded as the relay's refusal and logged
 each time it is held, and pages once through the existing urgent page for
 an order the venue has not acknowledged in time. The check's age is read
-again at the hand-over, after the relay's "about to send" mark, with a
-60-second allowance: a hand-over stalled past it hands nothing to IB
-Gateway and stops the adapter for a person, recorded as not handed over;
-the same stop applies at the hand-over when the wall-clock age is negative
-(a wall clock set back since the answer) or past the check's 60 seconds and the allowance together, 2 minutes.
-So the check-to-send gap is at most 2 minutes, inside the 5-minute margin. It does not correct the
+again at the hand-over, after the relay's "about to send" mark, against a
+limit of the check's 60 seconds plus a 60-second allowance, 2 minutes: an
+answer older than that by the monotonic clock or by the wall clock, or with
+a negative wall-clock age (a wall clock set back since the answer), hands
+nothing to IB Gateway and stops the adapter for a person, recorded as not
+handed over. So the check-to-send gap is at most 2 minutes, inside the
+5-minute margin. The cut-off reads the same clock the check validates (the
+adapter's connection clock), never a second one. It does not correct the
 cut-off for a clock within the tolerance: a clock slow by up to 5 minutes
 still passes and still eats into the margin
 (`docs/manual/order-lifecycle.md`, "What the margin does not cover"). No

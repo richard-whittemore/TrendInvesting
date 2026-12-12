@@ -63,10 +63,11 @@ PRE_CLOSE_MARGIN = timedelta(minutes=5)
 # (30 seconds in the deployed configurations): one late probe does not hold
 # a send, and the check-to-send gap stays far inside PRE_CLOSE_MARGIN.
 SEND_CLOCK_CHECK_MAX_AGE = timedelta(seconds=60)
-# How much older the check may be at the hand-over than at the check: the
-# sender times it again in send, after the relay's mark, so a stalled
-# hand-over sends nothing. Check age plus this stays under PRE_CLOSE_MARGIN
-# (ADR 0026, amended 2026-12-11).
+# Added to SEND_CLOCK_CHECK_MAX_AGE for the limit on the check's age at the
+# hand-over: the sender times the check again in send, after the relay's
+# mark, and a check older than the two together (2 minutes) hands nothing
+# over. The two together stay under PRE_CLOSE_MARGIN (ADR 0026, amended
+# 2026-12-11).
 SEND_HANDOVER_ALLOWANCE = timedelta(seconds=60)
 # The offset tolerated between the two clocks: the Gateway clock check's
 # (loop.GATEWAY_CLOCK_TOLERANCE; ADR 0019, amended 2026-10-28).
@@ -137,14 +138,6 @@ class UnsendableOrder(ValueError):
     retire command (relay.retire). A subclass of ValueError, the sender's
     refusal of a request out of shape.
     """
-
-
-def _now_utc():
-    return datetime.now(timezone.utc)
-
-
-def _session_today():
-    return _now_utc().astimezone(SESSION_ZONE).date()
 
 
 def _valid_margin(margin):
@@ -301,22 +294,21 @@ class PaperSender:
     once whatever place_order does: a call that raised may still have
     reached IBKR. journal receives the SentRecord only after place_order
     returns; the write-ahead record of the hand-over is the relay's
-    (relay.py), which never hands one client order ID over twice. now
-    returns the current instant (an aware datetime; by default the
-    machine's clock) and today the current session's New York date (by
-    default, now's). pre_close_margin is how long before its session's
+    (relay.py), which never hands one client order ID over twice. Its one
+    clock is conn's (Connection.now_utc), the clock the clock check
+    validates against IBKR's (ADR 0026, amended 2026-12-11); today returns
+    the current session's New York date (by default, that clock's).
+    pre_close_margin is how long before its session's
     close a release is already retired as session over (by default
     PRE_CLOSE_MARGIN, 5 minutes).
     """
 
-    def __init__(self, conn, journal, today=None, now=None, pre_close_margin=PRE_CLOSE_MARGIN):
+    def __init__(self, conn, journal, today=None, pre_close_margin=PRE_CLOSE_MARGIN):
         _require_paper(conn.config)
         self._conn = conn
         self._journal = journal
         self._pre_close_margin = _valid_margin(pre_close_margin)
-        self._now = now or _now_utc
-        self._today = today or (_session_today if now is None else
-                                (lambda: self._now().astimezone(SESSION_ZONE).date()))
+        self._today = today or (lambda: conn.now_utc().astimezone(SESSION_ZONE).date())
 
     def check(self, request):
         """Return request if send would take it now, else raise as send would; sends nothing.
@@ -352,15 +344,16 @@ class PaperSender:
         # retired (ADR 0026, amended 2026-12-05: orders go out only within
         # their session's regular hours; amended 2026-12-10: the owner's
         # 5-minute pre-close margin, so the seconds between this check and
-        # the hand-over end before the close). This reads the machine's
-        # clock; the clock check below holds a send unless that clock was
-        # recently within SEND_CLOCK_TOLERANCE of IBKR's, and send times the
+        # the hand-over end before the close). This reads the connection's
+        # clock, the one the clock check below validates: it holds a send
+        # unless that clock was recently within SEND_CLOCK_TOLERANCE of
+        # IBKR's, and send times the
         # check again at the hand-over (ADR 0026, amended 2026-12-11;
         # docs/manual/order-lifecycle.md, "What the margin does not
         # cover"). A day with no session (a weekend, a holiday) has no
         # hours to end, so a morning release for it goes out as before.
         close = _regular_close(request.session)
-        now = self._now()
+        now = self._conn.now_utc()
         if close is not None and now >= close - self._pre_close_margin:
             when = ("at or after its session's {} close" if now >= close else
                     "within " + _span(self._pre_close_margin) + " of its session's {} close").format(
@@ -386,7 +379,7 @@ class PaperSender:
                               "sent".format(config.account_id))
         if self._conn.next_order_id is None:
             raise SendRefused("IBKR has not given this session an order ID (nextValidId); nothing is sent")
-        # Last, so a link down is reported as such: the server's clock,
+        # Last, so a link down is reported as such: the connection's clock,
         # which the pre-close cut-off above reads, must have a recent
         # passing check against IBKR's, or the release is held, never sent
         # unchecked (ADR 0026, amended 2026-12-11).
@@ -556,14 +549,14 @@ def _is_date(value):
     return isinstance(value, date) and not isinstance(value, datetime)
 
 
-def make_sender(config, journal, conn=None, today=None, now=None):
+def make_sender(config, journal, conn=None, today=None):
     """Return the sender for a configuration: dry-run journals only, paper sends on conn, live is refused."""
     if config.mode == "dry-run":
         return DryRunSender(journal)
     if config.mode == "paper":
         if conn is None or conn.config != config:
             raise SendRefused("paper sends only on the connection built from this configuration")
-        return PaperSender(conn, journal, today, now)
+        return PaperSender(conn, journal, today)
     if config.mode == "live":
         raise LiveSendingDisabled("mode 'live' is disabled until the limited-live gate (AGENTS.md rule 5)")
     raise ValueError("unknown mode {!r}".format(config.mode))

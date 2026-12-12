@@ -61,8 +61,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,
   never sent, until a fresh check passes or the pre-close cut-off retires
-  it; a hand-over more than 2 minutes after the check sends nothing and
-  stops for a person (ADR 0026; `docs/manual/order-lifecycle.md`).
+  it; a hand-over by which IBKR's answer is more than 2 minutes old sends
+  nothing and stops for a person (ADR 0026; `docs/manual/order-lifecycle.md`).
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain

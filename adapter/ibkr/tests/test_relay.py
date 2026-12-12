@@ -33,7 +33,7 @@ import relay as relay_module
 from sender import (ClockUnchecked, OrderRequest, PaperSender, SendRefused, SessionOver, UnsendableOrder,
                     release_to_request)
 from test_connection import Harness
-from test_sender import clock_checked
+from test_sender import clock_checked, wall_clock_at
 
 TESTDATA = Path(__file__).resolve().parent / "testdata"
 
@@ -289,17 +289,17 @@ class RelayTests(unittest.TestCase):
         self.assertIsNone(self.pending.load())
 
     def recorded_session_relay(self, connect, today, now=None, checked=True, harness=None, **options):
-        # The sender's clock reads now, by default 10 a.m. New York on today
-        # (inside that session's regular hours), on a link with a passing
-        # clock check just made unless checked is False.
+        # The link's clock, which the sender reads, reads now, by default
+        # 10 a.m. New York on today (inside that session's regular hours),
+        # with a passing clock check just made unless checked is False.
         h = harness or Harness(mode="paper", account_id="DU1234567")
         h.fake.managed_accounts = ("DU1234567",)
+        wall_clock_at(h, now or datetime.combine(today, datetime.min.time(), relay_module.SESSION_ZONE).replace(hour=10))
         h.conn.connect()
         h.conn.mark_reconciled()
         if checked:
             clock_checked(h)
-        at = now or datetime.combine(today, datetime.min.time(), relay_module.SESSION_ZONE).replace(hour=10)
-        sender = PaperSender(h.conn, self.sent.append, today=lambda: today, now=lambda: at)
+        sender = PaperSender(h.conn, self.sent.append, today=lambda: today)
         return self.relay(connect, today=today, send=Sending(self.sent.append, check=sender.check),
                           mapper=lambda order, session: release_to_request(order, "paper", {"SPY": 756733}, session),
                           **options)
@@ -345,6 +345,31 @@ class RelayTests(unittest.TestCase):
         fill = dict(envelope(0), event_time="2026-11-24T20:55:59Z", recorded_at="2026-11-24T20:56:00Z")
         relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 24),
                                             now=datetime(2026, 11, 24, 20, 56, 1, tzinfo=timezone.utc))
+        relay.exchange(fill)
+        self.assertEqual(self.sent, [])
+        decisions = self.pending.decisions()
+        self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in decisions],
+                         [("tw-1", "session over", "adapter")])
+        self.assertIn("within 5 minutes of its session's 16:00 close", decisions[0]["reason"])
+        retired = [e for e in Outbox(self.pending.path + OUTBOX_SUFFIX).load()
+                   if e["event_type"] == "execution.order.retired"]
+        self.assertEqual([(e["payload"]["client_order_id"], e["payload"]["reason"]) for e in retired],
+                         [("tw-1", "session over")])
+        self.assertIsNone(self.pending.load())
+
+    def test_a_release_held_for_its_clock_check_is_retired_as_session_over_at_the_cut_off(self):
+        # ADR 0026, amended 2026-12-11: a release held for want of a passing
+        # clock check is retired as session over at the pre-close cut-off,
+        # through the same journalled path, never held past it.
+        fill = dict(envelope(0), event_time="2026-11-24T20:53:59Z", recorded_at="2026-11-24T20:54:00Z")
+        h = Harness(mode="paper", account_id="DU1234567")
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2026, 11, 24),
+                                            now=datetime(2026, 11, 24, 20, 54, 1, tzinfo=timezone.utc),
+                                            checked=False, harness=h)
+        with self.assertRaises(ClockUnchecked):
+            relay.exchange(fill)
+        self.assertEqual((self.pending.handovers(), self.sent, self.pending.decisions()), ({}, [], []))
+        h.clock.now += 60  # 15:55:01 New York, inside the margin, still no check
         relay.exchange(fill)
         self.assertEqual(self.sent, [])
         decisions = self.pending.decisions()
@@ -1486,11 +1511,11 @@ class RelayTests(unittest.TestCase):
         today = date(2026, 11, 23)
         h = Harness(mode="paper", account_id="DU1234567")
         h.fake.managed_accounts = ("DU1234567",)
+        wall_clock_at(h, datetime.combine(today, datetime.min.time(), relay_module.SESSION_ZONE).replace(hour=10))
         h.conn.connect()
         h.conn.mark_reconciled()
         clock_checked(h)
-        at = datetime.combine(today, datetime.min.time(), relay_module.SESSION_ZONE).replace(hour=10)
-        sender = PaperSender(h.conn, self.sent.append, today=lambda: today, now=lambda: at)
+        sender = PaperSender(h.conn, self.sent.append, today=lambda: today)
 
         def stalled(request):
             # Past the check's limit plus the hand-over allowance (120 seconds).

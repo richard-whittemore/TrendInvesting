@@ -132,7 +132,7 @@ close".
 
 What the margin does not cover, and the clock check that narrows it. The
 sender reads the time when it checks the order, from the server's own
-clock. Since 2026-12-11 (owner decision, ADR 0026) a send also needs a
+clock, the same clock the clock check below validates. Since 2026-12-11 (owner decision, ADR 0026) a send also needs a
 recent passing clock check: IBKR's server time, which the adapter's
 heartbeat asks for every 30 seconds, must have been answered on the current
 link no more than 60 seconds before the check, by both the server's
