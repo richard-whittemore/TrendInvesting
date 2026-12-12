@@ -88,7 +88,7 @@ yourself, this page is that cancellation arriving: carry on below.
 3. **At IBKR**, confirm no open order exists for the account from any
    client, including cancel-pending orders, and check the actual position.
 4. **Sell by hand.** Wait until that order has filled or been cancelled.
-5. **Record it with a fresh run**, as "A restart mid-rebalance" above says:
+5. **Record it with a fresh run**, as "A restart mid-rebalance" below says:
    `operator approve -log <the latest log>` with the post-sale book, then
    start the fresh run with that approval. If the approval states a
    rebalance still in progress (a buy or another sell of it was still
