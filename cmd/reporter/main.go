@@ -727,6 +727,10 @@ func clearSummaryNotice(senders []sender, setAside []channelFault, seen map[stri
 // journalReader reads the journal for a firing; a test wraps it.
 var journalReader = readJournal
 
+// openJournal opens the journal a firing reads; a test replaces it to fail a
+// read part-way.
+var openJournal = func(path string) (io.ReadCloser, error) { return os.Open(path) }
+
 // readJournal reads and verifies the journal and returns the history of the
 // runs before it, its envelopes, its account and its alerts, including every
 // venue report the engine did not read and every order to be sent not
@@ -742,12 +746,16 @@ var journalReader = readJournal
 // reporter's memory"): on a 2 GB server a long run's log held whole, and
 // recovered twice, is what got the reporter killed.
 func readJournal(path, instance string, now time.Time, ackWithin time.Duration, seen map[string]bool) (history report.History, envelopes []event.Envelope, account string, alerts []report.Alert, err error) {
-	f, err := os.Open(path)
+	f, err := openJournal(path)
 	if err != nil {
 		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal: %w", err)
 	}
 	defer func() { _ = f.Close() }()
-	_, entries, recovery, err := report.LoadEntriesWithRecoveryFrom(f)
+	read := &faultRecorder{r: pathlessReader{f}}
+	_, entries, recovery, err := report.LoadEntriesWithRecoveryFrom(read)
+	if read.fault != nil {
+		return report.History{}, nil, "", nil, fmt.Errorf("reporter: read journal: %w", read.fault)
+	}
 	if err != nil {
 		return report.History{}, nil, "", nil, err
 	}
@@ -867,6 +875,22 @@ func (p pathlessReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if err != nil && !errors.Is(err, io.EOF) {
 		err = withoutPath(err)
+	}
+	return n, err
+}
+
+// faultRecorder reads r and keeps its first read fault, so a log that could
+// not be read is refused as a read and never as a log that does not verify;
+// the refusal stands either way (fail closed).
+type faultRecorder struct {
+	r     io.Reader
+	fault error
+}
+
+func (f *faultRecorder) Read(b []byte) (int, error) {
+	n, err := f.r.Read(b)
+	if err != nil && !errors.Is(err, io.EOF) && f.fault == nil {
+		f.fault = err
 	}
 	return n, err
 }

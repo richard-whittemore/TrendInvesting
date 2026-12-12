@@ -2,7 +2,11 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -157,3 +161,45 @@ func TestReadJournalMemoryIsBoundedByTheRecordsKept(t *testing.T) {
 		t.Fatalf("reading a %d-byte log peaked at %d bytes of heap, over the ceiling of %d (twice the log)", size, peak, ceiling)
 	}
 }
+
+// TestReadJournalReportsAReadFaultAsARead keeps a disk fault part-way
+// through the current log a refusal that says the journal could not be
+// read, never one that says the log does not verify, and keeps the host's
+// path out of it, as an earlier run's log read does (recoverLogFile).
+func TestReadJournalReportsAReadFaultAsARead(t *testing.T) {
+	path, size := writeLargeDurableLog(t, t.TempDir(), 100, 2000)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Past the first line's peek, so the fault reaches the streaming recovery.
+	cut := int(size) * 3 / 4
+	if cut <= 64<<10 {
+		t.Fatalf("the synthetic log is %d bytes, too short to fault past the peek", size)
+	}
+	const hostPath = "/var/lib/host-only/joint.log"
+	cause := errors.New("input/output error")
+	was := openJournal
+	t.Cleanup(func() { openJournal = was })
+	openJournal = func(string) (io.ReadCloser, error) {
+		return io.NopCloser(io.MultiReader(bytes.NewReader(data[:cut]), &failingRead{&fs.PathError{Op: "read", Path: hostPath, Err: cause}})), nil
+	}
+	_, _, _, _, err = readJournal(path, "boost", t0.Add(time.Hour), time.Minute, map[string]bool{})
+	if err == nil {
+		t.Fatal("a log that could not be read whole was accepted")
+	}
+	if !errors.Is(err, cause) || !strings.Contains(err.Error(), "reporter: read journal") {
+		t.Fatalf("error %q, want a read fault naming %q", err, cause)
+	}
+	if strings.Contains(err.Error(), "does not verify") {
+		t.Fatalf("error %q reports a read fault as a log that does not verify", err)
+	}
+	if strings.Contains(err.Error(), hostPath) {
+		t.Fatalf("error %q names the host's path", err)
+	}
+}
+
+// failingRead fails every read with err.
+type failingRead struct{ err error }
+
+func (f *failingRead) Read([]byte) (int, error) { return 0, f.err }
