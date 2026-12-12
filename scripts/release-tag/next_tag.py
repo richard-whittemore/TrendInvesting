@@ -8,12 +8,21 @@ release"). The programs are ti-release's one list, read with
 `deploy/release.sh --programs`, the same list the release workflow builds,
 so the two cannot drift. The next tag is the patch after the highest
 vMAJOR.MINOR.PATCH tag, v0.1.0 if there is none. Tags not in exactly that
-form (no leading zeros, no suffix) are ignored when finding the highest. A
-commit that already carries such a tag gets no second one.
+form (no leading zeros, no suffix) are ignored when finding the highest.
 
-Prints the tag to create, or nothing. Fails closed (AGENTS.md rule 5): a
-change list, tag list or package list that cannot be read is an error, never
-"no change".
+The change is read from the commit of the highest version tag in AFTER's
+history to AFTER, not from the push's BEFORE, so a merge whose own run was
+cancelled, failed or never started is still seen by the next run. Only with
+no version tag in AFTER's history is BEFORE..AFTER read. A commit that a
+version tag already contains (the tag is on it or on a later commit) gets
+no tag: a late run for an older merge must never give it a version above a
+newer release's. A commit that itself carries a version tag is named with
+that tag, so a re-run can start a release that was never started.
+
+Prints "create TAG" (tag AFTER and release it), "existing TAG" (AFTER is
+already TAG; release it if that was never done), or nothing. Fails closed
+(AGENTS.md rule 5): a change list, tag list or package list that cannot be
+read is an error, never "no change".
 
   next_tag.py BEFORE AFTER     run from the repository root
 """
@@ -40,17 +49,29 @@ def touches_build(path, package_dirs):
     return os.path.dirname(path) in package_dirs
 
 
-def decide(changed, tags, head_tags, package_dirs):
-    """The tag to create for a merge, or None."""
-    if any(parse(t) for t in head_tags):
+def highest(tags):
+    """The highest vMAJOR.MINOR.PATCH tag of tags, or None."""
+    versioned = [t for t in tags if parse(t)]
+    return max(versioned, key=parse) if versioned else None
+
+
+def decide(changed, tags, head_tags, containing_tags, package_dirs):
+    """("create", tag) for a merge to tag, ("existing", tag) for a merge
+    already tagged, or None. head_tags are the tags on the merge itself,
+    containing_tags those whose commit has the merge in its history (git
+    counts the merge's own tags among them)."""
+    own = highest(head_tags)
+    if own:
+        return ("existing", own)
+    if highest(containing_tags):
         return None
     if not any(touches_build(p, package_dirs) for p in changed):
         return None
-    versions = [v for v in map(parse, tags) if v]
-    if not versions:
-        return "v0.1.0"
-    major, minor, patch = max(versions)
-    return f"v{major}.{minor}.{patch + 1}"
+    top = highest(tags)
+    if not top:
+        return ("create", "v0.1.0")
+    major, minor, patch = parse(top)
+    return ("create", f"v{major}.{minor}.{patch + 1}")
 
 
 def cmd_dirs(listing):
@@ -77,16 +98,32 @@ def program_dirs(listing, root):
     return dirs
 
 
-def git(*args):
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
+def plan(before, after, package_dirs, cwd=None):
+    """decide() for the merge AFTER pushed over BEFORE, reading the
+    repository at cwd."""
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=cwd, check=True,
+                              capture_output=True, text=True).stdout
+
+    tags = git("tag", "--list", "v*").splitlines()
+    head_tags = git("tag", "--list", "--points-at", after, "v*").splitlines()
+    containing = git("tag", "--list", "--contains", after, "v*").splitlines()
+    base = highest(git("tag", "--list", "--merged", after, "v*").splitlines())
+    if base:
+        start = git("rev-parse", "--verify", f"refs/tags/{base}^{{commit}}").strip()
+    elif set(before) == {"0"}:
+        sys.exit("next_tag: no version tag and no previous commit to compare against; tag by hand")
+    else:
+        start = before
+    changed = git("diff", "--name-only", "--no-renames", start, after).splitlines()
+    return decide(changed, tags, head_tags, containing, package_dirs)
 
 
 def main(argv):
     if len(argv) != 3 or not all(re.fullmatch(r"[0-9a-f]{40}", a) for a in argv[1:]):
         sys.exit("usage: next_tag.py BEFORE AFTER (full commit hashes)")
     before, after = argv[1], argv[2]
-    if set(before) == {"0"}:
-        sys.exit("next_tag: no previous commit to compare against; tag by hand")
     root = os.getcwd()
     listing = subprocess.run(["deploy/release.sh", "--programs"], check=True,
                              capture_output=True, text=True).stdout
@@ -95,12 +132,9 @@ def main(argv):
     packages = program_dirs(go_list, root)
     if not packages:
         sys.exit("next_tag: go list named no package of this repository")
-    changed = git("diff", "--name-only", "--no-renames", before, after).splitlines()
-    tags = git("tag", "--list", "v*").splitlines()
-    head_tags = git("tag", "--points-at", after).splitlines()
-    tag = decide(changed, tags, head_tags, packages)
-    if tag:
-        print(tag)
+    result = plan(before, after, packages)
+    if result:
+        print(*result)
 
 
 if __name__ == "__main__":

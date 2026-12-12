@@ -14,7 +14,9 @@ permissions:
 env:
   GOTOOLCHAIN: local
 
-# One merge at a time, so two merges never compute the same next tag.
+# One run at a time, so two merges never compute the same next tag. A run
+# this drops or that fails is covered by the next one: next_tag.py reads the
+# change since the last version tag, not since the previous push.
 concurrency:
   group: release-tag
   cancel-in-progress: false
@@ -22,6 +24,7 @@ concurrency:
 jobs:
   tag:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       # Push the new tag; nothing else in this job writes.
       contents: write
@@ -31,7 +34,7 @@ jobs:
       - name: Check out the merged commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          # The diff against the previous main and the full tag list.
+          # The diff since the last version tag and the full tag list.
           fetch-depth: 0
           # Kept for the one push of the new tag below.
           persist-credentials: true
@@ -49,11 +52,20 @@ jobs:
           AFTER: ${{ github.sha }}
         run: |
           set -euo pipefail
-          tag=$(python3 scripts/release-tag/next_tag.py "$BEFORE" "$AFTER")
-          if test -z "$tag"; then
-            echo "No release program or build input changed, or this commit is already tagged: no tag."
+          decision=$(python3 scripts/release-tag/next_tag.py "$BEFORE" "$AFTER")
+          if test -z "$decision"; then
+            echo "No release program or build input changed since the last version tag, or a newer tag already carries this commit: no tag."
             exit 0
           fi
+          read -r action tag <<<"$decision"
+          if test "$action" = existing; then
+            # A re-run of a merge already tagged: the release job starts the
+            # release on this tag only if it has none and none is running.
+            echo "Already tagged $tag: checking that its release was started."
+            echo "tag=$tag" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          test "$action" = create || { echo "next_tag.py printed an unknown decision: $decision" >&2; exit 1; }
           # Annotated: the build stamp names only annotated tags (ADR 0016),
           # and the release workflow refuses a lightweight one. A tag is
           # only ever created, never moved or deleted: a push to a tag that
@@ -68,16 +80,37 @@ jobs:
     needs: tag
     if: needs.tag.outputs.tag != ''
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
-      # Start the release workflow; this job writes nothing else.
+      # Start the release workflow and list its runs; this job writes
+      # nothing else.
       actions: write
+      # Read whether the tag already has a release.
+      contents: read
     steps:
-      - name: Start the release build on the new tag
+      - name: Start the release build on the tag
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.tag.outputs.tag }}
         run: |
           set -euo pipefail
+          # Never a second release for a tag: not when it has one, and not
+          # when a release run for it is queued, running or succeeded. Any
+          # answer but "release not found" stops the job (AGENTS.md rule 5).
+          if out=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName 2>&1); then
+            echo "$TAG already has a release: nothing to start."
+            exit 0
+          fi
+          case "$out" in
+            *"release not found"*) ;;
+            *) echo "cannot tell whether $TAG has a release: $out" >&2; exit 1 ;;
+          esac
+          live=$(gh run list --workflow release.yml --repo "$GITHUB_REPOSITORY" --branch "$TAG" --limit 100 \
+            --json status,conclusion --jq '[.[] | select(.status != "completed" or .conclusion == "success")] | length')
+          if test "$live" != 0; then
+            echo "A release run for $TAG is already queued, running or done: nothing to start."
+            exit 0
+          fi
           # Started on the tag, so the attestation's source ref is the tag,
           # which ti-release requires (docs/manual/server.md, "Tagging a
           # release"); a started run, unlike a tag pushed with this token,

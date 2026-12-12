@@ -1414,6 +1414,9 @@ test "$(grep -c 'actions: write' "$tw")" = 1 || fail "the tag workflow grants ac
 if grep -Eq 'id-token: write|attestations: write|workflow_call' "$tw"; then fail "the tag workflow calls the release workflow instead of starting it on the tag"; fi
 grep -q 'gh workflow run release.yml .*--ref "refs/tags/' "$tw" || fail "the tag workflow does not start the release on the tag"
 grep -q 'workflow_dispatch:' "$wf" || fail "the release workflow cannot be started by the tag workflow"
+test "$(grep -c 'timeout-minutes:' "$tw")" = 2 || fail "a tag workflow job has no timeout"
+grep -q 'gh release view "$TAG"' "$tw" || fail "the tag workflow could start a second release for a tag that has one"
+grep -q 'gh run list --workflow release.yml' "$tw" || fail "the tag workflow could start a release run twice for a tag"
 if command -v actionlint >/dev/null 2>&1; then
   (cd "$repo" && actionlint .github/workflows/release-tag.yml) || fail "actionlint rejects the tag workflow"
 fi
