@@ -998,6 +998,54 @@ expect "nothing was installed over the starter" "echo ti-gateway-start installed
 expect "the retry whose dashboard fails is refused" nonzero "$(nonzero "$(PATH="$work/shim:$PATH" run --engine v1.2.0)")"
 expect "the installed starter, not a partial copy, is put back" "echo ti-gateway-start installed" "$(installed ti-gateway-start)"
 
+# A copy kept in place whose folder then cannot be flushed is removed with its
+# checksum, so the refused run leaves neither behind and a retry proceeds.
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_five v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-start" "echo ti-gateway-start installed"
+mkdir -p "$work/shim2"
+cat >"$work/shim2/sync" <<SHIM
+#!/bin/sh
+if [ "\$1" = --help ]; then echo 'Usage: sync [FILE]...'; exit 0; fi
+case \$1 in */releases/v1.0.0) if [ -d "\$1" ] && [ ! -e "$work/shim2/once" ]; then touch "$work/shim2/once"; exit 1; fi ;; esac
+exit 0
+SHIM
+chmod +x "$work/shim2/sync"
+rm -f "$work/shim2/once"
+s=0; PATH="$work/shim2:$PATH" "$script" --engine v1.1.0 >"$work/out" 2>&1 || s=$?
+expect "an upgrade whose kept copy's folder cannot be flushed is refused" nonzero "$(nonzero "$s")"
+test ! -e "$TI_PREFIX/releases/v1.0.0/.starter-installed" || fail "the refused run left the kept starter copy behind"
+test ! -e "$TI_PREFIX/releases/v1.0.0/.starter-installed.sha256" || fail "the refused run left the kept starter's checksum behind"
+expect "nothing was installed over the starter after the failed flush" "echo ti-gateway-start installed" "$(installed ti-gateway-start)"
+expect "the retry after the failed flush succeeds" 0 "$(PATH="$work/shim2:$PATH" run --engine v1.1.0)"
+
+# The ti-release before the release program list kept the starter with a
+# five-program build with no checksum, and left it there after a failed (put
+# back) or refused upgrade. Such a copy that equals the installed starter is
+# dropped and kept again from it with a checksum; one that differs cannot be
+# told from damage and still refuses (docs/manual/server.md, "Upgrading from
+# the six-program ti-release").
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_five v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-start" "echo ti-gateway-start installed"
+cp -p "$TI_PREFIX/bin/ti-gateway-start" "$TI_PREFIX/releases/v1.0.0/.starter-installed"
+expect "a retried upgrade whose dashboard fails over a legacy starter copy is refused" nonzero "$(nonzero "$(run --engine v1.2.0)")"
+grep -q "failed its check" "$work/out" && fail "a legacy starter copy equal to the installed one was refused: $(cat "$work/out")"
+expect "the installed starter is put back over a legacy copy" "echo ti-gateway-start installed" "$(installed ti-gateway-start)"
+cp -p "$TI_PREFIX/bin/ti-gateway-start" "$TI_PREFIX/releases/v1.0.0/.starter-installed"
+rm -f "$TI_PREFIX/releases/v1.0.0/.starter-installed.sha256"
+expect "an upgrade over a legacy starter copy equal to the installed one succeeds" 0 "$(run --engine v1.1.0)"
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_five v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-start" "echo ti-gateway-start installed"
+fake_program "$TI_PREFIX/releases/v1.0.0/.starter-installed" "echo ti-gateway-start other"
+expect "an upgrade over a legacy starter copy that differs from the installed one is refused" nonzero "$(nonzero "$(run --engine v1.1.0)")"
+grep -q "releases/v1.0.0/.starter-installed has no recorded checksum" "$work/out" || fail "the refusal does not name the legacy copy: $(cat "$work/out")"
+expect "bin untouched by the refusal over a differing legacy copy" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
+
 # A hand-installed build (initial) without the starter is refused as a rollback target too.
 fresh_server
 rm "$TI_PREFIX/bin/ti-gateway-start"

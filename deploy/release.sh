@@ -710,7 +710,7 @@ keep_uncarried() {
       if ! cp -p "$bin/$p" "$k.tmp" || ! flush "$k.tmp" || ! cmp -s "$bin/$p" "$k.tmp" \
         || ! printf '%s\n' "$(sha "$k.tmp")" >"$k.sha256.tmp" || ! flush "$k.sha256.tmp" \
         || ! mv -f "$k.sha256.tmp" "$k.sha256" || ! mv -f "$k.tmp" "$k" || ! flush "$releases/$1"; then
-        rm -f "$k.tmp" "$k.sha256.tmp" "$k.sha256" ${made[@]+"${made[@]}"} || true
+        rm -f "$k" "$k.tmp" "$k.sha256.tmp" "$k.sha256" ${made[@]+"${made[@]}"} || true
         die "could not keep the installed $p with $1; nothing installed"
       fi
       made+=("$k" "$k.sha256")
@@ -733,6 +733,23 @@ kept_ok() {
   if test "$(sha "$k")" != "$want"; then
     echo "the kept copy $k does not match the checksum recorded when it was kept" >&2
     return 1
+  fi
+}
+
+# drop_legacy_starter NAME: the ti-release before the release program list
+# kept the starter with a five-program build NAME with no checksum, and left it
+# there after an upgrade that failed and was put back, or was refused. Such a
+# copy that is byte-identical to the installed starter stands for nothing the
+# installed one does not, so it is removed and keep_uncarried keeps the
+# installed one again, with its checksum; one that differs is left, and
+# check_kept refuses it (fail closed, docs/manual/server.md, "Upgrading from
+# the six-program ti-release"). Run only before anything is installed, while
+# the installed starter is still the one that was installed with NAME.
+drop_legacy_starter() {
+  local k=$releases/$1/.starter-installed
+  if test -f "$k" && test ! -e "$k.sha256" && ! lists "$releases/$1" ti-gateway-start \
+    && test -f "$bin/ti-gateway-start" && cmp -s "$k" "$bin/ti-gateway-start"; then
+    rm -f "$k" || true
   fi
 }
 
@@ -948,6 +965,7 @@ if test "$mode" = release; then
   if test -z "$cur"; then snapshot_installed; cur=initial; fi
   test -d "$releases/$cur" || die "the current build's folder $releases/$cur is missing; nothing installed"
   check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums, so it could not be put back; nothing installed"
+  drop_legacy_starter "$cur"
   check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing installed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
 
   open_window
@@ -1018,6 +1036,7 @@ if ! lists "$releases/$prev" ti-gateway-start; then
 fi
 test -n "$cur" && test -d "$releases/$cur" || die "the current build's folder is missing, so it could not be put back; nothing changed"
 check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums, so it could not be put back; nothing changed"
+drop_legacy_starter "$cur"
 check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing changed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
 check_kept "$prev" || die "a copy kept with the previous build ($prev) failed its check, so it could not be installed; nothing changed. Roll forward instead, or remove that copy and its .sha256 by hand and install the program it stood for with provision.sh services"
 if test "$engine" = 1 && test "$(cat "$bin/BUILD" 2>/dev/null || true)" != "$cur"; then
