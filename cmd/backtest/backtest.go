@@ -385,7 +385,19 @@ func registerRun(opts options, cfg event.ConfigurationPayload, strategyVersion s
 // ".." in the journal's path that follows a symbolic link is first resolved
 // as the file system resolves it (landedAt). The registry root is left
 // lexical, because that is how the recorded path is read back: joined onto
-// the root as given.
+// the root as given, cleaned, and opened.
+//
+// Relative paths are resolved from the PHYSICAL working directory. os.Getwd
+// may return the working directory spelled through a symbolic link ($PWD),
+// but the file system opens a relative path from the directory itself, so a
+// ".." that climbs past that spelling climbs from the link's target. Both
+// paths are anchored to the same physical base, so a relative root and a
+// relative recorded path climb together as the reader's open climbs.
+//
+// The recorded path is then read back the way the reader reads it, and the
+// anchor is refused unless it names the very file this run installed: the
+// record count and chain head are read from that recorded spelling, so the
+// entry never anchors a location that holds no journal.
 func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
 	unexpressible := func(err error) error {
 		return fmt.Errorf("backtest: journal %s cannot be recorded relative to registry %s, so it would only mean anything on this machine; give both as absolute paths or both as paths relative to the same directory: %w", journalPath, root, err)
@@ -393,18 +405,20 @@ func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
 	if filepath.IsAbs(root) != filepath.IsAbs(journalPath) {
 		return registry.Artefacts{}, unexpressible(errors.New("one path is absolute and the other relative"))
 	}
-	absoluteRoot, err := filepath.Abs(root)
-	if err != nil {
-		return registry.Artefacts{}, unexpressible(err)
-	}
+	absoluteRoot := filepath.Clean(root)
 	absoluteJournal := journalPath
-	if !filepath.IsAbs(absoluteJournal) {
+	if !filepath.IsAbs(journalPath) {
 		working, err := os.Getwd()
 		if err != nil {
 			return registry.Artefacts{}, unexpressible(err)
 		}
+		physical, err := filepath.EvalSymlinks(working)
+		if err != nil {
+			return registry.Artefacts{}, unexpressible(err)
+		}
+		absoluteRoot = filepath.Join(physical, root)
 		// Joined by hand: filepath.Join would clean the ".." this resolves.
-		absoluteJournal = working + string(filepath.Separator) + journalPath
+		absoluteJournal = physical + string(filepath.Separator) + journalPath
 	}
 	landed, err := landedAt(absoluteJournal)
 	if err != nil {
@@ -415,7 +429,11 @@ func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
 		return registry.Artefacts{}, unexpressible(err)
 	}
 
-	verification, err := verifyWritten(journalPath)
+	recordedPath := filepath.Join(root, relative)
+	if err := sameFile(recordedPath, journalPath); err != nil {
+		return registry.Artefacts{}, fmt.Errorf("backtest: the journal %s would be recorded as %s, which does not name it: %w", journalPath, filepath.ToSlash(relative), err)
+	}
+	verification, err := verifyWritten(recordedPath)
 	if err != nil {
 		return registry.Artefacts{}, fmt.Errorf("backtest: the journal this run wrote cannot be anchored in the registry: %w", err)
 	}
@@ -424,6 +442,22 @@ func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
 		RecordCount:     verification.RecordCount,
 		FinalRecordHash: verification.FinalRecordHash,
 	}, nil
+}
+
+// sameFile reports an error unless recorded and installed name one file.
+func sameFile(recorded, installed string) error {
+	named, err := os.Stat(recorded)
+	if err != nil {
+		return err
+	}
+	written, err := os.Stat(installed)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(named, written) {
+		return errors.New("it names a different file")
+	}
+	return nil
 }
 
 // maxLinksFollowed bounds how many symbolic links landedAt expands, so a
@@ -436,7 +470,15 @@ const maxLinksFollowed = 255
 // (ADR 0018), rather than from where the link sits. A link not followed by
 // ".." is kept as spelled, so a path with no such ".." comes back exactly as
 // filepath.Clean would give it.
+//
+// path must be absolute; a relative path is refused, because there is no
+// base it could be climbed from. It fails closed: a component before a ".."
+// that cannot be examined is reported, not taken to be a plain directory,
+// since it may be a link whose target the ".." would climb from.
 func landedAt(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s is not an absolute path", path)
+	}
 	sep := string(filepath.Separator)
 	out := filepath.VolumeName(path) + sep
 	pending := strings.Split(path[len(filepath.VolumeName(path)):], sep)
@@ -449,7 +491,10 @@ func landedAt(path string) (string, error) {
 			continue
 		case "..":
 			info, err := os.Lstat(out)
-			if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			if err != nil {
+				return "", err
+			}
+			if info.Mode()&os.ModeSymlink == 0 {
 				out = filepath.Dir(out)
 				continue
 			}

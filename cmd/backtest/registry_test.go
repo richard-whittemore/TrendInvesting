@@ -1243,3 +1243,85 @@ func TestLandedAtClimbsFromALinksTarget(t *testing.T) {
 		t.Errorf("landedAt through a cycle of links = %s, want an error", got)
 	}
 }
+
+// TestARelativeJournalPathIsRecordedFromThePhysicalWorkingDirectory: a
+// working directory entered through a symbolic link is spelled through the
+// link ($PWD), but a relative path is opened from the physical directory, so
+// a ".." that climbs past the link climbs from its target (ADR 0018). The
+// registry root and the journal must be resolved from the same, physical,
+// base, or the recorded path names a location that holds no journal. The
+// recorded path is read back as the reader reads it: joined onto the root as
+// given, and opened from the working directory.
+func TestARelativeJournalPathIsRecordedFromThePhysicalWorkingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links differ on Windows")
+	}
+	for _, tc := range []struct {
+		name, root, journalPath string
+		throughLink             bool
+	}{
+		{"plain working directory", "runs", "run.journal", false},
+		{"plain working directory, journal above it", "runs", filepath.Join("..", "run.journal"), false},
+		{"linked working directory, journal above it", "runs", filepath.Join("..", "run.journal"), true},
+		{"linked working directory, registry and journal above it", filepath.Join("..", "runs"), filepath.Join("..", "run.journal"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			repo := filepath.Join(dir, "a", "b", "c", "repo")
+			if err := os.MkdirAll(repo, 0o700); err != nil {
+				t.Fatalf("make the working directory: %v", err)
+			}
+			working := repo
+			if tc.throughLink {
+				working = filepath.Join(dir, "lnk")
+				if err := os.Symlink(repo, working); err != nil {
+					t.Fatalf("link: %v", err)
+				}
+			}
+			t.Chdir(working)
+			if got, err := os.Getwd(); err != nil || got != working {
+				t.Fatalf("os.Getwd() = (%s, %v), want the spelling %s", got, err, working)
+			}
+
+			header := journal.NewHeader("sha256:abc", "turtle-baseline/1.1.0+test", time.Unix(0, 0).UTC(), time.Unix(0, 0).UTC())
+			entries := []journal.Entry{{Kind: journal.KindInput, Envelope: validEnvelopeForWrite()}}
+			if _, err := writeJournal(tc.journalPath, header, entries); err != nil {
+				t.Fatalf("writeJournal(%s) = %v", tc.journalPath, err)
+			}
+
+			artefacts, err := anchorJournal(tc.root, tc.journalPath)
+			if err != nil {
+				t.Fatalf("anchorJournal(%s, %s) = %v", tc.root, tc.journalPath, err)
+			}
+			if filepath.IsAbs(artefacts.JournalPath) {
+				t.Fatalf("recorded journal path = %q, want one relative to the registry root", artefacts.JournalPath)
+			}
+			landed, err := os.Stat(tc.journalPath)
+			if err != nil {
+				t.Fatalf("stat the journal: %v", err)
+			}
+			recorded := filepath.Join(tc.root, filepath.FromSlash(artefacts.JournalPath))
+			named, err := os.Stat(recorded)
+			if err != nil || !os.SameFile(named, landed) {
+				t.Fatalf("the recorded path %q read back as %q is (%v), want the journal this run installed", artefacts.JournalPath, recorded, err)
+			}
+		})
+	}
+}
+
+// TestLandedAtFailsClosed: landedAt reports, rather than guesses, a path it
+// cannot resolve. A relative path has no base it could climb from, and a
+// component it cannot examine may be a link whose target the ".." after it
+// would climb from, so neither is resolved lexically.
+func TestLandedAtFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	sep := string(filepath.Separator)
+	for _, path := range []string{
+		"link" + sep + ".." + sep + "x",
+		dir + sep + "missing" + sep + ".." + sep + "x",
+	} {
+		if got, err := landedAt(path); err == nil {
+			t.Errorf("landedAt(%s) = %s, want an error", path, got)
+		}
+	}
+}

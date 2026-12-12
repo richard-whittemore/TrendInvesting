@@ -554,7 +554,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		return errors.Join(serveErr, fmt.Errorf("engine: %w", headerErr))
 	}
 	entries := recorder.Entries()
-	if writeErr := writeJournal(opts.outPath, header, entries); writeErr != nil {
+	if installed, writeErr := writeJournal(opts.outPath, header, entries); writeErr != nil {
 		// Fail closed (docs/development.md principle 4: "Fail closed on
 		// unknown schemas, missing sequences, stale data, or uncertain
 		// brokerage state"; applied here to a journal write, the same
@@ -562,7 +562,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		// fails to write is reported as a failure of this command, never
 		// folded into a nil error — this exit code is the only signal an
 		// operator has that the run's decisions are not on disk.
-		return errors.Join(serveErr, fmt.Errorf("engine: the journal was not written; this run's decisions are not on disk: %w", writeErr))
+		return errors.Join(serveErr, journalWriteFailure(installed, writeErr))
 	}
 	if _, err := fmt.Fprintf(out, "wrote %s: %d record(s) over %s to %s\n",
 		opts.outPath, len(entries),
@@ -672,6 +672,18 @@ func journalExistsError(path string) error {
 	return fmt.Errorf("engine: %s already exists: a journal is recorded evidence and is never overwritten (ADR 0018); move it aside or choose another path", path)
 }
 
+// journalWriteFailure is how run reports a failed journal write. A journal
+// that was installed and whose directory then failed to flush is written and
+// readable; only its name's durability is in doubt, so it is never reported
+// as not written — a rerun to the same path is refused because it exists
+// (ADR 0018).
+func journalWriteFailure(installed bool, err error) error {
+	if installed {
+		return fmt.Errorf("engine: the journal was written, but its name is not yet durable: %w", err)
+	}
+	return fmt.Errorf("engine: the journal was not written; this run's decisions are not on disk: %w", err)
+}
+
 // writeJournal installs the run's journal exactly as cmd/backtest's own
 // writeJournal does (ADR 0017's chain, ADR 0018's exclusive install): a
 // temporary file in the destination's own directory, flushed to disk, then
@@ -683,11 +695,15 @@ func journalExistsError(path string) error {
 // directory as spelled (journal.SplitAsSpelled), never filepath.Dir's
 // cleaned one: through a symbolic link followed by "..", cleaning names a
 // different directory from the one that holds the journal (ADR 0018).
-func writeJournal(path string, header journal.Header, entries []journal.Entry) error {
+//
+// installed reports whether the journal is at path: the link is the commit
+// point, and the directory flush is a step after it, so a flush failure
+// returns installed true with its error.
+func writeJournal(path string, header journal.Header, entries []journal.Entry) (installed bool, err error) {
 	directory, _ := journal.SplitAsSpelled(path)
 	file, err := os.CreateTemp(directory, ".journal-*.partial")
 	if err != nil {
-		return fmt.Errorf("engine: create the journal: %w", err)
+		return false, fmt.Errorf("engine: create the journal: %w", err)
 	}
 	temporary := file.Name()
 	// Cleanup removes the temporary name on success and failure; only the
@@ -698,24 +714,24 @@ func writeJournal(path string, header journal.Header, entries []journal.Entry) e
 	}()
 
 	if err := journal.Write(file, header, entries); err != nil {
-		return err
+		return false, err
 	}
 	if err := file.Sync(); err != nil {
-		return fmt.Errorf("engine: flush the journal to disk: %w", err)
+		return false, fmt.Errorf("engine: flush the journal to disk: %w", err)
 	}
 	if err := file.Close(); err != nil {
-		return fmt.Errorf("engine: close the journal: %w", err)
+		return false, fmt.Errorf("engine: close the journal: %w", err)
 	}
 	if err := os.Link(temporary, path); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return journalExistsError(path)
+			return false, journalExistsError(path)
 		}
-		return fmt.Errorf("engine: install the journal at %s: %w", path, err)
+		return false, fmt.Errorf("engine: install the journal at %s: %w", path, err)
 	}
 	if err := syncDir(directory); err != nil {
-		return fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; committing the journal to git is what makes the record durable (ADR 0017): %w", path, directory, err)
+		return true, fmt.Errorf("engine: the journal is written at %s and can be read there now, but flushing the directory %s to disk failed, so its name may not survive a power loss; committing the journal to git is what makes the record durable (ADR 0017): %w", path, directory, err)
 	}
-	return nil
+	return true, nil
 }
 
 // syncDir flushes a directory's own entries to disk, matching
