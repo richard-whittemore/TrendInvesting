@@ -702,8 +702,10 @@ order. Still to come, and not needed for it:
   ApiCancelled status after it; a status before the refusal is that refusal
   only while IBKR has not shown the order, and an Inactive before the
   refusal of a shown order stops the adapter before the refusal is read; an
-  Inactive no refusal names is held and never recorded, and the adapter
-  stops only if IBKR later shows the order (openOrder) (a Cancelled before
+  Inactive no refusal names, for an order IBKR has not shown, is held and
+  never recorded, and the adapter stops only if IBKR later shows the order
+  (openOrder); for an order already shown it stops the adapter at once
+  (`test_orders.py`, `test_inactive_without_a_rejection_fails_closed`) (a Cancelled before
   the refusal of a shown order: `test_paper.py`, above).
 - `adapter/ibkr/tests/test_sender.py`: a link down or not yet matched is
   reported as such, before the sending switch is asked.
