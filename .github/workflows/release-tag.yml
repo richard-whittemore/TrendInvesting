@@ -1,0 +1,78 @@
+name: Release tag
+
+# On a merge to main that changed a release program or its build inputs,
+# create the next vX.Y.Z tag and build that release (docs/manual/server.md,
+# "Tagging a release"). A tag pushed with the workflow's own token starts no
+# other workflow, so the release workflow is called here instead.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+
+# One merge at a time, so two merges never compute the same next tag.
+concurrency:
+  group: release-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    permissions:
+      # Push the new tag; nothing else in this job writes.
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Check out the merged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The diff against the previous main and the full tag list.
+          fetch-depth: 0
+          # Kept for the one push of the new tag below.
+          persist-credentials: true
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Decide and create the tag
+        id: tag
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          tag=$(python3 scripts/release-tag/next_tag.py "$BEFORE" "$AFTER")
+          if test -z "$tag"; then
+            echo "No release program or build input changed, or this commit is already tagged: no tag."
+            exit 0
+          fi
+          # Annotated: the build stamp names only annotated tags (ADR 0016),
+          # and the release workflow refuses a lightweight one. A tag is
+          # only ever created, never moved or deleted: a push to a tag that
+          # already exists is refused by git and by the tag ruleset.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "$tag" "$AFTER"
+          git push origin "refs/tags/$tag"
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+
+  release:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    permissions:
+      # What the release workflow's job needs: a called workflow gets no
+      # more than its caller grants.
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}

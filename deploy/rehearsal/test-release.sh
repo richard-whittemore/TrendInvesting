@@ -1402,6 +1402,17 @@ if grep -Eq 'cache: true|actions/cache@' "$wf"; then fail "the release workflow 
 if command -v actionlint >/dev/null 2>&1; then
   (cd "$repo" && actionlint .github/workflows/release.yml) || fail "actionlint rejects the release workflow"
 fi
+# The tag workflow (docs/manual/server.md, "Tagging a release"): actions
+# pinned by SHA, write access only where it tags or calls the release, and
+# never a forced push, a tag deletion or a personal token.
+tw=$repo/.github/workflows/release-tag.yml
+if grep -E '^\s*(- )?uses:' "$tw" | grep -Ev '@[0-9a-f]{40} #|uses: \./\.github/workflows/release\.yml$'; then fail "an action in the tag workflow is not pinned by SHA"; fi
+if grep -Eq -- '--force|-f |--delete|:refs/tags|tag -d|secrets\.' "$tw"; then fail "the tag workflow could move or delete a tag, or uses a secret"; fi
+test "$(grep -c 'contents: write' "$tw")" = 2 || fail "the tag workflow grants contents: write outside its tag and release jobs"
+grep -q 'workflow_call:' "$wf" || fail "the release workflow cannot be called by the tag workflow"
+if command -v actionlint >/dev/null 2>&1; then
+  (cd "$repo" && actionlint .github/workflows/release-tag.yml) || fail "actionlint rejects the tag workflow"
+fi
 
 # The maintenance window (docs/manual/server.md, "Installing a release"): a
 # release opens a window sized to its own worst case, waits for the 1-to-3
