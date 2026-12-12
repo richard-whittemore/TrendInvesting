@@ -1018,6 +1018,96 @@ grep -v ti-gateway-start "$work/rel/v1.3.0/checksums.txt" >"$work/five" && mv "$
 expect "a freshly fetched release without the sixth program is refused" nonzero "$(nonzero "$(run --engine v1.3.0)")"
 make_release v1.3.0
 
+# A build saved by the six-program ti-release (marker "six", no
+# ti-gateway-heal or universe-rank: those were installed by provision.sh
+# services) is a valid build to upgrade from, roll back to and put back; every
+# program it lists is still checked (docs/manual/server.md, "Installing a
+# release").
+make_six() { # TAG: the saved build as the six-program ti-release kept it
+  local d=$TI_PREFIX/releases/$1
+  rm -f "$d/ti-gateway-heal" "$d/universe-rank"
+  grep -v -e ti-gateway-heal -e universe-rank "$d/checksums.txt" >"$work/six" && mv "$work/six" "$d/checksums.txt"
+  printf 'six\n' >"$d/.programs"
+}
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six v1.0.0
+expect "an upgrade from a saved six-program release succeeds" 0 "$(run --engine v1.1.0)"
+all_are "the upgrade from a six-program release installed every program" v1.1.0
+expect "rollback to a saved six-program release succeeds" 0 "$(run --rollback)"
+expect "rollback to a six-program release puts its reporter back" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
+expect "rollback to a six-program release leaves ti-gateway-heal as installed" "echo ti-gateway-heal v1.1.0" "$(installed ti-gateway-heal)"
+expect "rollback to a six-program release leaves universe-rank as installed" "echo universe-rank v1.1.0" "$(installed universe-rank)"
+expect "a roll forward from the rolled-back six-program release succeeds" 0 "$(run v1.1.0)"
+
+# A failed upgrade from a six-program release puts back the ti-gateway-heal
+# and universe-rank that were installed before it.
+fresh_server
+run --engine v1.0.0 >/dev/null
+make_six v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank previous"
+expect "an upgrade from a six-program release whose dashboard fails is refused" nonzero "$(nonzero "$(run v1.2.0)")"
+expect "the previous ti-gateway-heal is put back after the failed upgrade" "echo ti-gateway-heal previous" "$(installed ti-gateway-heal)"
+expect "the previous universe-rank is put back after the failed upgrade" "echo universe-rank previous" "$(installed universe-rank)"
+expect "the six-program reporter is put back after the failed upgrade" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
+
+# A six-program build is still checked: a listed program that does not match,
+# or a name the list does not know, refuses it.
+fresh_server
+run --engine v1.0.0 >/dev/null
+run --engine v1.1.0 >/dev/null
+make_six v1.0.0
+printf 'x\n' >>"$TI_PREFIX/releases/v1.0.0/ti-reporter"
+expect "rollback to a six-program build with a damaged program is refused" nonzero "$(nonzero "$(run --rollback)")"
+all_are "bin untouched by a refusal for a damaged six-program build" v1.1.0
+fresh_server
+run --engine v1.0.0 >/dev/null
+run --engine v1.1.0 >/dev/null
+make_six v1.0.0
+printf '%s  ti-surprise\n' "$(str_sha surprise)" >>"$TI_PREFIX/releases/v1.0.0/checksums.txt"
+expect "rollback to a build listing an unknown program is refused" nonzero "$(nonzero "$(run --rollback)")"
+grep -q "ti-surprise" "$work/out" || fail "the refusal does not name the unknown program: $(cat "$work/out")"
+all_are "bin untouched by a refusal for an unknown program" v1.1.0
+# A build saved with every program (marker "eight") that loses a line is damaged.
+fresh_server
+run --engine v1.0.0 >/dev/null
+run --engine v1.1.0 >/dev/null
+grep -v universe-rank "$TI_PREFIX/releases/v1.0.0/checksums.txt" >"$work/six" && mv "$work/six" "$TI_PREFIX/releases/v1.0.0/checksums.txt"
+expect "rollback to a full build missing its universe-rank line is refused" nonzero "$(nonzero "$(run --rollback)")"
+grep -q "universe-rank is not listed in checksums.txt" "$work/out" || fail "the refusal does not say the build is damaged: $(cat "$work/out")"
+# An unknown marker is not trusted as an older build.
+fresh_server
+run --engine v1.0.0 >/dev/null
+run --engine v1.1.0 >/dev/null
+make_six v1.0.0
+printf 'seven\n' >"$TI_PREFIX/releases/v1.0.0/.programs"
+expect "rollback to a build with an unknown marker is refused" nonzero "$(nonzero "$(run --rollback)")"
+
+# The install class is read at run time from the one list: a program of the
+# engine class is installed only with --engine, and a class the list does not
+# know refuses the run before anything is installed.
+sed 's/^ti-reporter auto$/ti-reporter engine/' "$script" >"$work/release-engine-class.sh"
+chmod +x "$work/release-engine-class.sh"
+grep -qx 'ti-reporter engine' "$work/release-engine-class.sh" || fail "could not give ti-reporter the engine class in a copy"
+fresh_server
+s=0; "$work/release-engine-class.sh" v1.0.0 >"$work/out" 2>&1 || s=$?
+expect "a release with a second engine-class program installs" 0 "$s"
+expect "a second engine-class program is not installed without --engine" "echo ti-reporter hand" "$(installed ti-reporter)"
+expect "an auto program is installed beside it" "echo ti-dashboard v1.0.0" "$(installed ti-dashboard)"
+s=0; "$work/release-engine-class.sh" --engine v1.1.0 >"$work/out" 2>&1 || s=$?
+expect "an engine release with a second engine-class program installs" 0 "$s"
+expect "a second engine-class program is installed with --engine" "echo ti-reporter v1.1.0" "$(installed ti-reporter)"
+sed 's/^ti-reporter auto$/ti-reporter autoo/' "$script" >"$work/release-bad-class.sh"
+chmod +x "$work/release-bad-class.sh"
+fresh_server
+s=0; "$work/release-bad-class.sh" v1.0.0 >"$work/out" 2>&1 || s=$?
+expect "a program with an unknown install class refuses the release" nonzero "$(nonzero "$s")"
+grep -q "autoo" "$work/out" || fail "the refusal does not name the unknown class: $(cat "$work/out")"
+all_are "nothing installed when a class is unknown" hand
+s=0; "$work/release-bad-class.sh" --programs >"$work/out" 2>&1 || s=$?
+expect "--programs refuses a list with an unknown class" nonzero "$(nonzero "$s")"
+
 # Rollback with no previous build.
 fresh_server
 expect "rollback with nothing to roll back to is refused" nonzero "$(nonzero "$(run --engine --rollback)")"

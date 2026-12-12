@@ -582,8 +582,8 @@ elf_machine() {
 # Includes ti-engine, installed atomically by services (docs/manual/server.md,
 # "Installing a build").
 require_native_programs() {
-  local dist=$1 machine want b got
-  local programs=${2:-"ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start ti-gateway-heal universe-rank"}
+  # PROGRAMS is required: the caller reads it from ti-release's one list.
+  local dist=$1 programs=$2 machine want b got
   machine=$(uname -m)
   case $machine in
     x86_64) want=62 ;;
@@ -778,13 +778,27 @@ $busy"
   local dist=${TI_DIST:-$here/../dist} b
   # The programs a release carries are ti-release's one list (server.md,
   # Installing a release); on a release-managed server ti-release installs
-  # every one of them and services installs none.
+  # every one the installed release carries. A release saved by an older
+  # ti-release may lack some (ti-gateway-heal, universe-rank): services
+  # installs those, never the engine, from TI_DIST as before, so no unit is
+  # left pointing at a missing program until a release that carries them is
+  # installed.
   local release_programs
   release_programs=$("$here/release.sh" --programs | awk '{ print $1 }' | tr '\n' ' ') || die "could not read the release program list from $here/release.sh"
   release_programs=${release_programs% }
   local programs=$release_programs
-  if test -e "$current"; then programs=; fi
-  # A release-managed server installs no staged Go program, so none is checked.
+  if test -e "$current"; then
+    local sums
+    sums=/opt/trend-investing/releases/$(cat "$current")/checksums.txt
+    test -f "$sums" || die "releases/current names $(cat "$current"), whose $sums is missing; run sudo ti-release --status; nothing installed"
+    programs=
+    for b in $release_programs; do
+      test "$b" != ti-engine || continue
+      awk -v f="$b" '$2 == f { found = 1 } END { exit !found }' "$sums" || programs="$programs $b"
+    done
+    programs=${programs# }
+  fi
+  # Only the programs services installs are checked.
   if test -n "$programs"; then require_native_programs "$dist" "$programs"; fi
   # Validate identities before installation (docs/manual/server.md, Installing a build).
   local bin=/opt/trend-investing/bin old_build=none new_build=
@@ -895,7 +909,7 @@ CONF
   # journal-query ...` and `sudo -u ti-trader operator approve ...`: sudo's
   # PATH includes /usr/local/bin, where each is linked.
   if test -e "$current"; then
-    log "programs are managed by ti-release (releases/current names $(cat "$current")); skipping $release_programs (docs/manual/server.md, Installing a release)"
+    log "programs are managed by ti-release (releases/current names $(cat "$current")); skipping $release_programs${programs:+ except $programs, which that release does not carry} (docs/manual/server.md, Installing a release)"
   fi
   for b in $programs; do
     if test -f "$dist/$b"; then

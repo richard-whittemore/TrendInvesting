@@ -175,6 +175,8 @@ printf 'installed-build\n' >"$bin/BUILD"
 cp -R "$bin" "$work/managed-bin"
 mkdir -p "$work/root/opt/trend-investing/releases"
 printf 'v1.2.3\n' >"$work/root/opt/trend-investing/releases/current"
+mkdir -p "$work/root/opt/trend-investing/releases/v1.2.3"
+while IFS= read -r program; do printf '0  %s\n' "$program"; done <"$work/release-programs" >"$work/root/opt/trend-investing/releases/v1.2.3/checksums.txt"
 for staged_engine in present absent; do
   rm -rf "$bin"
   cp -R "$work/managed-bin" "$bin"
@@ -202,6 +204,31 @@ for program in ti-gateway-heal universe-rank; do
   cmp -s "$work/managed-bin/$program" "$bin/$program" || fail "managed installation installed $program"
   mv "$work/saved-program" "$work/dist/$program"
 done
+# A release saved by the six-program ti-release carries neither
+# ti-gateway-heal nor universe-rank: services installs those two from TI_DIST
+# (never the engine), so their units do not point at missing programs.
+sums=$work/root/opt/trend-investing/releases/v1.2.3/checksums.txt
+cp "$sums" "$work/full-sums"
+grep -v -e ti-gateway-heal -e universe-rank "$work/full-sums" >"$sums"
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+run_services
+grep -Fq "except universe-rank ti-gateway-heal, which that release does not carry" "$work/out" || fail 'missing six-program release diagnostic'
+for program in ti-gateway-heal universe-rank; do
+  cmp -s "$work/dist/$program" "$bin/$program" || fail "services did not install $program the six-program release lacks"
+done
+for program in ti-engine ti-reporter ti-gateway-start; do
+  cmp -s "$work/managed-bin/$program" "$bin/$program" || fail "services changed $program the six-program release carries"
+done
+cp "$work/dist/universe-rank" "$work/saved-program"
+printf 'wrong architecture' >"$work/dist/universe-rank"
+run_scenario
+test "$status" != 0 || fail 'services installed a universe-rank for another machine'
+mv "$work/saved-program" "$work/dist/universe-rank"
+# A current release whose checksums are missing is refused loudly.
+rm "$sums"
+run_scenario
+test "$status" != 0 || fail 'services accepted a current release with no checksums'
+cp "$work/full-sums" "$sums"
 rm "$work/root/opt/trend-investing/releases/current"
 # Engine transitions and a failed query preserve the installed engine and BUILD
 # (docs/manual/server.md, Installing a build).

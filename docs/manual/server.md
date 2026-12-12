@@ -16,7 +16,10 @@ builds. `bin/BUILD` records the installed engine build; `releases/current`
 records the release installed for the other programs. They may differ. The services step skips
 every Go program a release carries (`ti-release --programs`: `ti-engine`,
 `ti-reporter`, `ti-dashboard`, `operator`, `journal-query`, `universe-rank`,
-`ti-gateway-start` and `ti-gateway-heal`) on these servers. It still provisions
+`ti-gateway-start` and `ti-gateway-heal`) on these servers, except one the
+installed release does not carry (a release saved by the six-program
+`ti-release` lacks `ti-gateway-heal` and `universe-rank`), which it installs
+from the staged build as before; never the engine. It still provisions
 units, libexec scripts, settings and configuration stubs. The data step is
 installed as usual.
 
@@ -150,7 +153,9 @@ The server has no Go and does not update itself. To put a fix on it, tag the mer
 
 **Installing the engine is a separate owner step.** A normal release leaves the engine on its current build because crash recovery must use the build that wrote its durable log (ADR 0027 §6). Only at an approved fresh run, stop all engine instances yourself (including `ti-engine@boost` and `ti-engine@trad-ira` when running), follow [Restarting an engine](../runbooks/durable-log.md#restarting-an-engine), then run `sudo ti-release --engine v1.2.3`. This also works when the other programs already have that tag. It refuses if any `ti-engine@*` unit is active, failed, starting, stopping or reloading, or if systemd cannot answer; it names the remedy. The command installs the engine but never stops or starts one: complete the runbook's approval and start steps yourself. It cannot check that you have approved the fresh run.
 
-**What a release carries.** One list, printed by `ti-release --programs`, names every program a release carries and gives each exactly one install class; the release workflow builds, checksums, attests and publishes that list, and a test fails if the workflow, the build script or the provisioner drift from it. The classes say when a program may be installed: `auto` for the programs that never trade (`ti-reporter`, `ti-dashboard`, `operator`, `journal-query`, `universe-rank`), `weekend` for the Gateway path (`ti-gateway-start`, `ti-gateway-heal`), and `engine` for `ti-engine` alone, which is never installed automatically, only with `--engine` at an approved fresh run. Today `ti-release` installs every non-engine program on each run, whatever its class; the classes are for automatic installs. The Python adapters and the data jobs are not in a release: they still install with `provision.sh`.
+**What a release carries.** One list, printed by `ti-release --programs`, names every program a release carries and gives each exactly one install class; the release workflow builds, checksums, attests and publishes that list, and a test fails if the workflow, the build script or the provisioner drift from it. The classes say when a program may be installed: `auto` for the programs that never trade (`ti-reporter`, `ti-dashboard`, `operator`, `journal-query`, `universe-rank`), `weekend` for the Gateway path (`ti-gateway-start`, `ti-gateway-heal`), and `engine` for `ti-engine` alone, which is never installed automatically, only with `--engine` at an approved fresh run. `ti-release` reads the class on every run: it installs every `auto` and `weekend` program on each run, installs an `engine`-class program only with `--engine`, and refuses to run, installing nothing, if any entry has a class it does not know; `weekend` matters for automatic installs, which deploy the Gateway path only at a weekend window.
+
+**Upgrading from the six-program `ti-release`.** A build saved before `ti-gateway-heal` and `universe-rank` joined the release carries neither, and is marked as a six-program build. `ti-release` still accepts it as the build being replaced, as a rollback target and as the build put back after a failed upgrade, and checks every program it lists against its checksums (a mismatch or a name it does not know refuses it). A new release must carry every program. Before the first upgrade, `provision.sh services` keeps installing those two from the staged build, because the installed release does not carry them; the upgrade installs them from the release and keeps the copies that were installed, so a failed upgrade puts them back. Rolling back to a six-program build leaves `ti-gateway-heal` and `universe-rank` as installed. The Python adapters and the data jobs are not in a release: they still install with `provision.sh`.
 
 Two things it never does. It never stops or starts an engine. And nothing is ever deployed because something was merged: only a tag you push and a command you run.
 
@@ -1203,9 +1208,12 @@ logout or account evidence (ADR 0019).
 **Gateway healer.** When an adapter exits 3 and its own invocation journal
 contains the exact “a Gateway restart is the remedy” diagnostic, the root
 oneshot `ti-gateway-heal@.service` applies these gates. Every decision and step
-has the stable journal prefix `gateway-heal:` and a `row=` label. Install the
-binary and hooks with `deploy/provision.sh services`; installation needs the
-owner's yes. It is not enabled as a boot job. The Mac mini's masked Gateway
+has the stable journal prefix `gateway-heal:` and a `row=` label. The
+program comes with each release (`sudo ti-release <tag>`, "What a release
+carries" above); `deploy/provision.sh services` installs its unit and hooks,
+and installs the program itself only where no release is installed yet or the
+installed release was saved by the six-program `ti-release` and does not carry
+it. Installation needs the owner's yes. It is not enabled as a boot job. The Mac mini's masked Gateway
 cannot qualify; its Gateway remains the owner's macOS app.
 
 Recovery routes are fixed: `ti-adapter-boost.service` uses `ti-gateway.service`,

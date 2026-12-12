@@ -103,8 +103,11 @@ releases=$prefix/releases
 # The one list of the Go programs a release carries, in install order, each
 # with exactly one install class (docs/manual/server.md, "Installing a
 # release"): auto (non-trading, safe to install on any release), weekend (the
-# Gateway path, installed only when the Gateways are down) or engine (never
-# automatic: only with --engine at an owner-approved fresh run, ADR 0027 §6).
+# Gateway path: installed by every run like auto, but deployed automatically
+# only at a weekend Gateway-path window) or engine (never automatic: installed
+# only with --engine at an owner-approved fresh run, ADR 0027 §6). The class is
+# read at run time: an entry of any other class refuses every run, and every
+# engine-class entry is skipped without --engine.
 # The release workflow and provision.sh read it with --programs, and
 # deploy/rehearsal/test-release-programs.sh fails if they drift from it.
 release_programs="ti-engine engine
@@ -117,6 +120,13 @@ ti-gateway-start weekend
 ti-gateway-heal weekend"
 programs=$(printf '%s\n' "$release_programs" | awk '{ print $1 }' | tr '\n' ' ')
 programs=${programs% }
+# A build saved by an older ti-release carries the programs that release knew,
+# named by its .programs marker (none: the five-program release; "six": the
+# release before ti-gateway-heal and universe-rank joined it, when
+# provision.sh services installed those two). Such a build may lack exactly
+# these programs (docs/manual/server.md, "Installing a release").
+lacks_five="ti-gateway-start ti-gateway-heal universe-rank"
+lacks_six="ti-gateway-heal universe-rank"
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
 log() { printf 'ti-release: %s\n' "$*"; }
@@ -125,6 +135,20 @@ usage() { echo "usage: ti-release [--engine] <tag> | [--engine] --rollback | --s
 sha() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
+
+# class_of PROGRAM: PROGRAM's install class in the one list.
+class_of() { printf '%s\n' "$release_programs" | awk -v f="$1" '$1 == f { print $2 }'; }
+
+# The list fails closed: every entry is one program and one known class, and
+# no program is listed twice, or nothing runs.
+while read -r -a entry; do
+  test "${#entry[@]}" -eq 2 || die "the release program list entry '${entry[*]}' is not one program and one class; nothing installed"
+  case ${entry[1]} in
+    auto | weekend | engine) ;;
+    *) die "${entry[0]} has the install class '${entry[1]}', not auto, weekend or engine; nothing installed" ;;
+  esac
+done <<<"$release_programs"
+test -z "$(printf '%s\n' "$programs" | tr ' ' '\n' | sort | uniq -d)" || die "the release program list names a program twice; nothing installed"
 
 # --programs: print the list, one "program class" line each; read-only, needs
 # nothing installed.
@@ -469,25 +493,39 @@ listed() {
 # that SIGPIPE reads as "not listed" whenever PROGRAM is not the last one.
 lists() { awk -v f="$2" '$2 == f { found = 1 } END { exit !found }' "$1/checksums.txt"; }
 
-# check_dir DIR [strict]: every program DIR/checksums.txt lists is present and
-# matches, and all are listed; only the hand-installed build (initial)
-# may lack one, so a lost line cannot mix two builds. A build saved before
-# ti-gateway-start joined the release (five programs, no .programs marker) is
-# still valid when it is not "strict": a freshly fetched release must list all
-# of them, and is saved with the marker, so a marked build that loses the
-# starter's line is damaged, not old. A five-program build is put back only
+# check_dir DIR [strict]: every program DIR/checksums.txt lists is a known
+# program, present and matching, and all are listed; only the hand-installed
+# build (initial) may lack one, so a lost line cannot mix two builds. A build
+# saved by an older ti-release (its .programs marker: none for five programs,
+# "six" for six) is still valid when it is not "strict" and lacks only the
+# programs that release did not carry (lacks_five, lacks_six); every program it
+# does list is still checked. A freshly fetched release ("strict") must list
+# every program, and is saved with the marker "eight", so a full build that
+# loses a line is damaged, not old. A five-program build is put back only
 # after a failed upgrade (the starter installed before it is restored); a
-# deliberate rollback to one is refused.
+# deliberate rollback to one is refused. An unknown marker is refused.
 check_dir() {
-  local dir=$1 strict=${2:-} p want got n=0
+  local dir=$1 strict=${2:-} p want got n=0 may_lack='' marker unknown
   test -f "$dir/checksums.txt" || { echo "no checksums.txt in $dir" >&2; return 1; }
+  unknown=$(awk -v known=" $programs " 'index(known, " " $2 " ") == 0 { print ($2 == "" ? "(a line with no name)" : $2) }' "$dir/checksums.txt" | head -1)
+  test -z "$unknown" || { echo "checksums.txt in $dir lists $unknown, which is not a release program" >&2; return 1; }
+  if test "$strict" != strict && test "$(basename "$dir")" != initial; then
+    if test ! -f "$dir/.programs"; then
+      may_lack=$lacks_five
+    else
+      marker=$(cat "$dir/.programs")
+      case $marker in
+        six) may_lack=$lacks_six ;;
+        eight) ;;
+        *) echo "$dir/.programs names '$marker', not a build this ti-release knows" >&2; return 1 ;;
+      esac
+    fi
+  fi
   for p in $programs; do
     want=$(awk -v f="$p" '$2 == f { print $1 }' "$dir/checksums.txt")
     if test -z "$want"; then
       test "$(basename "$dir")" != initial || continue
-      # Only a build saved before the starter joined the release (no .programs
-      # marker, which every build saved since carries) may lack its line.
-      if test "$p" = ti-gateway-start && test "$strict" != strict && test ! -f "$dir/.programs"; then continue; fi
+      case " $may_lack " in *" $p "*) continue ;; esac
       echo "$p is not listed in checksums.txt" >&2
       return 1
     fi
@@ -562,8 +600,8 @@ commit_on_main() {
 }
 
 # install_from DIR: install the selected programs DIR/checksums.txt lists.
-# The engine and BUILD move together only with --engine (server manual,
-# "Installing a release"); recovery can explicitly exclude them. Each is
+# Every engine-class program, and BUILD, moves only with --engine (server
+# manual, "Installing a release"); recovery can explicitly exclude them. Each is
 # written under a temporary name and renamed over the old one, so a running
 # process keeps the file it started from and no half-written program is ever
 # executed; a program the build lacks is left as it is. Every step is checked
@@ -579,7 +617,11 @@ install_from() {
     printf '%s\n' "$identity" >"$bin/.BUILD.new" || return 1
   fi
   for p in $(listed "$dir"); do
-    if test "$p" = ti-engine && test "$include_engine" = 0; then continue; fi
+    case $(class_of "$p") in
+      engine) test "$include_engine" = 1 || continue ;;
+      auto | weekend) ;;
+      *) echo "$p has no known install class" >&2; return 1 ;;
+    esac
     install -m 0755 "$dir/$p" "$bin/.$p.new" || return 1
     mv -f "$bin/.$p.new" "$bin/$p" || { rm -f "$bin/.$p.new"; return 1; }
   done
@@ -589,7 +631,11 @@ install_from() {
     if test -x "$bin/$p"; then ln -sfn "$bin/$p" "$link_dir/$p" || return 1; fi
   done
   for p in $(listed "$dir"); do
-    if test "$p" = ti-engine && test "$include_engine" = 0; then continue; fi
+    case $(class_of "$p") in
+      engine) test "$include_engine" = 1 || continue ;;
+      auto | weekend) ;;
+      *) echo "$p has no known install class" >&2; return 1 ;;
+    esac
     test "$(sha "$bin/$p")" = "$(awk -v f="$p" '$2 == f { print $1 }' "$dir/checksums.txt")" || { echo "$bin/$p does not match the build just installed" >&2; return 1; }
   done
 }
@@ -617,6 +663,11 @@ restart_dashboard_verified() {
 flush() {
   if LC_ALL=C sync --help 2>&1 | grep -q 'FILE'; then sync "$1"; else sync; fi
 }
+
+# kept_name PROGRAM: the name, in a saved build's folder, of the copy of
+# PROGRAM that was installed when that build does not carry it (kept so a
+# failed upgrade can put it back). The starter's keeps its first name.
+kept_name() { if test "$1" = ti-gateway-start; then echo .starter-installed; else echo ".$1-installed"; fi; }
 
 # put_back NAME: re-check the kept build NAME against its checksums and put it
 # back; says so loudly if it cannot.
@@ -656,12 +707,16 @@ put_back() {
     log "ALERT: putting $1 back failed partway; the programs in $bin may be a mix of builds: run $remedy"
     return 1
   fi
-  if test -f "$releases/$1/.starter-installed" && ! lists "$releases/$1" ti-gateway-start; then
-    if ! install -m 0755 "$releases/$1/.starter-installed" "$bin/.ti-gateway-start.new" || ! mv -f "$bin/.ti-gateway-start.new" "$bin/ti-gateway-start"; then
-      log "ALERT: the previous ti-gateway-start could not be put back; the programs in $bin may be a mix of builds: run $remedy"
-      return 1
+  local p k
+  for p in $programs; do
+    k=$releases/$1/$(kept_name "$p")
+    if test -f "$k" && ! lists "$releases/$1" "$p"; then
+      if ! install -m 0755 "$k" "$bin/.$p.new" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
+        log "ALERT: the previous $p could not be put back; the programs in $bin may be a mix of builds: run $remedy"
+        return 1
+      fi
     fi
-  fi
+  done
   restart_dashboard_verified || log "the dashboard is still not active on $1: check journalctl -u ti-dashboard"
 }
 
@@ -793,19 +848,23 @@ if test "$mode" = release; then
 
   open_window
   refuse_if_engine_busy
-  # A saved five-program build has no starter of its own: keep the one now
-  # installed in that build's folder, so a failed upgrade can put it back. A
-  # copy kept by an upgrade that was interrupted is the original and is never
-  # overwritten by a retry.
-  if ! lists "$releases/$cur" ti-gateway-start && test -f "$bin/ti-gateway-start" && test ! -f "$releases/$cur/.starter-installed"; then
-    # Copied to a name of its own and renamed into place, so a copy that was
-    # cut short is never mistaken for the original.
-    rm -f "$releases/$cur/.starter-installed.tmp"
-    if ! cp -p "$bin/ti-gateway-start" "$releases/$cur/.starter-installed.tmp" || ! flush "$releases/$cur/.starter-installed.tmp" \
-      || ! mv -f "$releases/$cur/.starter-installed.tmp" "$releases/$cur/.starter-installed" || ! flush "$releases/$cur"; then
-      die "could not keep the installed ti-gateway-start with $cur; nothing installed"
+  # A build saved by an older ti-release lacks some programs (the starter,
+  # ti-gateway-heal, universe-rank): keep each one now installed in that
+  # build's folder, so a failed upgrade can put it back. A copy kept by an
+  # upgrade that was interrupted is the original and is never overwritten by
+  # a retry. Engine-class programs are kept by keep_engine instead.
+  for p in $programs; do
+    test "$(class_of "$p")" != engine || continue
+    k=$releases/$cur/$(kept_name "$p")
+    if ! lists "$releases/$cur" "$p" && test -f "$bin/$p" && test ! -f "$k"; then
+      # Copied to a name of its own and renamed into place, so a copy that was
+      # cut short is never mistaken for the original.
+      rm -f "$k.tmp"
+      if ! cp -p "$bin/$p" "$k.tmp" || ! flush "$k.tmp" || ! mv -f "$k.tmp" "$k" || ! flush "$releases/$cur"; then
+        die "could not keep the installed $p with $cur; nothing installed"
+      fi
     fi
-  fi
+  done
   ensure_window
   keep_engine
   refuse_if_engine_busy
@@ -850,7 +909,7 @@ if test "$mode" = release; then
   fi
   if test "$cur" != "$tag"; then write_state previous "$cur"; fi
   write_state current "$tag"
-  rm -f "$releases/$cur/.starter-installed"
+  for p in $programs; do rm -f "$releases/$cur/$(kept_name "$p")"; done
   prune "$tag" "$(read_state previous)"
   if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
   report "$cur" "$tag" "$before"
