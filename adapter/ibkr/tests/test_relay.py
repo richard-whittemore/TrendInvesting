@@ -2085,8 +2085,8 @@ class RetireTests(unittest.TestCase):
         decisions = {"session:0": [released("tw-1"), released("tw-2")]}
         seen = []
 
-        def refuse_tw2(order, releases):
-            seen.append((order["client_order_id"], [r["client_order_id"] for r in releases]))
+        def refuse_tw2(order, releases, trigger):
+            seen.append((order["client_order_id"], [r["client_order_id"] for r in releases], trigger["id"]))
             if order["client_order_id"] == "tw-2":
                 raise LimitRefused("price-band", "reference price outside the band")
 
@@ -2102,7 +2102,9 @@ class RetireTests(unittest.TestCase):
                 self.assertIn("adapter-limit:price-band", refusal["reason"])
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "tw-2 is never handed to IBKR")
         self.assertNotIn("tw-2", self.pending.handovers())
-        self.assertEqual(seen[0], ("tw-1", ["tw-1", "tw-2"]))
+        # It is also given the input whose reply released them, which the
+        # check values the order at (the engine's own snapshot and time).
+        self.assertEqual(seen[0], ("tw-1", ["tw-1", "tw-2"], envelope(0)["id"]))
 
     def test_the_owners_retire_clears_the_stopped_order_and_the_relay_goes_on(self):
         log = {}

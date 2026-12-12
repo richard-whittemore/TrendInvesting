@@ -12,7 +12,14 @@ is built"; docs/manual/momentum.md, "Hard limits").
 Checked here: order size as a share of V, the price band, orders per
 decision, exposure (IRA 100% with buy cost within cash under D5; the joint
 account's 150% for an order that increases exposure) and the release's
-risk-reducing flag against the adapter's own classification. Broker
+risk-reducing flag against the adapter's own classification.
+
+The order is valued the way the engine valued it: from the newest account
+snapshot and IBKR marks journalled at or before the input whose reply
+released it, their age measured against that input's journalled time
+(recorded_at) with MaxSnapshotAge, never against the wall clock. Freshness
+at send time is the sender's pre-send clock check, not this module's
+(docs/manual/momentum.md, "Hard limits"). Broker
 holding, snapshot freshness for sells, the kill switch and the journalled
 decision check need journal state the adapter does not hold; they stay
 engine-only.
@@ -111,43 +118,62 @@ def is_risk_reducing(order, account):
 
 
 def orders_per_decision(orders, account):
-    """Count the non-risk-reducing orders of each decision, grouped by tag (ADR 0026 point 3: risk-reducing orders are not counted toward N)."""
+    """Count the non-risk-reducing orders of each decision, grouped by tag (ADR 0026 point 3: risk-reducing orders are not counted toward N).
+
+    An order is left uncounted only when its release says risk-reducing and
+    the adapter agrees, or has no snapshot to classify from (check's rule).
+    """
     counts = {}
     for order in orders:
-        if not is_risk_reducing(order, account):
+        agreed = order.risk_reducing and (account.as_of is None or is_risk_reducing(order, account))
+        if not agreed:
             counts[order.tag] = counts.get(order.tag, 0) + 1
     return counts
 
 
-def _fresh(account, limits, now):
-    return account.as_of is not None and now - account.as_of <= limits.max_snapshot_age
+def _fresh(account, limits, at):
+    """The snapshot is no older at `at` than max_snapshot_age, and not taken after it (ADR 0019: stale is never fresh)."""
+    if account.as_of is None or at is None:
+        return False
+    age = at - account.as_of
+    return timedelta(0) <= age <= limits.max_snapshot_age
 
 
-def check(order, limits, account, orders_in_decision, now):
+def check(order, limits, account, orders_in_decision, at):
     """Raise LimitRefused if order is outside a hard limit, else return None (ADR 0026 point 3).
 
-    orders_in_decision is orders_per_decision's count for order.tag. A
-    risk-reducing order is exempt from the price band, orders per decision
-    and exposure, and needs no mark or V; its size is still bounded when V
-    is usable. A snapshot older than max_snapshot_age gives no V and no mark.
+    orders_in_decision is orders_per_decision's count for order.tag; at is
+    the triggering input's journalled time, None when it cannot be read. A
+    risk-reducing order is exempt from orders per decision, order size, the
+    price band and exposure, and needs no mark or V (ADR 0026 point 3,
+    "Risk-reducing orders ... are exempt from the order count, order size
+    and price band"). A snapshot older at `at` than max_snapshot_age, or
+    taken after it, gives no V and no mark.
+
+    Only a release that says risk-reducing when the adapter classifies the
+    order otherwise is refused for the flag. A release that says increasing
+    gets the increasing checks: the engine judges against the broker holding
+    net of working sells, so it may call increasing a sell the snapshot
+    alone would call reducing, and the stricter answer stands. With no
+    snapshot to classify from, a sell the release calls risk-reducing is
+    exempt, so the sale back to 98% is never stopped here.
     """
-    reducing = is_risk_reducing(order, account)
-    if bool(order.risk_reducing) != reducing:
-        raise LimitRefused(RISK_REDUCING_FLAG, "the release says risk_reducing={} but the adapter classifies {} {} {} "
-                           "as {}".format(order.risk_reducing, order.side, order.quantity, order.instrument_id, reducing))
-    fresh = _fresh(account, limits, now)
-    value = account.net_liquidation if fresh else None
-    usable_value = value is not None and value > 0
-    if not usable_value:
-        if not reducing:
-            raise LimitRefused(NET_LIQUIDATION_UNAVAILABLE, "no net liquidation from a snapshot within {}".format(
-                limits.max_snapshot_age))
-    else:
-        size = abs(float(order.quantity) * order.reference_price) / value
-        if size > limits.max_order_fraction:
-            raise LimitRefused(MAX_ORDER_FRACTION, "order is {:.6f} of V, above {}".format(size, limits.max_order_fraction))
-    if reducing:
+    if order.risk_reducing:
+        if order.side != "sell":
+            raise LimitRefused(RISK_REDUCING_FLAG, "the release says risk_reducing but {} {} {} is a buy".format(
+                order.side, order.quantity, order.instrument_id))
+        if account.as_of is not None and not is_risk_reducing(order, account):
+            raise LimitRefused(RISK_REDUCING_FLAG, "the release says risk_reducing but the adapter classifies {} {} {} "
+                               "as increasing".format(order.side, order.quantity, order.instrument_id))
         return
+    fresh = _fresh(account, limits, at)
+    value = account.net_liquidation if fresh else None
+    if value is None or value <= 0:
+        raise LimitRefused(NET_LIQUIDATION_UNAVAILABLE, "no net liquidation from a snapshot within {} of the "
+                           "triggering input".format(limits.max_snapshot_age))
+    size = abs(float(order.quantity) * order.reference_price) / value
+    if size > limits.max_order_fraction:
+        raise LimitRefused(MAX_ORDER_FRACTION, "order is {:.6f} of V, above {}".format(size, limits.max_order_fraction))
     mark = account.marks.get(order.instrument_id) if fresh else None
     if mark is None or mark <= 0:
         raise LimitRefused(MARK_UNAVAILABLE, "no IBKR mark for {} within {}".format(
@@ -155,12 +181,14 @@ def check(order, limits, account, orders_in_decision, now):
     if abs(order.reference_price - mark) > limits.price_band * mark:
         raise LimitRefused(PRICE_BAND, "reference price {} is outside {} of the mark {}".format(
             order.reference_price, limits.price_band, mark))
-    if orders_in_decision > limits.max_orders_per_decision:
+    if order.side == "buy" and orders_in_decision > limits.max_orders_per_decision:
         raise LimitRefused(MAX_ORDERS_PER_DECISION, "decision {} has {} orders, above {}".format(
             order.tag, orders_in_decision, limits.max_orders_per_decision))
     if order.side == "buy":
         held = 0.0
         for instrument, quantity in account.holdings.items():
+            if quantity == 0:
+                continue  # adds nothing to exposure, as in the engine's valuation
             price = order.reference_price if instrument == order.instrument_id else account.marks.get(instrument)
             if price is None:
                 raise LimitRefused(MARK_UNAVAILABLE, "no IBKR mark for held {}".format(instrument))
@@ -206,17 +234,22 @@ def order_from_release(payload):
                  risk_reducing=figures.get("risk_reducing") is True)
 
 
-def account_from_inputs(inputs, cash_rule, now=None, max_age=None):
+def account_from_inputs(inputs, cash_rule, when=None, max_age=None, through=None):
     """The Account the engine log's committed inputs give: its latest account snapshot and IBKR marks.
 
-    A mark is IBKR's last price when it carries one, else its price, as the
-    engine's band compares (ADR 0026 point 3, amended 2026-10-18); with now
-    and max_age given, a mark older than max_age is left out. cash is the
+    With through given, only inputs of that sequence or earlier are read:
+    the snapshot and marks journalled at or before the triggering input,
+    the ones the engine decided on. A mark is IBKR's last price when it
+    carries one, else its price, as the engine's band compares (ADR 0026
+    point 3, amended 2026-10-18); with when and max_age given, a mark older at
+    `when` than max_age is left out. cash is the
     snapshot's cash under the configuration's D5 cash rule, None for any
     other rule or when the snapshot does not carry it.
     """
     snapshot, marks = None, {}
     for item in sorted(inputs, key=lambda i: i.sequence):
+        if through is not None and item.sequence > through:
+            break
         payload = item.payload if isinstance(item.payload, dict) else {}
         if item.event_type == ACCOUNT_SNAPSHOT_TYPE:
             snapshot = payload
@@ -226,7 +259,7 @@ def account_from_inputs(inputs, cash_rule, now=None, max_age=None):
             price = _number(price)
             if at is None or price is None:
                 continue
-            if now is not None and max_age is not None and now - at > max_age:
+            if when is not None and max_age is not None and when - at > max_age:
                 marks.pop(payload.get("instrument_id"), None)
                 continue
             marks[payload.get("instrument_id")] = price
@@ -250,15 +283,18 @@ class LimitCheck:
     engine_config.ConfigurationRefused; with no load (no --engine-config),
     or a load that refuses, every order is refused: the adapter sends
     nothing (fail closed). read_inputs returns the engine log's committed
-    inputs; now returns the current UTC time.
+    inputs. Each call is given the input whose reply carried the release,
+    as the relay sent it: its sequence bounds the inputs read and its
+    recorded_at is the time freshness is measured at. A trigger without a
+    readable sequence and recorded_at has no qualifying snapshot, so a buy
+    is refused and a risk-reducing sell exempt. No wall clock is read.
     """
 
-    def __init__(self, load, read_inputs, now):
+    def __init__(self, load, read_inputs):
         self._load = load
         self._read_inputs = read_inputs
-        self._now = now
 
-    def __call__(self, payload, releases):
+    def __call__(self, payload, releases, trigger):
         from engine_config import ConfigurationRefused
         if self._load is None:
             raise LimitRefused(CONFIGURATION, "no engine configuration was given (--engine-config), so nothing is sent")
@@ -267,11 +303,17 @@ class LimitCheck:
         except ConfigurationRefused as err:
             raise LimitRefused(CONFIGURATION, "the engine's configuration cannot be used, so nothing is sent: {}".format(
                 err)) from None
-        now = self._now()
-        account = account_from_inputs(self._read_inputs(), limits.cash_rule, now=now, max_age=limits.max_snapshot_age)
+        trigger = trigger if isinstance(trigger, dict) else {}
+        sequence = trigger.get("sequence")
+        at = _time(trigger.get("recorded_at"))
+        if isinstance(sequence, bool) or not isinstance(sequence, int) or at is None:
+            account = Account(net_liquidation=None, cash=None)
+        else:
+            account = account_from_inputs(self._read_inputs(), limits.cash_rule, when=at,
+                                          max_age=limits.max_snapshot_age, through=sequence)
         try:
             order = order_from_release(payload)
             counts = orders_per_decision([order_from_release(r) for r in releases], account)
         except (TypeError, ValueError) as err:
             raise LimitRefused(CONFIGURATION, "the release cannot be read for the limit check: {}".format(err)) from None
-        check(order, limits, account, counts.get(order.tag, 0), now)
+        check(order, limits, account, counts.get(order.tag, 0), at)

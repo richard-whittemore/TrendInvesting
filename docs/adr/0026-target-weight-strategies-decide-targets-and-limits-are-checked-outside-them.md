@@ -2013,13 +2013,18 @@ are the supervisor's build choices within it.
    ported and pinned to the engine's golden hashes) and uses it only while it
    equals the configuration hash in the run's log; a file it cannot read, or a
    hash that differs, refuses every order (fail closed).
-3. **Inputs.** The adapter classifies risk-reducing itself (a sell of no more
-   than the latest snapshot's holding) and refuses an order whose release says
-   otherwise. The mark is the latest IBKR mark in the engine's log; V and cash
-   are the latest account snapshot's; both no older than `MaxSnapshotAge`.
-   With no usable mark or V, a non-risk-reducing order is refused and a
-   risk-reducing one is exempt. Orders per decision groups the reply's
-   releases by tag, counting only non-risk-reducing ones.
+3. **Inputs.** The order is valued as the engine valued it: the newest
+   account snapshot (V, cash, holdings) and IBKR marks journalled at or before
+   the input whose reply released it, no older than `MaxSnapshotAge` at that
+   input's journalled time, never the wall clock (freshness at send time is
+   the sender's pre-send clock check). With no qualifying snapshot, mark or V,
+   a non-risk-reducing order is refused and a risk-reducing one is exempt. The
+   adapter classifies risk-reducing itself (a sell of no more than that
+   snapshot's holding) and refuses only a release that says risk-reducing when
+   it disagrees; a release that says increasing gets the increasing checks.
+   Risk-reducing orders are exempt from the count, size and band, as above.
+   Orders per decision groups the reply's releases by tag, counting only
+   non-risk-reducing ones; over N refuses the decision's buys.
 4. **Refusal** (option B, replacing an earlier answer). No engine change. The
    adapter refuses before the write-ahead mark, as for an order IBKR can never
    accept: it records the refusal with `adapter-limit:<limit>`, stops at that
@@ -2029,10 +2034,11 @@ are the supervisor's build choices within it.
    defect in the order path, and stopping is stricter than Degraded. An
    automatic refusal with Degraded would need an engine change and an
    amendment.
-5. **Deploy order.** The supervisor's answer was units first, then code.
-   An adapter build without the check refuses the unknown `--engine-config`
-   argument and does not start, so the units and the code are installed
-   together; if they cannot be, the code goes first (it then refuses every
-   order until the unit passes the file). Each unit points at its engine's
-   `-config` file. A failed check stops paper sending and pages, as intended.
+5. **Deploy order.** The units and the code go together, in one install of
+   the matching program (an adapter build without the check refuses the
+   unknown `--engine-config` argument and does not start). The adapters are
+   restarted only inside the trading day's 14:30–20:35 UTC window (`docs/runbooks/first-paper-order.md`,
+   D15). `--engine-config` stays required, so a missing file fails closed.
+   Each unit points at its engine's `-config` file. A failed check stops
+   paper sending and pages, as intended.
 

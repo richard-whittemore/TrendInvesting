@@ -254,23 +254,28 @@ file the engine runs with (`--engine-config`, the engine's `-config`), and
 uses it only while the file's configuration hash equals the hash the run's
 log records; if the file is missing, unreadable or changed, every order is
 refused (fail closed). Each order is checked, before "about to send" is
-written, against the account's latest snapshot in the engine's log (net
-liquidation, cash, holdings) and IBKR's latest marks, neither older than
-`max_snapshot_age_minutes`:
+written, the way the engine valued it: against the newest account snapshot
+in the engine's log (net liquidation, cash, holdings) and the newest IBKR
+marks journalled at or before the input whose reply released the order.
+Their age is measured against that input's recorded time, not the time the
+order goes out, and may be no more than `max_snapshot_age_minutes`. So an
+order released at the close and sent the next morning is checked against
+the close's snapshot, as the engine checked it; whether the order may still
+go out at send time is the sender's own clock check:
 
 | Adapter limit (`adapter-limit:<name>`) | What it checks |
 | --- | --- |
-| `max-order-fraction` | the order's value at its reference price, over net liquidation, is no more than `max_order_fraction` |
+| `max-order-fraction` | the order's value at its reference price, over net liquidation, is no more than `max_order_fraction` (not checked for a risk-reducing sell) |
 | `price-band` | the order's reference price is within `price_band` of IBKR's latest mark (its last price when it carries one) |
-| `max-orders-per-decision` | the reply's orders for one decision (its tag), not counting risk-reducing ones, are no more than `max_orders_per_decision` |
-| `max-exposure` | a buy leaves the holdings and the order, over net liquidation, at no more than `max_exposure` (100% for an IRA, 150% for the joint account); a sell is never refused by it |
+| `max-orders-per-decision` | the reply's orders for one decision (its tag), not counting risk-reducing ones, are no more than `max_orders_per_decision`; over it, the decision's buys are refused, as in the engine |
+| `max-exposure` | a buy leaves the holdings (at the order's reference price for its own stock, IBKR's mark for any other) and the order, over the snapshot's net liquidation, at no more than `max_exposure` (100% for an IRA, 150% for the joint account); a sell is never refused by it |
 | `cash` | an IRA buy's cost at its limit price plus `max_fees_per_order` fits the snapshot's cash under the configured cash rule |
-| `risk-reducing-flag` | the engine's `risk_reducing` mark agrees with the adapter's own reading: a sell of no more than the snapshot's holding |
-| `mark-unavailable`, `net-liquidation-unavailable` | a buy with no usable mark or no usable net liquidation is refused; a risk-reducing sell needs neither |
+| `risk-reducing-flag` | an order the engine marks `risk_reducing` is one the adapter reads the same way: a sell of no more than the snapshot's holding. Only that direction is refused: an order the engine calls increasing gets the increasing checks above, even if the snapshot alone would call it risk-reducing (the engine also counts working sells). With no snapshot to read, a sell the engine calls risk-reducing goes, so the sale back to 98% is never stopped here |
+| `mark-unavailable`, `net-liquidation-unavailable` | an order that is not risk-reducing, with no usable mark or no usable net liquidation (no snapshot at or before its input, or one too old at that input's time), is refused; a risk-reducing sell needs neither |
 | `configuration` | the engine's configuration could not be used (above) |
 
-A risk-reducing sell is exempt from the band, the count and exposure, as
-in the engine. The holding check, snapshot freshness for sells, the kill
+A risk-reducing sell is exempt from the order size, the band, the count and
+exposure, as in the engine (ADR 0026, point 3). The holding check, snapshot freshness for sells, the kill
 switch and the recorded-decision check are checked once, by the engine
 only: they need the engine's journal state, which the adapter does not hold.
 
@@ -286,23 +291,21 @@ refusal, find the defect, then retire the order with `relay.py retire`
 and start the adapter. For `configuration`, put the right file in place
 first; no retirement is needed if no order was refused.
 
-**Deploy order** for this check: the units that carry `--engine-config` and
-the adapter code that reads it go in together, in one install, with no
-order released between them. The supervisor's order of 2026-12-12 was
-units first, then code; but an adapter build without this check refuses
-the unknown `--engine-config` argument and does not start at all. If they
-cannot go together, install the code first: until its unit passes
-`--engine-config` it reconciles as before and refuses every order
-(`adapter-limit:configuration`). Before the units go in, make sure each
-points at the file its engine runs with
-(`/etc/trend-investing/engines/<instance>.config`). If the check fails
-closed, paper sending stops and pages: that is intended.
+**Install note** for this check: the units that carry `--engine-config`
+and the adapter code that reads it go in together, in one install of the
+matching program (an adapter build without this check refuses the unknown
+`--engine-config` argument and does not start; a unit without it leaves
+the new code refusing every order). Restart the adapters only inside the
+trading day's 14:30–20:35 UTC window, never around the close or overnight
+([first paper order](../runbooks/first-paper-order.md), D15). `--engine-config` stays required: a missing or wrong file
+fails closed. Before the install, make sure each unit points at the file
+its engine runs with (`/etc/trend-investing/engines/<instance>.config`). If
+the check fails closed, paper sending stops and pages: that is intended.
 
-The adapter values the holdings at the latest marks and divides by the
-latest snapshot's net liquidation, where the engine uses the previous
-close. A large move between the two can make the adapter refuse a buy the
-engine passed close to a limit (Boost's 147% against 150%); that stop is a
-false alarm to read, not a defect, and is retired the same way.
+The adapter values the order from the same snapshot, marks and net
+liquidation the engine decided on, so a buy the engine passed close to a
+limit (Boost's 147% against 150%) passes here too. A refusal is therefore a
+real defect in the order path, and it fails closed.
 
 ## One IRA month, end to end
 

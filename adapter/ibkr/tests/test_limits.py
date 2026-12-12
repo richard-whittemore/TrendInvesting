@@ -66,7 +66,7 @@ def sell(quantity, price=100.0, **kw):
 class RefusalShape(unittest.TestCase):
     def test_a_refusal_is_unsendable_and_names_its_limit(self):
         with self.assertRaises(LimitRefused) as refused:
-            check(buy(5, price=110.0), margin_limits(), account(), orders_in_decision=1, now=NOW)
+            check(buy(5, price=110.0), margin_limits(), account(), orders_in_decision=1, at=NOW)
         self.assertIsInstance(refused.exception, UnsendableOrder)
         self.assertEqual(refused.exception.limit, "price-band")
         self.assertTrue(str(refused.exception).startswith("adapter-limit:price-band"))
@@ -75,25 +75,26 @@ class RefusalShape(unittest.TestCase):
 class OrderSize(unittest.TestCase):
     def test_just_inside_passes_and_just_outside_is_refused(self):
         lim = ira_limits(max_order_fraction=0.10)
-        check(buy(10), lim, account(), orders_in_decision=1, now=NOW)  # 1000 / 10000 = 0.10
+        check(buy(10), lim, account(), orders_in_decision=1, at=NOW)  # 1000 / 10000 = 0.10
         with self.assertRaises(LimitRefused) as refused:
-            check(buy(11), lim, account(), orders_in_decision=1, now=NOW)
+            check(buy(11), lim, account(), orders_in_decision=1, at=NOW)
         self.assertEqual(refused.exception.limit, "max-order-fraction")
 
-    def test_a_risk_reducing_sell_is_still_bounded_by_size(self):
-        with self.assertRaises(LimitRefused) as refused:
-            check(sell(11), ira_limits(max_order_fraction=0.10),
-                  account(holdings={"AAA": Decimal(20)}), orders_in_decision=1, now=NOW)
-        self.assertEqual(refused.exception.limit, "max-order-fraction")
+    def test_a_risk_reducing_sell_is_exempt_from_size(self):
+        # ADR 0026 point 3: risk-reducing orders are exempt from the order
+        # count, order size and price band, so a whole-holding exit far above
+        # the size limit still goes.
+        check(sell(100), ira_limits(max_order_fraction=0.10),
+              account(holdings={"AAA": Decimal(100)}), orders_in_decision=1, at=NOW)
 
 
 class PriceBand(unittest.TestCase):
     def test_reference_within_the_band_of_the_mark(self):
-        check(buy(5, price=101.0), margin_limits(), account(), orders_in_decision=1, now=NOW)
-        check(buy(5, price=99.0), margin_limits(), account(), orders_in_decision=1, now=NOW)
+        check(buy(5, price=101.0), margin_limits(), account(), orders_in_decision=1, at=NOW)
+        check(buy(5, price=99.0), margin_limits(), account(), orders_in_decision=1, at=NOW)
         for price in (101.02, 98.98):
             with self.subTest(price=price), self.assertRaises(LimitRefused) as refused:
-                check(buy(5, price=price), margin_limits(), account(), orders_in_decision=1, now=NOW)
+                check(buy(5, price=price), margin_limits(), account(), orders_in_decision=1, at=NOW)
             self.assertEqual(refused.exception.limit, "price-band")
 
     def test_no_usable_mark_refuses_a_buy_but_exempts_a_risk_reducing_sell(self):
@@ -102,10 +103,10 @@ class PriceBand(unittest.TestCase):
         for acct in (account(marks={}, holdings=held), account(as_of=stale, holdings=held)):
             with self.subTest(acct=acct):
                 with self.assertRaises(LimitRefused) as refused:
-                    check(buy(5), margin_limits(), acct, orders_in_decision=1, now=NOW)
+                    check(buy(5), margin_limits(), acct, orders_in_decision=1, at=NOW)
                 self.assertIn(refused.exception.limit, ("mark-unavailable", "net-liquidation-unavailable"))
         check(sell(5, price=150.0), margin_limits(), account(marks={}, holdings=held),
-              orders_in_decision=1, now=NOW)
+              orders_in_decision=1, at=NOW)
 
 
 class NetLiquidation(unittest.TestCase):
@@ -114,19 +115,22 @@ class NetLiquidation(unittest.TestCase):
         for acct in (account(net_liquidation=None, holdings=held),
                      account(as_of=NOW - timedelta(minutes=31), holdings=held)):
             with self.subTest(acct=acct), self.assertRaises(LimitRefused) as refused:
-                check(buy(5), margin_limits(), acct, orders_in_decision=1, now=NOW)
+                check(buy(5), margin_limits(), acct, orders_in_decision=1, at=NOW)
             self.assertEqual(refused.exception.limit, "net-liquidation-unavailable")
-            check(sell(5), margin_limits(), acct, orders_in_decision=1, now=NOW)
+            check(sell(5), margin_limits(), acct, orders_in_decision=1, at=NOW)
 
 
 class OrdersPerDecision(unittest.TestCase):
     def test_over_n_refuses_the_decisions_buys_only(self):
         lim = margin_limits(max_orders_per_decision=4)
-        check(buy(5), lim, account(), orders_in_decision=4, now=NOW)
+        check(buy(5), lim, account(), orders_in_decision=4, at=NOW)
         with self.assertRaises(LimitRefused) as refused:
-            check(buy(5), lim, account(), orders_in_decision=5, now=NOW)
+            check(buy(5), lim, account(), orders_in_decision=5, at=NOW)
         self.assertEqual(refused.exception.limit, "max-orders-per-decision")
-        check(sell(5), lim, account(holdings={"AAA": Decimal(5)}), orders_in_decision=5, now=NOW)
+        check(sell(5), lim, account(holdings={"AAA": Decimal(5)}), orders_in_decision=5, at=NOW)
+        # A sell the release calls increasing is counted but never refused by
+        # the count: the engine's count refuses the plan's buys only.
+        check(sell(5, risk_reducing=False), lim, account(holdings={"AAA": Decimal(5)}), orders_in_decision=5, at=NOW)
 
     def test_counting_groups_by_tag_and_skips_risk_reducing_orders(self):
         held = {"AAA": Decimal(5)}
@@ -134,6 +138,12 @@ class OrdersPerDecision(unittest.TestCase):
                   buy(1, tag="d2", client_order_id="c"), sell(5, tag="d1", client_order_id="d")]
         counts = limits.orders_per_decision(orders, account(holdings=held))
         self.assertEqual(counts, {"d1": 2, "d2": 1})
+
+    def test_a_sell_the_release_calls_increasing_is_counted(self):
+        # The engine counted it as not risk-reducing; the stricter count stands.
+        held = {"AAA": Decimal(5)}
+        orders = [buy(1, client_order_id="a"), sell(5, client_order_id="d", risk_reducing=False)]
+        self.assertEqual(limits.orders_per_decision(orders, account(holdings=held)), {"d1": 2})
 
 
 class RiskReducing(unittest.TestCase):
@@ -143,41 +153,73 @@ class RiskReducing(unittest.TestCase):
         self.assertFalse(limits.is_risk_reducing(sell(6, risk_reducing=False), acct))
         self.assertFalse(limits.is_risk_reducing(buy(1), acct))
 
-    def test_a_flag_that_disagrees_with_the_adapters_classification_is_refused(self):
+    def test_a_release_that_says_risk_reducing_when_the_adapter_disagrees_is_refused(self):
         acct = account(holdings={"AAA": Decimal(5)})
-        for order in (sell(6), buy(1, risk_reducing=True), sell(5, risk_reducing=False)):
+        for order in (sell(6), buy(1, risk_reducing=True)):
             with self.subTest(order=order), self.assertRaises(LimitRefused) as refused:
-                check(order, margin_limits(), acct, orders_in_decision=1, now=NOW)
+                check(order, margin_limits(), acct, orders_in_decision=1, at=NOW)
             self.assertEqual(refused.exception.limit, "risk-reducing-flag")
+
+    def test_a_release_that_says_increasing_gets_the_increasing_checks_not_a_refusal(self):
+        # The engine judges risk-reducing against the broker holding net of
+        # working sells, so it may call a sell increasing that the snapshot
+        # alone would call reducing: the stricter checks apply, no refusal
+        # for the mismatch itself.
+        acct = account(holdings={"AAA": Decimal(5)})
+        check(sell(5, risk_reducing=False), margin_limits(), acct, orders_in_decision=1, at=NOW)
+        with self.assertRaises(LimitRefused) as refused:
+            check(sell(5, price=150.0, risk_reducing=False), margin_limits(), acct, orders_in_decision=1, at=NOW)
+        self.assertEqual(refused.exception.limit, "price-band")
+        with self.assertRaises(LimitRefused) as refused:
+            check(sell(5, risk_reducing=False), margin_limits(), account(holdings={"AAA": Decimal(5)}, marks={}),
+                  orders_in_decision=1, at=NOW)
+        self.assertEqual(refused.exception.limit, "mark-unavailable")
 
 
 class Exposure(unittest.TestCase):
     def test_joint_150_percent_for_an_increasing_order(self):
         acct = account(holdings={"AAA": Decimal(100)})  # 10000 held on V 10000
-        check(buy(50), margin_limits(max_order_fraction=1.5), acct, orders_in_decision=1, now=NOW)
+        check(buy(50), margin_limits(max_order_fraction=1.5), acct, orders_in_decision=1, at=NOW)
         with self.assertRaises(LimitRefused) as refused:
-            check(buy(51), margin_limits(max_order_fraction=1.5), acct, orders_in_decision=1, now=NOW)
+            check(buy(51), margin_limits(max_order_fraction=1.5), acct, orders_in_decision=1, at=NOW)
         self.assertEqual(refused.exception.limit, "max-exposure")
+
+    def test_a_boost_buy_the_engine_passed_at_147_percent_passes_on_the_same_snapshot(self):
+        # The engine values the account from the snapshot it decided on: V
+        # and the held shares at the reference price. 140 held + 7 bought at
+        # 100 on V 10000 is 147% against the 150% cap.
+        inputs = [snapshot_input(1, AT, net=10000.0, positions=[("AAA", 140)]), mark_input(2, "AAA", 100.0, AT)]
+        checker = limits.LimitCheck(lambda: margin_limits(), lambda: inputs)
+        order = release("c1", quantity=7, reference=100.0)
+        checker(order, [order], trigger(3, TRIGGER_AT))
+        over = release("c2", quantity=11, reference=100.0)
+        with self.assertRaises(LimitRefused) as refused:
+            checker(over, [over], trigger(3, TRIGGER_AT))
+        self.assertEqual(refused.exception.limit, "max-exposure")
+
+    def test_a_holding_of_zero_needs_no_mark(self):
+        # As the engine's valuation, a zero holding adds nothing and is not unvalued.
+        check(buy(5), margin_limits(), account(holdings={"BBB": Decimal(0)}), orders_in_decision=1, at=NOW)
 
     def test_a_sell_is_never_refused_by_exposure(self):
         acct = account(holdings={"AAA": Decimal(160)})  # 160% held
-        check(sell(5), margin_limits(), acct, orders_in_decision=1, now=NOW)
+        check(sell(5), margin_limits(), acct, orders_in_decision=1, at=NOW)
 
     def test_ira_100_percent(self):
         acct = account(holdings={"AAA": Decimal(95)}, cash=10000.0)
-        check(buy(5), ira_limits(), acct, orders_in_decision=1, now=NOW)
+        check(buy(5), ira_limits(), acct, orders_in_decision=1, at=NOW)
         with self.assertRaises(LimitRefused) as refused:
-            check(buy(6), ira_limits(), acct, orders_in_decision=1, now=NOW)
+            check(buy(6), ira_limits(), acct, orders_in_decision=1, at=NOW)
         self.assertEqual(refused.exception.limit, "max-exposure")
 
     def test_ira_buy_cost_within_cash(self):
         # cost 5 x 101 + fees 1 = 506
-        check(buy(5), ira_limits(), account(cash=506.0), orders_in_decision=1, now=NOW)
+        check(buy(5), ira_limits(), account(cash=506.0), orders_in_decision=1, at=NOW)
         with self.assertRaises(LimitRefused) as refused:
-            check(buy(5), ira_limits(), account(cash=505.99), orders_in_decision=1, now=NOW)
+            check(buy(5), ira_limits(), account(cash=505.99), orders_in_decision=1, at=NOW)
         self.assertEqual(refused.exception.limit, "cash")
         with self.assertRaises(LimitRefused) as refused:
-            check(buy(5), ira_limits(), account(cash=None), orders_in_decision=1, now=NOW)
+            check(buy(5), ira_limits(), account(cash=None), orders_in_decision=1, at=NOW)
         self.assertEqual(refused.exception.limit, "cash")
 
 
@@ -213,6 +255,13 @@ def mark_input(seq, instrument, price, as_of, broker_last=None):
 
 
 AT = "2030-01-07T14:55:00Z"
+TRIGGER_AT = "2030-01-07T15:00:00Z"
+
+
+def trigger(seq, recorded_at):
+    """The input whose reply carried the releases, as the relay sent it."""
+    return {"id": "in:%d" % seq, "type": "market.bar.closed", "sequence": seq, "recorded_at": recorded_at,
+            "event_time": recorded_at, "payload": {}}
 
 
 class FromTheEngineLog(unittest.TestCase):
@@ -232,10 +281,18 @@ class FromTheEngineLog(unittest.TestCase):
         self.assertEqual(limits.account_from_inputs(inputs, "total-cash").cash, 950.0)
         self.assertIsNone(limits.account_from_inputs(inputs, "").cash)
 
-    def test_a_mark_older_than_the_snapshot_age_is_not_used(self):
+    def test_a_mark_older_than_the_snapshot_age_at_the_trigger_is_not_used(self):
         inputs = [snapshot_input(1, AT), mark_input(2, "AAA", 100.0, "2030-01-07T14:00:00Z")]
-        acct = limits.account_from_inputs(inputs, "", now=NOW, max_age=timedelta(minutes=30))
+        acct = limits.account_from_inputs(inputs, "", when=NOW, max_age=timedelta(minutes=30))
         self.assertEqual(dict(acct.marks), {})
+
+    def test_the_snapshot_and_marks_are_the_newest_at_or_before_the_triggering_input(self):
+        # The engine decided on the inputs journalled up to its trigger; a
+        # snapshot or mark journalled after it is not the one it valued from.
+        inputs = [snapshot_input(1, AT, net=10000.0), mark_input(2, "AAA", 100.0, AT),
+                  snapshot_input(4, AT, net=1.0), mark_input(5, "AAA", 1.0, AT)]
+        acct = limits.account_from_inputs(inputs, "", through=3)
+        self.assertEqual((acct.net_liquidation, dict(acct.marks)), (10000.0, {"AAA": 100.0}))
 
     def test_no_snapshot_gives_no_v(self):
         acct = limits.account_from_inputs([], "")
@@ -243,18 +300,59 @@ class FromTheEngineLog(unittest.TestCase):
         self.assertIsNone(acct.as_of)
 
 
+class Freshness(unittest.TestCase):
+    """The snapshot's age is measured at the triggering input's journalled time, never the wall clock."""
+
+    def checker(self, inputs, lim=None):
+        return limits.LimitCheck(lambda: lim or margin_limits(), lambda: inputs)
+
+    def test_an_order_sent_the_next_morning_is_valued_from_the_closes_snapshot(self):
+        # The close's snapshot is hours old by the morning send; the engine
+        # judged it fresh at its trigger, and so does the adapter.
+        inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
+        order = release("c1")
+        self.checker(inputs)(order, [order], trigger(3, TRIGGER_AT))
+
+    def test_a_snapshot_older_than_the_age_at_the_trigger_refuses_a_buy_but_not_a_reducing_sell(self):
+        inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
+        late = trigger(3, "2030-01-07T15:26:00Z")
+        order = release("c1")
+        with self.assertRaises(LimitRefused) as refused:
+            self.checker(inputs)(order, [order], late)
+        self.assertEqual(refused.exception.limit, "net-liquidation-unavailable")
+        exit_sell = release("c2", side="sell", quantity=5, reducing=True)
+        self.checker(inputs)(exit_sell, [exit_sell], late)
+
+    def test_no_snapshot_at_or_before_the_trigger_refuses_a_buy_and_exempts_a_reducing_sell(self):
+        inputs = [snapshot_input(4, AT, positions=[("AAA", 5)]), mark_input(5, "AAA", 100.0, AT)]
+        order = release("c1")
+        with self.assertRaises(LimitRefused) as refused:
+            self.checker(inputs)(order, [order], trigger(3, TRIGGER_AT))
+        self.assertEqual(refused.exception.limit, "net-liquidation-unavailable")
+        exit_sell = release("c2", side="sell", quantity=5, reducing=True)
+        self.checker(inputs)(exit_sell, [exit_sell], trigger(3, TRIGGER_AT))
+
+    def test_a_trigger_without_a_readable_time_or_sequence_has_no_qualifying_snapshot(self):
+        inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
+        order = release("c1")
+        for bad in ({"sequence": 3}, {"sequence": 3, "recorded_at": "later"}, {"recorded_at": TRIGGER_AT}, None):
+            with self.subTest(trigger=bad), self.assertRaises(LimitRefused) as refused:
+                self.checker(inputs)(order, [order], bad)
+            self.assertEqual(refused.exception.limit, "net-liquidation-unavailable")
+
+
 class LimitCheck(unittest.TestCase):
     def test_counts_the_replys_releases_by_decision_and_refuses_over_n(self):
         inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT),
                   mark_input(3, "BBB", 100.0, AT)]
-        checker = limits.LimitCheck(lambda: margin_limits(max_orders_per_decision=1), lambda: inputs, lambda: NOW)
+        checker = limits.LimitCheck(lambda: margin_limits(max_orders_per_decision=1), lambda: inputs)
         releases = [release("c1", instrument="BBB"), release("c2", instrument="BBB"),
                     release("c3", side="sell", quantity=5, reducing=True)]
         with self.assertRaises(LimitRefused) as refused:
-            checker(releases[0], releases)
+            checker(releases[0], releases, trigger(4, TRIGGER_AT))
         self.assertEqual(refused.exception.limit, "max-orders-per-decision")
-        checker(releases[2], releases)
-        checker(releases[0], releases[:1])
+        checker(releases[2], releases, trigger(4, TRIGGER_AT))
+        checker(releases[0], releases[:1], trigger(4, TRIGGER_AT))
 
     def test_a_configuration_that_could_not_be_used_refuses_every_order(self):
         from engine_config import ConfigurationRefused
@@ -263,13 +361,13 @@ class LimitCheck(unittest.TestCase):
             raise ConfigurationRefused("the hash differs")
 
         for load in (refused_load, None):
-            checker = limits.LimitCheck(load, lambda: [], lambda: NOW)
+            checker = limits.LimitCheck(load, lambda: [])
             with self.subTest(load=load), self.assertRaises(LimitRefused) as refused:
-                checker(release("c1"), [release("c1")])
+                checker(release("c1"), [release("c1")], trigger(1, TRIGGER_AT))
             self.assertEqual(refused.exception.limit, "configuration")
-        checker = limits.LimitCheck(refused_load, lambda: [], lambda: NOW)
+        checker = limits.LimitCheck(refused_load, lambda: [])
         with self.assertRaisesRegex(LimitRefused, "the hash differs"):
-            checker(release("c1"), [release("c1")])
+            checker(release("c1"), [release("c1")], trigger(1, TRIGGER_AT))
 
 
 if __name__ == "__main__":

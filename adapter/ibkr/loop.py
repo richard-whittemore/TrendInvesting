@@ -650,7 +650,7 @@ class AdapterLoop:
             return None
         path, log = self._engine_config, self._engine_log_path
         load = None if path is None else (lambda: load_limits(path, read_engine_log(log).configuration_hash))
-        return LimitCheck(load, lambda: read_engine_log(log).inputs, self._now)
+        return LimitCheck(load, lambda: read_engine_log(log).inputs)
 
     def start(self):
         """Take the pending file's lock, connect, reconcile, and settle any input left awaiting its reply."""

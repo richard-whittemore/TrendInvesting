@@ -1231,8 +1231,10 @@ class Relay:
     checked. released_session (ReleasedSessions on the engine's durable log)
     dates the orders an order report releases by the session of the order
     it ends (_order_session); without it they have no session and are
-    never sent. limit_check, when given, is called with each released order
-    and every release of its reply before the order is built or marked, and
+    never sent. limit_check, when given, is called with each released order,
+    every release of its reply and the input whose reply it is (the
+    envelope sent, whose sequence and recorded_at the check values the
+    order at) before the order is built or marked, and
     raises limits.LimitRefused (an UnsendableOrder) for one outside a hard
     limit: the relay then stops at that order as for any order IBKR can
     never accept (ADR 0026 point 3, "how the adapter's check is built";
@@ -1396,7 +1398,7 @@ class Relay:
             # the sender's send, so it leaves no mark to stop a restart.
             try:
                 if self._limit_check is not None:
-                    self._limit_check(order, releases)
+                    self._limit_check(order, releases, envelope)
                 request = self._to_request(order, _order_session(envelope, self._released_session))
                 self._sender.check(request)
             except SessionOver as err:
