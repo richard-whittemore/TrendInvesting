@@ -164,6 +164,17 @@ class DeliveryTests(unittest.TestCase):
         self.addCleanup(loop.close)
         return loop
 
+    def ibkr_clock(self, gateway=None, later=lambda: timedelta(0)):
+        """A wall clock on gateway's (by default the fake's) server time, moved on by later().
+
+        A release is sent only after a recent clock check of the server's
+        clock against IBKR's passes (sender.send_clock_problem), so a test
+        that places an order runs the loop on IBKR's own clock, as a server
+        whose clock is right does.
+        """
+        gateway = gateway or self.fake
+        return lambda: datetime.fromtimestamp(gateway.server_time, timezone.utc) + later()
+
     def settle(self, loop, steps=40):
         for _ in range(steps):
             loop.step()
@@ -1034,7 +1045,7 @@ class DeliveryTests(unittest.TestCase):
     def place_and_short_the_next_values(self, fill):
         """The day's order is placed and accepted; the next day's first account values lack a balance, fill at the wait after."""
         self.place_the_days_order()
-        loop = self.loop()
+        loop = self.loop(now=self.ibkr_clock())
         loop.start()
         self.settle(loop)
         self.assertEqual(len(self.fake.placed), 1)
@@ -1107,7 +1118,7 @@ class DeliveryTests(unittest.TestCase):
         fake.summary, fake.positions, fake.marks = self.fake.summary, self.fake.positions, self.fake.marks
         self.fake = fake
         self.place_the_days_order()
-        loop = self.loop(fake=fake)
+        loop = self.loop(fake=fake, now=self.ibkr_clock(fake))
         loop.start()
         self.settle(loop)
         self.assertEqual(len(fake.placed), 1)
@@ -1137,7 +1148,7 @@ class DeliveryTests(unittest.TestCase):
         fake.summary, fake.positions, fake.marks = self.fake.summary, self.fake.positions, self.fake.marks
         self.fake = fake
         self.place_the_days_order()
-        loop = self.loop(fake=fake)
+        loop = self.loop(fake=fake, now=self.ibkr_clock(fake))
         loop.start()
         self.settle(loop)
         fake.fills = 1
@@ -1150,7 +1161,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_no_snapshot_is_taken_while_an_execution_awaits_its_commission(self):
         self.place_the_days_order()
-        loop = self.loop()
+        loop = self.loop(now=self.ibkr_clock())
         loop.start()
         self.settle(loop)
         self.fake.fill(7, shares="9", price=401.25, exec_id="0001f4e8.t.01.01", cum_qty="9", commission=None,
@@ -1195,7 +1206,7 @@ class DeliveryTests(unittest.TestCase):
         later = [date(2027, 1, 15), date(2027, 1, 19)]
         engine = FillsOn(self.engine, "marketdata:bar:SPY:2027-01-15", lambda: self.fake.fill(
             7, shares="9", price=401.25, exec_id="0001f4e8.t.01.01", cum_qty="9", time="20270114 15:59:00 US/Eastern"))
-        loop = self.loop(engine=engine)
+        loop = self.loop(engine=engine, now=self.ibkr_clock())
         loop.start()
         self.settle(loop)
         self.assertEqual(len(self.fake.placed), 1)
@@ -1211,7 +1222,7 @@ class DeliveryTests(unittest.TestCase):
                                                                                "payload": released}]}
         self.fake.on_place = self.fake.accept
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
-        loop = self.loop()
+        loop = self.loop(now=self.ibkr_clock())
         loop.start()
         self.settle(loop)
         self.assertEqual(len(self.fake.placed), 1)
@@ -1242,7 +1253,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_the_stream_waits_while_an_execution_awaits_its_commission_and_the_fill_goes_first(self):
         engine, later = self.fill_awaiting_commission_during_a_bar()
-        loop = self.loop(engine=engine)
+        loop = self.loop(engine=engine, now=self.ibkr_clock())
         loop.start()
         self.settle(loop)
         write_stream(self.folder, later[-1], session_envelopes(later))
@@ -1258,13 +1269,13 @@ class DeliveryTests(unittest.TestCase):
 
     def test_a_commission_that_never_comes_stops_the_adapter_with_the_stream_still_held(self):
         engine, later = self.fill_awaiting_commission_during_a_bar()
-        clock = {"now": RECEIVED}
-        loop = self.loop(engine=engine, now=lambda: clock["now"])
+        waited = {"for": timedelta(0)}
+        loop = self.loop(engine=engine, now=self.ibkr_clock(later=lambda: waited["for"]))
         loop.start()
         self.settle(loop)
         write_stream(self.folder, later[-1], session_envelopes(later))
         self.settle(loop, steps=5)
-        clock["now"] = RECEIVED + timedelta(seconds=COMMISSION_WAIT)
+        waited["for"] = timedelta(seconds=COMMISSION_WAIT)
         with self.assertRaises(UnreportableOrder):
             self.settle(loop, steps=5)
         self.assertNotIn("marketdata:session-closed:2027-01-15", self.ids())
@@ -1373,7 +1384,7 @@ class DeliveryTests(unittest.TestCase):
         fake.summary, fake.positions, fake.marks = self.fake.summary, self.fake.positions, self.fake.marks
         self.fake = fake
         self.place_the_days_order()
-        loop = self.loop(fake=fake)
+        loop = self.loop(fake=fake, now=self.ibkr_clock(fake))
         loop.start()
         self.settle(loop)
         self.assertEqual(len(fake.placed), 1)
@@ -1417,7 +1428,7 @@ class DeliveryTests(unittest.TestCase):
         fake.summary, fake.positions, fake.marks = self.fake.summary, self.fake.positions, self.fake.marks
         self.fake = fake
         self.place_the_days_order()
-        loop = self.loop(fake=fake)
+        loop = self.loop(fake=fake, now=self.ibkr_clock(fake))
         loop.start()
         self.settle(loop)
         self.assertEqual(len(fake.placed), 1)
