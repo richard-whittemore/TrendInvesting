@@ -161,22 +161,24 @@ class OrderStatusTests(unittest.TestCase):
         self.assertIn("Fractional-sized", statuses[0].reason)
 
     def test_a_cancelled_status_after_a_fractional_size_refusal_is_not_a_second_end(self):
-        # Should IBKR follow 10243 with Cancelled rather than Inactive, the
-        # order has still ended as refused, once; and a Cancelled held before
-        # the refusal ends it as refused too.
-        for order_of_callbacks in ("refusal first", "cancelled first"):
-            with self.subTest(order_of_callbacks):
-                t = Tracked()
-                t.tracker.placed(7)
-                if order_of_callbacks == "refusal first":
-                    t.cb.error(7, 10243, "Fractional-sized order cannot be placed via API.")
-                    status(t.cb, 7, "Cancelled", "0", "0.5")
-                else:
-                    status(t.cb, 7, "Cancelled", "0", "0.5")
-                    t.cb.error(7, 10243, "Fractional-sized order cannot be placed via API.")
-                t.drain()
-                self.assertEqual([(s.lifecycle, s.ibkr_code) for s in t.of(OrderStatusReport)],
-                                 [("invalid", 10243)])
+        # Should IBKR follow 10243 with Cancelled or ApiCancelled rather than
+        # Inactive, the order has still ended as refused, once; and either
+        # status held before the refusal ends it as refused too
+        # (orders.ENDED_BY_REJECTION).
+        for cancelled in ("Cancelled", "ApiCancelled"):
+            for order_of_callbacks in ("refusal first", "cancelled first"):
+                with self.subTest(cancelled=cancelled, order_of_callbacks=order_of_callbacks):
+                    t = Tracked()
+                    t.tracker.placed(7)
+                    if order_of_callbacks == "refusal first":
+                        t.cb.error(7, 10243, "Fractional-sized order cannot be placed via API.")
+                        status(t.cb, 7, cancelled, "0", "0.5")
+                    else:
+                        status(t.cb, 7, cancelled, "0", "0.5")
+                        t.cb.error(7, 10243, "Fractional-sized order cannot be placed via API.")
+                    t.drain()
+                    self.assertEqual([(s.lifecycle, s.ibkr_code) for s in t.of(OrderStatusReport)],
+                                     [("invalid", 10243)])
 
     def test_an_inactive_status_before_the_refusal_of_a_shown_order_stops_the_adapter(self):
         # Once IBKR has shown the order (openOrder), an Inactive status that

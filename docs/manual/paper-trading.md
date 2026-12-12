@@ -652,6 +652,11 @@ order. Still to come, and not needed for it:
     of an order IBKR has shown is recorded as cancelled, and the refusal
     after it, a second end, stops the adapter with the order not recorded
     as refused;
+  - `test_a_status_held_before_the_refusal_of_an_unshown_order_is_journalled_as_refused_once`:
+    an Inactive, Cancelled or ApiCancelled status that comes before IBKR's
+    refusal (error 10243) of an order IBKR has not shown is held, then
+    recorded as that refusal, once, under the order the adapter sent, with
+    IBKR's reason;
   - `test_a_second_adapter_journals_nothing_held_while_the_first_holds_the_lock`;
   - `test_a_client_that_cannot_place_orders_leaves_no_mark` and
     `test_a_login_that_does_not_manage_the_account_is_never_reconciled_or_sent_on`.
@@ -693,12 +698,13 @@ order. Still to come, and not needed for it:
   adapter placed (error 321 and the other placement codes) recorded as
   `invalid` with IBKR's reason, and the same codes on anything else not;
   IBKR's fractional-size refusal (error 10243) recorded as `invalid` before
-  or after IBKR showed the order, once, with an Inactive or Cancelled
-  status after it; a status before the refusal is that refusal only while
-  IBKR has not shown the order, and an Inactive before the refusal of a
-  shown order stops the adapter before the refusal is read; an Inactive no
-  refusal names still stops the adapter (a Cancelled before the refusal of
-  a shown order: `test_paper.py`, above).
+  or after IBKR showed the order, once, with an Inactive, Cancelled or
+  ApiCancelled status after it; a status before the refusal is that refusal
+  only while IBKR has not shown the order, and an Inactive before the
+  refusal of a shown order stops the adapter before the refusal is read; an
+  Inactive no refusal names is held and never recorded, and the adapter
+  stops only if IBKR later shows the order (openOrder) (a Cancelled before
+  the refusal of a shown order: `test_paper.py`, above).
 - `adapter/ibkr/tests/test_sender.py`: a link down or not yet matched is
   reported as such, before the sending switch is asked.
 - `adapter/ibkr/tests/test_engine_log.py`: the run's identity and the

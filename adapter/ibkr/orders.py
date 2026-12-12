@@ -46,11 +46,14 @@ STATUS_LIFECYCLE = {
 }
 INACTIVE = "Inactive"
 # IBKR's statuses that end an order IBKR has rejected (REJECTION_CODES or
-# PLACEMENT_REJECTION_CODES): one read once the rejection has arrived, or
-# one held from before it while IBKR had not shown the order, is that same
-# refusal, `invalid` with IBKR's code and message, and the order ends as
-# refused once. One before the rejection of an order IBKR has shown is
-# classified as STATUS_LIFECYCLE says, or fails closed (REJECTION_CODES).
+# PLACEMENT_REJECTION_CODES): one read once the rejection has arrived is that
+# same refusal, `invalid` with IBKR's code and message, and the order ends as
+# refused once. One held from before a REJECTION_CODES refusal, while IBKR
+# had not shown the order, is that refusal too. A PLACEMENT_REJECTION_CODES
+# code after a held status is not read at all: a held status counts as IBKR
+# showing the order (OrderTracker._shown). One before the rejection of an
+# order IBKR has shown is classified as STATUS_LIFECYCLE says, or fails
+# closed (REJECTION_CODES).
 ENDED_BY_REJECTION = frozenset({INACTIVE, "Cancelled", "ApiCancelled"})
 # IBKR's statuses of an order no longer working: an open-order list may
 # still show it, but the account's records list no such order.
