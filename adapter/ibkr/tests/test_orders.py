@@ -181,9 +181,11 @@ class OrderStatusTests(unittest.TestCase):
     def test_an_inactive_status_before_the_refusal_of_a_shown_order_stops_the_adapter(self):
         # Once IBKR has shown the order (openOrder), an Inactive status that
         # comes before the refusal is unclassified: the adapter stops, fail
-        # closed, with nothing recorded, and the owner reconciles. Holding an
-        # Inactive status for a later refusal is only for an order IBKR has
-        # not shown.
+        # closed, on that status, with no status recorded, and the owner
+        # reconciles. The refusal IBKR sent after it is never read: it is
+        # still waiting on the link when the adapter stops, and a stopped
+        # adapter reads nothing more (loop.AdapterLoop.run). Holding an Inactive
+        # status for a later refusal is only for an order IBKR has not shown.
         for order_of_callbacks in ("shown, then inactive", "inactive held, then shown"):
             with self.subTest(order_of_callbacks):
                 t = Tracked()
@@ -198,6 +200,10 @@ class OrderStatusTests(unittest.TestCase):
                 with self.assertRaises(UnrecognisedOrderReport):
                     t.drain()
                 self.assertEqual(t.of(OrderStatusReport), [])
+                unread = t.h.conn.inbox.get(0)
+                self.assertEqual((unread.name, unread.args[:2]), ("error", (7, 10243)),
+                                 "the stop came before IBKR's refusal was read")
+                self.assertIsNone(t.h.conn.inbox.get(0))
 
     def test_inactive_held_for_an_order_with_no_refusal_is_never_recorded(self):
         # An Inactive status with no refusal naming the order stays

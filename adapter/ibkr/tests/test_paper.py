@@ -802,6 +802,31 @@ class OrderReportJournalTests(unittest.TestCase):
         self.assertIn("after reporting it canceled", str(raised.exception))
         self.assertEqual([r.payload.get("status") for r in inputs], ["submitted"])
 
+    def test_a_cancelled_status_before_the_refusal_of_a_shown_order_stops_for_a_person(self):
+        # Once IBKR has shown the order (openOrder), a Cancelled status that
+        # comes before IBKR's refusal (code 10243) is recorded as cancelled,
+        # and the refusal after it is a second end of the order, which the
+        # journal refuses: the adapter stops, fail closed, with the order
+        # recorded as cancelled and not as refused, and the owner reconciles
+        # (orders.REJECTION_CODES; docs/manual/ibkr-adapter.md, "Reports").
+        j, inputs = self.journal()
+        self.sent(j)
+        h = Harness()
+        h.conn.connect()
+        tracker = OrderTracker(ACCOUNT, 11, j.on_record, unverified_receipt=lambda: None)
+        h.conn.subscribe(tracker.on_event)
+        tracker.placed(7)
+        cb = h.fake.callbacks
+        cb.open_order(7, contract(), order(order_ref="tw-1", action="SELL", total_quantity=Decimal("3"),
+                                           order_type="LMT", lmt_price=401.5), SimpleNamespace(status="Submitted"))
+        cb.order_status(7, "Cancelled", Decimal("0"), Decimal("3"), 0.0, 9001, 0, 0.0, 11, "", 0.0)
+        cb.error(7, 10243, "Fractional-sized order cannot be placed via API.")
+        with self.assertRaises(UnreportableOrder) as raised:
+            while h.conn.pump(0.001) is not None:
+                pass
+        self.assertIn("as invalid after reporting it canceled", str(raised.exception))
+        self.assertEqual([r.payload.get("status") for r in inputs], ["canceled"])
+
     def test_a_status_after_an_orders_terminal_report_stops_for_a_person(self):
         self.held_cancellation()
         restarted, inputs = self.journal()

@@ -46,10 +46,11 @@ STATUS_LIFECYCLE = {
 }
 INACTIVE = "Inactive"
 # IBKR's statuses that end an order IBKR has rejected (REJECTION_CODES or
-# PLACEMENT_REJECTION_CODES): each is that same refusal, `invalid` with
-# IBKR's code and message, so the order ends as refused once whichever
-# arrives first. A Cancelled or Inactive of an order with no rejection is
-# classified as STATUS_LIFECYCLE says, or fails closed.
+# PLACEMENT_REJECTION_CODES): one read once the rejection has arrived, or
+# one held from before it while IBKR had not shown the order, is that same
+# refusal, `invalid` with IBKR's code and message, and the order ends as
+# refused once. One before the rejection of an order IBKR has shown is
+# classified as STATUS_LIFECYCLE says, or fails closed (REJECTION_CODES).
 ENDED_BY_REJECTION = frozenset({INACTIVE, "Cancelled", "ApiCancelled"})
 # IBKR's statuses of an order no longer working: an open-order list may
 # still show it, but the account's records list no such order.
@@ -63,7 +64,8 @@ FINISHED = frozenset({"Cancelled", "ApiCancelled", "Filled"})
 # refusal is held and then ends the order as refused only while IBKR has not
 # shown the order with an openOrder; once it has, that status is not held,
 # and the adapter stops, fail closed, with nothing recorded as refused: an
-# Inactive status raises UnrecognisedOrderReport, and a Cancelled one is
+# Inactive status raises UnrecognisedOrderReport before the refusal is
+# read, and a Cancelled one is
 # recorded as cancelled, so the refusal after it is a second end that the
 # account's records refuse (reports.UnreportableOrder). The owner then
 # reconciles. IBKR's callback order for 10243 on a placed order is not yet
