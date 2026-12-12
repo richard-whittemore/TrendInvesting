@@ -575,9 +575,11 @@ class AdapterTemplateTests(unittest.TestCase):
         import hashlib
         # Re-pinned deliberately for the Gateway healer's veto and job bounds
         # (docs/manual/server.md, "Gateway healer"), and for its place in the
-        # kernel's out-of-memory order (docs/manual/server.md, "Memory").
+        # kernel's out-of-memory order (docs/manual/server.md, "Memory"), and
+        # for --engine-config, the file the adapter's limit check reads (ADR
+        # 0026 point 3; docs/manual/momentum.md, "The hard limits in plain words").
         pins = {"deploy/systemd/ti-adapter-boost.service":
-                "019ffc9f7a7989dc21601cef5ce04f7f80e55e417b9d7f929d3b588fa7dbaa19",
+                "f8b995d2bc749e250ef1a7f953f76deb592442ba9cdd437e8e56330cc016e443",
                 "deploy/etc/adapters/boost.json.example":
                 "934f66330c46920a018ea6828dc6cbab16daca091c287ab6d74459e636ea3253"}
         for path, digest in pins.items():

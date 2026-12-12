@@ -367,7 +367,7 @@ def rehearse(work, account):
 
     def argv(engine_log):
         return ["run", "--config", str(adapter_config), "--pending", str(pending), "--engine-log", str(engine_log),
-                "--socket", sock_path, "--streams", str(streams), "--secrets", str(secrets),
+                "--engine-config", str(config), "--socket", sock_path, "--streams", str(streams), "--secrets", str(secrets),
                 "--account-key", "IBKR_ACCOUNT_BOOST", "--ibapi-record", str(record), "--versions", str(versions),
                 "--cash-ledger", str(ledger)]
     log = (work / "adapter.log").open("w")
