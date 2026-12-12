@@ -328,7 +328,12 @@ class Connection:
         self.needs_reconciliation = True
 
     def now_utc(self):
-        """The adapter's own wall-clock time, for receipt stamps; never IBKR's."""
+        """The adapter's own wall-clock time; never IBKR's.
+
+        It stamps receipts, and it is the one clock the sender reads for the
+        pre-close cut-off and the session date: the clock the clock check
+        validates against IBKR's (ADR 0026, amended 2026-12-11).
+        """
         return self._wall_clock()
 
     def gateway_clock_fresh(self):
