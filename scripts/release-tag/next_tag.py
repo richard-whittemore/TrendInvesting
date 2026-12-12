@@ -15,11 +15,11 @@ history to AFTER, not from the push's BEFORE, so a merge whose own run was
 cancelled, failed or never started is still seen by the next run. With no
 version tag in AFTER's history there is no change to read: AFTER is tagged
 whatever the push changed, so a dropped first release is not lost to a later
-docs merge. The tag is the next patch after the highest version tag anywhere
-in the repository, v0.1.0 if there is none. A commit that a version tag already contains (the tag is on it or on a later commit) gets
-no tag: a late run for an older merge must never give it a version above a
-newer release's. A commit that itself carries a version tag is named with
-that tag, so a re-run can start a release that was never started.
+docs merge; its tag follows the rule above. A commit that a version tag
+already contains (the tag is on it or on a later commit) gets no tag: a late
+run for an older merge must never give it a version above a newer release's.
+A commit that itself carries a version tag is named with that tag, so a
+re-run can start a release that was never started.
 
 Prints "create TAG" (tag AFTER and release it), "existing TAG" (AFTER is
 already TAG; release it if that was never done), or nothing. Fails closed
