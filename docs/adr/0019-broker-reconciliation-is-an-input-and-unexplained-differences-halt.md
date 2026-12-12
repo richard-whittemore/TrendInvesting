@@ -1596,22 +1596,37 @@ know, and the reader is deployed on merge while the engine is installed by
 hand, so the first dividend line would make the installed engine refuse the
 whole costs ledger, the very incident this is meant to prevent.
 
-**Decision.** A dividend is ADR 0024's corporate action of kind `dividend`
-(`market.corporate-action`, schema version 3), recorded by the Flex reader in
-a **dividends file of its own** (`dividends.jsonl`, beside the cash and costs
-ledgers), never in the costs ledger, which is unchanged:
+**Decision.** The Flex reader records each dividend and withholding-tax row
+in a **dividends file of its own** (`dividends.jsonl`, beside the cash and
+costs ledgers), never in the costs ledger, which is unchanged. A record is
+**the reader's own shape, not an engine event**: type `ibkr-flex.dividend`,
+schema version 1, kind `dividend`, never ADR 0024's `market.corporate-action`.
+It holds facts as IBKR states them, a row at a time, and so admits what ADR
+0024's journalled dividend does not (a negative amount, a restatement to
+zero, a symbol rather than an instrument ID, two rows at one instant on one
+symbol). The engine upgrade that reads the file maps these records to ADR
+0024's dividends; ADR 0024 is not changed by this amendment:
 
 - **One record per IBKR row.** A dividend's credit and the tax withheld from
-  it are two records, each carrying the symbol IBKR names (ADR 0024's
-  `instrument_id`), the amount as IBKR states it (`cash_amount`: money in
-  positive, money out negative, so a withholding is negative), its currency,
-  when (`effective_at`, dated as the reader dates every posting) and IBKR's
-  transaction ID, with `posting` saying which of the two rows it is
-  (`dividend` or `withholding-tax`). Together the records of a day explain
-  exactly its net cash change from dividends: their sum, to the cent. The
-  reader never nets the two itself; how the engine matches a withholding to
-  its dividend is the engine-side reader's business, decided when it is
-  built.
+  it are two records, each carrying `symbol` (the ticker IBKR names, not
+  ADR 0024's opaque `instrument_id`), the amount as IBKR states it
+  (`cash_amount`: money in positive, money out negative, so a withholding is
+  negative), its currency, when (`effective_at`, dated as the reader dates
+  every posting, so a row IBKR dates by day alone is at that day's New York
+  midnight) and IBKR's transaction ID, with `posting` saying which of the two
+  rows it is (`dividend` or `withholding-tax`). Together the records of a day
+  explain exactly its net cash change from dividends: their sum, to the cent.
+  The reader never nets the rows itself.
+- **ADR 0024's refusals apply to the journalled dividend, not to these
+  records.** A dividend at or before the last applied to the instrument, and
+  a dividend with nothing held, are refused by ADR 0024's reducer; a
+  dividend and its withholding, or two dividends on one symbol and day,
+  share one `effective_at` here by design. How the engine upgrade turns one
+  symbol's records of one day into journalled dividends (one net dividend
+  per symbol and day, or otherwise), what a day netting to zero or below
+  becomes, how a symbol is mapped to an instrument ID, and what a record on
+  a symbol not held becomes, are left open for that upgrade's own amendment;
+  until it settles them the switch stays off.
 - **A symbol the account does not hold** is recorded all the same, and the
   reader names it in what it says: the reader cannot see the book, and a
   payment for something not held is evidence for the reconciliation, never
@@ -1629,10 +1644,26 @@ ledgers), never in the costs ledger, which is unchanged:
 - **A dividend dated before the New York day of the first run's approval**
   is not written: it belongs to the account before the book was stated, as a
   cost of that day is not.
+- **Its own period, checked as the costs ledger's.** The dividends file keeps
+  its own coverage (`dividends.jsonl.coverage.json`), checked as the cash and
+  costs ledgers' are: its first reading must start on or before the first
+  run's approval day, and each later one on or before the day after the last
+  it covered; otherwise the reading is refused as a coverage gap, nothing
+  written. So a switch turned on long after the approval day, or dividends
+  set aside past the statement's window, are refused until a statement
+  reaches back, never read with a hole.
+- **A new row with no symbol** (tax withheld on broker interest names no
+  security) cannot be attributed to a symbol. It is not written; its
+  transaction ID is listed in the dividends status (`unattributed`) and said
+  on every reading while it is in the statement, and the reading goes on
+  with the other rows. Its cash is left the unexplained difference it is,
+  bounded to that row, and the list empties when the row leaves the
+  statement's window. A restatement that cannot be written still sets the
+  dividends aside.
 - **The dividends step is its own**, after the costs and before the cash
-  status, with its own status file: a refused dividends file or a row it
-  cannot write sets aside the dividends alone, and never stops a transfer or
-  a cost being recorded.
+  status, with its own status file: a refused dividends file, a coverage gap
+  or no statement read sets aside the dividends alone, and never stops a
+  transfer or a cost being recorded.
 
 **Deploy order: behind a switch, off by default.** The installed engine
 never reads the dividends file, and refuses nothing it does not read. The
@@ -1647,6 +1678,7 @@ exactly as the amendment of 2026-12-04 states.
 What does not change: the costs ledger, its kinds and its readers; the cash
 ledger; the engine, its reconciliation and the target-weight rules version
 (no journal yet holds a dividend from the reader). The engine-side reader,
-which journals each record as a `market.corporate-action` input and lets a
-dividend and its withholding explain cash to the cent, is not part of this
-amendment and needs its own, with its rules-version move (ADR 0016).
+which maps the records to `market.corporate-action` inputs (the open
+questions above) and lets a dividend and its withholding explain cash to the
+cent, is not part of this amendment and needs its own, with its
+rules-version move (ADR 0016).

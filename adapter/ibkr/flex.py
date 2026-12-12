@@ -76,14 +76,17 @@ read from IBKR"). One reading:
    ledger's is, so a first costs reading reaches back to the first run's
    approval day even where the cash ledger was read before.
 4a. with the dividends switch on only (`flex --dividends`; ADR 0019, amended
-   2026-12-12), writes one market.corporate-action, version 3, of kind
-   dividend (ADR 0024) per dividend or withholding-tax row not yet in the
-   dividends file (DIVIDENDS_NAME, beside the costs ledger; new_dividends):
+   2026-12-12), writes one DIVIDEND_RECORD, the reader's own record (an
+   engine upgrade maps it to ADR 0024's dividend), per dividend or
+   withholding-tax row not yet in the dividends file (DIVIDENDS_NAME, beside the costs ledger; new_dividends):
    one record per IBKR row, each with its symbol, the amount as IBKR states
    it, and which row it is (posting), so a dividend and its withholding
    together are the net cash they moved. Restatements are numbered as costs'
    are. Its own step, after the costs and before the cash status, with its
-   own status file: a refusal sets aside the dividends alone. The installed
+   own status file and its own period (COVERAGE_SUFFIX beside it), checked
+   as the costs ledger's is: a refusal sets aside the dividends alone. A new
+   row with no symbol is not written and is named in the status
+   (unattributed); the reading goes on. The installed
    engine never reads the file, so the switch stays off until an engine that
    does is installed; off, nothing of the file is read or written.
 5. writes the executions proof (EXECUTIONS_NAME, in the cash ledger's
@@ -225,9 +228,9 @@ nyse_calendar = marketdata_module("nyse_calendar")
 
 CASH_MOVEMENT = ("account.cash-movement", 2)   # internal/event CashMovementTransferVersion
 COST = ("account.cost", 1)                      # internal/event CostSchemaVersion
-# A dividend or its withholding tax: ADR 0024's corporate action of kind dividend, at its schema version 3, in the
-# dividends file (ADR 0019, amended 2026-12-12).
-CORPORATE_ACTION = ("market.corporate-action", 3)
+# A dividend or its withholding tax in the dividends file: the reader's own record, never ADR 0024's journalled
+# market.corporate-action, which an engine upgrade maps it to (ADR 0019, amended 2026-12-12).
+DIVIDEND_RECORD = ("ibkr-flex.dividend", 1)
 ACCOUNT_SNAPSHOT = ("account.snapshot", 3)      # internal/event AccountSnapshotPositionsVersion
 # The account snapshots whose net liquidation the reader takes the equity before a transfer from: Boost's version 3
 # and an IRA's version 4 (AccountSnapshotCashVersion), version 3's fields with the cash beside them (ADR 0026 point 2).
@@ -385,8 +388,9 @@ EARLIER_WRITTEN_FIRST = ("an earlier transfer in the same interval was written f
 NOTES = (LATER_WRITTEN_FIRST, EARLIER_WRITTEN_FIRST)
 PAYLOAD_FIELDS = ("as_of", "amount", "equity_before", "currency", "transaction_id")
 COST_PAYLOAD_FIELDS = ("kind", "amount", "currency", "as_of", "transaction_id")
-# ADR 0024's dividend fields, with IBKR's transaction ID and which row it is (ADR 0019, amended 2026-12-12).
-DIVIDEND_PAYLOAD_FIELDS = ("kind", "posting", "instrument_id", "effective_at", "cash_amount", "currency",
+# A row's symbol, amount, currency and date as IBKR states them, with its transaction ID and which row it is: the
+# reader's own fields, never ADR 0024's payload (ADR 0019, amended 2026-12-12).
+DIVIDEND_PAYLOAD_FIELDS = ("kind", "posting", "symbol", "effective_at", "cash_amount", "currency",
                            "transaction_id")
 # A cost IBKR restates is recorded again, never changed: a costs record whose ID is the cost's with RESTATED and the
 # restatement's number (1, 2, ...) appended, holding the value IBKR now states and a note naming both; the latest
@@ -1572,8 +1576,8 @@ def read_once(token, query_id, account_id, engine_log_path, ledger_path, get=_ge
             # engine never reads the dividends file (ADR 0019, amended 2026-12-12).
             if dividends:
                 dividends_file = dividends_path(ledger_path)
-                dividends_status = _read_dividends_once(statement, approved_at, status, dividends_file, say, token,
-                                                        account_id)
+                dividends_status = _read_dividends_once(statement, approved_at, status, dividends_file, now, say,
+                                                        token, account_id)
                 try:
                     _write_whole(dividends_file + STATUS_SUFFIX, json.dumps(dividends_status, sort_keys=True) + "\n")
                 except OSError as unwritten:
@@ -1764,12 +1768,12 @@ def dividends_path(ledger_path):
 def _dividend_as_written(payload, restatement=False):
     """Whether payload holds the fields _dividend_record writes, each of the type it writes: kind dividend, a
     posting of DIVIDEND_POSTINGS, a symbol, an as-of stamp, a finite amount (non-zero unless a restatement, which
-    reverses the earlier amount), a three-letter currency and a transaction ID (ADR 0024's dividend; ADR 0019,
+    reverses the earlier amount), a three-letter currency and a transaction ID (DIVIDEND_RECORD; ADR 0019,
     amended 2026-12-12)."""
     return (set(payload) == set(DIVIDEND_PAYLOAD_FIELDS) and payload["kind"] == DIVIDEND
             and payload["posting"] in DIVIDEND_POSTINGS
-            and isinstance(payload["instrument_id"], str) and bool(payload["instrument_id"])
-            and payload["instrument_id"] == payload["instrument_id"].strip()
+            and isinstance(payload["symbol"], str) and bool(payload["symbol"])
+            and payload["symbol"] == payload["symbol"].strip()
             and _parse_stamp(payload["effective_at"]) is not None
             and _number(payload["cash_amount"]) and (restatement or payload["cash_amount"] != 0)
             and isinstance(payload["currency"], str) and re.fullmatch(r"[A-Z]{3}", payload["currency"]) is not None
@@ -1799,7 +1803,7 @@ def read_dividends(path):
             record = None
         payload = record.get("payload") if isinstance(record, dict) else None
         if (not isinstance(record, dict) or set(record) - set(OPTIONAL_RECORD_FIELDS) != set(RECORD_FIELDS)
-                or (record["type"], record["schema_version"], record["source"]) != CORPORATE_ACTION + (SOURCE,)
+                or (record["type"], record["schema_version"], record["source"]) != DIVIDEND_RECORD + (SOURCE,)
                 or not isinstance(payload, dict)
                 or not _dividend_as_written(payload, ID_PREFIX + str(payload.get("transaction_id")) in records)
                 or record["event_time"] != payload["effective_at"]
@@ -1817,18 +1821,18 @@ def read_dividends(path):
 def _dividend_record(posting, restates=None):
     """The dividends-file record of posting, a dividend or its withholding tax, the amount as IBKR states it; with
     restates, the latest record of the same row, posting's restatement of it (RESTATED), as costs' are."""
-    payload = {"kind": DIVIDEND, "posting": posting.kind, "instrument_id": posting.symbol,
+    payload = {"kind": DIVIDEND, "posting": posting.kind, "symbol": posting.symbol,
                "effective_at": _stamp(posting.as_of), "cash_amount": float(posting.amount),
                "currency": posting.currency, "transaction_id": posting.transaction_id}
-    record = {"id": ID_PREFIX + posting.transaction_id, "type": CORPORATE_ACTION[0],
-              "schema_version": CORPORATE_ACTION[1], "event_time": payload["effective_at"], "source": SOURCE,
+    record = {"id": ID_PREFIX + posting.transaction_id, "type": DIVIDEND_RECORD[0],
+              "schema_version": DIVIDEND_RECORD[1], "event_time": payload["effective_at"], "source": SOURCE,
               "payload": payload}
     if restates is not None:
         was = restates["payload"]
         record["id"] += RESTATED + str(restates.get("restatements", 0) + 1)
         record["note"] = "{}{} {} {} {} on {}, now {} {} {} {} on {}".format(
-            RESTATED_NOTE, was["posting"], was["instrument_id"], was["cash_amount"], was["currency"],
-            was["effective_at"], payload["posting"], payload["instrument_id"], payload["cash_amount"],
+            RESTATED_NOTE, was["posting"], was["symbol"], was["cash_amount"], was["currency"],
+            was["effective_at"], payload["posting"], payload["symbol"], payload["cash_amount"],
             payload["currency"], payload["effective_at"])
     if not _dividend_as_written(payload, restates is not None):
         raise StatementRefused("{} {} is stated as {} {} on symbol {!r}, which is not a dividend this reader can "
@@ -1839,12 +1843,14 @@ def _dividend_record(posting, restates=None):
 
 
 def new_dividends(statement, dividends, approved_at):
-    """(records to write, restatements): each dividend and withholding-tax row of statement not yet in dividends,
-    in time order, one record per row; a row already recorded that IBKR now states differently is its
-    restatement instead, never a change. A row dated before the New York day of the first run's approval is not
-    written: it belongs to the account before the book was stated (ADR 0019, amended 2026-12-12)."""
+    """(records to write, restatements, unattributed): each dividend and withholding-tax row of statement not yet
+    in dividends, in time order, one record per row; a row already recorded that IBKR now states differently is
+    its restatement instead, never a change. A row dated before the New York day of the first run's approval is
+    not written: it belongs to the account before the book was stated. A new row IBKR states with no symbol (tax
+    withheld on broker interest names no security) is not written and its transaction ID is among unattributed:
+    the reading goes on, and its cash stays the unexplained difference it is (ADR 0019, amended 2026-12-12)."""
     first_day = approved_at.astimezone(NEW_YORK).date()
-    written, restatements = [], []
+    written, restatements, unattributed = [], [], []
     for posting in sorted((p for p in statement.postings if p.kind in DIVIDEND_POSTINGS),
                           key=lambda p: (p.as_of, p.transaction_id)):
         recorded = dividends.get(ID_PREFIX + posting.transaction_id)
@@ -1853,39 +1859,56 @@ def new_dividends(statement, dividends, approved_at):
             # Compared as the writer formats them (repr of the float), as costs are (new_costs).
             if (repr(float(stated["cash_amount"])) != repr(float(posting.amount))
                     or stated["currency"] != posting.currency or stated["effective_at"] != _stamp(posting.as_of)
-                    or stated["posting"] != posting.kind or stated["instrument_id"] != posting.symbol):
+                    or stated["posting"] != posting.kind or stated["symbol"] != posting.symbol):
                 restatements.append(_dividend_record(posting, restates=recorded))
             continue
-        if posting.as_of.astimezone(NEW_YORK).date() >= first_day and posting.amount != 0:
-            written.append(_dividend_record(posting))
-    return written, restatements
+        if posting.as_of.astimezone(NEW_YORK).date() < first_day or posting.amount == 0:
+            continue
+        if not posting.symbol.strip():
+            unattributed.append(posting.transaction_id)
+            continue
+        written.append(_dividend_record(posting))
+    return written, restatements, unattributed
 
 
-def _read_dividends_once(statement, approved_at, status, dividends_file, say, token, account_id):
+def _read_dividends_once(statement, approved_at, status, dividends_file, now, say, token, account_id):
     """The dividends file's status after writing statement's new dividend and withholding-tax rows into
     dividends_file (ADR 0019, amended 2026-12-12): its own step, so a refusal sets aside the dividends alone and
-    never stops a transfer or a cost being recorded. Each record's symbol is said, so a dividend on a symbol the
-    account does not hold is named, never dropped (the reader cannot see the book)."""
+    never stops a transfer or a cost being recorded. It keeps its own period (COVERAGE_SUFFIX beside it), checked
+    as the costs ledger's is (_read_costs_once), so a dividends file first read, or read again, after rows left
+    the statement's window is refused as a coverage gap, never read with a hole. Each record's symbol is said, so
+    a dividend on a symbol the account does not hold is named, never dropped (the reader cannot see the book)."""
     dividends_status = {"state": "read", "checked_at": status["checked_at"]}
+    coverage_path = dividends_file + COVERAGE_SUFFIX
     try:
         _write_whole(dividends_file + STATUS_SUFFIX, _running(status["checked_at"]))
         if statement is None or approved_at is None:
             raise StatementRefused("no statement was read for the dividends: " + status.get("reason", ""))
         dividends = read_dividends(dividends_file)
-        records, restatements = new_dividends(statement, dividends, approved_at)
+        coverage = read_coverage(coverage_path)
+        _check_coverage(statement, coverage, approved_at, now().astimezone(NEW_YORK).date())
+        records, restatements, unattributed = new_dividends(statement, dividends, approved_at)
         if records or restatements:
             _append(dividends_file, dividends, restatements + records)
+        covered_to = _covered_to(statement, coverage)
+        _write_whole(coverage_path, json.dumps({"from_date": statement.from_date, "covered_to": covered_to},
+                                               sort_keys=True) + "\n")
+        if unattributed:
+            dividends_status["unattributed"] = unattributed
+            say("flex: withholding or dividend {} names no symbol, so it is not written; its cash is left an "
+                "unexplained difference (docs/manual/reconciliation.md)".format(", ".join(unattributed)))
         for record in records:
             payload = record["payload"]
             say("flex: {} {} on {}: {} {} recorded in the dividends file".format(
-                payload["posting"], payload["transaction_id"], payload["instrument_id"], payload["cash_amount"],
+                payload["posting"], payload["transaction_id"], payload["symbol"], payload["cash_amount"],
                 payload["currency"]))
         if restatements:
             dividends_status["restated"] = len(restatements)
             say("flex: IBKR restated {}; recorded as restated, the latest value counts (ADR 0019, amended "
                 "2026-12-12)".format(", ".join(r["payload"]["transaction_id"] for r in restatements)))
         dividends_status.update(dividends_written=len(records),
-                                symbols=sorted({r["payload"]["instrument_id"] for r in records}))
+                                symbols=sorted({r["payload"]["symbol"] for r in records}),
+                                period=[statement.from_date, statement.to_date], covered_to=covered_to)
     except (StatementRefused, OSError) as refused:
         dividends_status.update(_set_aside(refused, token, account_id))
         say("flex: dividends set aside: " + dividends_status["reason"])

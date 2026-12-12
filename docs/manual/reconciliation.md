@@ -438,27 +438,49 @@ today, they are read but not written.
 dividend and withholding-tax row to a file of its own,
 `/var/lib/trend-investing/flex/<instance>/dividends.jsonl`, beside the costs
 ledger, never in it (ADR 0019, amended 2026-12-12). Each row is one record
-(`market.corporate-action`, version 3, kind `dividend`, the event ADR 0024
-describes): the symbol IBKR names, the amount as IBKR states it (a
+of the reader's own (`ibkr-flex.dividend`, version 1; not yet an engine
+event, the engine upgrade that reads the file turns the records into ADR
+0024's dividends): the symbol IBKR names, the amount as IBKR states it (a
 withholding is negative), the date, the currency, IBKR's transaction ID, and
 `posting`, which says whether the row is the dividend or the tax withheld
 from it. A dividend and its withholding are two records, and the records of
 a day add up exactly to the cash the dividends moved. A dividend on a stock
 the account does not hold is recorded all the same, and the unit's log
-names its symbol (every record written is named there, with its symbol). The
-rules are the costs ledger's: a row already recorded is never written again,
-so reading the same statement twice adds nothing; a row IBKR later states
-differently is recorded again as a numbered restatement
-(`ibkr-flex:<ID>:restated:1`), never changed, and the latest value counts; a
-restatement to zero is a reversal, so the dividend then counts as nothing,
-and a reversal IBKR posts as a row of its own is one more record that nets
-the first to zero. A row dated before the New York day you approved the first
-run is not written. The dividends are their own step, after the costs and
-before the cash status, with their own status file
-(`dividends.jsonl.status.json`: "read" with `dividends_written` and the
-`symbols` written, or "set-aside" with the reason): a damaged dividends file
-or a row with no symbol sets aside the dividends alone, and the unit fails so
-you see it, but every transfer and cost is still recorded.
+names its symbol (every record written is named there, with its symbol).
+Some rules are the costs ledger's: a row already recorded is never written
+again, so reading the same statement twice adds nothing; a row IBKR later
+states differently is recorded again as a numbered restatement
+(`ibkr-flex:<ID>:restated:1`, then `:restated:2`), never changed, and the
+latest value counts; a restatement to zero is a reversal, so the dividend
+then counts as nothing, and a reversal IBKR posts as a row of its own is one
+more record that nets the first to zero. A row dated before the New York day
+you approved the first run is not written.
+
+The dividends file keeps **its own period**, as the costs ledger does
+(`dividends.jsonl.coverage.json`), so it never has a hole. Its first reading
+must reach back to the day you approved the first run, even when the switch
+is turned on months later: the saved query covers only the last 30 days, so
+that first reading is refused as a **coverage gap** (status
+`coverage-gap`), nothing written, until you read once with a custom period
+from the approval day (the same steps as for the ledgers, in the table
+under "What to do when it goes wrong"). The same refusal follows if the
+dividends were set aside for longer than the statement's window.
+
+**A row with no symbol** (IBKR's tax withheld on broker interest, for
+example, names no stock) cannot be credited to any stock. It is not written,
+and it does not stop the other rows: the status lists its transaction ID
+under `unattributed` and the unit's log names it, on every reading while it
+is in the statement. Its cash stays a difference the engine cannot explain,
+which is what it is: look it up in IBKR's statement by that ID. It leaves
+the list by itself once it leaves the statement's 30 days.
+
+The dividends are their own step, after the costs and before the cash
+status, with their own status file (`dividends.jsonl.status.json`: "read"
+with `dividends_written`, the `symbols` written, the `period` and
+`covered_to`, and any `unattributed`; or "set-aside" or "coverage-gap" with
+the reason): a damaged dividends file, or no statement read at all, sets
+aside the dividends alone, and the unit fails so you see it, but every
+transfer and cost is still recorded.
 
 **Why it is switched off.** The engine installed on the server does not
 read the dividends file, so until an engine that does is installed (by hand,
@@ -1172,6 +1194,7 @@ reading has checked everything, so a stopped reading leaves it as it was.
 | A ledger record has a `note` that a later (or earlier) transfer in the same interval was written first; the status file's `out_of_order` is above 0 | Information only: the transfer reached IBKR's report a day late. It is written, with the right figure; the record written before it keeps an `equity_before` that leaves this transfer out, and is not rewritten | Nothing; keep it in mind when reading that record's `equity_before` |
 | The reader's log says "transfer N is dated by day alone on the first run's approval day" | Information only: the approval came before that day's close, so it is written as after the approval (above, "The first book"); counted in `date_only_on_approval_day` | Check the transfer was made after you read the book in IBKR; if it was before, tell the developer |
 | `ti-flex@<instance>` failed; the cash status file says `"state": "read"` but the costs status file (`costs.jsonl.status.json`) says `"set-aside"` or `"coverage-gap"`: **cost N is stated as … which is not a cost this reader can write**, **the costs status cannot be written** (in the unit's log), **the costs ledger ... line N is not a cost as this reader writes it** (or is not UTF-8 text, or does not end with a whole line), or the first costs reading **starts after the first run's approval day** | The costs alone are set aside: the deposits and withdrawals are still written and the cash status is "read", so the cash checks are unaffected. No new cost is written; the daily summary's costs line says "costs incomplete" | A cost restated to an amount that is not a number: check it in IBKR's activity statement. (A restatement, including one to zero, sets nothing aside; it is recorded, said in the unit's log and counted in the daily costs text.) A costs status that cannot be written: check the folder `/var/lib/trend-investing/flex/<instance>/` is writable by the unit and that `costs.jsonl.status.json` is a file, then `sudo systemctl start ti-flex@<instance>`. A damaged line: put it back from a backup or the server's snapshot; never edit the ledger by hand. A first reading that does not reach back: set the Flex query's period to a custom range from the approval day, `sudo systemctl start ti-flex@<instance>`, then set it back, as for the cash coverage gap above |
+| `ti-flex@<instance>` failed, run with `--dividends` (off on the server today); the dividends status file (`dividends.jsonl.status.json`) says `"set-aside"` or `"coverage-gap"`: **the dividends file ... line N is not a dividend as this reader writes it**, **no statement was read for the dividends**, or the first dividends reading **starts after the first run's approval day** | The dividends alone are set aside: the deposits, withdrawals and costs are still written. No dividend is written, and the dividends file's period does not move on | A damaged line: put the file back from a backup or the server's snapshot; never edit it by hand. No statement: fix the cash reading first (its own row above). A first reading that does not reach back (the switch turned on more than 29 days after the approval day, or the dividends set aside for longer than the statement's window): set the Flex query's period to a custom range from the day it names, `sudo systemctl start ti-flex@<instance>`, then set it back, as for the cash coverage gap above |
 | The status file says `"state": "running"` with a `checked_at` more than 90 minutes old | The reading was stopped part way (above, "The status file"); the ledger is as it was | Read `journalctl -u ti-flex@<instance>`; the next firing reads again |
 | The status file's `unknown_types` is not `{}` | Information only: those rows are read but not classified, so not written | Tell the developer the type's name, so the reader can learn it |
 | The reader's log says "transfer N not written: ... before the first run's approval" | Information only: that transfer is already in the starting book you stated; the status file counts it (`in_first_book`) | Nothing |
