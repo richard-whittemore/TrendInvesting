@@ -156,7 +156,7 @@ delivered on New Year's Day) works the next session, so its report's
 orders are dated by that next session and go out within it. If the adapter
 cannot find that order's session in the log, it sends nothing and stops for
 you ([re-delivery](redelivery.md), "What can go wrong", has the way out) (your decision of
-2026-12-05; ADR 0026, amended 2026-12-05, note of 2026-12-11). A morning release for a
+2026-12-05; ADR 0026, amended 2026-12-05, release-dating note of 2026-12-11). A morning release for a
 weekend or a holiday, as Boost's next-morning decision can be, has no
 regular hours to have ended and goes out as before (your decision of
 2026-12-05; ADR 0026, amended 2026-12-05). The adapter now
@@ -225,7 +225,7 @@ incident reach a person; an order IBKR never acknowledged is one.
   5-minute pre-close send margin, so one reaching the sender within 5
   minutes of the close is retired the same way.
   An order report dates its releases by the session of the order it
-  reports on, however late it arrives (ADR 0026, amended 2026-12-05, note
+  reports on, however late it arrives (ADR 0026, amended 2026-12-05, release-dating note
   of 2026-12-11).
 - The owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
   2026-10-22): an order whose session is over is retired by the adapter and

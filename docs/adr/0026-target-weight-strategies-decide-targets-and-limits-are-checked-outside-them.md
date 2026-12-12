@@ -1881,7 +1881,7 @@ out, to work the next session.
   between check and send, and both accounts release at about 06:05 New
   York, hours before any close.
 
-### Note (2026-12-11): an order report's releases are dated by the order it ends
+### Note (2026-12-11, release dating): an order report's releases are dated by the order it ends
 
 To "The residual" above, which left a wider gap than the seconds between
 check and send. The check judges the session an order is dated by, and an
@@ -1933,10 +1933,10 @@ A day with no session keeps its behaviour, and Boost's and the IRA's
 morning releases (about 06:05 New York) are unaffected. Nothing in the
 engine changes, and the target-weight rules version does not move.
 
-### Note (2026-12-11): the pre-close margin's reach and wording
+### Note (2026-12-11, pre-close margin): the pre-close margin's reach and wording
 
-To the amendment of 2026-12-10 above, which is recorded after the note of
-2026-12-11 although it is older. It also governs that note: where the note
+To the amendment of 2026-12-10 above, which is recorded after the release-dating
+note of 2026-12-11 although it is older. It also governs that note: where the note
 says an order reaching the sender "at or after that session's close" is
 retired, the cut-off is the close less the 5-minute margin. The margin is
 `PaperSender`'s default (`PRE_CLOSE_MARGIN`); the sender the adapter runs

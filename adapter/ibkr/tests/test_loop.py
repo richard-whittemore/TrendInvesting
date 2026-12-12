@@ -293,7 +293,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(loop.relay._sender._today(), date(2026, 3, 2))
 
     def test_the_relay_dates_a_reports_releases_by_the_engines_log(self):
-        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): the orders an
+        # ADR 0026, amended 2026-12-05 (release-dating note of 2026-12-11): the orders an
         # order report releases are dated by the session of the order it
         # ends, which the relay reads from this run's durable log.
         self.received = datetime(2026, 3, 2, 15, 0, tzinfo=timezone.utc)

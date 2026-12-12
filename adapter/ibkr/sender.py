@@ -148,7 +148,7 @@ def _span(margin):
     """margin in words, as the session-over message states it: "5 minutes"."""
     seconds = int(margin.total_seconds())
     if seconds % 60:
-        return "{} seconds".format(seconds)
+        return "1 second" if seconds == 1 else "{} seconds".format(seconds)
     minutes = seconds // 60
     return "1 minute" if minutes == 1 else "{} minutes".format(minutes)
 

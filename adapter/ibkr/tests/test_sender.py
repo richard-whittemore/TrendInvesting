@@ -507,6 +507,12 @@ class RegularHoursTests(unittest.TestCase):
         h, _, sender = self.check_at(SESSION, 15, 49, 59, pre_close_margin=timedelta(minutes=10))
         self.assertEqual(sender.check(limit_request()).session, SESSION)
 
+    def test_a_one_second_margin_is_worded_in_the_singular(self):
+        h, _, sender = self.check_at(SESSION, 15, 59, 59, pre_close_margin=timedelta(seconds=1))
+        with self.assertRaises(SessionOver) as over:
+            sender.check(limit_request())
+        self.assertIn("within 1 second of its session's 16:00 close", str(over.exception))
+
     def test_a_margin_that_is_not_a_positive_whole_number_of_seconds_under_3_5_hours_is_refused_at_construction(
             self):
         # Fail closed: a negative or zero margin would move the cut-off to

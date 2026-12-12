@@ -384,7 +384,7 @@ class RelayTests(unittest.TestCase):
                     event_time=at, recorded_at=at)
 
     def assert_buys_retired(self, released_at, received_at, today, kind="execution.order.lifecycle", session=None):
-        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): the buys a
+        # ADR 0026, amended 2026-12-05 (release-dating note of 2026-12-11): the buys a
         # report ending an order releases are dated by the session that
         # order was released for, so a cancel first received after
         # midnight, at a weekend or on a holiday never sends them a day late.
@@ -1133,7 +1133,7 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"}, "the mark is left as it was")
 
     def test_a_resend_of_an_order_a_report_released_is_dated_by_the_order_it_ends(self):
-        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): as on exchange,
+        # ADR 0026, amended 2026-12-05 (release-dating note of 2026-12-11): as on exchange,
         # the session is the ended order's, read from the engine's log
         # (--journal); without it the session is unknown and the resend refused.
         path = str(Path(self.dir.name) / "engine.jsonl")
@@ -2730,7 +2730,7 @@ class SessionDateTests(unittest.TestCase):
         self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-20")), date(2026, 10, 17))
 
     def test_an_order_reports_send_is_dated_by_the_session_of_the_order_it_ends(self):
-        # ADR 0026, amended 2026-12-05 (note of 2026-12-11): a fill or a
+        # ADR 0026, amended 2026-12-05 (release-dating note of 2026-12-11): a fill or a
         # terminal lifecycle report dates its releases by the session the
         # order it reports on was released for, never by its receipt; with
         # no way to find that session it has none (fail closed).
