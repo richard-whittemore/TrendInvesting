@@ -3,6 +3,7 @@ package journalquery
 import (
 	"bytes"
 	"fmt"
+	"io"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
@@ -21,12 +22,22 @@ func isDurableLog(data []byte) bool {
 // is the Journal the same entries would make, so every report treats the two
 // forms alike. A log that is damaged (not merely torn) is refused whole.
 func loadDurableLog(name string, data []byte) (Journal, error) {
-	recovery, err := journal.RecoverLog(bytes.NewReader(data))
+	return loadDurableLogFrom(name, bytes.NewReader(data))
+}
+
+// loadDurableLogFrom is loadDurableLog reading the log from r as a stream:
+// journal.RecoverLog holds one line at a time beyond the records it keeps,
+// so the file is never held whole.
+func loadDurableLogFrom(name string, r io.Reader) (Journal, error) {
+	recovery, err := journal.RecoverLog(r)
 	if err != nil {
 		return Journal{}, fmt.Errorf("%s: refused, the durable log does not verify: %w", name, err)
 	}
 	// A log's header states no span (ADR 0027), so Header stays zero.
 	loaded := Journal{Name: name, LogHeader: recovery.Header, Recovery: &recovery}
+	if len(recovery.Entries) > 0 {
+		loaded.Records = make([]journal.Record, 0, len(recovery.Entries))
+	}
 	// A log's sequence is contiguous from 1 and RecoverLog has checked it.
 	for i, entry := range recovery.Entries {
 		loaded.Records = append(loaded.Records, journal.Record{Sequence: uint64(i + 1), Kind: entry.Kind, Envelope: entry.Envelope})

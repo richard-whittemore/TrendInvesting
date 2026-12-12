@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"io"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -53,7 +54,12 @@ func LoadLog(raw []byte) ([]event.Envelope, *journal.Recovery, error) {
 
 // loadEntries is LoadEntries returning the durable log's recovery too.
 func loadEntries(raw []byte) (journal.Header, []journal.Entry, *journal.Recovery, error) {
-	loaded, err := journalquery.Load("journal", raw)
+	return entriesOf(journalquery.Load("journal", raw))
+}
+
+// entriesOf checks a loaded journal's identity and returns its entries and
+// its durable recovery, or the refusal its load returned.
+func entriesOf(loaded journalquery.Journal, err error) (journal.Header, []journal.Entry, *journal.Recovery, error) {
 	if err != nil {
 		return journal.Header{}, nil, nil, fmt.Errorf("report: %w", err)
 	}
@@ -79,4 +85,13 @@ func loadEntries(raw []byte) (journal.Header, []journal.Entry, *journal.Recovery
 // from the same verified read (ADR 0017; ADR 0027), for lifecycle-aware views.
 func LoadEntriesWithRecovery(raw []byte) (journal.Header, []journal.Entry, *journal.Recovery, error) {
 	return loadEntries(raw)
+}
+
+// LoadEntriesWithRecoveryFrom is LoadEntriesWithRecovery reading the file
+// from r (journalquery.LoadFrom): a durable log is recovered as it streams
+// and never held whole, so a reader's memory follows the records it keeps,
+// not the log's size. Its result and its refusals are those of
+// LoadEntriesWithRecovery over the same bytes.
+func LoadEntriesWithRecoveryFrom(r io.Reader) (journal.Header, []journal.Entry, *journal.Recovery, error) {
+	return entriesOf(journalquery.LoadFrom("journal", r))
 }
