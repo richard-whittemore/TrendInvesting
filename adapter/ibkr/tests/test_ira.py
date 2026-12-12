@@ -42,7 +42,7 @@ from test_account import full_summary
 from test_connection import Harness
 from test_snapshot import WHY, state
 from test_account_shape import captured_fractional
-from test_sender import limit_request, paper_sender
+from test_sender import clock_checked, limit_request, paper_sender
 from snapshot import broker_snapshot_record, reconciliation_record, close_valuation
 from book_basis import Basis, _to_json, _from_json, holdings_after, cash_change, previous_close
 from probe import snapshot_fault, reconciliation_fault
@@ -334,6 +334,8 @@ class IraBatchHarness(unittest.TestCase):
         loop = AdapterLoop(config(**values), self.fake, self.engine, self.pending, self.engine_log,
                            now=lambda: datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc), today=lambda: FRIDAY,
                            sleep=sleep, monotonic=clock, poll=0, new_id=Ids(), streams=str(self.streams))
+        # IBKR answers on the adapter's own wall clock, following any move of it.
+        self.fake.server_clock = lambda: loop.conn.now_utc()
         self.addCleanup(loop.close)
         write_stream(self.folder, FRIDAY, ira_session(FRIDAY, held=held), prefix="trad-ira")
         loop.start()
@@ -1177,6 +1179,8 @@ class BatchOutcomeTests(IraBatchHarness):
         loop = AdapterLoop(config(**IRA), self.fake, self.engine, self.pending, self.engine_log, now=lambda: now,
                            today=lambda: FRIDAY, sleep=sleep, monotonic=clock, poll=0, new_id=Ids(),
                            streams=str(self.streams))
+        # IBKR answers on the adapter's own wall clock, following any move of it.
+        self.fake.server_clock = lambda: loop.conn.now_utc()
         self.addCleanup(loop.close)
         return loop
 
@@ -1706,6 +1710,7 @@ class FractionalOrdersTests(unittest.TestCase):
         h = Harness(mode="paper")
         h.conn.connect()
         h.conn.mark_reconciled()
+        clock_checked(h)
         request = limit_request(quantity=Decimal("7.25"), quantity_scale=10000)
         with self.assertRaisesRegex(ValueError, "quantity scale"):
             paper_sender(h, []).check(request)

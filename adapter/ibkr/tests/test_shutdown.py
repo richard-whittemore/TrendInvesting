@@ -22,6 +22,7 @@ from orders import collect_broker_orders
 from relay import RELEASED, PendingInput, Relay
 from sender import PaperSender, release_to_request
 from test_connection import Harness
+from test_sender import clock_checked
 
 
 class ExchangeStopTests(unittest.TestCase):
@@ -48,6 +49,7 @@ class ExchangeStopTests(unittest.TestCase):
                 h = Harness(mode="paper")
                 h.conn.connect()
                 h.conn.mark_reconciled()
+                clock_checked(h)
                 pending = PendingInput(pending_path)
                 relay = Relay(engine, PaperSender(h.conn, sent.append, today=lambda: session, now=lambda: inside_hours), pending,
                               lambda: collect_broker_orders(h.conn),
