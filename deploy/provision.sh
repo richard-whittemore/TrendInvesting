@@ -784,10 +784,12 @@ $busy"
   # missing program until a release that carries them is installed. A program
   # is carried when the release lists it and its file is in the release
   # folder: the six-program ti-release kept an eight-program release's whole
-  # checksums.txt but only its own six files. Services never installs an
-  # engine-class program, whatever its name; ti-release installs those only
-  # with --engine after a fresh-run approval (ADR 0027 section 6), and an
-  # unknown class is refused.
+  # checksums.txt but only its own six files. On a release-managed server
+  # services never installs an engine-class program, whatever its name;
+  # ti-release installs those only with --engine after a fresh-run approval
+  # (ADR 0027 section 6). On a server with no release, services installs every
+  # listed program, ti-engine by its own atomic path below. An unknown class
+  # is refused.
   local list release_programs='' engine_programs='' entry class
   list=$("$here/release.sh" --programs) || die "could not read the release program list from $here/release.sh"
   while read -r entry class; do

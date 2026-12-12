@@ -1029,16 +1029,39 @@ make_six() { # TAG: the saved build as the six-program ti-release kept it
   grep -v -e ti-gateway-heal -e universe-rank "$d/checksums.txt" >"$work/six" && mv "$work/six" "$d/checksums.txt"
   printf 'six\n' >"$d/.programs"
 }
+# A rollback to it puts back the ti-gateway-heal and universe-rank that were
+# installed before the upgrade, and drops the kept copies once put back.
 fresh_server
 run --engine v1.0.0 >/dev/null
 make_six v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank previous"
 expect "an upgrade from a saved six-program release succeeds" 0 "$(run --engine v1.1.0)"
 all_are "the upgrade from a six-program release installed every program" v1.1.0
 expect "rollback to a saved six-program release succeeds" 0 "$(run --rollback)"
 expect "rollback to a six-program release puts its reporter back" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
-expect "rollback to a six-program release leaves ti-gateway-heal as installed" "echo ti-gateway-heal v1.1.0" "$(installed ti-gateway-heal)"
-expect "rollback to a six-program release leaves universe-rank as installed" "echo universe-rank v1.1.0" "$(installed universe-rank)"
+expect "rollback to a six-program release puts the previous ti-gateway-heal back" "echo ti-gateway-heal previous" "$(installed ti-gateway-heal)"
+expect "rollback to a six-program release puts the previous universe-rank back" "echo universe-rank previous" "$(installed universe-rank)"
+test ! -e "$TI_PREFIX/releases/v1.0.0/.ti-gateway-heal-installed" || fail "the kept healer copy was left after a rollback put it back"
 expect "a roll forward from the rolled-back six-program release succeeds" 0 "$(run v1.1.0)"
+
+# A failed rollback from a six-program current build puts back the
+# ti-gateway-heal and universe-rank installed when it started (provision.sh
+# services installs those while the current build does not carry them).
+fresh_server
+run --engine v1.0.0 >/dev/null
+run --engine v1.1.0 >/dev/null
+make_six v1.0.0
+expect "rollback to a six-program build before the failed rollback succeeds" 0 "$(run --rollback)"
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal provisioned"
+fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank provisioned"
+fake_program "$TI_PREFIX/releases/v1.1.0/ti-dashboard" "echo BAD"
+(cd "$TI_PREFIX/releases/v1.1.0" && : >checksums.txt && for p in $programs; do printf '%s  %s\n' "$(sha "$p")" "$p" >>checksums.txt; done)
+expect "a rollback from a six-program build whose dashboard fails is refused" nonzero "$(nonzero "$(run --rollback)")"
+expect "the failed rollback puts the installed ti-gateway-heal back" "echo ti-gateway-heal provisioned" "$(installed ti-gateway-heal)"
+expect "the failed rollback puts the installed universe-rank back" "echo universe-rank provisioned" "$(installed universe-rank)"
+expect "the failed rollback puts the six-program reporter back" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
+expect "current is still v1.0.0 after the failed rollback" v1.0.0 "$(state current)"
 
 # A failed upgrade from a six-program release puts back the ti-gateway-heal
 # and universe-rank that were installed before it.
@@ -1065,12 +1088,14 @@ make_six_full_sums() { # TAG: the saved build with all eight checksum lines
 fresh_server
 run --engine v1.0.0 >/dev/null
 make_six_full_sums v1.0.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal previous"
+fake_program "$TI_PREFIX/bin/universe-rank" "echo universe-rank previous"
 expect "an upgrade from a six-program build with eight checksum lines succeeds" 0 "$(run --engine v1.1.0)"
 all_are "the upgrade from a six-program build with eight lines installed every program" v1.1.0
 expect "rollback to a six-program build with eight checksum lines succeeds" 0 "$(run --rollback)"
 expect "rollback to it puts its reporter back" "echo ti-reporter v1.0.0" "$(installed ti-reporter)"
-expect "rollback to it leaves ti-gateway-heal as installed" "echo ti-gateway-heal v1.1.0" "$(installed ti-gateway-heal)"
-expect "rollback to it leaves universe-rank as installed" "echo universe-rank v1.1.0" "$(installed universe-rank)"
+expect "rollback to it puts the previous ti-gateway-heal back" "echo ti-gateway-heal previous" "$(installed ti-gateway-heal)"
+expect "rollback to it puts the previous universe-rank back" "echo universe-rank previous" "$(installed universe-rank)"
 fresh_server
 run --engine v1.0.0 >/dev/null
 make_six_full_sums v1.0.0

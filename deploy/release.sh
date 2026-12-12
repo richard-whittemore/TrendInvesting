@@ -103,11 +103,14 @@ releases=$prefix/releases
 # The one list of the Go programs a release carries, in install order, each
 # with exactly one install class (docs/manual/server.md, "Installing a
 # release"): auto (non-trading, safe to install on any release), weekend (the
-# Gateway path: installed by every run like auto, but deployed automatically
-# only at a weekend Gateway-path window) or engine (never automatic: installed
-# only with --engine at an owner-approved fresh run, ADR 0027 §6). The class is
-# read at run time: an entry of any other class refuses every run, and every
-# engine-class entry is skipped without --engine.
+# Gateway path: recorded for automatic installs, which are not built; today
+# every run installs it at once, like auto) or engine (never automatic:
+# installed only with --engine at an owner-approved fresh run, ADR 0027 §6).
+# The class is read at run time: an entry of any other class refuses every
+# run, and every engine-class entry is skipped without --engine. Only
+# ti-engine is snapshotted before an --engine install and restored after a
+# failed one (keep_engine, put_back), so ti-engine must stay the only
+# engine-class entry until those keep the others too.
 # The release workflow and provision.sh read it with --programs, and
 # deploy/rehearsal/test-release-programs.sh fails if they drift from it.
 release_programs="ti-engine engine
@@ -681,6 +684,56 @@ flush() {
 # failed upgrade can put it back). The starter's keeps its first name.
 kept_name() { if test "$1" = ti-gateway-start; then echo .starter-installed; else echo ".$1-installed"; fi; }
 
+# keep_uncarried NAME: keep each program now installed that the saved build
+# NAME does not carry (a six-program build lacks ti-gateway-heal and
+# universe-rank) in NAME's folder, so a later install of NAME, a put-back or a
+# rollback, can put it back (docs/manual/server.md, "Upgrading from the
+# six-program ti-release"). A copy already kept is the original and is never
+# overwritten. Engine-class programs are skipped: keep_engine keeps ti-engine
+# and BUILD, and no other engine-class program is kept anywhere.
+keep_uncarried() {
+  local p k
+  for p in $programs; do
+    test "$(class_of "$p")" != engine || continue
+    k=$releases/$1/$(kept_name "$p")
+    if ! lists "$releases/$1" "$p" && test -f "$bin/$p" && test ! -f "$k"; then
+      # Copied to a name of its own and renamed into place, so a copy that was
+      # cut short is never mistaken for the original.
+      rm -f "$k.tmp"
+      if ! cp -p "$bin/$p" "$k.tmp" || ! flush "$k.tmp" || ! mv -f "$k.tmp" "$k" || ! flush "$releases/$1"; then
+        die "could not keep the installed $p with $1; nothing installed"
+      fi
+    fi
+  done
+}
+
+# restore_kept NAME: install the copies keep_uncarried kept in NAME's folder,
+# for the programs NAME does not carry; says which one failed.
+restore_kept() {
+  local p k
+  for p in $programs; do
+    k=$releases/$1/$(kept_name "$p")
+    if test -f "$k" && ! lists "$releases/$1" "$p"; then
+      if ! install -m 0755 "$k" "$bin/.$p.new" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
+        log "ALERT: the previous $p could not be put back"
+        return 1
+      fi
+    fi
+  done
+}
+
+# drop_kept NAME: once NAME's kept copies are installed again, the installed
+# programs equal them: drop them, so the next upgrade keeps whatever is
+# installed then (provision.sh services may install a newer one meanwhile)
+# instead of restoring these.
+drop_kept() {
+  local p k
+  for p in $programs; do
+    k=$releases/$1/$(kept_name "$p")
+    if test -f "$k"; then rm -f "$k" || log "WARNING: could not remove the kept copy $k; remove it by hand before the next upgrade"; fi
+  done
+}
+
 # put_back NAME: re-check the kept build NAME against its checksums and put it
 # back; says so loudly if it cannot.
 put_back() {
@@ -719,20 +772,8 @@ put_back() {
     log "ALERT: putting $1 back failed partway; the programs in $bin may be a mix of builds: run $remedy"
     return 1
   fi
-  local p k
-  for p in $programs; do
-    k=$releases/$1/$(kept_name "$p")
-    if test -f "$k" && ! lists "$releases/$1" "$p"; then
-      if ! install -m 0755 "$k" "$bin/.$p.new" || ! mv -f "$bin/.$p.new" "$bin/$p"; then
-        log "ALERT: the previous $p could not be put back; the programs in $bin may be a mix of builds: run $remedy"
-        return 1
-      fi
-      # Put back, the installed program now equals the copy: drop it, so the
-      # next upgrade keeps whatever is installed then (provision.sh services
-      # may install a newer one meanwhile) instead of restoring this one.
-      rm -f "$k" || log "WARNING: could not remove the kept copy $k; remove it by hand before the next upgrade"
-    fi
-  done
+  restore_kept "$1" || { log "ALERT: the programs in $bin may be a mix of builds: run $remedy"; return 1; }
+  drop_kept "$1"
   restart_dashboard_verified || log "the dashboard is still not active on $1: check journalctl -u ti-dashboard"
 }
 
@@ -865,22 +906,8 @@ if test "$mode" = release; then
   open_window
   refuse_if_engine_busy
   # A build saved by an older ti-release lacks some programs (the starter,
-  # ti-gateway-heal, universe-rank): keep each one now installed in that
-  # build's folder, so a failed upgrade can put it back. A copy kept by an
-  # upgrade that was interrupted is the original and is never overwritten by
-  # a retry. Engine-class programs are kept by keep_engine instead.
-  for p in $programs; do
-    test "$(class_of "$p")" != engine || continue
-    k=$releases/$cur/$(kept_name "$p")
-    if ! lists "$releases/$cur" "$p" && test -f "$bin/$p" && test ! -f "$k"; then
-      # Copied to a name of its own and renamed into place, so a copy that was
-      # cut short is never mistaken for the original.
-      rm -f "$k.tmp"
-      if ! cp -p "$bin/$p" "$k.tmp" || ! flush "$k.tmp" || ! mv -f "$k.tmp" "$k" || ! flush "$releases/$cur"; then
-        die "could not keep the installed $p with $cur; nothing installed"
-      fi
-    fi
-  done
+  # ti-gateway-heal, universe-rank): keep each one now installed with it.
+  keep_uncarried "$cur"
   ensure_window
   keep_engine
   refuse_if_engine_busy
@@ -925,7 +952,9 @@ if test "$mode" = release; then
   fi
   if test "$cur" != "$tag"; then write_state previous "$cur"; fi
   write_state current "$tag"
-  for p in $programs; do rm -f "$releases/$cur/$(kept_name "$p")"; done
+  # The copies kept with $cur stay with it while it is the previous build, so a
+  # rollback to it puts them back (docs/manual/server.md, "Upgrading from the
+  # six-program ti-release").
   prune "$tag" "$(read_state previous)"
   if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
   report "$cur" "$tag" "$before"
@@ -947,15 +976,17 @@ if test "$engine" = 1 && test "$(cat "$bin/BUILD" 2>/dev/null || true)" != "$cur
 fi
 open_window
 refuse_if_engine_busy
+keep_uncarried "$cur"
 ensure_window
 keep_engine
 refuse_if_engine_busy
-if ! install_from "$releases/$prev" || ! restart_dashboard_verified; then
+if ! install_from "$releases/$prev" || ! restore_kept "$prev" || ! restart_dashboard_verified; then
   log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back"
   put_back "$cur" || true
   die "not rolled back: $prev did not install or the dashboard did not come back (check journalctl -u ti-dashboard); the current build ($cur) was put back"
 fi
 write_state previous "$cur"
 write_state current "$prev"
+drop_kept "$prev"
 if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
 report "$cur" "$prev" "$before"
