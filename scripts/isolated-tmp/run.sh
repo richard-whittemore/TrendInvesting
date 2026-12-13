@@ -10,10 +10,13 @@
 # (104 bytes on macOS) and cmd/triage's session socket is made inside it.
 #
 # A TERM, HUP or INT sent to the wrapper is passed on to the command, and
-# the folder is removed only once the command has ended, so a signalled run
-# leaves no command running in a removed folder. The wrapper signals one
-# process only, the command it started, by that exact pid
-# (docs/development.md, "Ending processes"). A KILL to the wrapper cannot be
+# the folder is removed only once the command has ended. The signal reaches
+# the command's own pid and nothing else: what the command does with its own
+# children is up to the command, so a child of its that outlives it can be
+# left running in a folder already removed. The wrapper signals one process
+# only, the command it started, by that exact pid (docs/development.md,
+# "Ending processes"). A signal that arrives before the command has started
+# is held and passed on as soon as it has. A KILL to the wrapper cannot be
 # caught, so it leaves the folder behind.
 set -euo pipefail
 
@@ -36,13 +39,18 @@ trap cleanup EXIT
 
 child=
 signalled=
+pending=
 # Passes a signal to the command started below, never to any other pid. A
 # command started in the background by a non-interactive shell ignores INT,
-# so an INT is passed on as TERM.
+# so an INT is passed on as TERM. A signal that arrives before the command's
+# pid is known is held in pending and passed on once it is; one that
+# arrives after the command has been reaped, when child is empty again,
+# signals nothing.
 forward() {
   signalled=1
   case "$child" in
-    '' | *[!0-9]*) return 0 ;;
+    '') pending=$1; return 0 ;;
+    *[!0-9]*) return 0 ;;
   esac
   test "$child" -gt 1 || return 0
   kill -"$1" "$child" 2>/dev/null || true
@@ -55,6 +63,7 @@ trap 'forward TERM' INT
 # would otherwise read from /dev/null.
 TMPDIR="$dir" "$@" <&0 &
 child=$!
+if test -n "$pending"; then forward "$pending"; fi
 
 # A trapped signal ends wait early, before the command has ended; wait
 # again until a wait returns that no signal interrupted, whose status is
@@ -67,4 +76,7 @@ while :; do
   set -e
   test -n "$signalled" || break
 done
+# The command has been reaped, so its pid may be reused: a signal from here
+# on, during the folder's removal, must not reach it.
+child=
 exit "$status"

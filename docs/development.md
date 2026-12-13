@@ -188,9 +188,13 @@ make check
 `make check` runs its checks (`make check-run`) under a temporary folder of
 its own, `/tmp/ti.XXXXXX`, set as `TMPDIR` and removed when they end, pass or
 fail (`scripts/isolated-tmp/run.sh`). A TERM, HUP or INT sent to the wrapper
-is passed on to the checks it started (INT as TERM, since a command the
-wrapper starts in the background ignores INT), and the folder is removed only
-after they have ended; a folder that cannot be removed is reported on stderr
+is passed on to the command it started, the inner `make`, by that pid only
+(INT as TERM, since a command the wrapper starts in the background ignores
+INT; a signal that arrives before that command has started is held and passed
+on once it has), and the folder is removed only after that command has ended.
+What the inner `make` does with its own children on that signal is up to
+`make`: a test process below it that outlives it can be left running in a
+folder already removed. A folder that cannot be removed is reported on stderr
 and the run keeps the checks' own exit status. A KILL to the wrapper cannot
 be caught and leaves its folder behind. Runs started at once in several
 worktrees on one machine therefore share no temporary file or lock file: a
@@ -200,7 +204,10 @@ shared folder. The folder's name stays short because `cmd/triage` makes a
 Unix socket inside it and a socket's path is bounded (104 bytes on macOS);
 a folder under the worktree is too long. A test keeps its own files and
 locks inside its own temporary folder, and starts no listener on a fixed
-port.
+port. Since each run's `TMPDIR` is new, `go test` reuses no cached result
+from an earlier `make check` for a package whose tests read the temporary
+folder (`t.TempDir`, `os.TempDir`): those packages' tests run again every
+time.
 
 One check differs between a local run and CI. Locally the momentum
 memory-budget test (`adapter/marketdata/tests/test_memory.py`) runs its
@@ -367,7 +374,9 @@ session):
 - `scripts/isolated-tmp/run.sh`, which runs `make check`'s checks, passes a
   TERM, HUP or INT it receives to the one command it started, by that
   command's exact pid (`kill -TERM "$child"`, refusing a pid of 1 or below),
-  and to nothing else. Its test signals only the wrapper it started itself,
+  and to nothing else: not to that command's own children, and not to that
+  pid once the command has been reaped, when the pid may belong to another
+  process. Its test signals only the wrapper it started itself,
   by its exact pid, with a `sleep` as the command, and asks `ps` whether
   that `sleep` still runs.
 - No other source names `kill`, `pkill` or `killall` as a command, and none

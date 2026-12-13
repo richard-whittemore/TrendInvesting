@@ -84,7 +84,7 @@ deps:
 # so a Go change to an event the adapter reads fails here, not in LEAN.
 # The arm64 CI job, which does not run make check, runs this target itself,
 # so it depends on research-test too, rather than skip the research rule
-# cores on that job. `check`'s own explicit research-test prerequisite,
+# cores on that job. check-run's own explicit research-test prerequisite,
 # below, does not run it twice: make only remakes a phony target once per
 # invocation.
 # It also runs the IBKR adapter's suite (adapter/ibkr, ADR 0025), against a
