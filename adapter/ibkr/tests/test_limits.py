@@ -608,9 +608,9 @@ def fill_trigger(item):
             "payload": dict(item.payload)}
 
 
-def lifecycle_input(seq, cid, instrument, status, at):
+def lifecycle_input(seq, cid, instrument, status, at, quantity=50):
     payload = {"account_id": "paper-acct", "client_order_id": cid, "instrument_id": instrument, "side": "sell",
-               "quantity": 50, "limit_price": 99.0, "status": status, "occurred_at": at}
+               "quantity": quantity, "limit_price": 99.0, "status": status, "occurred_at": at}
     return CommittedInput("in:%d" % seq, "execution.order.lifecycle", 3, seq, payload)
 
 
@@ -748,6 +748,44 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
         # 30 + 30 sold of 50 held: the engine refuses the fill past the order.
         more = fill_input(8, SOLD, "AAA", 30, 100.0, 1.0, "2030-01-07T15:10:00Z")
         self.assert_refused("sell-fills", [more], quantity=10)
+
+    def test_fills_past_the_sells_lifecycle_quantity_are_refused(self):
+        # Hold 50, sell 20: the lifecycle report gives the order's 20 shares,
+        # so a second fill of 20 (a new fill ID) takes it past them and the
+        # engine refuses it (event.OrderReports.Fill), though 10 would be held.
+        base = self.inputs()[:6]
+        for at_seq, fill_seqs in ((7, (8, 9)), (9, (7, 8))):
+            submitted = lifecycle_input(at_seq, SOLD, "AAA", "submitted", "2030-01-07T14:31:00Z", quantity=20)
+            fills = [fill_input(seq, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:0%d:00Z" % seq) for seq in fill_seqs]
+            with self.subTest(report_sequence=at_seq):
+                self.assert_refused("sell-fills", [submitted] + fills, quantity=10, inputs=base)
+
+    def test_fills_reaching_the_sells_lifecycle_quantity_pass(self):
+        base = self.inputs()[:6]
+        submitted = lifecycle_input(7, SOLD, "AAA", "submitted", "2030-01-07T14:31:00Z", quantity=20)
+        fills = [fill_input(8, SOLD, "AAA", 12, 100.0, 1.0, "2030-01-07T15:00:00Z"),
+                 fill_input(9, SOLD, "AAA", 8, 100.0, 1.0, "2030-01-07T15:01:00Z")]
+        self.check_with([submitted] + fills, quantity=10, inputs=base)
+
+    def test_a_fractional_sells_lifecycle_quantity_is_read_at_its_scale(self):
+        # 20.5 shares at scale 10000 bound fills of 20.5 shares at the same scale.
+        base = [snapshot_input(1, DECIDED, net=10000.0, positions=[("AAA", 500000)], total=5000.0, scale=10000)]
+        base += self.inputs()[1:5]
+        submitted = lifecycle_input(7, SOLD, "AAA", "submitted", "2030-01-07T14:31:00Z", quantity=205000)
+        submitted.payload["quantity_scale"] = 10000
+        fill = fill_input(8, SOLD, "AAA", 205000, 100.0, 1.0, "2030-01-07T15:00:00Z", scale=10000)
+        self.check_with([submitted, fill], quantity=10, inputs=base)
+        more = fill_input(9, SOLD, "AAA", 1, 100.0, 1.0, "2030-01-07T15:01:00Z", scale=10000)
+        self.assert_refused("sell-fills", [submitted, fill, more], quantity=10, inputs=base)
+
+    def test_with_no_lifecycle_report_a_sells_fills_are_bounded_by_the_holding_only(self):
+        # A sell filled straight from PendingSubmit journals no lifecycle
+        # report (orders.STATUS_LIFECYCLE maps Filled to none), so the
+        # adapter cannot read its quantity: 20 + 20 of 50 held pass. The
+        # engine's own check bounds them by the release.
+        base = self.inputs()[:6]
+        fills = [fill_input(seq, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:0%d:00Z" % seq) for seq in (7, 8)]
+        self.check_with(fills, quantity=10, inputs=base)
 
     def test_a_fill_after_its_orders_terminal_report_is_refused(self):
         ended = lifecycle_input(8, SOLD, "AAA", "canceled", "2030-01-07T15:05:00Z")

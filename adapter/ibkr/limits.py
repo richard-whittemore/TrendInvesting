@@ -382,6 +382,16 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through):
     account or quantity scale, or one that cannot
     be read raises LimitRefused(SELL_FILLS) rather than be guessed at (fail
     closed).
+
+    A sell's fills after the snapshot are bounded by its order's quantity as
+    its lifecycle reports journalled through the trigger give it (ADR 0022):
+    a fill taking the order past it raises LimitRefused(SELL_FILLS), as the
+    engine refuses a fill past its order's shares (event.OrderReports.Fill).
+    The remaining gap: a sell filled straight from PendingSubmit has no
+    lifecycle report (orders.STATUS_LIFECYCLE maps Filled to no status), so
+    its fills are bounded by the snapshot's holding only; an over-fill that
+    only reduces a holding is then netted, and the engine's own check, which
+    runs first, is the guard against it (ADR 0026, note of 2026-12-12).
     """
     def decision_input(item):
         payload = item.payload if isinstance(item.payload, dict) else {}
@@ -402,7 +412,8 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through):
     match = _DECISION_TAG.match(tag)
     owner = match.group(1) if match else None
     holdings, cash = dict(account.holdings), account.cash
-    seen, ended = {}, set()
+    seen, ended, filled = {}, set(), {}
+    ordered = _lifecycle_quantities(inputs, through)
     for item in sorted(inputs, key=lambda i: i.sequence):
         if item.sequence > through:
             break
@@ -446,10 +457,34 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through):
         if left < 0:
             raise LimitRefused(SELL_FILLS, "fill {} of {} sells {} past the snapshot's holding".format(
                 fill_id, cid, instrument))
+        filled[cid] = filled.get(cid, 0) + quantity
+        if cid in ordered and filled[cid] > ordered[cid]:
+            raise LimitRefused(SELL_FILLS, "fill {} of {} takes it past its lifecycle report's quantity: the engine "
+                               "refuses it".format(fill_id, cid))
         holdings[instrument] = left
         if cash is not None and cash_rule == "total-cash":
             cash += _proceeds(quantity, scale, price, commission)
     return replace(account, holdings=holdings, cash=cash)
+
+
+def _lifecycle_quantities(inputs, through):
+    """Each order's quantity in shares as its lifecycle reports journalled through the trigger give it.
+
+    The adapter journals an order's quantity on every lifecycle report
+    (ADR 0022); where two reports differ, or one cannot be read, the order's
+    bound is the smallest readable one, or zero when none is (fail closed).
+    """
+    quantities = {}
+    for item in inputs:
+        if item.sequence > through or item.event_type != LIFECYCLE_TYPE or not isinstance(item.payload, dict):
+            continue
+        cid = item.payload.get("client_order_id")
+        try:
+            quantity = shares(item.payload.get("quantity"), item.payload.get("quantity_scale", 0))
+        except (TypeError, ValueError):
+            quantity = Decimal(0)
+        quantities[cid] = min(quantity, quantities.get(cid, quantity))
+    return quantities
 
 
 def _execution(payload):

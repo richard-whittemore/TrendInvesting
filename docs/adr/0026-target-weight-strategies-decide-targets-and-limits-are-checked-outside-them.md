@@ -2065,9 +2065,18 @@ are the supervisor's build choices within it.
    ceiling, looser than the engine's budget); under `settled-cash` no
    proceeds count, as in the engine. The log commits a refused input with no
    mark of the refusal, so a sell fill the engine would refuse (a fill ID
-   reused for another execution, a fill past the snapshot's holding, on an
-   ended order, of another account or scale, or unreadable) refuses the buys
-   `adapter-limit:sell-fills` rather than be guessed at. The report must be on a sell
+   reused for another execution, a fill past the snapshot's holding, a fill
+   past its order's quantity as the order's `execution.order.lifecycle`
+   reports journalled through the trigger give it, on an ended order, of
+   another account or scale, or unreadable) refuses the buys
+   `adapter-limit:sell-fills` rather than be guessed at. The remaining gap:
+   a sell filled straight from PendingSubmit has no lifecycle report (IBKR's
+   `Filled` maps to no lifecycle status), so its fills are bounded by the
+   snapshot's holding only, and an over-fill that only reduces a holding is
+   netted; the engine's own check, which runs first, refuses it. The owner
+   chose this bound over refusing a sell with no lifecycle report (a new
+   routine stop); bounding each sell by its own `risk.order.released`
+   quantity is the planned fix (issue #842). The report must be on a sell
    of the same rebalance and fall on the New York date of the first NYSE
    session after the decision (a fill dated by its execution time, a
    cancellation by the time the adapter received it), when the engine sends the buys; any other, or
