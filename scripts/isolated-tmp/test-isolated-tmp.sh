@@ -120,6 +120,13 @@ sets_memory_full() {
   grep -Eq '^(# |check-run: (export )?)TI_MOMENTUM_MEMORY_FULL :?= 1$'
 }
 
+# True when the make database in "$1" sets the variable. A here-string, not
+# a pipe: grep -q exits at its first match, and under pipefail the writer's
+# SIGPIPE on a large database would fail the pipeline.
+db_sets_memory_full() {
+  sets_memory_full <<<"$1"
+}
+
 # The matcher on synthetic databases of both formats, and refusals.
 printf '# TI_MOMENTUM_MEMORY_FULL = 1\n' | sets_memory_full \
   || fail "the matcher refused a Make 3.81 database"
@@ -140,6 +147,15 @@ if printf '# OTHER = 1\n' | sets_memory_full; then
   fail "the matcher accepted a database without the variable"
 fi
 
+# A database larger than the pipe buffer, with the match near the start.
+big="check-run: export TI_MOMENTUM_MEMORY_FULL = 1"
+filler=$(awk 'BEGIN { for (i = 0; i < 4000; i++) print "# filler line to pad the database well past the pipe buffer" }')
+big="$big
+$filler"
+test "${#big}" -gt 200000 || fail "the synthetic database is not large enough"
+db_sets_memory_full "$big" \
+  || fail "the matcher refused a database larger than the pipe buffer"
+
 # make check runs the momentum memory-budget test on its two-year fixture,
 # as CI does (docs/development.md, "Local checks"): check-run exports
 # TI_MOMENTUM_MEMORY_FULL=1 (a target variable in make's database, whose
@@ -147,7 +163,7 @@ fi
 repo=$(cd "$here/../.." && pwd)
 db=$(env -u MAKEFLAGS -u MAKELEVEL make -C "$repo" -pn check-run 2>/dev/null) \
   || fail "make could not read the Makefile"
-printf '%s\n' "$db" | sets_memory_full \
+db_sets_memory_full "$db" \
   || fail "check-run does not set TI_MOMENTUM_MEMORY_FULL=1"
 grep -Eq '^check-run: export TI_MOMENTUM_MEMORY_FULL = 1$' "$repo/Makefile" \
   || fail "Makefile does not export TI_MOMENTUM_MEMORY_FULL=1 on check-run"
