@@ -335,7 +335,8 @@ the order never leaves the adapter (the owner's decision of 2026-10-22;
   plain words"). The adapter stops at it and you are paged, as above, and
   you retire it the same way. The account is not made Degraded by itself,
   so restarting the adapter before you retire the order stops it at the same
-  order and pages again: that is expected, not a new fault.
+  order and pages again, even after that order's session is over: that is
+  expected, not a new fault.
 
 For either stop, retire the order with the adapter's own command:
 

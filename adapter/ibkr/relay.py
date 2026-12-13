@@ -1275,7 +1275,9 @@ class Relay:
     that an order a fill or terminal report released is built and put to
     the sender's check first, so one whose session is over is retired as
     session over, never refused here: ADR 0026, release-dating note of
-    2026-12-11), and
+    2026-12-11; one with a refusal already recorded for it and that input
+    is checked here first again, so it stays stopped until the owner
+    retires it), and
     raises limits.LimitRefused (an UnsendableOrder) for one outside a hard
     limit: the relay then stops at that order as for any order IBKR can
     never accept (ADR 0026 point 3, "how the adapter's check is built";
@@ -1450,11 +1452,19 @@ class Relay:
             # weekend or on a holiday) is retired session over and the relay
             # goes on, never stopped by the limit check, which dates that
             # report by its receipt (ADR 0026, release-dating note of
-            # 2026-12-11). The limit check still runs before every mark, and
-            # the sender's check after it, the last before the hand-over.
+            # 2026-12-11). An order with a refusal already recorded for it
+            # and this input (an adapter-limit refusal among them) skips
+            # that first test: the limit check runs first again, so a
+            # restart after its session stops at the same order and pages
+            # again until the owner retires it, never retiring it session
+            # over and losing the limit it was refused under (fail closed,
+            # AGENTS.md; docs/manual/operator.md, "Retiring an order the
+            # adapter can never send"). The limit check still runs before
+            # every mark, and the sender's check after it, the last before
+            # the hand-over.
             try:
                 request = None
-                if _reported_order(envelope) is not None:
+                if _reported_order(envelope) is not None and not _refusal_recorded(self._pending, cid, envelope.get("id")):
                     request = self._to_request(order, _order_session(envelope, self._released_session))
                     self._sender.check(request)
                 if self._limit_check is not UNCHECKED:
@@ -1515,6 +1525,12 @@ class Relay:
                 if attempt == self._reconnects:
                     raise
         raise AssertionError("unreachable")
+
+
+def _refusal_recorded(pending, client_order_id, input_id):
+    """Whether the pending record holds a refusal of this order of this input (read strictly, as refusal is)."""
+    refusal = pending.refusal()
+    return refusal is not None and refusal["client_order_id"] == client_order_id and refusal["input_id"] == input_id
 
 
 def resend_date(mark):

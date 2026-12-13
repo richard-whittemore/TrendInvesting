@@ -185,7 +185,10 @@ the adapter, never a cancel of an order at IBKR. For an order a fill or a
 cancel released, this session test comes before the adapter's hard-limit
 check ([momentum](momentum.md), "The hard limits in plain words"), so a
 late-received cancel's buys are retired here, never stopped by that check;
-an order that would be sent still goes through it. Then the adapter goes on to
+an order that would be sent still goes through it. An order that check has
+already refused stays stopped: restarting the adapter after its session
+stops at the same order again until you retire it ([operator](operator.md),
+"Retiring an order the adapter can never send"). Then the adapter goes on to
 its next order and its next input. You get one **routine** message, "order …
 retired (session over)". You are not paged for the retirement itself. A momentum sell retired with shares unsold also gets the urgent sell-ended page ([alerts](alerts-and-dashboard.md), "What pages for an IRA"; [missed rebalance](../runbooks/missed-rebalance.md), "A sell that ended without filling in full").
 

@@ -517,6 +517,38 @@ class RelayTests(unittest.TestCase):
         self.assertIn("adapter-limit:price-band", self.pending.refusal()["reason"])
         self.assertNotIn("tw-1", self.pending.handovers())
 
+    def test_a_reports_release_the_limit_check_refused_still_stops_a_restart_after_its_session(self):
+        # ADR 0026 point 3 (docs/manual/operator.md, "When the adapter
+        # refuses an order"): an order the limit check refused stops the
+        # relay until the owner retires it. A restart after the session's
+        # close, or on a later day, stops at the same order again with the
+        # same limit named; it is never retired session over by the adapter.
+        from limits import LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("price-band", "reference price outside the band")
+
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        cancel = self.receipt("2026-11-24T15:00:00Z")
+        relay = self.report_relay(connect, date(2026, 11, 24), datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc),
+                                  limit_check=refuse)
+        with self.assertRaises(OrderUnsendable):
+            relay.exchange(cancel)
+        relay.close()
+        for today, now in ((date(2026, 11, 24), datetime(2026, 11, 24, 21, 5, 1, tzinfo=timezone.utc)),
+                           (date(2026, 11, 25), datetime(2026, 11, 25, 15, 0, 0, tzinfo=timezone.utc))):
+            with self.subTest(restart=now.isoformat()):
+                relay = self.report_relay(connect, today, now, limit_check=refuse)
+                try:
+                    with self.assertRaises(OrderUnsendable):
+                        relay.exchange(cancel)
+                finally:
+                    relay.close()
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.pending.decisions(), [])
+                self.assertIn("adapter-limit:price-band", self.pending.refusal()["reason"])
+                self.assertEqual(self.pending.load()["id"], cancel["id"])
+
     def test_buys_a_sell_released_on_a_day_with_no_session_releases_work_its_next_session(self):
         # A DAY order released for a day with no NYSE session (a holiday, a
         # weekend) works the next session, so a report on it dates its
