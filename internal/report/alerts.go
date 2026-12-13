@@ -287,7 +287,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			// An approval with no incident in force starts the run clear.
 			inForce = nil
 			if in := p.IncidentInForce; in != nil {
-				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, cash: in.ScopeCashComponents}
+				// The approval states no order scope (event.IncidentInForce),
+				// so a Degraded incident's orders are unknown, never none.
+				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, cash: in.ScopeCashComponents,
+					ordersUnknown: in.State == event.EngineStateDegraded}
 			}
 		case event.ReconciliationResultEventType:
 			var p event.ReconciliationResultPayload
@@ -409,7 +412,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if err := read(e, engineStateVersions, &p); err != nil {
 				return nil, err
 			}
-			inForce = &gateState{p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents}
+			inForce = &gateState{state: p.State, instruments: p.ScopeInstrumentIDs, orders: p.ScopeOrderIDs, cash: p.ScopeCashComponents}
 			key := engineStateKey(p)
 			if key == lastState {
 				continue
@@ -481,12 +484,16 @@ func acknowledgeLine(key string) string {
 // Halted, and a Degraded state's whole scope. orders are the orders the
 // scope names; each freezes its instrument (ADR 0019, amended 2026-09-24,
 // "An affected order freezes its instrument"), so a state naming one is
-// never cash-only.
+// never cash-only. ordersUnknown marks a Degraded state read from an
+// approval's incident in force, which states no order scope
+// (event.IncidentInForce): its orders may be any, so it is never cash-only
+// either.
 type gateState struct {
-	state       string
-	instruments []string
-	orders      []string
-	cash        []string
+	state         string
+	instruments   []string
+	orders        []string
+	cash          []string
+	ordersUnknown bool
 }
 
 // with is the gate's state after result p when p moved nothing (ADR 0019,
@@ -500,7 +507,7 @@ func (g *gateState) with(p event.ReconciliationResultPayload) gateState {
 	case g == nil:
 		return gateState{state: event.EngineStateDegraded, instruments: p.ScopeInstrumentIDs, cash: p.ScopeCashComponents}
 	}
-	return gateState{event.EngineStateDegraded, sortedUnion(g.instruments, p.ScopeInstrumentIDs), g.orders, sortedUnion(g.cash, p.ScopeCashComponents)}
+	return gateState{event.EngineStateDegraded, sortedUnion(g.instruments, p.ScopeInstrumentIDs), g.orders, sortedUnion(g.cash, p.ScopeCashComponents), g.ordersUnknown}
 }
 
 func sortedUnion(a, b []string) []string {
@@ -521,7 +528,7 @@ func causedStates(envelopes []event.Envelope) (map[string]gateState, error) {
 		if err := read(e, engineStateVersions, &p); err != nil {
 			return nil, err
 		}
-		out[e.CausationID] = gateState{p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents}
+		out[e.CausationID] = gateState{state: p.State, instruments: p.ScopeInstrumentIDs, orders: p.ScopeOrderIDs, cash: p.ScopeCashComponents}
 	}
 	return out, nil
 }
@@ -541,14 +548,11 @@ func reconciliationAlert(account string, boost bool, e event.Envelope, p event.R
 	key := "reconciliation:" + e.ID + "@" + account
 	when := e.EventTime.UTC().Format(time.RFC3339)
 	effect := "The account is " + after.name() + ": it opens no new risk and refuses every buy; every sell continues, sized from IBKR's latest holding."
-	// Cash-only wording only when the scope names no instrument and no order
-	// (ADR 0019, amended 2026-09-24); otherwise it fails closed to frozen.
-	if len(after.instruments)+len(after.orders) > 0 {
-		named := "the named instruments are"
-		if len(after.orders) > 0 {
-			named = "the named instruments and the named orders' instruments are"
-		}
-		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; " + named + " frozen" + degradedSale(boost, "; ") + "sells of other instruments continue."
+	// Cash-only wording only when the scope is known to name cash and no
+	// instrument or order (ADR 0019, amended 2026-09-24); otherwise it fails
+	// closed to frozen.
+	if !after.cashOnly() {
+		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; " + after.frozen() + " frozen" + degradedSale(boost, "; ") + "sells of other instruments continue."
 	}
 	doubt := fmt.Sprintf("an unexplained difference in [%s]", strings.Join(slicesConcat(p.ScopeInstrumentIDs, p.ScopeCashComponents), ","))
 	publicDoubt := doubt
@@ -631,9 +635,47 @@ func (g gateState) name() string {
 		if len(g.cash) > 0 {
 			parts = append(parts, "cash ["+strings.Join(g.cash, ",")+"]")
 		}
+		if g.ordersUnknown {
+			parts = append(parts, unknownOrders)
+		}
+		if len(parts) == 0 {
+			return "Degraded on a scope the journal does not name"
+		}
 		return "Degraded on " + strings.Join(parts, " and ")
 	}
 	return "Normal"
+}
+
+// unknownOrders names the orders of an incident in force that an approval
+// carried: it states none (event.IncidentInForce), so they are any it named.
+const unknownOrders = "any orders the incident in force named"
+
+// cashOnly reports that the state is known to name cash and no instrument
+// or order, the only scope under which every sell continues (ADR 0019,
+// amended 2026-09-24, "A cash-only discrepancy names no instrument").
+func (g gateState) cashOnly() bool {
+	return len(g.instruments)+len(g.orders) == 0 && !g.ordersUnknown && len(g.cash) > 0
+}
+
+// frozen names what a Degraded state that is not cash-only freezes, with
+// its verb: its instruments and each order's instrument (ADR 0019, amended
+// 2026-09-24, "An affected order freezes its instrument"), and, when its
+// orders are unknown, the instruments of any it named.
+func (g gateState) frozen() string {
+	var parts []string
+	switch {
+	case len(g.orders) > 0:
+		parts = append(parts, "the named instruments and the named orders' instruments")
+	case len(g.instruments) > 0:
+		parts = append(parts, "the named instruments")
+	}
+	if g.ordersUnknown {
+		parts = append(parts, "the instruments of "+unknownOrders)
+	}
+	if len(parts) == 0 {
+		return "the instruments its scope names are"
+	}
+	return strings.Join(parts, " and ") + " are"
 }
 
 func abs(c int64) int64 { return max(c, -c) }

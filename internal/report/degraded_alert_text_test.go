@@ -226,3 +226,71 @@ func TestACashOnlyReconciliationOverAnOrderScopeKeepsTheOrdersInstrumentFrozen(t
 		}
 	}
 }
+
+// cashOnlyResult records a cash-only reconciliation result that degrades the
+// account, caused by input.
+func (s *stream) cashOnlyResult(n int, input string) {
+	s.add(event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:"+input, day(n), event.ReconciliationResultPayload{
+		AccountID: "joint", ReconciliationID: "morning:" + input, InputID: input, AnchorID: "snapshot:0",
+		Classification: event.ReconciliationUnexplained, Action: event.ReconciliationActionDegrade, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{
+			{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 100000, Observed: 98770, Residual: -1230, Explanations: []string{}},
+		},
+		ScopeCashComponents: []string{event.ReconciliationComponentCash},
+		Detail:              "unexplained: total cash",
+	})
+	s.caused(input)
+}
+
+// TestACashOnlyReconciliationWhoseStateNamesAnOrderKeepsItsInstrumentFrozen:
+// the state a cash-only reconciliation moved the account to names an order,
+// so that order's instrument is frozen (ADR 0019, amended 2026-09-24, "An
+// affected order freezes its instrument") and the page never says every sell
+// continues.
+func TestACashOnlyReconciliationWhoseStateNamesAnOrderKeepsItsInstrumentFrozen(t *testing.T) {
+	s := newStream(t)
+	s.cashOnlyResult(1, "r")
+	s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "engine-state:r", day(1), event.EngineStatePayload{
+		State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "reconciliation morning r",
+		ScopeOrderIDs: []string{"order-1"}, ScopeCashComponents: []string{event.ReconciliationComponentCash},
+	})
+	s.caused("r")
+	a := stateAlert(t, s, "boost")
+	if a.Kind != report.KindReconciliation {
+		t.Fatalf("kind = %v", a.Kind)
+	}
+	const want = "The account is Degraded on orders [order-1] and cash [total-cash]: it opens no new risk and refuses buys; the named instruments and the named orders' instruments are frozen"
+	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
+		if !contains(body, want) || contains(body, "every sell continues") {
+			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues", name, body, want)
+		}
+	}
+}
+
+// TestACashOnlyReconciliationAfterAnApprovedIncidentFailsClosed: a fresh
+// run's approval carries the incident in force without its order scope
+// (event.IncidentInForce names instruments and cash only), so the reporter
+// cannot know the incident named no order. An order freezes its instrument
+// (ADR 0019, amended 2026-09-24, "An affected order freezes its
+// instrument"), so a cash-only reconciliation that moves nothing gets the
+// frozen wording, true whatever the orders were, never "every sell
+// continues", and the state's name is never an empty scope list.
+func TestACashOnlyReconciliationAfterAnApprovedIncidentFailsClosed(t *testing.T) {
+	s := newStream(t)
+	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:x", day(0), event.OperatorRunApprovedPayload{
+		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+		ApprovedBy: "owner", ApprovedAt: day(0), Boost: event.BoostStateInForce{Latched: new(false)},
+		IncidentInForce: &event.IncidentInForce{
+			IncidentID: "engine-state:joint:0", State: event.EngineStateDegraded,
+			ScopeCashComponents: []string{event.ReconciliationComponentCash}, SaleAttempted: new(true),
+		},
+	})
+	s.cashOnlyResult(1, "r")
+	a := stateAlert(t, s, "boost")
+	const want = "The account is Degraded on cash [total-cash] and any orders the incident in force named: it opens no new risk and refuses buys; the instruments of any orders the incident in force named are frozen"
+	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
+		if !contains(body, want) || contains(body, "every sell continues") || contains(body, "Degraded on :") {
+			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues", name, body, want)
+		}
+	}
+}
