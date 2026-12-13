@@ -352,6 +352,57 @@ func TestRunReportsAJournalWriteFailureRatherThanExitingClean(t *testing.T) {
 	}
 }
 
+// TestRunReportsAnInstalledButUnflushedJournalAsWritten: run's own report of
+// a journal whose link succeeded and whose directory flush then failed. The
+// link is the commit point and the flush is a step after it (ADR 0018), so
+// the command fails saying the journal is written but its name not yet
+// durable, never that it was not written: a rerun to the same path is refused
+// because the journal exists. The journal's directory is made writable and
+// traversable but not readable before the engine is asked to stop, so the
+// install succeeds and the flush cannot open the directory.
+func TestRunReportsAnInstalledButUnflushedJournalAsWritten(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("skipped when running as root: permission bits do not restrict root's own reads")
+	}
+	dir := t.TempDir()
+	socketPath := filepath.Join(shortSocketDir(t), "engine.sock")
+	journalDir := filepath.Join(dir, "journals")
+	if err := os.Mkdir(journalDir, 0o700); err != nil {
+		t.Fatalf("create the journal directory: %v", err)
+	}
+	outPath := filepath.Join(journalDir, "journal.jsonl")
+	t.Cleanup(func() { _ = os.Chmod(journalDir, 0o700) })
+
+	stop := startEngine(t, options{
+		mode:       modeDryRun,
+		socketPath: socketPath,
+		configPath: boostConfigPath,
+		asOf:       testAsOf,
+		outPath:    outPath,
+		logPath:    filepath.Join(dir, "run.log"),
+		build:      "test-build",
+	})
+
+	if err := os.Chmod(journalDir, 0o300); err != nil {
+		t.Fatalf("make the journal directory unreadable: %v", err)
+	}
+	if file, err := os.Open(journalDir); err == nil {
+		_ = file.Close()
+		t.Skip("this user reads a directory it has no read permission on, so the flush cannot be made to fail here")
+	}
+
+	err := stop()
+	if err == nil {
+		t.Fatal("run reported success despite the journal's directory flush failing")
+	}
+	if strings.Contains(err.Error(), "not written") || !strings.Contains(err.Error(), "not yet durable") {
+		t.Fatalf("run = %v, want the journal reported written but its name not yet durable", err)
+	}
+	if _, statErr := os.Stat(outPath); statErr != nil {
+		t.Fatalf("the journal is not at %s: %v", outPath, statErr)
+	}
+}
+
 // Covers the retired Turtle reducer (ADR 0002): its zero-slippage configuration is invalid (ADR 0013).
 func TestRetiredTurtleConfigurationRefusesZeroSlippage(t *testing.T) {
 	dir := t.TempDir()
