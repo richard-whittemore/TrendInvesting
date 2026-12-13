@@ -1380,7 +1380,7 @@ func TestARefusalThatStopsTheRunStopsItWhenItsReplyCannotBeWritten(t *testing.T)
 
 	select {
 	case <-served:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testWaitBound(t)):
 		t.Fatal("serving did not end after a refusal that stops the run could not be written")
 	}
 	var limit *journal.EmissionLimitError
