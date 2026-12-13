@@ -316,7 +316,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 					if !ok {
 						after = inForce.with(p)
 					}
-					out = append(out, reconciliationAlert(account, e, p, after))
+					out = append(out, reconciliationAlert(account, isBoost(strategy), e, p, after))
 				}
 			}
 		case event.AlertAcknowledgedEventType:
@@ -418,7 +418,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if e.CausationID != "" && reconciled[e.CausationID] {
 				continue
 			}
-			out = append(out, engineStateAlert(account, e, p))
+			out = append(out, engineStateAlert(account, isBoost(strategy), e, p))
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload
 			if err := read(e, decidedVersions, &p); err != nil {
@@ -529,15 +529,24 @@ func causedStates(envelopes []event.Envelope) (map[string]gateState, error) {
 // not be compared is described there only as that, since its reasons can
 // carry cents, dollars and share counts, which go to the private body alone
 // (owner decision 2026-10-17, docs/live-trading/plan.md section 7).
-func reconciliationAlert(account string, e event.Envelope, p event.ReconciliationResultPayload, after gateState) Alert {
+//
+// boost reports that the account runs Boost, the margin account: only its
+// text names the one sale back toward 98% (ADR 0019, amended 2026-10-15 and
+// 2026-10-16: neither applies to the IRAs).
+func reconciliationAlert(account string, boost bool, e event.Envelope, p event.ReconciliationResultPayload, after gateState) Alert {
 	key := "reconciliation:" + e.ID + "@" + account
 	when := e.EventTime.UTC().Format(time.RFC3339)
-	effect := fmt.Sprintf("The account is Degraded on instruments [%s] and cash [%s]: it opens no new risk and refuses buys; the named instruments are frozen, except, for the joint account, the one sale back toward 98%% (ADR 0019 amendment, 2026-10-16); sells elsewhere continue.",
-		strings.Join(after.instruments, ","), strings.Join(after.cash, ","))
+	effect := "The account is " + after.name() + ": it opens no new risk and refuses every buy; every sell continues, sized from IBKR's latest holding."
+	if len(after.instruments) > 0 {
+		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; the named instruments are frozen" + degradedSale(boost, "; ") + "sells of other instruments continue."
+	}
 	doubt := fmt.Sprintf("an unexplained difference in [%s]", strings.Join(slicesConcat(p.ScopeInstrumentIDs, p.ScopeCashComponents), ","))
 	publicDoubt := doubt
 	if after.state == event.EngineStateHalted {
-		effect = "The account is Halted: no order is released, except, for the joint account, the one sale back toward 98% (ADR 0019 amendment, 2026-10-15)."
+		effect = "The account is Halted: no order is released."
+		if boost {
+			effect = "The account is Halted: no order is released, except the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-15)."
+		}
 	}
 	if p.Action == event.ReconciliationActionHalt {
 		doubt = "evidence that could not be compared: " + strings.Join(p.Unverifiable, "; ")
@@ -664,37 +673,67 @@ func engineStateKey(p event.EngineStatePayload) string {
 
 // engineStateAlert states what the system is still and no longer doing, per
 // ADR 0019's "Every alert states" list, as far as the record itself knows.
+// boost reports that the account runs Boost, the margin account: only its
+// text names the one sale back toward 98% (ADR 0019, amended 2026-10-15 and
+// 2026-10-16: neither applies to the IRAs).
+//
+// A reconciliation's own state record is announced by its reconciliation
+// alert, so this text is mostly a risk gate's: its scope is what the gate
+// froze (ADR 0026, point 3), and only a reconciliation's scope is "what
+// differed". Each reason points at the runbook that recovers it.
 //
 // Its key is the state, reason and scope with the incident's start, so a
 // state that returns after another is a new incident, never one already
 // delivered.
-func engineStateAlert(account string, e event.Envelope, p event.EngineStatePayload) Alert {
+func engineStateAlert(account string, boost bool, e event.Envelope, p event.EngineStatePayload) Alert {
 	kind := KindHalted
-	body := fmt.Sprintf("Engine halted since %s: %s. %s. Whole engine. It places no new orders; the one sale back toward 98%% for a target-weight account (ADR 0019 amendment) is the only exception. Recovery is a person's: docs/runbooks/reconciliation.md.",
-		e.EventTime.UTC().Format(time.RFC3339), p.Reason, p.Detail)
+	exception := ""
+	if boost {
+		exception = "; the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent is the only exception (ADR 0019 amendment, 2026-10-15)"
+	}
+	body := fmt.Sprintf("Engine halted since %s: %s. %s. Whole engine. It places no new orders%s. Recovery is a person's: %s.",
+		e.EventTime.UTC().Format(time.RFC3339), p.Reason, p.Detail, exception, stateRunbook(p.Reason))
 	if p.State == event.EngineStateDegraded {
 		kind = KindDegraded
-		body = fmt.Sprintf("Engine degraded since %s: %s. %s. What differed: instruments [%s], orders [%s], cash [%s]. Account: %s. %s Recovery is a person's: docs/runbooks/reconciliation.md, \"First, in every case\".",
-			e.EventTime.UTC().Format(time.RFC3339), p.Reason, p.Detail,
+		label := "Scope:"
+		switch p.Reason {
+		case event.EngineStateReasonReconciliationUnexplained:
+			label = "What differed:"
+		case event.EngineStateReasonRiskLimitBreached:
+			label = "The risk gate refused an order that broke a hard limit; the order-refused alert names it. Scope:"
+		}
+		body = fmt.Sprintf("Engine degraded since %s: %s. %s. %s instruments [%s], orders [%s], cash [%s]. Account: %s. %s Recovery is a person's: %s.",
+			e.EventTime.UTC().Format(time.RFC3339), p.Reason, p.Detail, label,
 			strings.Join(p.ScopeInstrumentIDs, ","), strings.Join(p.ScopeOrderIDs, ","), strings.Join(p.ScopeCashComponents, ","),
-			account, degradedEffect(p))
+			account, degradedEffect(p, boost), stateRunbook(p.Reason))
 	}
 	key := engineStateKey(p) + ":" + e.EventTime.UTC().Format(time.RFC3339Nano) + "@" + account
 	return Alert{Key: key, Kind: kind, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: engine %s (%s)", account, p.State, p.Reason), Body: body + acknowledgeLine(key)}
 }
 
+// stateRunbook is the runbook section that recovers a state of reason: the
+// reconciliation runbook for a reconciliation's, the halted-account runbook
+// for the risk gate's (docs/manual/states-and-kill-switch.md, "The account's
+// state").
+func stateRunbook(reason string) string {
+	if reason == event.EngineStateReasonReconciliationUnexplained || reason == event.EngineStateReasonReconciliationUnverifiable {
+		return "docs/runbooks/reconciliation.md, \"First, in every case\""
+	}
+	return "docs/runbooks/halted-account.md, \"First, in every case\""
+}
+
 // degradedEffect states what a Degraded account withholds and what still
 // goes, as the risk gate applies it (ADR 0026, point 4, "Degraded"): every
 // buy is refused; an instrument the scope names, or an order's instrument
 // (ADR 0019, amended 2026-09-24, "An affected order freezes its
-// instrument"), is frozen except for the one sale back toward 98% a margin
-// account running a target-weight strategy keeps (ADR 0019, amended
-// 2026-10-16); sells of every other instrument continue, sized from IBKR's
-// latest holding. A cash-only scope names no instrument, so every sell
-// continues (ADR 0019, amended 2026-09-24, "A cash-only discrepancy names no
-// instrument").
-func degradedEffect(p event.EngineStatePayload) string {
+// instrument"), is frozen, except for the one sale back toward 98% the
+// margin account keeps on the instrument Boost holds (ADR 0019, amended
+// 2026-10-16, which does not apply to the IRAs); sells of every other
+// instrument continue, sized from IBKR's latest holding. A cash-only scope
+// names no instrument, so every sell continues (ADR 0019, amended
+// 2026-09-24, "A cash-only discrepancy names no instrument").
+func degradedEffect(p event.EngineStatePayload, boost bool) string {
 	if len(p.ScopeInstrumentIDs)+len(p.ScopeOrderIDs) == 0 {
 		return "Withheld: every buy. Still going: every sell, sized from IBKR's latest holding."
 	}
@@ -702,7 +741,18 @@ func degradedEffect(p event.EngineStatePayload) string {
 	if len(p.ScopeOrderIDs) > 0 {
 		named = "the named instruments and the named orders' instruments"
 	}
-	return "Withheld: every buy, and every order on " + named + ", except, for a margin account running a target-weight strategy, the one sale back toward 98% when its exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16). Still going: sells of other instruments, sized from IBKR's latest holding."
+	return "Withheld: every buy, and every order on " + named + degradedSale(boost, ". ") + "Still going: sells of other instruments, sized from IBKR's latest holding."
+}
+
+// degradedSale is the exception a Degraded account's frozen instruments
+// carry, followed by end: for Boost's margin account, the one sale back
+// toward 98% on the instrument Boost holds (ADR 0026, point 4, "Degraded";
+// ADR 0019, amended 2026-10-16); for an IRA, none.
+func degradedSale(boost bool, end string) string {
+	if !boost {
+		return end
+	}
+	return ", except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16)" + end
 }
 
 // deploymentInstancePattern restricts caller-supplied deployment names before

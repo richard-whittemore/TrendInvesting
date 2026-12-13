@@ -222,7 +222,7 @@ func TestAReconciliationAlertStatesTheAccountsActualState(t *testing.T) {
 		t.Fatalf("alerts = %+v, %v", got, err)
 	}
 	for _, body := range []string{got[1].Body, got[1].PublicBody} {
-		if !strings.Contains(body, "The account is Halted") || strings.Contains(body, "Degraded on") || strings.Contains(body, "sells elsewhere continue") {
+		if !strings.Contains(body, "The account is Halted") || strings.Contains(body, "Degraded on") || strings.Contains(body, "sells of other instruments continue") {
 			t.Errorf("an account already Halted is told it is Halted:\n%s", body)
 		}
 		if !strings.Contains(body, "SPY") {
@@ -500,7 +500,7 @@ func TestAPendingCashDifferenceIsDecidedWithItsOwnBody(t *testing.T) {
 	if err != nil || len(got) != 2 {
 		t.Fatalf("alerts = %+v, %v", got, err)
 	}
-	if !strings.Contains(got[1].Body, "The account is Degraded on instruments [] and cash [total-cash]") || strings.Contains(got[1].Body, "stays") {
+	if !strings.Contains(got[1].Body, "The account is Degraded on cash [total-cash]") || strings.Contains(got[1].Body, "stays") {
 		t.Errorf("the Degraded decision keeps its body:\n%s", got[1].Body)
 	}
 }

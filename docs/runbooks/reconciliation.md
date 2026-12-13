@@ -225,5 +225,3 @@ tell you.
   corporate action.
 - Matching each cash item with IBKR's own activity rows, rather than one net
   total.
-- The alert text without the stop-order lines, pointing here and to
-  `docs/runbooks/halted-account.md`.

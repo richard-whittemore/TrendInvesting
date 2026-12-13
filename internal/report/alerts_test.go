@@ -734,7 +734,7 @@ func TestTheDegradedAlertTextForAPositionDifference(t *testing.T) {
 	}
 	const want = "Engine degraded since 2024-01-02T21:00:00Z: reconciliation-unexplained. figures. " +
 		"What differed: instruments [SPY], orders [], cash []. Account: joint. " +
-		"Withheld: every buy, and every order on the named instruments, except, for a margin account running a target-weight strategy, the one sale back toward 98% when its exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16). " +
+		"Withheld: every buy, and every order on the named instruments, except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16). " +
 		"Still going: sells of other instruments, sized from IBKR's latest holding. " +
 		"Recovery is a person's: docs/runbooks/reconciliation.md, \"First, in every case\". " +
 		"This alert repeats until you acknowledge it; acknowledge with alert key: engine-state:degraded:reconciliation-unexplained:SPY||:2024-01-02T21:00:00Z@joint"
