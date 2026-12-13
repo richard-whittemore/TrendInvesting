@@ -282,22 +282,37 @@ func (s *stream) approveIncident(n int, id, state string, instruments, cash []st
 	})
 }
 
-// unknownOrdersNote is the sentence a page ends its effect with when the
-// state's orders are unknown: the approval that carried the incident states
-// none (event.IncidentInForce), and the gate restores none
+// unknownOrdersNote is the sentence a joint-account page ends its effect
+// with when the state's orders are unknown: the approval that carried the
+// incident states none (event.IncidentInForce), and the gate restores none
 // (risklimit.Gate.RestoreIncidentState), so the engine's own sells of their
-// instruments may continue until the owner engages the kill switch
-// (docs/runbooks/reconciliation.md, "First, in every case"). The effect
-// before it already says to treat those instruments as frozen, so the note
-// does not say it again. It says where the orders are recorded: every
-// strategy.engine.state record of the incident, from the one whose ID is the
-// incident's onward, since a later record widens a Degraded scope (ADR 0019,
-// amended 2026-09-24; risklimit.Gate.move keeps the incident's ID). It never
+// instruments may continue. It says what the kill switch would stop: every
+// order, every sell included, except in the margin account the one sale
+// back toward 98% (ADR 0026, point 3, the kill switch's row), and nothing
+// already at IBKR (docs/runbooks/reconciliation.md, "First, in every case",
+// step 4). The effect before it already says to treat those instruments as
+// frozen, so the note does not say it again. It says where the orders are
+// recorded: every strategy.engine.state record of the incident, from the one
+// whose ID is the incident's onward, in the run log where it opened and in
+// every later run's log up to this one, since the incident keeps its ID
+// through each carried run (risklimit.Gate.RestoreIncidentState) and a later
+// record widens a Degraded scope (ADR 0019, amended 2026-09-24). It never
 // asserts a freeze.
-const unknownOrdersNote = " The approval that carried the incident in force records none of its orders, so this run's gate was not told them: " +
-	"the engine's own sells of their instruments may continue until you engage the kill switch (docs/runbooks/reconciliation.md, \"First, in every case\"). " +
-	"The orders are the scope_order_ids of the incident's strategy.engine.state records in the run log where the incident opened: " +
-	"the record whose ID is the incident's and every later one, since a later record widens the scope; journal-query operator on this run's log shows the incident's ID."
+const unknownOrdersNote = unknownOrdersHead + ", except the one sale back toward 98%" + unknownOrdersTail
+
+// iraUnknownOrdersNote is unknownOrdersNote for an IRA, which makes no sale
+// back toward 98% (ADR 0019, amended 2026-10-16), so its kill switch refuses
+// every order without exception.
+const iraUnknownOrdersNote = unknownOrdersHead + unknownOrdersTail
+
+const unknownOrdersHead = " The approval that carried the incident in force records none of its orders, so this run's gate was not told them: " +
+	"the engine's own sells of their instruments may continue. " +
+	"To stop them, engage the kill switch (docs/runbooks/reconciliation.md, \"First, in every case\", step 4): it refuses every order of the account, every sell included"
+
+const unknownOrdersTail = ", and cancels nothing already at IBKR, which you cancel in IBKR's own app. " +
+	"The orders are the scope_order_ids of the incident's strategy.engine.state records from the one whose ID is the incident's onward, " +
+	"in the run log where the incident opened and in every later run's log up to this one, since a later record widens the scope; " +
+	"journal-query operator on this run's log shows the incident's ID."
 
 // reconciliationAlerts is every reconciliation alert s raises for Boost.
 func reconciliationAlerts(t *testing.T, s *stream) []report.Alert {
@@ -356,7 +371,7 @@ func TestAnIRACashOnlyReconciliationAfterAnApprovedIncidentFailsClosed(t *testin
 	}
 	const want = "The account is Degraded on cash [total-cash] and any orders the incident in force named: it opens no new risk and refuses buys; " +
 		"treat the instruments of any orders the incident in force named as frozen; " +
-		"sells of other instruments continue." + unknownOrdersNote
+		"sells of other instruments continue." + iraUnknownOrdersNote
 	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
 		if !contains(body, want) || contains(body, "every sell continues") || contains(body, "98%") {
 			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues or name the sale back toward 98%%", name, body, want)

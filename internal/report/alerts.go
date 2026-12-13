@@ -560,7 +560,7 @@ func reconciliationAlert(account string, boost bool, e event.Envelope, p event.R
 	// instrument or order (ADR 0019, amended 2026-09-24); otherwise it fails
 	// closed to frozen.
 	if !after.cashOnly() {
-		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; " + after.frozen() + degradedSale(boost, "; ") + "sells of other instruments continue." + after.unknownOrdersNote()
+		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; " + after.frozen() + degradedSale(boost, "; ") + "sells of other instruments continue." + after.unknownOrdersNote(boost)
 	}
 	doubt := fmt.Sprintf("an unexplained difference in [%s]", strings.Join(slicesConcat(p.ScopeInstrumentIDs, p.ScopeCashComponents), ","))
 	publicDoubt := doubt
@@ -696,24 +696,36 @@ func (g gateState) frozen() string {
 // state's orders are unknown: the approval states none
 // (event.IncidentInForce) and the gate restores none
 // (risklimit.Gate.RestoreIncidentState), so the engine's own sells of their
-// instruments may continue until the owner engages the kill switch
-// (docs/runbooks/reconciliation.md, "First, in every case"). The effect
-// already says to treat those instruments as frozen (frozen), so this does
-// not say it again. It names where the orders are recorded: every
-// strategy.engine.state record of the incident in the run log where it
-// opened, from the one whose ID is the incident's (risklimit.Gate.move)
-// onward, since a later record widens a Degraded scope (ADR 0019, amended
-// 2026-09-24); journal-query operator shows the incident's ID on the
+// instruments may continue. It says what the kill switch would stop: every
+// order of the account, every sell included, except, in the margin account
+// alone (boost), the one sale back toward 98% (ADR 0026, point 3, the kill
+// switch's row; ADR 0019, amended 2026-10-16), and nothing already at IBKR
+// (docs/runbooks/reconciliation.md, "First, in every case", step 4). The
+// effect already says to treat those instruments as frozen (frozen), so this
+// does not say it again. It names where the orders are recorded: every
+// strategy.engine.state record of the incident from the one whose ID is the
+// incident's (risklimit.Gate.move) onward, in the run log where it opened
+// and in every later run's log up to this one, since each carried run keeps
+// the incident's ID (risklimit.Gate.RestoreIncidentState) and may write
+// records of its own, and a later record widens a Degraded scope (ADR 0019,
+// amended 2026-09-24); journal-query operator shows the incident's ID on the
 // approved run's log (docs/manual/operator.md, "Seeing what was recorded").
 // It invents no order ID.
-func (g gateState) unknownOrdersNote() string {
+func (g gateState) unknownOrdersNote(boost bool) string {
 	if !g.ordersUnknown {
 		return ""
 	}
+	sale := ""
+	if boost {
+		sale = ", except the one sale back toward 98%"
+	}
 	return " The approval that carried the incident in force records none of its orders, so this run's gate was not told them: " +
-		"the engine's own sells of their instruments may continue until you engage the kill switch (docs/runbooks/reconciliation.md, \"First, in every case\"). " +
-		"The orders are the scope_order_ids of the incident's strategy.engine.state records in the run log where the incident opened: " +
-		"the record whose ID is the incident's and every later one, since a later record widens the scope; journal-query operator on this run's log shows the incident's ID."
+		"the engine's own sells of their instruments may continue. " +
+		"To stop them, engage the kill switch (docs/runbooks/reconciliation.md, \"First, in every case\", step 4): it refuses every order of the account, every sell included" + sale +
+		", and cancels nothing already at IBKR, which you cancel in IBKR's own app. " +
+		"The orders are the scope_order_ids of the incident's strategy.engine.state records from the one whose ID is the incident's onward, " +
+		"in the run log where the incident opened and in every later run's log up to this one, since a later record widens the scope; " +
+		"journal-query operator on this run's log shows the incident's ID."
 }
 
 func abs(c int64) int64 { return max(c, -c) }
