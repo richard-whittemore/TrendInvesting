@@ -28,9 +28,6 @@ func TestWaitBoundFollowsTheTestDeadline(t *testing.T) {
 	if got, want := waitBound(time.Time{}, false, now), 2*time.Minute; got != want {
 		t.Errorf("with no test deadline the bound is %v; want the %v ceiling", got, want)
 	}
-	// With the ceiling at two minutes, the 30 second margin cap can never
-	// bind: a tenth of any deadline short of 5 minutes is under it, and a
-	// longer one is already clamped to the ceiling.
 	// A deadline nearly spent still leaves a positive wait, short of it.
 	if got := waitBound(now.Add(2*time.Second), true, now); got <= 0 || got >= 2*time.Second {
 		t.Errorf("with 2 seconds to the deadline the bound is %v; want a positive wait short of the deadline", got)
@@ -61,7 +58,8 @@ func TestAwaitStartAcceptsASlowStart(t *testing.T) {
 
 // TestAwaitStartReportsAnEarlyExitAtOnce: a run that returns before it is
 // ready fails the start with run's own error immediately, without waiting
-// out the bound (the bound here never fires).
+// out the bound (its 10 second timer would fail the test rather than
+// hang it).
 func TestAwaitStartReportsAnEarlyExitAtOnce(t *testing.T) {
 	exited := make(chan error, 1)
 	want := errors.New("listen: address already in use")
