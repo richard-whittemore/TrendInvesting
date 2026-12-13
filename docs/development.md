@@ -179,7 +179,7 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 
 ## Local checks
 
-Run the checks CI runs (CI runs one of them on a longer fixture; see below):
+Run the same checks used by CI:
 
 ```sh
 make check
@@ -208,20 +208,6 @@ port. Since each run's `TMPDIR` is new, `go test` reuses no cached result
 from an earlier `make check` for a package whose tests read the temporary
 folder (`t.TempDir`, `os.TempDir`): those packages' tests run again every
 time.
-
-One check differs between a local run and CI. Locally the momentum
-memory-budget test (`adapter/marketdata/tests/test_memory.py`) runs its
-fourteen-month fixture; only CI's amd64 `make check` sets
-`TI_MOMENTUM_MEMORY_FULL=1` for the two-year one
-(`TI_MOMENTUM_MEMORY_FULL=1 make check` does the same locally). The fixture's
-19 MiB ceiling is calibrated on the two-year peak, so the shorter local run
-has more slack under it: a regression whose memory grows with the length of
-the history can pass a local `make check` and fail only in that CI job. Run
-`TI_MOMENTUM_MEMORY_FULL=1 make check` before a change to how market data is
-read or held. The two-year run is CI-only because those tests are
-single-threaded Python traced by `tracemalloc`, so they slow in proportion
-to the other runs sharing the machine's cores; under several concurrent runs
-the two-year fixture took over 100 seconds a test.
 
 To run a Turtle backtest and verify the journal it writes, see `docs/running-a-backtest.md` (retired with Turtle, ADR 0029).
 

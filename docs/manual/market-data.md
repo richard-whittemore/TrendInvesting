@@ -244,10 +244,9 @@ The budget is **64 MiB of Python memory** (the tracemalloc peak, the measure
 the Boost figures above use), for the warm-up and the daily firing alike,
 and it holds at the real market's size. The test's made-up recordings hold
 2,000 listed stocks in each session, with quarterly dividends, some splits
-and 500 stocks ranked; CI's `make check` runs them over two years (502
-sessions, 2025-01-02 to 2026-12-31; `TI_MOMENTUM_MEMORY_FULL=1 make check`
-does the same locally) and a local `make check` or `make adapter-test` over
-fourteen months (291 sessions) in about half the time. Over two years the warm-up
+and 500 stocks ranked; `make check` runs them over two years (502 sessions,
+2025-01-02 to 2026-12-31) and a plain `make adapter-test` over fourteen
+months (291 sessions) in about half the time. Over two years the warm-up
 peaks at about 13 MB and the daily firing at about 13 MB, where reading
 every session at once peaked at about 2.3 GB and 1.15 GB; the test also
 holds the two-year fixture under 19 MiB, the 64 MiB budget scaled by the
