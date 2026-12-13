@@ -22,7 +22,7 @@ func monthEnd(m int) time.Time {
 // newIRAStream is a momentum account's stream: the configuration of the
 // Traditional IRA, as the engine journals it first.
 func newIRAStream(t *testing.T) *stream {
-	s := &stream{t: t}
+	s := &stream{t: t, account: iraInstance}
 	s.add(event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "configuration", monthEnd(1).Add(-time.Hour),
 		event.TargetWeightConfigurationPayload{
 			StrategyID: event.TargetWeightStrategyMomentum, AccountID: iraInstance, Mode: event.TradingModeDryRun, Adapter: event.AdapterIBKR,

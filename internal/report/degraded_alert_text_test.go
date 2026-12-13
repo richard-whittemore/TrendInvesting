@@ -231,7 +231,7 @@ func TestACashOnlyReconciliationOverAnOrderScopeKeepsTheOrdersInstrumentFrozen(t
 // account, caused by input.
 func (s *stream) cashOnlyResult(n int, input string) {
 	s.add(event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:"+input, day(n), event.ReconciliationResultPayload{
-		AccountID: "joint", ReconciliationID: "morning:" + input, InputID: input, AnchorID: "snapshot:0",
+		AccountID: s.accountID(), ReconciliationID: "morning:" + input, InputID: input, AnchorID: "snapshot:0",
 		Classification: event.ReconciliationUnexplained, Action: event.ReconciliationActionDegrade, CashCompared: true, Currency: "USD",
 		Components: []event.ReconciliationComponent{
 			{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 100000, Observed: 98770, Residual: -1230, Explanations: []string{}},
@@ -272,7 +272,7 @@ func TestACashOnlyReconciliationWhoseStateNamesAnOrderKeepsItsInstrumentFrozen(t
 // Halted incident names neither (event.IncidentInForce).
 func (s *stream) approveIncident(n int, id, state string, instruments, cash []string) {
 	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, id, day(n), event.OperatorRunApprovedPayload{
-		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+		AccountID: s.accountID(), PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
 		ApprovedBy: "owner", ApprovedAt: day(n), Boost: event.BoostStateInForce{Latched: new(false)},
 		IncidentInForce: &event.IncidentInForce{
 			IncidentID: "engine-state:joint:0", State: state,
@@ -284,9 +284,14 @@ func (s *stream) approveIncident(n int, id, state string, instruments, cash []st
 // unknownOrdersNote is the sentence a page ends its effect with when the
 // state's orders are unknown: the approval that carried the incident states
 // none (event.IncidentInForce), and the gate restores none
-// (risklimit.Gate.RestoreIncidentState), so the page says to check rather
+// (risklimit.Gate.RestoreIncidentState), so the engine's own sells of their
+// instruments may continue. The page says where the orders are recorded (the
+// incident's own strategy.engine.state record, whose ID journal-query
+// operator shows; docs/manual/operator.md, "Seeing what was recorded") rather
 // than asserting a freeze.
-const unknownOrdersNote = " The approval that carried the incident in force records none of its orders, so this run's gate may not be freezing their instruments; check the incident's records (journal-query) before you sell one."
+const unknownOrdersNote = " The approval that carried the incident in force records none of its orders, so this run's gate was not told them and the engine's own sells of their instruments may continue. " +
+	"The orders are the scope_order_ids of the incident's strategy.engine.state record, in the run log where the incident opened; " +
+	"journal-query operator on this run's log shows the incident's ID, which is that record's. Treat those orders' instruments as frozen."
 
 // reconciliationAlerts is every reconciliation alert s raises for Boost.
 func reconciliationAlerts(t *testing.T, s *stream) []report.Alert {
@@ -325,6 +330,30 @@ func TestACashOnlyReconciliationAfterAnApprovedIncidentFailsClosed(t *testing.T)
 	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
 		if !contains(body, want) || contains(body, "every sell continues") || contains(body, "Degraded on :") || contains(body, "are frozen") {
 			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues or that the gate freezes them", name, body, want)
+		}
+	}
+}
+
+// TestAnIRACashOnlyReconciliationAfterAnApprovedIncidentFailsClosed is the
+// IRA's whole effect for a carried Degraded incident whose orders are
+// unknown: as on the joint account it never says every sell continues and
+// says to treat those orders' instruments as frozen, but it names no sale
+// back toward 98%, which applies to Boost's margin account alone (ADR 0026,
+// point 4, "Degraded"; ADR 0019, amended 2026-10-16).
+func TestAnIRACashOnlyReconciliationAfterAnApprovedIncidentFailsClosed(t *testing.T) {
+	s := newIRAStream(t)
+	s.approveIncident(0, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{event.ReconciliationComponentCash})
+	s.cashOnlyResult(1, "r")
+	a := stateAlert(t, s, iraInstance)
+	if a.Kind != report.KindReconciliation {
+		t.Fatalf("kind = %v", a.Kind)
+	}
+	const want = "The account is Degraded on cash [total-cash] and any orders the incident in force named: it opens no new risk and refuses buys; " +
+		"treat the instruments of any orders the incident in force named as frozen; " +
+		"sells of other instruments continue." + unknownOrdersNote
+	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
+		if !contains(body, want) || contains(body, "every sell continues") || contains(body, "98%") {
+			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues or name the sale back toward 98%%", name, body, want)
 		}
 	}
 }

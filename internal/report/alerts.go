@@ -694,14 +694,20 @@ func (g gateState) frozen() string {
 
 // unknownOrdersNote is the sentence that follows the effect when the
 // state's orders are unknown: the approval states none
-// (event.IncidentInForce), so the owner checks the incident's own records
-// before selling an instrument one of them may have named. It invents no
+// (event.IncidentInForce) and the gate restores none
+// (risklimit.Gate.RestoreIncidentState), so the engine's own sells of their
+// instruments may continue. It names where the orders are recorded: the
+// scope of the incident's own strategy.engine.state record, whose ID is the
+// incident's, which journal-query operator shows on the approved run's log
+// (docs/manual/operator.md, "Seeing what was recorded"). It invents no
 // order ID.
 func (g gateState) unknownOrdersNote() string {
 	if !g.ordersUnknown {
 		return ""
 	}
-	return " The approval that carried the incident in force records none of its orders, so this run's gate may not be freezing their instruments; check the incident's records (journal-query) before you sell one."
+	return " The approval that carried the incident in force records none of its orders, so this run's gate was not told them and the engine's own sells of their instruments may continue. " +
+		"The orders are the scope_order_ids of the incident's strategy.engine.state record, in the run log where the incident opened; " +
+		"journal-query operator on this run's log shows the incident's ID, which is that record's. Treat those orders' instruments as frozen."
 }
 
 func abs(c int64) int64 { return max(c, -c) }
