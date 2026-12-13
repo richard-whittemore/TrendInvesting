@@ -47,7 +47,7 @@ from decimal import ROUND_DOWN, Decimal
 from typing import Mapping, Optional
 
 from quantities import shares
-from relay import FILL_TYPE, LIFECYCLE_TERMINAL, LIFECYCLE_TYPE, SESSION_ZONE, marketdata_module
+from relay import FILL_TYPE, LIFECYCLE_TERMINAL, LIFECYCLE_TYPE, RETIRED_TYPE, SESSION_ZONE, marketdata_module
 from sender import UnsendableOrder
 
 # The limit names a refusal carries, as "adapter-limit:<name>".
@@ -378,7 +378,8 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through):
     the refusal, so a fill it would refuse cannot be told from the log
     alone: one reusing a fill ID for another execution, taking the
     snapshot's holding below zero, naming an order already ended by a
-    terminal report, another account or quantity scale, or one that cannot
+    terminal report or a retirement (execution.order.retired), another
+    account or quantity scale, or one that cannot
     be read raises LimitRefused(SELL_FILLS) rather than be guessed at (fail
     closed).
     """
@@ -407,7 +408,11 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through):
             break
         payload = item.payload if isinstance(item.payload, dict) else {}
         cid = payload.get("client_order_id")
-        if item.event_type == LIFECYCLE_TYPE and payload.get("status") in LIFECYCLE_TERMINAL and item.sequence > after:
+        # A terminal report or a retirement ends the order: the engine
+        # refuses a later fill on it (event.OrderReports' open;
+        # momentumRun.applyRetired ends a retired order with nothing filled).
+        if item.sequence > after and (item.event_type == RETIRED_TYPE or (
+                item.event_type == LIFECYCLE_TYPE and payload.get("status") in LIFECYCLE_TERMINAL)):
             ended.add(cid)
             continue
         if item.event_type != FILL_TYPE:

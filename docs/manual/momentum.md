@@ -280,8 +280,9 @@ plus those sales' proceeds (rounded down to the cent for fractional shares)
 less commission; under `settled-cash` it is the snapshot's settled cash
 alone, since unsettled proceeds count for nothing, as in the engine. A sell
 fill the engine would refuse (its fill ID reused for a different execution,
-more shares sold than the snapshot held, a fill on an order already ended,
-another account, or one that cannot be read) cannot be told from the
+more shares sold than the snapshot held, a fill on an order already ended
+by a cancellation, a rejection or a retirement, another account, or one
+that cannot be read) cannot be told from the
 engine's log, so the buys are refused (`sell-fills`) rather than guess.
 The report must be on a sell of the same rebalance and be dated on the
 first trading day after the decision, by New York date: a fill by the time

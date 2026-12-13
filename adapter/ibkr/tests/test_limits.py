@@ -575,13 +575,30 @@ SOLD = client_order_id(REBALANCE, "AAA", "sell")
 
 
 def fill_input(seq, cid, instrument, quantity, price, commission, at, side="sell", fill_id=None, scale=0,
-               account_id="paper-acct"):
+               account_id="paper-acct", override=None):
+    """A fill input; override sets (or, given as ABSENT, removes) payload fields as written, unchecked."""
     payload = {"account_id": account_id, "client_order_id": cid, "fill_id": fill_id or "x%d" % seq,
                "instrument_id": instrument, "side": side, "quantity": quantity, "price": price,
                "commission": commission, "filled_at": at}
     if scale:
         payload["quantity_scale"] = scale
+    for key, value in (override or {}).items():
+        if value is ABSENT:
+            payload.pop(key, None)
+        else:
+            payload[key] = value
     return CommittedInput("in:%d" % seq, "execution.fill", 5, seq, payload)
+
+
+ABSENT = object()
+
+
+def retired_input(seq, cid, instrument, at):
+    """An execution.order.retired input on a sell, as relay.retire_order journals it: the order ended unsent."""
+    payload = {"account_id": "paper-acct", "client_order_id": cid, "instrument_id": instrument, "side": "sell",
+               "quantity": 50, "limit_price": 99.0, "reason": "session over", "detail": "its session ended",
+               "retired_by": "adapter", "retired_at": at}
+    return CommittedInput("in:%d" % seq, "execution.order.retired", 1, seq, payload)
 
 
 def fill_trigger(item):
@@ -737,6 +754,13 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
         late = fill_input(9, SOLD, "AAA", 10, 100.0, 1.0, "2030-01-07T15:10:00Z")
         self.assert_refused("sell-fills", [ended, late], quantity=10)
 
+    def test_a_fill_after_its_orders_retirement_is_refused(self):
+        # A retirement ends the order with nothing filled (momentumRun.applyRetired),
+        # so the engine refuses a fill journalled after it.
+        retired = retired_input(8, SOLD, "AAA", "2030-01-07T15:05:00Z")
+        late = fill_input(9, SOLD, "AAA", 10, 100.0, 1.0, "2030-01-07T15:10:00Z")
+        self.assert_refused("sell-fills", [retired, late], quantity=10)
+
     def test_a_fill_of_another_account_or_quantity_scale_is_refused(self):
         for fill in (fill_input(8, SOLD, "AAA", 10, 100.0, 1.0, "2030-01-07T15:10:00Z", account_id="other"),
                      fill_input(8, SOLD, "AAA", 100000, 100.0, 1.0, "2030-01-07T15:10:00Z", scale=10000)):
@@ -744,10 +768,15 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
                 self.assert_refused("sell-fills", [fill], quantity=10)
 
     def test_a_fill_that_cannot_be_read_is_refused(self):
-        for commission in (-1.0, None):
-            bad = fill_input(8, SOLD, "AAA", 10, 100.0, commission, "2030-01-07T15:10:00Z")
-            with self.subTest(commission=commission):
-                self.assert_refused("sell-fills", [bad], quantity=10)
+        for field, value in (("commission", -1.0), ("commission", None), ("fill_id", ABSENT), ("fill_id", ""),
+                             ("quantity", 0), ("quantity", -10), ("quantity", "ten"), ("price", 0.0),
+                             ("price", -100.0), ("price", None), ("filled_at", "Monday"), ("filled_at", None)):
+            bad = fill_input(8, SOLD, "AAA", 10, 100.0, 1.0, "2030-01-07T15:10:00Z", override={field: value})
+            with self.subTest(field=field, value=value), self.assertRaises(LimitRefused) as refused:
+                self.check_with([bad], quantity=10)
+            self.assertEqual(refused.exception.limit, "sell-fills")
+            if field == "fill_id":
+                self.assertIn("carries no fill ID", str(refused.exception))
 
     def test_another_rebalances_fill_and_a_fill_before_the_snapshot_are_not_netted(self):
         other = client_order_id("targets-decided:paper-acct:2029-12-31T21:00:00Z", "AAA", "sell")
