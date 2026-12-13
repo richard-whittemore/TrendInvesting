@@ -1325,3 +1325,46 @@ func TestLandedAtFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+// TestAJournalReachedOnlyThroughTheFileSystemRootIsRefused: a symbolic
+// link whose absolute target is spelled under a different prefix from the
+// registry root (macOS's /var and /private/var, or Linux's /proc/self/root)
+// makes the journal land under that other spelling. The only path from the
+// root to it climbs to the file system root and descends again, which names
+// a location on this machine alone, so it is refused rather than recorded.
+func TestAJournalReachedOnlyThroughTheFileSystemRootIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links differ on Windows")
+	}
+	dir := t.TempDir()
+	alias := ""
+	if physical, err := filepath.EvalSymlinks(dir); err == nil && physical != dir {
+		alias = physical
+	} else if _, err := os.Stat("/proc/self/root" + dir); err == nil {
+		// dir is absolute, so prefixing it spells the same directory
+		// through Linux's view of the process's own root.
+		alias = "/proc/self/root" + dir
+	} else {
+		t.Skip("no second spelling of the temporary directory on this system")
+	}
+	root := filepath.Join(dir, "runs")
+	if err := os.MkdirAll(filepath.Join(dir, "other", "nested"), 0o700); err != nil {
+		t.Fatalf("make the link's target: %v", err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(filepath.Join(alias, "other", "nested"), link); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	sep := string(filepath.Separator)
+	journalPath := link + sep + ".." + sep + "run.journal"
+
+	header := journal.NewHeader("sha256:abc", "turtle-baseline/1.1.0+test", time.Unix(0, 0).UTC(), time.Unix(0, 0).UTC())
+	entries := []journal.Entry{{Kind: journal.KindInput, Envelope: validEnvelopeForWrite()}}
+	if _, err := writeJournal(journalPath, header, entries); err != nil {
+		t.Fatalf("writeJournal(%s) = %v", journalPath, err)
+	}
+
+	if artefacts, err := anchorJournal(root, journalPath); err == nil {
+		t.Fatalf("anchorJournal(%s, %s) recorded %q, want a refusal", root, journalPath, artefacts.JournalPath)
+	}
+}

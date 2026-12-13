@@ -376,8 +376,11 @@ func registerRun(opts options, cfg event.ConfigurationPayload, strategyVersion s
 // absolute path written into a git-committed registry names a location that
 // exists on exactly one machine, so the entry would stop meaning anything the
 // moment the repository was cloned. A journal and a registry root that cannot
-// be expressed relative to one another — one absolute and one relative, or
-// two volumes — are refused rather than recorded as an absolute path.
+// be expressed relative to one another — one absolute and one relative, two
+// volumes, or a relative path that climbs to the file system root and
+// descends again (a symbolic link whose target is spelled under another
+// prefix, such as /private/var for /var) — are refused rather than recorded
+// as a path that only means anything on this machine.
 //
 // The path recorded names where the journal actually landed. filepath.Rel
 // cleans lexically, and cleaning resolves "link/.." to the link's parent
@@ -428,6 +431,9 @@ func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
 	if err != nil {
 		return registry.Artefacts{}, unexpressible(err)
 	}
+	if climbsToVolumeRoot(absoluteRoot, relative) {
+		return registry.Artefacts{}, unexpressible(errors.New("the only path between them climbs to the file system root"))
+	}
 
 	recordedPath := filepath.Join(root, relative)
 	if err := sameFile(recordedPath, journalPath); err != nil {
@@ -442,6 +448,28 @@ func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
 		RecordCount:     verification.RecordCount,
 		FinalRecordHash: verification.FinalRecordHash,
 	}, nil
+}
+
+// climbsToVolumeRoot reports whether relative, a path from root, climbs all
+// the way to the file system root before it descends. Such a path spells out
+// the journal's location from the top of this machine's file system, so it is
+// as machine-specific as an absolute path.
+func climbsToVolumeRoot(root, relative string) bool {
+	sep := string(filepath.Separator)
+	depth := 0
+	for _, component := range strings.Split(root[len(filepath.VolumeName(root)):], sep) {
+		if component != "" {
+			depth++
+		}
+	}
+	climbs := 0
+	for _, component := range strings.Split(relative, sep) {
+		if component != ".." {
+			break
+		}
+		climbs++
+	}
+	return climbs > 0 && climbs >= depth
 }
 
 // sameFile reports an error unless recorded and installed name one file.

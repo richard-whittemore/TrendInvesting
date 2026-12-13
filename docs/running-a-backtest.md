@@ -130,7 +130,7 @@ go run ./cmd/backtest \
 
 - `-registry` is the registry root, committed to git. `-run-id` is required with it: the identifier is chosen by you, never derived from a clock, so that two records of one run are recognisable as such. Lower-case letters, digits and interior hyphens only — it becomes a file name, and upper case would collide on a case-insensitive filesystem.
 - `-variant` is the Variant this run declares, defaulting to `baseline`. There is no unattributed run. `-run-id` and `-variant` both describe how a run is *recorded*, so both are refused without `-registry`, and alongside `-verify`, `-replay` or `-runs`, rather than being accepted and quietly dropped.
-- `-out` is recorded **relative to the registry root**, so put it inside the repository — ideally under the registry root itself — and the journal an entry points at is committed beside it. A `-out` and a `-registry` that cannot be expressed relative to one another (one absolute and one relative, or two volumes) are refused rather than recorded as an absolute path, which would name a location that exists on exactly one machine.
+- `-out` is recorded **relative to the registry root**, so put it inside the repository — ideally under the registry root itself — and the journal an entry points at is committed beside it. A `-out` and a `-registry` that cannot be expressed relative to one another (one absolute and one relative, two volumes, or a path between them that climbs to the file system root and down again — as a symbolic link whose target is spelled `/private/var/...` makes of a registry under `/var/...`) are refused rather than recorded, since such a path names a location that exists on exactly one machine.
 
 ### The layout, and why it is this one
 

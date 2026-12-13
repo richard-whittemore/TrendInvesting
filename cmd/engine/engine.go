@@ -561,7 +561,9 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		// principle a stale or unrecognised event fails on): a journal that
 		// fails to write is reported as a failure of this command, never
 		// folded into a nil error — this exit code is the only signal an
-		// operator has that the run's decisions are not on disk.
+		// operator has that the run's decisions are not on disk, or, when
+		// the journal was installed and only the flush of its directory
+		// failed, that its name may not survive a power loss.
 		return errors.Join(serveErr, journalWriteFailure(installed, writeErr))
 	}
 	if _, err := fmt.Fprintf(out, "wrote %s: %d record(s) over %s to %s\n",
