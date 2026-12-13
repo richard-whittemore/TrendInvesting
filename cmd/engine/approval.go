@@ -94,7 +94,7 @@ func freshRunApproval(opts options, comp composition) (*event.OperatorRunApprove
 	if opts.resumePath != "" {
 		return resumeApproval(opts, comp)
 	}
-	dir, _ := splitAsSpelled(opts.logPath)
+	dir, _ := journal.SplitAsSpelled(opts.logPath)
 	latest, _, err := latestLog(opts)
 	if err != nil {
 		return nil, err
@@ -217,7 +217,7 @@ func resumeApproval(opts options, comp composition) (*event.OperatorRunApprovedP
 	if err != nil {
 		return nil, err
 	}
-	dir, _ := splitAsSpelled(opts.logPath)
+	dir, _ := journal.SplitAsSpelled(opts.logPath)
 	before := ""
 	if restart.CutShort(recovery) {
 		_, resumed := filepath.Split(opts.resumePath)
@@ -366,7 +366,7 @@ func stateBefore(opts options, named string) ([]journal.Entry, string, error) {
 // checkResumesLatest refuses a -resume that names a log other than the
 // latest in the directory of -log.
 func checkResumesLatest(opts options) error {
-	dir, _ := splitAsSpelled(opts.logPath)
+	dir, _ := journal.SplitAsSpelled(opts.logPath)
 	latest, found, err := latestLog(opts)
 	if err != nil {
 		return err
@@ -431,7 +431,7 @@ const quarantineFolder = "quarantine"
 // until it is set aside when it is not the latest run, or until the disk is
 // written off and the runbook's give-up steps are followed (readFault).
 func readLogs(opts options) ([]string, []journal.Recovery, error) {
-	dir, _ := splitAsSpelled(opts.logPath)
+	dir, _ := journal.SplitAsSpelled(opts.logPath)
 	logs, err := logsByAge(dir)
 	if err != nil {
 		return nil, nil, err
