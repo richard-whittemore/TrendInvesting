@@ -118,5 +118,7 @@ db=$(env -u MAKEFLAGS -u MAKELEVEL make -C "$repo" -pn check-run 2>/dev/null) \
   || fail "make could not read the Makefile"
 printf '%s\n' "$db" | grep -Eq '^# TI_MOMENTUM_MEMORY_FULL = 1$' \
   || fail "check-run does not set TI_MOMENTUM_MEMORY_FULL=1"
+grep -Eq '^check-run: export TI_MOMENTUM_MEMORY_FULL = 1$' "$repo/Makefile" \
+  || fail "Makefile does not export TI_MOMENTUM_MEMORY_FULL=1 on check-run"
 
 echo "PASS: isolated-tmp"

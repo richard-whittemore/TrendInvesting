@@ -189,7 +189,7 @@ check:
 
 # The momentum memory-budget test (adapter/marketdata/tests/test_memory.py)
 # runs its two-year fixture under make check (TI_MOMENTUM_MEMORY_FULL=1, as
-# CI's make check sets it, .github/workflows/ci.yml), so a local run checks
+# make check sets it, in check-run below), so a local run checks
 # the same bound CI does; a plain make adapter-test runs its fourteen-month
 # fixture in about half the time. Those tests are single-threaded Python
 # traced by tracemalloc, so their time grows with every other run sharing the
