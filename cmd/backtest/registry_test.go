@@ -1499,7 +1499,7 @@ func TestOnlyARespelledJournalThatClimbsToTheRootIsRefused(t *testing.T) {
 		{"sibling of a root below the file system root", "/runs", "/journals/run.journal", "/journals/run.journal", false},
 		{"under a root below the file system root", "/runs", "/runs/run.journal", "/runs/run.journal", false},
 		{"link to a sibling of a root below the file system root", "/runs", "/link/../run.journal", "/elsewhere/run.journal", false},
-		{"link re-spelled under another prefix", "/var/tmp/runs", "/var/tmp/link/../run.journal", "/private/var/tmp/run.journal", true},
+		{"link out of every directory the root is under", "/var/tmp/runs", "/var/tmp/link/run.journal", "/elsewhere/run.journal", true},
 		{"link within the same prefix", "/var/tmp/runs", "/var/tmp/link/../run.journal", "/var/run.journal", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1507,5 +1507,125 @@ func TestOnlyARespelledJournalThatClimbsToTheRootIsRefused(t *testing.T) {
 				t.Errorf("respelledThroughTheRoot(%s, %s, %s) = %t, want %t", tc.root, tc.lexical, tc.landed, got, tc.refused)
 			}
 		})
+	}
+}
+
+// TestAJournalALinkTakesOutOfEveryRegistryDirectoryIsRefusedBeforeTheRun: a
+// -out that follows a symbolic link to a directory sharing nothing with the
+// registry root but the file system root could be recorded only as a path
+// climbing to that root, which means something on this machine alone
+// (docs/running-a-backtest.md, "Recording the run in the registry"). The
+// refusal is made before the run, so it leaves neither a journal nor an entry
+// (ADR 0012).
+func TestAJournalALinkTakesOutOfEveryRegistryDirectoryIsRefusedBeforeTheRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links differ on Windows")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve the test directory: %v", err)
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Skipf("no directory outside the test directory to link to: %v", err)
+	}
+	target, err := os.MkdirTemp(cache, "ti-link-target-")
+	if err != nil {
+		t.Skipf("no directory outside the test directory to link to: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(target) })
+	if target, err = filepath.EvalSymlinks(target); err != nil {
+		t.Fatalf("resolve the link target: %v", err)
+	}
+	sep := string(filepath.Separator)
+	if strings.SplitN(strings.TrimPrefix(dir, sep), sep, 2)[0] == strings.SplitN(strings.TrimPrefix(target, sep), sep, 2)[0] {
+		t.Skipf("%s and %s share a directory below the file system root, so no link between them leaves every directory the registry is under", dir, target)
+	}
+	root := filepath.Join(dir, "runs")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("make the registry root: %v", err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "link")); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	landed := filepath.Join(target, "run.journal")
+
+	var log bytes.Buffer
+	err = backtest(context.Background(), options{
+		configPath:   configurationFixture,
+		barsPath:     barsFixture,
+		outPath:      filepath.Join(dir, "link", "run.journal"),
+		registryPath: root,
+		runID:        "linked-out",
+		variant:      registry.Baseline,
+		build:        testBuild,
+	}, &log)
+	if err == nil {
+		t.Fatal("backtest() error = nil, want the journal a link takes out of every registry directory refused")
+	}
+	if !strings.Contains(err.Error(), landed) {
+		t.Errorf("backtest() error = %v, want it to name %s, where the journal would land", err, landed)
+	}
+	if _, statErr := os.Stat(landed); !os.IsNotExist(statErr) {
+		t.Errorf("the journal exists at %s (%v), want the invocation refused before the run", landed, statErr)
+	}
+	if runs := runsUnder(t, root, fixtureConfiguration(t)); len(runs) != 0 {
+		t.Errorf("the registry holds %d runs, want none", len(runs))
+	}
+	if strings.Contains(log.String(), "wrote") {
+		t.Errorf("log = %q, want no run reported", log.String())
+	}
+}
+
+// TestAJournalDirectoryThatCannotBeExaminedIsRefusedBeforeTheRun: a journal
+// directory that exists but cannot be examined is neither assumed absent nor
+// assumed recordable — the registry check fails closed — and the command
+// refuses it before the run, so it leaves no entry and reports no run
+// (ADR 0012).
+func TestAJournalDirectoryThatCannotBeExaminedIsRefusedBeforeTheRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permissions differ on Windows")
+	}
+	if os.Geteuid() == 0 {
+		t.Skip("root examines a directory whatever its permissions")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "runs")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatalf("make the registry root: %v", err)
+	}
+	parent := filepath.Join(dir, "sealed")
+	directory := filepath.Join(parent, "journals")
+	if err := os.MkdirAll(directory, 0o700); err != nil {
+		t.Fatalf("make the journal directory: %v", err)
+	}
+	if err := os.Chmod(parent, 0o000); err != nil {
+		t.Fatalf("seal %s: %v", parent, err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+	journalPath := filepath.Join(directory, "run.journal")
+
+	if err := checkAnchorable(root, journalPath); err == nil || !strings.Contains(err.Error(), "cannot be read") {
+		t.Errorf("checkAnchorable() error = %v, want the directory it cannot examine reported as unreadable", err)
+	}
+
+	var log bytes.Buffer
+	err := backtest(context.Background(), options{
+		configPath:   configurationFixture,
+		barsPath:     barsFixture,
+		outPath:      journalPath,
+		registryPath: root,
+		runID:        "sealed",
+		variant:      registry.Baseline,
+		build:        testBuild,
+	}, &log)
+	if err == nil {
+		t.Fatal("backtest() error = nil, want the journal directory it cannot examine refused")
+	}
+	if runs := runsUnder(t, root, fixtureConfiguration(t)); len(runs) != 0 {
+		t.Errorf("the registry holds %d runs, want none", len(runs))
+	}
+	if strings.Contains(log.String(), "wrote") {
+		t.Errorf("log = %q, want no run reported", log.String())
 	}
 }
