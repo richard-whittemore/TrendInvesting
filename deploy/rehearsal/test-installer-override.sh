@@ -141,6 +141,32 @@ said "checksum mismatch for $TWSAPI_URL" || fail "the TWS API refusal under the 
 if FAKE_REHEARSAL=1 scenario gateway "TI_REHEARSAL_INSTALLER_SHA256_GATEWAY=$twsapi_sha"; then fail "a Gateway installer that differs from the override was accepted"; fi
 said "checksum mismatch for $GATEWAY_URL" || fail "the override mismatch is not a checksum mismatch: $(cat "$work/out")"
 
+# --- After the install, the rehearsal's version check (ibapi_build_verdict,
+# deploy/rehearsal/twsapi-build.sh) names what was imported. Pinned file:
+# the pinned version passes, any other fails naming both. Override file: the
+# pinned version passes with a note that the file is not the pinned one, and
+# another version fails saying the file served today is not the pinned
+# release, never that ibapi does not import.
+# shellcheck source=/dev/null
+. "$here/twsapi-build.sh"
+want="{'major': 1051, 'minor': 1}"
+other="{'major': 1052, 'minor': 1}"
+pin=$TWSAPI_SHA256
+verdict() { local status=0; ibapi_build_verdict "$@" >"$work/out" 2>&1 || status=$?; return "$status"; }
+verdict "$want" "$want" "$pin" "$pin" || fail "the pinned build was refused: $(cat "$work/out")"
+if said "not the pinned"; then fail "the pinned file was called another: $(cat "$work/out")"; fi
+if verdict "$other" "$want" "$pin" "$pin"; then fail "another ibapi version from the pinned file was accepted"; fi
+if ! { said "$other" && said "$want"; }; then fail "the version refusal does not name both versions: $(cat "$work/out")"; fi
+verdict "$want" "$want" "$pin" "$twsapi_sha" || fail "an override file reporting the pinned version was refused: $(cat "$work/out")"
+if ! { said "not the pinned file" && said "$twsapi_sha" && said "$pin"; }; then
+  fail "an override file passing the version check does not say it is not the pinned file: $(cat "$work/out")"
+fi
+if verdict "$other" "$want" "$pin" "$twsapi_sha"; then fail "an override file installing another ibapi version was accepted"; fi
+if ! { said "$other" && said "not the pinned release" && said "Bumping a pinned version"; }; then
+  fail "the override version refusal does not say the file served today is another release: $(cat "$work/out")"
+fi
+if said "does not import"; then fail "the override version refusal says ibapi does not import: $(cat "$work/out")"; fi
+
 # --- The production pins themselves are untouched by the tests' environment.
 grep -qx "GATEWAY_SHA256=$GATEWAY_SHA256" "$here/../versions.env" || fail "the Gateway pin changed"
 

@@ -449,7 +449,14 @@ print(os.path.realpath(google.protobuf.__file__)); print(os.path.realpath(ibapi.
 
 # IBKR's TWS API (the adapter's ibapi), fetched and verified against its
 # pinned checksum (ADR 0025 point 4, amended 2026-10-16); a mismatch stops
-# the step before anything is installed. Its own step, run with the
+# the step before anything is installed. The one exception is the container
+# rehearsal (TI_REHEARSAL=1), where TI_REHEARSAL_INSTALLER_SHA256_TWSAPI
+# replaces the x86_64 installer's pin (installer_sha above): the file is then
+# verified against that value, which the install record holds as
+# TWSAPI_SHA256 beside the pinned TWSAPI_VERSION, so the record names the
+# pinned release for a file that may be another build (the rehearsal checks
+# the imported version itself; docs/runbooks/lightsail-deployment.md,
+# "Bumping a pinned version"). Its own step, run with the
 # paper-account test and not by `all`: the pin is IBKR's moving "latest"
 # link, so once IBKR replaces the file the checksum fails, and that must not
 # block the Gateway or the services.
@@ -473,17 +480,19 @@ adapter_venv=/opt/trend-investing/adapter-venv
 adapter_root=/opt/trend-investing/adapter
 step_twsapi() {
   log "TWS API ${TWSAPI_VERSION}"
-  local installer pinned_sha=$TWSAPI_SHA256 artefact=installer
+  # file_sha: the checksum the downloaded file is verified against and
+  # recorded with: its pin, or the rehearsal's override.
+  local installer file_sha=$TWSAPI_SHA256 artefact=installer
   if mac_mini; then
     artefact=archive
     installer="$dl_cache/twsapi-macunix-${TWSAPI_VERSION}.zip"
-    pinned_sha=$TWSAPI_ARCHIVE_SHA256
+    file_sha=$TWSAPI_ARCHIVE_SHA256
     fetch "$TWSAPI_ARCHIVE_URL" "$TWSAPI_ARCHIVE_SHA256" "$installer"
   else
     installer="$dl_cache/tws-api-${TWSAPI_VERSION}-linux-x64.sh"
     installer_sha TWSAPI "$TWSAPI_SHA256" "the TWS API installer"
-    pinned_sha=$installer_sha
-    fetch "$TWSAPI_URL" "$pinned_sha" "$installer"
+    file_sha=$installer_sha
+    fetch "$TWSAPI_URL" "$file_sha" "$installer"
   fi
   # Both downloads are verified before any file is removed or installed.
   local protobuf="$dl_cache/protobuf-${PROTOBUF_VERSION}-py3-none-any.whl"
@@ -502,7 +511,7 @@ step_twsapi() {
     # Verifies the archive against its pin again, then unpacks only its one
     # source/pythonclient, as $tree/pythonclient; refuses with nothing
     # written otherwise.
-    python3 -I "$here/twsapi-archive.py" "$installer" "$pinned_sha" "$tree" \
+    python3 -I "$here/twsapi-archive.py" "$installer" "$file_sha" "$tree" \
       || die "the TWS API ${TWSAPI_VERSION} archive was refused; not installing"
   else
     # The vendor installer runs unprivileged (as nobody), into a scratch
@@ -544,10 +553,14 @@ step_twsapi() {
   # Root's umask must not close the environment to the adapter's user.
   chmod -R u=rwX,go=rX "$adapter_venv"
   printf 'TWSAPI_VERSION=%s\nTWSAPI_SHA256=%s\nTWSAPI_ARTEFACT=%s\nPROTOBUF_VERSION=%s\nPROTOBUF_SHA256=%s\n' \
-    "$TWSAPI_VERSION" "$pinned_sha" "$artefact" "$PROTOBUF_VERSION" "$PROTOBUF_SHA256" >"$twsapi_root/INSTALLED.tmp"
+    "$TWSAPI_VERSION" "$file_sha" "$artefact" "$PROTOBUF_VERSION" "$PROTOBUF_SHA256" >"$twsapi_root/INSTALLED.tmp"
   chmod 0644 "$twsapi_root/INSTALLED.tmp"
   mv "$twsapi_root/INSTALLED.tmp" "$twsapi_root/INSTALLED"
-  log "ibapi from TWS API ${TWSAPI_VERSION} installed into $adapter_venv; recorded in $twsapi_root/INSTALLED"
+  if test "$artefact" = installer && test "$file_sha" != "$TWSAPI_SHA256"; then
+    log "rehearsal: ibapi installed into $adapter_venv from the TWS API installer IBKR serves today ($file_sha), not the pinned TWS API ${TWSAPI_VERSION} file ($TWSAPI_SHA256); $twsapi_root/INSTALLED names the pinned version with the checksum used"
+  else
+    log "ibapi from TWS API ${TWSAPI_VERSION} installed into $adapter_venv; recorded in $twsapi_root/INSTALLED"
+  fi
 }
 
 # The IBKR adapter's code (adapter/ibkr, without its tests) and the pin file

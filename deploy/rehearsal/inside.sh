@@ -240,8 +240,16 @@ if test "${TI_REHEARSAL_SKIP_INSTALLER:-0}" = 1; then
 else
   # Imported for real, in the adapter's own environment and nowhere else.
   "$venv/bin/python3" -I -c 'import google.protobuf as g, ibapi, ibapi.client, ibapi.contract, ibapi.order, ibapi.wrapper
-assert g.__version__ == "5.29.5", g.__version__
-assert ibapi.VERSION == {"major": 1051, "minor": 1}, ibapi.VERSION' || fail "ibapi does not import in the adapter's environment"
+assert g.__version__ == "5.29.5", g.__version__' || fail "ibapi does not import in the adapter's environment"
+  # The imported release, checked apart from the import so a different
+  # build is refused under its own name; with the installer override the
+  # file is IBKR's of today, not the pinned one, and the check says so
+  # (deploy/rehearsal/twsapi-build.sh).
+  imported=$("$venv/bin/python3" -I -c 'import ibapi; print(ibapi.VERSION)') || fail "could not read the imported ibapi's version"
+  # shellcheck source=/dev/null
+  . /root/deploy/rehearsal/twsapi-build.sh
+  verdict=$(ibapi_build_verdict "$imported" "{'major': 1051, 'minor': 1}" "$TWSAPI_SHA256" "$TI_REHEARSAL_INSTALLER_SHA256_TWSAPI") || fail "$verdict"
+  echo "$verdict"
   grep -qx 'PROTOBUF_VERSION=5.29.5' "$record" || fail "the install record names no protobuf version"
   # The adapter's own start-up check, run in that environment against the
   # record, with the TWS API installer's pin the checksum the rehearsal
