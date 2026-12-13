@@ -185,7 +185,7 @@ func startEngineInvocation(t *testing.T, invoke func(context.Context, io.Writer)
 			cancel()
 			select {
 			case stopErr = <-runErr:
-			case <-time.After(5 * time.Second):
+			case <-time.After(testWaitBound(t)):
 				stopErr = errors.New("timed out waiting for run to stop after being asked to")
 			}
 		})
@@ -193,17 +193,18 @@ func startEngineInvocation(t *testing.T, invoke func(context.Context, io.Writer)
 	}
 	t.Cleanup(func() { _ = stopFn() })
 
-	select {
-	case <-out.ready:
-	case err := <-runErr:
+	bound := testWaitBound(t)
+	switch outcome, err := awaitStart(out.ready, runErr, time.After(bound)); outcome {
+	case startReady:
+	case startExited:
 		// run already returned: hand stopFn that result directly rather
 		// than letting it try to read runErr a second time (nothing more
 		// will ever arrive on it), then fail as usual.
 		once.Do(func() { stopErr = err })
 		cancel()
 		t.Fatalf("run returned before it ever reported readiness: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the engine to report it is listening")
+	case startTimedOut:
+		t.Fatalf("timed out after %v waiting for the engine to report it is listening", bound)
 	}
 
 	return stopFn
@@ -309,5 +310,61 @@ func assertWithheldBoostTarget(t *testing.T, in event.Envelope, at time.Time) {
 	}
 	if !in.EventTime.Equal(at) || p.Outcome != event.TargetsOutcomeWithheld || p.WithheldReason != event.WithheldStaleAccountSnapshot {
 		t.Fatalf("decision = %+v at %s, want withheld for missing snapshot at %s", p, in.EventTime, at)
+	}
+}
+
+// Bounds for waitBound: the most it ever waits, and the least.
+const (
+	maxWaitBound = 2 * time.Minute
+	minWaitBound = time.Second
+)
+
+// waitBound returns how long a test helper may wait for something a correct
+// run is certain to do: the time left before the test's deadline, less a
+// tenth of it so the helper's own failure is reported before the test binary
+// is killed, and never more than maxWaitBound. A test with no deadline waits
+// maxWaitBound.
+//
+// A short fixed bound once failed correct runs that were merely slow under
+// CPU contention (go test -race with several suites at once); the bound
+// exists only to turn a genuine hang into a prompt failure, so it is
+// generous but capped: the deadline is the whole test binary's, and waiting
+// out most of it would starve every later test. Below minWaitBound the
+// bound deliberately overruns the deadline, and the binary's own timeout
+// then reports the hang.
+func waitBound(deadline time.Time, hasDeadline bool, now time.Time) time.Duration {
+	if !hasDeadline {
+		return maxWaitBound
+	}
+	remaining := deadline.Sub(now)
+	bound := min(remaining-remaining/10, maxWaitBound)
+	return max(bound, minWaitBound)
+}
+
+// testWaitBound is waitBound for t's own deadline, measured from now.
+func testWaitBound(t *testing.T) time.Duration {
+	deadline, ok := t.Deadline()
+	return waitBound(deadline, ok, time.Now())
+}
+
+// startOutcome is how awaitStart's wait ended.
+type startOutcome int
+
+const (
+	startReady startOutcome = iota
+	startExited
+	startTimedOut
+)
+
+// awaitStart waits for ready, for exited to deliver run's error, or for
+// expired to fire, whichever comes first.
+func awaitStart(ready <-chan struct{}, exited <-chan error, expired <-chan time.Time) (startOutcome, error) {
+	select {
+	case <-ready:
+		return startReady, nil
+	case err := <-exited:
+		return startExited, err
+	case <-expired:
+		return startTimedOut, nil
 	}
 }

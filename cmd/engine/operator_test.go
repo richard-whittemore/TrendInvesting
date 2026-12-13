@@ -1311,7 +1311,7 @@ func TestARefusalThatStopsTheRunReachesTheAdapterFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
-	exchange, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	exchange, cancel := context.WithTimeout(t.Context(), testWaitBound(t))
 	defer cancel()
 
 	if _, err := client.Decide(exchange, adapterInput(t, "adapter:1", 1, hash)); err != nil {
@@ -1380,7 +1380,7 @@ func TestARefusalThatStopsTheRunStopsItWhenItsReplyCannotBeWritten(t *testing.T)
 
 	select {
 	case <-served:
-	case <-time.After(10 * time.Second):
+	case <-time.After(testWaitBound(t)):
 		t.Fatal("serving did not end after a refusal that stops the run could not be written")
 	}
 	var limit *journal.EmissionLimitError
@@ -1425,7 +1425,7 @@ func TestACauseRecordedAfterItsReplyStillStopsTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
-	exchange, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	exchange, cancel := context.WithTimeout(t.Context(), testWaitBound(t))
 	defer cancel()
 
 	var protocolErr *transport.ProtocolError

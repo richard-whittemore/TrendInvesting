@@ -300,7 +300,7 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitBound(t)):
 		t.Fatal("timed out waiting for the first call to enter the handler")
 	}
 
@@ -339,7 +339,7 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 	close(release)
 	select {
 	case <-finished:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitBound(t)):
 		t.Fatal("timed out waiting for the abandoned first call's handler body to finish")
 	}
 
@@ -348,7 +348,7 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 	}
 	select {
 	case <-secondDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitBound(t)):
 		t.Fatal("timed out waiting for the second call to finish")
 	}
 	if secondErr == nil {
@@ -362,7 +362,7 @@ func TestWireGuardSerialisesAnAbandonedDecisionAgainstTheNextOne(t *testing.T) {
 	go func() { guard.awaitIdle(); close(idleDone) }()
 	select {
 	case <-idleDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitBound(t)):
 		t.Fatal("awaitIdle did not return once every call had finished")
 	}
 
@@ -400,7 +400,7 @@ func TestWireGuardAwaitIdleWaitsForAnInFlightCall(t *testing.T) {
 	}()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitBound(t)):
 		t.Fatal("timed out waiting for the call to enter the handler")
 	}
 
@@ -417,7 +417,7 @@ func TestWireGuardAwaitIdleWaitsForAnInFlightCall(t *testing.T) {
 	close(release)
 	select {
 	case <-idleDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testWaitBound(t)):
 		t.Fatal("awaitIdle did not return once the in-flight call finished")
 	}
 }
