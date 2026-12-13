@@ -112,14 +112,42 @@ if PATH="$work/bin:$PATH" "$run" 2>"$work/err"; then fail "run.sh with no comman
 grep -q "usage" "$work/err" || fail "run.sh with no command did not print its usage"
 test ! -e "$work/mktemp-called" || fail "run.sh with no command made a folder"
 
+# True when the make database on stdin gives TI_MOMENTUM_MEMORY_FULL the
+# value 1. GNU Make 3.81 prints a target variable as "# NAME = 1"; Make 4.x
+# prints it under its target, as "check-run: export NAME = 1" or
+# "check-run: NAME := 1".
+sets_memory_full() {
+  grep -Eq '^(# |check-run: (export )?)TI_MOMENTUM_MEMORY_FULL :?= 1$'
+}
+
+# The matcher on synthetic databases of both formats, and refusals.
+printf '# TI_MOMENTUM_MEMORY_FULL = 1\n' | sets_memory_full \
+  || fail "the matcher refused a Make 3.81 database"
+printf 'check-run: export TI_MOMENTUM_MEMORY_FULL = 1\n' | sets_memory_full \
+  || fail "the matcher refused a Make 4.x export database"
+printf 'check-run: TI_MOMENTUM_MEMORY_FULL := 1\n' | sets_memory_full \
+  || fail "the matcher refused a Make 4.x simple-variable database"
+if printf 'check-run: export TI_MOMENTUM_MEMORY_FULL = 0\n' | sets_memory_full; then
+  fail "the matcher accepted a value of 0"
+fi
+if printf '# TI_MOMENTUM_MEMORY_FULL = 10\n' | sets_memory_full; then
+  fail "the matcher accepted a value of 10"
+fi
+if printf 'check: export TI_MOMENTUM_MEMORY_FULL = 1\n# OTHER = 1\n' | sets_memory_full; then
+  fail "the matcher accepted another target's variable"
+fi
+if printf '# OTHER = 1\n' | sets_memory_full; then
+  fail "the matcher accepted a database without the variable"
+fi
+
 # make check runs the momentum memory-budget test on its two-year fixture,
 # as CI does (docs/development.md, "Local checks"): check-run exports
-# TI_MOMENTUM_MEMORY_FULL=1 (a target variable in make's database; the
-# database does not show the export keyword). Runs no recipe.
+# TI_MOMENTUM_MEMORY_FULL=1 (a target variable in make's database, whose
+# format differs between Make versions). Runs no recipe.
 repo=$(cd "$here/../.." && pwd)
 db=$(env -u MAKEFLAGS -u MAKELEVEL make -C "$repo" -pn check-run 2>/dev/null) \
   || fail "make could not read the Makefile"
-printf '%s\n' "$db" | grep -Eq '^# TI_MOMENTUM_MEMORY_FULL = 1$' \
+printf '%s\n' "$db" | sets_memory_full \
   || fail "check-run does not set TI_MOMENTUM_MEMORY_FULL=1"
 grep -Eq '^check-run: export TI_MOMENTUM_MEMORY_FULL = 1$' "$repo/Makefile" \
   || fail "Makefile does not export TI_MOMENTUM_MEMORY_FULL=1 on check-run"
