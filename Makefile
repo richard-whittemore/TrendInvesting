@@ -61,6 +61,12 @@ comment-refs:
 	cd scripts/comment-refs && python3 -m unittest test_comment_refs
 	python3 scripts/comment-refs/comment_refs.py
 
+# The decision whether a merge to main gets a release tag
+# (docs/manual/server.md, "Tagging a release").
+.PHONY: release-tag-test
+release-tag-test:
+	cd scripts/release-tag && python3 -m unittest test_next_tag
+
 lint: fmt-check vet staticcheck golangci comment-refs
 
 # GOVULNDB, when set, is a local copy of Go's vulnerability database
@@ -172,4 +178,4 @@ mutation-test:
 # a plain adapter-test runs the fourteen-month one (adapter/marketdata/tests/
 # test_memory.py), which checks the same bound in about half the time.
 check: export TI_MOMENTUM_MEMORY_FULL = 1
-check: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test
+check: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test release-tag-test
