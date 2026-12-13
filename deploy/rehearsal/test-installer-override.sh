@@ -170,7 +170,7 @@ if said "does not import"; then fail "the override version refusal says ibapi do
 # --- The version the rehearsal reads from the imported ibapi
 # (IBAPI_VERSION_PY, deploy/rehearsal/twsapi-build.sh) is MAJOR.MINOR whatever
 # order the release lists its keys in, and a release whose VERSION has other
-# keys is refused rather than guessed at.
+# keys, or values that are not plain integers, is refused rather than guessed at.
 fake_ibapi() { # DIR BODY: an ibapi package whose VERSION is BODY
   mkdir -p "$1/ibapi"
   printf 'VERSION = %s\n' "$2" >"$1/ibapi/__init__.py"
@@ -183,10 +183,16 @@ fake_ibapi "$work/v1" '{"major": 1051, "minor": 1}'
 fake_ibapi "$work/v2" '{"minor": 1, "major": 1051}'
 fake_ibapi "$work/v3" '{"major": 1051, "minor": 1, "micro": 2}'
 fake_ibapi "$work/v4" '{"major": 1051}'
+fake_ibapi "$work/v5" '{"major": 1051.9, "minor": 1}'
+fake_ibapi "$work/v6" '{"major": 1051, "minor": True}'
+fake_ibapi "$work/v7" '{"major": "1051", "minor": 1}'
 test "$(read_version "$work/v1" 2>&1)" = "$want" || fail "the version is not normalised to MAJOR.MINOR: $(read_version "$work/v1" 2>&1)"
 test "$(read_version "$work/v2" 2>&1)" = "$want" || fail "the version depends on the order of the release's keys: $(read_version "$work/v2" 2>&1)"
 if read_version "$work/v3" >/dev/null 2>&1; then fail "a VERSION with an extra key was accepted"; fi
 if read_version "$work/v4" >/dev/null 2>&1; then fail "a VERSION missing a key was accepted"; fi
+if read_version "$work/v5" >/dev/null 2>&1; then fail "a float major in VERSION was accepted"; fi
+if read_version "$work/v6" >/dev/null 2>&1; then fail "a bool minor in VERSION was accepted"; fi
+if read_version "$work/v7" >/dev/null 2>&1; then fail "a string major in VERSION was accepted"; fi
 
 # --- The production pins themselves are untouched by the tests' environment.
 grep -qx "GATEWAY_SHA256=$GATEWAY_SHA256" "$here/../versions.env" || fail "the Gateway pin changed"
