@@ -25,7 +25,10 @@ re-run can start a release that was never started.
 Prints "create TAG" (tag AFTER and release it), "existing TAG" (AFTER is
 already TAG; release it if that was never done), or nothing. Fails closed
 (AGENTS.md rule 5): a change list, tag list or package list that cannot be
-read is an error, never "no change".
+read is an error, never "no change"; and a vMAJOR.MINOR.PATCH tag that is
+not an annotated tag on a commit of origin's main (what release.yml
+releases) stops the run, naming it, until the owner deletes it: it is never
+used, and never skipped, since either would steer or block later releases.
 
   next_tag.py BEFORE AFTER     run from the repository root
 """
@@ -37,6 +40,14 @@ import sys
 
 SEMVER = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 BUILD_FILES = {"go.mod", "go.sum"}
+
+
+class StrayTag(Exception):
+    """A vMAJOR.MINOR.PATCH tag that is not an annotated tag on a commit on
+    main. Only the owner can delete a release tag (the v* tag ruleset,
+    docs/runbooks/lightsail-deployment.md, step 0), so the run stops until
+    the owner has; using or skipping the tag would steer or block every
+    later release."""
 
 
 def parse(tag):
@@ -79,6 +90,38 @@ def decide(changed, tags, head_tags, containing_tags, package_dirs):
     return ("create", f"v{major}.{minor}.{patch + 1}")
 
 
+def stray_tags(refs, off_main):
+    """(tag, reason) for each vMAJOR.MINOR.PATCH tag that is not an annotated
+    tag on a commit (release.yml refuses any other) or whose commit is not on
+    main. refs are `git for-each-ref` lines "NAME OBJECTTYPE PEELEDTYPE";
+    off_main the tags whose commit main does not contain. Other tags are
+    ignored here as they are when finding the highest."""
+    found = []
+    for line in refs.splitlines():
+        if not line.strip():
+            continue
+        name, kind, *peeled = line.split()
+        if not parse(name):
+            continue
+        if kind != "tag" or peeled != ["commit"]:
+            found.append((name, "is not an annotated tag on a commit"))
+        elif name in off_main:
+            found.append((name, "is on a commit that is not on main"))
+    return found
+
+
+def refuse_stray(found):
+    """Raise StrayTag naming every tag of found, if any."""
+    if not found:
+        return
+    names = ", ".join(f"{t} {why}" for t, why in found)
+    raise StrayTag(
+        f"{names}. A release tag must be an annotated tag on a commit on main, and no "
+        "tag is chosen while one that is not exists: the owner must delete it (only the "
+        "owner can; git push origin :refs/tags/TAG), then re-run this run "
+        "(docs/manual/server.md, \"Tagging a release\").")
+
+
 def cmd_dirs(listing):
     """The ./cmd packages of the programs `release.sh --programs` lists: a
     program is built from cmd/<its name without ti->
@@ -103,16 +146,22 @@ def program_dirs(listing, root):
     return dirs
 
 
-def plan(before, after, package_dirs, cwd=None):
+def plan(before, after, package_dirs, cwd=None, main="refs/remotes/origin/main"):
     """decide() for the merge AFTER, reading the repository at cwd. BEFORE is
     only validated by the caller: the change is read from the last version
     tag, and with no version tag in AFTER's history nothing is read: AFTER is
-    tagged. An empty package_dirs is an error."""
+    tagged. An empty package_dirs is an error. Any version tag that is not an
+    annotated tag on a commit of main (the ref main, origin's main in the
+    workflow's checkout) raises StrayTag before anything is decided."""
 
     def git(*args):
         return subprocess.run(["git", *args], cwd=cwd, check=True,
                               capture_output=True, text=True).stdout
 
+    refs = git("for-each-ref", "--format=%(refname:strip=2) %(objecttype) %(*objecttype)",
+               "refs/tags/v*")
+    off_main = set(git("tag", "--list", "--no-merged", main, "v*").splitlines())
+    refuse_stray(stray_tags(refs, off_main))
     tags = git("tag", "--list", "v*").splitlines()
     head_tags = git("tag", "--list", "--points-at", after, "v*").splitlines()
     containing = git("tag", "--list", "--contains", after, "v*").splitlines()
@@ -140,7 +189,10 @@ def main(argv):
     packages = program_dirs(go_list, root)
     if not packages:
         sys.exit("next_tag: go list named no package of this repository")
-    result = plan(before, after, packages)
+    try:
+        result = plan(before, after, packages)
+    except StrayTag as e:
+        sys.exit(f"next_tag: {e}")
     if result:
         print(*result)
 

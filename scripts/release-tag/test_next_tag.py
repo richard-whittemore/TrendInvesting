@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from next_tag import cmd_dirs, decide, plan, program_dirs
+from next_tag import StrayTag, cmd_dirs, decide, plan, program_dirs
 
 PKGS = {"cmd/engine", "cmd/reporter", "internal/engine", "internal/buildinfo"}
 
@@ -107,7 +107,7 @@ class Plan(unittest.TestCase):
         sh(self.repo, "git", "tag", "-a", name, "-m", name, commit)
 
     def plan(self, before, after):
-        return plan(before, after, PKGS, cwd=self.repo)
+        return plan(before, after, PKGS, cwd=self.repo, main="refs/heads/main")
 
     def test_missed_program_merge_is_covered_by_the_next_merge(self):
         # A merge whose own run was cancelled, failed or never started is
@@ -145,7 +145,7 @@ class Plan(unittest.TestCase):
     def test_with_no_version_tag_and_no_release_package_it_is_an_error(self):
         docs = self.commit("docs/a.md")
         with self.assertRaises(ValueError):
-            plan(self.root, docs, set(), cwd=self.repo)
+            plan(self.root, docs, set(), cwd=self.repo, main="refs/heads/main")
 
     def test_with_no_version_tag_and_no_previous_commit_it_still_tags(self):
         self.assertEqual(self.plan("0" * 40, self.root), ("create", "v0.1.0"))
@@ -169,6 +169,56 @@ class Plan(unittest.TestCase):
         prog = self.commit("internal/engine/run.go")
         self.tag("v0.1.1", prog)
         self.assertEqual(self.plan(self.root, prog), ("existing", "v0.1.1"))
+
+    def assert_stray(self, tag, before, after):
+        with self.assertRaises(StrayTag) as caught:
+            self.plan(before, after)
+        message = str(caught.exception)
+        self.assertIn(tag, message)
+        self.assertIn("owner", message)
+
+    def test_version_tag_off_main_stops_the_run_naming_the_tag(self):
+        # A v9.0.0 on a branch commit would make every later tag v9.0.x: the
+        # run fails instead of using it, and the owner deletes it.
+        self.tag("v0.1.0", self.root)
+        sh(self.repo, "git", "checkout", "-q", "-b", "stray", self.root)
+        branch = self.commit("docs/branch.md")
+        self.tag("v9.0.0", branch)
+        sh(self.repo, "git", "checkout", "-q", "main")
+        prog = self.commit("internal/engine/run.go")
+        self.assert_stray("v9.0.0", self.root, prog)
+
+    def test_lightweight_version_tag_on_main_stops_the_run_naming_the_tag(self):
+        # A lightweight tag on a merge would read as "existing", which the
+        # release workflow refuses, and later docs merges would tag nothing.
+        self.tag("v0.1.0", self.root)
+        prog = self.commit("internal/engine/run.go")
+        sh(self.repo, "git", "tag", "v0.1.1", prog)
+        self.assert_stray("v0.1.1", self.root, prog)
+
+    def test_lightweight_version_tag_elsewhere_on_main_stops_the_run(self):
+        self.tag("v0.1.0", self.root)
+        sh(self.repo, "git", "tag", "v0.2.0", self.root)
+        prog = self.commit("internal/engine/run.go")
+        self.assert_stray("v0.2.0", self.root, prog)
+
+    def test_non_version_tags_off_main_or_lightweight_do_not_stop_the_run(self):
+        # Only vMAJOR.MINOR.PATCH tags steer the next tag; others are ignored.
+        self.tag("v0.1.0", self.root)
+        sh(self.repo, "git", "checkout", "-q", "-b", "side", self.root)
+        side = self.commit("docs/side.md")
+        sh(self.repo, "git", "tag", "v1.2.3-rc1", side)
+        sh(self.repo, "git", "tag", "-a", "v9", "-m", "v9", side)
+        sh(self.repo, "git", "checkout", "-q", "main")
+        prog = self.commit("internal/engine/run.go")
+        sh(self.repo, "git", "tag", "nightly", prog)
+        self.assertEqual(self.plan(self.root, prog), ("create", "v0.1.1"))
+
+    def test_main_that_cannot_be_read_is_an_error(self):
+        self.tag("v0.1.0", self.root)
+        prog = self.commit("internal/engine/run.go")
+        with self.assertRaises(subprocess.CalledProcessError):
+            plan(self.root, prog, PKGS, cwd=self.repo, main="refs/remotes/origin/main")
 
     def test_unreadable_commit_is_an_error_not_no_change(self):
         self.tag("v0.1.0", self.root)
