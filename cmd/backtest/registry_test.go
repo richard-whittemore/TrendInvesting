@@ -1525,22 +1525,7 @@ func TestAJournalALinkTakesOutOfEveryRegistryDirectoryIsRefusedBeforeTheRun(t *t
 	if err != nil {
 		t.Fatalf("resolve the test directory: %v", err)
 	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		t.Skipf("no directory outside the test directory to link to: %v", err)
-	}
-	target, err := os.MkdirTemp(cache, "ti-link-target-")
-	if err != nil {
-		t.Skipf("no directory outside the test directory to link to: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(target) })
-	if target, err = filepath.EvalSymlinks(target); err != nil {
-		t.Fatalf("resolve the link target: %v", err)
-	}
-	sep := string(filepath.Separator)
-	if strings.SplitN(strings.TrimPrefix(dir, sep), sep, 2)[0] == strings.SplitN(strings.TrimPrefix(target, sep), sep, 2)[0] {
-		t.Skipf("%s and %s share a directory below the file system root, so no link between them leaves every directory the registry is under", dir, target)
-	}
+	target := linkTargetSharingOnlyTheRoot(t, dir)
 	root := filepath.Join(dir, "runs")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatalf("make the registry root: %v", err)
@@ -1577,11 +1562,59 @@ func TestAJournalALinkTakesOutOfEveryRegistryDirectoryIsRefusedBeforeTheRun(t *t
 	}
 }
 
+// linkTargetSharingOnlyTheRoot makes a fresh directory, outside dir, whose
+// resolved path shares nothing with dir but the file system root, so a
+// symbolic link to it leads out of every directory a registry under dir is
+// under. Machine-wide temporary directories are tried before the user's
+// cache and home directories, so the user's own directories are written to
+// only when no shared one qualifies. Every directory made is removed when
+// the test ends, and one made but not chosen is removed at once. The test is
+// skipped, naming every candidate and why it failed, when none qualifies.
+func linkTargetSharingOnlyTheRoot(t *testing.T, dir string) string {
+	t.Helper()
+	sep := string(filepath.Separator)
+	top := func(path string) string {
+		return strings.SplitN(strings.TrimPrefix(path, sep), sep, 2)[0]
+	}
+	candidates := []string{"/var/tmp", "/tmp", "/dev/shm"}
+	if cache, err := os.UserCacheDir(); err == nil {
+		candidates = append(candidates, cache)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, home)
+	}
+	var rejected []string
+	for _, candidate := range candidates {
+		made, err := os.MkdirTemp(candidate, "ti-link-target-")
+		if err != nil {
+			rejected = append(rejected, fmt.Sprintf("%s: %v", candidate, err))
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(made)
+		if err != nil {
+			_ = os.RemoveAll(made)
+			t.Fatalf("resolve the link target %s: %v", made, err)
+		}
+		if top(resolved) == top(dir) {
+			_ = os.RemoveAll(made)
+			rejected = append(rejected, fmt.Sprintf("%s: resolves to %s, sharing /%s with %s", candidate, resolved, top(dir), dir))
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(made) })
+		return resolved
+	}
+	t.Skipf("no writable directory shares only the file system root with the test directory %s, so no link from it leaves every directory a registry there is under; tried %s", dir, strings.Join(rejected, "; "))
+	return ""
+}
+
 // TestAJournalDirectoryThatCannotBeExaminedIsRefusedBeforeTheRun: a journal
 // directory that exists but cannot be examined is neither assumed absent nor
-// assumed recordable — the registry check fails closed — and the command
-// refuses it before the run, so it leaves no entry and reports no run
-// (ADR 0012).
+// assumed recordable. checkAnchorable, the registry check, fails closed on it
+// by itself. Through the command the path is refused earlier, by its first
+// check that the journal path is free, which cannot examine the path either;
+// the registry check is therefore not reached there, and the command half
+// asserts only that the refusal comes before the run, leaving no journal, no
+// entry and no run reported (ADR 0012).
 func TestAJournalDirectoryThatCannotBeExaminedIsRefusedBeforeTheRun(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permissions differ on Windows")
@@ -1621,6 +1654,15 @@ func TestAJournalDirectoryThatCannotBeExaminedIsRefusedBeforeTheRun(t *testing.T
 	}, &log)
 	if err == nil {
 		t.Fatal("backtest() error = nil, want the journal directory it cannot examine refused")
+	}
+	if !strings.Contains(err.Error(), "check the journal path") {
+		t.Errorf("backtest() error = %v, want the journal path refused by the command's first check, that the path is free", err)
+	}
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatalf("unseal %s: %v", parent, err)
+	}
+	if _, statErr := os.Stat(journalPath); !os.IsNotExist(statErr) {
+		t.Errorf("the journal exists at %s (%v), want the invocation refused before the run", journalPath, statErr)
 	}
 	if runs := runsUnder(t, root, fixtureConfiguration(t)); len(runs) != 0 {
 		t.Errorf("the registry holds %d runs, want none", len(runs))
