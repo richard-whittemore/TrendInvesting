@@ -149,8 +149,8 @@ said "checksum mismatch for $GATEWAY_URL" || fail "the override mismatch is not 
 # release, never that ibapi does not import.
 # shellcheck source=/dev/null
 . "$here/twsapi-build.sh"
-want="{'major': 1051, 'minor': 1}"
-other="{'major': 1052, 'minor': 1}"
+want=1051.1
+other=1052.1
 pin=$TWSAPI_SHA256
 verdict() { local status=0; ibapi_build_verdict "$@" >"$work/out" 2>&1 || status=$?; return "$status"; }
 verdict "$want" "$want" "$pin" "$pin" || fail "the pinned build was refused: $(cat "$work/out")"
@@ -166,6 +166,27 @@ if ! { said "$other" && said "not the pinned release" && said "Bumping a pinned 
   fail "the override version refusal does not say the file served today is another release: $(cat "$work/out")"
 fi
 if said "does not import"; then fail "the override version refusal says ibapi does not import: $(cat "$work/out")"; fi
+
+# --- The version the rehearsal reads from the imported ibapi
+# (IBAPI_VERSION_PY, deploy/rehearsal/twsapi-build.sh) is MAJOR.MINOR whatever
+# order the release lists its keys in, and a release whose VERSION has other
+# keys is refused rather than guessed at.
+fake_ibapi() { # DIR BODY: an ibapi package whose VERSION is BODY
+  mkdir -p "$1/ibapi"
+  printf 'VERSION = %s\n' "$2" >"$1/ibapi/__init__.py"
+}
+read_version() { # DIR: the snippet, run against the fake package in DIR
+  python3 -c "import sys; sys.path.insert(0, sys.argv[1])
+$IBAPI_VERSION_PY" "$1"
+}
+fake_ibapi "$work/v1" '{"major": 1051, "minor": 1}'
+fake_ibapi "$work/v2" '{"minor": 1, "major": 1051}'
+fake_ibapi "$work/v3" '{"major": 1051, "minor": 1, "micro": 2}'
+fake_ibapi "$work/v4" '{"major": 1051}'
+test "$(read_version "$work/v1" 2>&1)" = "$want" || fail "the version is not normalised to MAJOR.MINOR: $(read_version "$work/v1" 2>&1)"
+test "$(read_version "$work/v2" 2>&1)" = "$want" || fail "the version depends on the order of the release's keys: $(read_version "$work/v2" 2>&1)"
+if read_version "$work/v3" >/dev/null 2>&1; then fail "a VERSION with an extra key was accepted"; fi
+if read_version "$work/v4" >/dev/null 2>&1; then fail "a VERSION missing a key was accepted"; fi
 
 # --- The production pins themselves are untouched by the tests' environment.
 grep -qx "GATEWAY_SHA256=$GATEWAY_SHA256" "$here/../versions.env" || fail "the Gateway pin changed"

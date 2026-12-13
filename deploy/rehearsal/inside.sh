@@ -245,10 +245,10 @@ assert g.__version__ == "5.29.5", g.__version__' || fail "ibapi does not import 
   # build is refused under its own name; with the installer override the
   # file is IBKR's of today, not the pinned one, and the check says so
   # (deploy/rehearsal/twsapi-build.sh).
-  imported=$("$venv/bin/python3" -I -c 'import ibapi; print(ibapi.VERSION)') || fail "could not read the imported ibapi's version"
   # shellcheck source=/dev/null
   . /root/deploy/rehearsal/twsapi-build.sh
-  verdict=$(ibapi_build_verdict "$imported" "{'major': 1051, 'minor': 1}" "$TWSAPI_SHA256" "$TI_REHEARSAL_INSTALLER_SHA256_TWSAPI") || fail "$verdict"
+  imported=$("$venv/bin/python3" -I -c "$IBAPI_VERSION_PY") || fail "could not read the imported ibapi's version"
+  verdict=$(ibapi_build_verdict "$imported" 1051.1 "$TWSAPI_SHA256" "$TI_REHEARSAL_INSTALLER_SHA256_TWSAPI") || fail "$verdict"
   echo "$verdict"
   grep -qx 'PROTOBUF_VERSION=5.29.5' "$record" || fail "the install record names no protobuf version"
   # The adapter's own start-up check, run in that environment against the
