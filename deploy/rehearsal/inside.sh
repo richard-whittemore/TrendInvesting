@@ -9,7 +9,7 @@ mode_of() { stat -c %a "$1"; }
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends systemd sudo >/dev/null
+apt-get install -y -qq --no-install-recommends systemd sudo curl ca-certificates >/dev/null
 
 # Work from a writable copy, as on the server, with the data step's built
 # file beside it as dist/ti-data.
@@ -26,6 +26,32 @@ test "${TI_REHEARSAL:-}" = 1 || fail "the rehearsal container does not set TI_RE
 # (TI_PROC_SWAPS, also honoured only where TI_REHEARSAL=1).
 printf 'Filename\tType\tSize\tUsed\tPriority\n' >/root/ti-no-swaps
 export TI_PROC_SWAPS=/root/ti-no-swaps
+
+# IBKR's Gateway and TWS API installers sit at moving addresses ("stable",
+# "latest"), so the pinned file may no longer be served. The rehearsal
+# downloads the file served today into the provisioner's cache, hashes it,
+# and passes that checksum in through the rehearsal-only settings, which
+# provision.sh honours only where TI_REHEARSAL=1; it logs both values
+# (docs/runbooks/lightsail-deployment.md, "Bumping a pinned version"). The
+# pins in versions.env are not changed, and every other download is still
+# verified against its pin.
+# shellcheck disable=SC1091
+. /root/deploy/versions.env
+cache=${TI_DOWNLOAD_CACHE:-/var/cache/trend-investing}
+install -d -m 0755 "$cache"
+# current_installer NAME URL PINNED FILE: downloads URL to FILE in the cache
+# and exports TI_REHEARSAL_INSTALLER_SHA256_<NAME> as its SHA-256.
+current_installer() {
+  local name=$1 url=$2 pinned=$3 file="$cache/$4" sha
+  curl -fsSL --retry 3 --output "$file.part" "$url" || fail "could not download $url"
+  mv "$file.part" "$file"
+  sha=$(sha256sum "$file" | cut -d' ' -f1)
+  export "TI_REHEARSAL_INSTALLER_SHA256_$name=$sha"
+  echo "REHEARSAL note: $url pinned $pinned, using $sha"
+  test "$sha" = "$pinned" || echo "REHEARSAL note: IBKR has replaced the $name installer since it was pinned; the version bump is the runbook's 'Bumping a pinned version'"
+}
+current_installer GATEWAY "$GATEWAY_URL" "$GATEWAY_SHA256" "ibgateway-${GATEWAY_BUILD}.sh"
+current_installer TWSAPI "$TWSAPI_URL" "$TWSAPI_SHA256" "tws-api-${TWSAPI_VERSION}-linux-x64.sh"
 passphrase="rehearsal passphrase $(head -c 9 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 with_pass() { TI_PASSPHRASE_FD=7 "$@" 7< <(yes "$passphrase"); }
 # A server provisioned before the secrets were encrypted: its secrets.env is
@@ -214,12 +240,24 @@ if test "${TI_REHEARSAL_SKIP_INSTALLER:-0}" = 1; then
 else
   # Imported for real, in the adapter's own environment and nowhere else.
   "$venv/bin/python3" -I -c 'import google.protobuf as g, ibapi, ibapi.client, ibapi.contract, ibapi.order, ibapi.wrapper
-assert g.__version__ == "5.29.5", g.__version__
-assert ibapi.VERSION == {"major": 1051, "minor": 1}, ibapi.VERSION' || fail "ibapi does not import in the adapter's environment"
+assert g.__version__ == "5.29.5", g.__version__' || fail "ibapi does not import in the adapter's environment"
+  # The imported release, checked apart from the import so a different
+  # build is refused under its own name; with the installer override the
+  # file is IBKR's of today, not the pinned one, and the check says so
+  # (deploy/rehearsal/twsapi-build.sh).
+  # shellcheck source=/dev/null
+  . /root/deploy/rehearsal/twsapi-build.sh
+  imported=$("$venv/bin/python3" -I -c "$IBAPI_VERSION_PY") || fail "could not read the imported ibapi's version"
+  verdict=$(ibapi_build_verdict "$imported" 1051.1 "$TWSAPI_SHA256" "$TI_REHEARSAL_INSTALLER_SHA256_TWSAPI") || fail "$verdict"
+  echo "$verdict"
   grep -qx 'PROTOBUF_VERSION=5.29.5' "$record" || fail "the install record names no protobuf version"
-  # The adapter's own start-up check, run in that environment against the record.
+  # The adapter's own start-up check, run in that environment against the
+  # record, with the TWS API installer's pin the checksum the rehearsal
+  # verified it against (the setting above).
+  pins=$(mktemp)
+  sed "s/^TWSAPI_SHA256=.*/TWSAPI_SHA256=$TI_REHEARSAL_INSTALLER_SHA256_TWSAPI/" /root/deploy/versions.env >"$pins"
   (cd /tmp && "$venv/bin/python3" -I -c 'import sys; sys.path.insert(0, "/"); from ibapi_pin import check_installed
-print(check_installed(sys.argv[1], sys.argv[2]))' "$record" /root/deploy/versions.env) || fail "the adapter's pin check refuses the installed ibapi"
+print(check_installed(sys.argv[1], sys.argv[2]))' "$record" "$pins") || fail "the adapter's pin check refuses the installed ibapi"
   cp "$record" "$record.good"
   err=$(mktemp)
 if /root/deploy-badpb/provision.sh twsapi >/dev/null 2>"$err"; then fail "a protobuf wheel that does not match its pin was accepted"; fi
