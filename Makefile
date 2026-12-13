@@ -84,7 +84,7 @@ deps:
 # so a Go change to an event the adapter reads fails here, not in LEAN.
 # The arm64 CI job, which does not run make check, runs this target itself,
 # so it depends on research-test too, rather than skip the research rule
-# cores on that job. `check`'s own explicit research-test prerequisite,
+# cores on that job. check-run's own explicit research-test prerequisite,
 # below, does not run it twice: make only remakes a phony target once per
 # invocation.
 # It also runs the IBKR adapter's suite (adapter/ibkr, ADR 0025), against a
@@ -175,8 +175,25 @@ mutation:
 mutation-test:
 	cd scripts/mutation && python3 -m unittest test_run
 
-# make check runs the momentum memory-budget test on its two-year fixture;
-# a plain adapter-test runs the fourteen-month one (adapter/marketdata/tests/
-# test_memory.py), which checks the same bound in about half the time.
-check: export TI_MOMENTUM_MEMORY_FULL = 1
-check: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test release-tag-test
+# The isolated temporary folder's runner's own tests (scripts/isolated-tmp).
+.PHONY: isolated-tmp-test
+isolated-tmp-test:
+	./scripts/isolated-tmp/test-isolated-tmp.sh
+
+# make check runs its checks (check-run) under a temporary folder of its own,
+# /tmp/ti.XXXXXX, removed when they end (scripts/isolated-tmp/run.sh), so
+# make check runs started at once in several worktrees share no temporary
+# file or lock (docs/development.md, "Local checks").
+.PHONY: check-run
+check:
+	./scripts/isolated-tmp/run.sh $(MAKE) check-run
+
+# The momentum memory-budget test (adapter/marketdata/tests/test_memory.py)
+# runs its two-year fixture under make check (TI_MOMENTUM_MEMORY_FULL=1, as
+# make check sets it, in check-run below), so a local run checks
+# the same bound CI does; a plain make adapter-test runs its fourteen-month
+# fixture in about half the time. Those tests are single-threaded Python
+# traced by tracemalloc, so their time grows with every other run sharing the
+# machine's cores.
+check-run: export TI_MOMENTUM_MEMORY_FULL = 1
+check-run: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test release-tag-test isolated-tmp-test

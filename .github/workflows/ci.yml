@@ -170,6 +170,9 @@ jobs:
           cache: true
 
       - name: Run quality gates
+        # The momentum memory-budget test on its two-year fixture (Makefile, check-run).
+        env:
+          TI_MOMENTUM_MEMORY_FULL: "1"
         run: make check
 
       - name: Add coverage to job summary

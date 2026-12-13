@@ -185,6 +185,30 @@ Run the same checks used by CI:
 make check
 ```
 
+`make check` runs its checks (`make check-run`) under a temporary folder of
+its own, `/tmp/ti.XXXXXX`, set as `TMPDIR` and removed when they end, pass or
+fail (`scripts/isolated-tmp/run.sh`). A TERM, HUP or INT sent to the wrapper
+is passed on to the command it started, the inner `make`, by that pid only
+(INT as TERM, since a command the wrapper starts in the background ignores
+INT; a signal that arrives before that command has started is held and passed
+on once it has), and the folder is removed only after that command has ended.
+What the inner `make` does with its own children on that signal is up to
+`make`: a test process below it that outlives it can be left running in a
+folder already removed. A folder that cannot be removed is reported on stderr
+and the run keeps the checks' own exit status. A KILL to the wrapper cannot
+be caught and leaves its folder behind. Runs started at once in several
+worktrees on one machine therefore share no temporary file or lock file: a
+test's Flex ledger, for one, takes the token lock on its folder's parent,
+which a ledger straight inside a shared temporary folder would make that
+shared folder. The folder's name stays short because `cmd/triage` makes a
+Unix socket inside it and a socket's path is bounded (104 bytes on macOS);
+a folder under the worktree is too long. A test keeps its own files and
+locks inside its own temporary folder, and starts no listener on a fixed
+port. Since each run's `TMPDIR` is new, `go test` reuses no cached result
+from an earlier `make check` for a package whose tests read the temporary
+folder (`t.TempDir`, `os.TempDir`): those packages' tests run again every
+time.
+
 To run a Turtle backtest and verify the journal it writes, see `docs/running-a-backtest.md` (retired with Turtle, ADR 0029).
 
 Three separate journal checks answer different questions:
@@ -332,9 +356,21 @@ session):
   `sudo -l` whether the gate's fixed rule allows exactly
   `pkill -KILL -U <that UID>`, runs it, and fails while `ps` still shows a
   live process of that UID's; a failure makes the gate unavailable, never
-  a passed check. No other source names `kill`, `pkill` or `killall` as a
-  command, and none passes `-1` beside one.
-- A test never reaches either for real, and signals nothing itself (it
+  a passed check.
+- `scripts/isolated-tmp/run.sh`, which runs `make check`'s checks, passes a
+  TERM, HUP or INT it receives to the one command it started, by that
+  command's exact pid (`kill -TERM "$child"`, refusing a pid of 1 or below),
+  and to nothing else: not to that command's own children, and, apart from
+  the few steps between the reap and the clearing of its record of the pid,
+  not to that pid once the command has been reaped, when the pid may belong
+  to another process (the window is narrowed, not closed; the exit status
+  survives it, since `wait` returns the remembered status). Its test signals only the wrapper it started itself,
+  by its exact pid, with a `sleep` as the command, and asks `ps` whether
+  that `sleep` still runs.
+- No other source names `kill`, `pkill` or `killall` as a command, and none
+  passes `-1` beside one.
+- A test never reaches either for real, and, apart from that one wrapper
+  test, signals nothing itself (it
   asks `ps` whether a process it started still runs): a stand-in `sudo` or
   `sandbox-exec` refuses (exit 97) any command line naming `kill`, `pkill`
   or `killall` anywhere in any argument, a `sh -c` payload included; a gate
