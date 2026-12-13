@@ -1,11 +1,15 @@
 """Tests for next_tag.py: whether a merge to main gets a release tag, and
 which (docs/manual/server.md, "Tagging a release")."""
 
+import contextlib
+import io
 import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
+import next_tag
 from next_tag import StrayTag, cmd_dirs, decide, plan, program_dirs
 
 PKGS = {"cmd/engine", "cmd/reporter", "internal/engine", "internal/buildinfo"}
@@ -74,14 +78,35 @@ class Decide(unittest.TestCase):
         self.assertEqual(run(["go.mod"], ["v0.1.0"], ["nightly"], ["nightly"]), ("create", "v0.1.1"))
 
 
+def clean_env():
+    """The environment without GIT_* variables. Git hooks and linked
+    worktrees set GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and others, and git
+    obeys them over cwd: an inherited one would make these tests commit, tag
+    and rewrite config in the real repository instead of the temporary one."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def sh(cwd, *args):
-    return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True,
+                          env=clean_env()).stdout.strip()
 
 
 class Plan(unittest.TestCase):
     """plan() against a real repository: what is diffed, and against what."""
 
     def setUp(self):
+        # A decoy repository named by GIT_DIR, as a git hook or linked
+        # worktree would set it: nothing below may write to it.
+        self.decoy = tempfile.TemporaryDirectory()
+        subprocess.run(["git", "init", "-q", "--bare", self.decoy.name], check=True,
+                       capture_output=True, env=clean_env())
+        self.decoy_config = self.read_decoy_config()
+        env = mock.patch.dict(os.environ, {"GIT_DIR": self.decoy.name,
+                                           "GIT_WORK_TREE": self.decoy.name,
+                                           "GIT_INDEX_FILE": os.path.join(self.decoy.name, "index")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.addCleanup(self.decoy.cleanup)
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = self.tmp.name
         sh(self.repo, "git", "init", "-q", "-b", "main")
@@ -93,6 +118,21 @@ class Plan(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def read_decoy_config(self):
+        with open(os.path.join(self.decoy.name, "config")) as f:
+            return f.read()
+
+    def test_a_set_git_dir_does_not_leak_into_the_repository_used(self):
+        self.tag("v0.1.0", self.root)
+        prog = self.commit("internal/engine/run.go")
+        self.assertEqual(self.plan(self.root, prog), ("create", "v0.1.1"))
+        decoy = clean_env() | {"GIT_DIR": self.decoy.name}
+        refs = subprocess.run(["git", "for-each-ref"], check=True, capture_output=True,
+                              text=True, env=decoy).stdout
+        self.assertEqual(refs, "")
+        self.assertEqual(self.read_decoy_config(), self.decoy_config)
+        self.assertFalse(os.path.exists(os.path.join(self.decoy.name, "index")))
 
     def commit(self, path):
         full = os.path.join(self.repo, path)
@@ -176,6 +216,10 @@ class Plan(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn(tag, message)
         self.assertIn("owner", message)
+        # The runbook and manual: re-run the newest failed run, which covers
+        # every merge since the last version tag; an older one would not.
+        self.assertIn("re-run the newest failed \"Release tag\" run", message)
+        self.assertNotIn("re-run this run", message)
 
     def test_version_tag_off_main_stops_the_run_naming_the_tag(self):
         # A v9.0.0 on a branch commit would make every later tag v9.0.x: the
@@ -224,6 +268,37 @@ class Plan(unittest.TestCase):
         self.tag("v0.1.0", self.root)
         with self.assertRaises(subprocess.CalledProcessError):
             self.plan(self.root, "f" * 40)
+
+
+class Main(unittest.TestCase):
+    """main(): a tool that fails prints its own error text and exits non-zero."""
+
+    def test_failed_command_prints_its_stderr_and_exits_non_zero(self):
+        failed = subprocess.CalledProcessError(
+            2, ["deploy/release.sh", "--programs"], output="", stderr="release.sh: boom\n")
+        err = io.StringIO()
+        with mock.patch.object(next_tag.subprocess, "run", side_effect=failed), \
+                contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            next_tag.main(["next_tag.py", "a" * 40, "b" * 40])
+        self.assertNotIn(caught.exception.code, (0, None))
+        message = str(caught.exception.code) + err.getvalue()
+        self.assertIn("release.sh: boom", message)
+        self.assertIn("deploy/release.sh --programs", message)
+
+    def test_failed_git_in_plan_prints_its_stderr_and_exits_non_zero(self):
+        failed = subprocess.CalledProcessError(
+            128, ["git", "tag", "--list"], output="", stderr="fatal: not a git repository\n")
+        listing = subprocess.CompletedProcess([], 0, "ti-engine engine\n", "")
+        err = io.StringIO()
+        with mock.patch.object(next_tag.subprocess, "run", return_value=listing), \
+                mock.patch.object(next_tag, "program_dirs", return_value={"cmd/engine"}), \
+                mock.patch.object(next_tag, "plan", side_effect=failed), \
+                contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as caught:
+            next_tag.main(["next_tag.py", "a" * 40, "b" * 40])
+        self.assertNotIn(caught.exception.code, (0, None))
+        message = str(caught.exception.code) + err.getvalue()
+        self.assertIn("fatal: not a git repository", message)
+        self.assertIn("git tag --list", message)
 
 
 class ProgramList(unittest.TestCase):

@@ -118,7 +118,8 @@ def refuse_stray(found):
     raise StrayTag(
         f"{names}. A release tag must be an annotated tag on a commit on main, and no "
         "tag is chosen while one that is not exists: the owner must delete it (only the "
-        "owner can; git push origin :refs/tags/TAG), then re-run this run "
+        "owner can; git push origin :refs/tags/TAG), then re-run the newest failed "
+        "\"Release tag\" run, which covers every merge since the last version tag "
         "(docs/manual/server.md, \"Tagging a release\").")
 
 
@@ -152,11 +153,19 @@ def plan(before, after, package_dirs, cwd=None, main="refs/remotes/origin/main")
     tag, and with no version tag in AFTER's history nothing is read: AFTER is
     tagged. An empty package_dirs is an error. Any version tag that is not an
     annotated tag on a commit of main (the ref main, origin's main in the
-    workflow's checkout) raises StrayTag before anything is decided."""
+    workflow's checkout) raises StrayTag before anything is decided.
+
+    With cwd given, git runs without the caller's GIT_* variables: git obeys
+    GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE and the like over the directory it
+    runs in, so one set by a git hook or a linked worktree would make it read
+    another repository than the one named."""
+    env = None
+    if cwd is not None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 
     def git(*args):
         return subprocess.run(["git", *args], cwd=cwd, check=True,
-                              capture_output=True, text=True).stdout
+                              capture_output=True, text=True, env=env).stdout
 
     refs = git("for-each-ref", "--format=%(refname:strip=2) %(objecttype) %(*objecttype)",
                "refs/tags/v*")
@@ -177,7 +186,23 @@ def plan(before, after, package_dirs, cwd=None, main="refs/remotes/origin/main")
     return decide(changed, tags, head_tags, containing, package_dirs)
 
 
+def failure(e):
+    """The message for a command that failed: the command and the tool's own
+    error text, which capture_output would otherwise keep out of the run's
+    log."""
+    cmd = " ".join(e.cmd) if isinstance(e.cmd, (list, tuple)) else str(e.cmd)
+    detail = (e.stderr or "").strip()
+    return f"next_tag: {cmd} failed (exit {e.returncode})" + (f": {detail}" if detail else "")
+
+
 def main(argv):
+    try:
+        run(argv)
+    except subprocess.CalledProcessError as e:
+        sys.exit(failure(e))
+
+
+def run(argv):
     if len(argv) != 3 or not all(re.fullmatch(r"[0-9a-f]{40}", a) for a in argv[1:]):
         sys.exit("usage: next_tag.py BEFORE AFTER (full commit hashes)")
     before, after = argv[1], argv[2]
