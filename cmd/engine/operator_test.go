@@ -1311,7 +1311,7 @@ func TestARefusalThatStopsTheRunReachesTheAdapterFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
-	exchange, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	exchange, cancel := context.WithTimeout(t.Context(), testWaitBound(t))
 	defer cancel()
 
 	if _, err := client.Decide(exchange, adapterInput(t, "adapter:1", 1, hash)); err != nil {
@@ -1425,7 +1425,7 @@ func TestACauseRecordedAfterItsReplyStillStopsTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = client.Close() }()
-	exchange, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	exchange, cancel := context.WithTimeout(t.Context(), testWaitBound(t))
 	defer cancel()
 
 	var protocolErr *transport.ProtocolError

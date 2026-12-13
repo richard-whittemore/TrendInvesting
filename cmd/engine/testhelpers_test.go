@@ -313,30 +313,31 @@ func assertWithheldBoostTarget(t *testing.T, in event.Envelope, at time.Time) {
 	}
 }
 
-// Bounds for waitBound: the wait without a test deadline, the most it
-// leaves before one, and the least it ever waits.
+// Bounds for waitBound: the most it ever waits, and the least.
 const (
-	noDeadlineWaitBound = 10 * time.Minute
-	maxDeadlineMargin   = 30 * time.Second
-	minWaitBound        = time.Second
+	maxWaitBound = 2 * time.Minute
+	minWaitBound = time.Second
 )
 
 // waitBound returns how long a test helper may wait for something a correct
 // run is certain to do: the time left before the test's deadline, less a
-// tenth of it (at most maxDeadlineMargin) so the helper's own failure is
-// still reported before the test binary is killed, or noDeadlineWaitBound
-// when the test has no deadline. It never returns less than minWaitBound.
+// tenth of it so the helper's own failure is reported before the test binary
+// is killed, and never more than maxWaitBound. A test with no deadline waits
+// maxWaitBound.
 //
 // A short fixed bound once failed correct runs that were merely slow under
 // CPU contention (go test -race with several suites at once); the bound
-// exists only to turn a genuine hang into a failure, so it must never be
-// shorter than the test itself allows.
+// exists only to turn a genuine hang into a prompt failure, so it is
+// generous but capped: the deadline is the whole test binary's, and waiting
+// out most of it would starve every later test. Below minWaitBound the
+// bound deliberately overruns the deadline, and the binary's own timeout
+// then reports the hang.
 func waitBound(deadline time.Time, hasDeadline bool, now time.Time) time.Duration {
 	if !hasDeadline {
-		return noDeadlineWaitBound
+		return maxWaitBound
 	}
 	remaining := deadline.Sub(now)
-	bound := remaining - min(remaining/10, maxDeadlineMargin)
+	bound := min(remaining-remaining/10, maxWaitBound)
 	return max(bound, minWaitBound)
 }
 

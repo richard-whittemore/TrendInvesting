@@ -13,18 +13,35 @@ import (
 func TestWaitBoundFollowsTheTestDeadline(t *testing.T) {
 	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 
-	if got := waitBound(now.Add(10*time.Minute), true, now); got < 9*time.Minute || got >= 10*time.Minute {
-		t.Errorf("with 10 minutes to the deadline the bound is %v; want at least 9 minutes and short of the deadline", got)
+	// A deadline within the ceiling is followed, less a tenth of what is left.
+	if got, want := waitBound(now.Add(time.Minute), true, now), 54*time.Second; got != want {
+		t.Errorf("with 1 minute to the deadline the bound is %v; want %v", got, want)
 	}
-	if got := waitBound(time.Time{}, false, now); got < 5*time.Minute {
-		t.Errorf("with no test deadline the bound is %v; want a generous bound of at least 5 minutes", got)
+	// A far deadline (the whole binary's) is capped so a genuine hang fails
+	// in minutes, not after nearly all the remaining run.
+	if got, want := waitBound(now.Add(10*time.Minute), true, now), 2*time.Minute; got != want {
+		t.Errorf("with 10 minutes to the deadline the bound is %v; want the %v ceiling", got, want)
 	}
+	if got, want := waitBound(now.Add(60*time.Minute), true, now), 2*time.Minute; got != want {
+		t.Errorf("with 60 minutes to the deadline the bound is %v; want the %v ceiling", got, want)
+	}
+	if got, want := waitBound(time.Time{}, false, now), 2*time.Minute; got != want {
+		t.Errorf("with no test deadline the bound is %v; want the %v ceiling", got, want)
+	}
+	// With the ceiling at two minutes, the 30 second margin cap can never
+	// bind: a tenth of any deadline short of 5 minutes is under it, and a
+	// longer one is already clamped to the ceiling.
 	// A deadline nearly spent still leaves a positive wait, short of it.
 	if got := waitBound(now.Add(2*time.Second), true, now); got <= 0 || got >= 2*time.Second {
 		t.Errorf("with 2 seconds to the deadline the bound is %v; want a positive wait short of the deadline", got)
 	}
-	if got := waitBound(now.Add(-time.Second), true, now); got <= 0 {
-		t.Errorf("with the deadline already passed the bound is %v; want a positive wait so the helper still fails rather than hangs", got)
+	// Below the floor the bound deliberately overruns the deadline: the
+	// binary's own timeout then reports the hang.
+	if got, want := waitBound(now.Add(500*time.Millisecond), true, now), time.Second; got != want {
+		t.Errorf("with 500ms to the deadline the bound is %v; want the %v floor", got, want)
+	}
+	if got, want := waitBound(now.Add(-time.Second), true, now), time.Second; got != want {
+		t.Errorf("with the deadline already passed the bound is %v; want the %v floor so the helper still fails rather than hangs", got, want)
 	}
 }
 
@@ -36,7 +53,7 @@ func TestAwaitStartAcceptsASlowStart(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		close(ready)
 	}()
-	outcome, err := awaitStart(ready, make(chan error), nil)
+	outcome, err := awaitStart(ready, make(chan error), time.After(10*time.Second))
 	if outcome != startReady || err != nil {
 		t.Fatalf("awaitStart = %v, %v; want ready with no error", outcome, err)
 	}
@@ -49,7 +66,7 @@ func TestAwaitStartReportsAnEarlyExitAtOnce(t *testing.T) {
 	exited := make(chan error, 1)
 	want := errors.New("listen: address already in use")
 	exited <- want
-	outcome, err := awaitStart(make(chan struct{}), exited, nil)
+	outcome, err := awaitStart(make(chan struct{}), exited, time.After(10*time.Second))
 	if outcome != startExited || !errors.Is(err, want) {
 		t.Fatalf("awaitStart = %v, %v; want exited with %v", outcome, err, want)
 	}
