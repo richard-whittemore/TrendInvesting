@@ -61,6 +61,57 @@ class EngineLogTests(unittest.TestCase):
         fills = journalled_reports(str(TESTDATA / "engine_log.jsonl")).fills
         self.assertEqual({i.payload["fill_id"] for i in log.inputs if i.event_type == "execution.fill"}, set(fills))
 
+    def release_groups(self, releases=True):
+        """A close releasing a sell, a refused buy and an uncommitted release; with releases False, the inputs alone."""
+        sell = {"client_order_id": "c-sell", "side": "sell", "quantity": 20, "send": True}
+        unsent = {"client_order_id": "c-shadow", "side": "sell", "quantity": 5, "send": False}
+        late = {"client_order_id": "c-late", "side": "sell", "quantity": 7, "send": True}
+        close = [("input", "market.session.closed", 1, {"period_end": "x"})]
+        fill = [("input", "execution.fill", 5, fill_payload("e.1.01"))]
+        if releases:
+            close += [("decision", "risk.order.released", 3, sell),
+                      ("decision", "risk.order.refused", 3, {"client_order_id": "c-buy"}),
+                      ("decision", "risk.order.released", 3, unsent)]
+            fill += [("decision", "risk.order.released", 3, late)]
+        return (log_group(1, close), log_group(1 + len(close), fill, committed=False)), sell, unsent
+
+    def test_the_engines_released_orders_are_kept_with_the_sequence_of_the_input_that_released_them(self):
+        groups, sell, unsent = self.release_groups()
+        self.write(*groups)
+        log = read_engine_log(str(self.path))
+        # A refused order is not a release, and an uncommitted group releases nothing.
+        self.assertEqual(log.released, ((1, sell), (1, unsent)))
+        self.assertEqual([(r.sequence, r.payload) for r in log.released], [(1, sell), (1, unsent)])
+
+    def test_releases_leave_every_other_reading_unchanged(self):
+        # The loop and delivery read the inputs, identity and next sequence:
+        # the same log with and without its decisions reads the same.
+        groups, _, _ = self.release_groups()
+        self.write(*groups)
+        with_releases = read_engine_log(str(self.path))
+        self.write(*self.release_groups(releases=False)[0])
+        without = read_engine_log(str(self.path))
+        self.assertEqual(without.released, ())
+        self.assertEqual([(i.id, i.event_type, i.schema_version, i.payload) for i in with_releases.inputs],
+                         [(i.id, i.event_type, i.schema_version, i.payload) for i in without.inputs])
+        self.assertEqual((with_releases.configuration_hash, with_releases.strategy_version),
+                         (without.configuration_hash, without.strategy_version))
+
+    def test_the_loops_cached_reader_gives_the_releases_as_read(self):
+        import loop
+        groups, sell, unsent = self.release_groups()
+        self.write(*groups)
+        cached = loop._StatCachedLog(str(self.path))
+        self.assertEqual(cached().released, ((1, sell), (1, unsent)))
+        self.assertEqual(cached(), read_engine_log(str(self.path)))
+
+    def test_delivery_reads_the_committed_inputs_as_before(self):
+        import delivery
+        groups, _, _ = self.release_groups()
+        self.write(*groups)
+        self.assertIs(delivery.read_engine_log, read_engine_log)
+        self.assertEqual([i.id for i in read_engine_log(str(self.path)).inputs], ["e:1"])
+
     def test_an_unreadable_log_is_refused_never_read_as_empty(self):
         with self.assertRaises(ResolveRefused):
             read_engine_log(str(self.path))
