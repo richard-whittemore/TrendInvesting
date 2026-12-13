@@ -767,6 +767,40 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
                  fill_input(9, SOLD, "AAA", 8, 100.0, 1.0, "2030-01-07T15:01:00Z")]
         self.check_with([submitted] + fills, quantity=10, inputs=base)
 
+    def test_lifecycle_reports_that_differ_bound_the_sell_by_the_smaller(self):
+        # Hold 50, sell: one report gives 30 shares, another 20. The bound is
+        # 20 whichever is journalled first (fail closed): fills of 12 + 8
+        # pass, a further 5 (25 in all, still under 30 and the holding) is
+        # refused.
+        base = self.inputs()[:6]
+        for first, second in ((30, 20), (20, 30)):
+            reports = [lifecycle_input(7, SOLD, "AAA", "submitted", "2030-01-07T14:31:00Z", quantity=first),
+                       lifecycle_input(8, SOLD, "AAA", "submitted", "2030-01-07T14:32:00Z", quantity=second)]
+            fills = [fill_input(9, SOLD, "AAA", 12, 100.0, 1.0, "2030-01-07T15:00:00Z"),
+                     fill_input(10, SOLD, "AAA", 8, 100.0, 1.0, "2030-01-07T15:01:00Z")]
+            more = fill_input(11, SOLD, "AAA", 5, 100.0, 1.0, "2030-01-07T15:02:00Z")
+            with self.subTest(first=first, second=second):
+                self.check_with(reports + fills, quantity=10, inputs=base)
+                with self.assertRaises(LimitRefused) as refused:
+                    self.check_with(reports + fills + [more], quantity=10, inputs=base)
+                self.assertEqual(refused.exception.limit, "sell-fills")
+                self.assertIn("past its lifecycle report's quantity", str(refused.exception))
+
+    def test_an_unreadable_lifecycle_report_bounds_the_sell_at_zero(self):
+        # One report gives 20 shares, another's quantity cannot be read: the
+        # order's quantity is not known, so its bound is zero (fail closed)
+        # and even a fill of 1 share is refused, whichever report comes first.
+        base = self.inputs()[:6]
+        fill = fill_input(9, SOLD, "AAA", 1, 100.0, 1.0, "2030-01-07T15:00:00Z")
+        for first, second in ((20, "twenty"), ("twenty", 20)):
+            reports = [lifecycle_input(7, SOLD, "AAA", "submitted", "2030-01-07T14:31:00Z", quantity=first),
+                       lifecycle_input(8, SOLD, "AAA", "submitted", "2030-01-07T14:32:00Z", quantity=second)]
+            with self.subTest(first=first):
+                with self.assertRaises(LimitRefused) as refused:
+                    self.check_with(reports + [fill], quantity=10, inputs=base)
+                self.assertEqual(refused.exception.limit, "sell-fills")
+                self.assertIn("past its lifecycle report's quantity", str(refused.exception))
+
     def test_a_fractional_sells_lifecycle_quantity_is_read_at_its_scale(self):
         # 20.5 shares at scale 10000 bound fills of 20.5 shares at the same scale.
         base = [snapshot_input(1, DECIDED, net=10000.0, positions=[("AAA", 500000)], total=5000.0, scale=10000)]

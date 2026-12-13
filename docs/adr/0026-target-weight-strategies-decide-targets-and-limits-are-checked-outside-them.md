@@ -2067,7 +2067,8 @@ are the supervisor's build choices within it.
    mark of the refusal, so a sell fill the engine would refuse (a fill ID
    reused for another execution, a fill past the snapshot's holding, a fill
    past its order's quantity as the order's `execution.order.lifecycle`
-   reports journalled through the trigger give it, on an ended order, of
+   reports journalled through the trigger give it (the smallest where they
+   differ, zero once any one cannot be read), on an ended order, of
    another account or scale, or unreadable) refuses the buys
    `adapter-limit:sell-fills` rather than be guessed at. The remaining gap:
    a sell filled straight from PendingSubmit has no lifecycle report (IBKR's

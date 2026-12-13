@@ -281,10 +281,11 @@ less commission; under `settled-cash` it is the snapshot's settled cash
 alone, since unsettled proceeds count for nothing, as in the engine. A sell
 fill the engine would refuse (its fill ID reused for a different execution,
 more shares sold than the snapshot held, more shares sold than the sell
-order's own quantity as its order-status reports record it, a fill on an
-order already ended by a cancellation, a rejection or a retirement, another
-account, or one that cannot be read) cannot be told from the
-engine's log, so the buys are refused (`sell-fills`) rather than guess.
+order's own quantity as its order-status reports record it — the smallest
+where they differ, and none at all once any one of them cannot be read —
+a fill on an order already ended by a cancellation, a rejection or a
+retirement, another account, or one that cannot be read) cannot be told
+from the engine's log, so the buys are refused (`sell-fills`) rather than guess.
 One gap remains: a sell that fills at once, before IBKR reports it as
 submitted, has no order-status report, so the adapter bounds its fills by
 the snapshot's holding only. An extra fill that only shrinks a holding

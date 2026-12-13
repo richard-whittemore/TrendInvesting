@@ -384,9 +384,11 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through):
     closed).
 
     A sell's fills after the snapshot are bounded by its order's quantity as
-    its lifecycle reports journalled through the trigger give it (ADR 0022):
-    a fill taking the order past it raises LimitRefused(SELL_FILLS), as the
-    engine refuses a fill past its order's shares (event.OrderReports.Fill).
+    its lifecycle reports journalled through the trigger give it (ADR 0022),
+    the smallest where they differ and zero once any one cannot be read
+    (fail closed): a fill taking the order past it raises
+    LimitRefused(SELL_FILLS), as the engine refuses a fill past its order's
+    shares (event.OrderReports.Fill).
     The remaining gap: a sell filled straight from PendingSubmit has no
     lifecycle report (orders.STATUS_LIFECYCLE maps Filled to no status), so
     its fills are bounded by the snapshot's holding only; an over-fill that
@@ -471,8 +473,9 @@ def _lifecycle_quantities(inputs, through):
     """Each order's quantity in shares as its lifecycle reports journalled through the trigger give it.
 
     The adapter journals an order's quantity on every lifecycle report
-    (ADR 0022); where two reports differ, or one cannot be read, the order's
-    bound is the smallest readable one, or zero when none is (fail closed).
+    (ADR 0022); where two reports differ, the order's bound is the smallest,
+    and once any one of them cannot be read it is zero, however many others
+    can (fail closed): the order's quantity is then not known.
     """
     quantities = {}
     for item in inputs:
