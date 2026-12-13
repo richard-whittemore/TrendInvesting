@@ -2118,10 +2118,16 @@ are the supervisor's build choices within it.
    `relay.py retire` (supervisor's decision of 2026-12-13). An order that
    passes that test goes through this check unchanged. An order this check
    has already refused keeps the order of checks it was refused under: with
-   a refusal recorded for it and its input, the check runs first again, so a
+   this check's refusal of it recorded for its input (an order refusal naming
+   `adapter-limit:<limit>`), the check runs first again, so a
    restart after its session, or on a later day, stops at the same order and
    pages again until the owner retires it, never retiring it as session over
-   and losing the limit named in the refusal (fail closed).
+   and losing the limit named in the refusal (fail closed). Any other
+   recorded refusal (one by the session test's own step or the sender, a
+   refusal of another order or input, or a configuration this check could
+   not use, where the file is at fault and not the order) keeps the session
+   test first. A refusal record the adapter cannot read stops every start
+   and is never replaced by a new refusal (fail closed).
 5. **Deploy order.** The units and the code go together, in one install of
    the matching program (an adapter build without the check refuses the
    unknown `--engine-config` argument and does not start). The adapters are

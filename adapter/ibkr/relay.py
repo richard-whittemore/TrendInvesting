@@ -210,6 +210,10 @@ RESEND = "resend:"
 # writes, so a hand edit the interpreter's date reader happens to take (the
 # basic or week-date forms) is refused, not honoured (fail closed, AGENTS.md).
 RESEND_SHAPE = re.compile(r"resend:[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# The start of every refusal reason the adapter's hard-limit check writes,
+# as "adapter-limit:<limit>: <detail>" (ADR 0026 point 3; limits.py, which
+# imports this module, so the prefix is named here).
+LIMIT_REFUSAL_PREFIX = "adapter-limit:"
 # The trading session's calendar: a session's date is its New York date.
 SESSION_ZONE = ZoneInfo("America/New_York")
 # How long close waits, by default, for the step in flight (seconds).
@@ -1452,19 +1456,24 @@ class Relay:
             # weekend or on a holiday) is retired session over and the relay
             # goes on, never stopped by the limit check, which dates that
             # report by its receipt (ADR 0026, release-dating note of
-            # 2026-12-11). An order with a refusal already recorded for it
-            # and this input (an adapter-limit refusal among them) skips
-            # that first test: the limit check runs first again, so a
-            # restart after its session stops at the same order and pages
-            # again until the owner retires it, never retiring it session
-            # over and losing the limit it was refused under (fail closed,
-            # AGENTS.md; docs/manual/operator.md, "Retiring an order the
-            # adapter can never send"). The limit check still runs before
-            # every mark, and the sender's check after it, the last before
-            # the hand-over.
+            # 2026-12-11). Only an order the limit check itself has already
+            # refused, for this input, skips that first test: the limit
+            # check runs first again, so a restart after its session stops
+            # at the same order and pages again until the owner retires it,
+            # never retiring it session over and losing the limit it was
+            # refused under (ADR 0026, note of 2026-12-12, item 4;
+            # docs/manual/operator.md, "Retiring an order the adapter can
+            # never send"). Any other recorded refusal keeps the session
+            # test first. The record is
+            # read before the refusal handler below, so one that cannot be
+            # read stops every start and is never replaced (fail closed,
+            # AGENTS.md). The limit check still runs before every mark, and
+            # the sender's check after it, the last before the hand-over.
+            reported = _reported_order(envelope) is not None
+            limit_refused = reported and _limit_refusal_recorded(self._pending, cid, envelope.get("id"))
             try:
                 request = None
-                if _reported_order(envelope) is not None and not _refusal_recorded(self._pending, cid, envelope.get("id")):
+                if reported and not limit_refused:
                     request = self._to_request(order, _order_session(envelope, self._released_session))
                     self._sender.check(request)
                 if self._limit_check is not UNCHECKED:
@@ -1527,10 +1536,18 @@ class Relay:
         raise AssertionError("unreachable")
 
 
-def _refusal_recorded(pending, client_order_id, input_id):
-    """Whether the pending record holds a refusal of this order of this input (read strictly, as refusal is)."""
+def _limit_refusal_recorded(pending, client_order_id, input_id):
+    """Whether the pending record holds the hard-limit check's refusal of this order of this input (read strictly, as refusal is).
+
+    The check's refusal of an order is an unsendable one whose reason
+    begins LIMIT_REFUSAL_PREFIX (ADR 0026 point 3). A configuration the
+    check could not use carries that prefix too but is not unsendable: the
+    file is at fault, never the order, so it does not count.
+    """
     refusal = pending.refusal()
-    return refusal is not None and refusal["client_order_id"] == client_order_id and refusal["input_id"] == input_id
+    return (refusal is not None and refusal["client_order_id"] == client_order_id
+            and refusal["input_id"] == input_id and refusal["unsendable"]
+            and refusal["reason"].startswith(LIMIT_REFUSAL_PREFIX))
 
 
 def resend_date(mark):
