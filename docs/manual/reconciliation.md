@@ -429,7 +429,76 @@ one cash movement (`account.cash-movement`, version 2) in the account's
 the date, the currency, IBKR's transaction ID, and the account's equity
 before it. A posting whose type the reader does not know is counted in the
 status file (`unknown_types`) and named in its log, never dropped without a
-word. Dividends and withholding tax are read but not written.
+word. Dividends and withholding tax are written only with the dividends
+switch on (below, "The dividends file"); with it off, as on the server
+today, they are read but not written.
+
+**The dividends file (built 2026-12-12, switched off).** Run with
+`--dividends`, the reader also writes each dividend, payment in lieu of a
+dividend and withholding-tax row to a file of its own,
+`/var/lib/trend-investing/flex/<instance>/dividends.jsonl`, beside the costs
+ledger, never in it (ADR 0019, amended 2026-12-12). Each row is one record
+of the reader's own (`ibkr-flex.dividend`, version 1; not yet an engine
+event, the engine upgrade that reads the file turns the records into ADR
+0024's dividends): the symbol IBKR names, the amount as IBKR states it (a
+withholding is negative), the date, the currency, IBKR's transaction ID, and
+`posting`, which says whether the row is the dividend or the tax withheld
+from it. A dividend and its withholding are two records, and the records of
+a day add up exactly to the cash the dividends moved. A dividend on a stock
+the account does not hold is recorded all the same, and the unit's log
+names its symbol (every record written is named there, with its symbol).
+Some rules are the costs ledger's: a row already recorded is never written
+again, so reading the same statement twice adds nothing; a row IBKR later
+states differently is recorded again as a numbered restatement
+(`ibkr-flex:<ID>:restated:1`, then `:restated:2`), never changed, and the
+latest value counts; a restatement to zero is a reversal, so the dividend
+then counts as nothing, and a reversal IBKR posts as a row of its own is one
+more record that nets the first to zero. A row dated before the New York day
+you approved the first run is not written.
+
+The dividends file keeps **its own period**, as the costs ledger does
+(`dividends.jsonl.coverage.json`), so it never has a hole. Its first reading
+must reach back to the day you approved the first run, even when the switch
+is turned on months later: the saved query covers only the last 30 days, so
+that first reading is refused as a **coverage gap** (status
+`coverage-gap`), nothing written, until you read once with a custom period
+from the approval day (the same steps as for the ledgers, in the table
+under "What to do when it goes wrong"). The same refusal follows if the
+dividends were set aside for longer than the statement's window.
+
+**A dividend row with no symbol** is refused: a dividend always names its
+stock, so its missing symbol means the saved query does not export the
+**Symbol** field. The dividends are set aside (status `set-aside`, the unit
+fails), nothing is written and their period does not move on, so once you
+add the field the next reading records every dividend still in the
+statement's window.
+
+**A withholding row with no symbol** (IBKR's tax withheld on broker interest,
+for example, names no stock) cannot be credited to any stock. It is not written,
+and it does not stop the other rows: the status lists its transaction ID
+under `unattributed` and the unit's log names it, on every reading while it
+is in the statement. Its cash stays a difference the engine cannot explain,
+which is what it is: look it up in IBKR's statement by that ID. It leaves
+the list by itself once it leaves the statement's 30 days.
+
+The dividends are their own step, after the costs and before the cash
+status, with their own status file (`dividends.jsonl.status.json`: "read"
+with `dividends_written`, the `symbols` written, the `period` and
+`covered_to`, and any `unattributed`; or "set-aside" or "coverage-gap" with
+the reason): a damaged dividends file, or no statement read at all, sets
+aside the dividends alone, and the unit fails so you see it, but every
+transfer and cost is still recorded.
+
+**Why it is switched off.** The engine installed on the server does not
+read the dividends file, so until an engine that does is installed (by hand,
+with its own fresh run), recording them changes nothing it decides: a
+dividend is still a cash difference it cannot explain (the table under
+"What to do when it goes wrong"). The switch stays off on the server until
+then, and with it off the reader writes exactly what it wrote before,
+byte for byte, in every file the engine reads. Turning it on is checking
+that the saved query's Cash Transactions section exports **Symbol** ("What
+you set up once", step 1), then adding `--dividends` to the `ti-flex@`
+unit's command, after that engine is in.
 
 **The costs ledger.** Each commission, fee and broker-interest posting not
 already recorded becomes one cost (`account.cost`, version 1) in
@@ -963,7 +1032,8 @@ developer.
 1. Create the Flex query: **Performance & Reports → Flex Queries → Activity
    Flex Query → +**. Give it a name, tick the **Cash Transactions** section
    and, inside it, select all fields (or at least Account ID, Currency, Type,
-   Date/Time, Amount, Transaction ID, Level of Detail). Set **Format** to
+   Date/Time, Amount, Transaction ID, Level of Detail, Symbol: the dividends
+   reader refuses a dividend with no symbol). Set **Format** to
    XML, **Period** to *Last 30 Calendar Days*, and leave the date
    format (`yyyyMMdd`), the time format (`HHmmss`) and the date/time
    separator (`;`) at their defaults: the reader refuses any other. Save it
@@ -1134,6 +1204,7 @@ reading has checked everything, so a stopped reading leaves it as it was.
 | A ledger record has a `note` that a later (or earlier) transfer in the same interval was written first; the status file's `out_of_order` is above 0 | Information only: the transfer reached IBKR's report a day late. It is written, with the right figure; the record written before it keeps an `equity_before` that leaves this transfer out, and is not rewritten | Nothing; keep it in mind when reading that record's `equity_before` |
 | The reader's log says "transfer N is dated by day alone on the first run's approval day" | Information only: the approval came before that day's close, so it is written as after the approval (above, "The first book"); counted in `date_only_on_approval_day` | Check the transfer was made after you read the book in IBKR; if it was before, tell the developer |
 | `ti-flex@<instance>` failed; the cash status file says `"state": "read"` but the costs status file (`costs.jsonl.status.json`) says `"set-aside"` or `"coverage-gap"`: **cost N is stated as … which is not a cost this reader can write**, **the costs status cannot be written** (in the unit's log), **the costs ledger ... line N is not a cost as this reader writes it** (or is not UTF-8 text, or does not end with a whole line), or the first costs reading **starts after the first run's approval day** | The costs alone are set aside: the deposits and withdrawals are still written and the cash status is "read", so the cash checks are unaffected. No new cost is written; the daily summary's costs line says "costs incomplete" | A cost restated to an amount that is not a number: check it in IBKR's activity statement. (A restatement, including one to zero, sets nothing aside; it is recorded, said in the unit's log and counted in the daily costs text.) A costs status that cannot be written: check the folder `/var/lib/trend-investing/flex/<instance>/` is writable by the unit and that `costs.jsonl.status.json` is a file, then `sudo systemctl start ti-flex@<instance>`. A damaged line: put it back from a backup or the server's snapshot; never edit the ledger by hand. A first reading that does not reach back: set the Flex query's period to a custom range from the approval day, `sudo systemctl start ti-flex@<instance>`, then set it back, as for the cash coverage gap above |
+| `ti-flex@<instance>` failed, run with `--dividends` (off on the server today); the dividends status file (`dividends.jsonl.status.json`) says `"set-aside"` or `"coverage-gap"`: **dividend or withholding-tax N is stated as … which is not a dividend this reader can write**, **dividend N names no symbol**, **the dividends file ... line N is not a dividend as this reader writes it**, **no statement was read for the dividends**, or the first dividends reading **starts after the first run's approval day** | The dividends alone are set aside: the deposits, withdrawals and costs are still written. No dividend is written, and the dividends file's period does not move on | A row IBKR restates to one that cannot be written (no symbol, or an amount that is not a number): if it is restated to no symbol, first check that the saved query still exports **Symbol** in its Cash Transactions fields ("What you set up once", step 1), the likeliest cause; if it did not, add it back and run `sudo systemctl start ti-flex@<instance>`. Otherwise check the transaction in IBKR's activity statement by its ID; the dividends stay set aside while that row is in the statement's 30 days, so tell the developer. A dividend with no symbol: add **Symbol** to the saved query's Cash Transactions fields ("What you set up once", step 1), then `sudo systemctl start ti-flex@<instance>`; the dividends still in the window are recorded. If **Symbol** is already exported in the query and the dividend still names no symbol, tell the developer: the reading refuses it on every run. A damaged line: put the file back from a backup or the server's snapshot; never edit it by hand. No statement: fix the cash reading first (its own row above). A first reading that does not reach back (the switch turned on more than 29 days after the approval day, or the dividends set aside for longer than the statement's window): set the Flex query's period to a custom range from the day it names, `sudo systemctl start ti-flex@<instance>`, then set it back, as for the cash coverage gap above |
 | The status file says `"state": "running"` with a `checked_at` more than 90 minutes old | The reading was stopped part way (above, "The status file"); the ledger is as it was | Read `journalctl -u ti-flex@<instance>`; the next firing reads again |
 | The status file's `unknown_types` is not `{}` | Information only: those rows are read but not classified, so not written | Tell the developer the type's name, so the reader can learn it |
 | The reader's log says "transfer N not written: ... before the first run's approval" | Information only: that transfer is already in the starting book you stated; the status file counts it (`in_first_book`) | Nothing |
@@ -1160,6 +1231,9 @@ reading has checked everything, so a stopped reading leaves it as it was.
   dashboard total them (alerts and dashboard chapter, "Costs"). That narrows
   what the cash-drift bound has to allow for, since a fee or an interest
   posting is now a recorded posting rather than an unknown one; the bound
-  itself is unchanged. Still not recorded: the dividends and withholding tax
-  the reader parses. An IRA's reader runs only once
-  that IRA's engine runs (its `run.env`) and you fill in its account file.
+  itself is unchanged. Built since, switched off: the dividends file
+  (above, "The dividends file"). Still not read by the engine: the dividends
+  and withholding tax, so a dividend is still a cash difference until an
+  engine that reads the dividends file is installed and the switch is on.
+  An IRA's reader runs only once that IRA's engine runs (its `run.env`)
+  and you fill in its account file.
