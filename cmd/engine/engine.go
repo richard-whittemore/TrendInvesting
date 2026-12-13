@@ -696,7 +696,7 @@ func journalWriteFailure(installed bool, err error) error {
 // Both the temporary file's directory and the flushed one are the path's
 // directory as spelled (journal.SplitAsSpelled), never filepath.Dir's
 // cleaned one: through a symbolic link followed by "..", cleaning names a
-// different directory from the one that holds the journal (ADR 0018).
+// different directory from the one that holds the journal (POSIX pathname resolution).
 //
 // installed reports whether the journal is at path: the link is the commit
 // point, and the directory flush is a step after it, so a flush failure

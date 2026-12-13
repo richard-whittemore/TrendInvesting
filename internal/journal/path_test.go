@@ -9,7 +9,7 @@ import (
 
 // TestSplitAsSpelledKeepsEveryComponent: the directory part is the path as
 // written up to its last separator, never cleaned, because a ".." after a
-// symbolic link climbs from the link's target (ADR 0018); a bare name's
+// symbolic link climbs from the link's target (POSIX pathname resolution); a bare name's
 // directory is the current one.
 func TestSplitAsSpelledKeepsEveryComponent(t *testing.T) {
 	t.Parallel()

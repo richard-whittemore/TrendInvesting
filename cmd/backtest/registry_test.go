@@ -364,6 +364,12 @@ func TestAJournalThatCannotBeRecordedRelativeToTheRegistryIsRefused(t *testing.T
 	if !strings.Contains(err.Error(), "relative") {
 		t.Errorf("backtest() error = %v, want it to say what it could not express", err)
 	}
+	if _, statErr := os.Stat(filepath.Join(dir, "journal.jsonl")); !os.IsNotExist(statErr) {
+		t.Errorf("the journal exists (%v), want the invocation refused before the run, so no journal is left without an entry", statErr)
+	}
+	if strings.Contains(log.String(), "wrote") {
+		t.Errorf("log = %q, want no run reported", log.String())
+	}
 }
 
 // TestAZeroSlippageRunIsRefusedAndNothingIsRegistered: ADR 0013 makes the run
@@ -1165,7 +1171,7 @@ func TestTheRegistryRootThisCommandCreatedIsFlushedWhereItsNameLives(t *testing.
 
 // TestARecordedJournalPathNamesWhereTheJournalLanded: a ".." after a
 // symbolic link climbs from the link's target, so link/../run.journal lands
-// in the target's parent (ADR 0018). Cleaning the path lexically would name
+// in the target's parent (POSIX pathname resolution). Cleaning the path lexically would name
 // the link's parent instead, so the registry entry would anchor a location
 // that holds no journal; the recorded path must resolve, from the registry
 // root, to the journal this run installed.
@@ -1210,11 +1216,11 @@ func TestARecordedJournalPathNamesWhereTheJournalLanded(t *testing.T) {
 	}
 }
 
-// TestLandedAtClimbsFromALinksTarget: a ".." after a symbolic link climbs
-// from the link's target, relative targets included (ADR 0018); a path
-// with no such ".." comes back cleaned and nothing more; and a cycle of
-// links is reported rather than followed forever.
-func TestLandedAtClimbsFromALinksTarget(t *testing.T) {
+// TestTheRecordedPathClimbsFromALinksTarget: a ".." after a symbolic link
+// climbs from the link's target, relative targets included, as POSIX pathname
+// resolution climbs; a path with no such ".." is recorded as cleaning gives
+// it; and a cycle of links is reported rather than followed forever.
+func TestTheRecordedPathClimbsFromALinksTarget(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symbolic links differ on Windows")
 	}
@@ -1230,24 +1236,24 @@ func TestLandedAtClimbsFromALinksTarget(t *testing.T) {
 	}
 	sep := string(filepath.Separator)
 	for _, tc := range []struct{ path, want string }{
-		{dir + sep + "rel" + sep + ".." + sep + "x", filepath.Join(dir, "a", "b", "x")},
-		{dir + sep + "rel" + sep + "y", filepath.Join(dir, "rel", "y")},
-		{dir + sep + "a" + sep + "." + sep + "b" + sep + ".." + sep + "z", filepath.Join(dir, "a", "z")},
+		{dir + sep + "rel" + sep + ".." + sep + "x", "a/b/x"},
+		{dir + sep + "rel" + sep + "y", "a/b/c/y"},
+		{dir + sep + "a" + sep + "." + sep + "b" + sep + ".." + sep + "z", "a/z"},
 	} {
-		got, err := landedAt(tc.path)
-		if err != nil || got != tc.want {
-			t.Errorf("landedAt(%s) = (%s, %v), want %s", tc.path, got, err, tc.want)
+		got, err := recordedJournalPath(dir, tc.path)
+		if err != nil || filepath.ToSlash(got) != tc.want {
+			t.Errorf("recordedJournalPath(%s, %s) = (%s, %v), want %s", dir, tc.path, got, err, tc.want)
 		}
 	}
-	if got, err := landedAt(dir + sep + "loop" + sep + ".." + sep + "x"); err == nil {
-		t.Errorf("landedAt through a cycle of links = %s, want an error", got)
+	if got, err := recordedJournalPath(dir, dir+sep+"loop"+sep+".."+sep+"x"); err == nil {
+		t.Errorf("recordedJournalPath through a cycle of links = %s, want an error", got)
 	}
 }
 
 // TestARelativeJournalPathIsRecordedFromThePhysicalWorkingDirectory: a
 // working directory entered through a symbolic link is spelled through the
 // link ($PWD), but a relative path is opened from the physical directory, so
-// a ".." that climbs past the link climbs from its target (ADR 0018). The
+// a ".." that climbs past the link climbs from its target (POSIX pathname resolution). The
 // registry root and the journal must be resolved from the same, physical,
 // base, or the recorded path names a location that holds no journal. The
 // recorded path is read back as the reader reads it: joined onto the root as
@@ -1309,30 +1315,26 @@ func TestARelativeJournalPathIsRecordedFromThePhysicalWorkingDirectory(t *testin
 	}
 }
 
-// TestLandedAtFailsClosed: landedAt reports, rather than guesses, a path it
-// cannot resolve. A relative path has no base it could climb from, and a
-// component it cannot examine may be a link whose target the ".." after it
-// would climb from, so neither is resolved lexically.
-func TestLandedAtFailsClosed(t *testing.T) {
+// TestTheRecordedPathFailsClosed: a component before a ".." that cannot be
+// examined may be a link whose target the ".." climbs from, so the path is
+// reported rather than planned lexically.
+func TestTheRecordedPathFailsClosed(t *testing.T) {
 	dir := t.TempDir()
 	sep := string(filepath.Separator)
-	for _, path := range []string{
-		"link" + sep + ".." + sep + "x",
-		dir + sep + "missing" + sep + ".." + sep + "x",
-	} {
-		if got, err := landedAt(path); err == nil {
-			t.Errorf("landedAt(%s) = %s, want an error", path, got)
-		}
+	path := dir + sep + "missing" + sep + ".." + sep + "x"
+	if got, err := recordedJournalPath(dir, path); err == nil {
+		t.Errorf("recordedJournalPath(%s, %s) = %s, want an error", dir, path, got)
 	}
 }
 
-// TestAJournalReachedOnlyThroughTheFileSystemRootIsRefused: a symbolic
-// link whose absolute target is spelled under a different prefix from the
-// registry root (macOS's /var and /private/var, or Linux's /proc/self/root)
-// makes the journal land under that other spelling. The only path from the
-// root to it climbs to the file system root and descends again, which names
-// a location on this machine alone, so it is refused rather than recorded.
-func TestAJournalReachedOnlyThroughTheFileSystemRootIsRefused(t *testing.T) {
+// TestAJournalBesideTheRegistryIsRecordedWhateverPrefixALinkSpellsItUnder: a
+// symbolic link whose absolute target is spelled under a second spelling of
+// the same directory (macOS's /private/var for /var, or Linux's
+// /proc/self/root) still lands the journal beside the registry root. The
+// recorded path names that physical relationship, never the second
+// spelling, which exists on this machine alone (docs/running-a-backtest.md,
+// "Recording the run in the registry").
+func TestAJournalBesideTheRegistryIsRecordedWhateverPrefixALinkSpellsItUnder(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("symbolic links differ on Windows")
 	}
@@ -1364,17 +1366,128 @@ func TestAJournalReachedOnlyThroughTheFileSystemRootIsRefused(t *testing.T) {
 		t.Fatalf("writeJournal(%s) = %v", journalPath, err)
 	}
 
-	if artefacts, err := anchorJournal(root, journalPath); err == nil {
-		t.Fatalf("anchorJournal(%s, %s) recorded %q, want a refusal", root, journalPath, artefacts.JournalPath)
+	artefacts, err := anchorJournal(root, journalPath)
+	if err != nil {
+		t.Fatalf("anchorJournal(%s, %s) = %v, want the journal beside the registry recorded", root, journalPath, err)
+	}
+	if want := "../other/run.journal"; artefacts.JournalPath != want {
+		t.Errorf("recorded journal path = %q, want %q", artefacts.JournalPath, want)
+	}
+}
+
+// TestALinkTargetSpelledThroughTheLinkedWorkingDirectoryIsRecordedPhysically:
+// a working directory entered through a symbolic link ($PWD) gives a second
+// spelling of everything under it, and a link whose absolute target uses that
+// spelling must not carry it into the registry. The recorded path climbs only
+// as far as the registry root's nearest directory that physically holds the
+// journal, then descends by physical names, so it reads the same on a clone.
+func TestALinkTargetSpelledThroughTheLinkedWorkingDirectoryIsRecordedPhysically(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links differ on Windows")
+	}
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "a", "repo")
+	if err := os.MkdirAll(filepath.Join(repo, "c", "nested"), 0o700); err != nil {
+		t.Fatalf("make the working directory: %v", err)
+	}
+	working := filepath.Join(dir, "lnk")
+	if err := os.Symlink(repo, working); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	t.Chdir(working)
+	if err := os.Symlink(filepath.Join(working, "c", "nested"), filepath.Join(repo, "out")); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	// Joined by hand: filepath.Join would clean away the ".." under test.
+	journalPath := "out" + string(filepath.Separator) + ".." + string(filepath.Separator) + "run.journal"
+
+	header := journal.NewHeader("sha256:abc", "turtle-baseline/1.1.0+test", time.Unix(0, 0).UTC(), time.Unix(0, 0).UTC())
+	entries := []journal.Entry{{Kind: journal.KindInput, Envelope: validEnvelopeForWrite()}}
+	if _, err := writeJournal(journalPath, header, entries); err != nil {
+		t.Fatalf("writeJournal(%s) = %v", journalPath, err)
+	}
+
+	artefacts, err := anchorJournal("runs", journalPath)
+	if err != nil {
+		t.Fatalf("anchorJournal(runs, %s) = %v", journalPath, err)
+	}
+	if want := "../c/run.journal"; artefacts.JournalPath != want {
+		t.Errorf("recorded journal path = %q, want %q, which names no second spelling", artefacts.JournalPath, want)
+	}
+}
+
+// TestAJournalBesideALinkedRegistryRootIsRecordedFromItsSpelling:
+// a registry root that is itself a symbolic link is read back as spelled, so a
+// ".." from it climbs to the spelling's parent; the recorded path climbs from
+// the root as spelled, not from the link's target.
+func TestAJournalBesideALinkedRegistryRootIsRecordedFromItsSpelling(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symbolic links differ on Windows")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "real", "runs"), 0o700); err != nil {
+		t.Fatalf("make the registry: %v", err)
+	}
+	root := filepath.Join(dir, "registry")
+	if err := os.Symlink(filepath.Join(dir, "real", "runs"), root); err != nil {
+		t.Fatalf("link: %v", err)
+	}
+	journalPath := filepath.Join(dir, "run.journal")
+	header := journal.NewHeader("sha256:abc", "turtle-baseline/1.1.0+test", time.Unix(0, 0).UTC(), time.Unix(0, 0).UTC())
+	entries := []journal.Entry{{Kind: journal.KindInput, Envelope: validEnvelopeForWrite()}}
+	if _, err := writeJournal(journalPath, header, entries); err != nil {
+		t.Fatalf("writeJournal(%s) = %v", journalPath, err)
+	}
+
+	artefacts, err := anchorJournal(root, journalPath)
+	if err != nil {
+		t.Fatalf("anchorJournal(%s, %s) = %v", root, journalPath, err)
+	}
+	if want := "../run.journal"; artefacts.JournalPath != want {
+		t.Errorf("recorded journal path = %q, want %q", artefacts.JournalPath, want)
+	}
+}
+
+// TestAJournalThatCannotBeAnchoredAfterItsCheckIsReportedAsNotRecorded: the
+// anchor is checked before the run, so the only refusal left after it is a
+// change the file system made in between, or a journal that cannot be read
+// back. The error says the journal stays on disk and the run is not in the
+// registry, and nothing is recorded that anchors what could not be verified.
+func TestAJournalThatCannotBeAnchoredAfterItsCheckIsReportedAsNotRecorded(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "runs")
+	journalPath := filepath.Join(dir, "vanished.journal")
+	cfg := fixtureConfiguration(t)
+
+	err := registerRun(options{
+		registryPath: root,
+		outPath:      journalPath,
+		runID:        "vanished",
+		variant:      registry.Baseline,
+	}, cfg, "turtle-baseline/1.1.0+test", outcome{
+		installed: true,
+		header:    journal.NewHeader("sha256:abc", "turtle-baseline/1.1.0+test", time.Unix(0, 0).UTC(), time.Unix(86400, 0).UTC()),
+	})
+	if err == nil {
+		t.Fatal("registerRun() error = nil, want the journal it could not read back refused")
+	}
+	for _, want := range []string{journalPath, "not recorded"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("registerRun() error = %v, want it to say %q", err, want)
+		}
+	}
+	if _, statErr := os.Stat(root); !os.IsNotExist(statErr) {
+		t.Errorf("the registry root exists (%v), want nothing recorded", statErr)
 	}
 }
 
 // TestOnlyARespelledJournalThatClimbsToTheRootIsRefused: a registry root one
 // level below the file system root reaches its sibling journal by climbing to
 // the root, and that path is as portable as the two paths it joins, so it is
-// recorded. Only a journal whose landing place a symbolic link re-spelled under
-// another prefix, so that the climb to the root exists only because of the
-// link, is refused (ADR 0018).
+// recorded. Only a journal that a symbolic link took out of every directory
+// the registry root is under, so that the climb to the root exists only
+// because of the link, is refused (docs/running-a-backtest.md, "Recording the
+// run in the registry").
 func TestOnlyARespelledJournalThatClimbsToTheRootIsRefused(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("paths are spelled differently on Windows")

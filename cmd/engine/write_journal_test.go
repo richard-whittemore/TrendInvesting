@@ -17,7 +17,7 @@ import (
 
 // TestWriteJournalFlushesTheDirectoryThatHoldsTheJournal: a ".." after a
 // symbolic link climbs from the link's target, so link/../run.journal lands
-// in the target's parent (ADR 0018). The temporary file and the directory
+// in the target's parent (POSIX pathname resolution). The temporary file and the directory
 // flushed after the link must both be that directory, resolved as spelled,
 // not the link's parent that cleaning the path would name. The link's parent
 // is made unreadable, so flushing it fails while flushing the journal's own

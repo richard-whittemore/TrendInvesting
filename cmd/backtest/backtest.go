@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -109,6 +110,14 @@ func backtest(ctx context.Context, opts options, out io.Writer) error {
 	// in progress.
 	if err := checkJournalPathFree(opts.outPath); err != nil {
 		return err
+	}
+	// The registry's refusals of a journal path are made here, before the
+	// run, so a refused path leaves neither a journal nor an entry
+	// (checkAnchorable).
+	if opts.registryPath != "" {
+		if err := checkAnchorable(opts.registryPath, opts.outPath); err != nil {
+			return err
+		}
 	}
 	cfg, err := readConfiguration(opts.configPath)
 	if err != nil {
@@ -335,6 +344,16 @@ func namingTheBoundFlag(err error) error {
 // the value anchored in git attests the evidence rather than the intention
 // (ADR 0017) — and a journal that this run installed and cannot then read
 // back fails the command, whatever became of the run itself.
+//
+// # The one run that is not recorded
+//
+// Every refusal of the journal's recorded path is made before the run
+// (checkAnchorable). What can still fail here is the read-back: a journal the
+// file system moved or replaced after the check, or one that cannot be read.
+// That run is reported as NOT recorded, with its journal named, and no entry
+// is written: a completed run's entry must anchor its journal, and anchoring
+// one that could not be verified is the corrupted audit trail described
+// above, which is worse than a missing entry the operator is told about.
 func registerRun(opts options, cfg event.ConfigurationPayload, strategyVersion string, result outcome) error {
 	if opts.registryPath == "" {
 		return nil
@@ -356,7 +375,7 @@ func registerRun(opts options, cfg event.ConfigurationPayload, strategyVersion s
 	if result.installed {
 		artefacts, err := anchorJournal(opts.registryPath, opts.outPath)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w; the run is not recorded in the registry %s, and its journal stays at %s", err, opts.registryPath, opts.outPath)
 		}
 		run.Artefacts = artefacts
 	}
@@ -372,71 +391,17 @@ func registerRun(opts options, cfg event.ConfigurationPayload, strategyVersion s
 // installed: where it is, how many records it holds, and the chain head that
 // anchors it from outside itself (ADR 0017).
 //
-// The path is recorded RELATIVE to the registry root, and slash-separated. An
-// absolute path written into a git-committed registry names a location that
-// exists on exactly one machine, so the entry would stop meaning anything the
-// moment the repository was cloned. A journal and a registry root that cannot
-// be expressed relative to one another — one absolute and one relative, two
-// volumes, or a journal that a symbolic link whose target is spelled under
-// another prefix (such as /private/var for /var) makes reachable only by
-// climbing to the file system root — are refused rather than recorded as a
-// path that only means anything on this machine. A climb to the root that the
-// journal's own spelling also makes, as from a registry root one level below
-// the file system root to its sibling, is recorded.
-//
-// The path recorded names where the journal actually landed. filepath.Rel
-// cleans lexically, and cleaning resolves "link/.." to the link's parent
-// while the file system climbs from the link's target (ADR 0018), so every
-// ".." in the journal's path that follows a symbolic link is first resolved
-// as the file system resolves it (landedAt). The registry root is left
-// lexical, because that is how the recorded path is read back: joined onto
-// the root as given, cleaned, and opened.
-//
-// Relative paths are resolved from the PHYSICAL working directory. os.Getwd
-// may return the working directory spelled through a symbolic link ($PWD),
-// but the file system opens a relative path from the directory itself, so a
-// ".." that climbs past that spelling climbs from the link's target. Both
-// paths are anchored to the same physical base, so a relative root and a
-// relative recorded path climb together as the reader's open climbs.
-//
-// The recorded path is then read back the way the reader reads it, and the
-// anchor is refused unless it names the very file this run installed: the
-// record count and chain head are read from that recorded spelling, so the
-// entry never anchors a location that holds no journal.
+// The path recorded is the one recordedJournalPath plans, and checkAnchorable
+// has already planned it before the run. It is then read back the way the
+// reader reads it, and the anchor is refused unless it names the very file
+// this run installed: the record count and chain head are read from that
+// recorded spelling, so the entry never anchors a location that holds no
+// journal.
 func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
-	unexpressible := func(err error) error {
-		return fmt.Errorf("backtest: journal %s cannot be recorded relative to registry %s, so it would only mean anything on this machine; give both as absolute paths or both as paths relative to the same directory: %w", journalPath, root, err)
-	}
-	if filepath.IsAbs(root) != filepath.IsAbs(journalPath) {
-		return registry.Artefacts{}, unexpressible(errors.New("one path is absolute and the other relative"))
-	}
-	absoluteRoot := filepath.Clean(root)
-	absoluteJournal := journalPath
-	if !filepath.IsAbs(journalPath) {
-		working, err := os.Getwd()
-		if err != nil {
-			return registry.Artefacts{}, unexpressible(err)
-		}
-		physical, err := filepath.EvalSymlinks(working)
-		if err != nil {
-			return registry.Artefacts{}, unexpressible(err)
-		}
-		absoluteRoot = filepath.Join(physical, root)
-		// Joined by hand: filepath.Join would clean the ".." this resolves.
-		absoluteJournal = physical + string(filepath.Separator) + journalPath
-	}
-	landed, err := landedAt(absoluteJournal)
+	relative, err := recordedJournalPath(root, journalPath)
 	if err != nil {
-		return registry.Artefacts{}, fmt.Errorf("backtest: resolve where the journal %s landed: %w", journalPath, err)
+		return registry.Artefacts{}, err
 	}
-	relative, err := filepath.Rel(absoluteRoot, landed)
-	if err != nil {
-		return registry.Artefacts{}, unexpressible(err)
-	}
-	if respelledThroughTheRoot(absoluteRoot, absoluteJournal, landed) {
-		return registry.Artefacts{}, fmt.Errorf("backtest: journal %s landed at %s, because a symbolic link on its path names its target under another prefix, so the only path from registry %s to it climbs to the file system root and would only mean anything on this machine; spell -out and -registry under the prefix the link's target uses, or give -out a path that follows no symbolic link", journalPath, landed, root)
-	}
-
 	recordedPath := filepath.Join(root, relative)
 	if err := sameFile(recordedPath, journalPath); err != nil {
 		return registry.Artefacts{}, fmt.Errorf("backtest: the journal %s would be recorded as %s, which does not name it: %w", journalPath, filepath.ToSlash(relative), err)
@@ -452,15 +417,129 @@ func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
 	}, nil
 }
 
-// respelledThroughTheRoot reports whether the journal, which landed at landed,
-// is reached from root only by climbing to the file system root, when the
-// journal's own lexical spelling (lexical, absolute) would not have climbed
-// there. Such a climb exists only because a symbolic link names its target
-// under another prefix (macOS's /private/var for /var), so the recorded path
-// would name that prefix and only mean anything on this machine (ADR 0018). A
-// climb to the root that the lexical path makes as well — a root one level
-// below the file system root and its sibling journal — is as portable as the
-// two paths it joins, and is not refused.
+// checkAnchorable refuses, before the run, a journal path the registry could
+// not record. Every refusal recordedJournalPath can make depends only on the
+// directories already on disk, so it is made here, before anything is run or
+// written, rather than after the journal is installed, which would leave
+// evidence on disk that no entry records (ADR 0012). The planned path's
+// directory is read back as the reader will read it, so a plan that names
+// another directory is refused here too. A journal directory that does not
+// exist is not checked: the run then fails to write its journal and is
+// recorded with no artefacts.
+func checkAnchorable(root, journalPath string) error {
+	directory, _ := journal.SplitAsSpelled(journalPath)
+	if _, err := os.Stat(directory); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("backtest: the journal directory %s cannot be read: %w", directory, err)
+	}
+	relative, err := recordedJournalPath(root, journalPath)
+	if err != nil {
+		return err
+	}
+	if err := sameFile(filepath.Dir(filepath.Join(root, relative)), directory); err != nil {
+		return fmt.Errorf("backtest: the journal %s would be recorded as %s, whose directory is not %s: %w", journalPath, filepath.ToSlash(relative), directory, err)
+	}
+	return nil
+}
+
+// recordedJournalPath is the path the registry records for a journal at
+// journalPath: relative to the registry root, as docs/running-a-backtest.md
+// ("Recording the run in the registry") requires. An absolute path written
+// into a git-committed registry names a location that exists on exactly one
+// machine, so the entry would stop meaning anything the moment the repository
+// was cloned. A journal and a registry root that cannot be expressed relative
+// to one another — one absolute and one relative, or two volumes — are
+// refused.
+//
+// The path is planned from where the journal physically lands, because
+// filepath.Rel cleans lexically, and cleaning resolves "link/.." to the link's
+// parent while POSIX pathname resolution climbs from the link's target. The
+// reader joins the recorded path onto the root AS SPELLED and cleans it, so
+// the path climbs from that spelling to the nearest of the root's own
+// directories that physically holds the journal, then descends by the
+// journal's physical names. No second spelling of a directory — a link's
+// target spelled under /private/var for /var, or through a working directory
+// entered by a link — reaches the registry, since it would exist on this
+// machine alone.
+//
+// Relative paths are planned from the PHYSICAL working directory. os.Getwd
+// may return the working directory spelled through a symbolic link ($PWD),
+// but the file system opens a relative path from the directory itself.
+//
+// A path that climbs to the file system root only because a symbolic link
+// took the journal somewhere sharing no other directory with the root is
+// refused (respelledThroughTheRoot); a climb the paths as given make
+// themselves is recorded. It fails closed: a directory it cannot resolve is
+// reported, never assumed.
+func recordedJournalPath(root, journalPath string) (string, error) {
+	unexpressible := func(err error) error {
+		return fmt.Errorf("backtest: journal %s cannot be recorded relative to registry %s, so it would only mean anything on this machine; give both as absolute paths or both as paths relative to the same directory: %w", journalPath, root, err)
+	}
+	if filepath.IsAbs(root) != filepath.IsAbs(journalPath) {
+		return "", unexpressible(errors.New("one path is absolute and the other relative"))
+	}
+	absoluteRoot := filepath.Clean(root)
+	absoluteJournal := journalPath
+	if !filepath.IsAbs(journalPath) {
+		working, err := os.Getwd()
+		if err != nil {
+			return "", unexpressible(err)
+		}
+		physical, err := filepath.EvalSymlinks(working)
+		if err != nil {
+			return "", unexpressible(err)
+		}
+		absoluteRoot = filepath.Join(physical, root)
+		// Joined by hand: filepath.Join would clean the ".." this resolves.
+		absoluteJournal = physical + string(filepath.Separator) + journalPath
+	}
+	directory, name := journal.SplitAsSpelled(absoluteJournal)
+	physicalDirectory, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return "", fmt.Errorf("backtest: resolve where the journal %s lands: %w", journalPath, err)
+	}
+	landed := filepath.Join(physicalDirectory, name)
+
+	climbs := 0
+	for ancestor := absoluteRoot; ; ancestor = filepath.Dir(ancestor) {
+		physicalAncestor, err := filepath.EvalSymlinks(ancestor)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			return "", fmt.Errorf("backtest: resolve the registry root %s: %w", root, err)
+		default:
+			if below, err := filepath.Rel(physicalAncestor, landed); err == nil && !climbsOut(below) {
+				relative := filepath.Join(strings.Repeat(".."+string(filepath.Separator), climbs), below)
+				if respelledThroughTheRoot(absoluteRoot, absoluteJournal, filepath.Join(absoluteRoot, relative)) {
+					return "", fmt.Errorf("backtest: journal %s lands at %s, because a symbolic link on its path leads out of every directory the registry %s is under, so the only path from the registry to it climbs to the file system root and would only mean anything on this machine; give -out a path beside the registry that follows no symbolic link out of it", journalPath, landed, root)
+				}
+				return relative, nil
+			}
+		}
+		if filepath.Dir(ancestor) == ancestor {
+			return "", unexpressible(fmt.Errorf("no directory above %s holds %s", root, landed))
+		}
+		climbs++
+	}
+}
+
+// climbsOut reports whether relative, a cleaned relative path, leaves the
+// directory it is relative to.
+func climbsOut(relative string) bool {
+	return relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator))
+}
+
+// respelledThroughTheRoot reports whether the journal, which the reader will
+// open at landed, is reached from root only by climbing to the file system
+// root, when the journal's own lexical spelling (lexical, absolute) would not
+// have climbed there. Such a climb exists only because a symbolic link took
+// the journal out of every directory root is under, so the recorded path
+// would spell out its location from the top of this machine's file system
+// (docs/running-a-backtest.md, "Recording the run in the registry"). A climb
+// to the root that the lexical path makes as well — a root one level below
+// the file system root and its sibling journal — is as portable as the two
+// paths it joins, and is not refused.
 func respelledThroughTheRoot(root, lexical, landed string) bool {
 	climbs := func(target string) bool {
 		relative, err := filepath.Rel(root, target)
@@ -505,67 +584,6 @@ func sameFile(recorded, installed string) error {
 		return errors.New("it names a different file")
 	}
 	return nil
-}
-
-// maxLinksFollowed bounds how many symbolic links landedAt expands, so a
-// cycle of links is reported rather than followed forever.
-const maxLinksFollowed = 255
-
-// landedAt is the absolute path the file system reaches when it opens path,
-// spelled so that cleaning it changes nothing: each ".." that follows a
-// symbolic link climbs from the link's target, as the file system climbs
-// (ADR 0018), rather than from where the link sits. A link not followed by
-// ".." is kept as spelled, so a path with no such ".." comes back exactly as
-// filepath.Clean would give it.
-//
-// path must be absolute; a relative path is refused, because there is no
-// base it could be climbed from. It fails closed: a component before a ".."
-// that cannot be examined is reported, not taken to be a plain directory,
-// since it may be a link whose target the ".." would climb from.
-func landedAt(path string) (string, error) {
-	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("%s is not an absolute path", path)
-	}
-	sep := string(filepath.Separator)
-	out := filepath.VolumeName(path) + sep
-	pending := strings.Split(path[len(filepath.VolumeName(path)):], sep)
-	followed := 0
-	for len(pending) > 0 {
-		component := pending[0]
-		pending = pending[1:]
-		switch component {
-		case "", ".":
-			continue
-		case "..":
-			info, err := os.Lstat(out)
-			if err != nil {
-				return "", err
-			}
-			if info.Mode()&os.ModeSymlink == 0 {
-				out = filepath.Dir(out)
-				continue
-			}
-			followed++
-			if followed > maxLinksFollowed {
-				return "", fmt.Errorf("more than %d symbolic links in %s", maxLinksFollowed, path)
-			}
-			target, err := os.Readlink(out)
-			if err != nil {
-				return "", err
-			}
-			if filepath.IsAbs(target) {
-				out = filepath.VolumeName(target) + sep
-				target = target[len(filepath.VolumeName(target)):]
-			} else {
-				out = filepath.Dir(out)
-			}
-			// The link's target replaces it, and the ".." then climbs from there.
-			pending = append(append(strings.Split(target, sep), ".."), pending...)
-		default:
-			out = filepath.Join(out, component)
-		}
-	}
-	return out, nil
 }
 
 // verifyWritten reports what the journal at path says about itself.
@@ -1361,7 +1379,7 @@ func journalExistsError(path string) error {
 // Both the temporary file's directory and the flushed one are the path's
 // directory as spelled (journal.SplitAsSpelled), never filepath.Dir's cleaned one:
 // through a symbolic link followed by "..", cleaning names a different
-// directory from the one that holds the journal (ADR 0018).
+// directory from the one that holds the journal (POSIX pathname resolution).
 func writeJournal(path string, header journal.Header, entries []journal.Entry) (bool, error) {
 	directory, _ := journal.SplitAsSpelled(path)
 	file, err := os.CreateTemp(directory, ".journal-*.partial")
