@@ -25,7 +25,11 @@ released it, their age measured with MaxSnapshotAge at that input's
 event_time, the engine's decision time (the session's close for a
 decision, the snapshot's as-of for a sale, as risklimit.Book.At values
 it). Never at the input's recorded_at, which for a close delivered the
-next morning is hours after the decision, and never at the wall clock. Freshness
+next morning is hours after the decision, and never at the wall clock. An
+IRA buy phase released by the last sell's fill or terminal report is valued
+at the decision time its tag names instead (decision_account), from the
+snapshot as of that close, and only on the first session after it
+(stale-decision otherwise). Freshness
 at send time is the sender's pre-send clock check, not this module's
 (docs/manual/momentum.md, "The hard limits in plain words"). Broker
 holding, snapshot freshness for sells, the kill switch and the journalled
@@ -34,6 +38,7 @@ engine-only.
 
 The module is pure: every input is passed in, nothing is read from IBKR.
 """
+import hashlib
 import math
 import re
 from dataclasses import dataclass, field, replace
@@ -42,6 +47,7 @@ from decimal import Decimal
 from typing import Mapping, Optional
 
 from quantities import shares
+from relay import FILL_TYPE, LIFECYCLE_TERMINAL, LIFECYCLE_TYPE, SESSION_ZONE, marketdata_module
 from sender import UnsendableOrder
 
 # The limit names a refusal carries, as "adapter-limit:<name>".
@@ -56,6 +62,7 @@ NET_LIQUIDATION_UNAVAILABLE = "net-liquidation-unavailable"
 UNVALUED_HOLDING = "unvalued-holding"
 RELEASE_FIGURES = "release-figures"
 CONFIGURATION = "configuration"
+STALE_DECISION = "stale-decision"
 
 # The engine-log inputs the account is read from (snapshot.py's types).
 ACCOUNT_SNAPSHOT_TYPE = "account.snapshot"
@@ -276,6 +283,113 @@ def check(order, limits, account, orders_in_decision, at, prior=()):
                 raise LimitRefused(CASH, "buy cost {} is above the cash available {}".format(cost, account.cash))
 
 
+# A rebalance's tag, "targets-decided:<account>:<decision time>"
+# (targetweight.decisionID); a withheld session's "missed" tag names none.
+_DECISION_TAG = re.compile(r"^targets-decided:[^:]+:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))$")
+
+
+def client_order_id(tag, instrument_id, phase):
+    """An order's client ID as the engine derives it (orderplan.ClientOrderID; ADR 0026 point 2, "Order identity")."""
+    digest = hashlib.sha256((tag + "\x00" + instrument_id + "\x00" + phase).encode()).hexdigest()
+    return "tw-" + digest[:24]
+
+
+def decision_time(tag):
+    """The decision time a rebalance's tag names, or None when it names none."""
+    match = _DECISION_TAG.match(tag) if isinstance(tag, str) else None
+    return _time(match.group(1)) if match else None
+
+
+def _reported(trigger):
+    """The payload of a fill or terminal lifecycle report, as the relay sent it, else None (relay._reported_order)."""
+    payload = trigger.get("payload")
+    payload = payload if isinstance(payload, dict) else {}
+    if trigger.get("type") == FILL_TYPE or (trigger.get("type") == LIFECYCLE_TYPE
+                                            and payload.get("status") in LIFECYCLE_TERMINAL):
+        return payload
+    return None
+
+
+def _first_session_after(decided):
+    """The New York date of the first NYSE session after the decision's, or None when the calendar cannot say."""
+    calendar = marketdata_module("nyse_calendar")
+    try:
+        return calendar.sessions_after(decided.astimezone(SESSION_ZONE).date(), 1)[0]
+    except calendar.OutOfRange:
+        return None
+
+
+def _decided(order, trigger, report):
+    """The decision time a buy phase released by a report is valued at, or LimitRefused(STALE_DECISION).
+
+    ADR 0026 point 3, "how the adapter's check is built", item 3: the
+    report must be on a sell of the same rebalance (its client ID derived
+    from the release's tag) and fall on the New York date of the first
+    session after the decision, when the engine sends the buys. Anything
+    else, or anything that cannot be read or dated, is refused.
+    """
+    decided = decision_time(order.tag)
+    if decided is None:
+        raise LimitRefused(STALE_DECISION, "the release of {} was made by a report, and its tag {!r} names no "
+                           "decision time".format(order.client_order_id, order.tag))
+    cid, instrument = report.get("client_order_id"), report.get("instrument_id")
+    if (report.get("side") != "sell" or not isinstance(instrument, str)
+            or client_order_id(order.tag, instrument, "sell") != cid):
+        raise LimitRefused(STALE_DECISION, "the report releasing {} is not on a sell of the rebalance {}".format(
+            order.client_order_id, order.tag))
+    at, first = _time(trigger.get("event_time")), _first_session_after(decided)
+    if first is None:
+        raise LimitRefused(STALE_DECISION, "the first session after the decision {} cannot be determined from the "
+                           "NYSE calendar".format(order.tag))
+    if at is None or at.astimezone(SESSION_ZONE).date() != first:
+        raise LimitRefused(STALE_DECISION, "the report releasing {} is at {}, not on {}, the first session after "
+                           "the decision {}".format(order.client_order_id, trigger.get("event_time"), first, order.tag))
+    return decided
+
+
+def decision_account(inputs, cash_rule, decided, tag, max_age, through):
+    """The Account a buy phase released by a report is checked against (ADR 0026 point 3).
+
+    The snapshot is the newest journalled through the trigger whose as-of is
+    the decision time exactly (the engine's staleSnapshot rule), its marks
+    and closes as account_from_inputs reads them with the decision time as
+    when. Its holdings are net of the rebalance's sell fills journalled
+    after it up to the trigger, and its cash is plus their proceeds net of
+    commission. A fill that cannot be read leaves no known cash (fail
+    closed) and its shares unnetted, which can only refuse more.
+    """
+    def decision_snapshot(item):
+        payload = item.payload if isinstance(item.payload, dict) else {}
+        return item.event_type != ACCOUNT_SNAPSHOT_TYPE or _time(payload.get("as_of")) == decided
+
+    chosen = [item for item in inputs if decision_snapshot(item)]
+    account = account_from_inputs(chosen, cash_rule, when=decided, max_age=max_age, through=through)
+    if account.as_of is None:
+        return account
+    after = max(item.sequence for item in chosen
+                if item.event_type == ACCOUNT_SNAPSHOT_TYPE and item.sequence <= through)
+    holdings, cash = dict(account.holdings), account.cash
+    for item in sorted(inputs, key=lambda i: i.sequence):
+        payload = item.payload if isinstance(item.payload, dict) else {}
+        instrument = payload.get("instrument_id")
+        if (item.event_type != FILL_TYPE or not after < item.sequence <= through or payload.get("side") != "sell"
+                or not isinstance(instrument, str)
+                or client_order_id(tag, instrument, "sell") != payload.get("client_order_id")):
+            continue
+        price, commission = _number(payload.get("price")), _number(payload.get("commission"))
+        try:
+            quantity = shares(payload.get("quantity"), payload.get("quantity_scale", 0))
+        except (TypeError, ValueError):
+            quantity = None
+        if quantity is None or not _positive(price) or commission is None or commission < 0:
+            cash = None
+            continue
+        holdings[instrument] = Decimal(holdings.get(instrument, 0)) - quantity
+        if cash is not None:
+            cash += float(quantity) * price - commission
+    return replace(account, holdings=holdings, cash=cash)
+
+
 _STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$")
 
 
@@ -391,7 +505,13 @@ class LimitCheck:
     0026 point 3: the order is valued as the engine valued it). Its
     recorded_at is never used: a close delivered the next morning is
     recorded hours after its decision, and measuring there refused every
-    such order. A trigger without a readable sequence and event_time has no
+    such order. A non-risk-reducing order released by a fill or terminal
+    report (an IRA's buy phase) is valued at the decision time its tag names
+    instead, from the snapshot as of that close net of the rebalance's sell
+    fills (decision_account), and refused as stale-decision unless the
+    report is on a sell of that rebalance on the first session after it (ADR
+    0026 point 3, "how the adapter's check is built", item 3).
+    A trigger without a readable sequence and event_time has no
     qualifying snapshot, so a buy is refused and a risk-reducing sell
     exempt. No wall clock is read.
     """
@@ -422,17 +542,22 @@ class LimitCheck:
         log = self._read_log()
         limits = self._limits_for(log.configuration_hash)
         trigger = trigger if isinstance(trigger, dict) else {}
-        sequence = trigger.get("sequence")
-        at = _time(trigger.get("event_time"))
-        if isinstance(sequence, bool) or not isinstance(sequence, int) or at is None:
-            account = Account(net_liquidation=None, cash=None)
-        else:
-            account = account_from_inputs(log.inputs, limits.cash_rule, when=at,
-                                          max_age=limits.max_snapshot_age, through=sequence)
         try:
             order = order_from_release(payload)
         except (TypeError, ValueError) as err:
             raise LimitRefused(RELEASE_FIGURES, "the release cannot be read for the limit check: {}".format(err)) from None
+        sequence = trigger.get("sequence")
+        at = _time(trigger.get("event_time"))
+        report = _reported(trigger)
+        if isinstance(sequence, bool) or not isinstance(sequence, int) or at is None:
+            account = Account(net_liquidation=None, cash=None)
+        elif report is not None and not order.risk_reducing:
+            at = _decided(order, trigger, report)
+            account = decision_account(log.inputs, limits.cash_rule, at, order.tag,
+                                       max_age=limits.max_snapshot_age, through=sequence)
+        else:
+            account = account_from_inputs(log.inputs, limits.cash_rule, when=at,
+                                          max_age=limits.max_snapshot_age, through=sequence)
         others, unreadable = [], None
         for release in releases:
             try:

@@ -268,7 +268,17 @@ recorded the input (`recorded_at`) or the time the order goes out. So a
 close delivered and recorded the next morning, and its order sent then, is
 checked against the close's snapshot at the close, as the engine checked it;
 whether the order may still go out at send time is the sender's own clock
-check. As in the engine, each order the reply released before this one
+check. An IRA's buys, released when its last sell's fill or cancellation
+is reported in the next session, are the exception: they are checked as of
+the decision's close, the time their tag (`targets-decided:<account>:<time>`)
+names, against the snapshot taken at exactly that close, never at the
+report's own time. Their holdings are that snapshot's less the shares the
+rebalance's sells filled, and their cash is the snapshot's plus those sales'
+proceeds less commission. The report must be on a sell of the same
+rebalance and arrive on the first trading day after the decision (any time
+that New York day); later, or when the NYSE calendar cannot say which day
+that is, the buys are refused (`stale-decision`), so an old decision never
+buys days later. As in the engine, each order the reply released before this one
 moves the account the next is checked against: a sell lowers its holding,
 and a buy adds its shares and, for an IRA, takes its cost out of the cash.
 So two buys that each fit alone but not together are refused at the second.
@@ -283,7 +293,8 @@ the release) is never used: an order that needs it is refused.
 | `max-exposure` | a buy leaves the holdings (at the order's reference price for its own stock, the session's official close for any other, as the engine values them; IBKR's last price is used only for the band) and the order, over the snapshot's net liquidation, at no more than `max_exposure` (100% for an IRA, 150% for the joint account); a sell is never refused by it |
 | `unvalued-holding` | a buy when another holding has no close to value it at (the engine refuses it too) |
 | `release-figures` | an order that is not risk-reducing whose release carries no usable reference or limit price, or a reply with a release that cannot be read; a risk-reducing sell needs neither and goes |
-| `cash` | an IRA buy's cost at its limit price plus `max_fees_per_order` fits the snapshot's cash under the configured cash rule |
+| `cash` | an IRA buy's cost at its limit price plus `max_fees_per_order` fits the snapshot's cash under the configured cash rule (for buys released by a sell's report, plus the sells' proceeds less commission), less what the reply's earlier buys may cost |
+| `stale-decision` | buys released by a fill or cancellation report that is not on a sell of their own rebalance, or not on the first trading day after their decision (above) |
 | `risk-reducing-flag` | an order the engine marks `risk_reducing` is one the adapter reads the same way: a sell of no more than the snapshot's holding. Only that direction is refused: an order the engine calls increasing gets the increasing checks above, even if the snapshot alone would call it risk-reducing (the engine also counts working sells). With no snapshot to read, a sell the engine calls risk-reducing goes, so the sale back to 98% is never stopped here |
 | `mark-unavailable`, `net-liquidation-unavailable` | an order that is not risk-reducing, with no usable mark or no usable net liquidation (no snapshot at or before its input, or one too old at that input's decision time), is refused; a risk-reducing sell needs neither |
 | `configuration` | the engine's configuration could not be used (above). This is not a fault of the order, so it is not retired: fix `--engine-config` and start the adapter again |

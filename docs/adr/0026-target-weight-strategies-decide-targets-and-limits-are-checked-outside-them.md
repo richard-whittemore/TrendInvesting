@@ -2050,7 +2050,19 @@ are the supervisor's build choices within it.
    a decision, the snapshot's as-of for a sale, as `risklimit.Book.At`
    values it); never at its `recorded_at`, which for a close delivered the
    next morning is hours later, and never the wall clock (freshness at send time is
-   the sender's pre-send clock check). With no qualifying snapshot, mark or V,
+   the sender's pre-send clock check). An IRA buy phase released by the
+   last sell's fill or terminal report (point 2, "IRA execution") is valued
+   at the decision time its tag (`targets-decided:<account>:<time>`) names:
+   the snapshot as of that close exactly (the engine's `staleSnapshot`
+   rule), never its age at the report's `event_time`; its holdings net of
+   the rebalance's sell fills journalled up to the report, and its cash plus
+   their proceeds net of commission, less each earlier buy of the reply (a
+   ceiling, looser than the engine's budget). The report must be on a sell
+   of the same rebalance and fall on the New York date of the first NYSE
+   session after the decision, when the engine sends the buys; any other, or
+   one the calendar cannot date, is refused `adapter-limit:stale-decision`,
+   so an old decision never buys days later (supervisor's answer of
+   2026-12-13). With no qualifying snapshot, mark or V,
    a non-risk-reducing order is refused and a risk-reducing one is exempt. The
    adapter classifies risk-reducing itself (a sell of no more than that
    snapshot's holding) and refuses only a release that says risk-reducing when

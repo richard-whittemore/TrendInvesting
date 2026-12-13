@@ -6,6 +6,7 @@ UnsendableOrder, so the relay stops at that order, records it with the
 limit's name and never hands it over (ADR 0026 point 3, "how the adapter's
 check is built"). Every figure here is synthetic.
 """
+import hashlib
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -558,6 +559,110 @@ class Cumulative(unittest.TestCase):
         with self.assertRaises(LimitRefused):
             checker(buy_after, [buy_after], trigger(3, TRIGGER_AT))
         checker(buy_after, [sell_first, buy_after], trigger(3, TRIGGER_AT))
+
+
+def client_order_id(tag, instrument, phase):
+    """An order's client ID as the engine derives it (orderplan.ClientOrderID), computed here independently."""
+    return "tw-" + hashlib.sha256((tag + "\x00" + instrument + "\x00" + phase).encode()).hexdigest()[:24]
+
+
+# An IRA rebalance decided at Friday 2030-01-04's close: its sells go out on
+# Monday 2030-01-07, the first session after it, and its buys are released
+# by the last sell's terminal report.
+DECIDED = "2030-01-04T21:00:00Z"
+REBALANCE = "targets-decided:paper-acct:" + DECIDED
+SOLD = client_order_id(REBALANCE, "AAA", "sell")
+
+
+def fill_input(seq, cid, instrument, quantity, price, commission, at, side="sell"):
+    payload = {"account_id": "paper-acct", "client_order_id": cid, "fill_id": "x%d" % seq,
+               "instrument_id": instrument, "side": side, "quantity": quantity, "price": price,
+               "commission": commission, "filled_at": at}
+    return CommittedInput("in:%d" % seq, "execution.fill", 5, seq, payload)
+
+
+def report_trigger(seq, cid, event_time, instrument="AAA", status="canceled"):
+    """A terminal lifecycle report on a sell, as the relay sends it: the input whose reply released the buys."""
+    payload = {"account_id": "paper-acct", "client_order_id": cid, "instrument_id": instrument, "side": "sell",
+               "quantity": 50, "limit_price": 99.0, "status": status, "occurred_at": event_time}
+    return {"id": "in:%d" % seq, "type": "execution.order.lifecycle", "sequence": seq,
+            "recorded_at": event_time, "event_time": event_time, "payload": payload}
+
+
+class BuyPhaseInTheNextSession(unittest.TestCase):
+    """An IRA buy phase released by the last sell's report is valued as of its decision's close (ADR 0026 point 3).
+
+    The reference time is the decision time the release's tag names, the
+    snapshot the one as of that close, holdings net of the rebalance's sell
+    fills and cash plus their proceeds net of commission. The report must be
+    the rebalance's own and fall on the first session after the decision.
+    """
+
+    def inputs(self):
+        # Sell 50 AAA of 50 held; 30 fill at 100 (commission 1), the rest is
+        # cancelled on Monday. A Monday snapshot is journalled too: it is not
+        # the decision's, so it is not used.
+        return [snapshot_input(1, DECIDED, net=10000.0, positions=[("AAA", 50)], total=5000.0),
+                mark_input(2, "AAA", 100.0, DECIDED), mark_input(3, "BBB", 100.0, DECIDED),
+                bar_input(4, "AAA", 100.0, DECIDED), bar_input(5, "BBB", 100.0, DECIDED),
+                snapshot_input(6, "2030-01-07T14:00:00Z", net=1.0, positions=[("AAA", 50)], total=1.0),
+                fill_input(7, SOLD, "AAA", 30, 100.0, 1.0, "2030-01-07T15:00:00Z")]
+
+    def checker(self):
+        return limit_check(ira_limits(max_order_fraction=1.0, cash_rule="total-cash"), self.inputs())
+
+    def test_buys_released_on_the_last_sells_terminal_report_in_the_next_session_pass(self):
+        # Cash 5000 + 30 x 100 - 1 = 7999; the buy costs 70 x 101 + 1 = 7071.
+        # Exposure (20 + 70) x 100 / 10000 = 0.90; unnetted it would be 1.20.
+        order = release("c1", tag=REBALANCE, instrument="BBB", quantity=70)
+        self.checker()(order, [order], report_trigger(8, SOLD, "2030-01-07T15:30:00Z"))
+        # A report received after the close on that session's own day too.
+        self.checker()(order, [order], report_trigger(8, SOLD, "2030-01-08T03:00:00Z"))
+
+    def test_the_same_buys_released_in_a_later_session_are_refused_stale_decision(self):
+        order = release("c1", tag=REBALANCE, instrument="BBB", quantity=70)
+        for when in ("2030-01-08T15:30:00Z", "2030-01-04T20:00:00Z"):
+            with self.subTest(event_time=when), self.assertRaises(LimitRefused) as refused:
+                self.checker()(order, [order], report_trigger(8, SOLD, when))
+            self.assertEqual(refused.exception.limit, "stale-decision")
+
+    def test_a_report_on_another_rebalances_order_or_a_tag_with_no_decision_time_is_refused(self):
+        other = client_order_id("targets-decided:paper-acct:2029-12-31T21:00:00Z", "AAA", "sell")
+        order = release("c1", tag=REBALANCE, instrument="BBB", quantity=70)
+        with self.assertRaises(LimitRefused) as refused:
+            self.checker()(order, [order], report_trigger(8, other, "2030-01-07T15:30:00Z"))
+        self.assertEqual(refused.exception.limit, "stale-decision")
+        untimed = release("c1", tag="d1", instrument="BBB", quantity=70)
+        with self.assertRaises(LimitRefused) as refused:
+            self.checker()(untimed, [untimed], report_trigger(8, SOLD, "2030-01-07T15:30:00Z"))
+        self.assertEqual(refused.exception.limit, "stale-decision")
+
+    def test_a_decision_outside_the_session_calendar_is_refused(self):
+        # No NYSE calendar for 2031, so its first session cannot be known (fail closed).
+        tag = "targets-decided:paper-acct:2031-01-03T21:00:00Z"
+        order = release("c1", tag=tag, instrument="BBB", quantity=70)
+        with self.assertRaises(LimitRefused) as refused:
+            self.checker()(order, [order], report_trigger(8, client_order_id(tag, "AAA", "sell"),
+                                                         "2031-01-06T15:30:00Z"))
+        self.assertEqual(refused.exception.limit, "stale-decision")
+
+    def test_a_buy_exceeding_cash_plus_proceeds_is_refused(self):
+        # 80 x 101 + 1 = 8081 > 7999; exposure (20 + 80) x 100 / 10000 = 1.0 is within.
+        order = release("c1", tag=REBALANCE, instrument="BBB", quantity=80)
+        with self.assertRaises(LimitRefused) as refused:
+            self.checker()(order, [order], report_trigger(8, SOLD, "2030-01-07T15:30:00Z"))
+        self.assertEqual(refused.exception.limit, "cash")
+
+    def test_earlier_buys_of_the_reply_come_out_of_the_proceeds(self):
+        # 40 x 101 + 1 = 4041 each: the second leaves 7999 - 8082 < 0.
+        first = release("c1", tag=REBALANCE, instrument="BBB", quantity=40)
+        second = release("c2", tag=REBALANCE, instrument="CCC", quantity=40)
+        inputs = self.inputs() + [mark_input(9, "CCC", 100.0, DECIDED)]
+        checker = limit_check(ira_limits(max_order_fraction=1.0, cash_rule="total-cash"), inputs)
+        checker(first, [first, second], report_trigger(10, SOLD, "2030-01-07T15:30:00Z"))
+        with self.assertRaises(LimitRefused) as refused:
+            checker(second, [first, second], report_trigger(10, SOLD, "2030-01-07T15:30:00Z"))
+        self.assertEqual(refused.exception.limit, "cash")
 
 
 def log_of(inputs, configuration_hash="hash"):
