@@ -248,9 +248,118 @@ What Degraded and Halted then stop is in
 [states-and-kill-switch](states-and-kill-switch.md); the reasons and what
 to do are in `docs/runbooks/halted-account.md`.
 
-The adapter is meant to check the same limits again before it calls IBKR
-(ADR 0026, point 3). **Not built yet**: the adapter's sender checks the
-order's shape, account and mode, not these limits (`adapter/ibkr/sender.py`).
+The adapter checks the limits again before it calls IBKR (ADR 0026,
+point 3; "how the adapter's check is built", 2026-12-12). It reads the very
+file the engine runs with (`--engine-config`, the engine's `-config`), and
+uses it only while the file's configuration hash equals the hash the run's
+log records. The file is checked when the adapter starts, once the engine
+is listening: if it is missing, unreadable or its hash differs, the adapter
+does not start (fail closed), with a stop that says so; and if the run's log
+later names another hash, the file is checked again and every order is
+refused until it matches. Each order is checked, before "about to send" is
+written, the way the engine valued it: against the newest account snapshot
+in the engine's log (net liquidation, cash, holdings) and the newest IBKR
+marks journalled at or before the input whose reply released the order.
+Their age is measured at that input's decision time (its `event_time`: the
+session's close for a decision, the snapshot's own time for a sale), the
+time the engine valued the order at, and may be no more than
+`max_snapshot_age_minutes`. It is never measured at the time the adapter
+recorded the input (`recorded_at`) or the time the order goes out. So a
+close delivered and recorded the next morning, and its order sent then, is
+checked against the close's snapshot at the close, as the engine checked it;
+whether the order may still go out at send time is the sender's own clock
+check. An IRA's buys, released when its last sell's fill or cancellation
+is reported in the next session, are the exception: they are checked as of
+the decision's close, the time their tag (`targets-decided:<account>:<time>`)
+names, against the snapshot taken at exactly that close, never at the
+report's own time, and every other holding is valued at that session's
+close, never at a later bar. Their holdings are that snapshot's less the
+shares the rebalance's sells filled, each fill counted once however often
+it is delivered. Under the `total-cash` rule their cash is the snapshot's
+plus those sales' proceeds (rounded down to the cent for fractional shares)
+less commission; under `settled-cash` it is the snapshot's settled cash
+alone, since unsettled proceeds count for nothing, as in the engine. A sell
+fill the engine would refuse (its fill ID reused for a different execution,
+more shares sold than the snapshot held, more shares sold than the sell
+order's own quantity as its order-status reports record it — the smallest
+where they differ, and zero once any one of them cannot be read —
+a fill on an order already ended by a cancellation, a rejection or a
+retirement, another account, or one that cannot be read) cannot be told
+from the engine's log, so the buys are refused (`sell-fills`) rather than guess.
+One gap remains: a sell that fills at once, before IBKR reports it as
+submitted, has no order-status report, so the adapter bounds its fills by
+the snapshot's holding only. An extra fill that only shrinks a holding
+then passes the adapter's check, though the engine's own check, which runs
+first, still refuses it. Issue #842 will close the gap by reading each
+sell's released quantity.
+The report must be on a sell of the same rebalance and be dated on the
+first trading day after the decision, by New York date: a fill by the time
+it executed, a cancellation by the time the adapter received it, whatever
+the hour that day. Later, or when the NYSE calendar cannot say which day
+that is, the buys are refused (`stale-decision`), so an old decision never
+buys days later. This never stops the buys of a sell that IBKR cancelled at
+its day's end and whose cancel the adapter first received after midnight,
+at a weekend or on a holiday (for example, IB Gateway down from Monday
+3:50 p.m. to Tuesday 6 a.m.): those buys are dated by the sell's own
+session, so the adapter retires them as session over before this check,
+sends nothing, goes on, and you get the routine "retired (session over)"
+message ([order lifecycle](order-lifecycle.md), "An order IBKR can never
+accept"; ADR 0026, release-dating note of 2026-12-11). As in the engine, each order the reply released before this one
+moves the account the next is checked against: a sell lowers its holding,
+and a buy adds its shares and, for an IRA, takes its cost out of the cash.
+So two buys that each fit alone but not together are refused at the second.
+Any price that is not a finite positive number (in the snapshot, a mark or
+the release) is never used: an order that needs it is refused.
+
+| Adapter limit (`adapter-limit:<name>`) | What it checks |
+| --- | --- |
+| `max-order-fraction` | the order's value at its reference price, over net liquidation, is no more than `max_order_fraction` (not checked for a risk-reducing sell) |
+| `price-band` | the order's reference price is within `price_band` of IBKR's latest mark (its last price when it carries one) |
+| `max-orders-per-decision` | the reply's orders for one decision (its tag), not counting risk-reducing ones, are no more than `max_orders_per_decision`; over it, the decision's buys are refused, as in the engine |
+| `max-exposure` | a buy leaves the holdings (at the order's reference price for its own stock, the session's official close for any other, as the engine values them; IBKR's last price is used only for the band) and the order, over the snapshot's net liquidation, at no more than `max_exposure` (100% for an IRA, 150% for the joint account); a sell is never refused by it |
+| `unvalued-holding` | a buy when another holding has no close to value it at (the engine refuses it too) |
+| `release-figures` | an order that is not risk-reducing whose release carries no usable reference or limit price, or a reply with a release that cannot be read; a risk-reducing sell needs neither and goes |
+| `cash` | an IRA buy's cost at its limit price plus `max_fees_per_order` fits the snapshot's cash under the configured cash rule (for buys released by a sell's report under `total-cash`, plus the sells' proceeds less commission; under `settled-cash`, no proceeds), less what the reply's earlier buys may cost |
+| `sell-fills` | buys released by a sell's report when one of the rebalance's sell fills is one the engine would refuse or cannot be read (above), including fills past the sell's quantity in its order-status reports: which fills the engine counted is not known, so the buys are refused. A sell with no order-status report is bounded by the holding only (#842 closes this) |
+| `stale-decision` | buys released by a fill or cancellation report that is not on a sell of their own rebalance, or not on the first trading day after their decision (above); buys whose sell's session is over are retired as session over before this check, never refused by it |
+| `risk-reducing-flag` | an order the engine marks `risk_reducing` is one the adapter reads the same way: a sell of no more than the snapshot's holding. Only that direction is refused: an order the engine calls increasing gets the increasing checks above, even if the snapshot alone would call it risk-reducing (the engine also counts working sells). With no snapshot to read, a sell the engine calls risk-reducing goes, so the sale back to 98% is never stopped here |
+| `mark-unavailable`, `net-liquidation-unavailable` | an order that is not risk-reducing, with no usable mark or no usable net liquidation (no snapshot at or before its input, or one too old at that input's decision time), is refused; a risk-reducing sell needs neither |
+| `configuration` | the engine's configuration could not be used (above). This is not a fault of the order, so it is not retired: fix `--engine-config` and start the adapter again |
+
+A risk-reducing sell is exempt from the order size, the band, the count and
+exposure, as in the engine (ADR 0026, point 3). The holding check, snapshot freshness for sells, the kill
+switch and the recorded-decision check are checked once, by the engine
+only: they need the engine's journal state, which the adapter does not hold.
+
+The engine checks every one of these first, so a refusal here means a
+defect in the order path. The adapter does not send the order and **stops
+at it**, as for an order IBKR can never accept: the refusal, with the
+limit's name, is in `PENDING_FILE.refused`, the adapter's stop names the
+order and the retire command, and, since the order never reaches IBKR, the
+reporter pages you urgently, "order ... not acknowledged" ([paper
+trading](paper-trading.md), "What can go wrong"). Nothing makes the account Degraded by itself. Read the
+refusal, find the defect, then retire the order with `relay.py retire`
+([operator](operator.md), "Retiring an order the adapter can never send")
+and start the adapter. For `configuration`, the order is not at fault and
+is **not** retired: put the right file in place and start the adapter
+again; the stop says so.
+
+**Install note** for this check: the units that carry `--engine-config`
+and the adapter code that reads it go in together, in one install of the
+matching program (an adapter build without this check refuses the unknown
+`--engine-config` argument and does not start; a unit without it leaves
+the new code refusing every order). Restart the adapters only inside the
+trading day's 14:30–20:35 UTC window, never around the close or overnight
+([first paper order](../runbooks/first-paper-order.md), D15). `--engine-config` stays required: the
+command refuses to start without it, and a wrong file stops the start
+(fail closed). Before the install, make sure each unit points at the file
+its engine runs with (`/etc/trend-investing/engines/<instance>.config`). If
+the check fails closed, paper sending stops and pages: that is intended.
+
+The adapter values the order from the same snapshot, marks and net
+liquidation the engine decided on, so a buy the engine passed close to a
+limit (Boost's 147% against 150%) passes here too. A refusal is therefore a
+real defect in the order path, and it fails closed.
 
 ## One IRA month, end to end
 
@@ -326,7 +435,7 @@ for configuration and the same-day probe.
 | 2 | the morning after the last session of the month | The same job writes the compact stream, exactly as `encode --ranker`: bars for the named instruments, the universe snapshot, and the 500 ranked stocks' price histories ([momentum universe](momentum-universe.md)). | Built |
 | 3 | the same morning | The IRA's own adapter, `ti-adapter@trad-ira` (client ID 12), reads the account once and delivers that stream behind it: the account snapshot the engine reads (version 6 for D7-F, or 7 when settled cash is unavailable: exact scaled positions, net liquidation and total cash from the same reading), and, before the session's close, a mark for every name the engine can decide, each ranked stock at its universe close and SPY, IEF, SHY and the holdings at their bars, each with the IBKR contract the adapter resolved for it by name; a name IBKR cannot resolve to one US-dollar stock gets no mark ([IBKR adapter](ibkr-adapter.md), "The IRAs' adapter" and "Contracts and marks for an IRA"). The morning reading stands for the close only with the IRA's own Flex executions proof (`ti-flex@trad-ira`, 05:45, 06:45, 07:45). | Built; the order to start the engine, its warm-up, the adapter and the same-day probe is `docs/runbooks/first-dry-run-day.md`, "The Traditional IRA" |
 | 4 | at the close | The engine decides the month and plans the sells, checked against the limits; a buy for a name without a mark as of the close is refused (`missing-mark`) and recorded as a withheld pick. Its allocation stays in cash for the month; the account stays Normal and the other buys proceed subject to the other limits. | Built and tested on recorded inputs, and against the real IRA adapter with the scripted Gateway |
-| 5 | next session | In dry-run (now): nothing is sent; the engine records a synthetic cancel for each order it releases, so the buys are planned at the same close from the snapshot's total cash. In paper (later): the adapter sends the sells; when every sell has finished, the engine plans and releases the buys under `execution.cash_rule`. With the selected `total-cash` choice, these sells' realised proceeds net of commission fund the buys (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). When the last sell ends by IBKR's end-of-day cancel, its report reaches the engine after the close, so the buys it releases are retired as session over, never sent late: the buys are dated by the sell's own session (the next session, for sells released on a holiday morning such as New Year's Day), however late the adapter receives the cancel (after midnight, at a weekend, on a holiday), and the next decision plans afresh ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept"; ADR 0026, amended 2026-12-05, release-dating note of 2026-12-11). Sending ends 5 minutes before the close (3:55 p.m. New York, 12:55 p.m. on an early close): buys released when the last sell finishes within those 5 minutes are retired as session over the same way, never sent (your decision of 2026-12-10; ADR 0026, amended 2026-12-10). | Dry-run built and rehearsed: the IRA adapter runs and the engine decides a dry-run month. The sender takes a configured `con_ids` contract, or the latest version-3 mark contract for that stock before the release in the engine's durable log. Conflicting IDs, invalid recorded contracts and no contract are refused ([IBKR adapter](ibkr-adapter.md), "Contracts and marks for an IRA"). **Stops here today**: no IRA order is sent before the paper gate (AGENTS.md rule 5) |
+| 5 | next session | In dry-run (now): nothing is sent; the engine records a synthetic cancel for each order it releases, so the buys are planned at the same close from the snapshot's total cash. In paper (later): the adapter sends the sells; when every sell has finished, the engine plans and releases the buys under `execution.cash_rule`. With the selected `total-cash` choice, these sells' realised proceeds net of commission fund the buys (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). When the last sell ends by IBKR's end-of-day cancel, its report reaches the engine after the close, so the buys it releases are retired as session over, never sent late: the buys are dated by the sell's own session (the next session, for sells released on a holiday morning such as New Year's Day), however late the adapter receives the cancel (after midnight, at a weekend, on a holiday), and they are retired before the adapter's hard-limit check, so the adapter goes on and you get only the routine "retired (session over)" message; the next decision plans afresh ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept"; ADR 0026, amended 2026-12-05, release-dating note of 2026-12-11). Sending ends 5 minutes before the close (3:55 p.m. New York, 12:55 p.m. on an early close): buys released when the last sell finishes within those 5 minutes are retired as session over the same way, never sent (your decision of 2026-12-10; ADR 0026, amended 2026-12-10). | Dry-run built and rehearsed: the IRA adapter runs and the engine decides a dry-run month. The sender takes a configured `con_ids` contract, or the latest version-3 mark contract for that stock before the release in the engine's durable log. Conflicting IDs, invalid recorded contracts and no contract are refused ([IBKR adapter](ibkr-adapter.md), "Contracts and marks for an IRA"). **Stops here today**: no IRA order is sent before the paper gate (AGENTS.md rule 5) |
 | 6 | after | Fills come back; the reporter and the dashboard show the month. | As for Boost ([boost](boost.md#one-boost-day-from-the-data-to-ibkr-and-back)) |
 
 A missing mark is a per-pick exception, under ADR 0026's amendment of
@@ -376,7 +485,7 @@ latest decision and any `missing-mark` refusal.
 | Alert `<account>: decision withheld (all-unaffordable)` (urgent), or a trade recorded as skipped | No pick could be bought in whole shares, or a trade rounded to no share. Explained in [minimum lot](momentum-minimum-lot.md), "What can go wrong" | As that chapter says |
 | `rebalance-in-progress`. Alert `<account>: decision withheld (rebalance-in-progress)` (routine): last month's rebalance is still working | The month's decision is withheld and nothing more is sent until IBKR reports every order of the rebalance finished or you clear it. An order settled `--never-sent` never finishes, so it holds the next rebalance until you clear it ([paper trading](paper-trading.md), the row "The link stayed down past the end of the order's day") | `docs/runbooks/missed-rebalance.md`; [operator](operator.md), "A rebalance clearance" |
 | The sells finish but `journal-query orders` shows smaller buys than planned, or a buy recorded as skipped | The buys were scaled down to fit the cash; a buy left with no share is recorded as skipped | Nothing; the next month decides afresh |
-| `journal-query orders` shows a sell failed or was cancelled part-filled | The buys wait for every sell to finish, then are budgeted under `execution.cash_rule`; the selected `total-cash` choice includes only these sells' realised proceeds net of commission (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). Nothing is ever borrowed. When the last sell ends by IBKR's end-of-day cancel, the buys released after the close are retired as session over, never sent the next day, and the next decision plans afresh; so are buys released within 5 minutes before the close (your decision of 2026-12-10) ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept") | Check the order at IBKR; for buys retired as session over, nothing more |
+| `journal-query orders` shows a sell failed or was cancelled part-filled | The buys wait for every sell to finish, then are budgeted under `execution.cash_rule`; the selected `total-cash` choice includes only these sells' realised proceeds net of commission (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). Nothing is ever borrowed. When the last sell ends by IBKR's end-of-day cancel, the buys released after the close are retired as session over, never sent the next day, however late the adapter receives the cancel (after midnight, at a weekend, on a holiday): they are dated by the sell's own session and retired before the adapter's hard-limit check, so the adapter goes on, and the next decision plans afresh; so are buys released within 5 minutes before the close (your decision of 2026-12-10) ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept") | Check the order at IBKR; for buys retired as session over, nothing more |
 | Any other refusal: `<account>: order refused (order-count)`, `(order-size)`, `(price-band)`, `(sell-exceeds-holding)`, `(broker-holding)`, `(stale-broker-snapshot)`, `(undecided-order)` or `(kill-switch)` | Refused; the state that follows (Degraded, Halted or none) is in the hard-limits table above. Explained in [states-and-kill-switch](states-and-kill-switch.md), "What can go wrong" | `docs/runbooks/halted-account.md` |
 | A fresh run started while a rebalance was working | `operator approve` states the rebalance in progress in the approval, the engine checks it against the previous log, and the fresh run sends nothing for it and withholds every month as `rebalance-in-progress` until you clear it (ADR 0026, point 5) | `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance" |
 

@@ -44,7 +44,7 @@ from test_connection import Clock, config
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids, Unanswered
 from delivery import (DELIVERED_SUFFIX, DeliveryRecordInvalid, SnapshotRefused, StreamRefused, market_open,
                       read_stream)
-from loop import BROKER_SNAPSHOT_ATTEMPTS, AdapterLoop, Outbox, ReconcileIncomplete, ReconcileMismatch
+from loop import UNCHECKED, BROKER_SNAPSHOT_ATTEMPTS, AdapterLoop, Outbox, ReconcileIncomplete, ReconcileMismatch
 from relay import RELEASED, EngineUnavailable, OutboxInvalid, PendingInput, read_engine_log
 from reports import FILL_TYPE, UnreportableOrder
 from snapshot import BROKER_SNAPSHOT_TYPE
@@ -160,7 +160,7 @@ class DeliveryTests(unittest.TestCase):
                            now=now if callable(now) else (lambda: now),
                            today=lambda: (now() if callable(now) else now).astimezone(SESSION_ZONE).date(),
                            sleep=sleep, monotonic=clock, poll=0,
-                           new_id=self.new_id, streams=str(self.streams) if streams else None)
+                           new_id=self.new_id, streams=str(self.streams) if streams else None, engine_config=UNCHECKED)
         self.addCleanup(loop.close)
         return loop
 

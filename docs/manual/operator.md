@@ -329,7 +329,16 @@ the order never leaves the adapter (the owner's decision of 2026-10-22;
   for a fraction of a share, or the stock has no IBKR contract number in
   the adapter's configuration. The adapter **stops at that order** and you
   are paged ("order ... not acknowledged"). Once you have found the cause,
-  you retire it yourself with the adapter's own command:
+  you retire it yourself.
+- **It is outside a hard limit** (`adapter-limit:<name>`, the adapter's
+  own check of the limits: [momentum](momentum.md), "The hard limits in
+  plain words"). The adapter stops at it and you are paged, as above, and
+  you retire it the same way. The account is not made Degraded by itself,
+  so restarting the adapter before you retire the order stops it at the same
+  order and pages again, even after that order's session is over: that is
+  expected, not a new fault.
+
+For either stop, retire the order with the adapter's own command:
 
 ```
 sudo -u ti-trader python3 adapter/ibkr/relay.py retire \
@@ -346,7 +355,7 @@ root or as any other user, and refuses while an adapter holds the pending
 file. `--by` must name you; the adapter's own name (`adapter`) is refused.
 
 **What it accepts.** Only the order the adapter stopped at for a shape IBKR
-can never accept, for the input it stopped on, and not yet handed over. It
+can never accept or a hard limit, for the input it stopped on, and not yet handed over. It
 refuses a typo (it names the order it is refusing), an order the record
 marks as sent or about to be sent, an order the adapter stopped at for any
 other reason (a login that does not manage the account, sending switched

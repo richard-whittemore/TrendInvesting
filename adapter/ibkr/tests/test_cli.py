@@ -26,6 +26,7 @@ from engine_double import LoggedEngine, run_approval
 from fake_tws import ACCOUNT, FakeTWS
 import ibapi_pin
 from test_ibapi_pin import PINS, SHA, record
+from test_engine_config import BOOST as BOOST_ENGINE_CONFIG, BOOST_HASH as BOOST_ENGINE_HASH
 from test_loop import SUMMARY
 
 CONFIG = dict(host="127.0.0.1", port=4002, client_id=11, mode="paper", paper_sending_enabled=True,
@@ -62,6 +63,9 @@ class CommandTests(unittest.TestCase):
         self.versions = self.dir / "versions.env"
         self.pending = self.dir / "pending.json"
         self.engine_log = self.dir / "run-1.log"
+        # The engine's own configuration, whose hash the engine journals.
+        self.engine_config = self.dir / "boost.config"
+        self.engine_config.write_text(json.dumps(BOOST_ENGINE_CONFIG))
         self.write_config(dict(CONFIG))
         self.secrets.write_text("IBKR_ACCOUNT_BOOST={}\n".format(ACCOUNT))
         self.versions.write_text("TWSAPI_VERSION=10.51.01\nTWSAPI_SHA256={}\n".format(SHA) + PINS)
@@ -71,7 +75,8 @@ class CommandTests(unittest.TestCase):
         machine.start()
         self.addCleanup(machine.stop)
         # The account's first run, approved with the book the fake shows.
-        self.engine = LoggedEngine(str(self.engine_log), approval=run_approval(ACCOUNT, starting_book=({}, 100000.0)))
+        self.engine = LoggedEngine(str(self.engine_log), approval=run_approval(ACCOUNT, starting_book=({}, 100000.0)),
+                                   configuration_hash=BOOST_ENGINE_HASH)
         self.fake = FakeTWS()
         self.fake.summary = list(SUMMARY)
         self.made = []
@@ -83,7 +88,7 @@ class CommandTests(unittest.TestCase):
     def argv(self, *extra, account=True):
         args = ["run", "--config", str(self.config), "--maintenance", str(self.dir / "no-maintenance.json"),
                 "--pending", str(self.pending), "--engine-log",
-                str(self.engine_log), "--socket", str(self.dir / "engine.sock"), "--ibapi-record", str(self.record),
+                str(self.engine_log), "--engine-config", str(self.engine_config), "--socket", str(self.dir / "engine.sock"), "--ibapi-record", str(self.record),
                 "--versions", str(self.versions)]
         if account:
             args += ["--secrets", str(self.secrets), "--account-key", "IBKR_ACCOUNT_BOOST"]
@@ -449,10 +454,10 @@ class CommandTests(unittest.TestCase):
 
     def test_the_runs_stream_folder_is_delivered_from(self):
         from test_delivery import DAY, FIRST, session_envelopes, write_stream
-        from engine_double import CONFIGURATION_HASH, STRATEGY_VERSION
+        from engine_double import STRATEGY_VERSION
         streams = self.dir / "streams"
         envelopes = session_envelopes([__import__("datetime").date(2027, 1, 14)], run="run-1",
-                                      configuration_hash=CONFIGURATION_HASH, strategy_version=STRATEGY_VERSION)
+                                      configuration_hash=BOOST_ENGINE_HASH, strategy_version=STRATEGY_VERSION)
         write_stream(streams / "run-1", __import__("datetime").date(2027, 1, 14), envelopes)
         self.assertEqual(self.run_main(self.argv("--streams", str(streams)), steps=10), 0, self.err.getvalue())
         self.assertEqual([e["type"] for e in self.engine.inputs()], FIRST + DAY)
@@ -494,7 +499,7 @@ class CommandTests(unittest.TestCase):
 
     def recover_after_stop(self, missing_schedule):
         from datetime import date, datetime, timezone
-        from engine_double import CONFIGURATION_HASH, STRATEGY_VERSION, final_hash
+        from engine_double import STRATEGY_VERSION, final_hash
         from test_delivery import session_envelopes, write_stream
         from test_maintenance import DEFAULT
 
@@ -510,7 +515,7 @@ class CommandTests(unittest.TestCase):
                          not missing_schedule, "installed recovery drill must exercise a window")
         for name in ("run-1", "run-2"):
             write_stream(streams / name, day, session_envelopes(
-                [day], run=name, configuration_hash=CONFIGURATION_HASH, strategy_version=STRATEGY_VERSION))
+                [day], run=name, configuration_hash=BOOST_ENGINE_HASH, strategy_version=STRATEGY_VERSION))
         self.fake.server_time = int(now.timestamp())
 
         def run():
@@ -540,7 +545,7 @@ class CommandTests(unittest.TestCase):
         previous = self.engine_log
         self.engine_log = self.dir / "run-2.log"
         self.engine = LoggedEngine(str(self.engine_log), approval=run_approval(
-            ACCOUNT, previous.name, final_hash(previous)))
+            ACCOUNT, previous.name, final_hash(previous)), configuration_hash=BOOST_ENGINE_HASH)
         self.assertEqual(self.engine.next_sequence, 3)
         # An interrupted account download must close its old socket before
         # reconciling again. Gateway retains client 11 for three seconds
@@ -584,6 +589,33 @@ class CommandTests(unittest.TestCase):
         own.mkdir(parents=True)
         self.assertEqual(self.run_main(self.argv("--cash-ledger", str(own / "cash-movements.jsonl"))), 0,
                          self.err.getvalue())
+
+    def test_the_engine_configuration_reaches_the_loop_for_the_limit_check(self):
+        # ADR 0026 point 3: the adapter checks the limits of the file the
+        # engine runs with, and --engine-config stays required (ADR 0026,
+        # note of 2026-12-12, item 5): left out, the command refuses to
+        # start, before any loop is made.
+        import cli
+        with mock.patch.object(cli, "AdapterLoop") as made:
+            self.run_main(self.argv())
+            self.assertEqual(made.call_args.kwargs["engine_config"], str(self.engine_config))
+        bare = [a for a in self.argv()]
+        at = bare.index("--engine-config")
+        del bare[at:at + 2]
+        with mock.patch.object(cli, "AdapterLoop") as made, mock.patch("sys.stderr", io.StringIO()):
+            with self.assertRaises(SystemExit) as refused:
+                self.run_main(bare)
+            self.assertEqual(refused.exception.code, 2)
+            made.assert_not_called()
+
+    def test_an_engine_configuration_whose_hash_differs_stops_the_start(self):
+        # Checked at start-up against the run's journalled hash (ADR 0026,
+        # note of 2026-12-12, item 2), so the stop says to fix the file.
+        changed = dict(BOOST_ENGINE_CONFIG, mode="paper")
+        self.engine_config.write_text(json.dumps(changed))
+        self.assertEqual(self.run_main(self.argv()), 1)
+        self.assertIn("adapter-limit:configuration", self.err.getvalue())
+        self.assertIn("start the adapter again", self.err.getvalue())
 
     def test_an_engine_log_that_cannot_be_read_stops_before_connecting(self):
         self.engine_log.unlink()

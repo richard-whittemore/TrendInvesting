@@ -2024,3 +2024,123 @@ and any Boost order never page this way.
 
 This is alerting only: no rule, rules version, durable log or engine
 change, so no fresh run.
+
+### Note (2026-12-12): how the adapter's check is built
+
+Not an amendment: point 3 already decides the rule (the adapter checks the
+same values, from the same hashed configuration, before calling IBKR). These
+are the supervisor's build choices within it.
+
+1. **Scope.** The adapter repeats order size as a share of V, the price band,
+   orders per decision, IRA exposure at most 100% with buy cost within cash
+   under D5, and the joint account's 150% for an order that increases
+   exposure. Broker holding, snapshot freshness for sells, the kill switch and
+   the journalled-decision check stay engine-only: they need journal state the
+   adapter does not hold. Notional and an instrument allow-list are not rows of
+   the table and are not checked.
+2. **Values.** From the engine's own configuration file, never adapter keys.
+   The adapter derives its hash as the engine does (ADR 0016's derivation,
+   ported and pinned to the engine's golden hashes) and uses it only while it
+   equals the configuration hash in the run's log; a file it cannot read, or a
+   hash that differs, refuses every order (fail closed).
+3. **Inputs.** The order is valued as the engine valued it: the newest
+   account snapshot (V, cash, holdings) and IBKR marks journalled at or before
+   the input whose reply released it, no older than `MaxSnapshotAge` at that
+   input's `event_time`, the engine's decision time (the session's close for
+   a decision, the snapshot's as-of for a sale, as `risklimit.Book.At`
+   values it); never at its `recorded_at`, which for a close delivered the
+   next morning is hours later, and never the wall clock (freshness at send time is
+   the sender's pre-send clock check). An IRA buy phase released by the
+   last sell's fill or terminal report (point 2, "IRA execution") is valued
+   at the decision time its tag (`targets-decided:<account>:<time>`) names:
+   the snapshot as of that close exactly (the engine's `staleSnapshot`
+   rule), never its age at the report's `event_time`; every other holding
+   valued at its raw close of a bar ending at or before the decision (the
+   decision's own prices); its holdings net of the rebalance's sell fills
+   journalled up to and including the report, each execution counted once
+   as `event.OrderReports.Fill` counts it (a repeated fill ID adds nothing);
+   and its cash, under the `total-cash` rule only, plus their proceeds as
+   `event.SaleProceeds` credits them (rounded down to cents for a fractional
+   quantity) net of commission, less each earlier buy of the reply (a
+   ceiling, looser than the engine's budget); under `settled-cash` no
+   proceeds count, as in the engine. The log commits a refused input with no
+   mark of the refusal, so a sell fill the engine would refuse (a fill ID
+   reused for another execution, a fill past the snapshot's holding, a fill
+   past its order's quantity as the order's `execution.order.lifecycle`
+   reports journalled through the trigger give it (the smallest where they
+   differ, zero once any one cannot be read), on an ended order, of
+   another account or scale, or unreadable) refuses the buys
+   `adapter-limit:sell-fills` rather than be guessed at. The remaining gap:
+   a sell filled straight from PendingSubmit has no lifecycle report (IBKR's
+   `Filled` maps to no lifecycle status), so its fills are bounded by the
+   snapshot's holding only, and an over-fill that only reduces a holding is
+   netted; the engine's own check, which runs first, refuses it. The owner
+   chose this bound over refusing a sell with no lifecycle report (a new
+   routine stop); bounding each sell by its own `risk.order.released`
+   quantity is the planned fix (issue #842). The report must be on a sell
+   of the same rebalance and fall on the New York date of the first NYSE
+   session after the decision (a fill dated by its execution time, a
+   cancellation by the time the adapter received it), when the engine sends the buys; any other, or
+   one the calendar cannot date, is refused `adapter-limit:stale-decision`,
+   so an old decision never buys days later (supervisor's answer of
+   2026-12-13). Buys whose ended sell's session is over never reach this
+   check: an end-of-day cancel first received after midnight, at a weekend
+   or on a holiday dates them by that sell's session (the release-dating
+   note of 2026-12-11), and the sender's session test, run first for an
+   order a report released, retires them as session over (item 4). With no qualifying snapshot, mark or V,
+   a non-risk-reducing order is refused and a risk-reducing one is exempt. The
+   adapter classifies risk-reducing itself (a sell of no more than that
+   snapshot's holding) and refuses only a release that says risk-reducing when
+   it disagrees; a release that says increasing gets the increasing checks.
+   Risk-reducing orders are exempt from the count, size and band, as above.
+   Orders per decision groups the reply's releases by tag, counting only
+   non-risk-reducing ones; over N refuses the decision's buys.
+   As the engine's gate does, each order the reply released before this one
+   moves the book it is checked against (its shares at its reference price,
+   an IRA buy's worst-case cost out of the cash), and every other holding is
+   valued at the session's raw close, the engine's reference price; IBKR's
+   last price is compared only by the band. A figure that is not finite and
+   positive where one is required refuses the order.
+4. **Refusal** (option B, replacing an earlier answer). No engine change. The
+   adapter refuses before the write-ahead mark, as for an order IBKR can never
+   accept: it records the refusal with `adapter-limit:<limit>`, stops at that
+   order, and the reporter's unacknowledged-order page follows; the owner
+   retires it with `relay.py retire`. Nothing makes the account Degraded
+   automatically: the engine checked every limit first, so a refusal here is a
+   defect in the order path, and stopping is stricter than Degraded. An
+   automatic refusal with Degraded would need an engine change and an
+   amendment. The check guards only an order that would be sent: for an
+   order a fill or terminal report released, the request is built and put
+   to the sender's session test first, and one whose session is over is
+   retired as session over by the adapter (`execution.order.retired`), the
+   relay goes on and the owner gets the routine notice, as the release-dating
+   note of 2026-12-11 decides; it is never refused here or stopped for
+   `relay.py retire` (supervisor's decision of 2026-12-13). An order that
+   passes that test goes through this check unchanged. An order this check
+   has already refused keeps the order of checks it was refused under: with
+   this check's refusal of it recorded for its input (an order refusal naming
+   `adapter-limit:<limit>`), the check runs first again, so a
+   restart after its session, or on a later day, stops at the same order and
+   pages again until the owner retires it, never retiring it as session over
+   and losing the limit named in the refusal (fail closed). Any other
+   recorded refusal (one by the session test's own step or the sender, a
+   refusal of another order or input, or a configuration this check could
+   not use, where the file is at fault and not the order) keeps the session
+   test first. A later failure on that order that is no refusal of it, at
+   any step before the hand-over (a configuration this check cannot use, an
+   engine log it cannot read, or the sender's check failing after this
+   check passes, such as a link fault), stops the start but leaves this
+   check's refusal recorded; a new refusal of the order replaces it. A
+   refusal record the adapter cannot read stops every start, whatever the
+   input, and is never replaced by a new refusal nor removed when the input
+   is settled, by the adapter or by `resolve --run-ended` (fail closed).
+5. **Deploy order.** The units and the code go together, in one install of
+   the matching program (an adapter build without the check refuses the
+   unknown `--engine-config` argument and does not start). The adapters are
+   restarted only inside the trading day's 14:30–20:35 UTC window (`docs/runbooks/first-paper-order.md`,
+   D15). `--engine-config` stays required, so a missing file fails closed;
+   the file is checked against the run's journalled hash at start-up, once
+   the engine listens, so a wrong file stops the start, not the first order.
+   Each unit points at its engine's `-config` file. A failed check stops
+   paper sending and pages, as intended.
+

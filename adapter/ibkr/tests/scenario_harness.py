@@ -333,7 +333,7 @@ class Scenario:
         it, never a stop as on request. crash_after, an input ID, makes the adapter die just after the engine commits that
         input and before its reply is read."""
         argv = ["run", "--config", str(self.adapter_config), "--pending", str(self.pending), "--engine-log",
-                str(self.engine_log), "--socket", self.socket, "--streams", str(self.streams / self.INSTANCE), "--cash-ledger",
+                str(self.engine_log), "--engine-config", str(self.config), "--socket", self.socket, "--streams", str(self.streams / self.INSTANCE), "--cash-ledger",
                 str(self.ledger), "--secrets", str(self.secrets), "--account-key", self.ACCOUNT_KEY,
                 "--ibapi-record", str(self.record), "--versions", str(self.versions),
                 # No maintenance windows: the host's own schedule is never read.

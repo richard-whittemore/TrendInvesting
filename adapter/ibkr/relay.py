@@ -210,6 +210,10 @@ RESEND = "resend:"
 # writes, so a hand edit the interpreter's date reader happens to take (the
 # basic or week-date forms) is refused, not honoured (fail closed, AGENTS.md).
 RESEND_SHAPE = re.compile(r"resend:[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# The start of every refusal reason the adapter's hard-limit check writes,
+# as "adapter-limit:<limit>: <detail>" (ADR 0026 point 3; limits.py, which
+# imports this module, so the prefix is named here).
+LIMIT_REFUSAL_PREFIX = "adapter-limit:"
 # The trading session's calendar: a session's date is its New York date.
 SESSION_ZONE = ZoneInfo("America/New_York")
 # How long close waits, by default, for the step in flight (seconds).
@@ -470,6 +474,20 @@ class ResendExpired(HandoverUnconfirmed):
             "then settle it again with relay.py resolve (docs/manual/redelivery.md)".format(
                 client_order_id, allowed_on, today))
         self.client_order_id = client_order_id
+
+
+class _Unchecked:
+    """The type of UNCHECKED."""
+
+    def __repr__(self):
+        return "UNCHECKED"
+
+
+# Relay's limit_check for tests and rehearsals that send with no engine
+# configuration: no limit check at all. It must be passed by name; nothing
+# defaults to it, so no construction sends unchecked by leaving the argument
+# out (AGENTS.md rule 5: fail-closed states first).
+UNCHECKED = _Unchecked()
 
 
 class OrderUnsendable(ValueError):
@@ -1254,7 +1272,26 @@ class Relay:
     checked. released_session (ReleasedSessions on the engine's durable log)
     dates the orders an order report releases by the session of the order
     it ends (_order_session); without it they have no session and are
-    never sent. Each relay takes its own exclusive lock on the pending file at
+    never sent. limit_check, required, is called with each released order,
+    every release of its reply and the input whose reply it is (the
+    envelope sent, whose sequence and event_time the check values the
+    order at) before the order is marked (and before it is built, except
+    that an order a fill or terminal report released is built and put to
+    the sender's check first, so one whose session is over is retired as
+    session over, never refused here: ADR 0026, release-dating note of
+    2026-12-11; one the limit check itself has already refused, for that
+    input, is checked here first again, so it stays stopped until the owner
+    retires it, and a later failure that is no refusal of the order never
+    replaces that refusal; a refusal record that cannot be read stops every
+    input and is never replaced or removed), and
+    raises limits.LimitRefused (an UnsendableOrder) for one outside a hard
+    limit: the relay then stops at that order as for any order IBKR can
+    never accept (ADR 0026 point 3, "how the adapter's check is built";
+    docs/manual/momentum.md, "The hard limits in plain words"), or
+    limits.ConfigurationUnusable when the engine's configuration cannot be
+    used, recorded as a refusal for another cause than the order's shape, so
+    it is fixed and the adapter started again, never retired. UNCHECKED, by
+    name only, leaves the check out; None or no value is a TypeError. Each relay takes its own exclusive lock on the pending file at
     construction and holds it until close (PendingInUse if another relay or
     resolve has it, in this process or another); once closed it raises
     PendingInUse rather than edit the record or send. close_timeout (a finite
@@ -1265,8 +1302,11 @@ class Relay:
     """
 
     def __init__(self, connect, sender, pending, broker_orders, to_request, reconnects=1, today=None,
-                 close_timeout=CLOSE_TIMEOUT, settled=None, now=None, released_session=None):
+                 close_timeout=CLOSE_TIMEOUT, settled=None, now=None, released_session=None, *, limit_check):
         _positive_seconds("close_timeout", close_timeout)
+        if limit_check is not UNCHECKED and not callable(limit_check):
+            raise TypeError("the relay's limit_check must be the limit check, or UNCHECKED by name: no order is sent "
+                            "unchecked by default")
         if not callable(getattr(sender, "check", None)) or not callable(getattr(sender, "send", None)):
             raise TypeError("the relay's sender must have check and send: it asks check before every mark")
         self._held = _lock(pending.lock_path)
@@ -1280,6 +1320,7 @@ class Relay:
         self._broker_orders = broker_orders
         self._to_request = to_request
         self._released_session = released_session
+        self._limit_check = limit_check
         self._reconnects = reconnects
         self._settled = settled
         self._engine = None
@@ -1347,13 +1388,19 @@ class Relay:
                 self._pending.path))
 
     def _settle(self, envelope):
+        # A refusal record that cannot be read stops every input before
+        # anything is saved, sent or settled, so it is never replaced by a
+        # new refusal nor removed when the input is cleared (ADR 0026, note
+        # of 2026-12-12, item 4; fail closed, AGENTS.md).
+        self._pending.refusal()
         with self._step:
             self._require_held()
             self._pending.save(envelope)
         reply = self._ask(envelope)
         marks = self._pending.handovers()
         broker = None
-        for order in released_orders(reply):
+        releases = list(released_orders(reply))
+        for order in releases:
             cid = order["client_order_id"]
             mark = marks.get(cid)
             if cid in self._sent or mark == SENT:
@@ -1410,8 +1457,37 @@ class Relay:
             # Built and checked by the sender before the mark: a request that
             # cannot be built, or that the sender would refuse, never reaches
             # the sender's send, so it leaves no mark to stop a restart.
+            # An order a report released is built and put to the sender's
+            # session test first: one whose ended order's session is over
+            # (an end-of-day cancel first received after midnight, at a
+            # weekend or on a holiday) is retired session over and the relay
+            # goes on, never stopped by the limit check, which dates that
+            # report by its receipt (ADR 0026, release-dating note of
+            # 2026-12-11). Only an order the limit check itself has already
+            # refused, for this input, skips that first test: the limit
+            # check runs first again, so a restart after its session stops
+            # at the same order and pages again until the owner retires it,
+            # never retiring it session over and losing the limit it was
+            # refused under (ADR 0026, note of 2026-12-12, item 4;
+            # docs/manual/operator.md, "Retiring an order the adapter can
+            # never send"). Any other recorded refusal keeps the session
+            # test first. The record is read strictly before every input
+            # (_settle) and again here for every order put to the checks,
+            # before the refusal handler below, so one that cannot be read
+            # stops every start and is never replaced (fail closed,
+            # AGENTS.md). The limit check still runs before every mark, and
+            # the sender's check after it, the last before the hand-over.
+            reported = _reported_order(envelope) is not None
+            limit_refused = _limit_refusal_recorded(self._pending, cid, envelope.get("id"))
             try:
-                request = self._to_request(order, _order_session(envelope, self._released_session))
+                request = None
+                if reported and not limit_refused:
+                    request = self._to_request(order, _order_session(envelope, self._released_session))
+                    self._sender.check(request)
+                if self._limit_check is not UNCHECKED:
+                    self._limit_check(order, releases, envelope)
+                if request is None:
+                    request = self._to_request(order, _order_session(envelope, self._released_session))
                 self._sender.check(request)
             except SessionOver as err:
                 # Its session is over, so it is never sent: retired here,
@@ -1425,6 +1501,17 @@ class Relay:
                 # Recorded so the owner can settle this order, and only this
                 # one: one IBKR can never accept is the owner's to retire.
                 unsendable = isinstance(err, UnsendableOrder)
+                if limit_refused and not unsendable:
+                    # The limit check's refusal of this order stays the
+                    # record: any failure on it, from any step of the try
+                    # above, that is no refusal of the order (a configuration
+                    # the limit check cannot use, an engine log it cannot
+                    # read, a sender's check that fails after the limit check
+                    # passes, such as a link fault) never replaces it, so the
+                    # next start still runs that check first and the owner
+                    # still reads the limit it was refused under (ADR 0026,
+                    # note of 2026-12-12, item 4; fail closed, AGENTS.md).
+                    raise
                 with self._step:
                     self._require_held()
                     self._pending.record_refusal(envelope.get("id"), cid, str(err),
@@ -1466,6 +1553,20 @@ class Relay:
                 if attempt == self._reconnects:
                     raise
         raise AssertionError("unreachable")
+
+
+def _limit_refusal_recorded(pending, client_order_id, input_id):
+    """Whether the pending record holds the hard-limit check's refusal of this order of this input (read strictly, as refusal is).
+
+    The check's refusal of an order is an unsendable one whose reason
+    begins LIMIT_REFUSAL_PREFIX (ADR 0026 point 3). A configuration the
+    check could not use carries that prefix too but is not unsendable: the
+    file is at fault, never the order, so it does not count.
+    """
+    refusal = pending.refusal()
+    return (refusal is not None and refusal["client_order_id"] == client_order_id
+            and refusal["input_id"] == input_id and refusal["unsendable"]
+            and refusal["reason"].startswith(LIMIT_REFUSAL_PREFIX))
 
 
 def resend_date(mark):
@@ -2204,7 +2305,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
     and an input with no record of the run it was sent to (the settlement
-    would name no run, which run_ended refuses). A queued retirement that
+    would name no run, which run_ended refuses). A refusal record that is
+    not as record_refusal writes one (PendingInput.refusal) raises
+    HandoverRecordInvalid with nothing recorded, struck or removed, so the
+    settlement never removes a record the adapter cannot read (ADR 0026,
+    note of 2026-12-12, item 4). A queued retirement that
     is not as retire_order queues one (_queued_retirements) raises
     HandoverRecordInvalid naming its outbox entry, with nothing struck or
     recorded, so no retirement is struck on a record the relay did not write
@@ -2246,6 +2351,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         if waiting.get("id") != input_id:
             raise ResolveRefused("the input awaiting its reply is {}, not {}; check the input ID the adapter's stop "
                                  "names".format(waiting.get("id"), input_id))
+        # Read strictly before anything is recorded or struck: a refusal
+        # record the adapter cannot read is never removed when the input is
+        # settled, so it refuses the settlement (ADR 0026, note of
+        # 2026-12-12, item 4; fail closed, AGENTS.md).
+        pending.refusal()
         ended = earlier_run(pending, engine_log_path)
         if ended is None:
             raise ResolveRefused(

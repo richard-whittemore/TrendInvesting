@@ -44,7 +44,7 @@ from test_delivery import BAR, CLOSED, RUN, SPY_CON_ID, commit, session_envelope
 from test_loop import COMMISSION_WAIT, SUMMARY, Ids
 import flex
 from delivery import nyse_calendar
-from loop import AdapterLoop
+from loop import UNCHECKED, AdapterLoop
 from reports import FILL_TYPE
 from snapshot import BROKER_SNAPSHOT_TYPE
 
@@ -154,7 +154,7 @@ class MorningTests(unittest.TestCase):
                            self.fake, self.engine, self.pending, self.engine_log,
                            now=lambda: self.now, today=lambda: self.now.astimezone(NEW_YORK).date(), sleep=sleep,
                            monotonic=self.clock, poll=0, new_id=Ids(), streams=str(self.streams),
-                           cash_ledger=self.ledger if ledger else None)
+                           cash_ledger=self.ledger if ledger else None, engine_config=UNCHECKED)
         self.addCleanup(loop.close)
         return loop
 

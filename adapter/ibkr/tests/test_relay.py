@@ -271,6 +271,7 @@ class RelayTests(unittest.TestCase):
 
     def relay(self, connect, broker=holding(), reconnects=1, send=None, mapper=to_request, today=date(2026, 10, 16),
               **options):
+        options.setdefault("limit_check", relay_module.UNCHECKED)
         sender = send if isinstance(send, Sending) else Sending(send or self.sent.append)
         relay = Relay(connect=connect, sender=sender, pending=self.pending, broker_orders=broker,
                       to_request=mapper, reconnects=reconnects, today=lambda: today, **options)
@@ -391,7 +392,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])
 
-    def report_relay(self, connect, today, now, released_at="2026-11-24T11:05:00Z"):
+    def report_relay(self, connect, today, now, released_at="2026-11-24T11:05:00Z", **options):
         # The engine's durable log holds the morning reading that released
         # the sell tw-0 (recorded at released_at); the relay finds its
         # session there (ReleasedSessions).
@@ -402,7 +403,7 @@ class RelayTests(unittest.TestCase):
                                                                                       "side": "sell"})],
             at=released_at)), encoding="utf-8")
         relay = self.recorded_session_relay(connect, today, now=now,
-                                            released_session=relay_module.ReleasedSessions(path))
+                                            released_session=relay_module.ReleasedSessions(path), **options)
         return relay
 
     def receipt(self, at, kind="execution.order.lifecycle", status="canceled", client_order_id="tw-0"):
@@ -440,6 +441,53 @@ class RelayTests(unittest.TestCase):
         # Wednesday's sell, its cancel first received on Thanksgiving (2026-11-26, no session).
         self.assert_buys_retired("2026-11-25T11:05:00Z", "2026-11-26T15:00:00Z", date(2026, 11, 26))
 
+    def test_buys_a_cancel_first_received_after_a_gateway_outage_releases_are_retired_before_the_limit_check(self):
+        # ADR 0026, release-dating note of 2026-12-11: the Gateway is down
+        # from Monday 15:50 to Tuesday 06:00 New York, so the last IRA sell's
+        # end-of-day cancel is first received Tuesday. The buys it releases
+        # are dated by the sell's Monday session and retired session over by
+        # the sender, which runs before the adapter's limit check (that
+        # check dates the cancel by its receipt, ADR 0026 point 3, "how the
+        # adapter's check is built", item 3, and would refuse the buys as
+        # stale-decision and stop the relay). Nothing is sent, and the next
+        # input carries on.
+        import limits
+        rebalance = "targets-decided:DU1234567:2026-11-20T21:00:00Z"
+        sold = limits.client_order_id(rebalance, "SPY", "sell")
+        path = str(Path(self.dir.name) / "engine.jsonl")
+        Path(path).write_text("".join([log_header()] + log_group(
+            1, [("input", "market.session.closed", 1, {"session": "2026-11-20"}),
+                ("decision", "risk.order.released", 1, released(sold)["payload"] | {
+                    "side": "sell", "tag": rebalance, "limit_price": 401.5})],
+            at="2026-11-23T11:05:00Z")), encoding="utf-8")
+        buys = []
+        for cid in ("tw-1", "tw-2"):
+            buy = released(cid)
+            buy["payload"] |= {"tag": rebalance, "figures": {"reference_price": 400.0, "net_liquidation": 10000.0}}
+            buys.append(buy)
+        check = limits.LimitCheck(
+            lambda journal_hash: limits.Limits(max_exposure=1.0, max_orders_per_decision=4, max_order_fraction=1.0,
+                                               price_band=0.01, max_snapshot_age=timedelta(minutes=30),
+                                               cash_account=True, max_fees_per_order=1.0),
+            lambda: relay_module.EngineLog("hash", "strategy-version", (), 1))
+        received = "2026-11-24T11:00:00Z"  # 06:00 New York, Tuesday
+        cancel = self.receipt(received, client_order_id=sold)
+        cancel["payload"]["side"] = "sell"
+        relay = self.recorded_session_relay(
+            Restarts({}, {"session:0": buys, "session:1": []}), date(2026, 11, 24),
+            now=datetime(2026, 11, 24, 11, 0, 1, tzinfo=timezone.utc),
+            released_session=relay_module.ReleasedSessions(path), limit_check=check)
+        relay.exchange(cancel)
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(self.pending.refusal())
+        decisions = self.pending.decisions()
+        self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in decisions],
+                         [("tw-1", "session over", "adapter"), ("tw-2", "session over", "adapter")])
+        self.assertIn("2026-11-23", decisions[0]["reason"])
+        self.assertIsNone(self.pending.load())
+        relay.exchange(envelope(1))
+        self.assertIsNone(self.pending.load())
+
     def test_buys_a_fill_received_the_next_morning_releases_are_retired(self):
         self.assert_buys_retired("2026-11-24T11:05:00Z", "2026-11-25T11:05:00Z", date(2026, 11, 25),
                                  kind="execution.fill")
@@ -450,6 +498,248 @@ class RelayTests(unittest.TestCase):
         relay.exchange(self.receipt("2026-11-24T15:00:00Z"))
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])
+
+    def test_buys_a_cancel_in_its_orders_session_releases_still_pass_the_limit_check(self):
+        # ADR 0026 point 3: a report's release that passes the sender's
+        # session test, so would be sent, is still checked against the hard
+        # limits before its mark; a refusal stops the relay at that order.
+        from limits import LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("price-band", "reference price outside the band")
+
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        relay = self.report_relay(connect, date(2026, 11, 24), datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc),
+                                  limit_check=refuse)
+        with self.assertRaises(OrderUnsendable):
+            relay.exchange(self.receipt("2026-11-24T15:00:00Z"))
+        self.assertEqual(self.sent, [])
+        self.assertIn("adapter-limit:price-band", self.pending.refusal()["reason"])
+        self.assertNotIn("tw-1", self.pending.handovers())
+
+    def test_a_reports_release_the_limit_check_refused_still_stops_a_restart_after_its_session(self):
+        # ADR 0026 point 3 (docs/manual/operator.md, "Retiring an order the
+        # adapter can never send"): an order the limit check refused stops the
+        # relay until the owner retires it. A restart after the session's
+        # close, or on a later day, stops at the same order again with the
+        # same limit named; it is never retired session over by the adapter.
+        from limits import LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("price-band", "reference price outside the band")
+
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        cancel = self.receipt("2026-11-24T15:00:00Z")
+        relay = self.report_relay(connect, date(2026, 11, 24), datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc),
+                                  limit_check=refuse)
+        with self.assertRaises(OrderUnsendable):
+            relay.exchange(cancel)
+        relay.close()
+        for today, now in ((date(2026, 11, 24), datetime(2026, 11, 24, 21, 5, 1, tzinfo=timezone.utc)),
+                           (date(2026, 11, 25), datetime(2026, 11, 25, 15, 0, 0, tzinfo=timezone.utc))):
+            with self.subTest(restart=now.isoformat()):
+                relay = self.report_relay(connect, today, now, limit_check=refuse)
+                try:
+                    with self.assertRaises(OrderUnsendable):
+                        relay.exchange(cancel)
+                finally:
+                    relay.close()
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.pending.decisions(), [])
+                self.assertIn("adapter-limit:price-band", self.pending.refusal()["reason"])
+                self.assertEqual(self.pending.load()["id"], cancel["id"])
+
+    def assert_restart_after_session_retires(self, seed):
+        # A restart after the session's close, with seed's refusal record in
+        # place and a limit check that would refuse: the order is put to the
+        # sender's session test first and retired session over by the
+        # adapter, so the relay goes on (ADR 0026, release-dating note of
+        # 2026-12-11; the limit check's own refusal of this order and input
+        # is the only record that puts that check first).
+        from limits import LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("stale-decision", "the report is dated after its decision's session")
+
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        cancel = self.receipt("2026-11-24T15:00:00Z")
+        seed(cancel)
+        relay = self.report_relay(connect, date(2026, 11, 24), datetime(2026, 11, 24, 21, 5, 1, tzinfo=timezone.utc),
+                                  limit_check=refuse)
+        try:
+            relay.exchange(cancel)
+        finally:
+            relay.close()
+        self.assertEqual(self.sent, [])
+        self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in self.pending.decisions()],
+                         [("tw-1", "session over", "adapter")])
+        self.assertIsNone(self.pending.load())
+
+    def test_a_reports_release_with_a_refusal_of_another_order_is_retired_after_its_session(self):
+        self.assert_restart_after_session_retires(lambda cancel: self.pending.record_refusal(
+            cancel["id"], "tw-9", "adapter-limit:price-band: reference price outside the band",
+            order={"client_order_id": "tw-9"}))
+
+    def test_a_reports_release_with_a_limit_refusal_of_another_input_is_retired_after_its_session(self):
+        self.assert_restart_after_session_retires(lambda cancel: self.pending.record_refusal(
+            "input-other", "tw-1", "adapter-limit:price-band: reference price outside the band",
+            order={"client_order_id": "tw-1"}))
+
+    def test_a_reports_release_refused_by_the_session_step_is_retired_after_its_session(self):
+        # Refusals recorded by the first step or by the sender, not by the
+        # limit check: an unreadable engine log, an order with no contract
+        # ID, a sender refusal, and an engine configuration the check could
+        # not use (the file at fault, never the order).
+        for reason, order in (("the engine log cannot be read: permission denied", None),
+                              ("no contract ID for XYZ", {"client_order_id": "tw-1"}),
+                              ("the clock check is stale", None),
+                              ("adapter-limit:configuration: the hash differs; nothing is sent", None)):
+            with self.subTest(reason=reason):
+                self.sent.clear()
+                self.pending.clear()
+                Path(self.pending.decisions_path).unlink(missing_ok=True)
+                self.assert_restart_after_session_retires(
+                    lambda cancel: self.pending.record_refusal(cancel["id"], "tw-1", reason, order=order))
+
+    def test_a_malformed_refusal_record_keeps_stopping_a_reports_release_and_is_never_rewritten(self):
+        # Read strictly (fail closed, AGENTS.md): a refusal record that is
+        # not one the relay writes stops every start, and the relay never
+        # replaces it with a refusal of its own.
+        def refuse(order, releases, trigger):
+            raise AssertionError("the limit check is never reached")
+
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        cancel = self.receipt("2026-11-24T15:00:00Z")
+        Path(self.pending.refused_path).write_text('{"client_order_id": "tw-1"}', encoding="utf-8")
+        for attempt in range(2):
+            with self.subTest(attempt=attempt):
+                relay = self.report_relay(connect, date(2026, 11, 24),
+                                          datetime(2026, 11, 24, 21, 5, 1, tzinfo=timezone.utc), limit_check=refuse)
+                try:
+                    with self.assertRaises(HandoverRecordInvalid):
+                        relay.exchange(cancel)
+                finally:
+                    relay.close()
+                self.assertEqual(Path(self.pending.refused_path).read_text(encoding="utf-8"),
+                                 '{"client_order_id": "tw-1"}')
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.pending.decisions(), [])
+
+    def test_a_malformed_refusal_record_stops_every_input_and_is_never_replaced_or_removed(self):
+        # ADR 0026, note of 2026-12-12, item 4 (fail closed, AGENTS.md): a
+        # refusal record the adapter cannot read stops every start, whatever
+        # the input. A session close whose order the limit check refuses
+        # never replaces it; one whose order would pass is never sent, so
+        # settling the input never removes it; one that releases nothing
+        # never removes it either.
+        from limits import LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("price-band", "reference price outside the band")
+
+        def passes(order, releases, trigger):
+            pass
+
+        malformed = '{"client_order_id": "tw-1"}'
+        for name, releases, check in (("refused", [released("tw-1")], refuse),
+                                      ("passes", [released("tw-1")], passes),
+                                      ("releases nothing", [], passes)):
+            with self.subTest(case=name):
+                self.sent.clear()
+                self.pending.clear()
+                Path(self.pending.refused_path).write_text(malformed, encoding="utf-8")
+                relay = self.relay(Restarts({}, {"session:0": releases}), limit_check=check)
+                try:
+                    with self.assertRaises(HandoverRecordInvalid):
+                        relay.exchange(envelope(0))
+                finally:
+                    relay.close()
+                self.assertEqual(Path(self.pending.refused_path).read_text(encoding="utf-8"), malformed)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.pending.handovers(), {})
+
+    def test_a_limit_refusal_survives_a_restart_whose_check_cannot_use_the_configuration(self):
+        # ADR 0026, note of 2026-12-12, item 4: an order the limit check
+        # refused keeps the order of checks it was refused under. A restart
+        # whose check fails for another cause (a configuration it cannot
+        # use: the file at fault, never the order) stops without rewriting
+        # that refusal, so a later restart after the session still stops at
+        # the order with the limit named, never retiring it session over.
+        from limits import ConfigurationUnusable, LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("price-band", "reference price outside the band")
+
+        def unusable(order, releases, trigger):
+            raise ConfigurationUnusable("the hash differs")
+
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        cancel = self.receipt("2026-11-24T15:00:00Z")
+        relay = self.report_relay(connect, date(2026, 11, 24), datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc),
+                                  limit_check=refuse)
+        with self.assertRaises(OrderUnsendable):
+            relay.exchange(cancel)
+        relay.close()
+        recorded = self.pending.refusal()
+        after_close = datetime(2026, 11, 24, 21, 5, 1, tzinfo=timezone.utc)
+        relay = self.report_relay(connect, date(2026, 11, 24), after_close, limit_check=unusable)
+        try:
+            with self.assertRaises(ConfigurationUnusable):
+                relay.exchange(cancel)
+        finally:
+            relay.close()
+        self.assertEqual(self.pending.refusal(), recorded)
+        relay = self.report_relay(connect, date(2026, 11, 24), after_close, limit_check=refuse)
+        try:
+            with self.assertRaises(OrderUnsendable):
+                relay.exchange(cancel)
+        finally:
+            relay.close()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pending.decisions(), [])
+        self.assertIn("adapter-limit:price-band", self.pending.refusal()["reason"])
+
+    def test_a_limit_refusal_of_an_input_that_is_no_report_survives_a_failure_that_is_no_refusal(self):
+        # ADR 0026, note of 2026-12-12, item 4: the limit check's recorded
+        # refusal is kept whatever the input, not only for an order a report
+        # released. A session close whose order the check refused, restarted
+        # with a configuration the check cannot use, and again with the
+        # sender's check failing after the limit check passes, stops each
+        # time with that refusal still recorded.
+        from limits import ConfigurationUnusable, LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("price-band", "reference price outside the band")
+
+        def unusable(order, releases, trigger):
+            raise ConfigurationUnusable("the hash differs")
+
+        def passes(order, releases, trigger):
+            pass
+
+        def link_down(request):
+            raise ConnectionError("the link to IB Gateway is down")
+
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        relay = self.relay(connect, limit_check=refuse)
+        with self.assertRaises(OrderUnsendable):
+            relay.exchange(envelope(0))
+        relay.close()
+        recorded = self.pending.refusal()
+        self.assertIn("adapter-limit:price-band", recorded["reason"])
+        for name, check, send, raised in (
+                ("configuration unusable", unusable, None, ConfigurationUnusable),
+                ("sender check fails", passes, Sending(self.sent.append, check=link_down), ConnectionError)):
+            with self.subTest(case=name):
+                relay = self.relay(connect, limit_check=check, send=send)
+                try:
+                    with self.assertRaises(raised):
+                        relay.exchange(envelope(0))
+                finally:
+                    relay.close()
+                self.assertEqual(self.pending.refusal(), recorded)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.pending.handovers(), {})
 
     def test_buys_a_sell_released_on_a_day_with_no_session_releases_work_its_next_session(self):
         # A DAY order released for a day with no NYSE session (a holiday, a
@@ -1133,7 +1423,7 @@ class RelayTests(unittest.TestCase):
         def record_while_starting_an_adapter(decision):
             try:
                 Relay(connect=Restarts(log, decisions), sender=Sending(self.sent.append), pending=PendingInput(other.path),
-                      broker_orders=holding(), to_request=to_request)
+                      broker_orders=holding(), to_request=to_request, limit_check=relay_module.UNCHECKED)
             except PendingInUse as err:
                 blocked.append(err)
             record(decision)
@@ -1145,7 +1435,7 @@ class RelayTests(unittest.TestCase):
         first = self.relay(Restarts(log, decisions))
         with self.assertRaises(PendingInUse):
             Relay(connect=Restarts(log, decisions), sender=Sending(self.sent.append), pending=PendingInput(self.pending.path),
-                  broker_orders=holding(), to_request=to_request)
+                  broker_orders=holding(), to_request=to_request, limit_check=relay_module.UNCHECKED)
         first.close()
 
     def test_a_resend_is_refused_unless_the_order_was_committed_in_todays_session(self):
@@ -1476,7 +1766,7 @@ class RelayTests(unittest.TestCase):
         for sender in (self.sent.append, NoCheck()):
             with self.subTest(sender=sender), self.assertRaises(TypeError):
                 Relay(connect=Restarts({}, {}), sender=sender, pending=self.pending, broker_orders=holding(),
-                      to_request=to_request)
+                      to_request=to_request, limit_check=relay_module.UNCHECKED)
         # The pending file was never held, so a well-formed relay starts.
         self.relay(Restarts({}, {}))
 
@@ -1803,6 +2093,7 @@ class RetireTests(unittest.TestCase):
         self.sent = []
 
     def relay(self, connect, broker=holding(), check=None, mapper=to_request, **options):
+        options.setdefault("limit_check", relay_module.UNCHECKED)
         relay = Relay(connect=connect, sender=Sending(self.sent.append, check=check), pending=self.pending,
                       broker_orders=broker, to_request=mapper, today=lambda: date(2026, 10, 17),
                       now=lambda: RETIRED_AT, **options)
@@ -2105,7 +2396,7 @@ class RetireTests(unittest.TestCase):
         later = datetime(2026, 10, 17, 15, 0, 0, tzinfo=timezone.utc)
         again = Relay(connect=Restarts({}, {"session:0": [released("tw-1")]}), sender=Sending(self.sent.append),
                       pending=self.pending, broker_orders=holding(), to_request=to_request,
-                      today=lambda: date(2026, 10, 17), now=lambda: later)
+                      today=lambda: date(2026, 10, 17), now=lambda: later, limit_check=relay_module.UNCHECKED)
         self.addCleanup(again.close)
         again.exchange(envelope(0))
         again.close()
@@ -2155,6 +2446,66 @@ class RetireTests(unittest.TestCase):
         self.assertEqual(self.pending.handovers(), {})
         self.assertEqual(self.sent, [])
         self.assertEqual(self.retired_entries(), [])
+
+    def test_an_order_outside_a_hard_limit_stops_the_relay_and_is_never_handed_over(self):
+        # ADR 0026 point 3: the adapter's own limit check runs before the
+        # write-ahead mark; a refusal is recorded with the limit's name and
+        # the relay stops at that order, on every restart, until the owner
+        # retires it. It is given the reply's releases, to count each decision.
+        from limits import LimitRefused
+        log = {}
+        decisions = {"session:0": [released("tw-1"), released("tw-2")]}
+        seen = []
+
+        def refuse_tw2(order, releases, trigger):
+            seen.append((order["client_order_id"], [r["client_order_id"] for r in releases], trigger["id"]))
+            if order["client_order_id"] == "tw-2":
+                raise LimitRefused("price-band", "reference price outside the band")
+
+        for attempt in ("first", "restart"):
+            with self.subTest(attempt=attempt):
+                relay = self.relay(Restarts(log, decisions), limit_check=refuse_tw2)
+                with self.assertRaises(OrderUnsendable) as stopped:
+                    relay.exchange(envelope(0))
+                relay.close()
+                self.assertIn("relay.py retire", str(stopped.exception))
+                refusal = self.pending.refusal()
+                self.assertEqual((refusal["client_order_id"], refusal["unsendable"]), ("tw-2", True))
+                self.assertIn("adapter-limit:price-band", refusal["reason"])
+        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "tw-2 is never handed to IBKR")
+        self.assertNotIn("tw-2", self.pending.handovers())
+        # It is also given the input whose reply released them, which the
+        # check values the order at (the engine's own snapshot and time).
+        self.assertEqual(seen[0], ("tw-1", ["tw-1", "tw-2"], envelope(0)["id"]))
+
+    def test_an_unusable_engine_configuration_stops_the_relay_without_offering_retire(self):
+        # ADR 0026, note of 2026-12-12, item 2: a configuration that cannot
+        # be used refuses every order. The file is at fault, not the order,
+        # so the stop is not an order IBKR can never accept: it is recorded
+        # as refused for another cause, which the owner fixes and restarts.
+        from limits import ConfigurationUnusable
+        log = {}
+        decisions = {"session:0": [released("tw-1")]}
+
+        def unusable(order, releases, trigger):
+            raise ConfigurationUnusable("the hash differs")
+
+        relay = self.relay(Restarts(log, decisions), limit_check=unusable)
+        with self.assertRaises(ConfigurationUnusable) as stopped:
+            relay.exchange(envelope(0))
+        relay.close()
+        self.assertNotIsInstance(stopped.exception, OrderUnsendable)
+        refusal = self.pending.refusal()
+        self.assertEqual((refusal["client_order_id"], refusal["unsendable"]), ("tw-1", False))
+        self.assertEqual(self.sent, [])
+
+    def test_a_relay_is_never_built_without_a_limit_check(self):
+        # No default sends unchecked (AGENTS.md rule 5: fail closed): a
+        # relay without the check is only one built with UNCHECKED, by name.
+        for options in ({}, {"limit_check": None}):
+            with self.subTest(options=options), self.assertRaises(TypeError):
+                Relay(connect=Restarts({}, {}), sender=Sending(self.sent.append), pending=self.pending,
+                      broker_orders=holding(), to_request=to_request, **options)
 
     def test_the_owners_retire_clears_the_stopped_order_and_the_relay_goes_on(self):
         log = {}

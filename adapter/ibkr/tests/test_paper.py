@@ -32,7 +32,7 @@ from test_relay import Restarts, log_group, log_header
 from connection import AccountNotManaged
 from orders import (CommissionReport, OrderStatusReport, OrderTracker, collect_broker_orders, execution_report,
                     open_order_record)
-from relay import (OUTBOX_SUFFIX, RELEASED, HandoverUnconfirmed, OrderUnsendable, Outbox, PendingInput, PendingInUse,
+from relay import (OUTBOX_SUFFIX, RELEASED, UNCHECKED, HandoverUnconfirmed, OrderUnsendable, Outbox, PendingInput, PendingInUse,
                    Relay, main as relay_main)
 from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE, LIFECYCLE_VERSION, OrderReportJournal, UnreportableOrder
 from sender import NotReconciled, PaperSender, SendRefused, SentRecord, release_to_request
@@ -98,7 +98,7 @@ class PaperAdapter:
         # leaves no mark.
         self.relay = Relay(self.engine, self.sender, self.pending, lambda: collect_broker_orders(self.conn),
                            lambda o, session: release_to_request(o, "paper", self.conn.config.con_ids, session),
-                           now=lambda: self.received)
+                           now=lambda: self.received, limit_check=UNCHECKED)
         self.outbox = Outbox(self.pending.path + OUTBOX_SUFFIX)
         # Only then are the held reports read, and journalled if their fills
         # already are: the held file is this adapter's alone.
@@ -287,7 +287,8 @@ class PaperSendingTests(unittest.TestCase):
         a = self.adapter()
         a.relay.close()
         relay = Relay(a.engine, a.sender, a.pending, lambda: collect_broker_orders(a.conn),
-                      lambda o, session: release_to_request(o, "paper", a.conn.config.con_ids, session))
+                      lambda o, session: release_to_request(o, "paper", a.conn.config.con_ids, session),
+                      limit_check=UNCHECKED)
         self.addCleanup(relay.close)
         a.conn.connect()
         with self.assertRaises(NotReconciled):

@@ -33,7 +33,7 @@ from test_connection import Clock, config
 from connection import AccountNotManaged
 from engine_client import EngineRejected
 from relay import EngineUnavailable
-from loop import (OUTBOX_SUFFIX, RECONCILE_CUTOFFS, AdapterLoop, Outbox, OutboxInvalid, ReconcileIncomplete, ReconcileMismatch,
+from loop import (UNCHECKED, OUTBOX_SUFFIX, RECONCILE_CUTOFFS, AdapterLoop, Outbox, OutboxInvalid, ReconcileIncomplete, ReconcileMismatch,
                   ReportRecordInvalid, SOURCE)
 from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInput, ResolveRefused, main as relay_main,
                    read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
@@ -271,7 +271,7 @@ class LoopTests(unittest.TestCase):
         loop = AdapterLoop(config(**values), fake or self.fake, engine or self.engine, self.pending,
                            engine_log or self.engine_log,
                            now=lambda: self.received, today=today or (lambda: RECEIVED.date()), sleep=sleep,
-                           monotonic=clock, poll=0, new_id=Ids())
+                           monotonic=clock, poll=0, new_id=Ids(), engine_config=UNCHECKED)
         # IBKR answers the clock check on the adapter's own wall clock,
         # following any move of it (sender.send_clock_problem).
         (fake or self.fake).server_clock = lambda: loop.conn.now_utc()
@@ -298,7 +298,7 @@ class LoopTests(unittest.TestCase):
         clock = self.clock = Clock()
         loop = AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT),
                            self.fake, self.engine, self.pending, self.engine_log, now=lambda: self.received,
-                           sleep=lambda seconds: None, monotonic=clock, poll=0, new_id=Ids())
+                           sleep=lambda seconds: None, monotonic=clock, poll=0, new_id=Ids(), engine_config=UNCHECKED)
         self.addCleanup(loop.close)
         loop.start()
         self.assertEqual(loop._session(), date(2026, 3, 1))
@@ -316,12 +316,38 @@ class LoopTests(unittest.TestCase):
         self.received = datetime(2026, 3, 2, 15, 0, tzinfo=timezone.utc)
         loop = AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT),
                            self.fake, self.engine, self.pending, self.engine_log, now=lambda: self.received,
-                           sleep=lambda seconds: None, monotonic=Clock(), poll=0, new_id=Ids())
+                           sleep=lambda seconds: None, monotonic=Clock(), poll=0, new_id=Ids(), engine_config=UNCHECKED)
         self.addCleanup(loop.close)
         loop.start()
         released_session = loop.relay._released_session
         self.assertIsInstance(released_session, relay_module.ReleasedSessions)
         self.assertEqual(released_session._path, self.engine_log)
+
+    def test_an_engine_configuration_is_required(self):
+        # No default sends unchecked (AGENTS.md rule 5): the loop is told the
+        # file, None (refuse every order) or UNCHECKED by name.
+        with self.assertRaises(TypeError):
+            AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT),
+                        self.fake, self.engine, self.pending, self.engine_log, now=lambda: self.received,
+                        sleep=lambda seconds: None, monotonic=Clock(), poll=0, new_id=Ids())
+
+    def test_an_engine_configuration_that_cannot_be_used_stops_the_start(self):
+        # ADR 0026, note of 2026-12-12, items 2 and 5: checked at start-up
+        # against the run's journalled hash, once the engine listens, so a
+        # missing or wrong file stops the adapter before any order is due,
+        # not at the first order hours later.
+        from limits import ConfigurationUnusable
+        missing = os.path.join(os.path.dirname(self.pending), "no-such.config")
+        for engine_config in (None, missing):
+            with self.subTest(engine_config=engine_config):
+                loop = AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT),
+                                   self.fake, self.engine, self.pending, self.engine_log, now=lambda: self.received,
+                                   sleep=lambda seconds: None, monotonic=Clock(), poll=0, new_id=Ids(),
+                                   engine_config=engine_config)
+                self.addCleanup(loop.close)
+                with self.assertRaises(ConfigurationUnusable):
+                    loop.start()
+                loop.close()
 
     def test_incomplete_broker_orders_in_nightly_window_wait_and_reread(self):
         self.received = datetime(2026, 11, 18, 4, 55, tzinfo=timezone.utc)
@@ -1502,7 +1528,8 @@ class LoopTests(unittest.TestCase):
         relay = relay_module.Relay(connect=lambda: self.engine, sender=SimpleNamespace(check=print, send=print),
                                    pending=pending, to_request=lambda order, session: order, today=lambda: SESSION,
                                    broker_orders=lambda: SimpleNamespace(open_orders=[SimpleNamespace(
-                                       client_order_id="tw-paper-1")], executions=[]))
+                                       client_order_id="tw-paper-1")], executions=[]),
+                                   limit_check=relay_module.UNCHECKED)
         with self.assertRaises(relay_module.NeverSentAtBroker):
             relay.exchange(pending.load())
         relay.close()
@@ -1537,7 +1564,8 @@ class LoopTests(unittest.TestCase):
         relay = relay_module.Relay(connect=lambda: self.engine, sender=SimpleNamespace(check=print, send=print),
                                    pending=pending, to_request=lambda order, session: order, today=lambda: SESSION,
                                    broker_orders=lambda: SimpleNamespace(open_orders=[SimpleNamespace(
-                                       client_order_id="tw-paper-1")], executions=[]))
+                                       client_order_id="tw-paper-1")], executions=[]),
+                                   limit_check=relay_module.UNCHECKED)
         with mock.patch.object(cls, name, after(getattr(cls, name), applies)):
             with self.assertRaises(OSError):
                 relay.exchange(pending.load())
@@ -1571,7 +1599,8 @@ class LoopTests(unittest.TestCase):
                 restarted = relay_module.Relay(
                     connect=lambda: self.engine, sender=SimpleNamespace(check=print, send=print), pending=pending,
                     to_request=lambda order, session: order, today=lambda: SESSION,
-                    broker_orders=lambda: SimpleNamespace(open_orders=[], executions=[]))
+                    broker_orders=lambda: SimpleNamespace(open_orders=[], executions=[]),
+                    limit_check=relay_module.UNCHECKED)
                 with self.assertRaises(relay_module.NeverSentAtBroker):
                     restarted.exchange(pending.load())
                 restarted.close()
@@ -1681,7 +1710,8 @@ class LoopTests(unittest.TestCase):
                 restarted = relay_module.Relay(
                     connect=lambda: self.engine, sender=SimpleNamespace(check=print, send=print), pending=pending,
                     to_request=lambda order, session: order, today=lambda: SESSION,
-                    broker_orders=lambda: SimpleNamespace(open_orders=[], executions=[]))
+                    broker_orders=lambda: SimpleNamespace(open_orders=[], executions=[]),
+                    limit_check=relay_module.UNCHECKED)
                 with self.assertRaises(relay_module.NeverSentAtBroker):
                     restarted.exchange(pending.load())
                 restarted.close()
@@ -2862,6 +2892,27 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(relay_main(["resolve", "--run-ended", self.pending, "session:2", "--reason",
                                      "no log named"]), 1)
         self.assertEqual(PendingInput(self.pending).load()["id"], "session:2")
+
+    def test_run_ended_reads_the_refusal_record_strictly_and_never_removes_one_it_cannot_read(self):
+        # ADR 0026, note of 2026-12-12, item 4 (fail closed, AGENTS.md): a
+        # refusal record the adapter cannot read is never removed when the
+        # input is settled, so the settlement refuses with nothing recorded
+        # or struck, and the record is kept byte for byte.
+        second = self.left_waiting_by_the_first_run("session:1", commits=True)
+        pending = PendingInput(self.pending)
+        outbox = Outbox(self.pending + OUTBOX_SUFFIX)
+        for malformed in ('{"client_order_id": "tw-paper-1"}', "not json"):
+            with self.subTest(malformed=malformed):
+                Path(pending.refused_path).write_text(malformed, encoding="utf-8")
+                before = [outbox.load(), pending.load(), pending.run_ended(), pending.decisions(),
+                          pending.handovers()]
+                with self.assertRaises(HandoverRecordInvalid) as refused:
+                    relay_module.resolve_run_ended(pending, "session:1", "a fresh run after a reboot",
+                                                   str(second.path), today=SESSION)
+                self.assertIn(pending.refused_path, str(refused.exception))
+                self.assertEqual(Path(pending.refused_path).read_text(encoding="utf-8"), malformed)
+                self.assertEqual([outbox.load(), pending.load(), pending.run_ended(), pending.decisions(),
+                                  pending.handovers()], before, "nothing is struck and nothing is recorded")
 
     def test_after_an_earlier_runs_input_is_settled_the_fresh_runs_own_first_input_goes_through(self):
         self.filled_under_the_first_run()

@@ -189,12 +189,14 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
-from relay import (LOG_INPUT, OUTBOX_SUFFIX, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
+from relay import (LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, OrderReportJournal
 from quantities import quantity_scale
 from sender import NotReconciled, make_sender, release_to_request
+from engine_config import load_limits
+from limits import LimitCheck
 from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH
 from book_basis import cash_change, fills_since, holdings_after, previous_close
 from book_basis import cents as _cents
@@ -536,6 +538,30 @@ _WHY_WHOLE = {"unread": "the read before it was refused, so nothing of it is kep
               "bytes": "its earlier bytes are not the ones read before"}
 
 
+class _StatCachedLog:
+    """read_engine_log of one path, read again only when the file's stat changes, as ReleasedSessions caches.
+
+    The limit check reads the log once for each order; this keeps a decision
+    of many orders from parsing the whole log for each of them on the
+    exchange thread. The log is only ever appended, so an unchanged stat is
+    an unchanged log.
+    """
+
+    def __init__(self, path):
+        self._path = path
+        self._cached = None  # (stat stamp, EngineLog)
+
+    def __call__(self):
+        try:
+            stat = os.stat(self._path)
+        except OSError:
+            return read_engine_log(self._path)  # which says why the log cannot be read (ResolveRefused)
+        stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        if self._cached is None or self._cached[0] != stamp:
+            self._cached = (stamp, read_engine_log(self._path))
+        return self._cached[1]
+
+
 class AdapterLoop:
     """One engine's adapter: config's account on IB Gateway through api, and the engine through engine_connect.
 
@@ -551,13 +577,17 @@ class AdapterLoop:
     instance's Flex ledger (flex.py), whose journalled deposits and
     withdrawals, and the costs in the costs ledger beside it, the post-close
     reading's cash check subtracts before its bound is applied (_transfers);
-    without it none is.
+    without it none is. engine_config, required, is the engine's
+    configuration file the limit check reads (ADR 0026 point 3), None to
+    refuse every order, or relay.UNCHECKED, by name, for no check at all;
+    no default sends unchecked.
     """
 
     def __init__(self, config, api, engine_connect, pending_path, engine_log_path, now=_utc_now, today=None,
                  sleep=time.sleep, monotonic=time.monotonic, poll=1.0, new_id=_new_id, streams=None, cash_ledger=None,
-                 maintenance=None, stop_event=None):
+                 maintenance=None, stop_event=None, *, engine_config):
         self.config = config
+        self._engine_config = engine_config
         self._maintenance = maintenance
         self._stop_event = stop_event
         self._cash_ledger = cash_ledger
@@ -629,6 +659,21 @@ class AdapterLoop:
             streams, pending_path + DELIVERED_SUFFIX, self.outbox, engine_log_path, self._batch_reading, new_id,
             wait_reason=lambda: self._last_wait)
 
+    def _limit_check(self):
+        """The relay's check of each order against the engine configuration's hard limits (ADR 0026 point 3).
+
+        The file is checked against the engine log header's hash at start,
+        after the engine listens, so the hash compared is the running run's,
+        and again whenever the header names another. With no engine
+        configuration (None) every order is refused; only UNCHECKED, which
+        the command line never passes, leaves the check out.
+        """
+        if self._engine_config is UNCHECKED:
+            return UNCHECKED
+        path = self._engine_config
+        load = None if path is None else (lambda journal_hash: load_limits(path, journal_hash))
+        return LimitCheck(load, _StatCachedLog(self._engine_log_path))
+
     def start(self):
         """Take the pending file's lock, connect, reconcile, and settle any input left awaiting its reply."""
         cfg = self.config
@@ -641,12 +686,13 @@ class AdapterLoop:
         # An order report's releases are dated by the order it ends, from
         # this run's log (relay._order_session; ADR 0026, amended 2026-12-05).
         released_sessions = ReleasedSessions(self._engine_log_path)
+        limit_check = self._limit_check()
         self.relay = Relay(lambda: _AskedOnItsOwnThread(self._engine_connect(), self._await_engine), sender,
                            self.pending, self._order_due_read,
                            lambda order, session: release_to_request(order, cfg.mode, cfg.con_ids, session,
                                                                      recorded_contracts=recorded_contracts),
                            today=self._today, settled=lambda envelope: self.outbox.strike(envelope["id"]),
-                           now=self._now, released_session=released_sessions)
+                           now=self._now, released_session=released_sessions, limit_check=limit_check)
         # The engine opens its socket only once its start is recorded, a
         # fresh run's Run approval included (cmd/engine), so nothing of the
         # log is read, and nothing of IBKR's journalled, before it listens:
@@ -655,6 +701,12 @@ class AdapterLoop:
         # log (delivery.stream_run), is looked up only now: a resume's copy
         # of the crashed run's records is whole once the engine listens.
         self.relay.connect_engine()
+        # The engine's configuration is checked now, against the run's
+        # journalled hash, so a missing, unreadable or different file stops
+        # the start, not the first order hours later (ADR 0026, note of
+        # 2026-12-12, items 2 and 5: fail closed).
+        if limit_check is not UNCHECKED:
+            limit_check.validate()
         if self.delivery is not None:
             self.delivery.check()
             # A batch a stop left queued is taken up before its input

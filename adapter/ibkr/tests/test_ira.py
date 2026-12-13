@@ -51,7 +51,7 @@ from sender import SentRecord, UnsendableOrder, release_to_request
 from reports import OrderReportJournal, UnreportableOrder
 import relay
 from delivery import StreamRefused, last_session, read_stream
-from loop import AdapterLoop
+from loop import UNCHECKED, AdapterLoop
 from snapshot import (ACCOUNT_SNAPSHOT_TYPE, MARK_TYPE, account_snapshot_record, mark_record, read_account,
                       resolve_contracts)
 
@@ -249,7 +249,7 @@ class MarkRecordTests(unittest.TestCase):
                          fixture("mark.json"))
 
 
-def ira_session(day, sequence_start=1, held=()):
+def ira_session(day, sequence_start=1, held=(), **identity):
     """One compact IRA session as the data job writes it: SPY, IEF, SHY and holdings' bars, the universe, the
     ranked members' histories, the close. Invented prices only."""
     closed = "{}T21:00:00Z".format(day.isoformat())
@@ -268,7 +268,7 @@ def ira_session(day, sequence_start=1, held=()):
                      "closes": [{"session": day.isoformat(), "close": 50.0}]}))
     out.append(("market.session.closed", 1, "marketdata:session-closed:{}".format(day), closed,
                 {"period_end": closed, "instrument_ids": bars}))
-    return [_envelope(*e, sequence=n) for n, e in enumerate(out, sequence_start)]
+    return [_envelope(*e, sequence=n, **identity) for n, e in enumerate(out, sequence_start)]
 
 
 class RankedMarkTests(unittest.TestCase):
@@ -333,7 +333,7 @@ class IraBatchHarness(unittest.TestCase):
         values.update(overrides)
         loop = AdapterLoop(config(**values), self.fake, self.engine, self.pending, self.engine_log,
                            now=lambda: datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc), today=lambda: FRIDAY,
-                           sleep=sleep, monotonic=clock, poll=0, new_id=Ids(), streams=str(self.streams))
+                           sleep=sleep, monotonic=clock, poll=0, new_id=Ids(), streams=str(self.streams), engine_config=UNCHECKED)
         # IBKR answers on the adapter's own wall clock, following any move of it.
         self.fake.server_clock = lambda: loop.conn.now_utc()
         self.addCleanup(loop.close)
@@ -577,9 +577,11 @@ class AdapterTemplateTests(unittest.TestCase):
         import hashlib
         # Re-pinned deliberately for the Gateway healer's veto and job bounds
         # (docs/manual/server.md, "Gateway healer"), and for its place in the
-        # kernel's out-of-memory order (docs/manual/server.md, "Memory").
+        # kernel's out-of-memory order (docs/manual/server.md, "Memory"), and
+        # for --engine-config, the file the adapter's limit check reads (ADR
+        # 0026 point 3; docs/manual/momentum.md, "The hard limits in plain words").
         pins = {"deploy/systemd/ti-adapter-boost.service":
-                "019ffc9f7a7989dc21601cef5ce04f7f80e55e417b9d7f929d3b588fa7dbaa19",
+                "3b86c9397e37e0392a91662a91c87874897e4fd7543a8274a90cce5fc2a7b940",
                 "deploy/etc/adapters/boost.json.example":
                 "934f66330c46920a018ea6828dc6cbab16daca091c287ab6d74459e636ea3253"}
         for path, digest in pins.items():
@@ -633,7 +635,8 @@ class ClientIdTests(unittest.TestCase):
             path.write_text(json.dumps(values))
             err = io.StringIO()
             status = main(["run", "--config", str(path), "--client-id", "11", "--pending", str(Path(d) / "p.json"),
-                           "--engine-log", str(Path(d) / "run-1.log"), "--socket", str(Path(d) / "s"),
+                           "--engine-log", str(Path(d) / "run-1.log"), "--engine-config",
+                           str(Path(d) / "trad-ira.config"), "--socket", str(Path(d) / "s"),
                            "--ibapi-record", str(Path(d) / "INSTALLED"), "--versions", str(Path(d) / "v.env")],
                           api_factory=lambda cfg: self.fail("connected"), err=err)
             self.assertEqual(status, 1)
@@ -663,12 +666,23 @@ class ProbeTests(unittest.TestCase):
         machine.start()
         self.addCleanup(machine.stop)
         self.engine_log = self.dir / (RUN + ".log")
-        self.engine = LoggedEngine(str(self.engine_log), approval=run_approval(ACCOUNT, starting_book=({}, 10000.0)))
+        # The engine's own configuration, whose hash the engine and its stream carry.
+        import copy
+        from engine_config import configuration_hash
+        from test_engine_config import MOMENTUM
+        momentum = copy.deepcopy(MOMENTUM)
+        momentum["execution"]["cash_buffer_fraction"] = 0.01  # as the engine loads it, so the hash is the run's
+        MOMENTUM_HASH = configuration_hash(momentum)
+        self.engine_config = self.dir / "trad-ira.config"
+        self.engine_config.write_text(json.dumps(momentum))
+        self.engine = LoggedEngine(str(self.engine_log), approval=run_approval(ACCOUNT, starting_book=({}, 10000.0)),
+                                   configuration_hash=MOMENTUM_HASH)
         self.fake = FakeTWS()
         self.fake.server_time = int(datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc).timestamp())
         self.fake.summary = ira_summary(settled="10000.00")
         self.fake.contract_details = {s: [contract_details(s, c)] for s, c in CON_IDS.items()}
-        write_stream(self.dir / "streams" / RUN, FRIDAY, ira_session(FRIDAY), prefix="trad-ira")
+        write_stream(self.dir / "streams" / RUN, FRIDAY, ira_session(FRIDAY, configuration_hash=MOMENTUM_HASH),
+                     prefix="trad-ira")
 
     def start(self, client_id="12", steps=30):
         """The adapter's journal for one start: what its command writes to standard error, as journald keeps it."""
@@ -678,7 +692,8 @@ class ProbeTests(unittest.TestCase):
         err = io.StringIO()
         main(["run", "--config", str(self.config), "--client-id", client_id, "--secrets", str(self.dir / "account.env"),
               "--account-key", "IBKR_ACCOUNT_TRAD_IRA", "--pending", str(self.dir / "pending.json"),
-              "--engine-log", str(self.engine_log), "--socket", str(self.dir / "s"), "--streams",
+              "--engine-log", str(self.engine_log), "--engine-config", str(self.engine_config),
+              "--socket", str(self.dir / "s"), "--streams",
               str(self.dir / "streams"), "--ibapi-record", str(self.dir / "INSTALLED"),
               "--versions", str(self.dir / "versions.env")],
              api_factory=lambda cfg: self.fake, engine_connect=lambda path, timeout: self.engine,
@@ -1178,7 +1193,7 @@ class BatchOutcomeTests(IraBatchHarness):
             self.fake.waited()
         loop = AdapterLoop(config(**IRA), self.fake, self.engine, self.pending, self.engine_log, now=lambda: now,
                            today=lambda: FRIDAY, sleep=sleep, monotonic=clock, poll=0, new_id=Ids(),
-                           streams=str(self.streams))
+                           streams=str(self.streams), engine_config=UNCHECKED)
         # IBKR answers on the adapter's own wall clock, following any move of it.
         self.fake.server_clock = lambda: loop.conn.now_utc()
         self.addCleanup(loop.close)
