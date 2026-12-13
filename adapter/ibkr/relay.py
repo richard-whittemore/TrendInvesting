@@ -1471,12 +1471,12 @@ class Relay:
             # refused under (ADR 0026, note of 2026-12-12, item 4;
             # docs/manual/operator.md, "Retiring an order the adapter can
             # never send"). Any other recorded refusal keeps the session
-            # test first. The record is
-            # read strictly for every order of every input, before the
-            # refusal handler below, so one that cannot be read stops every
-            # start and is never replaced (fail closed, AGENTS.md). The
-            # limit check still runs before every mark, and the sender's
-            # check after it, the last before the hand-over.
+            # test first. The record is read strictly before every input
+            # (_settle) and again here for every order put to the checks,
+            # before the refusal handler below, so one that cannot be read
+            # stops every start and is never replaced (fail closed,
+            # AGENTS.md). The limit check still runs before every mark, and
+            # the sender's check after it, the last before the hand-over.
             reported = _reported_order(envelope) is not None
             limit_refused = _limit_refusal_recorded(self._pending, cid, envelope.get("id"))
             try:
@@ -1503,11 +1503,14 @@ class Relay:
                 unsendable = isinstance(err, UnsendableOrder)
                 if limit_refused and not unsendable:
                     # The limit check's refusal of this order stays the
-                    # record: a failure that is no refusal of the order (a
-                    # configuration the check cannot use, an engine log it
-                    # cannot read) never replaces it, so the next start still
-                    # runs that check first (ADR 0026, note of 2026-12-12,
-                    # item 4; fail closed, AGENTS.md).
+                    # record: any failure on it, from any step of the try
+                    # above, that is no refusal of the order (a configuration
+                    # the limit check cannot use, an engine log it cannot
+                    # read, a sender's check that fails after the limit check
+                    # passes, such as a link fault) never replaces it, so the
+                    # next start still runs that check first and the owner
+                    # still reads the limit it was refused under (ADR 0026,
+                    # note of 2026-12-12, item 4; fail closed, AGENTS.md).
                     raise
                 with self._step:
                     self._require_held()
@@ -2302,7 +2305,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
     awaiting, an input of the run whose durable log is engine_log_path
     (earlier_run: that run is asked for its reply again, never settled),
     and an input with no record of the run it was sent to (the settlement
-    would name no run, which run_ended refuses). A queued retirement that
+    would name no run, which run_ended refuses). A refusal record that is
+    not as record_refusal writes one (PendingInput.refusal) raises
+    HandoverRecordInvalid with nothing recorded, struck or removed, so the
+    settlement never removes a record the adapter cannot read (ADR 0026,
+    note of 2026-12-12, item 4). A queued retirement that
     is not as retire_order queues one (_queued_retirements) raises
     HandoverRecordInvalid naming its outbox entry, with nothing struck or
     recorded, so no retirement is struck on a record the relay did not write
@@ -2344,6 +2351,11 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
         if waiting.get("id") != input_id:
             raise ResolveRefused("the input awaiting its reply is {}, not {}; check the input ID the adapter's stop "
                                  "names".format(waiting.get("id"), input_id))
+        # Read strictly before anything is recorded or struck: a refusal
+        # record the adapter cannot read is never removed when the input is
+        # settled, so it refuses the settlement (ADR 0026, note of
+        # 2026-12-12, item 4; fail closed, AGENTS.md).
+        pending.refusal()
         ended = earlier_run(pending, engine_log_path)
         if ended is None:
             raise ResolveRefused(

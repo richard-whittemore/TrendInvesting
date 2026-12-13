@@ -699,6 +699,48 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.decisions(), [])
         self.assertIn("adapter-limit:price-band", self.pending.refusal()["reason"])
 
+    def test_a_limit_refusal_of_an_input_that_is_no_report_survives_a_failure_that_is_no_refusal(self):
+        # ADR 0026, note of 2026-12-12, item 4: the limit check's recorded
+        # refusal is kept whatever the input, not only for an order a report
+        # released. A session close whose order the check refused, restarted
+        # with a configuration the check cannot use, and again with the
+        # sender's check failing after the limit check passes, stops each
+        # time with that refusal still recorded.
+        from limits import ConfigurationUnusable, LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("price-band", "reference price outside the band")
+
+        def unusable(order, releases, trigger):
+            raise ConfigurationUnusable("the hash differs")
+
+        def passes(order, releases, trigger):
+            pass
+
+        def link_down(request):
+            raise ConnectionError("the link to IB Gateway is down")
+
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        relay = self.relay(connect, limit_check=refuse)
+        with self.assertRaises(OrderUnsendable):
+            relay.exchange(envelope(0))
+        relay.close()
+        recorded = self.pending.refusal()
+        self.assertIn("adapter-limit:price-band", recorded["reason"])
+        for name, check, send, raised in (
+                ("configuration unusable", unusable, None, ConfigurationUnusable),
+                ("sender check fails", passes, Sending(self.sent.append, check=link_down), ConnectionError)):
+            with self.subTest(case=name):
+                relay = self.relay(connect, limit_check=check, send=send)
+                try:
+                    with self.assertRaises(raised):
+                        relay.exchange(envelope(0))
+                finally:
+                    relay.close()
+                self.assertEqual(self.pending.refusal(), recorded)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.pending.handovers(), {})
+
     def test_buys_a_sell_released_on_a_day_with_no_session_releases_work_its_next_session(self):
         # A DAY order released for a day with no NYSE session (a holiday, a
         # weekend) works the next session, so a report on it dates its

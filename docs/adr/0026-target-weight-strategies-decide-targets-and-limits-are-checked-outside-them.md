@@ -2126,11 +2126,14 @@ are the supervisor's build choices within it.
    recorded refusal (one by the session test's own step or the sender, a
    refusal of another order or input, or a configuration this check could
    not use, where the file is at fault and not the order) keeps the session
-   test first. A later failure on that order that is no refusal of it (a
-   configuration this check cannot use) stops the start but leaves this
-   check's refusal recorded. A refusal record the adapter cannot read stops
-   every start, whatever the input, and is never replaced by a new refusal
-   nor removed when the input is settled (fail closed).
+   test first. A later failure on that order that is no refusal of it, at
+   any step before the hand-over (a configuration this check cannot use, an
+   engine log it cannot read, or the sender's check failing after this
+   check passes, such as a link fault), stops the start but leaves this
+   check's refusal recorded; a new refusal of the order replaces it. A
+   refusal record the adapter cannot read stops every start, whatever the
+   input, and is never replaced by a new refusal nor removed when the input
+   is settled, by the adapter or by `resolve --run-ended` (fail closed).
 5. **Deploy order.** The units and the code go together, in one install of
    the matching program (an adapter build without the check refuses the
    unknown `--engine-config` argument and does not start). The adapters are

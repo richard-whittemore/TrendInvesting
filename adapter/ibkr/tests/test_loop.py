@@ -2893,6 +2893,27 @@ class LoopTests(unittest.TestCase):
                                      "no log named"]), 1)
         self.assertEqual(PendingInput(self.pending).load()["id"], "session:2")
 
+    def test_run_ended_reads_the_refusal_record_strictly_and_never_removes_one_it_cannot_read(self):
+        # ADR 0026, note of 2026-12-12, item 4 (fail closed, AGENTS.md): a
+        # refusal record the adapter cannot read is never removed when the
+        # input is settled, so the settlement refuses with nothing recorded
+        # or struck, and the record is kept byte for byte.
+        second = self.left_waiting_by_the_first_run("session:1", commits=True)
+        pending = PendingInput(self.pending)
+        outbox = Outbox(self.pending + OUTBOX_SUFFIX)
+        for malformed in ('{"client_order_id": "tw-paper-1"}', "not json"):
+            with self.subTest(malformed=malformed):
+                Path(pending.refused_path).write_text(malformed, encoding="utf-8")
+                before = [outbox.load(), pending.load(), pending.run_ended(), pending.decisions(),
+                          pending.handovers()]
+                with self.assertRaises(HandoverRecordInvalid) as refused:
+                    relay_module.resolve_run_ended(pending, "session:1", "a fresh run after a reboot",
+                                                   str(second.path), today=SESSION)
+                self.assertIn(pending.refused_path, str(refused.exception))
+                self.assertEqual(Path(pending.refused_path).read_text(encoding="utf-8"), malformed)
+                self.assertEqual([outbox.load(), pending.load(), pending.run_ended(), pending.decisions(),
+                                  pending.handovers()], before, "nothing is struck and nothing is recorded")
+
     def test_after_an_earlier_runs_input_is_settled_the_fresh_runs_own_first_input_goes_through(self):
         self.filled_under_the_first_run()
         second = self.left_waiting_by_the_first_run("session:2", commits=False)
