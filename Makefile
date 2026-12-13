@@ -174,8 +174,24 @@ mutation:
 mutation-test:
 	cd scripts/mutation && python3 -m unittest test_run
 
-# make check runs the momentum memory-budget test on its two-year fixture;
-# a plain adapter-test runs the fourteen-month one (adapter/marketdata/tests/
-# test_memory.py), which checks the same bound in about half the time.
-check: export TI_MOMENTUM_MEMORY_FULL = 1
-check: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test release-tag-test
+# The isolated temporary folder's runner's own tests (scripts/isolated-tmp).
+.PHONY: isolated-tmp-test
+isolated-tmp-test:
+	./scripts/isolated-tmp/test-isolated-tmp.sh
+
+# make check runs its checks (check-run) under a temporary folder of its own,
+# /tmp/ti.XXXXXX, removed when they end (scripts/isolated-tmp/run.sh), so
+# make check runs started at once in several worktrees share no temporary
+# file or lock (docs/development.md, "Local checks").
+.PHONY: check-run
+check:
+	./scripts/isolated-tmp/run.sh $(MAKE) check-run
+
+# The momentum memory-budget test (adapter/marketdata/tests/test_memory.py)
+# runs its fourteen-month fixture here, and its two-year one when
+# TI_MOMENTUM_MEMORY_FULL=1 is set, as CI's make check sets it
+# (.github/workflows/ci.yml): the same bound, checked locally in about half
+# the time. Those tests are single-threaded Python traced by tracemalloc, so
+# their time grows with every other run sharing the machine's cores; the
+# two-year fixture under several concurrent runs took over 100 seconds a test.
+check-run: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test release-tag-test isolated-tmp-test

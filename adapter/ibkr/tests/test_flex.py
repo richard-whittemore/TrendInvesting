@@ -294,7 +294,9 @@ class ReadOnceHarness(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        # The ledger's folder is a child of a Flex state root of this test's own (HarnessIsolationTests).
+        self.dir = Path(tmp.name) / "flex" / "boost"
+        self.dir.mkdir(parents=True)
         self.ledger = self.dir / "cash-movements.jsonl"
         self.out = io.StringIO()
         self.chain("2027-01-12T14:00:00Z", (("s1", "2027-01-13T21:00:00Z", 8530.0),
@@ -1679,7 +1681,9 @@ class CommandTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        # The ledger's folder is a child of a Flex state root of this test's own (HarnessIsolationTests).
+        self.dir = Path(tmp.name) / "flex" / "boost"
+        self.dir.mkdir(parents=True)
         self.log = self.dir / "run-1.log"
         approval = run_approval(ACCOUNT, starting_book=({}, 8000.0))
         approval["approved_at"] = "2027-01-12T14:00:00Z"  # on the statement's first day, before that session's close
@@ -1891,6 +1895,26 @@ class CommandTests(unittest.TestCase):
         code, said = self.run_command(service, secrets=bare)
         self.assertEqual((code, service.calls), (1, []))
         self.assertIn("TI_IBKR_FLEX_TOKEN", said)
+
+
+class HarnessIsolationTests(unittest.TestCase):
+    """The token lock is an flock on the ledger folder's parent (token_root), so a harness whose ledger folder is
+    the system temporary folder's direct child would lock the temporary folder itself, which every concurrent test
+    run on the machine shares: one run's reading then finds the token busy while another's holds it."""
+
+    def test_every_harness_holds_the_token_lock_inside_its_own_temporary_folder(self):
+        for harness in (ReadOnceHarness, CommandTests):
+            case = harness("setUp")
+            case.setUp()
+            try:
+                own = Path(tempfile.gettempdir()).resolve()
+                root = Path(flex.token_root(str(case.ledger))).resolve()
+                self.assertNotEqual(root, own, harness.__name__)
+                self.assertIn(own, root.parents, harness.__name__)
+                self.assertNotEqual(root.parent, own, "{}: the token root is a temporary folder of its own, not "
+                                                      "inside one".format(harness.__name__))
+            finally:
+                case.doCleanups()
 
 
 class DeploymentTests(unittest.TestCase):

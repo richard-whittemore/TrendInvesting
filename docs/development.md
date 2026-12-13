@@ -185,6 +185,24 @@ Run the same checks used by CI:
 make check
 ```
 
+`make check` runs its checks (`make check-run`) under a temporary folder of
+its own, `/tmp/ti.XXXXXX`, set as `TMPDIR` and removed when they end, pass or
+fail (`scripts/isolated-tmp/run.sh`). Runs started at once in several
+worktrees on one machine therefore share no temporary file or lock file: a
+test's Flex ledger, for one, takes the token lock on its folder's parent,
+which a ledger straight inside a shared temporary folder would make that
+shared folder. The folder's name stays short because `cmd/triage` makes a
+Unix socket inside it and a socket's path is bounded (104 bytes on macOS);
+a folder under the worktree is too long. A test keeps its own files and
+locks inside its own temporary folder, and starts no listener on a fixed
+port.
+
+Locally the momentum memory-budget test runs its fourteen-month fixture;
+CI's `make check` sets `TI_MOMENTUM_MEMORY_FULL=1` for the two-year one
+(`TI_MOMENTUM_MEMORY_FULL=1 make check` does the same locally). Those tests
+are single-threaded Python traced by `tracemalloc`, so they slow in
+proportion to the other runs sharing the machine's cores.
+
 To run a Turtle backtest and verify the journal it writes, see `docs/running-a-backtest.md` (retired with Turtle, ADR 0029).
 
 Three separate journal checks answer different questions:
