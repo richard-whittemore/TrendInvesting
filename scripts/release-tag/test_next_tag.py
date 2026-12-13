@@ -12,11 +12,13 @@ from unittest import mock
 import next_tag
 from next_tag import StrayTag, cmd_dirs, decide, plan, program_dirs
 
-PKGS = {"cmd/engine", "cmd/reporter", "internal/engine", "internal/buildinfo"}
+# Each release package's directory and its //go:embed patterns.
+PKGS = {"cmd/engine": [], "cmd/reporter": ["page.html", "templates", "static/*.css"],
+        "internal/engine": [], "internal/buildinfo": []}
 
 
-def run(changed, tags=(), head_tags=(), containing=()):
-    return decide(list(changed), list(tags), list(head_tags), list(containing), PKGS)
+def run(changed, tags=(), head_tags=(), containing=(), base=None):
+    return decide(list(changed), list(tags), list(head_tags), list(containing), PKGS, base)
 
 
 class Decide(unittest.TestCase):
@@ -48,6 +50,29 @@ class Decide(unittest.TestCase):
     def test_non_go_file_in_program_package_tags(self):
         # An embedded asset beside the package's source is part of the build.
         self.assertEqual(run(["cmd/reporter/page.html"], ["v0.1.0"]), ("create", "v0.1.1"))
+
+    def test_file_embedded_from_a_subdirectory_tags(self):
+        # //go:embed templates compiles the whole directory into the program.
+        self.assertEqual(run(["cmd/reporter/templates/day/page.html"], ["v0.1.0"]),
+                         ("create", "v0.1.1"))
+
+    def test_file_matching_an_embed_glob_tags_even_when_deleted(self):
+        # Matched by path, not by go list's file list at the merge, so a
+        # deleted embedded file still counts.
+        self.assertEqual(run(["cmd/reporter/static/site.css"], ["v0.1.0"]), ("create", "v0.1.1"))
+
+    def test_subdirectory_file_no_embed_pattern_matches_gives_no_tag(self):
+        self.assertIsNone(run(["cmd/reporter/static/notes.md", "cmd/reporter/other/a.html"],
+                              ["v0.1.0"]))
+
+    def test_no_build_change_names_the_last_version_tag_for_the_release_check(self):
+        # A release that failed or never started for the last version tag is
+        # started again by the next merge's run, whatever that merge changed.
+        self.assertEqual(run(["README.md"], ["v0.1.0", "v0.1.1"], base="v0.1.1"),
+                         ("check", "v0.1.1"))
+
+    def test_late_run_for_an_older_merge_checks_nothing(self):
+        self.assertIsNone(run(["go.mod"], ["v0.1.4", "v0.1.5"], [], ["v0.1.5"], base="v0.1.4"))
 
     def test_malformed_and_non_semver_tags_are_ignored(self):
         tags = ["v9", "v1.2", "v01.2.3", "v1.2.3-rc1", "release-5", "v2.0.0x", "v0.3.0"]
@@ -161,14 +186,14 @@ class Plan(unittest.TestCase):
         self.tag("v0.1.0", self.root)
         a = self.commit("docs/a.md")
         b = self.commit("docs/b.md")
-        self.assertIsNone(self.plan(a, b))
+        self.assertEqual(self.plan(a, b), ("check", "v0.1.0"))
 
     def test_diff_starts_at_the_highest_tag_on_the_history(self):
         prog = self.commit("internal/engine/run.go")
         self.tag("v0.1.0", self.root)
         self.tag("v0.1.1", prog)
         a = self.commit("docs/a.md")
-        self.assertIsNone(self.plan(prog, a))
+        self.assertEqual(self.plan(prog, a), ("check", "v0.1.1"))
 
     def test_with_no_version_tag_a_docs_merge_after_a_program_merge_is_tagged(self):
         # No version tag yet: the first release does not depend on which
@@ -313,9 +338,18 @@ class ProgramList(unittest.TestCase):
         with self.assertRaises(ValueError):
             cmd_dirs("\n")
 
-    def test_program_dirs_keep_only_this_repository(self):
-        listing = "/repo/cmd/engine\n/repo/internal/engine\n/home/go/pkg/mod/x/y\n/repo\n"
-        self.assertEqual(program_dirs(listing, "/repo"), {"cmd/engine", "internal/engine", ""})
+    def test_program_dirs_keep_only_this_repository_with_embed_patterns(self):
+        # go list -json prints one object after another, not one array.
+        listing = ('{"Dir": "/repo/cmd/engine"}\n'
+                   '{"Dir": "/repo/internal/engine", "EmbedPatterns": ["all:tmpl", "a.json"]}\n'
+                   '{"Dir": "/home/go/pkg/mod/x/y", "EmbedPatterns": ["z"]}\n{"Dir": "/repo"}\n')
+        self.assertEqual(program_dirs(listing, "/repo"),
+                         {"cmd/engine": [], "internal/engine": ["all:tmpl", "a.json"], "": []})
+
+    def test_all_prefix_embed_pattern_tags(self):
+        pkgs = {"internal/engine": ["all:tmpl"]}
+        self.assertEqual(decide(["internal/engine/tmpl/.hidden"], ["v0.1.0"], [], [], pkgs, "v0.1.0"),
+                         ("create", "v0.1.1"))
 
 
 if __name__ == "__main__":

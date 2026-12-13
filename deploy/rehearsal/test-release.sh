@@ -1417,6 +1417,10 @@ grep -q 'workflow_dispatch:' "$wf" || fail "the release workflow cannot be start
 test "$(grep -c 'timeout-minutes:' "$tw")" = 2 || fail "a tag workflow job has no timeout"
 grep -q "gh release view \"\$TAG\"" "$tw" || fail "the tag workflow could start a second release for a tag that has one"
 grep -q 'gh run list --workflow release.yml' "$tw" || fail "the tag workflow could start a release run twice for a tag"
+# A merge that needs no tag still has the last version tag's release checked,
+# so a release run that failed is started again by the next merge's run.
+# shellcheck disable=SC2016  # the workflow holds a literal $action
+grep -Fq 'test "$action" = check' "$tw" || fail "the tag workflow does not check the last version tag's release on a merge that needs no tag"
 if command -v actionlint >/dev/null 2>&1; then
   (cd "$repo" && actionlint .github/workflows/release-tag.yml) || fail "actionlint rejects the tag workflow"
 fi

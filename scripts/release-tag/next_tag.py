@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Decide whether a merge to main gets a release tag, and which.
 
-A merge is tagged when it changed go.mod, go.sum or any file directly in a
+A merge is tagged when it changed go.mod, go.sum, any file directly in a
 Go package that a release program is built from (its own package or one it
-imports), other than a _test.go file (docs/manual/server.md, "Tagging a
-release"). The programs are ti-release's one list, read with
+imports), other than a _test.go file, or any file such a package's
+//go:embed patterns name, in a subdirectory too (docs/manual/server.md,
+"Tagging a release"). The programs are ti-release's one list, read with
 `deploy/release.sh --programs`, the same list the release workflow builds,
 so the two cannot drift. The next tag is the patch after the highest
 vMAJOR.MINOR.PATCH tag anywhere in the repository (not only in AFTER's
@@ -23,7 +24,10 @@ A commit that itself carries a version tag is named with that tag, so a
 re-run can start a release that was never started.
 
 Prints "create TAG" (tag AFTER and release it), "existing TAG" (AFTER is
-already TAG; release it if that was never done), or nothing. Fails closed
+already TAG; release it if that was never done), "check TAG" (AFTER needs no
+tag; TAG, the highest version tag in its history, is released if it has no
+release and none is on its way, so a release run that failed is started
+again by the next merge's run), or nothing. Fails closed
 (AGENTS.md rule 5): a change list, tag list or package list that cannot be
 read is an error, never "no change"; and a vMAJOR.MINOR.PATCH tag that is
 not an annotated tag on a commit of origin's main (what release.yml
@@ -33,6 +37,8 @@ used, and never skipped, since either would steer or block later releases.
   next_tag.py BEFORE AFTER     run from the repository root
 """
 
+import fnmatch
+import json
 import os
 import re
 import subprocess
@@ -55,12 +61,37 @@ def parse(tag):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def touches_build(path, package_dirs):
+def embedded(rel, patterns):
+    """Whether the package-relative path rel is named by one of the
+    //go:embed patterns: each pattern element matches one path element, and
+    a pattern that names a directory takes everything under it. Matched by
+    path, not by go list's EmbedFiles, so a file the merge deleted still
+    counts. Files go itself leaves out of a directory (names starting with
+    . or _) count too: a tag too many is safe, one too few is not (AGENTS.md
+    rule 5)."""
+    parts = rel.split("/")
+    for pattern in patterns:
+        elems = pattern.removeprefix("all:").split("/")
+        if len(elems) <= len(parts) and all(
+                fnmatch.fnmatchcase(p, e) for p, e in zip(parts, elems)):
+            return True
+    return False
+
+
+def touches_build(path, packages):
+    """packages maps each release package's directory to its //go:embed
+    patterns."""
     if path in BUILD_FILES:
         return True
     if path.endswith("_test.go"):
         return False
-    return os.path.dirname(path) in package_dirs
+    if os.path.dirname(path) in packages:
+        return True
+    for d, patterns in packages.items():
+        prefix = d + "/" if d else ""
+        if patterns and path.startswith(prefix) and embedded(path[len(prefix):], patterns):
+            return True
+    return False
 
 
 def highest(tags):
@@ -69,10 +100,12 @@ def highest(tags):
     return max(versioned, key=parse) if versioned else None
 
 
-def decide(changed, tags, head_tags, containing_tags, package_dirs):
+def decide(changed, tags, head_tags, containing_tags, package_dirs, base=None):
     """("create", tag) for a merge to tag, ("existing", tag) for a merge
-    already tagged, or None. changed is None when no version tag is in the
-    merge's history: the first release is then not read from any diff.
+    already tagged, ("check", base) for a merge that needs no tag, or None.
+    base is the highest version tag in the merge's history, None when there
+    is none, and changed is then None too: the first release is not read
+    from any diff.
     head_tags are the tags on the merge itself,
     containing_tags those whose commit has the merge in its history (git
     counts the merge's own tags among them)."""
@@ -82,7 +115,7 @@ def decide(changed, tags, head_tags, containing_tags, package_dirs):
     if highest(containing_tags):
         return None
     if changed is not None and not any(touches_build(p, package_dirs) for p in changed):
-        return None
+        return ("check", base) if base else None
     top = highest(tags)
     if not top:
         return ("create", "v0.1.0")
@@ -134,17 +167,25 @@ def cmd_dirs(listing):
 
 
 def program_dirs(listing, root):
-    """Repository-relative directories of `go list -deps` output, dropping
-    packages outside the repository (the standard library, modules)."""
+    """Repository-relative directory -> //go:embed patterns of each package
+    in `go list -deps -json=Dir,EmbedPatterns` output (objects one after
+    another), dropping packages outside the repository (the standard
+    library, modules)."""
     root = root.rstrip("/")
-    dirs = set()
-    for line in listing.splitlines():
-        d = line.strip()
+    dirs = {}
+    decoder = json.JSONDecoder()
+    i = 0
+    while True:
+        while i < len(listing) and listing[i].isspace():
+            i += 1
+        if i == len(listing):
+            return dirs
+        pkg, i = decoder.raw_decode(listing, i)
+        d = pkg["Dir"]
         if d == root:
-            dirs.add("")
+            dirs[""] = pkg.get("EmbedPatterns") or []
         elif d.startswith(root + "/"):
-            dirs.add(d[len(root) + 1:])
-    return dirs
+            dirs[d[len(root) + 1:]] = pkg.get("EmbedPatterns") or []
 
 
 def plan(before, after, package_dirs, cwd=None, main="refs/remotes/origin/main"):
@@ -183,7 +224,7 @@ def plan(before, after, package_dirs, cwd=None, main="refs/remotes/origin/main")
                if start else None)
     if not package_dirs:
         raise ValueError("the release package list is empty")
-    return decide(changed, tags, head_tags, containing, package_dirs)
+    return decide(changed, tags, head_tags, containing, package_dirs, base)
 
 
 def failure(e):
@@ -209,7 +250,7 @@ def run(argv):
     root = os.getcwd()
     listing = subprocess.run(["deploy/release.sh", "--programs"], check=True,
                              capture_output=True, text=True).stdout
-    go_list = subprocess.run(["go", "list", "-deps", "-f", "{{.Dir}}", *cmd_dirs(listing)],
+    go_list = subprocess.run(["go", "list", "-deps", "-json=Dir,EmbedPatterns", *cmd_dirs(listing)],
                              check=True, capture_output=True, text=True).stdout
     packages = program_dirs(go_list, root)
     if not packages:
