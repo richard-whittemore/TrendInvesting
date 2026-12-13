@@ -195,19 +195,27 @@ func TestADegradedOrHaltedStateAlertsOncePerIncident(t *testing.T) {
 	if want := []report.Kind{report.KindDegraded, report.KindHalted}; len(got) != 2 || got[0].Kind != want[0] || got[1].Kind != want[1] {
 		t.Fatalf("kinds = %v", kinds(got))
 	}
-	for _, a := range got {
-		if a.Severity != report.Urgent || !contains(a.Body, "new") {
+	// Each states what it no longer does: Halted places no new orders,
+	// Degraded names what it withholds.
+	for i, word := range []string{"Withheld: every buy", "no new orders"} {
+		if a := got[i]; a.Severity != report.Urgent || !contains(a.Body, word) {
 			t.Fatalf("alert = %+v", a)
 		}
 	}
 	if !contains(got[0].Body, "SPY") {
 		t.Fatalf("degraded body lacks its scope: %q", got[0].Body)
 	}
-	// ADR 0019, "Engine states": the named instruments are frozen, and only
-	// instruments outside the scope keep their risk-reducing management.
-	for _, want := range []string{"frozen", "outside the scope", "Protective Stop", "protection of the named positions"} {
+	// ADR 0026, point 4, "Degraded": the named instruments are frozen, and
+	// only sells of other instruments continue. The stop-restoration
+	// exception has no counterpart there, so the text names no stop.
+	for _, want := range []string{"every order on the named instruments", "sells of other instruments"} {
 		if !contains(got[0].Body, want) {
 			t.Errorf("degraded body lacks %q: %q", want, got[0].Body)
+		}
+	}
+	for _, stale := range []string{"Protective Stop", "protection of the named positions"} {
+		if contains(got[0].Body, stale) {
+			t.Errorf("degraded body names %q, which no live strategy has: %q", stale, got[0].Body)
 		}
 	}
 	if contains(got[0].Body, "orders that reduce exposure continue.") {
@@ -707,5 +715,79 @@ func TestFractionalRefusalAlertDisplaysShares(t *testing.T) {
 	}
 	if len(alerts) != 1 || !strings.Contains(alerts[0].Body, "buy 7.25 SPY") || strings.Contains(alerts[0].Body, "72500") {
 		t.Fatalf("alerts %+v", alerts)
+	}
+}
+
+// TestTheDegradedAlertTextForAPositionDifference is the golden text of a
+// Degraded alert over one instrument: what differed, the account, what the
+// gate withholds and what still goes (ADR 0026, point 4, "Degraded"; ADR 0019,
+// amended 2026-10-16), and the runbook section to follow.
+func TestTheDegradedAlertTextForAPositionDifference(t *testing.T) {
+	s := newStream(t)
+	s.engineState(0, event.EngineStateDegraded, event.EngineStateReasonReconciliationUnexplained, "SPY")
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Kind != report.KindDegraded {
+		t.Fatalf("kinds = %v", kinds(got))
+	}
+	const want = "Engine degraded since 2024-01-02T21:00:00Z: reconciliation-unexplained. figures. " +
+		"What differed: instruments [SPY], orders [], cash []. Account: joint. " +
+		"Withheld: every buy, and every order on the named instruments, except, for a margin account running a target-weight strategy, the one sale back toward 98% when its exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16). " +
+		"Still going: sells of other instruments, sized from IBKR's latest holding. " +
+		"Recovery is a person's: docs/runbooks/reconciliation.md, \"First, in every case\". " +
+		"This alert repeats until you acknowledge it; acknowledge with alert key: engine-state:degraded:reconciliation-unexplained:SPY||:2024-01-02T21:00:00Z@joint"
+	if got[0].Body != want {
+		t.Errorf("degraded body =\n%s\nwant\n%s", got[0].Body, want)
+	}
+}
+
+// TestTheDegradedAlertTextForACashDifference is the golden text of a Degraded
+// alert over the cash alone: a cash-only discrepancy names no instrument, so
+// it withholds every buy and leaves every sell going (ADR 0019, amended
+// 2026-09-24, "A cash-only discrepancy names no instrument"; ADR 0026,
+// point 4).
+func TestTheDegradedAlertTextForACashDifference(t *testing.T) {
+	s := newStream(t)
+	s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "state:0", day(0), event.EngineStatePayload{
+		State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "figures",
+		ScopeCashComponents: []string{event.ReconciliationComponentCash}})
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Kind != report.KindDegraded {
+		t.Fatalf("kinds = %v", kinds(got))
+	}
+	const want = "Engine degraded since 2024-01-02T21:00:00Z: reconciliation-unexplained. figures. " +
+		"What differed: instruments [], orders [], cash [total-cash]. Account: joint. " +
+		"Withheld: every buy. " +
+		"Still going: every sell, sized from IBKR's latest holding. " +
+		"Recovery is a person's: docs/runbooks/reconciliation.md, \"First, in every case\". " +
+		"This alert repeats until you acknowledge it; acknowledge with alert key: engine-state:degraded:reconciliation-unexplained:||total-cash:2024-01-02T21:00:00Z@joint"
+	if got[0].Body != want {
+		t.Errorf("degraded body =\n%s\nwant\n%s", got[0].Body, want)
+	}
+}
+
+// TestADegradedScopeNamingAnOrderFreezesItsInstrument: an affected order
+// freezes its instrument as if the instrument were named (ADR 0019, amended
+// 2026-09-24, "An affected order freezes its instrument"), so the text says
+// the named orders' instruments are withheld too.
+func TestADegradedScopeNamingAnOrderFreezesItsInstrument(t *testing.T) {
+	s := newStream(t)
+	s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "state:0", day(0), event.EngineStatePayload{
+		State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "figures",
+		ScopeOrderIDs: []string{"order-1"}})
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Kind != report.KindDegraded {
+		t.Fatalf("kinds = %v", kinds(got))
+	}
+	if want := "Withheld: every buy, and every order on the named instruments and the named orders' instruments, except"; !contains(got[0].Body, want) {
+		t.Errorf("degraded body lacks %q: %q", want, got[0].Body)
 	}
 }

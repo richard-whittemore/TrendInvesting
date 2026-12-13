@@ -674,13 +674,35 @@ func engineStateAlert(account string, e event.Envelope, p event.EngineStatePaylo
 		e.EventTime.UTC().Format(time.RFC3339), p.Reason, p.Detail)
 	if p.State == event.EngineStateDegraded {
 		kind = KindDegraded
-		body = fmt.Sprintf("Engine degraded since %s: %s. %s. Scope: instruments [%s], orders [%s], cash [%s]. It opens no new risk and refuses buys. The instruments in the scope are frozen: no order for them except restoring a missing Protective Stop, or, for a target-weight account, the one sale back toward 98%% (ADR 0019 amendment, 2026-10-16). Risk-reducing orders continue only for instruments outside the scope. Check the protection of the named positions at the broker. Recovery is a person's: docs/runbooks/reconciliation.md.",
+		body = fmt.Sprintf("Engine degraded since %s: %s. %s. What differed: instruments [%s], orders [%s], cash [%s]. Account: %s. %s Recovery is a person's: docs/runbooks/reconciliation.md, \"First, in every case\".",
 			e.EventTime.UTC().Format(time.RFC3339), p.Reason, p.Detail,
-			strings.Join(p.ScopeInstrumentIDs, ","), strings.Join(p.ScopeOrderIDs, ","), strings.Join(p.ScopeCashComponents, ","))
+			strings.Join(p.ScopeInstrumentIDs, ","), strings.Join(p.ScopeOrderIDs, ","), strings.Join(p.ScopeCashComponents, ","),
+			account, degradedEffect(p))
 	}
 	key := engineStateKey(p) + ":" + e.EventTime.UTC().Format(time.RFC3339Nano) + "@" + account
 	return Alert{Key: key, Kind: kind, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: engine %s (%s)", account, p.State, p.Reason), Body: body + acknowledgeLine(key)}
+}
+
+// degradedEffect states what a Degraded account withholds and what still
+// goes, as the risk gate applies it (ADR 0026, point 4, "Degraded"): every
+// buy is refused; an instrument the scope names, or an order's instrument
+// (ADR 0019, amended 2026-09-24, "An affected order freezes its
+// instrument"), is frozen except for the one sale back toward 98% a margin
+// account running a target-weight strategy keeps (ADR 0019, amended
+// 2026-10-16); sells of every other instrument continue, sized from IBKR's
+// latest holding. A cash-only scope names no instrument, so every sell
+// continues (ADR 0019, amended 2026-09-24, "A cash-only discrepancy names no
+// instrument").
+func degradedEffect(p event.EngineStatePayload) string {
+	if len(p.ScopeInstrumentIDs)+len(p.ScopeOrderIDs) == 0 {
+		return "Withheld: every buy. Still going: every sell, sized from IBKR's latest holding."
+	}
+	named := "the named instruments"
+	if len(p.ScopeOrderIDs) > 0 {
+		named = "the named instruments and the named orders' instruments"
+	}
+	return "Withheld: every buy, and every order on " + named + ", except, for a margin account running a target-weight strategy, the one sale back toward 98% when its exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16). Still going: sells of other instruments, sized from IBKR's latest holding."
 }
 
 // deploymentInstancePattern restricts caller-supplied deployment names before
