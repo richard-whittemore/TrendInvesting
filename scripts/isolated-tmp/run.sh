@@ -28,7 +28,8 @@ fi
 dir=$(mktemp -d /tmp/ti.XXXXXX)
 # Removes only the folder made above, and only while its name is still the
 # shape mktemp gave it. A removal that fails is reported and never replaces
-# the command's exit status.
+# the command's exit status. It runs from the EXIT trap below.
+# shellcheck disable=SC2329
 cleanup() {
   case "$dir" in
     /tmp/ti.??????) rm -rf -- "$dir" || echo "$0: could not remove $dir" >&2 ;;

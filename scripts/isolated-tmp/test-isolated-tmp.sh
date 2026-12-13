@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# The sh -c bodies below are single-quoted on purpose: $TMPDIR, $0 and $1
+# must expand in the child that run.sh starts, not in this script.
+# shellcheck disable=SC2016
 # Tests of run.sh: a command run under a temporary folder of its own, short,
 # private to that run, and removed after it whatever its exit status, a
 # signalled run included (docs/development.md, "Local checks").
