@@ -392,7 +392,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])
 
-    def report_relay(self, connect, today, now, released_at="2026-11-24T11:05:00Z"):
+    def report_relay(self, connect, today, now, released_at="2026-11-24T11:05:00Z", **options):
         # The engine's durable log holds the morning reading that released
         # the sell tw-0 (recorded at released_at); the relay finds its
         # session there (ReleasedSessions).
@@ -403,7 +403,7 @@ class RelayTests(unittest.TestCase):
                                                                                       "side": "sell"})],
             at=released_at)), encoding="utf-8")
         relay = self.recorded_session_relay(connect, today, now=now,
-                                            released_session=relay_module.ReleasedSessions(path))
+                                            released_session=relay_module.ReleasedSessions(path), **options)
         return relay
 
     def receipt(self, at, kind="execution.order.lifecycle", status="canceled", client_order_id="tw-0"):
@@ -441,6 +441,53 @@ class RelayTests(unittest.TestCase):
         # Wednesday's sell, its cancel first received on Thanksgiving (2026-11-26, no session).
         self.assert_buys_retired("2026-11-25T11:05:00Z", "2026-11-26T15:00:00Z", date(2026, 11, 26))
 
+    def test_buys_a_cancel_first_received_after_a_gateway_outage_releases_are_retired_before_the_limit_check(self):
+        # ADR 0026, release-dating note of 2026-12-11: the Gateway is down
+        # from Monday 15:50 to Tuesday 06:00 New York, so the last IRA sell's
+        # end-of-day cancel is first received Tuesday. The buys it releases
+        # are dated by the sell's Monday session and retired session over by
+        # the sender, which runs before the adapter's limit check (that
+        # check dates the cancel by its receipt, ADR 0026 point 3, "how the
+        # adapter's check is built", item 3, and would refuse the buys as
+        # stale-decision and stop the relay). Nothing is sent, and the next
+        # input carries on.
+        import limits
+        rebalance = "targets-decided:DU1234567:2026-11-20T21:00:00Z"
+        sold = limits.client_order_id(rebalance, "SPY", "sell")
+        path = str(Path(self.dir.name) / "engine.jsonl")
+        Path(path).write_text("".join([log_header()] + log_group(
+            1, [("input", "market.session.closed", 1, {"session": "2026-11-20"}),
+                ("decision", "risk.order.released", 1, released(sold)["payload"] | {
+                    "side": "sell", "tag": rebalance, "limit_price": 401.5})],
+            at="2026-11-23T11:05:00Z")), encoding="utf-8")
+        buys = []
+        for cid in ("tw-1", "tw-2"):
+            buy = released(cid)
+            buy["payload"] |= {"tag": rebalance, "figures": {"reference_price": 400.0, "net_liquidation": 10000.0}}
+            buys.append(buy)
+        check = limits.LimitCheck(
+            lambda journal_hash: limits.Limits(max_exposure=1.0, max_orders_per_decision=4, max_order_fraction=1.0,
+                                               price_band=0.01, max_snapshot_age=timedelta(minutes=30),
+                                               cash_account=True, max_fees_per_order=1.0),
+            lambda: relay_module.EngineLog("hash", "strategy-version", (), 1))
+        received = "2026-11-24T11:00:00Z"  # 06:00 New York, Tuesday
+        cancel = self.receipt(received, client_order_id=sold)
+        cancel["payload"]["side"] = "sell"
+        relay = self.recorded_session_relay(
+            Restarts({}, {"session:0": buys, "session:1": []}), date(2026, 11, 24),
+            now=datetime(2026, 11, 24, 11, 0, 1, tzinfo=timezone.utc),
+            released_session=relay_module.ReleasedSessions(path), limit_check=check)
+        relay.exchange(cancel)
+        self.assertEqual(self.sent, [])
+        self.assertIsNone(self.pending.refusal())
+        decisions = self.pending.decisions()
+        self.assertEqual([(d["client_order_id"], d["retired"], d["retired_by"]) for d in decisions],
+                         [("tw-1", "session over", "adapter"), ("tw-2", "session over", "adapter")])
+        self.assertIn("2026-11-23", decisions[0]["reason"])
+        self.assertIsNone(self.pending.load())
+        relay.exchange(envelope(1))
+        self.assertIsNone(self.pending.load())
+
     def test_buys_a_fill_received_the_next_morning_releases_are_retired(self):
         self.assert_buys_retired("2026-11-24T11:05:00Z", "2026-11-25T11:05:00Z", date(2026, 11, 25),
                                  kind="execution.fill")
@@ -451,6 +498,24 @@ class RelayTests(unittest.TestCase):
         relay.exchange(self.receipt("2026-11-24T15:00:00Z"))
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 24))])
         self.assertEqual(self.pending.decisions(), [])
+
+    def test_buys_a_cancel_in_its_orders_session_releases_still_pass_the_limit_check(self):
+        # ADR 0026 point 3: a report's release that passes the sender's
+        # session test, so would be sent, is still checked against the hard
+        # limits before its mark; a refusal stops the relay at that order.
+        from limits import LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("price-band", "reference price outside the band")
+
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        relay = self.report_relay(connect, date(2026, 11, 24), datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc),
+                                  limit_check=refuse)
+        with self.assertRaises(OrderUnsendable):
+            relay.exchange(self.receipt("2026-11-24T15:00:00Z"))
+        self.assertEqual(self.sent, [])
+        self.assertIn("adapter-limit:price-band", self.pending.refusal()["reason"])
+        self.assertNotIn("tw-1", self.pending.handovers())
 
     def test_buys_a_sell_released_on_a_day_with_no_session_releases_work_its_next_session(self):
         # A DAY order released for a day with no NYSE session (a holiday, a

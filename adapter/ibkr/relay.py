@@ -1271,7 +1271,11 @@ class Relay:
     never sent. limit_check, required, is called with each released order,
     every release of its reply and the input whose reply it is (the
     envelope sent, whose sequence and event_time the check values the
-    order at) before the order is built or marked, and
+    order at) before the order is marked (and before it is built, except
+    that an order a fill or terminal report released is built and put to
+    the sender's check first, so one whose session is over is retired as
+    session over, never refused here: ADR 0026, release-dating note of
+    2026-12-11), and
     raises limits.LimitRefused (an UnsendableOrder) for one outside a hard
     limit: the relay then stops at that order as for any order IBKR can
     never accept (ADR 0026 point 3, "how the adapter's check is built";
@@ -1440,10 +1444,23 @@ class Relay:
             # Built and checked by the sender before the mark: a request that
             # cannot be built, or that the sender would refuse, never reaches
             # the sender's send, so it leaves no mark to stop a restart.
+            # An order a report released is built and put to the sender's
+            # session test first: one whose ended order's session is over
+            # (an end-of-day cancel first received after midnight, at a
+            # weekend or on a holiday) is retired session over and the relay
+            # goes on, never stopped by the limit check, which dates that
+            # report by its receipt (ADR 0026, release-dating note of
+            # 2026-12-11). The limit check still runs before every mark, and
+            # the sender's check after it, the last before the hand-over.
             try:
+                request = None
+                if _reported_order(envelope) is not None:
+                    request = self._to_request(order, _order_session(envelope, self._released_session))
+                    self._sender.check(request)
                 if self._limit_check is not UNCHECKED:
                     self._limit_check(order, releases, envelope)
-                request = self._to_request(order, _order_session(envelope, self._released_session))
+                if request is None:
+                    request = self._to_request(order, _order_session(envelope, self._released_session))
                 self._sender.check(request)
             except SessionOver as err:
                 # Its session is over, so it is never sent: retired here,

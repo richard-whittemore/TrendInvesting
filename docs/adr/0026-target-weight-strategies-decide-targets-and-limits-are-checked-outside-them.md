@@ -2083,7 +2083,11 @@ are the supervisor's build choices within it.
    cancellation by the time the adapter received it), when the engine sends the buys; any other, or
    one the calendar cannot date, is refused `adapter-limit:stale-decision`,
    so an old decision never buys days later (supervisor's answer of
-   2026-12-13). With no qualifying snapshot, mark or V,
+   2026-12-13). Buys whose ended sell's session is over never reach this
+   check: an end-of-day cancel first received after midnight, at a weekend
+   or on a holiday dates them by that sell's session (the release-dating
+   note of 2026-12-11), and the sender's session test, run first for an
+   order a report released, retires them as session over (item 4). With no qualifying snapshot, mark or V,
    a non-risk-reducing order is refused and a risk-reducing one is exempt. The
    adapter classifies risk-reducing itself (a sell of no more than that
    snapshot's holding) and refuses only a release that says risk-reducing when
@@ -2105,7 +2109,14 @@ are the supervisor's build choices within it.
    automatically: the engine checked every limit first, so a refusal here is a
    defect in the order path, and stopping is stricter than Degraded. An
    automatic refusal with Degraded would need an engine change and an
-   amendment.
+   amendment. The check guards only an order that would be sent: for an
+   order a fill or terminal report released, the request is built and put
+   to the sender's session test first, and one whose session is over is
+   retired as session over by the adapter (`execution.order.retired`), the
+   relay goes on and the owner gets the routine notice, as the release-dating
+   note of 2026-12-11 decides; it is never refused here or stopped for
+   `relay.py retire` (supervisor's decision of 2026-12-13). An order that
+   passes that test goes through this check unchanged.
 5. **Deploy order.** The units and the code go together, in one install of
    the matching program (an adapter build without the check refuses the
    unknown `--engine-config` argument and does not start). The adapters are
