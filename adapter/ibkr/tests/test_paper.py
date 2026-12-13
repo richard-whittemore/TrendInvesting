@@ -27,6 +27,7 @@ if str(tests_dir) not in sys.path:
 
 from fake_tws import ACCOUNT, contract, execution, order
 from test_connection import Harness
+from test_sender import clock_checked
 from test_relay import Restarts, log_group, log_header
 from connection import AccountNotManaged
 from orders import (CommissionReport, OrderStatusReport, OrderTracker, collect_broker_orders, execution_report,
@@ -85,11 +86,11 @@ class PaperAdapter:
         # A lifecycle status whose journal write fails, as a stop would.
         self.fail_on = None
         self.die_after_place = False
-        # The sender's clock reads 10 a.m. New York on today, inside that
-        # session's regular hours.
-        self.sender = PaperSender(self.conn, self._journal_sent, today=lambda: self.today,
-                                  now=lambda: datetime(self.today.year, self.today.month, self.today.day, 14,
-                                                       tzinfo=timezone.utc))
+        # The link's clock, which the sender reads, reads 10 a.m. New York
+        # on today, inside that session's regular hours.
+        self.conn._wall_clock = lambda: datetime(self.today.year, self.today.month, self.today.day, 14,
+                                                 tzinfo=timezone.utc)
+        self.sender = PaperSender(self.conn, self._journal_sent, today=lambda: self.today)
         self.engine = engine or Restarts({}, {"session:1": [{"type": RELEASED, "payload": fixture("paper_released.json")}]})
         # The relay takes the adapter's exclusive lock first (PendingInUse if
         # another adapter has it), and asks the sender's check before it marks
@@ -139,6 +140,8 @@ class PaperAdapter:
             self.conn.connect()
         collect_broker_orders(self.conn)
         self.conn.mark_reconciled()
+        # A passing clock check on the link before any send (sender.send_clock_problem).
+        clock_checked(self.h)
 
     def exchange(self):
         return self.relay.exchange({"id": "session:1", "type": "market.session.closed", "sequence": 3,

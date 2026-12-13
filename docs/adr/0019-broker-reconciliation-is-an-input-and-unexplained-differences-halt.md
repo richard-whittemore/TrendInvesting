@@ -1,6 +1,6 @@
 # ADR 0019: Broker reconciliation is an input, and unexplained differences halt
 
-- Status: Proposed (amended 2026-09-24: graduated response, alerting, recovery; amended 2026-10-15: one Halted exception for target-weight accounts; amended 2026-10-16: the same sale for a Degraded account's named instrument; amended 2026-10-17: eleven readings of the sale back to 98% (#352); amended 2026-10-21: the engine checks every close snapshot's holdings against its fills (#490); amended 2026-10-21, accepted by the owner 2026-10-22: a journalled deposit or withdrawal explains the cash difference; refined 2026-10-22 by the owner, with ADR 0026's amendment of that date: a sale back to 98% retired as never sent is no attempt, reading 4, and an ended run's never-sent sale is settled for the fresh run's approval; amended 2026-10-27 by the owner ("Flex"): the morning reading stands for the close with the Flex executions proof; noted 2026-10-28: IBKR's Eastern label does not follow daylight saving time, so IB Gateway's clock is checked against the adapter's instead; amended 2026-11-21 by ADR 0029: Turtle clauses moot)
+- Status: Proposed (amended 2026-09-24: graduated response, alerting, recovery; amended 2026-10-15: one Halted exception for target-weight accounts; amended 2026-10-16: the same sale for a Degraded account's named instrument; amended 2026-10-17: eleven readings of the sale back to 98% (#352); amended 2026-10-21: the engine checks every close snapshot's holdings against its fills (#490); amended 2026-10-21, accepted by the owner 2026-10-22: a journalled deposit or withdrawal explains the cash difference; refined 2026-10-22 by the owner, with ADR 0026's amendment of that date: a sale back to 98% retired as never sent is no attempt, reading 4, and an ended run's never-sent sale is settled for the fresh run's approval; amended 2026-10-27 by the owner ("Flex"): the morning reading stands for the close with the Flex executions proof; noted 2026-10-28: IBKR's Eastern label does not follow daylight saving time, so IB Gateway's clock is checked against the adapter's instead; amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-12 by the owner: the Flex reader records dividends and withholding tax in a dividends file of their own, behind a switch)
 - Date: 2026-09-17
 
 ## In plain English
@@ -1578,3 +1578,116 @@ the 2026-10-18 amendment and the documents built on it describe that
 evening reading as one whose orders are sent the same evening, that is
 superseded. An account trades from the next morning's reading (the
 amendment of 2026-10-27, "Flex"), which is how both accounts run.
+
+## Amendment (2026-12-12, owner decision): the Flex reader records dividends and withholding tax in a dividends file of their own
+
+**Evidence.** A target-weight book that holds a stock is paid its dividends,
+and a cash account such as the Traditional IRA has tax withheld from some of
+them. Each reaches the account's cash as an IBKR Cash Transactions row the
+Flex reader already parses (types "Dividends", "Payment In Lieu Of
+Dividends" and "Withholding Tax") and, until now, did not write (the
+amendment of 2026-12-04: "the reader parses dividends but does not write
+them"). Nothing else records them, so every dividend day is a cash increase
+the book does not hold, an unexplained difference that leaves the account
+Degraded on cash and its buys stopped. Recording dividends in the costs
+ledger was considered and rejected by the owner: a cost carries no symbol,
+the engine, the reporter and the reader all refuse a cost kind they do not
+know, and the reader is deployed on merge while the engine is installed by
+hand, so the first dividend line would make the installed engine refuse the
+whole costs ledger, the very incident this is meant to prevent.
+
+**Decision.** The Flex reader records each dividend and withholding-tax row
+in a **dividends file of its own** (`dividends.jsonl`, beside the cash and
+costs ledgers), never in the costs ledger, which is unchanged. A record is
+**the reader's own shape, not an engine event**: type `ibkr-flex.dividend`,
+schema version 1, kind `dividend`, never ADR 0024's `market.corporate-action`.
+It holds facts as IBKR states them, a row at a time, and so admits what ADR
+0024's journalled dividend does not (a negative amount, a restatement to
+zero, a symbol rather than an instrument ID, two rows at one instant on one
+symbol). The engine upgrade that reads the file maps these records to ADR
+0024's dividends; ADR 0024 is not changed by this amendment:
+
+- **One record per IBKR row.** A dividend's credit and the tax withheld from
+  it are two records, each carrying `symbol` (the ticker IBKR names, not
+  ADR 0024's opaque `instrument_id`), the amount as IBKR states it
+  (`cash_amount`: money in positive, money out negative, so a withholding is
+  negative), its currency, when (`effective_at`, dated as the reader dates
+  every posting, so a row IBKR dates by day alone is at that day's New York
+  midnight) and IBKR's transaction ID, with `posting` saying which of the two
+  rows it is (`dividend` or `withholding-tax`). Together the records of a day
+  explain exactly its net cash change from dividends: their sum, to the cent.
+  The reader never nets the rows itself.
+- **ADR 0024's refusals apply to the journalled dividend, not to these
+  records.** A dividend at or before the last applied to the instrument, and
+  a dividend with nothing held, are refused by ADR 0024's reducer; a
+  dividend and its withholding, or two dividends on one symbol and day,
+  share one `effective_at` here by design. How the engine upgrade turns one
+  symbol's records of one day into journalled dividends (one net dividend
+  per symbol and day, or otherwise), what a day netting to zero or below
+  becomes, how a symbol is mapped to an instrument ID, and what a record on
+  a symbol not held becomes, are left open for that upgrade's own amendment;
+  until it settles them the switch stays off.
+- **A symbol the account does not hold** is recorded all the same, and the
+  reader names it in what it says: the reader cannot see the book, and a
+  payment for something not held is evidence for the reconciliation, never
+  something to drop.
+- **Re-reading** a statement records nothing new: the record's ID is IBKR's
+  transaction ID, as for a transfer and a cost.
+- **Reversals and corrections** use numbered restatements, the way costs do
+  (amendment of 2026-12-04): a row IBKR states again with another amount,
+  date, symbol or currency is recorded again as its restatement
+  (`:restated:N`, with a note naming both values), never changed; the latest
+  value counts, and a restatement to nothing is a reversal, so the posting
+  then counts as nothing. A reversal IBKR posts as a row of its own, under
+  its own transaction ID, is recorded as one more record, and the two net to
+  zero by their sum.
+- **A dividend dated before the New York day of the first run's approval**
+  is not written: it belongs to the account before the book was stated, as a
+  cost of that day is not.
+- **Its own period, checked as the costs ledger's.** The dividends file keeps
+  its own coverage (`dividends.jsonl.coverage.json`), checked as the cash and
+  costs ledgers' are: its first reading must start on or before the first
+  run's approval day, and each later one on or before the day after the last
+  it covered; otherwise the reading is refused as a coverage gap, nothing
+  written. So a switch turned on long after the approval day, or dividends
+  set aside past the statement's window, are refused until a statement
+  reaches back, never read with a hole.
+- **A new row with no symbol** is handled by what it is. A new dividend or
+  payment-in-lieu row with no symbol is refused: the reading raises a
+  refusal naming its transaction ID, nothing is written, the dividends are
+  set aside, and their period is kept, never marked covered. A new
+  withholding row with no symbol (tax withheld on broker interest names no
+  security) cannot be attributed to a symbol, so it is not written; its
+  transaction ID is listed in the dividends status (`unattributed`) and said
+  on every reading while it is in the statement, and the reading goes on
+  with the other rows. Its cash is left the unexplained difference it is,
+  bounded to that row, and the list empties when the row leaves the
+  statement's window. The refusal rests on one assumption: a dividend always
+  names its security, so a dividend with no symbol means the saved query
+  does not export Symbol, and the withholding list cannot hide a dividend.
+  If IBKR ever states a dividend with no symbol while the query already
+  exports Symbol, the reading refuses on every run until the owner tells the
+  developer. A restatement that cannot be written still sets the dividends
+  aside.
+- **The dividends step is its own**, after the costs and before the cash
+  status, with its own status file: a refused dividends file, a coverage gap
+  or no statement read sets aside the dividends alone, and never stops a
+  transfer or a cost being recorded.
+
+**Deploy order: behind a switch, off by default.** The installed engine
+never reads the dividends file, and refuses nothing it does not read. The
+reader writes the file, and its status, only when it is run with the
+dividends switch on (`flex --dividends`). The switch stays off on the server
+until an engine that reads the file is installed by hand (ADR 0019's
+recovery, an engine fresh run). With it off the reader writes exactly what it
+wrote before this amendment, byte for byte, in every file the installed
+engine reads. Until the switch is on, a dividend remains a difference
+exactly as the amendment of 2026-12-04 states.
+
+What does not change: the costs ledger, its kinds and its readers; the cash
+ledger; the engine, its reconciliation and the target-weight rules version
+(no journal yet holds a dividend from the reader). The engine-side reader,
+which maps the records to `market.corporate-action` inputs (the open
+questions above) and lets a dividend and its withholding explain cash to the
+cent, is not part of this amendment and needs its own, with its
+rules-version move (ADR 0016).

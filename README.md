@@ -57,11 +57,19 @@ each piece does, which decision backs it, and what can go wrong. Its table
   `docs/manual/shadow-replay.md`); any undeclared difference in a log
   recorded under the current rules blocks the install, and logs recorded
   under older rules versions are reported without blocking it.
+- The adapter **sends an order only on a recent passing clock check**: IBKR's
+  server time, answered on the current link within the last 60 seconds and
+  within 5 minutes of the server's clock. Without one the order is held,
+  never sent, until a fresh check passes or the pre-close cut-off retires
+  it; a hand-over by which IBKR's answer is more than 2 minutes old sends
+  nothing and stops for a person (ADR 0026; `docs/manual/order-lifecycle.md`).
 - **Reconciliation** checks each engine's book against IBKR's account every
   morning (ADR 0019). The Flex reader (`ti-flex@`) reads IBKR's statement
   each weekday morning, and the deposits and withdrawals it records explain
   cash moves the engine did not make, and so do the interest and fees it
-  records. A bounded difference
+  records. It can also record dividends and withholding tax in a file of
+  their own, behind a switch that stays off until an engine that reads them
+  is installed. A bounded difference
   nothing explains makes the account Degraded: it stops buying until the
   owner reviews and clears it. A difference that cannot be checked or
   bounded halts it.

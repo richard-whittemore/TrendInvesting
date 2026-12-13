@@ -1344,6 +1344,27 @@ the summary says "ledger not accepted: it belongs to <x>, not <y>").
 If it exits with an error, read it: it names the channel that failed or the
 file it refused. Nothing is lost; the next run tries again.
 
+### The reporter's memory
+
+A firing reads the run's log as a stream and recovers it once, for the alerts,
+the summary and the chain of earlier runs alike; an earlier run's log is read
+the same way. It never holds the whole file in memory beside the records it
+keeps, so its memory follows the records of the run, not several copies of
+the log: a test pins its heap under twice the size of a large synthetic log
+(about one and a quarter times when measured). Before this a firing held the
+file whole and recovered it twice, a heap of about three times the log's
+size: on the IRA's 36 MB log after a fresh run's warm-up the whole firing
+peaked at about 240 MB, and a firing that landed on a busy moment on the 2 GB
+server was the one the kernel killed, which paged as a failed unit. A read
+that fails part-way through the log is refused as a journal that could not
+be read, never as a log that does not verify, and the next firing reads it
+again.
+The log still grows over a run, so the records kept still grow with it; a
+fresh run starts a new, small log. What is read, what is alerted and what is
+refused (a damaged log, a line over the length a log line may have) are
+unchanged. The dashboard still reads each log whole (see "The dashboard",
+under "What can go wrong").
+
 ## Running the dashboard
 
 On the server it runs as `ti-dashboard.service`:

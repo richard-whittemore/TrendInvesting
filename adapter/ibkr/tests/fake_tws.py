@@ -107,6 +107,12 @@ class FakeTWS(TWSApi):
         # GATEWAY_CLOCK gives the fake's server time on New York's clock, as a Gateway set right does.
         self.tws_connection_time = GATEWAY_CLOCK
         self.answer_current_time = True
+        # When set, a callable giving the adapter's wall clock: reqCurrentTime
+        # is answered at that instant, as IBKR answers a server whose clock is
+        # right, so the sender's clock check before a send passes. A test that
+        # sets server_time itself takes IBKR's time back from it (the setter
+        # below), so the fixture never undoes a test's own move.
+        self.server_clock = None
         self.positions = []
         self.summary = []
         self.end_positions = True
@@ -318,8 +324,23 @@ class FakeTWS(TWSApi):
     def req_current_time(self):
         self.calls.append(("req_current_time",))
         if self.answer_current_time:
-            self.callbacks.current_time(self.server_time)
-            self.server_time += 1
+            if self.server_clock is None:
+                self.callbacks.current_time(self.server_time)
+                self.server_time += 1
+                return
+            # Past the setter, which would hand IBKR's time back to the test.
+            self._server_time = int(self.server_clock().timestamp())
+            self.callbacks.current_time(self._server_time)
+            self._server_time += 1
+
+    @property
+    def server_time(self):
+        return self._server_time
+
+    @server_time.setter
+    def server_time(self, value):
+        self._server_time = value
+        self.server_clock = None
 
     def req_positions(self):
         self.calls.append(("req_positions",))
