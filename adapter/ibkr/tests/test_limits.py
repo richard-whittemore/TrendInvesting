@@ -17,8 +17,8 @@ if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
 import limits
-from limits import Account, LimitRefused, Limits, Order, check
-from relay import CommittedInput
+from limits import Account, ConfigurationUnusable, LimitRefused, Limits, Order, check
+from relay import CommittedInput, EngineLog
 from sender import UnsendableOrder
 
 NOW = datetime(2030, 1, 7, 15, 0, tzinfo=timezone.utc)
@@ -41,7 +41,7 @@ def ira_limits(**kw):
 
 
 def account(**kw):
-    values = dict(net_liquidation=10000.0, cash=10000.0, holdings={}, marks={"AAA": 100.0},
+    values = dict(net_liquidation=10000.0, cash=10000.0, holdings={}, marks={"AAA": 100.0}, closes={},
                   as_of=NOW - timedelta(minutes=5))
     values.update(kw)
     return Account(**values)
@@ -189,7 +189,7 @@ class Exposure(unittest.TestCase):
         # and the held shares at the reference price. 140 held + 7 bought at
         # 100 on V 10000 is 147% against the 150% cap.
         inputs = [snapshot_input(1, AT, net=10000.0, positions=[("AAA", 140)]), mark_input(2, "AAA", 100.0, AT)]
-        checker = limits.LimitCheck(lambda: margin_limits(), lambda: inputs)
+        checker = limit_check(margin_limits(), inputs)
         order = release("c1", quantity=7, reference=100.0)
         checker(order, [order], trigger(3, TRIGGER_AT))
         over = release("c2", quantity=11, reference=100.0)
@@ -304,7 +304,7 @@ class Freshness(unittest.TestCase):
     """The snapshot's age is measured at the triggering input's event_time, never its recorded_at or the wall clock."""
 
     def checker(self, inputs, lim=None):
-        return limits.LimitCheck(lambda: lim or margin_limits(), lambda: inputs)
+        return limit_check(lim or margin_limits(), inputs)
 
     def test_an_order_sent_the_next_morning_is_valued_from_the_closes_snapshot(self):
         # The close's snapshot is hours old by the morning send; the engine
@@ -361,31 +361,218 @@ class Freshness(unittest.TestCase):
 
 class LimitCheck(unittest.TestCase):
     def test_counts_the_replys_releases_by_decision_and_refuses_over_n(self):
+        # The engine withholds a decision with a held name that has no
+        # close, so every holding of a released order has its bar.
         inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT),
-                  mark_input(3, "BBB", 100.0, AT)]
-        checker = limits.LimitCheck(lambda: margin_limits(max_orders_per_decision=1), lambda: inputs)
+                  mark_input(3, "BBB", 100.0, AT), bar_input(4, "AAA", 100.0, AT)]
+        checker = limit_check(margin_limits(max_orders_per_decision=1), inputs)
         releases = [release("c1", instrument="BBB"), release("c2", instrument="BBB"),
                     release("c3", side="sell", quantity=5, reducing=True)]
         with self.assertRaises(LimitRefused) as refused:
-            checker(releases[0], releases, trigger(4, TRIGGER_AT))
+            checker(releases[0], releases, trigger(5, TRIGGER_AT))
         self.assertEqual(refused.exception.limit, "max-orders-per-decision")
-        checker(releases[2], releases, trigger(4, TRIGGER_AT))
-        checker(releases[0], releases[:1], trigger(4, TRIGGER_AT))
+        checker(releases[2], releases, trigger(5, TRIGGER_AT))
+        checker(releases[0], releases[:1], trigger(5, TRIGGER_AT))
 
     def test_a_configuration_that_could_not_be_used_refuses_every_order(self):
+        # Not a refusal of the order: the file, not the order, is at fault,
+        # so the stop says to fix the file and start again, never to retire.
         from engine_config import ConfigurationRefused
 
-        def refused_load():
+        def refused_load(journal_hash):
             raise ConfigurationRefused("the hash differs")
 
         for load in (refused_load, None):
-            checker = limits.LimitCheck(load, lambda: [])
-            with self.subTest(load=load), self.assertRaises(LimitRefused) as refused:
+            checker = limits.LimitCheck(load, lambda: log_of([]))
+            with self.subTest(load=load), self.assertRaises(ConfigurationUnusable) as refused:
                 checker(release("c1"), [release("c1")], trigger(1, TRIGGER_AT))
-            self.assertEqual(refused.exception.limit, "configuration")
-        checker = limits.LimitCheck(refused_load, lambda: [])
-        with self.assertRaisesRegex(LimitRefused, "the hash differs"):
+            self.assertNotIsInstance(refused.exception, UnsendableOrder)
+            self.assertTrue(str(refused.exception).startswith("adapter-limit:configuration"))
+            self.assertNotIn("relay.py retire", str(refused.exception))
+            self.assertIn("start the adapter again", str(refused.exception))
+        checker = limits.LimitCheck(refused_load, lambda: log_of([]))
+        with self.assertRaisesRegex(ConfigurationUnusable, "the hash differs"):
             checker(release("c1"), [release("c1")], trigger(1, TRIGGER_AT))
+
+    def test_validate_reads_the_configuration_at_start_up_and_refuses_one_that_cannot_be_used(self):
+        from engine_config import ConfigurationRefused
+        hashes = []
+
+        def load(journal_hash):
+            hashes.append(journal_hash)
+            if journal_hash != "good":
+                raise ConfigurationRefused("hash {} differs".format(journal_hash))
+            return margin_limits()
+
+        limits.LimitCheck(load, lambda: log_of([], configuration_hash="good")).validate()
+        self.assertEqual(hashes, ["good"])
+        for bad in (limits.LimitCheck(load, lambda: log_of([], configuration_hash="other")),
+                    limits.LimitCheck(None, lambda: log_of([]))):
+            with self.subTest(check=bad), self.assertRaises(ConfigurationUnusable):
+                bad.validate()
+
+    def test_the_configuration_is_loaded_once_per_journalled_hash_and_the_log_read_once_per_order(self):
+        loads, reads = [], []
+        inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
+        current = {"hash": "h1"}
+
+        def load(journal_hash):
+            loads.append(journal_hash)
+            return margin_limits()
+
+        def read():
+            reads.append(1)
+            return log_of(inputs, configuration_hash=current["hash"])
+
+        checker = limits.LimitCheck(load, read)
+        checker.validate()
+        order = release("c1")
+        checker(order, [order], trigger(3, TRIGGER_AT))
+        checker(order, [order], trigger(3, TRIGGER_AT))
+        self.assertEqual((loads, len(reads)), (["h1"], 3))
+        current["hash"] = "h2"  # a fresh run journals another configuration: read and checked again
+        checker(order, [order], trigger(3, TRIGGER_AT))
+        self.assertEqual(loads, ["h1", "h2"])
+
+
+class NonFinite(unittest.TestCase):
+    """A NaN, infinite or non-positive figure where a positive finite one is required refuses (fail closed)."""
+
+    def test_a_non_finite_net_liquidation_refuses_a_buy(self):
+        for value in (float("nan"), float("inf")):
+            with self.subTest(value=value), self.assertRaises(LimitRefused) as refused:
+                check(buy(5), margin_limits(), account(net_liquidation=value), orders_in_decision=1, at=NOW)
+            self.assertEqual(refused.exception.limit, "net-liquidation-unavailable")
+        inputs = [snapshot_input(1, AT, net=float("nan"), positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
+        order = release("c1")
+        with self.assertRaises(LimitRefused) as refused:
+            limit_check(margin_limits(), inputs)(order, [order], trigger(3, TRIGGER_AT))
+        self.assertEqual(refused.exception.limit, "net-liquidation-unavailable")
+
+    def test_a_non_finite_price_in_the_release_refuses_a_buy(self):
+        inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
+        for field, value in (("reference_price", float("nan")), ("reference_price", float("inf")),
+                             ("reference_price", 0.0), ("limit_price", float("nan")),
+                             ("limit_price", float("inf")), ("limit_price", -1.0)):
+            order = release("c1")
+            if field == "reference_price":
+                order["figures"][field] = value
+            else:
+                order[field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(LimitRefused) as refused:
+                limit_check(margin_limits(), inputs)(order, [order], trigger(3, TRIGGER_AT))
+            self.assertEqual(refused.exception.limit, "release-figures")
+
+    def test_a_non_finite_mark_or_cash_is_not_used(self):
+        inputs = [snapshot_input(1, AT, positions=[("AAA", 5)], total=float("nan")),
+                  mark_input(2, "AAA", float("nan"), AT), mark_input(3, "BBB", 100.0, AT, broker_last=float("inf"))]
+        acct = limits.account_from_inputs(inputs, "total-cash")
+        self.assertEqual(dict(acct.marks), {})
+        self.assertIsNone(acct.cash)
+
+    def test_a_held_instrument_with_a_non_positive_close_cannot_be_valued(self):
+        acct = account(holdings={"BBB": Decimal(1)}, closes={"BBB": 0.0}, marks={"AAA": 100.0, "BBB": 100.0})
+        with self.assertRaises(LimitRefused) as refused:
+            check(buy(5), margin_limits(), acct, orders_in_decision=1, at=NOW)
+        self.assertEqual(refused.exception.limit, "unvalued-holding")
+
+
+class ExemptSellsNeedNoBuyFigures(unittest.TestCase):
+    def test_a_risk_reducing_sell_with_no_reference_price_goes(self):
+        inputs = [snapshot_input(1, AT, positions=[("AAA", 5)])]
+        exit_sell = release("c2", side="sell", quantity=5, reducing=True)
+        del exit_sell["figures"]["reference_price"]
+        del exit_sell["limit_price"]
+        limit_check(margin_limits(), inputs)(exit_sell, [exit_sell], trigger(3, TRIGGER_AT))
+
+    def test_an_unreadable_sibling_release_does_not_stop_an_exempt_sell_but_refuses_a_buy(self):
+        inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
+        exit_sell = release("c2", side="sell", quantity=5, reducing=True)
+        bad = release("c3", instrument="BBB")
+        bad["quantity"] = "many"
+        limit_check(margin_limits(), inputs)(exit_sell, [exit_sell, bad], trigger(3, TRIGGER_AT))
+        order = release("c1")
+        with self.assertRaises(LimitRefused) as refused:
+            limit_check(margin_limits(), inputs)(order, [order, bad], trigger(3, TRIGGER_AT))
+        self.assertEqual(refused.exception.limit, "release-figures")
+
+
+class HeldValuedAtTheClose(unittest.TestCase):
+    """The engine values every other holding at the session's raw close (risklimit's Book.Prices), never IBKR's last price."""
+
+    def test_an_ira_buy_to_98_percent_passes_when_ibkrs_last_price_is_above_the_close(self):
+        # 96 BBB at a close of 100 on V 10000 is 96%; buying 2 AAA at 100
+        # leaves 98%. IBKR's last price for BBB is 2.1% higher, which would
+        # make it 100.02% if the held name were valued there.
+        inputs = [snapshot_input(1, AT, net=10000.0, positions=[("BBB", 96)], total=10000.0),
+                  bar_input(2, "BBB", 100.0, AT), bar_input(3, "AAA", 100.0, AT),
+                  mark_input(4, "AAA", 100.0, AT), mark_input(5, "BBB", 100.0, AT, broker_last=102.1)]
+        lim = ira_limits(max_order_fraction=0.5, cash_rule="total-cash")
+        order = release("c1", quantity=2)
+        limit_check(lim, inputs)(order, [order], trigger(6, TRIGGER_AT))
+
+    def test_a_held_instrument_with_no_close_refuses_an_increasing_buy(self):
+        inputs = [snapshot_input(1, AT, net=10000.0, positions=[("BBB", 10)], total=10000.0),
+                  mark_input(2, "AAA", 100.0, AT), mark_input(3, "BBB", 100.0, AT)]
+        order = release("c1", quantity=2)
+        with self.assertRaises(LimitRefused) as refused:
+            limit_check(ira_limits(cash_rule="total-cash"), inputs)(order, [order], trigger(4, TRIGGER_AT))
+        self.assertEqual(refused.exception.limit, "unvalued-holding")
+
+
+class Cumulative(unittest.TestCase):
+    """Each release moves the book the next is checked against, as risklimit.Gate.Check's running book does."""
+
+    def test_two_buys_that_each_fit_alone_but_not_together_refuse_the_second(self):
+        # IRA all cash, V 10000: 6000 then 5000 of AAA and BBB, 110% together.
+        inputs = [snapshot_input(1, AT, net=10000.0, total=20000.0), mark_input(2, "AAA", 100.0, AT),
+                  mark_input(3, "BBB", 100.0, AT)]
+        lim = ira_limits(max_order_fraction=0.6, cash_rule="total-cash")
+        first, second = release("c1", quantity=60), release("c2", instrument="BBB", quantity=50)
+        checker = limit_check(lim, inputs)
+        checker(first, [first, second], trigger(4, TRIGGER_AT))
+        checker(second, [second], trigger(4, TRIGGER_AT))  # alone it fits
+        with self.assertRaises(LimitRefused) as refused:
+            checker(second, [first, second], trigger(4, TRIGGER_AT))
+        self.assertEqual(refused.exception.limit, "max-exposure")
+
+    def test_the_cash_a_released_buy_may_cost_is_out_of_the_next_buys_cash(self):
+        # cash 1100: the first costs 5 x 101 + 1 = 506, leaving 594 for a
+        # second of the same cost, then 88 for a third.
+        inputs = [snapshot_input(1, AT, net=10000.0, total=1100.0), mark_input(2, "AAA", 100.0, AT),
+                  mark_input(3, "BBB", 100.0, AT), mark_input(4, "CCC", 100.0, AT)]
+        lim = ira_limits(cash_rule="total-cash")
+        orders = [release("c1"), release("c2", instrument="BBB"), release("c3", instrument="CCC")]
+        checker = limit_check(lim, inputs)
+        checker(orders[1], orders, trigger(5, TRIGGER_AT))
+        with self.assertRaises(LimitRefused) as refused:
+            checker(orders[2], orders, trigger(5, TRIGGER_AT))
+        self.assertEqual(refused.exception.limit, "cash")
+
+    def test_a_sell_released_earlier_in_the_reply_lowers_the_holding(self):
+        # 150 held on V 10000 is 150%; selling 10 first leaves room for a buy of 10.
+        inputs = [snapshot_input(1, AT, net=10000.0, positions=[("AAA", 150)]), mark_input(2, "AAA", 100.0, AT)]
+        sell_first = release("c1", side="sell", quantity=10, reducing=True)
+        buy_after = release("c2", quantity=10)
+        checker = limit_check(margin_limits(), inputs)
+        with self.assertRaises(LimitRefused):
+            checker(buy_after, [buy_after], trigger(3, TRIGGER_AT))
+        checker(buy_after, [sell_first, buy_after], trigger(3, TRIGGER_AT))
+
+
+def log_of(inputs, configuration_hash="hash"):
+    return EngineLog(configuration_hash, "strategy-version", tuple(inputs), len(inputs) + 1)
+
+
+def limit_check(lim, inputs):
+    return limits.LimitCheck(lambda journal_hash: lim, lambda: log_of(inputs))
+
+
+def bar_input(seq, instrument, close, period_end):
+    view = {"open": close, "high": close, "low": close, "close": close, "volume": 1000.0}
+    payload = {"instrument_id": instrument, "period_end": period_end, "raw": dict(view, view="raw"),
+               "split_adjusted": dict(view, view="split_adjusted")}
+    return CommittedInput("in:%d" % seq, "market.bar.completed", 1, seq, payload)
 
 
 if __name__ == "__main__":

@@ -472,6 +472,20 @@ class ResendExpired(HandoverUnconfirmed):
         self.client_order_id = client_order_id
 
 
+class _Unchecked:
+    """The type of UNCHECKED."""
+
+    def __repr__(self):
+        return "UNCHECKED"
+
+
+# Relay's limit_check for tests and rehearsals that send with no engine
+# configuration: no limit check at all. It must be passed by name; nothing
+# defaults to it, so no construction sends unchecked by leaving the argument
+# out (AGENTS.md rule 5: fail-closed states first).
+UNCHECKED = _Unchecked()
+
+
 class OrderUnsendable(ValueError):
     """An order IBKR can never accept as it stands was refused before any mark; the adapter stops at it for the owner.
 
@@ -1254,14 +1268,18 @@ class Relay:
     checked. released_session (ReleasedSessions on the engine's durable log)
     dates the orders an order report releases by the session of the order
     it ends (_order_session); without it they have no session and are
-    never sent. limit_check, when given, is called with each released order,
+    never sent. limit_check, required, is called with each released order,
     every release of its reply and the input whose reply it is (the
     envelope sent, whose sequence and event_time the check values the
     order at) before the order is built or marked, and
     raises limits.LimitRefused (an UnsendableOrder) for one outside a hard
     limit: the relay then stops at that order as for any order IBKR can
     never accept (ADR 0026 point 3, "how the adapter's check is built";
-    docs/manual/momentum.md, "Hard limits"). Each relay takes its own exclusive lock on the pending file at
+    docs/manual/momentum.md, "The hard limits in plain words"), or
+    limits.ConfigurationUnusable when the engine's configuration cannot be
+    used, recorded as a refusal for another cause than the order's shape, so
+    it is fixed and the adapter started again, never retired. UNCHECKED, by
+    name only, leaves the check out; None or no value is a TypeError. Each relay takes its own exclusive lock on the pending file at
     construction and holds it until close (PendingInUse if another relay or
     resolve has it, in this process or another); once closed it raises
     PendingInUse rather than edit the record or send. close_timeout (a finite
@@ -1272,8 +1290,11 @@ class Relay:
     """
 
     def __init__(self, connect, sender, pending, broker_orders, to_request, reconnects=1, today=None,
-                 close_timeout=CLOSE_TIMEOUT, settled=None, now=None, released_session=None, limit_check=None):
+                 close_timeout=CLOSE_TIMEOUT, settled=None, now=None, released_session=None, *, limit_check):
         _positive_seconds("close_timeout", close_timeout)
+        if limit_check is not UNCHECKED and not callable(limit_check):
+            raise TypeError("the relay's limit_check must be the limit check, or UNCHECKED by name: no order is sent "
+                            "unchecked by default")
         if not callable(getattr(sender, "check", None)) or not callable(getattr(sender, "send", None)):
             raise TypeError("the relay's sender must have check and send: it asks check before every mark")
         self._held = _lock(pending.lock_path)
@@ -1420,7 +1441,7 @@ class Relay:
             # cannot be built, or that the sender would refuse, never reaches
             # the sender's send, so it leaves no mark to stop a restart.
             try:
-                if self._limit_check is not None:
+                if self._limit_check is not UNCHECKED:
                     self._limit_check(order, releases, envelope)
                 request = self._to_request(order, _order_session(envelope, self._released_session))
                 self._sender.check(request)

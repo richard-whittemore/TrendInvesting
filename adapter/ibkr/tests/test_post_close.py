@@ -49,7 +49,7 @@ from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
 from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, session_envelopes, write_stream
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
-from loop import AdapterLoop, ReconcileIncomplete
+from loop import UNCHECKED, AdapterLoop, ReconcileIncomplete
 from relay import RELEASED
 from reports import FILL_TYPE, FILL_VERSION
 from snapshot import BROKER_SNAPSHOT_TYPE
@@ -127,7 +127,7 @@ class PostCloseTests(unittest.TestCase):
                            self.fake, engine or self.engine, self.pending, self.engine_log,
                            now=lambda: RECEIVED, today=lambda: loop._now().astimezone(SESSION_ZONE).date(),
                            sleep=sleep, monotonic=clock, poll=0,
-                           new_id=self.new_id, streams=str(self.streams), cash_ledger=getattr(self, "ledger", None))
+                           new_id=self.new_id, streams=str(self.streams), cash_ledger=getattr(self, "ledger", None), engine_config=UNCHECKED)
         self.addCleanup(loop.close)
         return loop
 

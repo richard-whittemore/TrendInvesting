@@ -252,8 +252,11 @@ The adapter checks the limits again before it calls IBKR (ADR 0026,
 point 3; "how the adapter's check is built", 2026-12-12). It reads the very
 file the engine runs with (`--engine-config`, the engine's `-config`), and
 uses it only while the file's configuration hash equals the hash the run's
-log records; if the file is missing, unreadable or changed, every order is
-refused (fail closed). Each order is checked, before "about to send" is
+log records. The file is checked when the adapter starts, once the engine
+is listening: if it is missing, unreadable or its hash differs, the adapter
+does not start (fail closed), with a stop that says so; and if the run's log
+later names another hash, the file is checked again and every order is
+refused until it matches. Each order is checked, before "about to send" is
 written, the way the engine valued it: against the newest account snapshot
 in the engine's log (net liquidation, cash, holdings) and the newest IBKR
 marks journalled at or before the input whose reply released the order.
@@ -265,18 +268,25 @@ recorded the input (`recorded_at`) or the time the order goes out. So a
 close delivered and recorded the next morning, and its order sent then, is
 checked against the close's snapshot at the close, as the engine checked it;
 whether the order may still go out at send time is the sender's own clock
-check:
+check. As in the engine, each order the reply released before this one
+moves the account the next is checked against: a sell lowers its holding,
+and a buy adds its shares and, for an IRA, takes its cost out of the cash.
+So two buys that each fit alone but not together are refused at the second.
+Any price that is not a finite positive number (in the snapshot, a mark or
+the release) is never used: an order that needs it is refused.
 
 | Adapter limit (`adapter-limit:<name>`) | What it checks |
 | --- | --- |
 | `max-order-fraction` | the order's value at its reference price, over net liquidation, is no more than `max_order_fraction` (not checked for a risk-reducing sell) |
 | `price-band` | the order's reference price is within `price_band` of IBKR's latest mark (its last price when it carries one) |
 | `max-orders-per-decision` | the reply's orders for one decision (its tag), not counting risk-reducing ones, are no more than `max_orders_per_decision`; over it, the decision's buys are refused, as in the engine |
-| `max-exposure` | a buy leaves the holdings (at the order's reference price for its own stock, IBKR's mark for any other) and the order, over the snapshot's net liquidation, at no more than `max_exposure` (100% for an IRA, 150% for the joint account); a sell is never refused by it |
+| `max-exposure` | a buy leaves the holdings (at the order's reference price for its own stock, the session's official close for any other, as the engine values them; IBKR's last price is used only for the band) and the order, over the snapshot's net liquidation, at no more than `max_exposure` (100% for an IRA, 150% for the joint account); a sell is never refused by it |
+| `unvalued-holding` | a buy when another holding has no close to value it at (the engine refuses it too) |
+| `release-figures` | an order that is not risk-reducing whose release carries no usable reference or limit price, or a reply with a release that cannot be read; a risk-reducing sell needs neither and goes |
 | `cash` | an IRA buy's cost at its limit price plus `max_fees_per_order` fits the snapshot's cash under the configured cash rule |
 | `risk-reducing-flag` | an order the engine marks `risk_reducing` is one the adapter reads the same way: a sell of no more than the snapshot's holding. Only that direction is refused: an order the engine calls increasing gets the increasing checks above, even if the snapshot alone would call it risk-reducing (the engine also counts working sells). With no snapshot to read, a sell the engine calls risk-reducing goes, so the sale back to 98% is never stopped here |
 | `mark-unavailable`, `net-liquidation-unavailable` | an order that is not risk-reducing, with no usable mark or no usable net liquidation (no snapshot at or before its input, or one too old at that input's decision time), is refused; a risk-reducing sell needs neither |
-| `configuration` | the engine's configuration could not be used (above) |
+| `configuration` | the engine's configuration could not be used (above). This is not a fault of the order, so it is not retired: fix `--engine-config` and start the adapter again |
 
 A risk-reducing sell is exempt from the order size, the band, the count and
 exposure, as in the engine (ADR 0026, point 3). The holding check, snapshot freshness for sells, the kill
@@ -292,8 +302,9 @@ reporter pages you urgently, "order ... not acknowledged" ([paper
 trading](paper-trading.md), "What can go wrong"). Nothing makes the account Degraded by itself. Read the
 refusal, find the defect, then retire the order with `relay.py retire`
 ([operator](operator.md), "Retiring an order the adapter can never send")
-and start the adapter. For `configuration`, put the right file in place
-first; no retirement is needed if no order was refused.
+and start the adapter. For `configuration`, the order is not at fault and
+is **not** retired: put the right file in place and start the adapter
+again; the stop says so.
 
 **Install note** for this check: the units that carry `--engine-config`
 and the adapter code that reads it go in together, in one install of the
@@ -301,8 +312,9 @@ matching program (an adapter build without this check refuses the unknown
 `--engine-config` argument and does not start; a unit without it leaves
 the new code refusing every order). Restart the adapters only inside the
 trading day's 14:30–20:35 UTC window, never around the close or overnight
-([first paper order](../runbooks/first-paper-order.md), D15). `--engine-config` stays required: a missing or wrong file
-fails closed. Before the install, make sure each unit points at the file
+([first paper order](../runbooks/first-paper-order.md), D15). `--engine-config` stays required: the
+command refuses to start without it, and a wrong file stops the start
+(fail closed). Before the install, make sure each unit points at the file
 its engine runs with (`/etc/trend-investing/engines/<instance>.config`). If
 the check fails closed, paper sending stops and pages: that is intended.
 

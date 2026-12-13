@@ -36,7 +36,7 @@ from test_connection import Clock, config
 from test_delivery import ENGINE_TIMEOUT, GO_TIMEOUT, _envelope, write_stream
 from test_loop import Ids
 from engine_client import connector
-from loop import AdapterLoop
+from loop import UNCHECKED, AdapterLoop
 from relay import LOG_DECISION, LOG_INPUT, _committed_groups
 
 REPO = tests_dir.parents[2]
@@ -166,7 +166,7 @@ class RealEngineMonthTests(unittest.TestCase):
         loop = AdapterLoop(config(client_id=12, account_snapshot_version=4, resolve_contracts=True, con_ids={}),
                            fake, connector(socket, 30.0), str(root / "pending.json"), str(log),
                            now=lambda: READ_AT, today=lambda: LAST, sleep=sleep, monotonic=clock, poll=0,
-                           new_id=Ids(), streams=str(root / "streams"))
+                           new_id=Ids(), streams=str(root / "streams"), engine_config=UNCHECKED)
         self.addCleanup(loop.close)
         loop.start()
         for _ in range(400):

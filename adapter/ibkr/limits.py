@@ -7,12 +7,17 @@ stopping at that order and paging, never by sending it: LimitRefused is an
 UnsendableOrder, so the relay records the refusal with the limit's name
 before any write-ahead mark and stops until the owner retires the order
 with the relay's retire command (ADR 0026 point 3, "how the adapter's check
-is built"; docs/manual/momentum.md, "Hard limits").
+is built"; docs/manual/momentum.md, "The hard limits in plain words").
 
 Checked here: order size as a share of V, the price band, orders per
 decision, exposure (IRA 100% with buy cost within cash under D5; the joint
 account's 150% for an order that increases exposure) and the release's
-risk-reducing flag against the adapter's own classification.
+risk-reducing flag against the adapter's own classification. As the
+engine's gate does (risklimit.Gate.Check), each order released earlier in
+the same reply moves the book the next is checked against: its shares, at
+its reference price, and an IRA buy's worst-case cost out of the cash. Every
+other holding is valued at its session's raw close, the engine's reference
+price, never IBKR's last price, which only the price band compares.
 
 The order is valued the way the engine valued it: from the newest account
 snapshot and IBKR marks journalled at or before the input whose reply
@@ -22,15 +27,16 @@ decision, the snapshot's as-of for a sale, as risklimit.Book.At values
 it). Never at the input's recorded_at, which for a close delivered the
 next morning is hours after the decision, and never at the wall clock. Freshness
 at send time is the sender's pre-send clock check, not this module's
-(docs/manual/momentum.md, "Hard limits"). Broker
+(docs/manual/momentum.md, "The hard limits in plain words"). Broker
 holding, snapshot freshness for sells, the kill switch and the journalled
 decision check need journal state the adapter does not hold; they stay
 engine-only.
 
 The module is pure: every input is passed in, nothing is read from IBKR.
 """
+import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Mapping, Optional
@@ -47,11 +53,14 @@ CASH = "cash"
 RISK_REDUCING_FLAG = "risk-reducing-flag"
 MARK_UNAVAILABLE = "mark-unavailable"
 NET_LIQUIDATION_UNAVAILABLE = "net-liquidation-unavailable"
+UNVALUED_HOLDING = "unvalued-holding"
+RELEASE_FIGURES = "release-figures"
 CONFIGURATION = "configuration"
 
 # The engine-log inputs the account is read from (snapshot.py's types).
 ACCOUNT_SNAPSHOT_TYPE = "account.snapshot"
 MARK_TYPE = "market.mark.recorded"
+BAR_TYPE = "market.bar.completed"
 # The configuration's D5 cash rules and the snapshot field each reads.
 CASH_FIELDS = {"settled-cash": "settled_cash", "total-cash": "total_cash"}
 
@@ -66,6 +75,22 @@ class LimitRefused(UnsendableOrder):
     def __init__(self, limit, detail):
         super().__init__("adapter-limit:{}: {}".format(limit, detail))
         self.limit = limit
+
+
+class ConfigurationUnusable(Exception):
+    """The engine's configuration cannot be used, so nothing is sent: the file is at fault, never the order (ADR 0026 point 3).
+
+    Not an UnsendableOrder: the order may be sound, so it is not the
+    owner's to retire. The message says to fix --engine-config and start
+    the adapter again (ADR 0026, note of 2026-12-12, item 2: a file it
+    cannot read, or a hash that differs, refuses every order).
+    """
+
+    def __init__(self, detail):
+        super().__init__("adapter-limit:{}: {}; nothing is sent. Point --engine-config at the file the engine runs "
+                         "with as -config and start the adapter again; do not retire the order, which is not at "
+                         "fault".format(CONFIGURATION, detail))
+        self.limit = CONFIGURATION
 
 
 @dataclass(frozen=True)
@@ -89,27 +114,34 @@ class Limits:
 
 @dataclass(frozen=True)
 class Account:
-    """The latest account snapshot the adapter holds: V, cash, holdings and IBKR marks, as of one time.
+    """The latest account snapshot the adapter holds: V, cash, holdings, IBKR marks and raw closes, as of one time.
 
-    net_liquidation or cash is None when the snapshot does not carry it.
+    net_liquidation or cash is None when the snapshot does not carry a
+    finite one. marks are what the price band compares; closes, each
+    instrument's latest raw close, are what a holding is valued at.
     """
     net_liquidation: Optional[float]
     cash: Optional[float]
     holdings: Mapping[str, Decimal] = field(default_factory=dict)
     marks: Mapping[str, float] = field(default_factory=dict)
     as_of: Optional[datetime] = None
+    closes: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class Order:
-    """One released order in shares: side is "buy" or "sell"; tag names its decision."""
+    """One released order in shares: side is "buy" or "sell"; tag names its decision.
+
+    limit_price or reference_price is None when the release carries no
+    finite positive one: only an order that is not risk-reducing needs them.
+    """
     client_order_id: str
     tag: str
     instrument_id: str
     side: str
     quantity: Decimal
-    limit_price: float
-    reference_price: float
+    limit_price: Optional[float]
+    reference_price: Optional[float]
     risk_reducing: bool
 
 
@@ -142,17 +174,43 @@ def _fresh(account, limits, at):
     return timedelta(0) <= age <= limits.max_snapshot_age
 
 
-def check(order, limits, account, orders_in_decision, at):
+def _positive(value):
+    return value is not None and math.isfinite(value) and value > 0
+
+
+def _cost(order, limits):
+    """An IRA buy's worst-case cost: its quantity at its limit price, plus the most fees an order may cost."""
+    return float(order.quantity) * order.limit_price + limits.max_fees_per_order
+
+
+def _after(account, order, limits):
+    """The account the next order of the reply is checked against, once order is released (risklimit.Gate.Check)."""
+    holdings = dict(account.holdings)
+    held = Decimal(holdings.get(order.instrument_id, 0))
+    holdings[order.instrument_id] = held - order.quantity if order.side == "sell" else held + order.quantity
+    closes, cash = dict(account.closes), account.cash
+    if _positive(order.reference_price):
+        closes[order.instrument_id] = order.reference_price
+    if order.side == "buy" and limits.cash_account and cash is not None:
+        # A buy with no limit price to cost it at leaves no known cash (fail closed).
+        cash = cash - _cost(order, limits) if _positive(order.limit_price) else None
+    return replace(account, holdings=holdings, closes=closes, cash=cash)
+
+
+def check(order, limits, account, orders_in_decision, at, prior=()):
     """Raise LimitRefused if order is outside a hard limit, else return None (ADR 0026 point 3).
 
     orders_in_decision is orders_per_decision's count for order.tag; at is
     the triggering input's event_time (the engine's decision time), None
-    when it cannot be read. A
-    risk-reducing order is exempt from orders per decision, order size, the
-    price band and exposure, and needs no mark or V (ADR 0026 point 3,
-    "Risk-reducing orders ... are exempt from the order count, order size
-    and price band"). A snapshot older at `at` than max_snapshot_age, or
-    taken after it, gives no V and no mark.
+    when it cannot be read; prior are the orders released before this one
+    in the same reply, in order, each of which moves the book this one is
+    checked against, as the engine's running book does (risklimit.Gate.Check:
+    "A released order moves the book the next order is checked against").
+    A risk-reducing order is exempt from orders per decision, order size,
+    the price band and exposure, and needs no mark, V or price (ADR 0026
+    point 3, "Risk-reducing orders ... are exempt from the order count,
+    order size and price band"). A snapshot older at `at` than
+    max_snapshot_age, or taken after it, gives no V and no mark.
 
     Only a release that says risk-reducing when the adapter classifies the
     order otherwise is refused for the flag. A release that says increasing
@@ -161,7 +219,16 @@ def check(order, limits, account, orders_in_decision, at):
     alone would call reducing, and the stricter answer stands. With no
     snapshot to classify from, a sell the release calls risk-reducing is
     exempt, so the sale back to 98% is never stopped here.
+
+    Every other holding is valued at its raw close (account.closes), the
+    engine's reference price, or at the reference price of the latest order
+    of the reply on it; one with none is refused as unvalued, as the
+    engine's gate refuses it. NaN, infinite and non-positive figures where a
+    positive finite one is required are refused (fail closed).
     """
+    if account.as_of is not None:
+        for earlier in prior:
+            account = _after(account, earlier, limits)
     if order.risk_reducing:
         if order.side != "sell":
             raise LimitRefused(RISK_REDUCING_FLAG, "the release says risk_reducing but {} {} {} is a buy".format(
@@ -170,16 +237,19 @@ def check(order, limits, account, orders_in_decision, at):
             raise LimitRefused(RISK_REDUCING_FLAG, "the release says risk_reducing but the adapter classifies {} {} {} "
                                "as increasing".format(order.side, order.quantity, order.instrument_id))
         return
+    if not _positive(order.reference_price) or not _positive(order.limit_price):
+        raise LimitRefused(RELEASE_FIGURES, "the release of {} carries no finite positive reference price ({}) and "
+                           "limit price ({})".format(order.client_order_id, order.reference_price, order.limit_price))
     fresh = _fresh(account, limits, at)
     value = account.net_liquidation if fresh else None
-    if value is None or value <= 0:
+    if not _positive(value):
         raise LimitRefused(NET_LIQUIDATION_UNAVAILABLE, "no net liquidation from a snapshot within {} of the "
                            "triggering input".format(limits.max_snapshot_age))
     size = abs(float(order.quantity) * order.reference_price) / value
     if size > limits.max_order_fraction:
         raise LimitRefused(MAX_ORDER_FRACTION, "order is {:.6f} of V, above {}".format(size, limits.max_order_fraction))
     mark = account.marks.get(order.instrument_id) if fresh else None
-    if mark is None or mark <= 0:
+    if not _positive(mark):
         raise LimitRefused(MARK_UNAVAILABLE, "no IBKR mark for {} within {}".format(
             order.instrument_id, limits.max_snapshot_age))
     if abs(order.reference_price - mark) > limits.price_band * mark:
@@ -193,16 +263,16 @@ def check(order, limits, account, orders_in_decision, at):
         for instrument, quantity in account.holdings.items():
             if quantity == 0:
                 continue  # adds nothing to exposure, as in the engine's valuation
-            price = order.reference_price if instrument == order.instrument_id else account.marks.get(instrument)
-            if price is None:
-                raise LimitRefused(MARK_UNAVAILABLE, "no IBKR mark for held {}".format(instrument))
+            price = order.reference_price if instrument == order.instrument_id else account.closes.get(instrument)
+            if not _positive(price):
+                raise LimitRefused(UNVALUED_HOLDING, "held {} has no close to value it at".format(instrument))
             held += abs(float(quantity)) * price
         after = (held + float(order.quantity) * order.reference_price) / value
         if after > limits.max_exposure:
             raise LimitRefused(MAX_EXPOSURE, "exposure after the order is {:.6f}, above {}".format(after, limits.max_exposure))
         if limits.cash_account:
-            cost = float(order.quantity) * order.limit_price + limits.max_fees_per_order
-            if account.cash is None or cost > account.cash:
+            cost = _cost(order, limits)
+            if account.cash is None or not math.isfinite(account.cash) or cost > account.cash:
                 raise LimitRefused(CASH, "buy cost {} is above the cash available {}".format(cost, account.cash))
 
 
@@ -223,18 +293,27 @@ def _time(stamp):
 
 
 def _number(value):
+    """A finite JSON number as a float, or None for anything else (NaN and infinities included)."""
     if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         return None
-    return float(value)
+    value = float(value)
+    return value if math.isfinite(value) else None
 
 
 def order_from_release(payload):
-    """The Order a released order's payload (risk.order.released) describes, its quantity in shares."""
-    figures = payload.get("figures") or {}
+    """The Order a released order's payload (risk.order.released) describes, its quantity in shares.
+
+    A price that is absent, not finite or not positive is None, for check to
+    refuse where it is needed; an unreadable quantity raises ValueError.
+    """
+    figures = payload.get("figures")
+    figures = figures if isinstance(figures, dict) else {}
+    limit, reference = _number(payload.get("limit_price")), _number(figures.get("reference_price"))
     return Order(client_order_id=payload.get("client_order_id"), tag=payload.get("tag"),
                  instrument_id=payload.get("instrument_id"), side=payload.get("side"),
                  quantity=shares(payload.get("quantity"), payload.get("quantity_scale", 0)),
-                 limit_price=float(payload.get("limit_price")), reference_price=float(figures.get("reference_price")),
+                 limit_price=limit if _positive(limit) else None,
+                 reference_price=reference if _positive(reference) else None,
                  risk_reducing=figures.get("risk_reducing") is True)
 
 
@@ -246,11 +325,15 @@ def account_from_inputs(inputs, cash_rule, when=None, max_age=None, through=None
     the ones the engine decided on. A mark is IBKR's last price when it
     carries one, else its price, as the engine's band compares (ADR 0026
     point 3, amended 2026-10-18); with when and max_age given, a mark older at
-    `when` than max_age is left out. cash is the
+    `when` than max_age is left out, and so is one that is not finite and
+    positive. A mark stamped after `when` is kept: the engine bands against
+    a mark at or after the session's close. closes are each instrument's
+    latest raw close (market.bar.completed), the reference price the engine
+    values a holding at (risklimit.Book's Prices). cash is the
     snapshot's cash under the configuration's D5 cash rule, None for any
-    other rule or when the snapshot does not carry it.
+    other rule or when the snapshot does not carry a finite one.
     """
-    snapshot, marks = None, {}
+    snapshot, marks, closes = None, {}, {}
     for item in sorted(inputs, key=lambda i: i.sequence):
         if through is not None and item.sequence > through:
             break
@@ -261,14 +344,22 @@ def account_from_inputs(inputs, cash_rule, when=None, max_age=None, through=None
             at = _time(payload.get("as_of"))
             price = payload.get("broker_last") if payload.get("broker_last_set") is True else payload.get("price")
             price = _number(price)
-            if at is None or price is None:
+            if at is None or not _positive(price):
+                marks.pop(payload.get("instrument_id"), None)
                 continue
             if when is not None and max_age is not None and when - at > max_age:
                 marks.pop(payload.get("instrument_id"), None)
                 continue
             marks[payload.get("instrument_id")] = price
+        elif item.event_type == BAR_TYPE:
+            raw = payload.get("raw")
+            close = _number(raw.get("close")) if isinstance(raw, dict) else None
+            if _positive(close):
+                closes[payload.get("instrument_id")] = close
+            else:
+                closes.pop(payload.get("instrument_id"), None)
     if snapshot is None:
-        return Account(net_liquidation=None, cash=None, holdings={}, marks=marks, as_of=None)
+        return Account(net_liquidation=None, cash=None, holdings={}, marks=marks, as_of=None, closes=closes)
     scale = snapshot.get("quantity_scale", 0)
     holdings = {}
     for position in snapshot.get("positions") or ():
@@ -276,52 +367,89 @@ def account_from_inputs(inputs, cash_rule, when=None, max_age=None, through=None
     cash_field = CASH_FIELDS.get(cash_rule)
     return Account(net_liquidation=_number(snapshot.get("net_liquidation")),
                    cash=_number(snapshot.get(cash_field)) if cash_field else None,
-                   holdings=holdings, marks=marks, as_of=_time(snapshot.get("as_of")))
+                   holdings=holdings, marks=marks, as_of=_time(snapshot.get("as_of")), closes=closes)
 
 
 class LimitCheck:
     """The relay's limit check (relay.Relay's limit_check): each release checked against the limits before it is built.
 
-    load returns the Limits of the engine's hashed configuration, read and
-    hash-checked afresh at each check (engine_config.load_limits), or raises
+    load(journal_hash) returns the Limits of the engine's configuration file
+    if its hash equals journal_hash (engine_config.load_limits), or raises
     engine_config.ConfigurationRefused; with no load (no --engine-config),
     or a load that refuses, every order is refused: the adapter sends
-    nothing (fail closed). read_inputs returns the engine log's committed
-    inputs. Each call is given the input whose reply carried the release,
-    as the relay sent it: its sequence bounds the inputs read and its
-    event_time, the engine's decision time, is the time freshness is
-    measured at (ADR 0026 point 3: the order is valued as the engine valued
-    it). Its recorded_at is never used: a close delivered the next morning
-    is recorded hours after its decision, and measuring there refused every
+    nothing (fail closed), with ConfigurationUnusable. read_log returns the
+    engine log (relay.EngineLog): its header's configuration hash and its
+    committed inputs, read once for each order. validate, called at
+    start-up once the engine listens, loads the configuration the run's
+    header names and raises ConfigurationUnusable if it cannot be used
+    (ADR 0026, note of 2026-12-12, item 2); the limits are kept for that
+    hash and loaded again only when the header names another.
+
+    Each call is given the input whose reply carried the release, as the
+    relay sent it: its sequence bounds the inputs read and its event_time,
+    the engine's decision time, is the time freshness is measured at (ADR
+    0026 point 3: the order is valued as the engine valued it). Its
+    recorded_at is never used: a close delivered the next morning is
+    recorded hours after its decision, and measuring there refused every
     such order. A trigger without a readable sequence and event_time has no
     qualifying snapshot, so a buy is refused and a risk-reducing sell
     exempt. No wall clock is read.
     """
 
-    def __init__(self, load, read_inputs):
+    def __init__(self, load, read_log):
         self._load = load
-        self._read_inputs = read_inputs
+        self._read_log = read_log
+        self._limits = None  # (journal hash, Limits) once loaded
 
-    def __call__(self, payload, releases, trigger):
+    def _limits_for(self, journal_hash):
         from engine_config import ConfigurationRefused
         if self._load is None:
-            raise LimitRefused(CONFIGURATION, "no engine configuration was given (--engine-config), so nothing is sent")
+            raise ConfigurationUnusable("no engine configuration was given (--engine-config)")
+        if self._limits is not None and self._limits[0] == journal_hash:
+            return self._limits[1]
         try:
-            limits = self._load()
+            limits = self._load(journal_hash)
         except ConfigurationRefused as err:
-            raise LimitRefused(CONFIGURATION, "the engine's configuration cannot be used, so nothing is sent: {}".format(
-                err)) from None
+            raise ConfigurationUnusable("the engine's configuration cannot be used: {}".format(err)) from None
+        self._limits = (journal_hash, limits)
+        return limits
+
+    def validate(self):
+        """Load the configuration the run's journal names, or raise ConfigurationUnusable (at start-up)."""
+        self._limits_for(self._read_log().configuration_hash)
+
+    def __call__(self, payload, releases, trigger):
+        log = self._read_log()
+        limits = self._limits_for(log.configuration_hash)
         trigger = trigger if isinstance(trigger, dict) else {}
         sequence = trigger.get("sequence")
         at = _time(trigger.get("event_time"))
         if isinstance(sequence, bool) or not isinstance(sequence, int) or at is None:
             account = Account(net_liquidation=None, cash=None)
         else:
-            account = account_from_inputs(self._read_inputs(), limits.cash_rule, when=at,
+            account = account_from_inputs(log.inputs, limits.cash_rule, when=at,
                                           max_age=limits.max_snapshot_age, through=sequence)
         try:
             order = order_from_release(payload)
-            counts = orders_per_decision([order_from_release(r) for r in releases], account)
         except (TypeError, ValueError) as err:
-            raise LimitRefused(CONFIGURATION, "the release cannot be read for the limit check: {}".format(err)) from None
-        check(order, limits, account, counts.get(order.tag, 0), at)
+            raise LimitRefused(RELEASE_FIGURES, "the release cannot be read for the limit check: {}".format(err)) from None
+        others, unreadable = [], None
+        for release in releases:
+            try:
+                others.append(order_from_release(release))
+            except (TypeError, ValueError) as err:
+                unreadable = err
+        if unreadable is not None and not order.risk_reducing:
+            # The count and the running book cannot be known; an exempt sell
+            # needs neither, so only it goes.
+            raise LimitRefused(RELEASE_FIGURES, "another release of the reply cannot be read for the limit check: "
+                               "{}".format(unreadable))
+        prior = []
+        for other in others:
+            if other.client_order_id == order.client_order_id:
+                break
+            prior.append(other)
+        else:
+            prior = []  # not among the reply's releases: checked against the book alone
+        counts = orders_per_decision(others, account)
+        check(order, limits, account, counts.get(order.tag, 0), at, prior=prior)

@@ -271,6 +271,7 @@ class RelayTests(unittest.TestCase):
 
     def relay(self, connect, broker=holding(), reconnects=1, send=None, mapper=to_request, today=date(2026, 10, 16),
               **options):
+        options.setdefault("limit_check", relay_module.UNCHECKED)
         sender = send if isinstance(send, Sending) else Sending(send or self.sent.append)
         relay = Relay(connect=connect, sender=sender, pending=self.pending, broker_orders=broker,
                       to_request=mapper, reconnects=reconnects, today=lambda: today, **options)
@@ -1133,7 +1134,7 @@ class RelayTests(unittest.TestCase):
         def record_while_starting_an_adapter(decision):
             try:
                 Relay(connect=Restarts(log, decisions), sender=Sending(self.sent.append), pending=PendingInput(other.path),
-                      broker_orders=holding(), to_request=to_request)
+                      broker_orders=holding(), to_request=to_request, limit_check=relay_module.UNCHECKED)
             except PendingInUse as err:
                 blocked.append(err)
             record(decision)
@@ -1145,7 +1146,7 @@ class RelayTests(unittest.TestCase):
         first = self.relay(Restarts(log, decisions))
         with self.assertRaises(PendingInUse):
             Relay(connect=Restarts(log, decisions), sender=Sending(self.sent.append), pending=PendingInput(self.pending.path),
-                  broker_orders=holding(), to_request=to_request)
+                  broker_orders=holding(), to_request=to_request, limit_check=relay_module.UNCHECKED)
         first.close()
 
     def test_a_resend_is_refused_unless_the_order_was_committed_in_todays_session(self):
@@ -1476,7 +1477,7 @@ class RelayTests(unittest.TestCase):
         for sender in (self.sent.append, NoCheck()):
             with self.subTest(sender=sender), self.assertRaises(TypeError):
                 Relay(connect=Restarts({}, {}), sender=sender, pending=self.pending, broker_orders=holding(),
-                      to_request=to_request)
+                      to_request=to_request, limit_check=relay_module.UNCHECKED)
         # The pending file was never held, so a well-formed relay starts.
         self.relay(Restarts({}, {}))
 
@@ -1803,6 +1804,7 @@ class RetireTests(unittest.TestCase):
         self.sent = []
 
     def relay(self, connect, broker=holding(), check=None, mapper=to_request, **options):
+        options.setdefault("limit_check", relay_module.UNCHECKED)
         relay = Relay(connect=connect, sender=Sending(self.sent.append, check=check), pending=self.pending,
                       broker_orders=broker, to_request=mapper, today=lambda: date(2026, 10, 17),
                       now=lambda: RETIRED_AT, **options)
@@ -2105,7 +2107,7 @@ class RetireTests(unittest.TestCase):
         later = datetime(2026, 10, 17, 15, 0, 0, tzinfo=timezone.utc)
         again = Relay(connect=Restarts({}, {"session:0": [released("tw-1")]}), sender=Sending(self.sent.append),
                       pending=self.pending, broker_orders=holding(), to_request=to_request,
-                      today=lambda: date(2026, 10, 17), now=lambda: later)
+                      today=lambda: date(2026, 10, 17), now=lambda: later, limit_check=relay_module.UNCHECKED)
         self.addCleanup(again.close)
         again.exchange(envelope(0))
         again.close()
@@ -2186,6 +2188,35 @@ class RetireTests(unittest.TestCase):
         # It is also given the input whose reply released them, which the
         # check values the order at (the engine's own snapshot and time).
         self.assertEqual(seen[0], ("tw-1", ["tw-1", "tw-2"], envelope(0)["id"]))
+
+    def test_an_unusable_engine_configuration_stops_the_relay_without_offering_retire(self):
+        # ADR 0026, note of 2026-12-12, item 2: a configuration that cannot
+        # be used refuses every order. The file is at fault, not the order,
+        # so the stop is not an order IBKR can never accept: it is recorded
+        # as refused for another cause, which the owner fixes and restarts.
+        from limits import ConfigurationUnusable
+        log = {}
+        decisions = {"session:0": [released("tw-1")]}
+
+        def unusable(order, releases, trigger):
+            raise ConfigurationUnusable("the hash differs")
+
+        relay = self.relay(Restarts(log, decisions), limit_check=unusable)
+        with self.assertRaises(ConfigurationUnusable) as stopped:
+            relay.exchange(envelope(0))
+        relay.close()
+        self.assertNotIsInstance(stopped.exception, OrderUnsendable)
+        refusal = self.pending.refusal()
+        self.assertEqual((refusal["client_order_id"], refusal["unsendable"]), ("tw-1", False))
+        self.assertEqual(self.sent, [])
+
+    def test_a_relay_is_never_built_without_a_limit_check(self):
+        # No default sends unchecked (AGENTS.md rule 5: fail closed): a
+        # relay without the check is only one built with UNCHECKED, by name.
+        for options in ({}, {"limit_check": None}):
+            with self.subTest(options=options), self.assertRaises(TypeError):
+                Relay(connect=Restarts({}, {}), sender=Sending(self.sent.append), pending=self.pending,
+                      broker_orders=holding(), to_request=to_request, **options)
 
     def test_the_owners_retire_clears_the_stopped_order_and_the_relay_goes_on(self):
         log = {}

@@ -116,11 +116,12 @@ def _parser():
                           "/var/lib/trend-investing/adapters/<account>/pending.json")
     run.add_argument("--engine-log", required=True, metavar="FILE",
                      help="the engine's durable log, the file given to the engine as -log")
-    run.add_argument("--engine-config", metavar="FILE",
+    run.add_argument("--engine-config", required=True, metavar="FILE",
                      help="the engine's configuration, the file given to the engine as -config; the adapter checks "
-                          "every order against its hard limits before sending, and only while its hash equals the "
-                          "run's journalled configuration hash (ADR 0026 point 3). On the server: "
-                          "/etc/trend-investing/engines/<instance>.config. Left out, every order is refused")
+                          "every order against its hard limits before sending (ADR 0026 point 3). Checked at start "
+                          "against the run's journalled configuration hash: a file that cannot be read, or whose "
+                          "hash differs, stops the start. On the server: "
+                          "/etc/trend-investing/engines/<instance>.config")
     run.add_argument("--socket", required=True, metavar="PATH", help="the engine's socket, as given to it as -socket")
     run.add_argument("--streams", metavar="DIR",
                      help="the folder holding the engine's stream folders, one per run, as the data job writes "

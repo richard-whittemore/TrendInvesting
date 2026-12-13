@@ -2058,6 +2058,12 @@ are the supervisor's build choices within it.
    Risk-reducing orders are exempt from the count, size and band, as above.
    Orders per decision groups the reply's releases by tag, counting only
    non-risk-reducing ones; over N refuses the decision's buys.
+   As the engine's gate does, each order the reply released before this one
+   moves the book it is checked against (its shares at its reference price,
+   an IRA buy's worst-case cost out of the cash), and every other holding is
+   valued at the session's raw close, the engine's reference price; IBKR's
+   last price is compared only by the band. A figure that is not finite and
+   positive where one is required refuses the order.
 4. **Refusal** (option B, replacing an earlier answer). No engine change. The
    adapter refuses before the write-ahead mark, as for an order IBKR can never
    accept: it records the refusal with `adapter-limit:<limit>`, stops at that
@@ -2071,7 +2077,9 @@ are the supervisor's build choices within it.
    the matching program (an adapter build without the check refuses the
    unknown `--engine-config` argument and does not start). The adapters are
    restarted only inside the trading day's 14:30–20:35 UTC window (`docs/runbooks/first-paper-order.md`,
-   D15). `--engine-config` stays required, so a missing file fails closed.
+   D15). `--engine-config` stays required, so a missing file fails closed;
+   the file is checked against the run's journalled hash at start-up, once
+   the engine listens, so a wrong file stops the start, not the first order.
    Each unit points at its engine's `-config` file. A failed check stops
    paper sending and pages, as intended.
 
