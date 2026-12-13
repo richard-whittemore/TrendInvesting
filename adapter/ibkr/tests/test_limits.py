@@ -841,10 +841,33 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
                 why = self.assert_released_refused([fill], quantity=10, released=released)
                 self.assertIn("no release", why)
 
+    def test_a_release_whose_client_order_id_is_not_text_names_no_order(self):
+        # An ID that is not text names no order the venue can fill, so the
+        # sell's fill has no release and is refused (fail closed), never
+        # raised as an error the check does not expect.
+        fill = fill_input(7, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:00:00Z")
+        for cid in ([SOLD], {"id": SOLD}, 7):
+            with self.subTest(cid=cid):
+                why = self.assert_released_refused([fill], quantity=10, released=[sell_release(20, cid=cid)])
+                self.assertIn("no release", why)
+
     def test_releases_that_differ_or_cannot_be_read_bound_the_sell_by_the_smaller_or_zero(self):
         fills = [fill_input(7, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:00:00Z")]
         self.assert_released_refused(fills, quantity=10, released=[sell_release(30), sell_release(10)])
         self.assert_released_refused(fills, quantity=10, released=[sell_release(30), sell_release("twenty")])
+
+    def test_a_fractional_sells_released_quantity_is_read_at_its_scale(self):
+        # Hold 50, sell 20.5 shares at scale 10000 with no lifecycle report:
+        # the release's 205000 units bound fills at 20.5 shares, so a fill of
+        # 20.5 passes and one unit more is refused (event.OrderReports.Fill).
+        base = [snapshot_input(1, DECIDED, net=10000.0, positions=[("AAA", 500000)], total=5000.0, scale=10000)]
+        base += self.inputs()[1:6]
+        released = [sell_release(205000, scale=10000)]
+        fill = fill_input(7, SOLD, "AAA", 205000, 100.0, 1.0, "2030-01-07T15:00:00Z", scale=10000)
+        more = fill_input(8, SOLD, "AAA", 1, 100.0, 1.0, "2030-01-07T15:01:00Z", scale=10000)
+        self.check_released([fill], quantity=10, released=released, inputs=base)
+        why = self.assert_released_refused([fill, more], quantity=10, released=released, inputs=base)
+        self.assertIn("past its released quantity", why)
 
     def test_a_sell_filled_straight_from_pending_submit_lets_a_sound_buy_phase_pass(self):
         # No lifecycle report (orders.STATUS_LIFECYCLE maps Filled to none):
@@ -943,9 +966,9 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
             self.assertEqual(refused.exception.limit, "stale-decision")
 
 
-def sell_release(quantity=50, cid=None, sequence=1, send=True):
+def sell_release(quantity=50, cid=None, sequence=1, send=True, scale=0):
     """The engine's release of the rebalance's AAA sell (risk.order.released), as read_engine_log keeps it."""
-    payload = release(cid or SOLD, tag=REBALANCE, side="sell", quantity=quantity, reducing=True)
+    payload = release(cid or SOLD, tag=REBALANCE, side="sell", quantity=quantity, reducing=True, scale=scale)
     payload["send"] = send
     return ReleasedOutput(sequence, payload)
 

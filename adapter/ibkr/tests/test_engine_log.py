@@ -85,17 +85,21 @@ class EngineLogTests(unittest.TestCase):
 
     def test_releases_leave_every_other_reading_unchanged(self):
         # The loop and delivery read the inputs, identity and next sequence:
-        # the same log with and without its decisions reads the same.
+        # the same log with and without its decisions reads the same. The
+        # next sequence follows the last committed input, not the last record.
         groups, _, _ = self.release_groups()
         self.write(*groups)
         with_releases = read_engine_log(str(self.path))
         self.write(*self.release_groups(releases=False)[0])
         without = read_engine_log(str(self.path))
         self.assertEqual(without.released, ())
-        self.assertEqual([(i.id, i.event_type, i.schema_version, i.payload) for i in with_releases.inputs],
-                         [(i.id, i.event_type, i.schema_version, i.payload) for i in without.inputs])
+        self.assertEqual([(i.id, i.event_type, i.schema_version, i.sequence, i.payload) for i in with_releases.inputs],
+                         [(i.id, i.event_type, i.schema_version, i.sequence, i.payload) for i in without.inputs])
+        self.assertEqual([i.sequence for i in without.inputs], [1])
         self.assertEqual((with_releases.configuration_hash, with_releases.strategy_version),
                          (without.configuration_hash, without.strategy_version))
+        self.assertEqual(with_releases.next_sequence, without.next_sequence)
+        self.assertEqual(without.next_sequence, 2)
 
     def test_the_loops_cached_reader_gives_the_releases_as_read(self):
         import loop

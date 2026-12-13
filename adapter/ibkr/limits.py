@@ -482,8 +482,9 @@ def released_quantities(released, through):
 
     released is the engine log's committed risk.order.released decisions
     (relay.EngineLog's released), each with the sequence of the input that
-    released it. A release not to be sent (send not true) names no order the
-    venue can fill. Where two releases of one client order ID differ, its
+    released it. A release not to be sent (send not true), or whose client
+    order ID is not text, names no order the venue can fill, so a fill on
+    the order has no release (fail closed). Where two releases of one client order ID differ, its
     bound is the smallest, and once any one cannot be read it is zero (fail
     closed), as _lifecycle_quantities bounds an order.
     """
@@ -492,6 +493,8 @@ def released_quantities(released, through):
         if sequence > through or not isinstance(payload, dict) or payload.get("send") is not True:
             continue
         cid = payload.get("client_order_id")
+        if not isinstance(cid, str):
+            continue
         try:
             quantity = shares(payload.get("quantity"), payload.get("quantity_scale", 0))
         except (TypeError, ValueError):
@@ -637,8 +640,11 @@ class LimitCheck:
     engine_config.ConfigurationRefused; with no load (no --engine-config),
     or a load that refuses, every order is refused: the adapter sends
     nothing (fail closed), with ConfigurationUnusable. read_log returns the
-    engine log (relay.EngineLog): its header's configuration hash and its
-    committed inputs, read once for each order. validate, called at
+    engine log (relay.EngineLog): its header's configuration hash, its
+    committed inputs and its committed released decisions
+    (risk.order.released), read once for each order; a buy phase's sell
+    fills are bounded by those releases (released_quantities, ADR 0026
+    point 3, "how the adapter's check is built", item 3). validate, called at
     start-up once the engine listens, loads the configuration the run's
     header names and raises ConfigurationUnusable if it cannot be used
     (ADR 0026, note of 2026-12-12, item 2); the limits are kept for that
