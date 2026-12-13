@@ -377,10 +377,12 @@ func registerRun(opts options, cfg event.ConfigurationPayload, strategyVersion s
 // exists on exactly one machine, so the entry would stop meaning anything the
 // moment the repository was cloned. A journal and a registry root that cannot
 // be expressed relative to one another — one absolute and one relative, two
-// volumes, or a relative path that climbs to the file system root and
-// descends again (a symbolic link whose target is spelled under another
-// prefix, such as /private/var for /var) — are refused rather than recorded
-// as a path that only means anything on this machine.
+// volumes, or a journal that a symbolic link whose target is spelled under
+// another prefix (such as /private/var for /var) makes reachable only by
+// climbing to the file system root — are refused rather than recorded as a
+// path that only means anything on this machine. A climb to the root that the
+// journal's own spelling also makes, as from a registry root one level below
+// the file system root to its sibling, is recorded.
 //
 // The path recorded names where the journal actually landed. filepath.Rel
 // cleans lexically, and cleaning resolves "link/.." to the link's parent
@@ -431,8 +433,8 @@ func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
 	if err != nil {
 		return registry.Artefacts{}, unexpressible(err)
 	}
-	if climbsToVolumeRoot(absoluteRoot, relative) {
-		return registry.Artefacts{}, unexpressible(errors.New("the only path between them climbs to the file system root"))
+	if respelledThroughTheRoot(absoluteRoot, absoluteJournal, landed) {
+		return registry.Artefacts{}, fmt.Errorf("backtest: journal %s landed at %s, because a symbolic link on its path names its target under another prefix, so the only path from registry %s to it climbs to the file system root and would only mean anything on this machine; spell -out and -registry under the prefix the link's target uses, or give -out a path that follows no symbolic link", journalPath, landed, root)
 	}
 
 	recordedPath := filepath.Join(root, relative)
@@ -448,6 +450,23 @@ func anchorJournal(root, journalPath string) (registry.Artefacts, error) {
 		RecordCount:     verification.RecordCount,
 		FinalRecordHash: verification.FinalRecordHash,
 	}, nil
+}
+
+// respelledThroughTheRoot reports whether the journal, which landed at landed,
+// is reached from root only by climbing to the file system root, when the
+// journal's own lexical spelling (lexical, absolute) would not have climbed
+// there. Such a climb exists only because a symbolic link names its target
+// under another prefix (macOS's /private/var for /var), so the recorded path
+// would name that prefix and only mean anything on this machine (ADR 0018). A
+// climb to the root that the lexical path makes as well — a root one level
+// below the file system root and its sibling journal — is as portable as the
+// two paths it joins, and is not refused.
+func respelledThroughTheRoot(root, lexical, landed string) bool {
+	climbs := func(target string) bool {
+		relative, err := filepath.Rel(root, target)
+		return err == nil && climbsToVolumeRoot(root, relative)
+	}
+	return climbs(landed) && !climbs(filepath.Clean(lexical))
 }
 
 // climbsToVolumeRoot reports whether relative, a path from root, climbs all

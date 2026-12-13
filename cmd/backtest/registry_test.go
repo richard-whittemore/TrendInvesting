@@ -1368,3 +1368,31 @@ func TestAJournalReachedOnlyThroughTheFileSystemRootIsRefused(t *testing.T) {
 		t.Fatalf("anchorJournal(%s, %s) recorded %q, want a refusal", root, journalPath, artefacts.JournalPath)
 	}
 }
+
+// TestOnlyARespelledJournalThatClimbsToTheRootIsRefused: a registry root one
+// level below the file system root reaches its sibling journal by climbing to
+// the root, and that path is as portable as the two paths it joins, so it is
+// recorded. Only a journal whose landing place a symbolic link re-spelled under
+// another prefix, so that the climb to the root exists only because of the
+// link, is refused (ADR 0018).
+func TestOnlyARespelledJournalThatClimbsToTheRootIsRefused(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("paths are spelled differently on Windows")
+	}
+	for _, tc := range []struct {
+		name, root, lexical, landed string
+		refused                     bool
+	}{
+		{"sibling of a root below the file system root", "/runs", "/journals/run.journal", "/journals/run.journal", false},
+		{"under a root below the file system root", "/runs", "/runs/run.journal", "/runs/run.journal", false},
+		{"link to a sibling of a root below the file system root", "/runs", "/link/../run.journal", "/elsewhere/run.journal", false},
+		{"link re-spelled under another prefix", "/var/tmp/runs", "/var/tmp/link/../run.journal", "/private/var/tmp/run.journal", true},
+		{"link within the same prefix", "/var/tmp/runs", "/var/tmp/link/../run.journal", "/var/run.journal", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := respelledThroughTheRoot(tc.root, tc.lexical, tc.landed); got != tc.refused {
+				t.Errorf("respelledThroughTheRoot(%s, %s, %s) = %t, want %t", tc.root, tc.lexical, tc.landed, got, tc.refused)
+			}
+		})
+	}
+}
