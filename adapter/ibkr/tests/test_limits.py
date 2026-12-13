@@ -258,10 +258,10 @@ AT = "2030-01-07T14:55:00Z"
 TRIGGER_AT = "2030-01-07T15:00:00Z"
 
 
-def trigger(seq, recorded_at):
-    """The input whose reply carried the releases, as the relay sent it."""
-    return {"id": "in:%d" % seq, "type": "market.bar.closed", "sequence": seq, "recorded_at": recorded_at,
-            "event_time": recorded_at, "payload": {}}
+def trigger(seq, event_time, recorded_at=None):
+    """The input whose reply carried the releases, as the relay sent it: event_time is the engine's decision time."""
+    return {"id": "in:%d" % seq, "type": "market.bar.closed", "sequence": seq,
+            "recorded_at": recorded_at or event_time, "event_time": event_time, "payload": {}}
 
 
 class FromTheEngineLog(unittest.TestCase):
@@ -301,7 +301,7 @@ class FromTheEngineLog(unittest.TestCase):
 
 
 class Freshness(unittest.TestCase):
-    """The snapshot's age is measured at the triggering input's journalled time, never the wall clock."""
+    """The snapshot's age is measured at the triggering input's event_time, never its recorded_at or the wall clock."""
 
     def checker(self, inputs, lim=None):
         return limits.LimitCheck(lambda: lim or margin_limits(), lambda: inputs)
@@ -312,6 +312,23 @@ class Freshness(unittest.TestCase):
         inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
         order = release("c1")
         self.checker(inputs)(order, [order], trigger(3, TRIGGER_AT))
+
+    def test_a_close_delivered_the_next_morning_is_valued_at_the_close_not_at_its_recorded_time(self):
+        # The close is recorded the next morning, hours after its event_time;
+        # the engine valued the order at the close (risklimit.Book.At), so
+        # the snapshot fresh at the close is fresh here too.
+        inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
+        order = release("c1")
+        self.checker(inputs)(order, [order], trigger(3, TRIGGER_AT, recorded_at="2030-01-08T13:40:00Z"))
+
+    def test_age_is_measured_from_event_time_even_when_recorded_at_is_close_to_the_snapshot(self):
+        # A snapshot stale at the decision time is refused, whatever the
+        # input's recorded_at says.
+        inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
+        order = release("c1")
+        with self.assertRaises(LimitRefused) as refused:
+            self.checker(inputs)(order, [order], trigger(3, "2030-01-07T15:26:00Z", recorded_at=TRIGGER_AT))
+        self.assertEqual(refused.exception.limit, "net-liquidation-unavailable")
 
     def test_a_snapshot_older_than_the_age_at_the_trigger_refuses_a_buy_but_not_a_reducing_sell(self):
         inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
@@ -335,7 +352,8 @@ class Freshness(unittest.TestCase):
     def test_a_trigger_without_a_readable_time_or_sequence_has_no_qualifying_snapshot(self):
         inputs = [snapshot_input(1, AT, positions=[("AAA", 5)]), mark_input(2, "AAA", 100.0, AT)]
         order = release("c1")
-        for bad in ({"sequence": 3}, {"sequence": 3, "recorded_at": "later"}, {"recorded_at": TRIGGER_AT}, None):
+        for bad in ({"sequence": 3}, {"sequence": 3, "event_time": "later"}, {"event_time": TRIGGER_AT},
+                    {"sequence": 3, "recorded_at": TRIGGER_AT}, None):
             with self.subTest(trigger=bad), self.assertRaises(LimitRefused) as refused:
                 self.checker(inputs)(order, [order], bad)
             self.assertEqual(refused.exception.limit, "net-liquidation-unavailable")

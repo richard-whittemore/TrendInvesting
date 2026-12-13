@@ -16,8 +16,11 @@ risk-reducing flag against the adapter's own classification.
 
 The order is valued the way the engine valued it: from the newest account
 snapshot and IBKR marks journalled at or before the input whose reply
-released it, their age measured against that input's journalled time
-(recorded_at) with MaxSnapshotAge, never against the wall clock. Freshness
+released it, their age measured with MaxSnapshotAge at that input's
+event_time, the engine's decision time (the session's close for a
+decision, the snapshot's as-of for a sale, as risklimit.Book.At values
+it). Never at the input's recorded_at, which for a close delivered the
+next morning is hours after the decision, and never at the wall clock. Freshness
 at send time is the sender's pre-send clock check, not this module's
 (docs/manual/momentum.md, "Hard limits"). Broker
 holding, snapshot freshness for sells, the kill switch and the journalled
@@ -143,7 +146,8 @@ def check(order, limits, account, orders_in_decision, at):
     """Raise LimitRefused if order is outside a hard limit, else return None (ADR 0026 point 3).
 
     orders_in_decision is orders_per_decision's count for order.tag; at is
-    the triggering input's journalled time, None when it cannot be read. A
+    the triggering input's event_time (the engine's decision time), None
+    when it cannot be read. A
     risk-reducing order is exempt from orders per decision, order size, the
     price band and exposure, and needs no mark or V (ADR 0026 point 3,
     "Risk-reducing orders ... are exempt from the order count, order size
@@ -285,9 +289,13 @@ class LimitCheck:
     nothing (fail closed). read_inputs returns the engine log's committed
     inputs. Each call is given the input whose reply carried the release,
     as the relay sent it: its sequence bounds the inputs read and its
-    recorded_at is the time freshness is measured at. A trigger without a
-    readable sequence and recorded_at has no qualifying snapshot, so a buy
-    is refused and a risk-reducing sell exempt. No wall clock is read.
+    event_time, the engine's decision time, is the time freshness is
+    measured at (ADR 0026 point 3: the order is valued as the engine valued
+    it). Its recorded_at is never used: a close delivered the next morning
+    is recorded hours after its decision, and measuring there refused every
+    such order. A trigger without a readable sequence and event_time has no
+    qualifying snapshot, so a buy is refused and a risk-reducing sell
+    exempt. No wall clock is read.
     """
 
     def __init__(self, load, read_inputs):
@@ -305,7 +313,7 @@ class LimitCheck:
                 err)) from None
         trigger = trigger if isinstance(trigger, dict) else {}
         sequence = trigger.get("sequence")
-        at = _time(trigger.get("recorded_at"))
+        at = _time(trigger.get("event_time"))
         if isinstance(sequence, bool) or not isinstance(sequence, int) or at is None:
             account = Account(net_liquidation=None, cash=None)
         else:

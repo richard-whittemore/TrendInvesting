@@ -1233,7 +1233,7 @@ class Relay:
     it ends (_order_session); without it they have no session and are
     never sent. limit_check, when given, is called with each released order,
     every release of its reply and the input whose reply it is (the
-    envelope sent, whose sequence and recorded_at the check values the
+    envelope sent, whose sequence and event_time the check values the
     order at) before the order is built or marked, and
     raises limits.LimitRefused (an UnsendableOrder) for one outside a hard
     limit: the relay then stops at that order as for any order IBKR can

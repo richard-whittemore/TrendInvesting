@@ -257,11 +257,15 @@ refused (fail closed). Each order is checked, before "about to send" is
 written, the way the engine valued it: against the newest account snapshot
 in the engine's log (net liquidation, cash, holdings) and the newest IBKR
 marks journalled at or before the input whose reply released the order.
-Their age is measured against that input's recorded time, not the time the
-order goes out, and may be no more than `max_snapshot_age_minutes`. So an
-order released at the close and sent the next morning is checked against
-the close's snapshot, as the engine checked it; whether the order may still
-go out at send time is the sender's own clock check:
+Their age is measured at that input's decision time (its `event_time`: the
+session's close for a decision, the snapshot's own time for a sale), the
+time the engine valued the order at, and may be no more than
+`max_snapshot_age_minutes`. It is never measured at the time the adapter
+recorded the input (`recorded_at`) or the time the order goes out. So a
+close delivered and recorded the next morning, and its order sent then, is
+checked against the close's snapshot at the close, as the engine checked it;
+whether the order may still go out at send time is the sender's own clock
+check:
 
 | Adapter limit (`adapter-limit:<name>`) | What it checks |
 | --- | --- |
@@ -271,7 +275,7 @@ go out at send time is the sender's own clock check:
 | `max-exposure` | a buy leaves the holdings (at the order's reference price for its own stock, IBKR's mark for any other) and the order, over the snapshot's net liquidation, at no more than `max_exposure` (100% for an IRA, 150% for the joint account); a sell is never refused by it |
 | `cash` | an IRA buy's cost at its limit price plus `max_fees_per_order` fits the snapshot's cash under the configured cash rule |
 | `risk-reducing-flag` | an order the engine marks `risk_reducing` is one the adapter reads the same way: a sell of no more than the snapshot's holding. Only that direction is refused: an order the engine calls increasing gets the increasing checks above, even if the snapshot alone would call it risk-reducing (the engine also counts working sells). With no snapshot to read, a sell the engine calls risk-reducing goes, so the sale back to 98% is never stopped here |
-| `mark-unavailable`, `net-liquidation-unavailable` | an order that is not risk-reducing, with no usable mark or no usable net liquidation (no snapshot at or before its input, or one too old at that input's time), is refused; a risk-reducing sell needs neither |
+| `mark-unavailable`, `net-liquidation-unavailable` | an order that is not risk-reducing, with no usable mark or no usable net liquidation (no snapshot at or before its input, or one too old at that input's decision time), is refused; a risk-reducing sell needs neither |
 | `configuration` | the engine's configuration could not be used (above) |
 
 A risk-reducing sell is exempt from the order size, the band, the count and

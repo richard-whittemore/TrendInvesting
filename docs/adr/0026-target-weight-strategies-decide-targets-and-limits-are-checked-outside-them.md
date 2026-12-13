@@ -2016,7 +2016,10 @@ are the supervisor's build choices within it.
 3. **Inputs.** The order is valued as the engine valued it: the newest
    account snapshot (V, cash, holdings) and IBKR marks journalled at or before
    the input whose reply released it, no older than `MaxSnapshotAge` at that
-   input's journalled time, never the wall clock (freshness at send time is
+   input's `event_time`, the engine's decision time (the session's close for
+   a decision, the snapshot's as-of for a sale, as `risklimit.Book.At`
+   values it); never at its `recorded_at`, which for a close delivered the
+   next morning is hours later, and never the wall clock (freshness at send time is
    the sender's pre-send clock check). With no qualifying snapshot, mark or V,
    a non-risk-reducing order is refused and a risk-reducing one is exempt. The
    adapter classifies risk-reducing itself (a sell of no more than that
