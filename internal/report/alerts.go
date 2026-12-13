@@ -696,18 +696,24 @@ func (g gateState) frozen() string {
 // state's orders are unknown: the approval states none
 // (event.IncidentInForce) and the gate restores none
 // (risklimit.Gate.RestoreIncidentState), so the engine's own sells of their
-// instruments may continue. It names where the orders are recorded: the
-// scope of the incident's own strategy.engine.state record, whose ID is the
-// incident's, which journal-query operator shows on the approved run's log
-// (docs/manual/operator.md, "Seeing what was recorded"). It invents no
-// order ID.
+// instruments may continue until the owner engages the kill switch
+// (docs/runbooks/reconciliation.md, "First, in every case"). The effect
+// already says to treat those instruments as frozen (frozen), so this does
+// not say it again. It names where the orders are recorded: every
+// strategy.engine.state record of the incident in the run log where it
+// opened, from the one whose ID is the incident's (risklimit.Gate.move)
+// onward, since a later record widens a Degraded scope (ADR 0019, amended
+// 2026-09-24); journal-query operator shows the incident's ID on the
+// approved run's log (docs/manual/operator.md, "Seeing what was recorded").
+// It invents no order ID.
 func (g gateState) unknownOrdersNote() string {
 	if !g.ordersUnknown {
 		return ""
 	}
-	return " The approval that carried the incident in force records none of its orders, so this run's gate was not told them and the engine's own sells of their instruments may continue. " +
-		"The orders are the scope_order_ids of the incident's strategy.engine.state record, in the run log where the incident opened; " +
-		"journal-query operator on this run's log shows the incident's ID, which is that record's. Treat those orders' instruments as frozen."
+	return " The approval that carried the incident in force records none of its orders, so this run's gate was not told them: " +
+		"the engine's own sells of their instruments may continue until you engage the kill switch (docs/runbooks/reconciliation.md, \"First, in every case\"). " +
+		"The orders are the scope_order_ids of the incident's strategy.engine.state records in the run log where the incident opened: " +
+		"the record whose ID is the incident's and every later one, since a later record widens the scope; journal-query operator on this run's log shows the incident's ID."
 }
 
 func abs(c int64) int64 { return max(c, -c) }

@@ -269,13 +269,14 @@ func TestACashOnlyReconciliationWhoseStateNamesAnOrderKeepsItsInstrumentFrozen(t
 
 // approveIncident records the owner's approval of a fresh run at day(n)
 // carrying an incident in force in state, on instruments and cash; a
-// Halted incident names neither (event.IncidentInForce).
+// Halted incident names neither (event.IncidentInForce). The incident's ID
+// is the stream account's, as risklimit.Gate.move derives it.
 func (s *stream) approveIncident(n int, id, state string, instruments, cash []string) {
 	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, id, day(n), event.OperatorRunApprovedPayload{
 		AccountID: s.accountID(), PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
 		ApprovedBy: "owner", ApprovedAt: day(n), Boost: event.BoostStateInForce{Latched: new(false)},
 		IncidentInForce: &event.IncidentInForce{
-			IncidentID: "engine-state:joint:0", State: state,
+			IncidentID: "engine-state:" + s.accountID() + ":0", State: state,
 			ScopeInstrumentIDs: instruments, ScopeCashComponents: cash, SaleAttempted: new(true),
 		},
 	})
@@ -285,13 +286,18 @@ func (s *stream) approveIncident(n int, id, state string, instruments, cash []st
 // state's orders are unknown: the approval that carried the incident states
 // none (event.IncidentInForce), and the gate restores none
 // (risklimit.Gate.RestoreIncidentState), so the engine's own sells of their
-// instruments may continue. The page says where the orders are recorded (the
-// incident's own strategy.engine.state record, whose ID journal-query
-// operator shows; docs/manual/operator.md, "Seeing what was recorded") rather
-// than asserting a freeze.
-const unknownOrdersNote = " The approval that carried the incident in force records none of its orders, so this run's gate was not told them and the engine's own sells of their instruments may continue. " +
-	"The orders are the scope_order_ids of the incident's strategy.engine.state record, in the run log where the incident opened; " +
-	"journal-query operator on this run's log shows the incident's ID, which is that record's. Treat those orders' instruments as frozen."
+// instruments may continue until the owner engages the kill switch
+// (docs/runbooks/reconciliation.md, "First, in every case"). The effect
+// before it already says to treat those instruments as frozen, so the note
+// does not say it again. It says where the orders are recorded: every
+// strategy.engine.state record of the incident, from the one whose ID is the
+// incident's onward, since a later record widens a Degraded scope (ADR 0019,
+// amended 2026-09-24; risklimit.Gate.move keeps the incident's ID). It never
+// asserts a freeze.
+const unknownOrdersNote = " The approval that carried the incident in force records none of its orders, so this run's gate was not told them: " +
+	"the engine's own sells of their instruments may continue until you engage the kill switch (docs/runbooks/reconciliation.md, \"First, in every case\"). " +
+	"The orders are the scope_order_ids of the incident's strategy.engine.state records in the run log where the incident opened: " +
+	"the record whose ID is the incident's and every later one, since a later record widens the scope; journal-query operator on this run's log shows the incident's ID."
 
 // reconciliationAlerts is every reconciliation alert s raises for Boost.
 func reconciliationAlerts(t *testing.T, s *stream) []report.Alert {
@@ -354,6 +360,9 @@ func TestAnIRACashOnlyReconciliationAfterAnApprovedIncidentFailsClosed(t *testin
 	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
 		if !contains(body, want) || contains(body, "every sell continues") || contains(body, "98%") {
 			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues or name the sale back toward 98%%", name, body, want)
+		}
+		if n := strings.Count(body, "as frozen"); n != 1 {
+			t.Errorf("%s says to treat instruments as frozen %d times, want once:\n%s", name, n, body)
 		}
 	}
 }
