@@ -1,10 +1,15 @@
 name: Release
 
-# Runs only when a version tag is pushed; a merge to main deploys nothing.
-# The server pulls a release by tag with deploy/release.sh (`ti-release`).
+# Runs when a version tag is pushed, or is started on a version tag by
+# release-tag.yml after a merge (docs/manual/server.md, "Tagging a release"):
+# started, not called, because ti-release requires the attestation's source
+# ref to be the tag, and a called workflow records its caller's ref. Nothing
+# is deployed: the server pulls a release by tag with deploy/release.sh
+# (`ti-release`).
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -34,6 +39,12 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          # A started run must be on a version tag, never a branch: the
+          # release is the tag (fail closed, AGENTS.md rule 5).
+          case $GITHUB_REF in
+            refs/tags/v*) ;;
+            *) echo "$GITHUB_REF is not a v* tag: start a release only on a version tag" >&2; exit 1 ;;
+          esac
           # The stamp is `git describe --always --dirty` (ADR 0016), which
           # names only annotated tags, so a lightweight tag would be stamped
           # with a commit hash and could not be told apart from the tag.

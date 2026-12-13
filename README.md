@@ -105,7 +105,21 @@ the project's own ntfy (the daily summary) and issues in a private alerts
 repository. When something goes wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
-`.github/workflows/release.yml`) and installed on the server with
+`.github/workflows/release.yml`). A merge that changes one of them, or
+`go.mod`/`go.sum`, is tagged with the next patch version automatically
+(`.github/workflows/release-tag.yml`, which then starts the release build on
+the tag); a docs, tests or Python change is not. The change is read since the
+last version tag (a merge with no version tag in its own history is tagged
+whatever it changed, with the usual next patch tag, v0.1.0 if there is none),
+so a merge whose own run was dropped or failed is released by the next one,
+and re-running a run that tagged but started no release starts it. A file a
+program embeds (`//go:embed`, subdirectories included) counts as a change to
+it. A merge that needs no tag starts the last version tag's release again if
+that release run failed; the manual's "Tagging a release" says what a failed
+"Release" run looks like and what to do. A version
+tag that is lightweight or not on main stops the tagging, naming it, until
+the owner deletes it.
+Releases are installed on the server with
 `sudo ti-release vX.Y.Z`; `sudo ti-release --rollback` puts the previous build
 back and `ti-release --status` says what is installed. The engine is installed
 only with `--engine`, at an owner-approved fresh run. `ti-release --programs`
