@@ -44,8 +44,10 @@ pending=
 # command started in the background by a non-interactive shell ignores INT,
 # so an INT is passed on as TERM. A signal that arrives before the command's
 # pid is known is held in pending and passed on once it is; one that
-# arrives after the command has been reaped, when child is empty again,
-# signals nothing.
+# arrives after child has been emptied again, once the command has been
+# reaped, signals nothing. A signal trapped in the few steps between the
+# reap and that clearing can still reach the reaped pid; the window is
+# narrowed, not closed.
 forward() {
   signalled=1
   case "$child" in
@@ -76,7 +78,10 @@ while :; do
   set -e
   test -n "$signalled" || break
 done
-# The command has been reaped, so its pid may be reused: a signal from here
-# on, during the folder's removal, must not reach it.
+# The command has been reaped, so its pid may be reused: clearing child
+# narrows the window in which a signal could reach it to the few steps
+# between the reap and this line, and ends it for the folder's removal. The
+# exit status survives either way: wait returns the remembered status of an
+# already-reaped command.
 child=
 exit "$status"

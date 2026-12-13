@@ -374,9 +374,11 @@ session):
 - `scripts/isolated-tmp/run.sh`, which runs `make check`'s checks, passes a
   TERM, HUP or INT it receives to the one command it started, by that
   command's exact pid (`kill -TERM "$child"`, refusing a pid of 1 or below),
-  and to nothing else: not to that command's own children, and not to that
-  pid once the command has been reaped, when the pid may belong to another
-  process. Its test signals only the wrapper it started itself,
+  and to nothing else: not to that command's own children, and, apart from
+  the few steps between the reap and the clearing of its record of the pid,
+  not to that pid once the command has been reaped, when the pid may belong
+  to another process (the window is narrowed, not closed; the exit status
+  survives it, since `wait` returns the remembered status). Its test signals only the wrapper it started itself,
   by its exact pid, with a `sleep` as the command, and asks `ps` whether
   that `sleep` still runs.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
