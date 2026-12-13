@@ -147,6 +147,7 @@ deploy-test:
 	./deploy/rehearsal/test-release-programs.sh
 	./deploy/rehearsal/test-maintenance.sh
 	./deploy/rehearsal/test-provision-arch.sh
+	./deploy/rehearsal/test-installer-override.sh
 	./deploy/rehearsal/test-provision-programs.sh
 	./deploy/rehearsal/test-engine-configs.sh
 	./deploy/mac-mini/test-programs-lib.sh
