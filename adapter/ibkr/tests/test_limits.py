@@ -574,11 +574,27 @@ REBALANCE = "targets-decided:paper-acct:" + DECIDED
 SOLD = client_order_id(REBALANCE, "AAA", "sell")
 
 
-def fill_input(seq, cid, instrument, quantity, price, commission, at, side="sell"):
-    payload = {"account_id": "paper-acct", "client_order_id": cid, "fill_id": "x%d" % seq,
+def fill_input(seq, cid, instrument, quantity, price, commission, at, side="sell", fill_id=None, scale=0,
+               account_id="paper-acct"):
+    payload = {"account_id": account_id, "client_order_id": cid, "fill_id": fill_id or "x%d" % seq,
                "instrument_id": instrument, "side": side, "quantity": quantity, "price": price,
                "commission": commission, "filled_at": at}
+    if scale:
+        payload["quantity_scale"] = scale
     return CommittedInput("in:%d" % seq, "execution.fill", 5, seq, payload)
+
+
+def fill_trigger(item):
+    """A fill input as the relay sends it, the trigger of its reply: dated by its execution time."""
+    return {"id": item.id, "type": "execution.fill", "sequence": item.sequence,
+            "recorded_at": item.payload["filled_at"], "event_time": item.payload["filled_at"],
+            "payload": dict(item.payload)}
+
+
+def lifecycle_input(seq, cid, instrument, status, at):
+    payload = {"account_id": "paper-acct", "client_order_id": cid, "instrument_id": instrument, "side": "sell",
+               "quantity": 50, "limit_price": 99.0, "status": status, "occurred_at": at}
+    return CommittedInput("in:%d" % seq, "execution.order.lifecycle", 3, seq, payload)
 
 
 def report_trigger(seq, cid, event_time, instrument="AAA", status="canceled"):
@@ -663,6 +679,129 @@ class BuyPhaseInTheNextSession(unittest.TestCase):
         with self.assertRaises(LimitRefused) as refused:
             checker(second, [first, second], report_trigger(10, SOLD, "2030-01-07T15:30:00Z"))
         self.assertEqual(refused.exception.limit, "cash")
+
+
+class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
+    """The buy phase's sell fills are counted as the engine counts them: each execution once, refused ones never.
+
+    The engine reads a repeated fill ID as a redelivery and refuses a fill
+    that reuses an ID for another execution, takes an order past its shares,
+    names a terminal order or another account (event.OrderReports.Fill). Its
+    log commits a refused input with no mark of the refusal, so a fill the
+    adapter cannot show the engine counted refuses the buys (sell-fills).
+    """
+
+    REPORT = "2030-01-07T15:30:00Z"
+    inputs = BuyPhaseInTheNextSession.inputs
+    checker = BuyPhaseInTheNextSession.checker
+
+    def check_with(self, extra, quantity, trigger_seq=None, lim=None, inputs=None):
+        inputs = (self.inputs() if inputs is None else inputs) + list(extra)
+        order = release("c1", tag=REBALANCE, instrument="BBB", quantity=quantity)
+        seq = trigger_seq or max(i.sequence for i in inputs) + 1
+        checker = limit_check(lim or ira_limits(max_order_fraction=1.0, cash_rule="total-cash"), inputs)
+        checker(order, [order], report_trigger(seq, SOLD, self.REPORT))
+
+    def assert_refused(self, limit, *args, **kw):
+        with self.assertRaises(LimitRefused) as refused:
+            self.check_with(*args, **kw)
+        self.assertEqual(refused.exception.limit, limit)
+
+    def test_the_last_sells_own_fill_releasing_the_buys_is_netted(self):
+        # The order of 50 fills 30 then 20; the second fill is the trigger.
+        # Cash 5000 + 2999 + 1999 = 9998; 90 x 101 + 1 = 9091 fits, exposure
+        # 90 x 100 / 10000 = 0.90. Without the trigger's own fill: AAA 20
+        # held (1.10) and cash 7999.
+        last = fill_input(8, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:20:00Z")
+        order = release("c1", tag=REBALANCE, instrument="BBB", quantity=90)
+        checker = limit_check(ira_limits(max_order_fraction=1.0, cash_rule="total-cash"), self.inputs() + [last])
+        checker(order, [order], fill_trigger(last))
+
+    def test_a_repeated_fill_is_counted_once(self):
+        again = fill_input(8, SOLD, "AAA", 30, 100.0, 1.0, "2030-01-07T15:00:00Z", fill_id="x7")
+        self.check_with([again], quantity=70)
+        # 80 x 101 + 1 = 8081 > 7999: the repeat adds no second 2999.
+        self.assert_refused("cash", [again], quantity=80)
+
+    def test_a_fill_id_reused_for_another_execution_is_refused(self):
+        other = fill_input(8, SOLD, "AAA", 10, 100.0, 1.0, "2030-01-07T15:10:00Z", fill_id="x7")
+        self.assert_refused("sell-fills", [other], quantity=10)
+
+    def test_fills_past_the_snapshots_holding_are_refused(self):
+        # 30 + 30 sold of 50 held: the engine refuses the fill past the order.
+        more = fill_input(8, SOLD, "AAA", 30, 100.0, 1.0, "2030-01-07T15:10:00Z")
+        self.assert_refused("sell-fills", [more], quantity=10)
+
+    def test_a_fill_after_its_orders_terminal_report_is_refused(self):
+        ended = lifecycle_input(8, SOLD, "AAA", "canceled", "2030-01-07T15:05:00Z")
+        late = fill_input(9, SOLD, "AAA", 10, 100.0, 1.0, "2030-01-07T15:10:00Z")
+        self.assert_refused("sell-fills", [ended, late], quantity=10)
+
+    def test_a_fill_of_another_account_or_quantity_scale_is_refused(self):
+        for fill in (fill_input(8, SOLD, "AAA", 10, 100.0, 1.0, "2030-01-07T15:10:00Z", account_id="other"),
+                     fill_input(8, SOLD, "AAA", 100000, 100.0, 1.0, "2030-01-07T15:10:00Z", scale=10000)):
+            with self.subTest(fill=fill.payload):
+                self.assert_refused("sell-fills", [fill], quantity=10)
+
+    def test_a_fill_that_cannot_be_read_is_refused(self):
+        for commission in (-1.0, None):
+            bad = fill_input(8, SOLD, "AAA", 10, 100.0, commission, "2030-01-07T15:10:00Z")
+            with self.subTest(commission=commission):
+                self.assert_refused("sell-fills", [bad], quantity=10)
+
+    def test_another_rebalances_fill_and_a_fill_before_the_snapshot_are_not_netted(self):
+        other = client_order_id("targets-decided:paper-acct:2029-12-31T21:00:00Z", "AAA", "sell")
+        base = self.inputs()[:6]
+        stranger = base + [fill_input(7, other, "AAA", 30, 100.0, 1.0, "2030-01-07T15:00:00Z")]
+        # AAA stays 50 held: 55 more is 1.05 of V (0.75 had it been netted); 45 fits.
+        self.assert_refused("max-exposure", [], quantity=55, inputs=stranger)
+        self.check_with([], quantity=45, inputs=stranger)
+        # A second snapshot as of the decision, journalled after the fill:
+        # the newest is the one read, and the earlier fill is in it.
+        resnapped = self.inputs() + [snapshot_input(8, DECIDED, net=10000.0, positions=[("AAA", 50)],
+                                                    total=5000.0)]
+        self.assert_refused("max-exposure", [], quantity=55, inputs=resnapped)
+
+    def test_settled_cash_counts_no_proceeds(self):
+        # The engine adds proceeds only under total-cash: settled cash 5000
+        # stays 5000, so 70 x 101 + 1 = 7071 is refused, 49 fits.
+        inputs = [snapshot_input(1, DECIDED, net=10000.0, positions=[("AAA", 50)], settled=5000.0, total=5000.0)]
+        inputs += self.inputs()[1:]
+        lim = ira_limits(max_order_fraction=1.0, cash_rule="settled-cash")
+        self.assert_refused("cash", [], quantity=70, inputs=inputs, lim=lim)
+        self.check_with([], quantity=49, inputs=inputs, lim=lim)
+
+    def test_fractional_proceeds_are_rounded_down_to_cents(self):
+        # 30.0001 x 100.005 = 3000.1600005, credited as 3000.16 (event.SaleProceeds).
+        inputs = [snapshot_input(1, DECIDED, net=10000.0, positions=[("AAA", 500000)], total=5000.0, scale=10000),
+                  fill_input(2, SOLD, "AAA", 300001, 100.005, 1.0, "2030-01-07T15:00:00Z", scale=10000)]
+        decided = datetime(2030, 1, 4, 21, 0, tzinfo=timezone.utc)
+        account = limits.decision_account(inputs, "total-cash", decided, REBALANCE, timedelta(minutes=30), 2)
+        self.assertEqual(account.cash, 7999.16)
+        self.assertEqual(account.holdings["AAA"], Decimal("19.9999"))
+
+    def test_other_holdings_are_valued_at_the_decisions_close(self):
+        # A bar of the working session journalled before an evening report
+        # does not revalue AAA: 20 x 100 + 70 x 100 stays 0.90, not 1.30.
+        later = bar_input(8, "AAA", 300.0, "2030-01-07T21:00:00Z")
+        order = release("c1", tag=REBALANCE, instrument="BBB", quantity=70)
+        checker = limit_check(ira_limits(max_order_fraction=1.0, cash_rule="total-cash"), self.inputs() + [later])
+        checker(order, [order], report_trigger(9, SOLD, "2030-01-08T03:00:00Z"))
+
+    def test_a_risk_reducing_sell_released_on_a_report_stays_exempt(self):
+        sale = release("c1", tag=REBALANCE, side="sell", quantity=20, reducing=True)
+        self.checker()(sale, [sale], report_trigger(8, SOLD, "2030-01-15T15:30:00Z"))
+
+    def test_times_beyond_the_calendars_range_are_refused_stale_decision(self):
+        for tag_time, report_time in (("0001-01-01T00:00:00+23:59", self.REPORT),
+                                      ("9999-12-31T23:59:59-23:59", self.REPORT),
+                                      (DECIDED, "0001-01-01T00:00:00Z"),
+                                      ("0001-01-01T05:00:00Z", self.REPORT)):
+            tag = "targets-decided:paper-acct:" + tag_time
+            order = release("c1", tag=tag, instrument="BBB", quantity=10)
+            with self.subTest(tag=tag_time, report=report_time), self.assertRaises(LimitRefused) as refused:
+                self.checker()(order, [order], report_trigger(8, client_order_id(tag, "AAA", "sell"), report_time))
+            self.assertEqual(refused.exception.limit, "stale-decision")
 
 
 def log_of(inputs, configuration_hash="hash"):

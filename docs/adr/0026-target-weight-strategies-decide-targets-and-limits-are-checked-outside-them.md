@@ -2054,12 +2054,23 @@ are the supervisor's build choices within it.
    last sell's fill or terminal report (point 2, "IRA execution") is valued
    at the decision time its tag (`targets-decided:<account>:<time>`) names:
    the snapshot as of that close exactly (the engine's `staleSnapshot`
-   rule), never its age at the report's `event_time`; its holdings net of
-   the rebalance's sell fills journalled up to the report, and its cash plus
-   their proceeds net of commission, less each earlier buy of the reply (a
-   ceiling, looser than the engine's budget). The report must be on a sell
+   rule), never its age at the report's `event_time`; every other holding
+   valued at its raw close of a bar ending at or before the decision (the
+   decision's own prices); its holdings net of the rebalance's sell fills
+   journalled up to and including the report, each execution counted once
+   as `event.OrderReports.Fill` counts it (a repeated fill ID adds nothing);
+   and its cash, under the `total-cash` rule only, plus their proceeds as
+   `event.SaleProceeds` credits them (rounded down to cents for a fractional
+   quantity) net of commission, less each earlier buy of the reply (a
+   ceiling, looser than the engine's budget); under `settled-cash` no
+   proceeds count, as in the engine. The log commits a refused input with no
+   mark of the refusal, so a sell fill the engine would refuse (a fill ID
+   reused for another execution, a fill past the snapshot's holding, on an
+   ended order, of another account or scale, or unreadable) refuses the buys
+   `adapter-limit:sell-fills` rather than be guessed at. The report must be on a sell
    of the same rebalance and fall on the New York date of the first NYSE
-   session after the decision, when the engine sends the buys; any other, or
+   session after the decision (a fill dated by its execution time, a
+   cancellation by the time the adapter received it), when the engine sends the buys; any other, or
    one the calendar cannot date, is refused `adapter-limit:stale-decision`,
    so an old decision never buys days later (supervisor's answer of
    2026-12-13). With no qualifying snapshot, mark or V,

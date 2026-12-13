@@ -43,7 +43,7 @@ import math
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from typing import Mapping, Optional
 
 from quantities import shares
@@ -63,6 +63,7 @@ UNVALUED_HOLDING = "unvalued-holding"
 RELEASE_FIGURES = "release-figures"
 CONFIGURATION = "configuration"
 STALE_DECISION = "stale-decision"
+SELL_FILLS = "sell-fills"
 
 # The engine-log inputs the account is read from (snapshot.py's types).
 ACCOUNT_SNAPSHOT_TYPE = "account.snapshot"
@@ -285,7 +286,7 @@ def check(order, limits, account, orders_in_decision, at, prior=()):
 
 # A rebalance's tag, "targets-decided:<account>:<decision time>"
 # (targetweight.decisionID); a withheld session's "missed" tag names none.
-_DECISION_TAG = re.compile(r"^targets-decided:[^:]+:(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))$")
+_DECISION_TAG = re.compile(r"^targets-decided:([^:]+):(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))$")
 
 
 def client_order_id(tag, instrument_id, phase):
@@ -297,7 +298,7 @@ def client_order_id(tag, instrument_id, phase):
 def decision_time(tag):
     """The decision time a rebalance's tag names, or None when it names none."""
     match = _DECISION_TAG.match(tag) if isinstance(tag, str) else None
-    return _time(match.group(1)) if match else None
+    return _time(match.group(2)) if match else None
 
 
 def _reported(trigger):
@@ -315,7 +316,15 @@ def _first_session_after(decided):
     calendar = marketdata_module("nyse_calendar")
     try:
         return calendar.sessions_after(decided.astimezone(SESSION_ZONE).date(), 1)[0]
-    except calendar.OutOfRange:
+    except (calendar.OutOfRange, OverflowError):
+        return None
+
+
+def _session_date(at):
+    """The New York date of at, or None when it is past the range a date can hold."""
+    try:
+        return at.astimezone(SESSION_ZONE).date()
+    except OverflowError:
         return None
 
 
@@ -341,7 +350,7 @@ def _decided(order, trigger, report):
     if first is None:
         raise LimitRefused(STALE_DECISION, "the first session after the decision {} cannot be determined from the "
                            "NYSE calendar".format(order.tag))
-    if at is None or at.astimezone(SESSION_ZONE).date() != first:
+    if at is None or _session_date(at) != first:
         raise LimitRefused(STALE_DECISION, "the report releasing {} is at {}, not on {}, the first session after "
                            "the decision {}".format(order.client_order_id, trigger.get("event_time"), first, order.tag))
     return decided
@@ -352,42 +361,104 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through):
 
     The snapshot is the newest journalled through the trigger whose as-of is
     the decision time exactly (the engine's staleSnapshot rule), its marks
-    and closes as account_from_inputs reads them with the decision time as
-    when. Its holdings are net of the rebalance's sell fills journalled
-    after it up to the trigger, and its cash is plus their proceeds net of
-    commission. A fill that cannot be read leaves no known cash (fail
-    closed) and its shares unnetted, which can only refuse more.
-    """
-    def decision_snapshot(item):
-        payload = item.payload if isinstance(item.payload, dict) else {}
-        return item.event_type != ACCOUNT_SNAPSHOT_TYPE or _time(payload.get("as_of")) == decided
+    as account_from_inputs reads them with the decision time as when, and
+    each other holding valued at its raw close of a bar ending at or before
+    the decision, the decision's own prices (momentumRun's reb.prices), never
+    a later bar journalled before the report. Its holdings are net of the
+    rebalance's sell fills journalled after it up to the trigger, the
+    trigger's own fill included. Under the total-cash rule only, its cash is
+    plus their proceeds, quantity times price rounded down to cents for a
+    fractional quantity, less commission (event.SaleProceeds); settled cash
+    counts no proceeds, as the engine's budget does (momentumRun.applyFill;
+    ADR 0026 point 2, D5).
 
-    chosen = [item for item in inputs if decision_snapshot(item)]
+    Each execution counts once, as event.OrderReports.Fill counts it: a fill
+    ID read before, for the same execution, is a redelivery and adds
+    nothing. The engine's log commits an input it refused with no mark of
+    the refusal, so a fill it would refuse cannot be told from the log
+    alone: one reusing a fill ID for another execution, taking the
+    snapshot's holding below zero, naming an order already ended by a
+    terminal report, another account or quantity scale, or one that cannot
+    be read raises LimitRefused(SELL_FILLS) rather than be guessed at (fail
+    closed).
+    """
+    def decision_input(item):
+        payload = item.payload if isinstance(item.payload, dict) else {}
+        if item.event_type == ACCOUNT_SNAPSHOT_TYPE:
+            return _time(payload.get("as_of")) == decided
+        if item.event_type == BAR_TYPE:
+            end = _time(payload.get("period_end"))
+            return end is not None and end <= decided
+        return True
+
+    chosen = [item for item in inputs if decision_input(item)]
     account = account_from_inputs(chosen, cash_rule, when=decided, max_age=max_age, through=through)
     if account.as_of is None:
         return account
-    after = max(item.sequence for item in chosen
-                if item.event_type == ACCOUNT_SNAPSHOT_TYPE and item.sequence <= through)
+    snapshot = max((item for item in chosen if item.event_type == ACCOUNT_SNAPSHOT_TYPE and item.sequence <= through),
+                   key=lambda item: item.sequence)
+    after, scale = snapshot.sequence, snapshot.payload.get("quantity_scale", 0)
+    match = _DECISION_TAG.match(tag)
+    owner = match.group(1) if match else None
     holdings, cash = dict(account.holdings), account.cash
+    seen, ended = {}, set()
     for item in sorted(inputs, key=lambda i: i.sequence):
+        if item.sequence > through:
+            break
         payload = item.payload if isinstance(item.payload, dict) else {}
-        instrument = payload.get("instrument_id")
-        if (item.event_type != FILL_TYPE or not after < item.sequence <= through or payload.get("side") != "sell"
-                or not isinstance(instrument, str)
-                or client_order_id(tag, instrument, "sell") != payload.get("client_order_id")):
+        cid = payload.get("client_order_id")
+        if item.event_type == LIFECYCLE_TYPE and payload.get("status") in LIFECYCLE_TERMINAL and item.sequence > after:
+            ended.add(cid)
             continue
+        if item.event_type != FILL_TYPE:
+            continue
+        fill_id, execution = payload.get("fill_id"), _execution(payload)
+        earlier = seen.setdefault(fill_id, execution) if isinstance(fill_id, str) and fill_id else None
+        instrument = payload.get("instrument_id")
+        if (item.sequence <= after or payload.get("side") != "sell" or not isinstance(instrument, str)
+                or client_order_id(tag, instrument, "sell") != cid):
+            continue
+        if earlier is None:
+            raise LimitRefused(SELL_FILLS, "a fill of {} carries no fill ID, so whether the engine counted it is not "
+                               "known".format(cid))
+        if earlier is not execution:
+            if earlier == execution:
+                continue  # a redelivery of an execution read before
+            raise LimitRefused(SELL_FILLS, "fill {} of {} reuses its ID for another execution".format(fill_id, cid))
         price, commission = _number(payload.get("price")), _number(payload.get("commission"))
         try:
             quantity = shares(payload.get("quantity"), payload.get("quantity_scale", 0))
         except (TypeError, ValueError):
             quantity = None
-        if quantity is None or not _positive(price) or commission is None or commission < 0:
-            cash = None
-            continue
-        holdings[instrument] = Decimal(holdings.get(instrument, 0)) - quantity
-        if cash is not None:
-            cash += float(quantity) * price - commission
+        if (quantity is None or quantity <= 0 or not _positive(price) or commission is None
+                or commission < 0 or _time(payload.get("filled_at")) is None):
+            raise LimitRefused(SELL_FILLS, "fill {} of {} cannot be read, so whether the engine counted it is not "
+                               "known".format(fill_id, cid))
+        if payload.get("account_id") != owner or payload.get("quantity_scale", 0) != scale or cid in ended:
+            raise LimitRefused(SELL_FILLS, "fill {} of {} is for another account or quantity scale, or an order "
+                               "already ended: the engine refuses it".format(fill_id, cid))
+        left = Decimal(holdings.get(instrument, 0)) - quantity
+        if left < 0:
+            raise LimitRefused(SELL_FILLS, "fill {} of {} sells {} past the snapshot's holding".format(
+                fill_id, cid, instrument))
+        holdings[instrument] = left
+        if cash is not None and cash_rule == "total-cash":
+            cash += _proceeds(quantity, scale, price, commission)
     return replace(account, holdings=holdings, cash=cash)
+
+
+def _execution(payload):
+    """A fill's figures as the engine compares two executions (TargetWeightFillPayload.SameExecution)."""
+    figures = {key: value for key, value in payload.items() if key not in ("filled_at", "quantity_scale")}
+    return figures, payload.get("quantity_scale", 0), _time(payload.get("filled_at"))
+
+
+def _proceeds(quantity, scale, price, commission):
+    """A sale's proceeds net of commission as event.SaleProceeds credits them: rounded down to cents when fractional."""
+    if not scale:
+        return float(quantity) * price - commission
+    value = (Decimal(repr(price)) * quantity).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    return float(value - Decimal(repr(commission)))
 
 
 _STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$")
@@ -402,7 +473,7 @@ def _time(stamp):
     text = base + ("." + (fraction + "000000")[:6] if fraction else "") + ("+00:00" if zone == "Z" else zone)
     try:
         return datetime.fromisoformat(text).astimezone(timezone.utc)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
