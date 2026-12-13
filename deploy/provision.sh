@@ -30,6 +30,13 @@
 # TI_REHEARSAL=1 (container rehearsal only): skip steps that need a running
 # systemd, a kernel firewall or a network identity.
 #
+# TI_REHEARSAL_INSTALLER_SHA256_GATEWAY and TI_REHEARSAL_INSTALLER_SHA256_TWSAPI
+# (container rehearsal only): the checksum to verify the Gateway's or the TWS
+# API's Linux installer against instead of its pin in versions.env, for when
+# IBKR has replaced the file at the pinned address (docs/runbooks/
+# lightsail-deployment.md, "Bumping a pinned version"). Outside TI_REHEARSAL=1
+# either setting stops the provisioner before it does anything.
+#
 # TI_TARGET selects the machine: lightsail (the default) or mac-mini, the
 # local rehearsal container with a real systemd that deploy/mac-mini/up.sh
 # creates under Docker Desktop on the owner's Mac (docs/manual/mac-mini.md;
@@ -94,6 +101,35 @@ check_platform() {
   read_os_release
   test "${ID:-}" = ubuntu || die "Ubuntu LTS only (found ${ID:-unknown})"
   case ${VERSION_ID:-} in 24.04) ;; *) die "pinned and rehearsed on Ubuntu 24.04 only (found ${VERSION_ID:-unknown})" ;; esac
+}
+
+# check_installer_overrides: refuses the rehearsal-only installer checksums
+# outside the rehearsal, set even if empty, so a production run never
+# verifies an installer against anything but its pin; refuses them on the
+# Mac mini, which runs neither Linux installer; and refuses a value that is
+# not a SHA-256.
+check_installer_overrides() {
+  local name var
+  for name in GATEWAY TWSAPI; do
+    var=TI_REHEARSAL_INSTALLER_SHA256_$name
+    test -n "${!var+set}" || continue
+    test "$rehearsal" = 1 || die "$var is the container rehearsal's only (TI_REHEARSAL=1); outside it every installer is verified against its pin in versions.env. Unset it and run again"
+    ! mac_mini || die "$var applies to the Linux installers, which the Mac mini target does not run; unset it"
+    [[ ${!var} =~ ^[0-9a-f]{64}$ ]] || die "$var must be a SHA-256 (64 lowercase hexadecimal characters), not '${!var}'"
+  done
+}
+
+# installer_sha NAME PINNED LABEL: sets installer_sha to the checksum NAME's
+# installer is verified against: PINNED, or inside the rehearsal
+# TI_REHEARSAL_INSTALLER_SHA256_<NAME>, logging both values
+# (check_installer_overrides has already refused it anywhere else).
+installer_sha() {
+  local var=TI_REHEARSAL_INSTALLER_SHA256_$1
+  installer_sha=$2
+  if test "$rehearsal" = 1 && test -n "${!var:-}"; then
+    installer_sha=${!var}
+    log "rehearsal: $3 pinned $2, using ${!var} ($var)"
+  fi
 }
 
 # fetch URL SHA256 DEST: download to a cache, verify, then place. A cached
@@ -363,10 +399,12 @@ step_gateway() {
   fi
 
   log "IB Gateway ${GATEWAY_BUILD}"
-  local target=/var/lib/ti-gateway/Jts/ibgateway/${GATEWAY_MAJOR}
-  if ! test -f "$target/.installed-${GATEWAY_SHA256}"; then
+  local target=/var/lib/ti-gateway/Jts/ibgateway/${GATEWAY_MAJOR} sha
+  installer_sha GATEWAY "$GATEWAY_SHA256" "the Gateway installer"
+  sha=$installer_sha
+  if ! test -f "$target/.installed-${sha}"; then
     local installer="$dl_cache/ibgateway-${GATEWAY_BUILD}.sh"
-    fetch "$GATEWAY_URL" "$GATEWAY_SHA256" "$installer"
+    fetch "$GATEWAY_URL" "$sha" "$installer"
     install -d -o ti-gateway -g ti-gateway -m 0750 /var/lib/ti-gateway/Jts
     # -q: unattended; -dir: where IBC expects <tws-path>/ibgateway/<major>.
     # Installed as the service user so nothing in the Gateway tree is root's.
@@ -377,8 +415,8 @@ step_gateway() {
     fi
     (cd / && runuser -u ti-gateway -- env HOME=/var/lib/ti-gateway sh "$installer" -q -dir "$target" >/dev/null)
     test -x "$target/ibgateway" || die "Gateway installer finished but $target/ibgateway is missing"
-    touch "$target/.installed-${GATEWAY_SHA256}"
-    chown ti-gateway:ti-gateway "$target/.installed-${GATEWAY_SHA256}"
+    touch "$target/.installed-${sha}"
+    chown ti-gateway:ti-gateway "$target/.installed-${sha}"
   fi
 }
 
@@ -443,7 +481,9 @@ step_twsapi() {
     fetch "$TWSAPI_ARCHIVE_URL" "$TWSAPI_ARCHIVE_SHA256" "$installer"
   else
     installer="$dl_cache/tws-api-${TWSAPI_VERSION}-linux-x64.sh"
-    fetch "$TWSAPI_URL" "$TWSAPI_SHA256" "$installer"
+    installer_sha TWSAPI "$TWSAPI_SHA256" "the TWS API installer"
+    pinned_sha=$installer_sha
+    fetch "$TWSAPI_URL" "$pinned_sha" "$installer"
   fi
   # Both downloads are verified before any file is removed or installed.
   local protobuf="$dl_cache/protobuf-${PROTOBUF_VERSION}-py3-none-any.whl"
@@ -1356,6 +1396,7 @@ reown_listed() {
 
 main() {
   check_target
+  check_installer_overrides
   need_root
   check_platform
   case ${1:-} in

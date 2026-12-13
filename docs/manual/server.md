@@ -2014,6 +2014,8 @@ stop, not after two sessions of silence.
 
 Every download is fixed in `deploy/versions.env` by version and SHA-256, and provisioning stops on a mismatch.
 
+The one exception is the container rehearsal (`deploy/rehearse.sh`): IBKR replaces the Gateway's and the TWS API's installers at their links, so the rehearsal checks the files served today against the checksum it computes, through `TI_REHEARSAL_INSTALLER_SHA256_GATEWAY` and `TI_REHEARSAL_INSTALLER_SHA256_TWSAPI`, and logs both the pin and the value it used. On the server either setting stops `provision.sh` with a message; the pins here never change that way (`docs/runbooks/lightsail-deployment.md`, "Bumping a pinned version").
+
 | Pin | What it is | Installed by |
 |---|---|---|
 | IBC 3.24.2 | The Gateway's login controller | `provision.sh gateway` |
