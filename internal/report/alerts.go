@@ -240,6 +240,13 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 		return nil, err
 	}
 	var inForce *gateState
+	// ordersUnknown holds for the rest of a run whose approval carried a
+	// Degraded incident in force: the approval states no order scope
+	// (event.IncidentInForce) and the gate restores none
+	// (risklimit.Gate.RestoreIncidentState), so every state record the run
+	// writes carries the incident forward without its orders, never proving
+	// them none. The next approval sets it afresh.
+	ordersUnknown := false
 	// flagged holds each refusal reason the gate is proven to flag: a record
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
@@ -285,12 +292,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 				return nil, err
 			}
 			// An approval with no incident in force starts the run clear.
-			inForce = nil
+			inForce, ordersUnknown = nil, false
 			if in := p.IncidentInForce; in != nil {
-				// The approval states no order scope (event.IncidentInForce),
-				// so a Degraded incident's orders are unknown, never none.
-				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, cash: in.ScopeCashComponents,
-					ordersUnknown: in.State == event.EngineStateDegraded}
+				ordersUnknown = in.State == event.EngineStateDegraded
+				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, cash: in.ScopeCashComponents, ordersUnknown: ordersUnknown}
 			}
 		case event.ReconciliationResultEventType:
 			var p event.ReconciliationResultPayload
@@ -300,6 +305,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if p.Action != event.ReconciliationActionContinue {
 				reconciled[e.CausationID] = true
 				after, ok := caused[e.CausationID]
+				after.ordersUnknown = ordersUnknown && after.state == event.EngineStateDegraded
 				switch {
 				case p.RepeatOf != "":
 				case p.Action == event.ReconciliationActionAlert:
@@ -412,7 +418,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if err := read(e, engineStateVersions, &p); err != nil {
 				return nil, err
 			}
-			inForce = &gateState{state: p.State, instruments: p.ScopeInstrumentIDs, orders: p.ScopeOrderIDs, cash: p.ScopeCashComponents}
+			inForce = &gateState{state: p.State, instruments: p.ScopeInstrumentIDs, orders: p.ScopeOrderIDs, cash: p.ScopeCashComponents,
+				ordersUnknown: ordersUnknown && p.State == event.EngineStateDegraded}
 			key := engineStateKey(p)
 			if key == lastState {
 				continue
@@ -484,10 +491,11 @@ func acknowledgeLine(key string) string {
 // Halted, and a Degraded state's whole scope. orders are the orders the
 // scope names; each freezes its instrument (ADR 0019, amended 2026-09-24,
 // "An affected order freezes its instrument"), so a state naming one is
-// never cash-only. ordersUnknown marks a Degraded state read from an
-// approval's incident in force, which states no order scope
+// never cash-only. ordersUnknown marks a Degraded state of a run whose
+// approval carried the incident in force, which states no order scope
 // (event.IncidentInForce): its orders may be any, so it is never cash-only
-// either.
+// either, and the gate was given none, so the text says to treat their
+// instruments as frozen rather than that the gate freezes them.
 type gateState struct {
 	state         string
 	instruments   []string
@@ -552,7 +560,7 @@ func reconciliationAlert(account string, boost bool, e event.Envelope, p event.R
 	// instrument or order (ADR 0019, amended 2026-09-24); otherwise it fails
 	// closed to frozen.
 	if !after.cashOnly() {
-		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; " + after.frozen() + " frozen" + degradedSale(boost, "; ") + "sells of other instruments continue."
+		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; " + after.frozen() + degradedSale(boost, "; ") + "sells of other instruments continue." + after.unknownOrdersNote()
 	}
 	doubt := fmt.Sprintf("an unexplained difference in [%s]", strings.Join(slicesConcat(p.ScopeInstrumentIDs, p.ScopeCashComponents), ","))
 	publicDoubt := doubt
@@ -657,25 +665,43 @@ func (g gateState) cashOnly() bool {
 	return len(g.instruments)+len(g.orders) == 0 && !g.ordersUnknown && len(g.cash) > 0
 }
 
-// frozen names what a Degraded state that is not cash-only freezes, with
-// its verb: its instruments and each order's instrument (ADR 0019, amended
-// 2026-09-24, "An affected order freezes its instrument"), and, when its
-// orders are unknown, the instruments of any it named.
+// frozen states what a Degraded state that is not cash-only freezes: its
+// instruments and each order's instrument (ADR 0019, amended 2026-09-24,
+// "An affected order freezes its instrument"); and, when its orders are
+// unknown, that the instruments of any it named are to be treated as frozen,
+// never that the gate freezes them, since the gate was given none
+// (unknownOrdersNote).
 func (g gateState) frozen() string {
 	var parts []string
 	switch {
 	case len(g.orders) > 0:
-		parts = append(parts, "the named instruments and the named orders' instruments")
+		parts = append(parts, "the named instruments and the named orders' instruments are frozen")
 	case len(g.instruments) > 0:
-		parts = append(parts, "the named instruments")
+		parts = append(parts, "the named instruments are frozen")
 	}
 	if g.ordersUnknown {
-		parts = append(parts, "the instruments of "+unknownOrders)
+		treat := "treat the instruments of " + unknownOrders + " as frozen"
+		if len(parts) > 0 {
+			treat += " too"
+		}
+		parts = append(parts, treat)
 	}
 	if len(parts) == 0 {
-		return "the instruments its scope names are"
+		return "the instruments its scope names are frozen"
 	}
-	return strings.Join(parts, " and ") + " are"
+	return strings.Join(parts, "; ")
+}
+
+// unknownOrdersNote is the sentence that follows the effect when the
+// state's orders are unknown: the approval states none
+// (event.IncidentInForce), so the owner checks the incident's own records
+// before selling an instrument one of them may have named. It invents no
+// order ID.
+func (g gateState) unknownOrdersNote() string {
+	if !g.ordersUnknown {
+		return ""
+	}
+	return " The approval that carried the incident in force records none of its orders, so this run's gate may not be freezing their instruments; check the incident's records (journal-query) before you sell one."
 }
 
 func abs(c int64) int64 { return max(c, -c) }

@@ -267,30 +267,160 @@ func TestACashOnlyReconciliationWhoseStateNamesAnOrderKeepsItsInstrumentFrozen(t
 	}
 }
 
+// approveIncident records the owner's approval of a fresh run at day(n)
+// carrying an incident in force in state, on instruments and cash; a
+// Halted incident names neither (event.IncidentInForce).
+func (s *stream) approveIncident(n int, id, state string, instruments, cash []string) {
+	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, id, day(n), event.OperatorRunApprovedPayload{
+		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+		ApprovedBy: "owner", ApprovedAt: day(n), Boost: event.BoostStateInForce{Latched: new(false)},
+		IncidentInForce: &event.IncidentInForce{
+			IncidentID: "engine-state:joint:0", State: state,
+			ScopeInstrumentIDs: instruments, ScopeCashComponents: cash, SaleAttempted: new(true),
+		},
+	})
+}
+
+// unknownOrdersNote is the sentence a page ends its effect with when the
+// state's orders are unknown: the approval that carried the incident states
+// none (event.IncidentInForce), and the gate restores none
+// (risklimit.Gate.RestoreIncidentState), so the page says to check rather
+// than asserting a freeze.
+const unknownOrdersNote = " The approval that carried the incident in force records none of its orders, so this run's gate may not be freezing their instruments; check the incident's records (journal-query) before you sell one."
+
+// reconciliationAlerts is every reconciliation alert s raises for Boost.
+func reconciliationAlerts(t *testing.T, s *stream) []report.Alert {
+	t.Helper()
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []report.Alert
+	for _, a := range got {
+		if a.Kind == report.KindReconciliation {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // TestACashOnlyReconciliationAfterAnApprovedIncidentFailsClosed: a fresh
 // run's approval carries the incident in force without its order scope
 // (event.IncidentInForce names instruments and cash only), so the reporter
 // cannot know the incident named no order. An order freezes its instrument
 // (ADR 0019, amended 2026-09-24, "An affected order freezes its
-// instrument"), so a cash-only reconciliation that moves nothing gets the
-// frozen wording, true whatever the orders were, never "every sell
-// continues", and the state's name is never an empty scope list.
+// instrument"), so a cash-only reconciliation that moves nothing never says
+// every sell continues; and since the gate was given no order either
+// (risklimit.Gate.RestoreIncidentState), the page says to treat those
+// orders' instruments as frozen and check them, never that the gate freezes
+// them. The state's name is never an empty scope list.
 func TestACashOnlyReconciliationAfterAnApprovedIncidentFailsClosed(t *testing.T) {
 	s := newStream(t)
-	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:x", day(0), event.OperatorRunApprovedPayload{
-		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
-		ApprovedBy: "owner", ApprovedAt: day(0), Boost: event.BoostStateInForce{Latched: new(false)},
-		IncidentInForce: &event.IncidentInForce{
-			IncidentID: "engine-state:joint:0", State: event.EngineStateDegraded,
-			ScopeCashComponents: []string{event.ReconciliationComponentCash}, SaleAttempted: new(true),
-		},
-	})
+	s.approveIncident(0, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{event.ReconciliationComponentCash})
 	s.cashOnlyResult(1, "r")
 	a := stateAlert(t, s, "boost")
-	const want = "The account is Degraded on cash [total-cash] and any orders the incident in force named: it opens no new risk and refuses buys; the instruments of any orders the incident in force named are frozen"
+	const want = "The account is Degraded on cash [total-cash] and any orders the incident in force named: it opens no new risk and refuses buys; " +
+		"treat the instruments of any orders the incident in force named as frozen, except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16); " +
+		"sells of other instruments continue." + unknownOrdersNote
 	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
-		if !contains(body, want) || contains(body, "every sell continues") || contains(body, "Degraded on :") {
-			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues", name, body, want)
+		if !contains(body, want) || contains(body, "every sell continues") || contains(body, "Degraded on :") || contains(body, "are frozen") {
+			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues or that the gate freezes them", name, body, want)
 		}
+	}
+}
+
+// TestAnInstrumentResultAfterAnApprovedIncidentJoinsKnownAndUnknownScope:
+// a reconciliation that names an instrument and moves nothing widens the
+// carried incident's scope to the union (ADR 0019, amended 2026-09-24),
+// which keeps its unknown orders; the page names both parts of the state
+// and freezes the named instrument while saying to treat the unknown
+// orders' instruments as frozen too.
+func TestAnInstrumentResultAfterAnApprovedIncidentJoinsKnownAndUnknownScope(t *testing.T) {
+	s := newStream(t)
+	s.approveIncident(0, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{event.ReconciliationComponentCash})
+	s.mismatchAlone(1, "reconciliation:1")
+	a := stateAlert(t, s, "boost")
+	const want = "The account is Degraded on instruments [SPY] and cash [total-cash] and any orders the incident in force named: it opens no new risk and refuses buys; " +
+		"the named instruments are frozen; treat the instruments of any orders the incident in force named as frozen too, except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16); " +
+		"sells of other instruments continue." + unknownOrdersNote
+	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
+		if !contains(body, want) || contains(body, "every sell continues") {
+			t.Errorf("%s =\n%s\nwant it to contain\n%s", name, body, want)
+		}
+	}
+}
+
+// TestAPendingCashReadAfterAnApprovedIncidentNamesItsUnknownOrders: a
+// pending cash read moves no state (ADR 0019, amended 2026-10-21), so the
+// account stays in the carried incident's state, unknown orders included;
+// a carried Halted incident names no scope, so nothing is added to it.
+func TestAPendingCashReadAfterAnApprovedIncidentNamesItsUnknownOrders(t *testing.T) {
+	for _, c := range []struct {
+		state string
+		cash  []string
+		want  string
+	}{
+		{event.EngineStateDegraded, []string{event.ReconciliationComponentCash}, "the account stays Degraded on cash [total-cash] and any orders the incident in force named; buys"},
+		{event.EngineStateHalted, nil, "the account stays Halted; buys"},
+	} {
+		s := newStream(t)
+		s.approveIncident(0, "operator-run-approved:x", c.state, nil, c.cash)
+		s.pendingRead(1, "reconciliation:1", -1230, "")
+		got := reconciliationAlerts(t, s)
+		if len(got) != 1 {
+			t.Fatalf("%s: reconciliation alerts = %d", c.state, len(got))
+		}
+		for name, body := range map[string]string{"body": got[0].Body, "public body": got[0].PublicBody} {
+			if !contains(body, c.want) {
+				t.Errorf("%s %s =\n%s\nwant it to contain\n%s", c.state, name, body, c.want)
+			}
+		}
+	}
+}
+
+// TestAStateRecordAfterAnApprovedIncidentKeepsItsOrdersUnknown: the gate
+// restores an approved incident's instruments and cash only
+// (risklimit.Gate.RestoreIncidentState), and every state record it writes
+// restates its own scope (risklimit.Gate.consequence, degrade), so a record
+// of the same run carries the incident forward without its orders, never
+// with them proven none. Until the next approval, the page keeps failing
+// closed, whether the state comes from the record a reconciliation caused
+// or from an earlier record in force; an approval that carries no incident
+// starts the run clear, and the cash-only wording returns.
+func TestAStateRecordAfterAnApprovedIncidentKeepsItsOrdersUnknown(t *testing.T) {
+	s := newStream(t)
+	s.approveIncident(0, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{event.ReconciliationComponentCash})
+	s.cashOnlyResult(1, "r1")
+	s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "engine-state:r1", day(1), event.EngineStatePayload{
+		State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "reconciliation morning r1",
+		ScopeCashComponents: []string{event.ReconciliationComponentCash},
+	})
+	s.caused("r1")
+	s.cashOnlyResult(2, "r2")
+	got := reconciliationAlerts(t, s)
+	if len(got) != 2 {
+		t.Fatalf("reconciliation alerts = %d", len(got))
+	}
+	const want = "The account is Degraded on cash [total-cash] and any orders the incident in force named: it opens no new risk and refuses buys; treat the instruments of any orders the incident in force named as frozen"
+	for i, a := range got {
+		for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
+			if !contains(body, want) || !contains(body, unknownOrdersNote) || contains(body, "every sell continues") {
+				t.Errorf("page %d %s =\n%s\nwant it to contain\n%s", i, name, body, want)
+			}
+		}
+	}
+
+	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:y", day(3), event.OperatorRunApprovedPayload{
+		AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("1", 64),
+		ApprovedBy: "owner", ApprovedAt: day(3), Boost: event.BoostStateInForce{Latched: new(false)},
+	})
+	s.cashOnlyResult(4, "r3")
+	got = reconciliationAlerts(t, s)
+	if len(got) != 3 {
+		t.Fatalf("reconciliation alerts = %d", len(got))
+	}
+	const cashOnlyText = "The account is Degraded on cash [total-cash]: it opens no new risk and refuses every buy; every sell continues"
+	if !contains(got[2].Body, cashOnlyText) || contains(got[2].Body, "any orders the incident in force named") {
+		t.Errorf("after an approval with no incident =\n%s\nwant it to contain\n%s", got[2].Body, cashOnlyText)
 	}
 }
