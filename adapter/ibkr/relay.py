@@ -1279,9 +1279,11 @@ class Relay:
     that an order a fill or terminal report released is built and put to
     the sender's check first, so one whose session is over is retired as
     session over, never refused here: ADR 0026, release-dating note of
-    2026-12-11; one with a refusal already recorded for it and that input
-    is checked here first again, so it stays stopped until the owner
-    retires it), and
+    2026-12-11; one the limit check itself has already refused, for that
+    input, is checked here first again, so it stays stopped until the owner
+    retires it, and a later failure that is no refusal of the order never
+    replaces that refusal; a refusal record that cannot be read stops every
+    input and is never replaced or removed), and
     raises limits.LimitRefused (an UnsendableOrder) for one outside a hard
     limit: the relay then stops at that order as for any order IBKR can
     never accept (ADR 0026 point 3, "how the adapter's check is built";
@@ -1386,6 +1388,11 @@ class Relay:
                 self._pending.path))
 
     def _settle(self, envelope):
+        # A refusal record that cannot be read stops every input before
+        # anything is saved, sent or settled, so it is never replaced by a
+        # new refusal nor removed when the input is cleared (ADR 0026, note
+        # of 2026-12-12, item 4; fail closed, AGENTS.md).
+        self._pending.refusal()
         with self._step:
             self._require_held()
             self._pending.save(envelope)
@@ -1465,12 +1472,13 @@ class Relay:
             # docs/manual/operator.md, "Retiring an order the adapter can
             # never send"). Any other recorded refusal keeps the session
             # test first. The record is
-            # read before the refusal handler below, so one that cannot be
-            # read stops every start and is never replaced (fail closed,
-            # AGENTS.md). The limit check still runs before every mark, and
-            # the sender's check after it, the last before the hand-over.
+            # read strictly for every order of every input, before the
+            # refusal handler below, so one that cannot be read stops every
+            # start and is never replaced (fail closed, AGENTS.md). The
+            # limit check still runs before every mark, and the sender's
+            # check after it, the last before the hand-over.
             reported = _reported_order(envelope) is not None
-            limit_refused = reported and _limit_refusal_recorded(self._pending, cid, envelope.get("id"))
+            limit_refused = _limit_refusal_recorded(self._pending, cid, envelope.get("id"))
             try:
                 request = None
                 if reported and not limit_refused:
@@ -1493,6 +1501,14 @@ class Relay:
                 # Recorded so the owner can settle this order, and only this
                 # one: one IBKR can never accept is the owner's to retire.
                 unsendable = isinstance(err, UnsendableOrder)
+                if limit_refused and not unsendable:
+                    # The limit check's refusal of this order stays the
+                    # record: a failure that is no refusal of the order (a
+                    # configuration the check cannot use, an engine log it
+                    # cannot read) never replaces it, so the next start still
+                    # runs that check first (ADR 0026, note of 2026-12-12,
+                    # item 4; fail closed, AGENTS.md).
+                    raise
                 with self._step:
                     self._require_held()
                     self._pending.record_refusal(envelope.get("id"), cid, str(err),

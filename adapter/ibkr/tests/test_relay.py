@@ -625,6 +625,80 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(self.sent, [])
                 self.assertEqual(self.pending.decisions(), [])
 
+    def test_a_malformed_refusal_record_stops_every_input_and_is_never_replaced_or_removed(self):
+        # ADR 0026, note of 2026-12-12, item 4 (fail closed, AGENTS.md): a
+        # refusal record the adapter cannot read stops every start, whatever
+        # the input. A session close whose order the limit check refuses
+        # never replaces it; one whose order would pass is never sent, so
+        # settling the input never removes it; one that releases nothing
+        # never removes it either.
+        from limits import LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("price-band", "reference price outside the band")
+
+        def passes(order, releases, trigger):
+            pass
+
+        malformed = '{"client_order_id": "tw-1"}'
+        for name, releases, check in (("refused", [released("tw-1")], refuse),
+                                      ("passes", [released("tw-1")], passes),
+                                      ("releases nothing", [], passes)):
+            with self.subTest(case=name):
+                self.sent.clear()
+                self.pending.clear()
+                Path(self.pending.refused_path).write_text(malformed, encoding="utf-8")
+                relay = self.relay(Restarts({}, {"session:0": releases}), limit_check=check)
+                try:
+                    with self.assertRaises(HandoverRecordInvalid):
+                        relay.exchange(envelope(0))
+                finally:
+                    relay.close()
+                self.assertEqual(Path(self.pending.refused_path).read_text(encoding="utf-8"), malformed)
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.pending.handovers(), {})
+
+    def test_a_limit_refusal_survives_a_restart_whose_check_cannot_use_the_configuration(self):
+        # ADR 0026, note of 2026-12-12, item 4: an order the limit check
+        # refused keeps the order of checks it was refused under. A restart
+        # whose check fails for another cause (a configuration it cannot
+        # use: the file at fault, never the order) stops without rewriting
+        # that refusal, so a later restart after the session still stops at
+        # the order with the limit named, never retiring it session over.
+        from limits import ConfigurationUnusable, LimitRefused
+
+        def refuse(order, releases, trigger):
+            raise LimitRefused("price-band", "reference price outside the band")
+
+        def unusable(order, releases, trigger):
+            raise ConfigurationUnusable("the hash differs")
+
+        connect = Restarts({}, {"session:0": [released("tw-1")]})
+        cancel = self.receipt("2026-11-24T15:00:00Z")
+        relay = self.report_relay(connect, date(2026, 11, 24), datetime(2026, 11, 24, 15, 0, 2, tzinfo=timezone.utc),
+                                  limit_check=refuse)
+        with self.assertRaises(OrderUnsendable):
+            relay.exchange(cancel)
+        relay.close()
+        recorded = self.pending.refusal()
+        after_close = datetime(2026, 11, 24, 21, 5, 1, tzinfo=timezone.utc)
+        relay = self.report_relay(connect, date(2026, 11, 24), after_close, limit_check=unusable)
+        try:
+            with self.assertRaises(ConfigurationUnusable):
+                relay.exchange(cancel)
+        finally:
+            relay.close()
+        self.assertEqual(self.pending.refusal(), recorded)
+        relay = self.report_relay(connect, date(2026, 11, 24), after_close, limit_check=refuse)
+        try:
+            with self.assertRaises(OrderUnsendable):
+                relay.exchange(cancel)
+        finally:
+            relay.close()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pending.decisions(), [])
+        self.assertIn("adapter-limit:price-band", self.pending.refusal()["reason"])
+
     def test_buys_a_sell_released_on_a_day_with_no_session_releases_work_its_next_session(self):
         # A DAY order released for a day with no NYSE session (a holiday, a
         # weekend) works the next session, so a report on it dates its
