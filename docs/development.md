@@ -179,7 +179,7 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 
 ## Local checks
 
-Run the same checks used by CI:
+Run the checks CI runs (CI runs one of them on a longer fixture; see below):
 
 ```sh
 make check
@@ -187,7 +187,12 @@ make check
 
 `make check` runs its checks (`make check-run`) under a temporary folder of
 its own, `/tmp/ti.XXXXXX`, set as `TMPDIR` and removed when they end, pass or
-fail (`scripts/isolated-tmp/run.sh`). Runs started at once in several
+fail (`scripts/isolated-tmp/run.sh`). A TERM, HUP or INT sent to the wrapper
+is passed on to the checks it started (INT as TERM, since a command the
+wrapper starts in the background ignores INT), and the folder is removed only
+after they have ended; a folder that cannot be removed is reported on stderr
+and the run keeps the checks' own exit status. A KILL to the wrapper cannot
+be caught and leaves its folder behind. Runs started at once in several
 worktrees on one machine therefore share no temporary file or lock file: a
 test's Flex ledger, for one, takes the token lock on its folder's parent,
 which a ledger straight inside a shared temporary folder would make that
@@ -197,11 +202,19 @@ a folder under the worktree is too long. A test keeps its own files and
 locks inside its own temporary folder, and starts no listener on a fixed
 port.
 
-Locally the momentum memory-budget test runs its fourteen-month fixture;
-CI's `make check` sets `TI_MOMENTUM_MEMORY_FULL=1` for the two-year one
-(`TI_MOMENTUM_MEMORY_FULL=1 make check` does the same locally). Those tests
-are single-threaded Python traced by `tracemalloc`, so they slow in
-proportion to the other runs sharing the machine's cores.
+One check differs between a local run and CI. Locally the momentum
+memory-budget test (`adapter/marketdata/tests/test_memory.py`) runs its
+fourteen-month fixture; only CI's amd64 `make check` sets
+`TI_MOMENTUM_MEMORY_FULL=1` for the two-year one
+(`TI_MOMENTUM_MEMORY_FULL=1 make check` does the same locally). The fixture's
+19 MiB ceiling is calibrated on the two-year peak, so the shorter local run
+has more slack under it: a regression whose memory grows with the length of
+the history can pass a local `make check` and fail only in that CI job. Run
+`TI_MOMENTUM_MEMORY_FULL=1 make check` before a change to how market data is
+read or held. The two-year run is CI-only because those tests are
+single-threaded Python traced by `tracemalloc`, so they slow in proportion
+to the other runs sharing the machine's cores; under several concurrent runs
+the two-year fixture took over 100 seconds a test.
 
 To run a Turtle backtest and verify the journal it writes, see `docs/running-a-backtest.md` (retired with Turtle, ADR 0029).
 
@@ -350,9 +363,17 @@ session):
   `sudo -l` whether the gate's fixed rule allows exactly
   `pkill -KILL -U <that UID>`, runs it, and fails while `ps` still shows a
   live process of that UID's; a failure makes the gate unavailable, never
-  a passed check. No other source names `kill`, `pkill` or `killall` as a
-  command, and none passes `-1` beside one.
-- A test never reaches either for real, and signals nothing itself (it
+  a passed check.
+- `scripts/isolated-tmp/run.sh`, which runs `make check`'s checks, passes a
+  TERM, HUP or INT it receives to the one command it started, by that
+  command's exact pid (`kill -TERM "$child"`, refusing a pid of 1 or below),
+  and to nothing else. Its test signals only the wrapper it started itself,
+  by its exact pid, with a `sleep` as the command, and asks `ps` whether
+  that `sleep` still runs.
+- No other source names `kill`, `pkill` or `killall` as a command, and none
+  passes `-1` beside one.
+- A test never reaches either for real, and, apart from that one wrapper
+  test, signals nothing itself (it
   asks `ps` whether a process it started still runs): a stand-in `sudo` or
   `sandbox-exec` refuses (exit 97) any command line naming `kill`, `pkill`
   or `killall` anywhere in any argument, a `sh -c` payload included; a gate

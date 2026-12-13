@@ -1,15 +1,32 @@
 #!/usr/bin/env bash
 # Tests of run.sh: a command run under a temporary folder of its own, short,
-# private to that run, and removed after it whatever its exit status
-# (docs/development.md, "Local checks").
+# private to that run, and removed after it whatever its exit status, a
+# signalled run included (docs/development.md, "Local checks").
+#
+# The signalled-run case signals one process only: the wrapper this script
+# started, by its exact pid (docs/development.md, "Ending processes"). Every
+# other check asks ps whether a process still runs and signals nothing.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 run="$here/run.sh"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Waits up to ten seconds for a file to exist.
+wait_for() {
+  n=0
+  while test ! -s "$1"; do
+    n=$((n + 1))
+    test "$n" -le 100 || fail "timed out waiting for $1"
+    sleep 0.1
+  done
+}
+
+# True while the process with this pid runs; asks ps, sends no signal.
+running() { ps -p "$1" >/dev/null 2>&1; }
 
 # The command sees a TMPDIR of its own: an existing folder under /tmp, not
 # the caller's, short enough for a Unix socket path inside it.
@@ -24,9 +41,19 @@ test "${#seen}" -le 20 || fail "the command's TMPDIR $seen is longer than 20 byt
 # It is removed once the command ends.
 test ! -e "$seen" || fail "the command's TMPDIR $seen was left behind"
 
-# Two runs never share one.
-"$run" sh -c 'echo "$TMPDIR" >"$0"' "$work/second"
-test "$(cat "$work/second")" != "$seen" || fail "two runs shared the TMPDIR $seen"
+# Two runs at once never share one: each records its folder and waits for
+# the go-ahead, so both folders are compared while both runs are live.
+"$run" sh -c 'echo "$TMPDIR" >"$0"; while test ! -e "$0.go"; do sleep 0.1; done' "$work/one" &
+one=$!
+"$run" sh -c 'echo "$TMPDIR" >"$0"; while test ! -e "$0.go"; do sleep 0.1; done' "$work/two" &
+two=$!
+wait_for "$work/one"
+wait_for "$work/two"
+test "$(cat "$work/one")" != "$(cat "$work/two")" || fail "two concurrent runs shared the TMPDIR $(cat "$work/one")"
+test -d "$(cat "$work/one")" && test -d "$(cat "$work/two")" || fail "a concurrent run's TMPDIR was gone while it ran"
+touch "$work/one.go" "$work/two.go"
+wait "$one" || fail "the first concurrent run failed"
+wait "$two" || fail "the second concurrent run failed"
 
 # The command's exit status is the wrapper's, and a failed run's folder is
 # removed too.
@@ -37,8 +64,49 @@ set -e
 test "$status" -eq 3 || fail "run.sh exited $status, not the command's 3"
 test ! -e "$(cat "$work/failed")" || fail "a failed run's TMPDIR was left behind"
 
-# With no command it refuses, creating nothing.
-if "$run" 2>"$work/err"; then fail "run.sh with no command succeeded"; fi
+# A folder that cannot be removed does not replace the command's status:
+# the wrapper still exits with it and says on stderr what it left. The
+# command leaves a file in a read-only subfolder, which rm cannot remove.
+for want in 0 3; do
+  set +e
+  "$run" sh -c 'echo "$TMPDIR" >"$0"; mkdir "$TMPDIR/ro"; touch "$TMPDIR/ro/f"; chmod 555 "$TMPDIR/ro"; exit "$1"' \
+    "$work/stuck$want" "$want" 2>"$work/stuck$want.err"
+  status=$?
+  set -e
+  stuck=$(cat "$work/stuck$want")
+  chmod -R u+w "$stuck" && rm -rf -- "$stuck"
+  test "$status" -eq "$want" || fail "a failed removal turned the command's status $want into $status"
+  grep -q "could not remove" "$work/stuck$want.err" || fail "a failed removal printed no warning"
+done
+
+# A signal to the wrapper (TERM or HUP, as a supervisor, a timeout or a
+# closed session sends it) is passed to the command, which ends first; the
+# wrapper then removes the folder and exits with the command's status. The
+# command is a sleep this script started through the wrapper (exec keeps
+# its pid the one written to the file).
+for sig in TERM HUP; do
+  "$run" sh -c 'echo "$TMPDIR" >"$0"; echo $$ >"$0.pid"; exec sleep 30' "$work/sig$sig" &
+  wrapper=$!
+  wait_for "$work/sig$sig.pid"
+  child=$(cat "$work/sig$sig.pid")
+  test "$wrapper" -gt 1 || fail "refusing to signal pid $wrapper"
+  kill -"$sig" "$wrapper"
+  set +e
+  wait "$wrapper"
+  status=$?
+  set -e
+  if running "$child"; then fail "the command $child kept running after SIG$sig to the wrapper"; fi
+  test ! -e "$(cat "$work/sig$sig")" || fail "a SIG$sig run's TMPDIR was left behind"
+  test "$status" -gt 128 || fail "a SIG$sig run exited $status, not a signal's status"
+done
+
+# With no command it refuses and makes no folder: a stand-in mktemp, first
+# on the PATH, records any call.
+mkdir "$work/bin"
+printf '#!/bin/sh\ntouch "%s/mktemp-called"\nexit 1\n' "$work" >"$work/bin/mktemp"
+chmod +x "$work/bin/mktemp"
+if PATH="$work/bin:$PATH" "$run" 2>"$work/err"; then fail "run.sh with no command succeeded"; fi
 grep -q "usage" "$work/err" || fail "run.sh with no command did not print its usage"
+test ! -e "$work/mktemp-called" || fail "run.sh with no command made a folder"
 
 echo "PASS: isolated-tmp"
