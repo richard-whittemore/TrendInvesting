@@ -287,7 +287,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			// An approval with no incident in force starts the run clear.
 			inForce = nil
 			if in := p.IncidentInForce; in != nil {
-				inForce = &gateState{in.State, in.ScopeInstrumentIDs, in.ScopeCashComponents}
+				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, cash: in.ScopeCashComponents}
 			}
 		case event.ReconciliationResultEventType:
 			var p event.ReconciliationResultPayload
@@ -409,7 +409,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if err := read(e, engineStateVersions, &p); err != nil {
 				return nil, err
 			}
-			inForce = &gateState{p.State, p.ScopeInstrumentIDs, p.ScopeCashComponents}
+			inForce = &gateState{p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents}
 			key := engineStateKey(p)
 			if key == lastState {
 				continue
@@ -478,10 +478,14 @@ func acknowledgeLine(key string) string {
 }
 
 // gateState is the account's engine state as the gate holds it: Degraded or
-// Halted, and a Degraded state's whole scope.
+// Halted, and a Degraded state's whole scope. orders are the orders the
+// scope names; each freezes its instrument (ADR 0019, amended 2026-09-24,
+// "An affected order freezes its instrument"), so a state naming one is
+// never cash-only.
 type gateState struct {
 	state       string
 	instruments []string
+	orders      []string
 	cash        []string
 }
 
@@ -494,9 +498,9 @@ func (g *gateState) with(p event.ReconciliationResultPayload) gateState {
 	case p.Action == event.ReconciliationActionHalt || g != nil && g.state == event.EngineStateHalted:
 		return gateState{state: event.EngineStateHalted}
 	case g == nil:
-		return gateState{event.EngineStateDegraded, p.ScopeInstrumentIDs, p.ScopeCashComponents}
+		return gateState{state: event.EngineStateDegraded, instruments: p.ScopeInstrumentIDs, cash: p.ScopeCashComponents}
 	}
-	return gateState{event.EngineStateDegraded, sortedUnion(g.instruments, p.ScopeInstrumentIDs), sortedUnion(g.cash, p.ScopeCashComponents)}
+	return gateState{event.EngineStateDegraded, sortedUnion(g.instruments, p.ScopeInstrumentIDs), g.orders, sortedUnion(g.cash, p.ScopeCashComponents)}
 }
 
 func sortedUnion(a, b []string) []string {
@@ -517,7 +521,7 @@ func causedStates(envelopes []event.Envelope) (map[string]gateState, error) {
 		if err := read(e, engineStateVersions, &p); err != nil {
 			return nil, err
 		}
-		out[e.CausationID] = gateState{p.State, p.ScopeInstrumentIDs, p.ScopeCashComponents}
+		out[e.CausationID] = gateState{p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents}
 	}
 	return out, nil
 }
@@ -537,8 +541,14 @@ func reconciliationAlert(account string, boost bool, e event.Envelope, p event.R
 	key := "reconciliation:" + e.ID + "@" + account
 	when := e.EventTime.UTC().Format(time.RFC3339)
 	effect := "The account is " + after.name() + ": it opens no new risk and refuses every buy; every sell continues, sized from IBKR's latest holding."
-	if len(after.instruments) > 0 {
-		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; the named instruments are frozen" + degradedSale(boost, "; ") + "sells of other instruments continue."
+	// Cash-only wording only when the scope names no instrument and no order
+	// (ADR 0019, amended 2026-09-24); otherwise it fails closed to frozen.
+	if len(after.instruments)+len(after.orders) > 0 {
+		named := "the named instruments are"
+		if len(after.orders) > 0 {
+			named = "the named instruments and the named orders' instruments are"
+		}
+		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; " + named + " frozen" + degradedSale(boost, "; ") + "sells of other instruments continue."
 	}
 	doubt := fmt.Sprintf("an unexplained difference in [%s]", strings.Join(slicesConcat(p.ScopeInstrumentIDs, p.ScopeCashComponents), ","))
 	publicDoubt := doubt
@@ -614,6 +624,9 @@ func (g gateState) name() string {
 		var parts []string
 		if len(g.instruments) > 0 {
 			parts = append(parts, "instruments ["+strings.Join(g.instruments, ",")+"]")
+		}
+		if len(g.orders) > 0 {
+			parts = append(parts, "orders ["+strings.Join(g.orders, ",")+"]")
 		}
 		if len(g.cash) > 0 {
 			parts = append(parts, "cash ["+strings.Join(g.cash, ",")+"]")

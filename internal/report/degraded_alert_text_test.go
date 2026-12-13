@@ -152,12 +152,77 @@ func TestAnIRAReconciliationPageNamesNoSaleBackTo98(t *testing.T) {
 // TestABoostReconciliationPageNamesTheSaleOnlyForBoostsInstrument: the joint
 // account Degraded on an instrument keeps the one sale back toward 98% on
 // the instrument Boost holds (ADR 0026, point 4, "Degraded"; ADR 0019,
-// amended 2026-10-16), and Halted keeps it too (amended 2026-10-15).
+// amended 2026-10-16). Halted keeps it too (amended 2026-10-15), which
+// TestABoostHaltedPageKeepsTheSaleBackTo98 pins.
 func TestABoostReconciliationPageNamesTheSaleOnlyForBoostsInstrument(t *testing.T) {
 	s := newStream(t)
 	s.mismatch(1, "reconciliation:1")
 	a := stateAlert(t, s, "boost")
 	if want := "the named instruments are frozen, except, on the instrument Boost holds, the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-16); sells of other instruments continue."; !contains(a.Body, want) {
 		t.Errorf("boost degraded reconciliation body =\n%s\nwant it to contain\n%s", a.Body, want)
+	}
+}
+
+// TestABoostHaltedPageKeepsTheSaleBackTo98: the joint account Halted keeps
+// the one sale back toward 98% when Boost's exit fires or the margin alarm is
+// urgent (ADR 0019, amended 2026-10-15; ADR 0026, point 4, "Halted"), so both
+// the page a reconciliation sends and the engine-state page name it, as ADR
+// 0019's "Every alert states" list requires of what the system still does.
+func TestABoostHaltedPageKeepsTheSaleBackTo98(t *testing.T) {
+	r := newStream(t)
+	r.add(event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:r", day(1), event.ReconciliationResultPayload{
+		AccountID: "joint", ReconciliationID: "morning:r", InputID: "r", Classification: event.ReconciliationUnverifiable, Action: event.ReconciliationActionHalt,
+		Components: []event.ReconciliationComponent{}, Unverifiable: []string{"the broker's positions could not be read"}, Detail: "unverifiable",
+	})
+	r.caused("r")
+	const reconciliationWant = "The account is Halted: no order is released, except the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent (ADR 0019 amendment, 2026-10-15)."
+	a := stateAlert(t, r, "boost")
+	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
+		if !contains(body, reconciliationWant) {
+			t.Errorf("boost halted reconciliation %s =\n%s\nwant it to contain\n%s", name, body, reconciliationWant)
+		}
+	}
+
+	h := newStream(t)
+	h.engineState(0, event.EngineStateHalted, event.EngineStateReasonRiskLimitBreached)
+	const stateWant = "It places no new orders; the one sale back toward 98% when Boost's exit fires or the margin alarm is urgent is the only exception (ADR 0019 amendment, 2026-10-15)."
+	if a := stateAlert(t, h, "boost"); !contains(a.Body, stateWant) {
+		t.Errorf("boost halted engine-state body =\n%s\nwant it to contain\n%s", a.Body, stateWant)
+	}
+}
+
+// TestACashOnlyReconciliationOverAnOrderScopeKeepsTheOrdersInstrumentFrozen:
+// an affected order freezes its instrument (ADR 0019, amended 2026-09-24,
+// "An affected order freezes its instrument"), so when a state naming an
+// order is in force and a cash-only reconciliation moves nothing, the page
+// names the order in the state and keeps its instrument frozen; it never
+// says every sell continues.
+func TestACashOnlyReconciliationOverAnOrderScopeKeepsTheOrdersInstrumentFrozen(t *testing.T) {
+	s := newStream(t)
+	s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "state:0", day(0), event.EngineStatePayload{
+		State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "figures",
+		ScopeOrderIDs: []string{"order-1"}})
+	s.add(event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:r", day(1), event.ReconciliationResultPayload{
+		AccountID: "joint", ReconciliationID: "morning:r", InputID: "r", AnchorID: "snapshot:0",
+		Classification: event.ReconciliationUnexplained, Action: event.ReconciliationActionDegrade, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{
+			{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 100000, Observed: 98770, Residual: -1230, Explanations: []string{}},
+		},
+		ScopeCashComponents: []string{event.ReconciliationComponentCash},
+		Detail:              "unexplained: total cash",
+	})
+	s.caused("r")
+	got, err := report.Alerts(s.out, "boost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[1].Kind != report.KindReconciliation {
+		t.Fatalf("kinds = %v", kinds(got))
+	}
+	const want = "The account is Degraded on orders [order-1] and cash [total-cash]: it opens no new risk and refuses buys; the named instruments and the named orders' instruments are frozen"
+	for name, body := range map[string]string{"body": got[1].Body, "public body": got[1].PublicBody} {
+		if !contains(body, want) || contains(body, "every sell continues") {
+			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues", name, body, want)
+		}
 	}
 }
