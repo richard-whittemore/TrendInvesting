@@ -12,6 +12,7 @@ script=$repo/deploy/release.sh
 wf=$repo/.github/workflows/release.yml
 build=$repo/deploy/build-engine.sh
 provision=$repo/deploy/provision.sh
+inside=$repo/deploy/rehearsal/inside.sh
 
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
@@ -61,6 +62,16 @@ expect "deploy/build-engine.sh builds the listed programs" "$(printf '%s\n' "$na
 # The provisioner takes the release-managed programs from the same list.
 grep -Fq 'release.sh" --programs' "$provision" || fail "provision.sh does not read ti-release's program list"
 if grep -Fq 'release_programs="ti-engine' "$provision"; then fail "provision.sh carries its own copy of the release program list"; fi
+
+# The rehearsal's fake release is built from the same list, so a program added
+# to it cannot leave ti-release fetching a file the fake release lacks: inside.sh
+# reads the list and names no program where it builds it.
+section=$(sed -n '/^rel=\/root\/fake-release$/,/^ctl_stub=/p' "$inside")
+test -n "$section" || fail "deploy/rehearsal/inside.sh has no fake-release section"
+grep -Fq 'release.sh --programs' <<<"$section" || fail "the rehearsal's fake release is not built from ti-release's program list"
+for p in $names; do
+  if grep -Eq "(^|[^A-Za-z0-9_.-])$p([^A-Za-z0-9_-]|$)" <<<"$section"; then fail "the rehearsal's fake-release build names $p itself instead of reading the list"; fi
+done
 
 if test "$failures" -gt 0; then
   echo "test-release-programs: $failures failure(s)" >&2
