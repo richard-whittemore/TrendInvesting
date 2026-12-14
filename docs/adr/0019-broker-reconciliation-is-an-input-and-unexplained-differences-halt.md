@@ -1729,3 +1729,31 @@ times in a row ... stops for a person" sentence of the 2026-10-18 amendment
 for the case of no order due only, and ADR 0025's amendment of the same date
 is superseded to the same extent. The earlier text is not edited, so the
 evidence stays.
+
+**Clarifications (2026-12-14, supervisor, within the ratified policy).** These
+explain the ratified text above; they do not change it.
+
+1. **Order due.** An order is due when the adapter holds a released decision
+   it has not sent, or when IBKR's open-order read shows a working order for
+   the account, or when either of these is unknown or cannot be read. In any
+   of these cases the 2026-10-18 rule applies: the read is tried at most
+   three times in a row, then the adapter stops for a person.
+2. **A waiting delivery is not an order due.** A delivery (market data or
+   inputs waiting for the engine) is not an order, and it already waits for
+   a complete, reconciled read under the fail-closed rule, so the adapter
+   keeps retrying and pages at once. If the delivery would release an order,
+   the next reading is judged again under item 1.
+3. **Episode.** An episode starts at the first incomplete start-up or
+   reconnect read and ends at a complete, reconciled read. Its start time and
+   whether it has paged are kept on disk, so they survive reconnects and
+   adapter restarts. The adapter pages at most once per episode.
+4. **Restore deadline and healer.** The 2026-10-31 (restore deadline) and
+   2026-11-01 (bounded Gateway healer) amendments of [ADR 0025](0025-live-brokerage-is-an-ibkr-adapter-not-lean.md) apply unchanged
+   during the wait. A connectivity loss (1100/2110) not restored by its
+   deadline closes the adapter with exit 3; the healer then restarts the
+   Gateway and starts that failed adapter again, under its bounds. The
+   restarted adapter resumes the same episode. The healer acts only on a
+   failed adapter, so a Gateway that stays connected but never gives
+   positions or cash is not restarted automatically; the page is the remedy.
+5. Not yet built; until it is installed, the adapter stops after three tries
+   as the 2026-10-18 amendment says.
