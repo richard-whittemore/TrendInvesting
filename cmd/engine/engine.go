@@ -1,10 +1,10 @@
 // Command engine is the Go decision engine ADR 0014 puts behind a
-// Unix-domain socket: it composes strategy.NewReducer, journal.Recorder and
-// transport.Listen exactly as cmd/backtest composes the reducer, the fill
-// simulator and journal.Recorder over a bar fixture (backtest.go's own doc
-// comment: "The composition, in order..."), wired to a socket instead of a
-// file. It is composition only and contains no rules
-// (cmd-is-composition-only, .golangci.yml; AGENTS.md rule 7).
+// Unix-domain socket: it composes the live strategy its configuration's
+// strategy_id names in the registry (liveStrategies, compose.go; ADR 0029,
+// point 2), journal.Recorder and transport.Listen. Only -mode backtest also
+// composes the retired Turtle reducer, for a configuration naming no live
+// strategy (ADR 0029, point 4). It is composition only and contains no
+// rules (cmd-is-composition-only, .golangci.yml; AGENTS.md rule 7).
 //
 //	engine -socket <path> -config <configuration.json> -out <journal.jsonl> -as-of <RFC3339> [-mode backtest|dry-run|paper|live] [-log <durable.log> [-resume <previous.log>]] [-approval <approval.json>] [-operator <inbox>] [-cash-ledger <cash-movements.jsonl>]
 //	engine shadow-replay [-expected <declarations.json>] [-repo <candidate tree>] <durable log or folder>...

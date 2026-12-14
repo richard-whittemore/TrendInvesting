@@ -435,10 +435,25 @@ A new strategy is three things:
    `momentum/` do, and decides through that package's handler, so the order
    planner, the risk gate and reconciliation apply to it unchanged
    (ADR 0026).
-2. **One registry entry.** Its id and its compose function in
-   `liveStrategies`. The registry test
-   (`TestTheRegistryListsExactlyTheLiveStrategies`) lists the live ids, so it
-   changes in the same pull request.
+2. **One registry entry.** Its id and its three composition fields in
+   `liveStrategies`: `compose`, which composes it from a configuration file
+   with its load-time defaults applied; `configurationType`, the event type
+   of the configuration input that opens its log; and `composeRecorded`,
+   which composes it from the configuration payload a durable log recorded,
+   with **no** load-time default, so the shadow replay re-decides exactly
+   what was recorded (`docs/manual/shadow-replay.md`; ADR 0026, amendment of
+   2026-10-31). The shadow replay looks a log's recorded `strategy_id` up in
+   the same registry and refuses an id it does not hold. The registry test
+   (`TestTheRegistryListsExactlyTheLiveStrategies`) lists the live ids, and
+   `TestEveryRegistryStrategyCanBeShadowReplayed` needs a synthetic run of
+   each id in `shadowRecorders` (`cmd/engine/shadow_test.go`), and
+   `TestComposeRecordedAppliesNoLoadTimeDefault` a synthetic configuration
+   of each id in `recordedConfigurations`, leaving out a field its load-time
+   default fills, so all three change in the same pull request. That last
+   test checks target-weight configurations only (it decodes each with
+   `decodeTargetWeight` and checks the cash buffer is absent); a strategy
+   with another configuration type must extend its decode and its
+   absent-field check.
 3. **One configuration section.** Its parameters, under its own key in the
    configuration, validated for its id and refused for any other (as
    `TargetWeightConfigurationPayload.Validate` does for the `boost` and

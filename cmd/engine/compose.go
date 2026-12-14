@@ -46,8 +46,19 @@ type configurationKind struct {
 // strategy_id a configuration names, and how that strategy is composed from
 // the configuration's bytes (ADR 0029, point 2).
 type liveStrategy struct {
-	id      string
+	id string
+	// compose composes the strategy from a configuration file's bytes, its
+	// load-time defaults applied.
 	compose func(path string, raw []byte, build string, asOf time.Time) (composition, error)
+	// configurationType is the event type of the configuration input that
+	// opens the strategy's journal and durable log.
+	configurationType string
+	// composeRecorded composes the strategy from the configuration payload a
+	// durable log recorded, with no load-time default applied, so the shadow
+	// replay re-decides exactly what was recorded (ADR 0026, amendment of
+	// 2026-10-31: replay never applies the new-load default;
+	// docs/manual/shadow-replay.md).
+	composeRecorded func(path string, payload []byte, build string, asOf time.Time) (composition, error)
 }
 
 // liveStrategies is the one registry of the strategies the engine runs
@@ -57,8 +68,10 @@ type liveStrategy struct {
 // refused at start; there is no fallback strategy. docs/development.md,
 // "Adding a strategy", says what a new entry needs.
 var liveStrategies = []liveStrategy{
-	{id: event.TargetWeightStrategyBoost, compose: composeTargetWeight},
-	{id: event.TargetWeightStrategyMomentum, compose: composeTargetWeight},
+	{id: event.TargetWeightStrategyBoost, compose: composeTargetWeight,
+		configurationType: event.TargetWeightConfigurationEventType, composeRecorded: composeRecordedTargetWeight},
+	{id: event.TargetWeightStrategyMomentum, compose: composeTargetWeight,
+		configurationType: event.TargetWeightConfigurationEventType, composeRecorded: composeRecordedTargetWeight},
 }
 
 // liveStrategyIDs lists the registry's ids in registry order.
@@ -149,6 +162,17 @@ func composeTargetWeight(path string, raw []byte, build string, asOf time.Time) 
 	return composeTargetWeightConfiguration(path, cfg, build, asOf)
 }
 
+// composeRecordedTargetWeight composes a target-weight configuration read
+// back from a durable log, as recorded: no load-time default is applied
+// (ADR 0026, amendment of 2026-10-31).
+func composeRecordedTargetWeight(path string, payload []byte, build string, asOf time.Time) (composition, error) {
+	cfg, err := decodeTargetWeight(path, payload)
+	if err != nil {
+		return composition{}, err
+	}
+	return composeTargetWeightConfiguration(path, cfg, build, asOf)
+}
+
 // decodeTargetWeight decodes a target-weight configuration strictly: a
 // field this build does not know is refused, never ignored.
 func decodeTargetWeight(path string, raw []byte) (event.TargetWeightConfigurationPayload, error) {
@@ -165,7 +189,8 @@ func decodeTargetWeight(path string, raw []byte) (event.TargetWeightConfiguratio
 // decoded configuration: validated, then the handler, its run identity and
 // its configuration input. A configuration loaded from a file has had the
 // load-time defaults applied (composeTargetWeight); one read back from a
-// durable log keeps what it recorded (the shadow replay, shadow.go).
+// durable log keeps what it recorded (composeRecordedTargetWeight, the
+// shadow replay).
 func composeTargetWeightConfiguration(path string, cfg event.TargetWeightConfigurationPayload, build string, asOf time.Time) (composition, error) {
 	if err := cfg.Validate(); err != nil {
 		return composition{}, fmt.Errorf("engine: the configuration in %s is invalid: %w", path, err)
