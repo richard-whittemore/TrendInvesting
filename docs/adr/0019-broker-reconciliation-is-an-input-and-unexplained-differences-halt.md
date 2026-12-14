@@ -1741,11 +1741,13 @@ explain the ratified text above; they do not change it.
    the adapter sent an order that is not yet acknowledged or terminal; the
    adapter holds a released decision it has not sent; or the engine
    committed an input whose reply the adapter does not hold, since that reply
-   may carry a released order. Anything the adapter cannot tell counts as an
-   order due, including an open-order list not completed, its own sent
-   orders or held replies unreadable, or anything else it cannot read. In
-   any of these cases the 2026-10-18 rule applies: the read is tried at most
-   three times in a row, then the adapter stops for a person.
+   may carry a released order. Anything the adapter cannot tell about
+   whether such an order exists counts as an order due, including an
+   open-order list not completed, or its own sent orders or held replies
+   unreadable. Positions or cash missing from the account read do not by
+   themselves make an order due. In any of these cases the 2026-10-18 rule
+   applies: the read is tried at most three times in a row, then the adapter
+   stops for a person.
 2. **A waiting delivery is not an order due.** A delivery (market data or
    inputs waiting for the engine) is not an order, and it already waits for
    a complete, reconciled read under the fail-closed rule, so the adapter
