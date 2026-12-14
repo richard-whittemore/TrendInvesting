@@ -251,9 +251,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// approval and the reporter reads one log, so it cannot see that an
 	// earlier run's approval below that version carried the same incident
 	// without its orders; the manual has the owner check those orders by
-	// hand (docs/manual/reconciliation.md, "What can
-	// go wrong, and what the program does then"). The next approval sets it
-	// afresh.
+	// hand (docs/manual/reconciliation.md, "What can go wrong, and what the
+	// program does then"). It is set from the run's one approval.
 	ordersUnknown := false
 	// flagged holds each refusal reason the gate is proven to flag: a record
 	// of that reason earlier in the journal carried the flag.
@@ -500,11 +499,13 @@ func acknowledgeLine(key string) string {
 // scope names; while any is named every instrument is frozen, since the
 // gate cannot tell an order's instrument (orderFreeze; ADR 0019, amended
 // 2026-09-24, "An affected order freezes its instrument"; fail closed,
-// AGENTS.md), so a state naming one is never cash-only. ordersUnknown marks a Degraded state of a run whose
-// approval, recorded before event.OperatorRunApprovedOrderScopeVersion,
-// carried the incident in force with no order scope (event.IncidentInForce): its orders may be any, so it is never cash-only
-// either, and the gate was given none, so the text says to treat their
-// instruments as frozen rather than that the gate freezes them.
+// AGENTS.md), so a state naming one is never cash-only. ordersUnknown marks
+// a Degraded state of a run whose approval, recorded before
+// event.OperatorRunApprovedOrderScopeVersion, carried the incident in force
+// with no order scope (event.IncidentInForce): its orders may be any, so it
+// is never cash-only either, and the gate was given none, so the text says
+// to treat their instruments as frozen rather than that the gate freezes
+// them.
 type gateState struct {
 	state         string
 	instruments   []string
