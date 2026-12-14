@@ -97,7 +97,7 @@ var whatToDo = []struct {
 			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
 		}},
 	{"%s: sell of %s ended %s, %s shares still held",
-		"Either leave the shares (the next month-end decides afresh from IBKR's holdings) or sell them by hand now, as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil},
+		"Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (states and kill switch, \"Selling by hand safely\", step 1, with its guard), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil},
 	{"%s: state at reporter start: %s",
 		"Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with operator acknowledge and the key it gives (operator, \"Acknowledging an alert\").", nil},
 	{"%s: %s failed",

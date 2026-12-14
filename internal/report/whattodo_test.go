@@ -1,6 +1,7 @@
 package report
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -61,47 +62,133 @@ func TestTheMarginCushionPageGivesItsLevelsOwnInstruction(t *testing.T) {
 	}
 }
 
-// TestEverySellByHandPageCarriesTheGuardSteps: a page that tells the owner
-// to sell by hand says, before any hand sale, to stop the adapter, then the engine
-// (states-and-kill-switch.md, "Selling by hand safely", step 1), so a hand
-// sale cannot go out beside the program's; each reason has its own clause,
-// and an unknown reason keeps the guard and points to the manual.
+// TestEverySellByHandPageCarriesTheGuardSteps: every page of the table that
+// tells the owner to sell by hand says, before any hand sale, to stop the
+// adapter, then the engine (states-and-kill-switch.md, "Selling by hand
+// safely", step 1), so a hand sale cannot go out beside the program's; each
+// reason has its own clause, and an unknown reason keeps the guard and points
+// to the manual. The pages are found in the table, each keyed clause and an
+// unknown value rendered, so a page added later is held to the guard too.
 func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 	const guard = "stop the adapter, then the engine"
-	titles := []string{
-		"joint: sale back to 98% refused, sell by hand (SPY)",
-		"joint: sale back to 98% released, not sent (dry-run)",
-		"joint: sale back to 98% failed (canceled, SPY)",
-		"joint: sale of SPY withheld (stale-broker-snapshot)",
+	// notASale are the pages that say "by hand" without telling the owner to
+	// sell, each with why it carries no guard of its own.
+	notASale := map[string]string{
+		// "Run the check by hand" is the clock check, not an order.
+		"%s: the server's clock failed its check": "the clock check run by hand",
+		// It tells the owner to look in IBKR before placing anything, not to place or sell.
+		"%s: order %s not acknowledged": "a look before any hand order",
+		// The urgent level defers to the sale back to 98%'s own alerts, whose pages carry the guard.
+		"%s: margin cushion %s": "defers to the sale back to 98%'s own alert steps",
 	}
-	for _, reason := range []string{"broker-values-unreadable", "unknown-working-sell", "non-positive-broker-values", "synthetic"} {
-		title := "joint: sale of SPY withheld, sell by hand (" + reason + ")"
-		titles = append(titles, title)
-		got := WhatToDo(title)
-		if reason != "synthetic" && !strings.Contains(got, reason+": ") {
-			t.Errorf("%s: no clause of its own: %q", reason, got)
+	// citation is the manual section a guarded page cites, whose name says "by hand".
+	const citation = "\"Selling by hand safely\""
+	// conditional is a sale stated as a condition whose first step is the guard
+	// ("if ... you must sell by hand, first stop the adapter, then the engine").
+	conditional := regexp.MustCompile(`\bif [^.;()]*\bsell[^.;()]* by hand(?: now)?, first ` + guard)
+	seen := 0
+	for _, w := range whatToDo {
+		values := []string{"x"}
+		if w.by != nil {
+			values = []string{"synthetic"}
+			for v := range w.by {
+				values = append(values, v)
+			}
 		}
-		if reason == "synthetic" && !strings.Contains(got, whatToDoFallback) {
-			t.Errorf("an unknown reason does not point to the manual: %q", got)
+		for _, value := range values {
+			n, verbs := 0, 0
+			for _, v := range titleVerb.FindAllString(w.format, -1) {
+				if v != "%%" {
+					verbs++
+				}
+			}
+			title := titleVerb.ReplaceAllStringFunc(w.format, func(v string) string {
+				if v == "%%" {
+					return "%"
+				}
+				n++
+				if n == 1 {
+					return "joint"
+				}
+				if n == verbs {
+					return value
+				}
+				return "SPY"
+			})
+			if f := matchFormat(title); f != w.format {
+				t.Fatalf("%q (from %q) selects %q", title, w.format, f)
+			}
+			got := WhatToDo(title)
+			bare := strings.ReplaceAll(got, citation, "")
+			if !strings.Contains(bare, "by hand") && !strings.Contains(bare, "hand sale") {
+				continue
+			}
+			if _, ok := notASale[w.format]; ok {
+				continue
+			}
+			seen++
+			if w.by != nil && value == "synthetic" && !strings.Contains(got, whatToDoFallback) {
+				t.Errorf("%q: an unknown value does not point to the manual: %q", title, got)
+			}
+			if w.by != nil && value != "synthetic" && !strings.Contains(got, value+": ") {
+				t.Errorf("%q: no clause of its own: %q", title, got)
+			}
+			if !strings.Contains(got, guard) || strings.Contains(got, "the page gives") {
+				t.Errorf("%q: %q does not carry the guard steps itself", title, got)
+				continue
+			}
+			at := strings.Index(got, guard)
+			excused := conditional.FindAllStringIndex(got, -1)
+			for _, sale := range []string{"sell back to 98%", "by hand", "hand sale"} {
+				for from := 0; ; {
+					j := strings.Index(got[from:], sale)
+					if j < 0 {
+						break
+					}
+					i := from + j
+					from = i + len(sale)
+					if i >= at || inCitation(got, i, citation) || inSpan(excused, i) {
+						continue
+					}
+					if sale == "hand sale" && (strings.HasSuffix(got[:i], "before any ") || strings.HasSuffix(got[:i], "Before any ")) {
+						continue
+					}
+					t.Errorf("%q: %q puts the hand sale (%q at %d) before the guard steps", title, got, sale, i)
+				}
+			}
 		}
+	}
+	if seen < 6 {
+		t.Fatalf("only %d sell-by-hand pages found in the table: the test checks too little", seen)
 	}
 	if got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") {
 		t.Errorf("unknown-working-sell does not say CONTAINMENT REQUIRED: %q", got)
 	}
-	for _, title := range titles {
-		got := WhatToDo(title)
-		if !strings.Contains(got, guard) || strings.Contains(got, "the page gives") {
-			t.Errorf("%q: %q does not carry the guard steps itself", title, got)
-			continue
+}
+
+// inCitation reports whether the text at i lies inside an occurrence of the
+// cited section name.
+func inCitation(s string, i int, citation string) bool {
+	for from := 0; ; {
+		j := strings.Index(s[from:], citation)
+		if j < 0 {
+			return false
 		}
-		at := strings.Index(got, guard)
-		for _, sale := range []string{"sell back to 98%", "by hand"} {
-			// "if you must sell by hand, first stop ..." states a condition, not an instruction to sell.
-			if i := strings.Index(got, sale); i >= 0 && i < at && !strings.HasSuffix(got[:i], "you must sell ") {
-				t.Errorf("%q: %q puts the hand sale (%q) before the guard steps", title, got, sale)
-			}
+		if from+j <= i && i < from+j+len(citation) {
+			return true
+		}
+		from += j + len(citation)
+	}
+}
+
+// inSpan reports whether i lies inside one of the spans.
+func inSpan(spans [][]int, i int) bool {
+	for _, sp := range spans {
+		if sp[0] <= i && i < sp[1] {
+			return true
 		}
 	}
+	return false
 }
 
 // TestAnInstanceGatewaysTitleTakesItsInstancesInstruction: the reporter names
