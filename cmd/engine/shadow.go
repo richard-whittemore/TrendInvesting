@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -198,17 +199,21 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 		return report
 	}
 	first := recovery.Entries[0].Envelope
-	if recovery.Entries[0].Kind != journal.KindInput || first.Type != event.TargetWeightConfigurationEventType {
-		return fail("it does not open with a target-weight configuration input, so it is not a Boost or Momentum run this build can re-decide (ADR 0026; ADR 0029)")
+	if recovery.Entries[0].Kind != journal.KindInput || !isLiveConfigurationType(first.Type) {
+		return fail("it does not open with a live strategy's configuration input (%s), so it is not a run of %s this build can re-decide (ADR 0029, point 2)",
+			strings.Join(liveConfigurationTypes(), " or "), strings.Join(liveStrategyIDs(), " or "))
+	}
+	// The strategy is the registry entry the recorded strategy_id names, as
+	// at start (compose; ADR 0029, point 2): an id the registry does not
+	// hold is refused, with no fallback strategy.
+	recorded, err := recordedLiveStrategy(first)
+	if err != nil {
+		return fail("%v", err)
 	}
 	// The configuration is read back as recorded, with no load-time default
 	// applied: replay never applies the new-load default (ADR 0026,
 	// amendment of 2026-10-31).
-	cfg, err := decodeTargetWeight(path, first.Payload)
-	if err != nil {
-		return fail("%v", err)
-	}
-	comp, err := composeTargetWeightConfiguration(path, cfg, build, first.EventTime.UTC())
+	comp, err := recorded.composeRecorded(path, first.Payload, build, first.EventTime.UTC())
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -252,6 +257,53 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	run.Differences = append(configuration, run.Differences...)
 	report.Run = run
 	return report
+}
+
+// isLiveConfigurationType reports whether eventType is the configuration
+// input type of a strategy in the registry.
+func isLiveConfigurationType(eventType string) bool {
+	for _, s := range liveStrategies {
+		if s.configurationType == eventType {
+			return true
+		}
+	}
+	return false
+}
+
+// liveConfigurationTypes lists the registry's configuration input types,
+// each once, in registry order: the types a durable log may open with.
+func liveConfigurationTypes() []string {
+	var types []string
+	seen := map[string]bool{}
+	for _, s := range liveStrategies {
+		if !seen[s.configurationType] {
+			seen[s.configurationType] = true
+			types = append(types, s.configurationType)
+		}
+	}
+	return types
+}
+
+// recordedLiveStrategy is the registry entry the strategy_id of a recorded
+// configuration input names (ADR 0029, point 2). An id the registry does not
+// hold, or a configuration input of another strategy's type, is refused
+// (fail closed, AGENTS.md).
+func recordedLiveStrategy(configuration event.Envelope) (liveStrategy, error) {
+	var kind configurationKind
+	if err := json.Unmarshal(configuration.Payload, &kind); err != nil {
+		return liveStrategy{}, fmt.Errorf("its configuration input cannot be read: %w", err)
+	}
+	for _, s := range liveStrategies {
+		if s.id != kind.StrategyID {
+			continue
+		}
+		if s.configurationType != configuration.Type {
+			return liveStrategy{}, fmt.Errorf("its configuration names strategy_id %q, whose configuration input is %s, but it opens with %s", kind.StrategyID, s.configurationType, configuration.Type)
+		}
+		return s, nil
+	}
+	return liveStrategy{}, fmt.Errorf("its configuration's strategy_id %q is %w: this build re-decides only %s (ADR 0029, point 2)",
+		kind.StrategyID, errNotLiveStrategy, strings.Join(liveStrategyIDs(), " or "))
 }
 
 // readShadowLog reads a copied durable log under ADR 0027's recovery rule,

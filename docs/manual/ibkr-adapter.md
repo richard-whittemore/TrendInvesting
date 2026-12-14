@@ -531,7 +531,7 @@ stream no new file since <file>; caught up` once every file of the run is
 delivered, and the probe then says `probe: ok no new batch since start;
 caught up (...)`. A start still waiting for its reading (`ibkr broker
 snapshot waits ...`: the Flex proof, or between attempts) fails, naming
-that line, and so does one with no word either way. Two forms, as the runbook's I-8 states: with
+that line, and so does one with no word either way; so does a start whose batch is held for a later session's file (below). Two forms, as the runbook's I-8 states: with
 `--expect-batch` on the first day, after a data-job firing and on a
 month-end morning (the start must deliver a batch); without it after a plain
 restart or a binary install with no new file (the start must say it is
@@ -543,6 +543,51 @@ reports). After a month-end the second-to-last line names the latest decision in
 `withheld (<reason>: <detail>)`). For Boost, `--client-id 11
 --snapshot-version 3` against `ti-adapter-boost`'s journal and Boost's log
 (marks at version 2).
+
+**A batch held for a later session's file.** A batch whose last session is
+read only after the next NYSE session has closed too (the adapter, or a
+fresh run, started after that close while the file was still undelivered)
+cannot stand for either close: its reading is after the next open, and its
+read-time stamp, later than the next close, would leave the engine no
+snapshot as of that close, so it would withhold both sessions
+(`stale-account-snapshot`; [boost](boost.md), step 3). The adapter therefore
+holds the batch: it reads nothing for it and sends nothing, logs once
+`ibkr stream batch through session <day> held: read after session <next>
+closed, it could stand for neither close, so it waits for session <next>
+closes file and goes with it as one batch`, and the batch's outcome line
+says `outcome=waiting` with that reason (so the same-day probe fails such a
+start, naming it). When the next session's file arrives the two files go as
+one batch with one reading judged against the newest close, as a morning
+delivery does. A resumed run's start or reconnect reconciliation is not
+held and goes at once, as before (ADR 0025 point 5); a fresh run's first
+reading is the held batch's, so it reconciles then, and one that is not the
+book still halts. The hold is judged twice: on the adapter's clock before
+the read, and on the reading's own stamp (IBKR's time) after it, so a read
+begun just before the next close and stamped after it is held too, not
+stamped after that close; a batch held on the stamp is remembered (in
+memory; a restart decides afresh), so its later attempts hold without
+reading the account again and its `outcome=waiting` keeps naming the hold.
+The held session itself is not decided; only
+the later one is saved. The hold is bounded: it lasts until the next NYSE
+open after the session it waits for has closed (9:30 New York on the next
+NYSE day from the calendar, so after a weekend or a holiday, the next
+trading day's open), by when that session's file was due from the morning
+delivery. That open is judged on the adapter's clock, so a reading IBKR
+stamps just before it is not held again. If the file has not come by then,
+the hold is released: the adapter logs once `ibkr stream batch through session <day> released from
+its hold: session <next> closes file had not come by the next open
+(<time>), so the batch is read now; ...` (only when this process held it),
+and the batch is read as before the hold. A reading stamped at its read
+time is withheld by the engine (`stale-account-snapshot`) and the reporter
+pages urgently, `decision withheld` (runbook D15). While the batch is held, before that open, no page
+comes from the hold itself: for a resumed run each start and reconnect
+reconciliation (the Gateway's nightly restart included) still writes the
+engine's log, so the reporter's `<account>: no engine heartbeat` does not
+page, and for a fresh run the release comes before `-heartbeat-sessions`
+sessions have closed. A failed data job pages meanwhile as `<host>:
+ti-data.service failed`; a data job that writes no file without failing is
+seen in the adapter's log (the hold line, and the batch's
+`outcome=waiting`) until the release at the next open pages.
 
 ## What runs today, and what does not
 
