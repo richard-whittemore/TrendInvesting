@@ -23,14 +23,14 @@ fi
 
 if ! command -v "$bin" > /dev/null 2>&1; then
   echo "shellcheck.sh: shellcheck $pin is required and was not found." >&2
-  echo "Install the pinned version, not the latest: download the release for this platform from https://github.com/koalaman/shellcheck/releases/download/v$pin/, put it on PATH (or point TI_SHELLCHECK at it), and do not brew upgrade past the pin." >&2
+  echo "Install the pinned version, not the latest: download the release for this platform from https://github.com/koalaman/shellcheck/releases/tag/v$pin, put it on PATH (or point TI_SHELLCHECK at it), and do not brew upgrade past the pin." >&2
   exit 1
 fi
 
 found=$("$bin" --version | sed -n 's/^version: //p')
 if [ "$found" != "$pin" ]; then
   echo "shellcheck.sh: shellcheck $pin is required (the version CI pins); found ${found:-unknown}." >&2
-  echo "Install the pinned version, not the latest: download the release for this platform from https://github.com/koalaman/shellcheck/releases/download/v$pin/, put it on PATH (or point TI_SHELLCHECK at it), and do not brew upgrade past the pin." >&2
+  echo "Install the pinned version, not the latest: download the release for this platform from https://github.com/koalaman/shellcheck/releases/tag/v$pin, put it on PATH (or point TI_SHELLCHECK at it), and do not brew upgrade past the pin." >&2
   exit 1
 fi
 

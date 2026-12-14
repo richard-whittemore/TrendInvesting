@@ -83,7 +83,7 @@ grep -q SHELLCHECK_VERSION "$work/out" || fail "the missing-pin message does not
 # The install advice points at the pinned release, never a brew upgrade.
 rm -f "$work/out"
 if TI_SHELLCHECK="$work/absent" "$here/shellcheck.sh" "$work/good.sh" > "$work/out" 2>&1; then :; fi
-grep -q "releases/download/v$pin" "$work/out" || fail "the install advice does not link the pinned release"
+grep -q "releases/tag/v$pin" "$work/out" || fail "the install advice does not link the pinned release"
 if grep -q "brew install shellcheck\|brew upgrade shellcheck" "$work/out"; then
   fail "the install advice suggests an unpinned brew install"
 fi
