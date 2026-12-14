@@ -3,8 +3,9 @@
 # (`ti-release --programs`; docs/manual/server.md, "Installing a release"):
 # every program has exactly one install class (auto, weekend or engine), the
 # engine's class is engine and no other program's is, and the release
-# workflow, the build script and the provisioner all take their program list
-# from it, so none of them can carry a list of its own that drifts.
+# workflow, the build script, the provisioner and the rehearsal's fake
+# release all take their program list from it, so none of them can carry a
+# list of its own that drifts.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -65,13 +66,29 @@ if grep -Fq 'release_programs="ti-engine' "$provision"; then fail "provision.sh 
 
 # The rehearsal's fake release is built from the same list, so a program added
 # to it cannot leave ti-release fetching a file the fake release lacks: inside.sh
-# reads the list and names no program where it builds it.
-section=$(sed -n '/^rel=\/root\/fake-release$/,/^ctl_stub=/p' "$inside")
+# reads the list (comment lines ignored) and names no program where it builds
+# it, and its install and rollback verification loops walk the same list.
+code=$(grep -Ev '^[[:space:]]*#' "$inside")
+section=$(sed -n '/^rel=\/root\/fake-release$/,/^ctl_stub=/p' <<<"$code")
 test -n "$section" || fail "deploy/rehearsal/inside.sh has no fake-release section"
 grep -Fq 'release.sh --programs' <<<"$section" || fail "the rehearsal's fake release is not built from ti-release's program list"
 for p in $names; do
   if grep -Eq "(^|[^A-Za-z0-9_.-])$p([^A-Za-z0-9_-]|$)" <<<"$section"; then fail "the rehearsal's fake-release build names $p itself instead of reading the list"; fi
 done
+# The list is read by command substitution whose exit status is checked, so a
+# command that fails part-way is refused rather than a partial list accepted.
+read_line=$(grep -F 'release.sh --programs' <<<"$section" || true)
+if grep -Fq '<(' <<<"$read_line"; then fail "the rehearsal reads ti-release's program list through process substitution, which discards its exit status"; fi
+grep -Eq '\$\(' <<<"$read_line" || fail "the rehearsal does not read ti-release's program list by command substitution"
+grep -Eq '(\|\||\bif\b|\bthen\b)' <<<"$read_line" || fail "the rehearsal does not check the exit status of ti-release --programs"
+# Every loop from the build through the rollback verification walks the list.
+verify=$(sed -n '/^rel=\/root\/fake-release$/,/rollback did not open a maintenance window/p' <<<"$code")
+loops=$(grep -E '^[[:space:]]*for b in ' <<<"$verify" || true)
+test -n "$loops" || fail "the rehearsal's release loops were not found"
+while IFS= read -r l; do
+  test -z "$l" && continue
+  grep -Fq 'in "${release_programs[@]}"; do' <<<"$l" || fail "a rehearsal release loop does not walk the shared list: $l"
+done <<<"$loops"
 
 if test "$failures" -gt 0; then
   echo "test-release-programs: $failures failure(s)" >&2

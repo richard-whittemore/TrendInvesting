@@ -991,7 +991,10 @@ rel=/root/fake-release
 mkdir -p "$rel/v9.9.9"
 # The fake release carries every program ti-release reads from its one list, so
 # a program added there cannot leave ti-release fetching a file this lacks.
-mapfile -t release_programs < <(/root/deploy/release.sh --programs | awk '{ print $1 }')
+# The list is read by command substitution so its exit status is checked: a
+# command that fails part-way is refused, never a partial list accepted.
+release_list=$(/root/deploy/release.sh --programs) || fail "ti-release --programs failed"
+mapfile -t release_programs < <(printf '%s\n' "$release_list" | awk '{ print $1 }')
 test "${#release_programs[@]}" -gt 0 || fail "ti-release --programs printed no programs"
 for b in "${release_programs[@]}"; do
   { cat "/root/dist/$b"; printf 'rehearsal-release'; } >"$rel/v9.9.9/$b"
