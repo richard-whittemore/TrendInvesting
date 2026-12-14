@@ -342,3 +342,42 @@ leaves the live tree in a later change, and the research that produced
 Boost and Momentum ran on QuantConnect Cloud, not on this adapter. The
 consequence that places the live strategies "beside the Turtle reducer" now
 reads: behind the strategy interface of ADR 0029. The rest stands.
+
+## Amendment (proposed 2026-12-14, awaiting the owner's decision): an incomplete start-up or reconnect read waits and retries when no order is due
+
+**Status: proposed, not accepted.** Nothing in this amendment binds until
+the owner ratifies it; until then the sentences it would supersede stand as
+written. It is the counterpart of the same-dated proposed amendment in
+[ADR 0019](0019-broker-reconciliation-is-an-input-and-unexplained-differences-halt.md).
+
+To the amendment of 2026-10-18 (the adapter's stamping duty after the close),
+whose last bullet reads: "a read whose positions or cash IBKR does not give is
+tried at most three times in a row, then the adapter stops for a person."
+
+**Why.** The stop needs a person to restart the adapter, and the restart
+window in the server runbook (D15) can cost a whole session: the weekend
+outage of 2026-12-12 was such a case. The original concern was holding the
+day's stream "in silence" behind a read that does not complete. A page, below,
+answers it: the silence is no longer silent.
+
+**The change, for one case only.** When no order is due, a start-up or
+reconnect read whose positions or cash IBKR does not give no longer stops the
+adapter after three tries. The adapter:
+
+- keeps its link to IBKR and sends nothing while the read is incomplete;
+- reads again with a back-off of 1, 5 and 15 minutes, then every 30 minutes;
+- pages once through the existing alert path when the read has stayed
+  incomplete for 60 minutes, or at once when a delivery is waiting for it,
+  and not on every try.
+
+**What does not change.** The fail-closed rules: nothing reaches the engine,
+and no market data is sent, before a complete, reconciled read, and an
+unavailable balance is not zero (ADR 0019). When an order is due, the adapter
+behaves as the 2026-10-18 amendment says: the read is tried at most three
+times in a row, then the adapter stops for a person.
+
+**Effect on earlier text.** Once accepted, this supersedes the sentence "a
+read whose positions or cash IBKR does not give is tried at most three times
+in a row, then the adapter stops for a person" of the 2026-10-18 amendment,
+for the case of no order due only. The earlier text is not edited, so the
+evidence stays.
