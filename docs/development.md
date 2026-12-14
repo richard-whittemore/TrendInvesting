@@ -179,7 +179,7 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 
 ## Shell lint
 
-`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in `.github/workflows/ci.yml`, and the script reads it from there. It fails, with the install command, when shellcheck is missing or is any other version; it never skips. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, and that a missing or different version fails naming the pin.
+`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in `.github/workflows/ci.yml`, and the script reads it from there. The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated.
 
 ## Local checks
 

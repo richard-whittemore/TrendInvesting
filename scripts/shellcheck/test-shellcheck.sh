@@ -49,4 +49,43 @@ fi
 grep -q "$pin" "$work/out" || fail "the version-mismatch message does not name $pin"
 grep -q "0.0.1" "$work/out" || fail "the version-mismatch message does not name the found version"
 
+# The no-argument path (what make shellcheck runs) lints the tracked *.sh
+# files, fails when git fails, and passes on an empty list like CI's
+# --no-run-if-empty.
+mkdir "$work/bin"
+# The stand-in is literal script text.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nif [ "$1" = --version ]; then echo "version: %s"; exit 0; fi\necho "$@" >> "%s/calls"\n' "$pin" "$work" > "$work/pinned"
+chmod +x "$work/pinned"
+TI_SHELLCHECK="$work/pinned" "$here/shellcheck.sh" > "$work/out" 2>&1 || fail "the no-argument path failed"
+grep -q "scripts/shellcheck/shellcheck.sh" "$work/calls" || fail "the no-argument path did not lint the tracked shell files"
+
+printf '#!/bin/sh\nexit 1\n' > "$work/bin/git"
+chmod +x "$work/bin/git"
+if PATH="$work/bin:$PATH" TI_SHELLCHECK="$work/pinned" "$here/shellcheck.sh" > "$work/out" 2>&1; then
+  fail "a failing git passed the shell lint"
+fi
+
+printf '#!/bin/sh\nexit 0\n' > "$work/bin/git"
+rm -f "$work/calls"
+PATH="$work/bin:$PATH" TI_SHELLCHECK="$work/pinned" "$here/shellcheck.sh" > "$work/out" 2>&1 || fail "an empty file list failed"
+[ ! -f "$work/calls" ] || fail "an empty file list still ran shellcheck"
+
+# A workflow with no pin is a failure, never a skip.
+mkdir -p "$work/tree/scripts/shellcheck" "$work/tree/.github/workflows"
+cp "$here/shellcheck.sh" "$work/tree/scripts/shellcheck/"
+printf 'name: ci\n' > "$work/tree/.github/workflows/ci.yml"
+if "$work/tree/scripts/shellcheck/shellcheck.sh" "$work/good.sh" > "$work/out" 2>&1; then
+  fail "a missing pin passed"
+fi
+grep -q SHELLCHECK_VERSION "$work/out" || fail "the missing-pin message does not name SHELLCHECK_VERSION"
+
+# The install advice points at the pinned release, never a brew upgrade.
+rm -f "$work/out"
+if TI_SHELLCHECK="$work/absent" "$here/shellcheck.sh" "$work/good.sh" > "$work/out" 2>&1; then :; fi
+grep -q "releases/download/v$pin" "$work/out" || fail "the install advice does not link the pinned release"
+if grep -q "brew install shellcheck\|brew upgrade shellcheck" "$work/out"; then
+  fail "the install advice suggests an unpinned brew install"
+fi
+
 echo "test-shellcheck: ok"

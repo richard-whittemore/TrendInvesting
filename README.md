@@ -133,7 +133,8 @@ Python adapters and the data jobs still install with `provision.sh`
 
 Requirements: Go 1.27.5 (the exact version in `.go-version`; `GOTOOLCHAIN=local`
 means no other version is fetched automatically), Python 3 for the
-adapters, shellcheck 0.11.0 (the version CI pins; `brew install shellcheck`),
+adapters, shellcheck at the version pinned in `.github/workflows/ci.yml` (the local
+lint fails and links the pinned release if yours differs),
 Docker for the rehearsal.
 
 ```sh
