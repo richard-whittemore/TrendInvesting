@@ -17,6 +17,10 @@ from orders import execution_report
 
 import cli
 import flex
+import masking
+
+# The shared account-number table (internal/accountid/accountidtest), synthetic IDs only.
+SHARED_TABLE = Path(__file__).resolve().parents[3] / "internal" / "accountid" / "accountidtest" / "accounts.json"
 
 
 class AccountNumberMaskingTests(unittest.TestCase):
@@ -27,10 +31,23 @@ class AccountNumberMaskingTests(unittest.TestCase):
                 self.assertNotIn(number, cli.mask_accounts(text, ""))
                 self.assertNotIn(number, flex.mask(text))
 
+    def test_the_shared_table_is_masked_as_the_go_side_masks_it(self):
+        """The table the Go maskers' tests read too (internal/accountid/accountidtest): the two patterns are written
+        separately, so a row they treat differently fails one side (lessons-2026-10.md L12; ADR 0028)."""
+        table = json.loads(SHARED_TABLE.read_text())
+        self.assertTrue(table["cases"])
+        for case in table["cases"]:
+            with self.subTest(text=case["in"]):
+                self.assertEqual(cli.mask_accounts(case["in"], ""), case["out"])
+                self.assertEqual(flex.mask(case["in"]), case["out"])
+
     def test_ordinary_words_are_not_masked(self):
-        text = "CANCELLED order SPY500 at 09:30 DAY DURATION DUPLICATE DUXXXXXXX"
+        text = "CANCELLED order SPY500 at 09:30 DAY USD UTILITIES DURATION DUPLICATE DUXXXXXXX"
         self.assertEqual(cli.mask_accounts(text, ""), text)
         self.assertEqual(flex.mask(text), text)
+
+    def test_flex_masks_with_the_shared_pattern(self):
+        self.assertIs(flex.mask_account_numbers, masking.mask_account_numbers)
 
 
 def captured_fractional(kind, protocol="protobuf"):

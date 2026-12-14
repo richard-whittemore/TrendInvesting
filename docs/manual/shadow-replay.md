@@ -218,8 +218,9 @@ Run it before you approve a fresh run on a new build
 
 Production logs name the broker accounts. The replay masks every IBKR
 account ID in everything it prints and in its error messages (`DU`, `DF` or
-`U` followed by the ID's digits, keeping the last two characters:
-`<account …67>`), and every `account_id` value in a record it quotes
+`U` followed by the ID's digits, or any of the other shapes the alerts and
+the adapter mask, by the one shared pattern in `internal/accountid`, keeping
+the last two characters: `<account …67>`), and every `account_id` value in a record it quotes
 (`docs/live-trading/lessons-2026-10.md`, L12). The copied logs themselves
 still hold the IDs: keep them out of the repository, issues and iCloud.
 
