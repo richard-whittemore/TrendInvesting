@@ -343,11 +343,11 @@ Boost and Momentum ran on QuantConnect Cloud, not on this adapter. The
 consequence that places the live strategies "beside the Turtle reducer" now
 reads: behind the strategy interface of ADR 0029. The rest stands.
 
-## Amendment (proposed 2026-12-14, awaiting the owner's decision): an incomplete start-up or reconnect read waits and retries when no order is due
+## Amendment (2026-12-14, owner decision): an incomplete start-up or reconnect read waits and retries when no order is due
 
-**Status: proposed, not accepted.** Nothing in this amendment binds until
-the owner ratifies it; until then the sentences it would supersede stand as
-written. It is the counterpart of the same-dated proposed amendment in
+**Status: accepted by the owner on 2026-12-14; an owner decision.** The owner ratified it as
+proposed. A 30-minute alert and a 6-hour stop were considered and not chosen. It is the
+counterpart of the same-dated amendment in
 [ADR 0019](0019-broker-reconciliation-is-an-input-and-unexplained-differences-halt.md).
 
 To the amendment of 2026-10-18 (the adapter's stamping duty after the close),
@@ -376,7 +376,7 @@ unavailable balance is not zero (ADR 0019). When an order is due, the adapter
 behaves as the 2026-10-18 amendment says: the read is tried at most three
 times in a row, then the adapter stops for a person.
 
-**Effect on earlier text.** Once accepted, this supersedes the sentence "a
+**Effect on earlier text.** This supersedes the sentence "a
 read whose positions or cash IBKR does not give is tried at most three times
 in a row, then the adapter stops for a person" of the 2026-10-18 amendment,
 for the case of no order due only. The earlier text is not edited, so the

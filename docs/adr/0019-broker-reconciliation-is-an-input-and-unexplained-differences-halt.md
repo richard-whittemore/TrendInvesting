@@ -1692,11 +1692,11 @@ questions above) and lets a dividend and its withholding explain cash to the
 cent, is not part of this amendment and needs its own, with its
 rules-version move (ADR 0016).
 
-## Amendment (proposed 2026-12-14, awaiting the owner's decision): an incomplete start-up or reconnect read waits and retries when no order is due
+## Amendment (2026-12-14, owner decision): an incomplete start-up or reconnect read waits and retries when no order is due
 
-**Status: proposed, not accepted.** Nothing in this amendment binds until
-the owner ratifies it; until then the sentences it would supersede stand as
-written. It is the counterpart of the same-dated proposed amendment in
+**Status: accepted by the owner on 2026-12-14; an owner decision.** The owner ratified it as
+proposed. A 30-minute alert and a 6-hour stop were considered and not chosen. It is the
+counterpart of the same-dated amendment in
 [ADR 0025](0025-live-brokerage-is-an-ibkr-adapter-not-lean.md).
 
 To the amendment of 2026-10-18 (the reading after the close counts as the
@@ -1724,7 +1724,7 @@ complete, reconciled read. An unavailable balance is not zero, and a read
 missing its positions or cash is never read as an empty book or a zero
 balance. When an order is due, the adapter stops for a person as today.
 
-**Effect on earlier text.** Once accepted, this supersedes the "at most three
+**Effect on earlier text.** This supersedes the "at most three
 times in a row ... stops for a person" sentence of the 2026-10-18 amendment
 for the case of no order due only, and ADR 0025's amendment of the same date
 is superseded to the same extent. The earlier text is not edited, so the
