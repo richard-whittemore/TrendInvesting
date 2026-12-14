@@ -11,12 +11,11 @@ import "regexp"
 // so a number between underscores or punctuation is still a number.
 var token = regexp.MustCompile(`[A-Za-z0-9]+`)
 
-// number is the shape of a whole token that is an IBKR account number, the
-// union of what the three maskers each masked before they shared one
-// pattern: one or two capitals and five to nine digits (U1234567,
-// DU1234567); a paper account (DU…) or a paper advisor account (DF…) with
-// five or more capitals and digits after the prefix (DUX1234567); and U or
-// DU with four or more digits. Is adds that the token holds a digit.
+// number is the shape of a whole token that is an IBKR account number: one
+// or two capitals and five to nine digits (U1234567, DU1234567); DU or DF (a
+// paper or paper advisor account) and five or more capitals and digits
+// (DUX1234567); or U or DU and four or more digits (docs/live-trading/
+// lessons-2026-10.md L12; ADR 0028). Is adds that the token holds a digit.
 var number = regexp.MustCompile(`^(?:[A-Z]{1,2}\d{5,9}|D[UF][0-9A-Z]{5,}|D?U\d{4,})$`)
 
 // digit finds a digit in a token.

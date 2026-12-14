@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid/accountidtest"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -13,7 +13,7 @@ import (
 // the paper advisor accounts (DF…) among them, from the one shared table
 // (docs/live-trading/lessons-2026-10.md L12; ADR 0028).
 func TestRedactionFollowsTheSharedAccountTable(t *testing.T) {
-	cases, err := accountid.Cases()
+	cases, err := accountidtest.Cases()
 	if err != nil {
 		t.Fatal(err)
 	}

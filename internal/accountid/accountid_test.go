@@ -4,13 +4,15 @@ import (
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid/accountidtest"
 )
 
-// TestReplaceFollowsTheSharedTable: the one table of account-number masking,
-// which the adapter's Python tests read too, so the Go and Python maskers
-// agree by construction (docs/live-trading/lessons-2026-10.md L12; ADR 0028).
+// TestReplaceFollowsTheSharedTable: Replace masks every row of the shared
+// account-number table, which the adapter's Python tests read too, so a row
+// the two patterns treat differently fails one side
+// (docs/live-trading/lessons-2026-10.md L12; ADR 0028).
 func TestReplaceFollowsTheSharedTable(t *testing.T) {
-	cases, err := accountid.Cases()
+	cases, err := accountidtest.Cases()
 	if err != nil {
 		t.Fatal(err)
 	}

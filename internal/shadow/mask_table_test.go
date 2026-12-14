@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/richard-whittemore/TrendInvesting/internal/accountid"
+	"github.com/richard-whittemore/TrendInvesting/internal/accountid/accountidtest"
 )
 
 // TestMaskFollowsTheSharedAccountTable: the replay's report masks every
@@ -12,7 +12,7 @@ import (
 // and leaves the table's other words alone
 // (docs/manual/shadow-replay.md, "What it never prints").
 func TestMaskFollowsTheSharedAccountTable(t *testing.T) {
-	cases, err := accountid.Cases()
+	cases, err := accountidtest.Cases()
 	if err != nil {
 		t.Fatal(err)
 	}
