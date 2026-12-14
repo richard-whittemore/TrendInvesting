@@ -286,12 +286,11 @@ where they differ, and zero once any one of them cannot be read —
 a fill on an order already ended by a cancellation, a rejection or a
 retirement, another account, or one that cannot be read) cannot be told
 from the engine's log, so the buys are refused (`sell-fills`) rather than guess.
-One gap remains: a sell that fills at once, before IBKR reports it as
-submitted, has no order-status report, so the adapter bounds its fills by
-the snapshot's holding only. An extra fill that only shrinks a holding
-then passes the adapter's check, though the engine's own check, which runs
-first, still refuses it. Issue #842 will close the gap by reading each
-sell's released quantity.
+Each sell's fills are also bounded by the quantity the engine released it
+with: a fill on a sell the engine's log shows no release for, or one taking
+the sell past its released quantity, refuses the buys (`sell-fills`), since
+the engine refuses it too. This holds for a sell that fills at once, before
+IBKR reports it as submitted, which has no order-status report to bound it.
 The report must be on a sell of the same rebalance and be dated on the
 first trading day after the decision, by New York date: a fill by the time
 it executed, a cancellation by the time the adapter received it, whatever
@@ -320,7 +319,7 @@ the release) is never used: an order that needs it is refused.
 | `unvalued-holding` | a buy when another holding has no close to value it at (the engine refuses it too) |
 | `release-figures` | an order that is not risk-reducing whose release carries no usable reference or limit price, or a reply with a release that cannot be read; a risk-reducing sell needs neither and goes |
 | `cash` | an IRA buy's cost at its limit price plus `max_fees_per_order` fits the snapshot's cash under the configured cash rule (for buys released by a sell's report under `total-cash`, plus the sells' proceeds less commission; under `settled-cash`, no proceeds), less what the reply's earlier buys may cost |
-| `sell-fills` | buys released by a sell's report when one of the rebalance's sell fills is one the engine would refuse or cannot be read (above), including fills past the sell's quantity in its order-status reports: which fills the engine counted is not known, so the buys are refused. A sell with no order-status report is bounded by the holding only (#842 closes this) |
+| `sell-fills` | buys released by a sell's report when one of the rebalance's sell fills is one the engine would refuse or cannot be read (above), including fills past the sell's quantity in its order-status reports: which fills the engine counted is not known, so the buys are refused. Fills on a sell with no release in the engine's log, or past its released quantity, are refused too |
 | `stale-decision` | buys released by a fill or cancellation report that is not on a sell of their own rebalance, or not on the first trading day after their decision (above); buys whose sell's session is over are retired as session over before this check, never refused by it |
 | `risk-reducing-flag` | an order the engine marks `risk_reducing` is one the adapter reads the same way: a sell of no more than the snapshot's holding. Only that direction is refused: an order the engine calls increasing gets the increasing checks above, even if the snapshot alone would call it risk-reducing (the engine also counts working sells). With no snapshot to read, a sell the engine calls risk-reducing goes, so the sale back to 98% is never stopped here |
 | `mark-unavailable`, `net-liquidation-unavailable` | an order that is not risk-reducing, with no usable mark or no usable net liquidation (no snapshot at or before its input, or one too old at that input's decision time), is refused; a risk-reducing sell needs neither |

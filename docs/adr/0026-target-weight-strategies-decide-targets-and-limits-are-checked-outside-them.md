@@ -2070,14 +2070,18 @@ are the supervisor's build choices within it.
    reports journalled through the trigger give it (the smallest where they
    differ, zero once any one cannot be read), on an ended order, of
    another account or scale, or unreadable) refuses the buys
-   `adapter-limit:sell-fills` rather than be guessed at. The remaining gap:
-   a sell filled straight from PendingSubmit has no lifecycle report (IBKR's
-   `Filled` maps to no lifecycle status), so its fills are bounded by the
-   snapshot's holding only, and an over-fill that only reduces a holding is
-   netted; the engine's own check, which runs first, refuses it. The owner
-   chose this bound over refusing a sell with no lifecycle report (a new
-   routine stop); bounding each sell by its own `risk.order.released`
-   quantity is the planned fix (issue #842). The report must be on a sell
+   `adapter-limit:sell-fills` rather than be guessed at. Each sell's fills
+   are bounded by its own `risk.order.released` quantity, as the engine's
+   log commits the release (to be sent, by an input journalled up to and
+   including the report; the smallest where releases differ, zero once any
+   one cannot be read): a fill on a sell with no release there, or past its
+   released quantity, refuses the buys `adapter-limit:sell-fills`, as the
+   engine refuses a fill on an order it never released or past its shares.
+   This bounds a sell filled straight from PendingSubmit too, which has no
+   lifecycle report (IBKR's `Filled` maps to no lifecycle status); until
+   2026-12-13 such a sell was bounded by the snapshot's holding only, which
+   the owner chose over refusing a sell with no lifecycle report (a new
+   routine stop) while the release bound was built (issue #842). The report must be on a sell
    of the same rebalance and fall on the New York date of the first NYSE
    session after the decision (a fill dated by its execution time, a
    cancellation by the time the adapter received it), when the engine sends the buys; any other, or

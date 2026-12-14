@@ -19,7 +19,7 @@ if tests_dir not in sys.path:
 
 import limits
 from limits import Account, ConfigurationUnusable, LimitRefused, Limits, Order, check
-from relay import CommittedInput, EngineLog
+from relay import CommittedInput, EngineLog, ReleasedOutput
 from sender import UnsendableOrder
 
 NOW = datetime(2030, 1, 7, 15, 0, tzinfo=timezone.utc)
@@ -812,14 +812,73 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
         more = fill_input(9, SOLD, "AAA", 1, 100.0, 1.0, "2030-01-07T15:01:00Z", scale=10000)
         self.assert_refused("sell-fills", [submitted, fill, more], quantity=10, inputs=base)
 
-    def test_with_no_lifecycle_report_a_sells_fills_are_bounded_by_the_holding_only(self):
-        # A sell filled straight from PendingSubmit journals no lifecycle
-        # report (orders.STATUS_LIFECYCLE maps Filled to none), so the
-        # adapter cannot read its quantity: 20 + 20 of 50 held pass. The
-        # engine's own check bounds them by the release.
-        base = self.inputs()[:6]
+    def check_released(self, extra, quantity, released, inputs=None):
+        inputs = (self.inputs()[:6] if inputs is None else inputs) + list(extra)
+        order = release("c1", tag=REBALANCE, instrument="BBB", quantity=quantity)
+        checker = limit_check(ira_limits(max_order_fraction=1.0, cash_rule="total-cash"), inputs, released=released)
+        checker(order, [order], report_trigger(max(i.sequence for i in inputs) + 1, SOLD, self.REPORT))
+
+    def assert_released_refused(self, *args, **kw):
+        with self.assertRaises(LimitRefused) as refused:
+            self.check_released(*args, **kw)
+        self.assertEqual(refused.exception.limit, "sell-fills")
+        return str(refused.exception)
+
+    def test_fills_past_the_sells_released_quantity_are_refused(self):
+        # Hold 50, sell 20: with no lifecycle report, the release's 20 shares
+        # bound the order, so a second fill of 20 (a new fill ID) is refused
+        # though 10 would still be held (event.OrderReports.Fill).
         fills = [fill_input(seq, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:0%d:00Z" % seq) for seq in (7, 8)]
-        self.check_with(fills, quantity=10, inputs=base)
+        self.check_released(fills[:1], quantity=10, released=[sell_release(20)])
+        why = self.assert_released_refused(fills, quantity=10, released=[sell_release(20)])
+        self.assertIn("past its released quantity", why)
+
+    def test_a_fill_on_a_sell_with_no_release_in_the_log_is_refused(self):
+        fill = fill_input(7, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:00:00Z")
+        for released in ([], [sell_release(20, cid="another-order")], [sell_release(20, send=False)],
+                         [sell_release(20, sequence=9)]):
+            with self.subTest(released=released):
+                why = self.assert_released_refused([fill], quantity=10, released=released)
+                self.assertIn("no release", why)
+
+    def test_a_release_whose_client_order_id_is_not_text_names_no_order(self):
+        # An ID that is not text names no order the venue can fill, so the
+        # sell's fill has no release and is refused (fail closed), never
+        # raised as an error the check does not expect.
+        fill = fill_input(7, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:00:00Z")
+        for cid in ([SOLD], {"id": SOLD}, 7):
+            with self.subTest(cid=cid):
+                why = self.assert_released_refused([fill], quantity=10, released=[sell_release(20, cid=cid)])
+                self.assertIn("no release", why)
+
+    def test_releases_that_differ_or_cannot_be_read_bound_the_sell_by_the_smaller_or_zero(self):
+        fills = [fill_input(7, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:00:00Z")]
+        self.assert_released_refused(fills, quantity=10, released=[sell_release(30), sell_release(10)])
+        self.assert_released_refused(fills, quantity=10, released=[sell_release(30), sell_release("twenty")])
+
+    def test_a_fractional_sells_released_quantity_is_read_at_its_scale(self):
+        # Hold 50, sell 20.5 shares at scale 10000 with no lifecycle report:
+        # the release's 205000 units bound fills at 20.5 shares, so a fill of
+        # 20.5 passes and one unit more is refused (event.OrderReports.Fill).
+        base = [snapshot_input(1, DECIDED, net=10000.0, positions=[("AAA", 500000)], total=5000.0, scale=10000)]
+        base += self.inputs()[1:6]
+        released = [sell_release(205000, scale=10000)]
+        fill = fill_input(7, SOLD, "AAA", 205000, 100.0, 1.0, "2030-01-07T15:00:00Z", scale=10000)
+        more = fill_input(8, SOLD, "AAA", 1, 100.0, 1.0, "2030-01-07T15:01:00Z", scale=10000)
+        self.check_released([fill], quantity=10, released=released, inputs=base)
+        why = self.assert_released_refused([fill, more], quantity=10, released=released, inputs=base)
+        self.assertIn("past its released quantity", why)
+
+    def test_a_sell_filled_straight_from_pending_submit_lets_a_sound_buy_phase_pass(self):
+        # No lifecycle report (orders.STATUS_LIFECYCLE maps Filled to none):
+        # the release's 50 shares bound fills of 30 then 20, the last the
+        # trigger. Cash 5000 + 2999 + 1999 = 9998 covers 90 x 101 + 1 = 9091.
+        first = fill_input(7, SOLD, "AAA", 30, 100.0, 1.0, "2030-01-07T15:00:00Z")
+        last = fill_input(8, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:20:00Z")
+        order = release("c1", tag=REBALANCE, instrument="BBB", quantity=90)
+        checker = limit_check(ira_limits(max_order_fraction=1.0, cash_rule="total-cash"),
+                              self.inputs()[:6] + [first, last], released=[sell_release(50)])
+        checker(order, [order], fill_trigger(last))
 
     def test_a_fill_after_its_orders_terminal_report_is_refused(self):
         ended = lifecycle_input(8, SOLD, "AAA", "canceled", "2030-01-07T15:05:00Z")
@@ -877,7 +936,9 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
         inputs = [snapshot_input(1, DECIDED, net=10000.0, positions=[("AAA", 500000)], total=5000.0, scale=10000),
                   fill_input(2, SOLD, "AAA", 300001, 100.005, 1.0, "2030-01-07T15:00:00Z", scale=10000)]
         decided = datetime(2030, 1, 4, 21, 0, tzinfo=timezone.utc)
-        account = limits.decision_account(inputs, "total-cash", decided, REBALANCE, timedelta(minutes=30), 2)
+        released = {SOLD: Decimal("30.0001")}
+        account = limits.decision_account(inputs, "total-cash", decided, REBALANCE, timedelta(minutes=30), 2,
+                                          released)
         self.assertEqual(account.cash, 7999.16)
         self.assertEqual(account.holdings["AAA"], Decimal("19.9999"))
 
@@ -905,12 +966,20 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
             self.assertEqual(refused.exception.limit, "stale-decision")
 
 
-def log_of(inputs, configuration_hash="hash"):
-    return EngineLog(configuration_hash, "strategy-version", tuple(inputs), len(inputs) + 1)
+def sell_release(quantity=50, cid=None, sequence=1, send=True, scale=0):
+    """The engine's release of the rebalance's AAA sell (risk.order.released), as read_engine_log keeps it."""
+    payload = release(cid or SOLD, tag=REBALANCE, side="sell", quantity=quantity, reducing=True, scale=scale)
+    payload["send"] = send
+    return ReleasedOutput(sequence, payload)
 
 
-def limit_check(lim, inputs):
-    return limits.LimitCheck(lambda journal_hash: lim, lambda: log_of(inputs))
+def log_of(inputs, configuration_hash="hash", released=None):
+    released = (sell_release(),) if released is None else tuple(released)
+    return EngineLog(configuration_hash, "strategy-version", tuple(inputs), len(inputs) + 1, released)
+
+
+def limit_check(lim, inputs, released=None):
+    return limits.LimitCheck(lambda journal_hash: lim, lambda: log_of(inputs, released=released))
 
 
 def bar_input(seq, instrument, close, period_end):

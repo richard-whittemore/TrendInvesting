@@ -356,7 +356,7 @@ def _decided(order, trigger, report):
     return decided
 
 
-def decision_account(inputs, cash_rule, decided, tag, max_age, through):
+def decision_account(inputs, cash_rule, decided, tag, max_age, through, released):
     """The Account a buy phase released by a report is checked against (ADR 0026 point 3).
 
     The snapshot is the newest journalled through the trigger whose as-of is
@@ -383,17 +383,19 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through):
     be read raises LimitRefused(SELL_FILLS) rather than be guessed at (fail
     closed).
 
-    A sell's fills after the snapshot are bounded by its order's quantity as
-    its lifecycle reports journalled through the trigger give it (ADR 0022),
-    the smallest where they differ and zero once any one cannot be read
-    (fail closed): a fill taking the order past it raises
-    LimitRefused(SELL_FILLS), as the engine refuses a fill past its order's
-    shares (event.OrderReports.Fill).
-    The remaining gap: a sell filled straight from PendingSubmit has no
-    lifecycle report (orders.STATUS_LIFECYCLE maps Filled to no status), so
-    its fills are bounded by the snapshot's holding only; an over-fill that
-    only reduces a holding is then netted, and the engine's own check, which
-    runs first, is the guard against it (ADR 0026, note of 2026-12-12).
+    A sell's fills after the snapshot are bounded by its own release:
+    released maps each client order ID the engine released to be sent
+    (risk.order.released) by an input journalled through the trigger to its
+    quantity in shares (released_quantities). A fill on a sell with no
+    release there, or one taking the order past its released quantity,
+    raises LimitRefused(SELL_FILLS), as the engine refuses a fill on an
+    order it never released (event.OrderReports' open) or past its order's
+    shares (event.OrderReports.Fill). A sell filled straight from PendingSubmit,
+    which journals no lifecycle report (orders.STATUS_LIFECYCLE maps Filled
+    to no status), is bounded so too. Its fills are also bounded by the
+    order's quantity as its lifecycle reports journalled through the trigger
+    give it (ADR 0022), the smallest where they differ and zero once any one
+    cannot be read (fail closed).
     """
     def decision_input(item):
         payload = item.payload if isinstance(item.payload, dict) else {}
@@ -460,6 +462,12 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through):
             raise LimitRefused(SELL_FILLS, "fill {} of {} sells {} past the snapshot's holding".format(
                 fill_id, cid, instrument))
         filled[cid] = filled.get(cid, 0) + quantity
+        if cid not in released:
+            raise LimitRefused(SELL_FILLS, "fill {} of {} is on a sell with no release in the engine's log: the "
+                               "engine refuses it".format(fill_id, cid))
+        if filled[cid] > released[cid]:
+            raise LimitRefused(SELL_FILLS, "fill {} of {} takes it past its released quantity: the engine refuses "
+                               "it".format(fill_id, cid))
         if cid in ordered and filled[cid] > ordered[cid]:
             raise LimitRefused(SELL_FILLS, "fill {} of {} takes it past its lifecycle report's quantity: the engine "
                                "refuses it".format(fill_id, cid))
@@ -467,6 +475,32 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through):
         if cash is not None and cash_rule == "total-cash":
             cash += _proceeds(quantity, scale, price, commission)
     return replace(account, holdings=holdings, cash=cash)
+
+
+def released_quantities(released, through):
+    """Each order the engine released to be sent by an input journalled through the trigger, to its quantity in shares.
+
+    released is the engine log's committed risk.order.released decisions
+    (relay.EngineLog's released), each with the sequence of the input that
+    released it. A release not to be sent (send not true), or whose client
+    order ID is not text, names no order the venue can fill, so a fill on
+    the order has no release (fail closed). Where two releases of one client order ID differ, its
+    bound is the smallest, and once any one cannot be read it is zero (fail
+    closed), as _lifecycle_quantities bounds an order.
+    """
+    quantities = {}
+    for sequence, payload in released:
+        if sequence > through or not isinstance(payload, dict) or payload.get("send") is not True:
+            continue
+        cid = payload.get("client_order_id")
+        if not isinstance(cid, str):
+            continue
+        try:
+            quantity = shares(payload.get("quantity"), payload.get("quantity_scale", 0))
+        except (TypeError, ValueError):
+            quantity = Decimal(0)
+        quantities[cid] = min(quantity, quantities.get(cid, quantity))
+    return quantities
 
 
 def _lifecycle_quantities(inputs, through):
@@ -606,8 +640,11 @@ class LimitCheck:
     engine_config.ConfigurationRefused; with no load (no --engine-config),
     or a load that refuses, every order is refused: the adapter sends
     nothing (fail closed), with ConfigurationUnusable. read_log returns the
-    engine log (relay.EngineLog): its header's configuration hash and its
-    committed inputs, read once for each order. validate, called at
+    engine log (relay.EngineLog): its header's configuration hash, its
+    committed inputs and its committed released decisions
+    (risk.order.released), read once for each order; a buy phase's sell
+    fills are bounded by those releases (released_quantities, ADR 0026
+    point 3, "how the adapter's check is built", item 3). validate, called at
     start-up once the engine listens, loads the configuration the run's
     header names and raises ConfigurationUnusable if it cannot be used
     (ADR 0026, note of 2026-12-12, item 2); the limits are kept for that
@@ -668,7 +705,8 @@ class LimitCheck:
         elif report is not None and not order.risk_reducing:
             at = _decided(order, trigger, report)
             account = decision_account(log.inputs, limits.cash_rule, at, order.tag,
-                                       max_age=limits.max_snapshot_age, through=sequence)
+                                       max_age=limits.max_snapshot_age, through=sequence,
+                                       released=released_quantities(log.released, sequence))
         else:
             account = account_from_inputs(log.inputs, limits.cash_rule, when=at,
                                           max_age=limits.max_snapshot_age, through=sequence)
