@@ -770,6 +770,17 @@ commands below are on `main` now **[NOW]**.
   usual. Keep the adapter running, and the Flex reader's Trade Confirmation
   query set up, so the next morning's reading has its executions proof
   (`docs/manual/reconciliation.md`, "The executions proof").
+- **A restart after the close no longer causes this.** An adapter or a
+  fresh run started after a session's close, with an earlier file still
+  undelivered, holds that batch until the session's own file arrives (the
+  adapter logs `... held: ... waits for session <day> closes file ...`
+  once), then sends both as one batch as of the newest close
+  ([IBKR adapter](../manual/ibkr-adapter.md), "A batch held for a later
+  session's file"). Once that adapter is installed, there is no window to
+  keep restarts or fresh runs out of: the rule to finish before the close
+  ([server](../manual/server.md)) is no longer needed for this page. A
+  held batch makes the same-day probe fail, naming the session it waits
+  for; that is expected until the file arrives.
 
 ## The rules and their sources
 

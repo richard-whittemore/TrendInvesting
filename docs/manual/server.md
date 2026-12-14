@@ -805,7 +805,10 @@ making a new instance from a snapshot of the old one. You did this on
    first reconciliation recorded. An account that misses this has no reading
    of that close, and the next morning's session is withheld
    (`stale-account-snapshot`; [first paper order](../runbooks/first-paper-order.md),
-   D15).
+   D15). Once the adapter that holds a late batch is installed ([IBKR
+   adapter](ibkr-adapter.md), "A batch held for a later session's file"),
+   this is no longer needed: a run started after the close waits for that
+   close's file and decides from it.
 2. **In the Lightsail console:** stop the instance, take a snapshot of it,
    and create a new instance from the snapshot on the bigger plan, in the
    same Region.

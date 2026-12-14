@@ -642,6 +642,8 @@ class AdapterLoop:
         self._order_due_cutoffs = 0
         # The close whose batch last logged that it waits for the executions proof (_awaits_proof).
         self._proof_waited = None
+        # The session whose closes file a held batch last logged that it waits for (_held_for_later_close).
+        self._held_for = None
         # Set by _morning_proof when the proof failed in a way a later firing of the Flex reader can clear,
         # before PROOF_WAIT_UNTIL: the batch then waits rather than withhold (_post_close_reading).
         self._proof_retryable = False
@@ -1311,6 +1313,39 @@ class AdapterLoop:
         self._last_wait = "" if reading is not None else (said[-1] if said else self._last_wait)
         return reading
 
+    def _held_for_later_close(self, close):
+        """Whether the batch whose last session closes at close is held, unread, for the next session's file.
+
+        Once the next NYSE session after it has closed too, no reading can
+        stand for close (it is after the next open), and one stamped at its
+        read time, later than that next close, would leave the engine no
+        snapshot as of that close either, so it would withhold both sessions
+        (stale-account-snapshot; ADR 0019's snapshot rule, as of the close,
+        and the ordering of snapshots; docs/manual/boost.md, step 3). Such a
+        batch takes no reading and sends nothing: it waits for that session's
+        closes file, and the next step delivers both files as one batch, one
+        reading judged against the newest close, as the morning delivery
+        does. A resumed run's start or reconnect reconciliation is not this
+        reading and still goes at once (ADR 0025 point 5); a fresh run's
+        first reading is the held batch's, so no order can be accepted
+        before it. Said once per session waited for. A close the calendar
+        cannot place a next session after is not held (the reading's own
+        checks then decide, as before).
+        """
+        day = close.astimezone(nyse_calendar.NEW_YORK).date()
+        try:
+            later = nyse_calendar.sessions_after(day, 1)[0]
+        except nyse_calendar.OutOfRange:
+            return False
+        if self._now() < nyse_calendar.session_close(later):
+            return False
+        if self._held_for != later:
+            self._held_for = later
+            log.info("ibkr stream batch through session %s held: read after session %s closed, it could stand for "
+                     "neither close, so it waits for session %s closes file and goes with it as one batch",
+                     day.isoformat(), later.isoformat(), later.isoformat())
+        return True
+
     def _post_close_reading(self, close, closes):
         """The batch's account read (delivery.PostCloseReading) for the session closing at close (see the module).
 
@@ -1339,6 +1374,8 @@ class AdapterLoop:
         snapshot is taken only from one complete reading whose holdings agree.
         Callers must not deliver anything when it raises SnapshotRefused.
         """
+        if self._held_for_later_close(close):
+            return None
         self._check_gateway_clock()
         if self._awaits_proof(close):
             return None

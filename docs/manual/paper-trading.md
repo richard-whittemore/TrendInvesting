@@ -763,7 +763,14 @@ order. Still to come, and not needed for it:
   follows the last stamp the engine holds; the first batch carries the
   start-of-run reconciliation, every later batch its reconciliation ahead
   of its snapshots, and every later start and reconnect reconciles once
-  the engine holds a book, only after a replayed fill's commission.
+  the engine holds a book, only after a replayed fill's commission; a
+  restart or a fresh run after a later session's close, before that
+  session's file, holds its batch (said once, naming the session it waits
+  for), sends it with that file as one batch stamped as of the newest close,
+  still sends a resumed run's start reconciliation at once, still halts a
+  fresh run whose first reading is not the book, and writes nothing to the
+  engine's log while the file never comes; a start after the file arrived,
+  a fill since the close and an order working at IBKR behave as before.
 - `adapter/ibkr/tests/test_delivery.py`, the day's market data against the
   fake gateway and the stand-in engine: a file reaches the engine after the
   account and broker snapshots, in file order, as written but for the

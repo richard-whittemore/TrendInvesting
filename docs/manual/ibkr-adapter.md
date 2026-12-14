@@ -531,7 +531,7 @@ stream no new file since <file>; caught up` once every file of the run is
 delivered, and the probe then says `probe: ok no new batch since start;
 caught up (...)`. A start still waiting for its reading (`ibkr broker
 snapshot waits ...`: the Flex proof, or between attempts) fails, naming
-that line, and so does one with no word either way. Two forms, as the runbook's I-8 states: with
+that line, and so does one with no word either way; so does a start whose batch is held for a later session's file (below). Two forms, as the runbook's I-8 states: with
 `--expect-batch` on the first day, after a data-job firing and on a
 month-end morning (the start must deliver a batch); without it after a plain
 restart or a binary install with no new file (the start must say it is
@@ -543,6 +543,29 @@ reports). After a month-end the second-to-last line names the latest decision in
 `withheld (<reason>: <detail>)`). For Boost, `--client-id 11
 --snapshot-version 3` against `ti-adapter-boost`'s journal and Boost's log
 (marks at version 2).
+
+**A batch held for a later session's file.** A batch whose last session is
+read only after the next NYSE session has closed too (the adapter, or a
+fresh run, started after that close while the file was still undelivered)
+cannot stand for either close: its reading is after the next open, and its
+read-time stamp, later than the next close, would leave the engine no
+snapshot as of that close, so it would withhold both sessions
+(`stale-account-snapshot`; [boost](boost.md), step 3). The adapter therefore
+holds the batch: it reads nothing for it and sends nothing, logs once
+`ibkr stream batch through session <day> held: read after session <next>
+closed, it could stand for neither close, so it waits for session <next>
+closes file and goes with it as one batch`, and the batch's outcome line
+says `outcome=waiting` with that reason (so the same-day probe fails such a
+start, naming it). When the next session's file arrives the two files go as
+one batch with one reading judged against the newest close, as a morning
+delivery does. A resumed run's start or reconnect reconciliation is not
+held and goes at once, as before (ADR 0025 point 5); a fresh run's first
+reading is the held batch's, so it reconciles then, and one that is not the
+book still halts. If the file never arrives, the engine's log is not
+written while the batch is held, so the reporter's `<account>: no engine
+heartbeat` pages once `-heartbeat-sessions` sessions have closed, and a
+failed data job pages as `<host>: ti-data.service failed`, as for any
+missing file.
 
 ## What runs today, and what does not
 
