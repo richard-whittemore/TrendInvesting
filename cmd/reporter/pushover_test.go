@@ -103,7 +103,7 @@ func TestPushoverPostsTheDocumentedFormFieldsAndPagesAtEmergencyPriority(t *test
 	}
 }
 
-func TestPushoverCarriesWhatThePagerDutyPayloadCarries(t *testing.T) {
+func TestPushoverCarriesTheTitleTheShortPageAndTheKey(t *testing.T) {
 	po := &pushover{status: http.StatusOK, body: pushoverOK}
 	server := httptest.NewServer(http.HandlerFunc(po.handler))
 	defer server.Close()
@@ -113,8 +113,11 @@ func TestPushoverCarriesWhatThePagerDutyPayloadCarries(t *testing.T) {
 		t.Fatal(err)
 	}
 	form := po.received()[0]
-	if form.Get("title") != "joint: halted" || !strings.Contains(form.Get("message"), "the engine halted") || !strings.Contains(form.Get("message"), "refusal:short") {
-		t.Errorf("form = %v, want the title, the detail and the alert key", form)
+	if form.Get("title") != "joint: halted" || !strings.HasPrefix(form.Get("message"), "joint: halted\n\n") || !strings.Contains(form.Get("message"), "Full text: ") || !strings.HasSuffix(form.Get("message"), "Alert: refusal:short (joint)") {
+		t.Errorf("form = %v, want the title, the short page and the alert key", form)
+	}
+	if strings.Contains(form.Get("message"), "the engine halted") {
+		t.Errorf("the message carries the body: %q; ntfy and the alerts repository carry it", form.Get("message"))
 	}
 }
 
@@ -234,12 +237,12 @@ func TestPushoverNeverTakesTheDailySummary(t *testing.T) {
 	}
 }
 
-func TestALongBodyIsShortenedAndTheAlertKeyAndAccountAreAlwaysKept(t *testing.T) {
+func TestALongBodyIsLeftOutAndTheAlertKeyAndAccountAreAlwaysKept(t *testing.T) {
 	po := &pushover{status: http.StatusOK, body: pushoverOK}
 	server := httptest.NewServer(http.HandlerFunc(po.handler))
 	defer server.Close()
 	ps := &pushoverSender{url: server.URL, token: "t", user: "u", client: server.Client()}
-	a := report.Alert{Key: "refusal:short-position", AccountID: "joint", Severity: report.Urgent, Title: "t", Body: strings.Repeat("é", 5000)}
+	a := report.Alert{Key: "refusal:short-position", AccountID: "joint", Severity: report.Urgent, Title: "joint: order refused (short-position)", Body: strings.Repeat("é", 5000)}
 	if err := ps.send(a, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -250,16 +253,22 @@ func TestALongBodyIsShortenedAndTheAlertKeyAndAccountAreAlwaysKept(t *testing.T)
 	if !strings.HasSuffix(msg, "\n\nAlert: refusal:short-position (joint)") {
 		t.Errorf("the message must end with the alert key and account, got ...%q", msg[len(msg)-60:])
 	}
-	if !strings.Contains(msg, "…") {
-		t.Error("the shortened body should end in an ellipsis")
+	if strings.Contains(msg, "é") {
+		t.Error("the body reached Pushover; the short page leaves it to ntfy and the dashboard")
 	}
 }
 
-func TestAnAbsurdlyLongAlertKeyStillLeavesRoomForTheBody(t *testing.T) {
-	a := report.Alert{Key: strings.Repeat("k", 5000), AccountID: strings.Repeat("a", 5000), Body: "the body"}
+func TestAnAbsurdlyLongAlertKeyStillLeavesRoomForTheTitleAndWhatToDo(t *testing.T) {
+	a := report.Alert{Key: strings.Repeat("k", 5000), AccountID: strings.Repeat("a", 5000), Title: "joint: no engine heartbeat", Body: "the body"}
 	msg := pushoverMessage(a)
-	if n := utf8.RuneCountInString(msg); n > 1024 || !strings.HasPrefix(msg, "the body") {
-		t.Errorf("message = %d characters, starting %q", n, msg[:10])
+	if n := utf8.RuneCountInString(msg); n > 1024 || !strings.HasPrefix(msg, "joint: no engine heartbeat\n\n"+report.WhatToDo(a.Title)+"\n\n") {
+		t.Errorf("message = %d characters: %q", n, msg)
+	}
+	long := report.Alert{Key: strings.Repeat("k", 5000), AccountID: strings.Repeat("a", 5000), Title: strings.Repeat("t", 5000) + ": no engine heartbeat"}
+	msg = pushoverMessage(long)
+	title, _, _ := strings.Cut(msg, "\n\n")
+	if n := utf8.RuneCountInString(msg); n > 1024 || utf8.RuneCountInString(title) < pushoverTitleRoom || !strings.HasSuffix(title, "\u2026") || !strings.Contains(msg, "\n\n"+report.WhatToDo(long.Title)+"\n\n") {
+		t.Errorf("a long title and key: message %d characters, title %d (want at least %d, cut): %q", n, utf8.RuneCountInString(title), pushoverTitleRoom, msg)
 	}
 }
 
