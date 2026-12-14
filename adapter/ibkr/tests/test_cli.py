@@ -505,7 +505,10 @@ class CommandTests(unittest.TestCase):
 
         now = datetime(2026, 10, 31, 16, 45, tzinfo=timezone.utc) if missing_schedule else datetime(
             2026, 10, 31, 9, 44, tzinfo=timezone.utc)
-        day = date(2026, 10, 23)
+        # The Friday before the Saturday window: a file whose next session
+        # has already closed is held for that session's file
+        # (loop.AdapterLoop._held_for_later_close).
+        day = date(2026, 10, 30)
         streams = self.dir / "streams"
         schedule = self.dir / "maintenance.json"
         if not missing_schedule:
@@ -563,7 +566,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(run(), 0, self.err.getvalue())
         self.assertIn("client id 11 still held after our own close", self.err.getvalue())
         self.assertEqual("scheduled window ending" in self.err.getvalue(), not missing_schedule)
-        self.assertIn("session-closed:2026-10-23", self.err.getvalue())
+        self.assertIn("session-closed:2026-10-30", self.err.getvalue())
         self.assertEqual(self.engine.received[0]["sequence"], 3)
         self.assertEqual({call[3] for call in self.fake.called("connect")}, {11})
         self.assertEqual(self.fake.placed, [])

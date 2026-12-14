@@ -770,6 +770,30 @@ commands below are on `main` now **[NOW]**.
   usual. Keep the adapter running, and the Flex reader's Trade Confirmation
   query set up, so the next morning's reading has its executions proof
   (`docs/manual/reconciliation.md`, "The executions proof").
+- **A restart after a later close no longer withholds that later session
+  too.** An adapter or a fresh run started once a session has closed, with
+  the previous session's file still undelivered, holds that batch until the
+  later session's own file arrives (the adapter logs `... held: ... waits
+  for session <day> closes file ...` once), then sends both as one batch as
+  of the newest close ([IBKR adapter](../manual/ibkr-adapter.md), "A batch
+  held for a later session's file"). The hold saves the later session only:
+  the held session itself is still not decided, and a start during market
+  hours (after the next open, before its close) with a file undelivered is
+  not held and still withholds that file's session as before. So keep
+  restarts and fresh runs out of market hours while a file is undelivered
+  ([server](../manual/server.md)). A held batch makes the same-day probe
+  fail, naming the session it waits for; that is expected until the file
+  arrives. The hold lasts at most until the next NYSE open after the later
+  session's close (9:30 New York on the next NYSE day, after any weekend or
+  holiday). During the hold the reporter's `no engine heartbeat` does not
+  page (on a resumed run each start and reconnect reconciliation is still
+  written to the engine's log): check that the later session's file was
+  written when the adapter's log shows a hold. If it has not come by that
+  open (on the adapter's clock), the adapter reads the batch and stamps it
+  at its read time, logging `... released from its hold: session <day>
+  closes file had not come by the next open ...` once when this process held
+  it (a restart after that open logs no such line), the engine withholds, and this page ("decision
+  withheld", `stale-account-snapshot`) comes for the held session.
 
 ## The rules and their sources
 

@@ -31,6 +31,7 @@ replayed execution's fill is recorded.
 Synthetic figures only; nothing here reaches IBKR.
 """
 import json
+import logging
 import sys
 import tempfile
 import unittest
@@ -49,6 +50,8 @@ from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
 from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, session_envelopes, write_stream
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
+from delivery import nyse_calendar
+import loop as loop_module
 from loop import UNCHECKED, AdapterLoop, ReconcileIncomplete
 from relay import RELEASED
 from reports import FILL_TYPE, FILL_VERSION
@@ -92,6 +95,8 @@ class PostCloseTests(unittest.TestCase):
         self.fake.marks = {SPY_CON_ID: IBKR_LAST}
         self.fake.server_time = EVENING
         self.new_id = Ids()
+        # The server's own clock (AdapterLoop's now); IBKR's is the fake's server_time.
+        self.wall = RECEIVED
 
     def release_in_session(self, loop, at):
         """The day's order released by an input recorded at at, within its session's regular hours, and placed.
@@ -118,14 +123,15 @@ class PostCloseTests(unittest.TestCase):
         Path(self.engine_log).unlink()
         self.engine = LoggedEngine(self.engine_log, approval=approval)
 
-    def loop(self, engine=None):
+    def loop(self, engine=None, **settings):
         clock = Clock()
 
         def sleep(seconds):
             clock.now += seconds
-        loop = AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT),
+        loop = AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT,
+                                  **settings),
                            self.fake, engine or self.engine, self.pending, self.engine_log,
-                           now=lambda: RECEIVED, today=lambda: loop._now().astimezone(SESSION_ZONE).date(),
+                           now=lambda: self.wall, today=lambda: loop._now().astimezone(SESSION_ZONE).date(),
                            sleep=sleep, monotonic=clock, poll=0,
                            new_id=self.new_id, streams=str(self.streams), cash_ledger=getattr(self, "ledger", None), engine_config=UNCHECKED)
         self.addCleanup(loop.close)
@@ -725,16 +731,19 @@ class PostCloseTests(unittest.TestCase):
 
     def test_a_later_batch_follows_the_last_stamp_the_engine_holds(self):
         # The first batch, read on a later date, is stamped at its read time,
-        # after the next session's close; that session's batch cannot be
-        # stamped as of its close, which would not follow.
+        # after the next session's close, as an adapter without the hold for
+        # a later close (_held_for_later_close) left an engine's log; that
+        # session's batch cannot be stamped as of its close, which would not
+        # follow.
         sessions = [date(2027, 1, 13), FRIDAY]
         envelopes = session_envelopes(sessions)
         write_stream(self.folder, sessions[0], [dict(e, sequence=n) for n, e in enumerate(envelopes[:2], 1)])
         self.fake.server_time = EVENING + 120
         loop = self.loop()
         loop.start()
-        for _ in range(40):
-            loop.step()
+        with mock.patch.object(loop, "_held_for_later_close", return_value=False):
+            for _ in range(40):
+                loop.step()
         self.assert_stamped_at_read_time("midnight", mark_close="2027-01-13T21:00:00Z")
         write_stream(self.folder, FRIDAY, [dict(e, sequence=n) for n, e in enumerate(envelopes[2:], 1)])
         for _ in range(40):
@@ -971,7 +980,10 @@ class PostCloseTests(unittest.TestCase):
         # The engine classifies the reading against the book it holds and
         # this run's fills since (ADR 0019): shares no fill explains are
         # unexplained, never adopted by the next account snapshot.
+        # The 13th's batch read on its own evening, so it is not held for the 14th's file.
+        self.fake.server_time = EVENING - 86400
         self.deliver([date(2027, 1, 13)]).close()
+        self.fake.server_time = EVENING
         loop = self.loop()
         loop.start()
         write_stream(self.folder, FRIDAY, [dict(e, sequence=n) for n, e in enumerate(session_envelopes([FRIDAY]), 1)])
@@ -1010,6 +1022,328 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual(types.count(RECONCILIATION), 2)
         self.assertLess(types.index(FILL_TYPE), len(types) - 1 - types[::-1].index(RECONCILIATION),
                         "the fill reaches the engine before the reconciliation that shows its shares")
+
+
+TUESDAY, WEDNESDAY = date(2027, 1, 12), date(2027, 1, 13)
+TUESDAY_CLOSE = "2027-01-12T21:00:00Z"
+# Half an hour after the 14th's close, before its closes file is written.
+AFTER_THE_CLOSE = datetime(2027, 1, 14, 21, 30, tzinfo=timezone.utc)
+EVENING_AT = datetime.fromtimestamp(EVENING, timezone.utc)
+
+
+class HeldBatchTests(PostCloseTests):
+    """A start after a later session's close, before that session's closes file (docs/manual/boost.md, step 3).
+
+    A batch whose last session S is read after a later session S' has
+    closed can stand for neither close: it is after S' open, so S is
+    withheld whatever it holds, and its read-time stamp, later than S'
+    close, would make the engine withhold S' too (stale-account-snapshot,
+    ADR 0019's snapshot rule: the latest snapshot must be as of the close).
+    So the adapter holds that batch, takes no reading for it, and sends it
+    with S' closes file as one batch, one reading judged against the newest
+    close. A resumed run's start reconciliation still goes at once (ADR 0025
+    point 5); a fresh run's first reading is the one that batch takes.
+    """
+
+    def at(self, when):
+        """Both clocks, the server's and IBKR's, at when."""
+        self.wall = when
+        self.fake.server_time = int(when.timestamp())
+
+    def parts(self, *groups):
+        """Stream files of the 12th, 13th and 14th's sessions, grouped as given: each group one file."""
+        sessions = [s for g in groups for s in g]
+        envelopes = session_envelopes(sessions)
+        files, n = [], 0
+        for group in groups:
+            lines = envelopes[n:n + 2 * len(group)]
+            n += 2 * len(group)
+            files.append((group[-1], [dict(e, sequence=i) for i, e in enumerate(lines, 1)]))
+        return files
+
+    def run_steps(self, loop, steps=40):
+        for _ in range(steps):
+            loop.step()
+
+    def held_lines(self, logs, session="2027-01-14", waiting=1):
+        """The hold's own lines; the batch's outcome=waiting line, which the same-day probe reads, quotes the hold
+        as its reason exactly waiting times (asserted too: none once the hold was said in earlier logs)."""
+        named = [line for line in logs.output if "held" in line and "waits for session {}".format(session) in line]
+        outcomes = [line for line in named if "outcome=waiting" in line]
+        self.assertEqual(len(outcomes), waiting, "the waiting outcome names the hold as its reason, once")
+        return [line for line in named if "outcome=" not in line]
+
+    def test_a_restart_after_a_later_close_holds_its_batch_until_that_sessions_file(self):
+        (tue, tue_lines), (wed, wed_lines), (thu, thu_lines) = self.parts([TUESDAY], [WEDNESDAY], [FRIDAY])
+        self.at(datetime(2027, 1, 12, 22, 5, tzinfo=timezone.utc))
+        write_stream(self.folder, tue, tue_lines)
+        first = self.loop()
+        first.start()
+        self.run_steps(first)
+        self.assertEqual([e["payload"]["as_of"] for e in self.sent(ACCOUNT_SNAPSHOT)], [TUESDAY_CLOSE], "setup")
+        first.close()
+        # The adapter was down on the 13th's evening and the 14th; it starts
+        # again after the 14th's close, before the 14th's file is written.
+        write_stream(self.folder, wed, wed_lines)
+        self.at(AFTER_THE_CLOSE)
+        reconciled = len(self.sent(RECONCILIATION))
+        with self.assertLogs("ibkr", "INFO") as logs:
+            loop = self.loop()
+            loop.start()
+            self.run_steps(loop)
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "the 13th's batch is held, no snapshot stamped")
+        self.assertEqual(len(self.sent(BROKER_SNAPSHOT_TYPE)), 1)
+        self.assertEqual(len(self.sent(RECONCILIATION)), reconciled + 1, "the start's reconciliation goes at once")
+        self.assertEqual(len(self.held_lines(logs)), 1, "said once, naming the session it waits for")
+        write_stream(self.folder, thu, thu_lines)
+        self.at(EVENING_AT)
+        self.run_steps(loop)
+        # One batch, the 13th's and the 14th's files, one reading as of the
+        # 14th's close: the 14th is not withheld.
+        self.assertEqual([e["payload"]["as_of"] for e in self.sent(ACCOUNT_SNAPSHOT)], [TUESDAY_CLOSE, CLOSE])
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["as_of_close"]), (CLOSE, True))
+        self.assertEqual([e["type"] for e in self.engine.inputs()][-8:],
+                         [RECONCILIATION, ACCOUNT_SNAPSHOT, BROKER_SNAPSHOT_TYPE, BAR, CLOSED, BAR, MARK, CLOSED])
+
+    def fresh_after_the_close(self):
+        """A first run started after the 14th's close: its warm-up through the 13th, the 14th's file not yet written."""
+        (wed, warm_up), (thu, thu_lines) = self.parts([TUESDAY, WEDNESDAY], [FRIDAY])
+        write_stream(self.folder, wed, warm_up)
+        self.at(AFTER_THE_CLOSE)
+        with self.assertLogs("ibkr", "INFO") as logs:
+            loop = self.loop()
+            loop.start()
+            self.run_steps(loop)
+        self.assertEqual(self.engine.inputs(), [], "nothing is read or sent for the held warm-up")
+        self.assertEqual(len(self.held_lines(logs)), 1, "said once, naming the session it waits for")
+        return loop, thu, thu_lines
+
+    def test_a_fresh_run_after_a_later_close_holds_its_first_batch_until_that_sessions_file(self):
+        loop, thu, thu_lines = self.fresh_after_the_close()
+        write_stream(self.folder, thu, thu_lines)
+        self.at(EVENING_AT)
+        self.run_steps(loop)
+        self.assertEqual([e["type"] for e in self.engine.inputs()],
+                         [ACCOUNT_SNAPSHOT, BROKER_SNAPSHOT_TYPE, RECONCILIATION, BAR, CLOSED, BAR, CLOSED, BAR, MARK,
+                          CLOSED])
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT)[0]["payload"]["as_of"], CLOSE, "the 14th is not withheld")
+        self.assertEqual(self.sent(RECONCILIATION)[0]["payload"]["trigger"], "morning",
+                         "the start-of-run reconciliation is this batch's reading")
+
+    def test_a_held_fresh_runs_first_reading_that_is_not_the_book_still_halts(self):
+        loop, thu, thu_lines = self.fresh_after_the_close()
+        self.fake.positions = [(ACCOUNT, contract(), Decimal("197"), 312.5)]
+        write_stream(self.folder, thu, thu_lines)
+        self.at(EVENING_AT)
+        with self.assertLogs("ibkr", "INFO") as logs:
+            self.run_steps(loop)
+        self.assertEqual([e["type"] for e in self.engine.inputs()],
+                         [RECONCILIATION, BAR, CLOSED, BAR, CLOSED, BAR, MARK, CLOSED])
+        self.assertIn("snapshots withheld", "\n".join(logs.output))
+
+    def test_a_held_batch_whose_file_never_comes_is_released_at_the_next_open_and_withheld(self):
+        # The closes file of the 14th never arrives. Nothing is written to
+        # the engine's log while the batch is held, up to the next NYSE open
+        # after the 14th's close (9:30 New York on the 15th). At that open the
+        # hold is released: the batch is read and stamped at its read time,
+        # after the 14th's close, so the engine withholds (stale-account-
+        # snapshot, ADR 0019's snapshot rule) and the reporter pages
+        # "decision withheld" (docs/manual/ibkr-adapter.md).
+        loop, _, _ = self.fresh_after_the_close()
+        written = Path(self.engine_log).read_bytes()
+        with self.assertLogs("ibkr", "INFO") as logs:
+            for when in (datetime(2027, 1, 15, 8, 0, tzinfo=timezone.utc),
+                         datetime(2027, 1, 15, 14, 29, 59, tzinfo=timezone.utc)):
+                self.at(when)
+                self.run_steps(loop)
+            logging.getLogger("ibkr").info("the clock moved on")
+        self.assertEqual(Path(self.engine_log).read_bytes(), written, "held up to the open: the log is unchanged")
+        self.assertEqual(self.held_lines(logs, waiting=0), [], "the hold was said once, at the start, not again")
+        self.at(datetime(2027, 1, 15, 14, 30, tzinfo=timezone.utc))
+        with self.assertLogs("ibkr", "INFO") as logs:
+            self.run_steps(loop)
+        released = [line for line in logs.output if "released" in line and "session 2027-01-14" in line]
+        self.assertEqual(len(released), 1, "one INFO line naming the session: " + "\n".join(logs.output))
+        self.assertTrue(released[0].startswith("INFO:"), released[0])
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"][:16], broker["as_of_close"]), ("2027-01-15T14:30", False),
+                         "stamped at its read time (IBKR's), after the 14th's close: the engine withholds")
+        self.assertEqual([e["type"] for e in self.engine.inputs()],
+                         [ACCOUNT_SNAPSHOT, BROKER_SNAPSHOT_TYPE, RECONCILIATION, BAR, CLOSED, BAR, MARK, CLOSED])
+        self.assertEqual(self.held_lines(logs, waiting=0), [], "not held again")
+
+    def test_a_batch_this_process_never_held_logs_no_release_line(self):
+        # A fresh run started after the next open, the 14th's file never
+        # written: the batch is read at once and stamped at its read time,
+        # so the engine withholds; it was never held, so no release line is
+        # logged (docs/manual/ibkr-adapter.md, "A batch held for a later
+        # session's file": only when this process held it).
+        (wed, warm_up), _ = self.parts([TUESDAY, WEDNESDAY], [FRIDAY])
+        write_stream(self.folder, wed, warm_up)
+        self.at(datetime(2027, 1, 15, 15, 0, tzinfo=timezone.utc))
+        with self.assertLogs("ibkr", "INFO") as logs:
+            loop = self.loop()
+            loop.start()
+            self.run_steps(loop)
+        self.assertEqual([line for line in logs.output if "released from its hold" in line], [],
+                         "never held, so no release line")
+        self.assertEqual(self.held_lines(logs, waiting=0), [], "not held")
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"][:16], broker["as_of_close"]), ("2027-01-15T15:00", False),
+                         "stamped at its read time: the engine withholds")
+
+    def test_a_release_at_the_open_is_not_undone_by_an_ibkr_stamp_before_it(self):
+        # The release is judged on the adapter's clock (docs/manual/
+        # ibkr-adapter.md, "A batch held for a later session's file"): at
+        # the open by that clock, IBKR's (within the Gateway clock
+        # tolerance) twenty seconds before it, the released batch is read and
+        # stamped at IBKR's read time, not held again on that stamp.
+        loop, _, _ = self.fresh_after_the_close()
+        self.wall = datetime(2027, 1, 15, 14, 30, tzinfo=timezone.utc)
+        self.fake.server_time = int(datetime(2027, 1, 15, 14, 29, 40, tzinfo=timezone.utc).timestamp())
+        with self.assertLogs("ibkr", "INFO") as logs:
+            self.run_steps(loop)
+        released = [line for line in logs.output if "released from its hold" in line]
+        self.assertEqual(len(released), 1, "said once: " + "\n".join(logs.output))
+        self.assertEqual(self.held_lines(logs, waiting=0), [], "not held again")
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"][:16], broker["as_of_close"]), ("2027-01-15T14:29", False),
+                         "read at the release and stamped at IBKR's read time: the engine withholds")
+        self.assertEqual([e["type"] for e in self.engine.inputs()],
+                         [ACCOUNT_SNAPSHOT, BROKER_SNAPSHOT_TYPE, RECONCILIATION, BAR, CLOSED, BAR, MARK, CLOSED])
+
+    def test_a_start_after_the_closes_file_arrived_delivers_at_once(self):
+        (wed, warm_up), (thu, thu_lines) = self.parts([TUESDAY, WEDNESDAY], [FRIDAY])
+        write_stream(self.folder, wed, warm_up)
+        write_stream(self.folder, thu, thu_lines)
+        self.at(EVENING_AT)
+        with self.assertLogs("ibkr", "INFO") as logs:
+            loop = self.loop()
+            loop.start()
+            self.run_steps(loop)
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT)[0]["payload"]["as_of"], CLOSE)
+        self.assertEqual(self.held_lines(logs, waiting=0), [])
+
+    def test_a_read_begun_before_a_later_close_and_stamped_by_ibkr_after_it_is_held(self):
+        # The server's clock is a minute before the 14th's close, IBKR's
+        # (within the Gateway clock tolerance) twenty seconds after it: the
+        # hold is judged on the reading's own stamp too, so the 13th's batch
+        # is not stamped after the 14th's close and the 14th is not withheld.
+        (tue, tue_lines), (wed, wed_lines), (thu, thu_lines) = self.parts([TUESDAY], [WEDNESDAY], [FRIDAY])
+        self.at(datetime(2027, 1, 12, 22, 5, tzinfo=timezone.utc))
+        write_stream(self.folder, tue, tue_lines)
+        first = self.loop()
+        first.start()
+        self.run_steps(first)
+        first.close()
+        write_stream(self.folder, wed, wed_lines)
+        self.wall = datetime(2027, 1, 14, 20, 59, tzinfo=timezone.utc)
+        self.fake.server_time = int(datetime(2027, 1, 14, 21, 0, 20, tzinfo=timezone.utc).timestamp())
+        with self.assertLogs("ibkr", "INFO") as logs:
+            loop = self.loop()
+            loop.start()
+            self.run_steps(loop)
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "the 13th's batch is held, no snapshot stamped")
+        self.assertEqual(len(self.sent(BROKER_SNAPSHOT_TYPE)), 1)
+        self.assertEqual(len(self.held_lines(logs)), 1, "said once, naming the session it waits for")
+        write_stream(self.folder, thu, thu_lines)
+        self.at(EVENING_AT)
+        self.run_steps(loop)
+        self.assertEqual([e["payload"]["as_of"] for e in self.sent(ACCOUNT_SNAPSHOT)], [TUESDAY_CLOSE, CLOSE])
+
+    def test_a_batch_held_on_ibkrs_stamp_stays_held_without_reading_the_account_again(self):
+        # Held on IBKR's stamp while the adapter's clock is still before the
+        # 14th's close: the hold is remembered, so later steps neither read
+        # the account again nor resolve contracts, and the batch's waiting
+        # reason, which the same-day probe reads, keeps naming the hold.
+        (tue, tue_lines), (wed, wed_lines), _ = self.parts([TUESDAY], [WEDNESDAY], [FRIDAY])
+        self.at(datetime(2027, 1, 12, 22, 5, tzinfo=timezone.utc))
+        write_stream(self.folder, tue, tue_lines)
+        first = self.loop()
+        first.start()
+        self.run_steps(first)
+        first.close()
+        write_stream(self.folder, wed, wed_lines)
+        self.wall = datetime(2027, 1, 14, 20, 59, tzinfo=timezone.utc)
+        self.fake.server_time = int(datetime(2027, 1, 14, 21, 0, 20, tzinfo=timezone.utc).timestamp())
+        loop = self.loop(resolve_contracts=True)
+        with self.assertLogs("ibkr", "INFO") as logs:
+            loop.start()
+            self.run_steps(loop)
+        self.assertEqual(len(self.held_lines(logs)), 1, "said once, naming the session it waits for")
+        snapshots = len(self.sent(ACCOUNT_SNAPSHOT))
+        with mock.patch.object(loop_module, "read_account", wraps=loop_module.read_account) as reads, \
+                self.assertLogs("ibkr", "INFO") as logs:
+            for second in (10, 30, 50):
+                self.wall = datetime(2027, 1, 14, 20, 59, second, tzinfo=timezone.utc)
+                self.run_steps(loop)
+            logging.getLogger("ibkr").info("the clock moved on")
+        self.assertEqual(reads.call_count, 0, "no account read during the hold")
+        self.assertEqual([line for line in logs.output if "contracts resolved" in line], [])
+        self.assertEqual([line for line in logs.output if "outcome=waiting" in line and "held" not in line], [],
+                         "the waiting reason keeps naming the hold")
+        self.assertIn("waits for session 2027-01-14", loop._last_wait)
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), snapshots, "nothing more is stamped during the hold")
+
+    def held_at(self, close, when):
+        """Whether a batch whose last session closes at close (New York date) is held at when (UTC)."""
+        self.wall = when
+        loop = self.loop()
+        return loop._held_for_later_close(nyse_calendar.session_close(close))
+
+    def test_the_hold_follows_the_nyse_calendar_at_its_edges(self):
+        utc = timezone.utc
+        cases = [
+            # Friday's file read on Saturday: Monday, the next session, has not closed.
+            (date(2027, 1, 15), datetime(2027, 1, 16, 15, 0, tzinfo=utc), False),
+            # Thursday's file read on Saturday: Friday has closed.
+            (date(2027, 1, 14), datetime(2027, 1, 16, 15, 0, tzinfo=utc), True),
+            # The instant of Friday's close holds; one second before does not.
+            (date(2027, 1, 14), datetime(2027, 1, 15, 21, 0, tzinfo=utc), True),
+            (date(2027, 1, 14), datetime(2027, 1, 15, 20, 59, 59, tzinfo=utc), False),
+            # Wednesday before Thanksgiving: the next session, Friday, closes early at 13:00 New York.
+            (date(2027, 11, 24), datetime(2027, 11, 26, 18, 0, tzinfo=utc), True),
+            (date(2027, 11, 24), datetime(2027, 11, 26, 17, 59, 59, tzinfo=utc), False),
+            # A close the calendar cannot place a next session after is not held.
+            (date(2030, 12, 31), datetime(2031, 1, 3, 22, 0, tzinfo=utc), False),
+            # Held up to the next NYSE open after the waited-for close, then
+            # released. Thursday's batch waits for Friday; Monday (2027-01-18)
+            # is a holiday, so the release is Tuesday's open, 9:30 New York.
+            (date(2027, 1, 14), datetime(2027, 1, 18, 15, 0, tzinfo=utc), True),
+            (date(2027, 1, 14), datetime(2027, 1, 19, 14, 29, 59, tzinfo=utc), True),
+            (date(2027, 1, 14), datetime(2027, 1, 19, 14, 30, tzinfo=utc), False),
+            # Wednesday's batch waits for Thursday; released at Friday's open.
+            (date(2027, 1, 13), datetime(2027, 1, 15, 14, 29, 59, tzinfo=utc), True),
+            (date(2027, 1, 13), datetime(2027, 1, 15, 14, 30, tzinfo=utc), False),
+            # A waited-for session the calendar cannot place a next open after
+            # is not held (released, the reading's own checks then decide).
+            (date(2030, 12, 30), datetime(2030, 12, 31, 22, 0, tzinfo=utc), False),
+        ]
+        for close, when, held in cases:
+            with self.subTest(close=close, when=when):
+                with self.assertLogs("ibkr", "INFO"):
+                    logging.getLogger("ibkr").info("probe")
+                    self.assertEqual(self.held_at(close, when), held)
+
+    def test_a_fill_since_the_close_on_an_evening_clock_still_stamps_the_read_time(self):
+        self.wall = EVENING_AT
+        self.test_an_execution_since_the_close_stamps_the_read_time()
+
+    def test_an_open_order_on_an_evening_clock_still_stamps_the_read_time(self):
+        self.wall = EVENING_AT
+        self.test_an_order_working_at_ibkr_after_the_close_stamps_the_read_time()
+
+
+def load_tests(loader, tests, pattern):
+    """Each test once: HeldBatchTests uses PostCloseTests' setup and cases, and runs only its own."""
+    suite = unittest.TestSuite()
+    for test in tests:
+        for case in (test if isinstance(test, unittest.TestSuite) else [test]):
+            if type(case) is HeldBatchTests and case._testMethodName not in vars(HeldBatchTests):
+                continue
+            suite.addTest(case)
+    return suite
 
 
 if __name__ == "__main__":

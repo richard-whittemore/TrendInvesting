@@ -259,6 +259,9 @@ class DeliveryTests(unittest.TestCase):
         envelopes = session_envelopes([first, second, third])
         write_stream(self.folder, second, [dict(e, sequence=n) for n, e in enumerate(envelopes[2:4], 1)])
         write_stream(self.folder, first, [dict(e, sequence=n) for n, e in enumerate(envelopes[:2], 1)])
+        # Both files are read on the evening of the 13th, before the next
+        # session (the 14th) closes, so the batch is not held for its file.
+        self.fake.server_time = int(datetime(2027, 1, 13, 22, 5, tzinfo=timezone.utc).timestamp())
         loop = self.loop()
         loop.start()
         self.settle(loop)
@@ -275,7 +278,8 @@ class DeliveryTests(unittest.TestCase):
         # The restart reconciles against the engine's book; nothing of the
         # stream goes twice.
         self.assertEqual(self.types()[8:], [RECONCILIATION], "nothing delivered twice across a restart")
-        self.fake.server_time += 3600
+        # The 14th's file is read on its own evening.
+        self.fake.server_time = int(datetime(2027, 1, 14, 22, 5, tzinfo=timezone.utc).timestamp())
         write_stream(self.folder, third, [dict(e, sequence=n) for n, e in enumerate(envelopes[4:], 1)])
         self.settle(again)
         self.assertEqual(self.types()[9:], LATER + DAY)
@@ -701,6 +705,9 @@ class DeliveryTests(unittest.TestCase):
         log = str(Path(self.dir.name) / (earlier + ".log"))
         # The earlier run: another as-of time, so another identity.
         engine = LoggedEngine(log, started_at="2027-01-13T13:30:00Z", approval=FIRST_RUN)
+        # The earlier run reads its batch, through the 13th, before the next
+        # session (the 14th) closes, so the batch is not held for its file.
+        self.fake.server_time = int(datetime(2027, 1, 13, 22, 5, tzinfo=timezone.utc).timestamp())
         resumed = self.loop(engine=engine, engine_log=log)
         resumed.start()
         self.settle(resumed)
@@ -1557,6 +1564,9 @@ class DeliveryTests(unittest.TestCase):
                         if e["type"] == "market.session.retracted"] for f in files]
         self.assertEqual([[e["id"] for e in r] for r in retractions], [["marketdata:retracted:2026-11-25"]] * 2,
                          "the encoder repeats the retraction in every file its calendar covers")
+        # Read on the evening of the stream's last session (2026-11-30),
+        # before the next one closes, so the batch is not held for its file.
+        self.fake.server_time = int(datetime(2026, 11, 30, 22, 5, tzinfo=timezone.utc).timestamp())
         loop = self.loop()
         loop.start()
         with self.assertLogs("ibkr", level="INFO") as logs:
