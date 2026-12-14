@@ -76,14 +76,16 @@ for p in $names; do
   if grep -Eq "(^|[^A-Za-z0-9_.-])$p([^A-Za-z0-9_-]|$)" <<<"$section"; then fail "the rehearsal's fake-release build names $p itself instead of reading the list"; fi
 done
 # The list is read by command substitution whose exit status is checked, so a
-# command that fails part-way is refused rather than a partial list accepted.
+# command that fails part-way is refused rather than a partial list accepted;
+# only `|| fail` counts, since `|| true` would swallow the failure.
 read_line=$(grep -F 'release.sh --programs' <<<"$section" || true)
 if grep -Fq '<(' <<<"$read_line"; then fail "the rehearsal reads ti-release's program list through process substitution, which discards its exit status"; fi
 grep -Eq '\$\(' <<<"$read_line" || fail "the rehearsal does not read ti-release's program list by command substitution"
-grep -Eq '(\|\||\bif\b|\bthen\b)' <<<"$read_line" || fail "the rehearsal does not check the exit status of ti-release --programs"
-# Every loop from the build through the rollback verification walks the list.
+grep -Eq '\|\|[[:space:]]+fail[[:space:]]' <<<"$read_line" || fail "the rehearsal does not check the exit status of ti-release --programs"
+# Every loop from the build through the rollback verification walks the list,
+# whatever its variable is named.
 verify=$(sed -n '/^rel=\/root\/fake-release$/,/rollback did not open a maintenance window/p' <<<"$code")
-loops=$(grep -E '^[[:space:]]*for b in ' <<<"$verify" || true)
+loops=$(grep -E '^[[:space:]]*for [A-Za-z_][A-Za-z0-9_]* in ' <<<"$verify" || true)
 test -n "$loops" || fail "the rehearsal's release loops were not found"
 while IFS= read -r l; do
   test -z "$l" && continue
