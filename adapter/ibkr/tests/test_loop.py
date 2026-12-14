@@ -246,6 +246,22 @@ class Unanswered:
         raise EngineUnavailable("the engine stopped before it replied")
 
 
+class PositionsWithheld(FakeTWS):
+    """IB Gateway gives the account values but ends no positions list for the first withheld reads, then in full."""
+
+    def __init__(self, withheld):
+        super().__init__()
+        self.withheld = withheld
+
+    def req_positions(self):
+        if self.withheld is not None and self.withheld > 0:
+            self.withheld -= 1
+            self.end_positions = False
+        else:
+            self.end_positions = True
+        super().req_positions()
+
+
 class LoopTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -277,6 +293,144 @@ class LoopTests(unittest.TestCase):
         (fake or self.fake).server_clock = lambda: loop.conn.now_utc()
         self.addCleanup(loop.close)
         return loop
+
+    # -- an incomplete start-up or reconnect read waits when no order is due --
+    # (ADR 0019 and ADR 0025, amended 2026-12-14.)
+    def incomplete_loop(self, withheld, **overrides):
+        fake = PositionsWithheld(withheld)
+        fake.summary = list(SUMMARY)
+        self.pages = []
+        loop = self.loop(fake, **overrides)
+        # The alert path stand-in: it accepts every page (AdapterLoop's page).
+        loop._page = lambda title, body: self.pages.append((title, body)) or True
+        return fake, loop
+
+    def until_ready(self, loop):
+        for _ in range(20000):
+            if loop.ready():
+                return
+            loop.step()
+
+    def test_positions_withheld_three_times_then_given_keep_the_adapter_up_and_reconcile(self):
+        fake, loop = self.incomplete_loop(withheld=3)
+        loop.start()
+        self.until_ready(loop)
+        self.assertTrue(loop.ready(), "the fourth read is complete and reconciled")
+        self.assertEqual(len(fake.called("req_positions")), 4)
+        self.assertEqual(fake.placed, [])
+        self.assertEqual(self.pages, [], "under 60 minutes: no page")
+        self.assertFalse(os.path.exists(self.pending + ".incomplete-read"), "the episode ends at a complete read")
+
+    def test_positions_withheld_wait_one_five_and_fifteen_minutes_between_reads(self):
+        fake, loop = self.incomplete_loop(withheld=3)
+        reads = []
+        original = fake.req_positions
+
+        def counted():
+            reads.append(self.clock.now)
+            original()
+        fake.req_positions = counted
+        loop.start()
+        self.until_ready(loop)
+        gaps = [b - a for a, b in zip(reads, reads[1:])]
+        self.assertEqual(len(gaps), 3)
+        for gap, want in zip(gaps, (60, 300, 900)):
+            self.assertGreaterEqual(gap, want)
+            self.assertLess(gap, want + 2 * loop.config.request_timeout + 5)
+
+    def test_a_reading_that_stays_incomplete_pages_once_never_exits_and_sends_nothing(self):
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        loop.start()
+        for _ in range(20000):
+            loop.step()
+            if self.clock.now > 1000 + 4 * 3600:
+                break
+        self.assertGreater(self.clock.now, 1000 + 4 * 3600, "the adapter kept running for four hours")
+        self.assertFalse(loop.ready())
+        self.assertEqual(len(self.pages), 1, self.pages)
+        self.assertIn("60 minutes", self.pages[0][0])
+        self.assertEqual(fake.placed, [])
+        self.assertEqual(self.engine.inputs(), [])
+        self.assertTrue(fake.connected, "the link is kept")
+
+    def test_an_input_awaiting_its_reply_is_an_order_due_so_three_tries_then_stop(self):
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+        with self.assertRaises(ReconcileIncomplete) as caught:
+            loop.start()
+        self.assertIn("order is due", str(caught.exception))
+        self.assertEqual(len(fake.called("req_positions")), 3)
+        self.assertEqual(fake.placed, [])
+        self.assertFalse(os.path.exists(self.pending + ".incomplete-read"), "a stop clears the episode")
+
+    def test_an_order_being_handed_over_is_an_order_due(self):
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        PendingInput(self.pending).mark("tw-synthetic-1", relay_module.HANDING_OVER)
+        with self.assertRaises(ReconcileIncomplete) as caught:
+            loop.start()
+        self.assertIn("order is due", str(caught.exception))
+
+    def test_an_order_allowed_to_be_sent_again_is_an_order_due(self):
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        PendingInput(self.pending).mark("tw-synthetic-1", "resend:2026-10-17")
+        with self.assertRaises(ReconcileIncomplete):
+            loop.start()
+
+    def test_a_working_order_at_ibkr_is_an_order_due(self):
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        fake.open_orders = [(7, contract(), order(order_ref="", action="BUY", total_quantity=3, perm_id=4343,
+                                                  client_id=0), SimpleNamespace(status="PreSubmitted"))]
+        with self.assertRaises((ReconcileIncomplete, ReconcileMismatch)) as caught:
+            loop.start()
+        self.assertIn("order is due", str(caught.exception))
+
+    def test_anything_unreadable_or_unknown_is_an_order_due(self):
+        fake, loop = self.incomplete_loop(withheld=0)
+        loop.start()
+        clean = SimpleNamespace(unread=frozenset(), open_orders=[])
+        none_open = SimpleNamespace(open_orders=[])
+        self.assertEqual(loop._order_due(clean, none_open), "", "nothing due: positions missing alone are not due")
+        with mock.patch.object(loop.pending, "handovers", side_effect=HandoverRecordInvalid("damaged")):
+            self.assertIn("hand-over record could not be read", loop._order_due(clean, none_open))
+        with mock.patch.object(loop.pending, "load", side_effect=ValueError("partial")):
+            self.assertIn("awaiting its reply could not be read", loop._order_due(clean, none_open))
+        self.assertIn("were not read", loop._order_due(SimpleNamespace(unread=frozenset({"open-orders"}),
+                                                                       open_orders=[]), none_open))
+        self.assertIn("no open-order list", loop._order_due(clean, None))
+        self.assertIn("last open-order list", loop._order_due(clean, SimpleNamespace(open_orders=[object()])))
+
+    def test_a_waiting_delivery_is_not_an_order_due_and_pages_at_once(self):
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        loop.submit("market.session.closed", 1, {"session": "2026-10-16"}, SESSION_CLOSED, input_id="ibkr:wait:1")
+        loop.start()
+        loop.step()
+        self.assertFalse(loop.ready())
+        self.assertEqual(len(self.pages), 1, self.pages)
+        self.assertIn("delivery", self.pages[0][0])
+        self.assertEqual(fake.placed, [])
+        self.assertEqual(self.engine.inputs(), [])
+
+    def test_the_episode_survives_a_restart_and_pages_once(self):
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        loop.start()
+        record = json.loads(Path(self.pending + ".incomplete-read").read_text())
+        record["started"] = (self.received - timedelta(minutes=61)).isoformat()
+        Path(self.pending + ".incomplete-read").write_text(json.dumps(record))
+        loop.close()
+        fake2, loop2 = self.incomplete_loop(withheld=10 ** 6)
+        loop2.start()
+        self.assertEqual(len(self.pages), 1)
+        loop2.close()
+        fake3, loop3 = self.incomplete_loop(withheld=10 ** 6)
+        loop3.start()
+        self.assertEqual(self.pages, [], "the restarted adapter resumes the episode already paged")
+
+    def test_an_unreadable_episode_record_is_a_new_episode(self):
+        Path(self.pending + ".incomplete-read").write_text("{part")
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        loop.start()
+        record = json.loads(Path(self.pending + ".incomplete-read").read_text())
+        self.assertFalse(record["paged"])
 
     def test_the_server_clock_fixture_follows_the_tests_own_moves_of_ibkr_time(self):
         # The fixture answers on the adapter's own wall clock, so a test that
