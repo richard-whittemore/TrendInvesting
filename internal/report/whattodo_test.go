@@ -89,8 +89,17 @@ func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 		t.Errorf("unknown-working-sell does not say CONTAINMENT REQUIRED: %q", got)
 	}
 	for _, title := range titles {
-		if got := WhatToDo(title); !strings.Contains(got, guard) || strings.Contains(got, "the page gives") {
+		got := WhatToDo(title)
+		if !strings.Contains(got, guard) || strings.Contains(got, "the page gives") {
 			t.Errorf("%q: %q does not carry the guard steps itself", title, got)
+			continue
+		}
+		at := strings.Index(got, guard)
+		for _, sale := range []string{"sell back to 98%", "by hand"} {
+			// "if you must sell by hand, first stop ..." states a condition, not an instruction to sell.
+			if i := strings.Index(got, sale); i >= 0 && i < at && !strings.HasSuffix(got[:i], "you must sell ") {
+				t.Errorf("%q: %q puts the hand sale (%q) before the guard steps", title, got, sale)
+			}
 		}
 	}
 }
