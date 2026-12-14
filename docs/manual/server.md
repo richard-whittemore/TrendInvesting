@@ -807,8 +807,10 @@ making a new instance from a snapshot of the old one. You did this on
    (`stale-account-snapshot`; [first paper order](../runbooks/first-paper-order.md),
    D15). Once the adapter that holds a late batch is installed ([IBKR
    adapter](ibkr-adapter.md), "A batch held for a later session's file"),
-   this is no longer needed: a run started after the close waits for that
-   close's file and decides from it.
+   a run started after a later session's close waits for that session's
+   file and decides it; the held session is still not decided, and a start
+   during market hours with a file undelivered still withholds it, so the
+   rule still applies during market hours.
 2. **In the Lightsail console:** stop the instance, take a snapshot of it,
    and create a new instance from the snapshot on the bigger plan, in the
    same Region.

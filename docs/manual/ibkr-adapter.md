@@ -561,11 +561,30 @@ one batch with one reading judged against the newest close, as a morning
 delivery does. A resumed run's start or reconnect reconciliation is not
 held and goes at once, as before (ADR 0025 point 5); a fresh run's first
 reading is the held batch's, so it reconciles then, and one that is not the
-book still halts. If the file never arrives, the engine's log is not
-written while the batch is held, so the reporter's `<account>: no engine
-heartbeat` pages once `-heartbeat-sessions` sessions have closed, and a
-failed data job pages as `<host>: ti-data.service failed`, as for any
-missing file.
+book still halts. The hold is judged twice: on the adapter's clock before
+the read, and on the reading's own stamp (IBKR's time) after it, so a read
+begun just before the next close and stamped after it is held too, not
+stamped after that close. The held session itself is not decided; only
+the later one is saved. The hold is bounded: it lasts until the next NYSE
+open after the session it waits for has closed (9:30 New York on the next
+NYSE day from the calendar, so after a weekend or a holiday, the next
+trading day's open), by when that session's file was due from the morning
+delivery. If the file has not come by then, the hold is released: the
+adapter logs once `ibkr stream batch through session <day> released from
+its hold: session <next> closes file had not come by the next open
+(<time>), so it is read now and stamped at its read time; the engine
+withholds and the reporter pages (decision withheld)`, and the batch is
+read and stamped at its read time as before the hold. The engine withholds
+(`stale-account-snapshot`) and the reporter pages urgently, `decision
+withheld` (runbook D15). While the batch is held, before that open, no page
+comes from the hold itself: for a resumed run each start and reconnect
+reconciliation (the Gateway's nightly restart included) still writes the
+engine's log, so the reporter's `<account>: no engine heartbeat` does not
+page, and for a fresh run the release comes before `-heartbeat-sessions`
+sessions have closed. A failed data job pages meanwhile as `<host>:
+ti-data.service failed`; a data job that writes no file without failing is
+seen in the adapter's log (the hold line, and the batch's
+`outcome=waiting`) until the release at the next open pages.
 
 ## What runs today, and what does not
 
