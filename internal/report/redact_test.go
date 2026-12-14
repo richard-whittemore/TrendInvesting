@@ -339,7 +339,8 @@ func TestIdentifiersTakesOutWhatNamesTheAccountButKeepsFigures(t *testing.T) {
 // number can carry letters after DU (DUX1234567), as the adapter's masking
 // already reads it (adapter/ibkr/masking.py), so the IRAs' paper accounts
 // never reach a public place either (docs/live-trading/lessons-2026-10.md L12); a word of capitals
-// with no digit, such as USD or UTILITIES, is not one. The whole number
+// with no digit, such as USD, UTILITIES or DURATION, is not one (the shared
+// table, internal/accountid, holds the rest). The whole number
 // goes, so none of its letters is left beside a redacted figure.
 func TestRedactionCoversPaperAccountsWithLetters(t *testing.T) {
 	r := report.NewRedactor(nil)
@@ -348,7 +349,7 @@ func TestRedactionCoversPaperAccountsWithLetters(t *testing.T) {
 			t.Errorf("%s is not redacted whole: %s, want %s", account, got, want)
 		}
 	}
-	for _, word := range []string{"USD", "UTILITIES", "DURATION"} {
+	for _, word := range []string{"USD", "UTILITIES", "DURATION", "DUPLICATE", "DUXXXXXXX"} {
 		if got := r.Text("held " + word); got != "held "+word {
 			t.Errorf("%s was redacted: %s", word, got)
 		}

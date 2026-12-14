@@ -342,3 +342,105 @@ leaves the live tree in a later change, and the research that produced
 Boost and Momentum ran on QuantConnect Cloud, not on this adapter. The
 consequence that places the live strategies "beside the Turtle reducer" now
 reads: behind the strategy interface of ADR 0029. The rest stands.
+
+## Amendment (2026-12-14, owner decision): an incomplete start-up or reconnect read waits and retries when no order is due
+
+**Status: accepted by the owner on 2026-12-14; an owner decision.** The owner ratified it as
+proposed. A 30-minute alert and a 6-hour stop were considered and not chosen. It is the
+counterpart of the same-dated amendment in
+[ADR 0019](0019-broker-reconciliation-is-an-input-and-unexplained-differences-halt.md).
+
+To the amendment of 2026-10-18 (the adapter's stamping duty after the close),
+whose last bullet reads: "a read whose positions or cash IBKR does not give is
+tried at most three times in a row, then the adapter stops for a person."
+
+**Why.** The stop needs a person to restart the adapter, and the restart
+window in the server runbook (D15) can cost a whole session: the weekend
+outage of 2026-12-12 was such a case. The original concern was holding the
+day's stream "in silence" behind a read that does not complete. A page, below,
+answers it: the silence is no longer silent.
+
+**The change, for one case only.** When no order is due, a start-up or
+reconnect read whose positions or cash IBKR does not give no longer stops the
+adapter after three tries. The adapter:
+
+- keeps its link to IBKR and sends nothing while the read is incomplete;
+- reads again with a back-off of 1, 5 and 15 minutes, then every 30 minutes;
+- pages once through the existing alert path when the read has stayed
+  incomplete for 60 minutes, or at once when a delivery is waiting for it,
+  and not on every try.
+
+**What does not change.** The fail-closed rules: nothing reaches the engine,
+and no market data is sent, before a complete, reconciled read, and an
+unavailable balance is not zero (ADR 0019). When an order is due, the adapter
+behaves as the 2026-10-18 amendment says: the read is tried at most three
+times in a row, then the adapter stops for a person.
+
+**Effect on earlier text.** This supersedes the sentence "a
+read whose positions or cash IBKR does not give is tried at most three times
+in a row, then the adapter stops for a person" of the 2026-10-18 amendment,
+for the case of no order due only. The earlier text is not edited, so the
+evidence stays.
+
+**Clarifications (2026-12-14, supervisor, within the ratified policy).** These
+explain the ratified text above; they do not change it.
+
+1. **Order due.** "Order due" is at least as broad as condition 1 of the
+   2026-10-18 amendment. An order is due when any of these holds: an order
+   is working or pending at IBKR for the account, from any client,
+   cancel-pending included (PendingSubmit, PreSubmitted and PendingCancel
+   count), in the account read or in the last open-order list IBKR returned;
+   the adapter sent an order that is not yet acknowledged or terminal; the
+   adapter holds a released decision it has not sent; or the engine
+   committed an input whose reply the adapter does not hold, since that reply
+   may carry a released order. Anything the adapter cannot tell about
+   whether any of these four conditions holds counts as an order due,
+   including an open-order list not completed, its own sent orders, held
+   replies or unsent released decisions unreadable, or not knowing which
+   inputs the engine committed. Whenever an order is due under this item,
+   the 2026-10-18 rule applies: the read is tried at most three times in a
+   row, then the adapter stops for a person. Positions or cash missing from
+   the account read do not by themselves make an order due.
+2. **A waiting delivery is not an order due.** A delivery (market data or
+   inputs waiting for the engine) is not an order, and it already waits for
+   a complete, reconciled read under the fail-closed rule, so the adapter
+   keeps retrying and pages at once. Only the engine decides whether a
+   delivery releases an order, and it sees the delivery only after a
+   complete, reconciled read, so the adapter does not guess (from the
+   calendar or anything else) whether it would. Instead item 1 is judged
+   afresh at every read, from what the adapter then holds and IBKR then
+   shows; whenever item 1 holds, the adapter stops for a person after three
+   tries. An order the delivery releases after the complete read is sent
+   under the ordinary sender rules.
+3. **Episode.** An episode starts at the first incomplete start-up or
+   reconnect read and ends at a complete, reconciled read. Its start time and
+   what it has paged are kept on disk, so they survive reconnects and adapter
+   restarts. There are two pages, and neither cancels the other:
+   - **The 60-minute page** is sent at most once per episode.
+   - **A waiting-delivery page** is sent at once whenever a delivery starts
+     waiting behind the read, whether or not the 60-minute page has been
+     sent, once for each waiting delivery.
+4. **The episode record.** The record on disk follows these rules, each
+   failing toward a page:
+   - A missing, partly written or unreadable record is treated as a new
+     episode that has not paged, starting no later than now, so it pages.
+   - The record is written atomically (written whole, then put in place),
+     and a page is marked sent only after the alert path has accepted it, so
+     a crash between the two sends the page again rather than never.
+   - The record is cleared when the read completes and is reconciled, and
+     when the adapter stops for a person, so a later start never resumes an
+     old episode that has already paged.
+   - A wall-clock step back never extends the 60 minutes beyond the
+     record's start: the adapter pages when either the wall clock or the
+     time it has itself measured since the start says 60 minutes have
+     passed.
+5. **Restore deadline and healer.** The 2026-10-31 (restore deadline) and
+   2026-11-01 (bounded Gateway healer) amendments of this ADR apply unchanged
+   during the wait. A connectivity loss (1100/2110) not restored by its
+   deadline closes the adapter with exit 3; the healer then restarts the
+   Gateway and starts that failed adapter again, under its bounds. The
+   restarted adapter resumes the same episode. The healer acts only on a
+   failed adapter, so a Gateway that stays connected but never gives
+   positions or cash is not restarted automatically; the page is the remedy.
+6. Not yet built; until it is installed, the adapter stops after three tries
+   as the 2026-10-18 amendment says.
