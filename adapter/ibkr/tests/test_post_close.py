@@ -1173,6 +1173,46 @@ class HeldBatchTests(PostCloseTests):
                          [ACCOUNT_SNAPSHOT, BROKER_SNAPSHOT_TYPE, RECONCILIATION, BAR, CLOSED, BAR, MARK, CLOSED])
         self.assertEqual(self.held_lines(logs, waiting=0), [], "not held again")
 
+    def test_a_batch_this_process_never_held_logs_no_release_line(self):
+        # A fresh run started after the next open, the 14th's file never
+        # written: the batch is read at once and stamped at its read time,
+        # so the engine withholds; it was never held, so no release line is
+        # logged (docs/manual/ibkr-adapter.md, "A batch held for a later
+        # session's file": only when this process held it).
+        (wed, warm_up), _ = self.parts([TUESDAY, WEDNESDAY], [FRIDAY])
+        write_stream(self.folder, wed, warm_up)
+        self.at(datetime(2027, 1, 15, 15, 0, tzinfo=timezone.utc))
+        with self.assertLogs("ibkr", "INFO") as logs:
+            loop = self.loop()
+            loop.start()
+            self.run_steps(loop)
+        self.assertEqual([line for line in logs.output if "released from its hold" in line], [],
+                         "never held, so no release line")
+        self.assertEqual(self.held_lines(logs, waiting=0), [], "not held")
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"][:16], broker["as_of_close"]), ("2027-01-15T15:00", False),
+                         "stamped at its read time: the engine withholds")
+
+    def test_a_release_at_the_open_is_not_undone_by_an_ibkr_stamp_before_it(self):
+        # The release is judged on the adapter's clock (docs/manual/
+        # ibkr-adapter.md, "A batch held for a later session's file"): at
+        # the open by that clock, IBKR's (within the Gateway clock
+        # tolerance) twenty seconds before it, the released batch is read and
+        # stamped at IBKR's read time, not held again on that stamp.
+        loop, _, _ = self.fresh_after_the_close()
+        self.wall = datetime(2027, 1, 15, 14, 30, tzinfo=timezone.utc)
+        self.fake.server_time = int(datetime(2027, 1, 15, 14, 29, 40, tzinfo=timezone.utc).timestamp())
+        with self.assertLogs("ibkr", "INFO") as logs:
+            self.run_steps(loop)
+        released = [line for line in logs.output if "released from its hold" in line]
+        self.assertEqual(len(released), 1, "said once: " + "\n".join(logs.output))
+        self.assertEqual(self.held_lines(logs, waiting=0), [], "not held again")
+        broker = self.sent(BROKER_SNAPSHOT_TYPE)[-1]["payload"]
+        self.assertEqual((broker["as_of"][:16], broker["as_of_close"]), ("2027-01-15T14:29", False),
+                         "read at the release and stamped at IBKR's read time: the engine withholds")
+        self.assertEqual([e["type"] for e in self.engine.inputs()],
+                         [ACCOUNT_SNAPSHOT, BROKER_SNAPSHOT_TYPE, RECONCILIATION, BAR, CLOSED, BAR, MARK, CLOSED])
+
     def test_a_start_after_the_closes_file_arrived_delivers_at_once(self):
         (wed, warm_up), (thu, thu_lines) = self.parts([TUESDAY, WEDNESDAY], [FRIDAY])
         write_stream(self.folder, wed, warm_up)

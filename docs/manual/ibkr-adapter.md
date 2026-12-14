@@ -572,8 +572,9 @@ the later one is saved. The hold is bounded: it lasts until the next NYSE
 open after the session it waits for has closed (9:30 New York on the next
 NYSE day from the calendar, so after a weekend or a holiday, the next
 trading day's open), by when that session's file was due from the morning
-delivery. If the file has not come by then, the hold is released: the
-adapter logs once `ibkr stream batch through session <day> released from
+delivery. That open is judged on the adapter's clock, so a reading IBKR
+stamps just before it is not held again. If the file has not come by then,
+the hold is released: the adapter logs once `ibkr stream batch through session <day> released from
 its hold: session <next> closes file had not come by the next open
 (<time>), so the batch is read now; ...` (only when this process held it),
 and the batch is read as before the hold. A reading stamped at its read

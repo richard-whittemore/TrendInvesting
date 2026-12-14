@@ -789,9 +789,10 @@ commands below are on `main` now **[NOW]**.
   page (on a resumed run each start and reconnect reconciliation is still
   written to the engine's log): check that the later session's file was
   written when the adapter's log shows a hold. If it has not come by that
-  open, the adapter logs `... released from its hold: session <day> closes
-  file had not come by the next open ...` once, reads the batch and stamps
-  it at its read time, the engine withholds, and this page ("decision
+  open (on the adapter's clock), the adapter reads the batch and stamps it
+  at its read time, logging `... released from its hold: session <day>
+  closes file had not come by the next open ...` once when this process held
+  it (a restart after that open logs no such line), the engine withholds, and this page ("decision
   withheld", `stale-account-snapshot`) comes for the held session.
 
 ## The rules and their sources

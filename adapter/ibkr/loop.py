@@ -1355,8 +1355,10 @@ class AdapterLoop:
 
         The hold is bounded: at the next NYSE open after the waited-for
         session has closed (SESSION_OPEN, 9:30 New York, on the next NYSE day
-        from the calendar, so after a weekend or holiday), that session's
-        file was due by the morning delivery, so the batch is no longer held.
+        from the calendar, so after a weekend or holiday, judged on the
+        adapter's clock, so a reading stamped by IBKR just before that open
+        is not held again), that session's file was due by the morning
+        delivery, so the batch is no longer held.
         It is read as any other: a reading stamped at its read time is
         withheld by the engine (stale-account-snapshot) and the reporter
         pages urgently, "decision withheld" (docs/manual/ibkr-adapter.md, "A
@@ -1379,7 +1381,9 @@ class AdapterLoop:
             opens = datetime.combine(nyse_calendar.sessions_after(later, 1)[0], SESSION_OPEN, nyse_calendar.NEW_YORK)
         except nyse_calendar.OutOfRange:
             return False
-        if judged >= opens:
+        # The release is judged on the adapter's clock too: once it is at the
+        # open, a stamp of IBKR's before it does not hold the batch again.
+        if judged >= opens or self._now() >= opens:
             if self._held_for == later and self._released_for != later:
                 self._released_for = later
                 log.info("ibkr stream batch through session %s released from its hold: session %s closes file had "
