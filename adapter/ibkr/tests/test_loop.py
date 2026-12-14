@@ -33,6 +33,7 @@ from test_connection import Clock, config
 from connection import AccountNotManaged
 from engine_client import EngineRejected
 from relay import EngineUnavailable
+from incomplete_read import read_episode
 from loop import (UNCHECKED, OUTBOX_SUFFIX, RECONCILE_CUTOFFS, AdapterLoop, Outbox, OutboxInvalid, ReconcileIncomplete, ReconcileMismatch,
                   ReportRecordInvalid, SOURCE)
 from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInput, ResolveRefused, main as relay_main,
@@ -299,11 +300,11 @@ class LoopTests(unittest.TestCase):
     def incomplete_loop(self, withheld, **overrides):
         fake = PositionsWithheld(withheld)
         fake.summary = list(SUMMARY)
-        self.pages = []
         loop = self.loop(fake, **overrides)
-        # The alert path stand-in: it accepts every page (AdapterLoop's page).
-        loop._page = lambda title, body: self.pages.append((title, body)) or True
         return fake, loop
+
+    def episode(self):
+        return read_episode(self.pending + ".incomplete-read")
 
     def until_ready(self, loop):
         for _ in range(20000):
@@ -318,7 +319,6 @@ class LoopTests(unittest.TestCase):
         self.assertTrue(loop.ready(), "the fourth read is complete and reconciled")
         self.assertEqual(len(fake.called("req_positions")), 4)
         self.assertEqual(fake.placed, [])
-        self.assertEqual(self.pages, [], "under 60 minutes: no page")
         self.assertFalse(os.path.exists(self.pending + ".incomplete-read"), "the episode ends at a complete read")
 
     def test_positions_withheld_wait_one_five_and_fifteen_minutes_between_reads(self):
@@ -338,7 +338,7 @@ class LoopTests(unittest.TestCase):
             self.assertGreaterEqual(gap, want)
             self.assertLess(gap, want + 2 * loop.config.request_timeout + 5)
 
-    def test_a_reading_that_stays_incomplete_pages_once_never_exits_and_sends_nothing(self):
+    def test_a_reading_that_stays_incomplete_keeps_its_record_never_exits_and_sends_nothing(self):
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
         loop.start()
         for _ in range(20000):
@@ -347,8 +347,10 @@ class LoopTests(unittest.TestCase):
                 break
         self.assertGreater(self.clock.now, 1000 + 4 * 3600, "the adapter kept running for four hours")
         self.assertFalse(loop.ready())
-        self.assertEqual(len(self.pages), 1, self.pages)
-        self.assertIn("60 minutes", self.pages[0][0])
+        record = self.episode()
+        self.assertTrue(record["start_known"])
+        self.assertGreaterEqual(record["attempts"], 9, "1, 5, 15 then every 30 minutes over four hours")
+        self.assertEqual(record["order_due"], "")
         self.assertEqual(fake.placed, [])
         self.assertEqual(self.engine.inputs(), [])
         self.assertTrue(fake.connected, "the link is kept")
@@ -399,38 +401,44 @@ class LoopTests(unittest.TestCase):
         self.assertIn("no open-order list", loop._order_due(clean, None))
         self.assertIn("last open-order list", loop._order_due(clean, SimpleNamespace(open_orders=[object()])))
 
-    def test_a_waiting_delivery_is_not_an_order_due_and_pages_at_once(self):
+    def test_a_waiting_delivery_is_not_an_order_due_and_is_named_in_the_record(self):
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
         loop.submit("market.session.closed", 1, {"session": "2026-10-16"}, SESSION_CLOSED, input_id="ibkr:wait:1")
         loop.start()
         loop.step()
         self.assertFalse(loop.ready())
-        self.assertEqual(len(self.pages), 1, self.pages)
-        self.assertIn("delivery", self.pages[0][0])
+        self.assertEqual(self.episode()["deliveries_waiting"], ["ibkr:wait:1"])
         self.assertEqual(fake.placed, [])
         self.assertEqual(self.engine.inputs(), [])
 
-    def test_the_episode_survives_a_restart_and_pages_once(self):
+    def test_the_episode_survives_a_restart_with_its_start_and_count(self):
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
         loop.start()
-        record = json.loads(Path(self.pending + ".incomplete-read").read_text())
-        record["started"] = (self.received - timedelta(minutes=61)).isoformat()
-        Path(self.pending + ".incomplete-read").write_text(json.dumps(record))
+        first = self.episode()
+        self.assertEqual(first["attempts"], 1)
         loop.close()
+        self.clock.now += 600
         fake2, loop2 = self.incomplete_loop(withheld=10 ** 6)
         loop2.start()
-        self.assertEqual(len(self.pages), 1)
-        loop2.close()
-        fake3, loop3 = self.incomplete_loop(withheld=10 ** 6)
-        loop3.start()
-        self.assertEqual(self.pages, [], "the restarted adapter resumes the episode already paged")
+        record = self.episode()
+        self.assertEqual(record["started"], first["started"], "a restart does not reset the 60-minute clock")
+        self.assertEqual(record["attempts"], 2, "the restart's read is counted once")
 
-    def test_an_unreadable_episode_record_is_a_new_episode(self):
+    def test_an_unreadable_episode_record_starts_one_whose_start_is_unknown(self):
         Path(self.pending + ".incomplete-read").write_text("{part")
         fake, loop = self.incomplete_loop(withheld=10 ** 6)
         loop.start()
-        record = json.loads(Path(self.pending + ".incomplete-read").read_text())
-        self.assertFalse(record["paged"])
+        self.assertFalse(self.episode()["start_known"])
+
+    def test_the_adapter_has_no_page_path_of_its_own(self):
+        # The reporter delivers every alert (ADR 0019, "Alerting"); the record is the hand-off.
+        with self.assertLogs("ibkr", level="INFO") as logs:
+            fake, loop = self.incomplete_loop(withheld=10 ** 6)
+            loop.submit("market.session.closed", 1, {"session": "2026-10-16"}, SESSION_CLOSED,
+                        input_id="ibkr:wait:1")
+            loop.start()
+        self.assertFalse([line for line in logs.output if "ibkr page" in line], logs.output)
+        self.assertFalse(hasattr(loop, "_page"))
 
     def test_the_server_clock_fixture_follows_the_tests_own_moves_of_ibkr_time(self):
         # The fixture answers on the adapter's own wall clock, so a test that
@@ -792,8 +800,18 @@ class LoopTests(unittest.TestCase):
         self.assertIn("req_executions", calls)
         self.assertFalse(loop.conn.needs_reconciliation)
 
-    def test_a_read_of_the_account_with_anything_unread_stops_before_any_order(self):
+    def test_a_read_of_the_account_with_cash_unread_and_no_order_due_waits_before_any_order(self):
+        # ADR 0025, amended 2026-12-14: no order due, so the read waits.
         self.fake.summary = SUMMARY[:1]
+        loop = self.loop()
+        loop.start()
+        self.assertTrue(loop.conn.needs_reconciliation)
+        self.assertIn("total-cash", read_episode(self.pending + ".incomplete-read")["reason"])
+        self.assertEqual(self.fake.placed, [])
+
+    def test_a_read_of_the_account_with_cash_unread_and_an_order_due_stops_before_any_order(self):
+        self.fake.summary = SUMMARY[:1]
+        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
         loop = self.loop()
         with self.assertRaises(ReconcileIncomplete) as caught:
             loop.start()

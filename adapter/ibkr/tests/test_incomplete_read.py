@@ -1,0 +1,144 @@
+"""The incomplete-read episode record: the adapter's hand-off to the reporter, which pages from it.
+
+Rule: ADR 0019 ("Alerting": the reporter delivers every alert) and ADR 0025,
+amended 2026-12-14 (an incomplete read waits when no order is due; one page
+at 60 minutes, at once for a waiting delivery; a page is accepted once the
+alert path has it). The record written whole is that acceptance. Synthetic
+clocks and IDs only.
+"""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ibkr_dir = Path(__file__).resolve().parent.parent
+if str(ibkr_dir) not in sys.path:
+    sys.path.insert(0, str(ibkr_dir))
+
+from incomplete_read import EpisodeInvalid, IncompleteReadWait, read_episode  # noqa: E402
+
+START = datetime(2026, 10, 16, 14, 0, tzinfo=timezone.utc)
+
+
+class Clock:
+    def __init__(self):
+        self.wall = START
+        self.mono = 100.0
+
+    def now(self):
+        return self.wall
+
+    def monotonic(self):
+        return self.mono
+
+    def advance(self, seconds):
+        self.wall += timedelta(seconds=seconds)
+        self.mono += seconds
+
+
+class EpisodeRecordTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "pending.json.incomplete-read")
+        self.clock = Clock()
+
+    def wait(self):
+        return IncompleteReadWait(self.path, self.clock.now, self.clock.monotonic)
+
+    def test_the_first_incomplete_read_writes_the_versioned_record(self):
+        self.wait().incomplete("positions unread", ["ibkr:wait:1"])
+        record = json.loads(Path(self.path).read_text())
+        self.assertEqual(record, {
+            "version": 1,
+            "started": "2026-10-16T14:00:00Z",
+            "start_known": True,
+            "attempts": 1,
+            "last_read": "2026-10-16T14:00:00Z",
+            "reason": "positions unread",
+            "deliveries_waiting": ["ibkr:wait:1"],
+            "order_due": "",
+        })
+        self.assertEqual(read_episode(self.path), record)
+        self.assertFalse(os.path.exists(self.path + ".tmp"), "written whole, then put in place")
+
+    def test_later_reads_count_attempts_and_keep_the_start(self):
+        wait = self.wait()
+        wait.incomplete("positions unread")
+        self.clock.advance(60)
+        wait.incomplete("cash unread", ["ibkr:wait:2"])
+        record = read_episode(self.path)
+        self.assertEqual(record["started"], "2026-10-16T14:00:00Z")
+        self.assertEqual(record["attempts"], 2)
+        self.assertEqual(record["last_read"], "2026-10-16T14:01:00Z")
+        self.assertEqual(record["reason"], "cash unread")
+        self.assertEqual(record["deliveries_waiting"], ["ibkr:wait:2"])
+
+    def test_a_restart_mid_episode_keeps_the_start_and_the_count(self):
+        self.wait().incomplete("positions unread")
+        self.clock.advance(3000)
+        self.clock.mono = 5.0  # a new process: its measured clock starts afresh
+        restarted = self.wait()
+        restarted.incomplete("positions unread")
+        record = read_episode(self.path)
+        self.assertEqual(record["started"], "2026-10-16T14:00:00Z", "the 60-minute clock is not reset")
+        self.assertTrue(record["start_known"])
+        self.assertEqual(record["attempts"], 2, "counted once per read, not again for the restart")
+        self.assertEqual(restarted.remaining(), 300.0, "the back-off goes on from the second read")
+
+    def test_an_unreadable_record_is_an_episode_whose_start_is_unknown(self):
+        Path(self.path).write_text("{part")
+        self.wait().incomplete("positions unread")
+        record = read_episode(self.path)
+        self.assertFalse(record["start_known"], "the reporter pages at once: the 60 minutes may have passed")
+        self.assertEqual(record["attempts"], 1)
+
+    def test_an_order_due_read_is_recorded_without_a_back_off(self):
+        wait = self.wait()
+        wait.record("cash unread", [], "an input awaits the engine's reply")
+        self.assertEqual(read_episode(self.path)["order_due"], "an input awaits the engine's reply")
+        self.assertFalse(wait.waiting(), "the three-tries rule keeps its own pace")
+
+    def test_a_complete_read_and_a_stop_clear_the_record(self):
+        wait = self.wait()
+        wait.incomplete("positions unread")
+        wait.complete()
+        self.assertFalse(os.path.exists(self.path))
+        wait.incomplete("positions unread")
+        wait.stopped()
+        self.assertFalse(os.path.exists(self.path))
+        self.wait().incomplete("positions unread")
+        self.assertEqual(read_episode(self.path)["attempts"], 1, "a cleared episode never resumes")
+
+    def test_the_reader_is_strict(self):
+        good = {"version": 1, "started": "2026-10-16T14:00:00Z", "start_known": True, "attempts": 1,
+                "last_read": "2026-10-16T14:00:00Z", "reason": "r", "deliveries_waiting": [], "order_due": ""}
+        bad = [
+            dict(good, version=2),
+            dict(good, extra=1),
+            {k: v for k, v in good.items() if k != "attempts"},
+            dict(good, attempts=0),
+            dict(good, attempts=True),
+            dict(good, started="2026-10-16T14:00:00"),
+            dict(good, last_read="yesterday"),
+            dict(good, start_known="yes"),
+            dict(good, deliveries_waiting=[1]),
+            dict(good, order_due=None),
+            [good],
+        ]
+        for value in bad:
+            Path(self.path).write_text(json.dumps(value))
+            with self.subTest(value=value), self.assertRaises(EpisodeInvalid):
+                read_episode(self.path)
+        Path(self.path).write_text("{part")
+        with self.assertRaises(EpisodeInvalid):
+            read_episode(self.path)
+        os.remove(self.path)
+        self.assertIsNone(read_episode(self.path), "no record: no episode")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -403,12 +403,6 @@ class AccountReadIncomplete(ReconcileIncomplete):
         self.broker = broker
 
 
-def _default_page(title, body):
-    """The alert path the adapter pages through when none is given: its own journal, at ERROR, for the reporter."""
-    log.error("ibkr page title=%r body=%r", title, body)
-    return True
-
-
 class ReconcileMismatch(Exception):
     """IBKR shows an open order or execution the journal does not explain; the link is not reconciled."""
 
@@ -607,12 +601,11 @@ class AdapterLoop:
 
     def __init__(self, config, api, engine_connect, pending_path, engine_log_path, now=_utc_now, today=None,
                  sleep=time.sleep, monotonic=time.monotonic, poll=1.0, new_id=_new_id, streams=None, cash_ledger=None,
-                 maintenance=None, stop_event=None, page=_default_page, *, engine_config):
+                 maintenance=None, stop_event=None, *, engine_config):
         self.config = config
-        # The alert path for the wait behind an incomplete read; true once it accepted a page (incomplete_read).
-        self._page = page
-        self._incomplete = IncompleteReadWait(pending_path + EPISODE_SUFFIX, now, monotonic,
-                                              lambda title, body: self._page(title, body))
+        # The wait behind an incomplete read and its episode record, which the
+        # reporter pages from (incomplete_read; ADR 0019, "Alerting").
+        self._incomplete = IncompleteReadWait(pending_path + EPISODE_SUFFIX, now, monotonic)
         # Incomplete account reads in a row while an order is due (ADR 0025, amended 2026-10-18 and 2026-12-14).
         self._incomplete_due_reads = 0
         # IBKR's open orders from the last reconcile completed on any link, None before one (_order_due).
@@ -988,15 +981,17 @@ class AdapterLoop:
     def _account_read_incomplete(self, reason, reading, broker):
         """After a start-up or reconnect read left positions or cash unread: wait, or three tries and stop.
 
-        With an order due the 2026-10-18 rule applies: SNAPSHOT_ATTEMPTS
-        reads in a row, then ReconcileIncomplete for a person, the episode
-        cleared. With none, the link is kept, nothing is sent, and the read
-        waits its back-off (incomplete_read; ADR 0019 and ADR 0025, amended
-        2026-12-14).
+        Either way the episode record is written for the reporter. With an
+        order due the 2026-10-18 rule applies: SNAPSHOT_ATTEMPTS reads in a
+        row, then ReconcileIncomplete for a person, the record cleared (the
+        exit pages). With none, the link is kept, nothing is sent, and the
+        read waits its back-off (incomplete_read; ADR 0019 and ADR 0025,
+        amended 2026-12-14).
         """
         due = self._order_due(reading, broker)
         if due:
             self._incomplete_due_reads += 1
+            self._incomplete.record(reason, self._waiting_deliveries(), due)
             log.info("ibkr incomplete read with an order due (attempt %d of %d): %s; %s",
                      self._incomplete_due_reads, SNAPSHOT_ATTEMPTS, due, reason)
             if self._incomplete_due_reads >= SNAPSHOT_ATTEMPTS:

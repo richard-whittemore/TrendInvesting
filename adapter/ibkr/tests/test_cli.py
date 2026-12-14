@@ -413,9 +413,16 @@ class CommandTests(unittest.TestCase):
                 self.assertIn("refused", self.err.getvalue())
         self.assertEqual(self.made, [])
 
+    def order_due(self):
+        # Cash unread stops for a person only with an order due (ADR 0025,
+        # amended 2026-12-14); with none the adapter waits.
+        import loop
+        return mock.patch.object(loop.AdapterLoop, "_order_due", return_value="an input awaits the engine's reply")
+
     def test_a_stop_for_a_person_exits_one_and_says_why(self):
         self.fake.summary = SUMMARY[:1]
-        self.assertEqual(self.run_main(self.argv()), 1)
+        with self.order_due():
+            self.assertEqual(self.run_main(self.argv()), 1)
         self.assertIn("stopped", self.err.getvalue())
         self.assertIn("total-cash", self.err.getvalue())
 
@@ -440,10 +447,17 @@ class CommandTests(unittest.TestCase):
                 return datetime(2027, 1, 15, 4, 50, tzinfo=timezone.utc)  # 23:50 New York
 
         self.fake.summary = SUMMARY[:1]
-        with mock.patch.object(loop, "datetime", InWindow), \
-                mock.patch("connection.Connection._wait", side_effect=RuntimeError("would wait")) as wait:
+        def poll_only(seconds):
+            if seconds > 1.0:
+                raise RuntimeError("would wait")
+
+        with mock.patch.object(loop, "datetime", InWindow), self.order_due(), \
+                mock.patch("connection.Connection._wait", side_effect=poll_only) as wait:
             self.assertEqual(self.run_main(self.argv()), 1)
-        wait.assert_not_called()
+        # Only the loop's one-second poll between the order-due reads; never
+        # the nightly window's wait.
+        self.assertEqual([c for c in wait.call_args_list if c.args[0] > 1.0], [], wait.call_args_list)
+        self.assertIn("order is due", self.err.getvalue(), "the stop for a person, not the stand-in's refusal")
 
     def test_a_stop_message_never_shows_the_account_number(self):
         self.fake.managed_accounts = ("DU0000002",)

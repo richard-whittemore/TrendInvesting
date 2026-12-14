@@ -929,8 +929,10 @@ class DeliveryTests(unittest.TestCase):
         self.fake.end_summary = False
         import delivery
         # The values never end: the link is made again and its reconcile
-        # finds them unread too, so the adapter stops.
-        with self.assertRaises((getattr(delivery, "SnapshotRefused", StreamRefused), ReconcileIncomplete)) as caught:
+        # finds them unread too, so with an order due the adapter stops
+        # (ADR 0025, amended 2026-12-14; with none it waits).
+        with mock.patch.object(loop, "_order_due", return_value="an input awaits the engine's reply"), \
+                self.assertRaises((getattr(delivery, "SnapshotRefused", StreamRefused), ReconcileIncomplete)) as caught:
             self.settle(loop)
         self.assertIn("net-liquidation", str(caught.exception))
         self.assertEqual(self.types(), [])
