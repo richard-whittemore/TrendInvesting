@@ -67,7 +67,16 @@ comment-refs:
 release-tag-test:
 	cd scripts/release-tag && python3 -m unittest test_next_tag
 
-lint: fmt-check vet staticcheck golangci comment-refs
+# shellcheck, pinned and run as CI's shell lint runs it (scripts/shellcheck).
+.PHONY: shellcheck shellcheck-test
+shellcheck:
+	./scripts/shellcheck/shellcheck.sh
+
+# The shell lint's own tests (scripts/shellcheck).
+shellcheck-test:
+	./scripts/shellcheck/test-shellcheck.sh
+
+lint: fmt-check vet staticcheck golangci comment-refs shellcheck shellcheck-test
 
 # GOVULNDB, when set, is a local copy of Go's vulnerability database
 # (file:///...), for a check with no network: the triage job's gate
