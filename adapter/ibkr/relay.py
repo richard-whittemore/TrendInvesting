@@ -388,7 +388,11 @@ SettledOrders = namedtuple("SettledOrders", ("ended", "fills"))
 # One committed input in the engine's durable log, and the log as the adapter
 # reads it (read_engine_log).
 CommittedInput = namedtuple("CommittedInput", ("id", "event_type", "schema_version", "sequence", "payload"))
-EngineLog = namedtuple("EngineLog", ("configuration_hash", "strategy_version", "inputs", "next_sequence"))
+# One committed risk.order.released decision: the sequence of the input whose
+# group released it, and its payload as the engine wrote it.
+ReleasedOutput = namedtuple("ReleasedOutput", ("sequence", "payload"))
+EngineLog = namedtuple("EngineLog", ("configuration_hash", "strategy_version", "inputs", "next_sequence", "released"),
+                       defaults=((),))
 # The durable log as _committed_groups reads it (engine_log.CommittedLog).
 CommittedLog = engine_log.CommittedLog
 
@@ -3105,18 +3109,24 @@ def read_engine_log(path):
     which every input the adapter sends carries (ADR 0016), and each
     committed group's input in log order. next_sequence is the sequence the
     engine expects of its next input: one past the last committed input's
-    (1 for a log with none). A group not yet committed holds no input. A log
-    that cannot be read as the engine writes it raises ResolveRefused, never
-    read as holding no inputs.
+    (1 for a log with none). released is each committed risk.order.released
+    decision in log order, with the sequence of the input whose group
+    released it, sent or not: the limit check bounds a sell's fills by its
+    release (ADR 0026 point 3). A group not yet committed holds no input and
+    releases nothing. A log that cannot be read as the engine writes it
+    raises ResolveRefused, never read as holding no inputs.
     """
     header, groups = _committed_groups(path)[:2]
-    inputs = []
+    inputs, released = [], []
     for group in groups:
         envelope = group[0][2]
         inputs.append(CommittedInput(envelope["id"], envelope["type"], envelope["schema_version"],
                                      envelope["sequence"], envelope["payload"]))
+        released.extend(ReleasedOutput(envelope["sequence"], decision["payload"]) for _, kind, decision in group
+                        if kind == LOG_DECISION and decision["type"] == RELEASED)
     last = max((i.sequence for i in inputs), default=0)
-    return EngineLog(header["configuration_hash"], header["strategy_version"], tuple(inputs), last + 1)
+    return EngineLog(header["configuration_hash"], header["strategy_version"], tuple(inputs), last + 1,
+                     tuple(released))
 
 
 # What FollowedEngineLog.read gives: the header's configuration hash and
