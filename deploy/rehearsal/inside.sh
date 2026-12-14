@@ -989,10 +989,17 @@ pass "adapter state directories and configurations in place (Boost's and the Tra
 install -m 0755 /root/dist/ti-engine /opt/trend-investing/bin/ti-engine
 rel=/root/fake-release
 mkdir -p "$rel/v9.9.9"
-for b in ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start; do
+# The fake release carries every program ti-release reads from its one list, so
+# a program added there cannot leave ti-release fetching a file this lacks.
+# The list is read by command substitution so its exit status is checked: a
+# command that fails part-way is refused, never a partial list accepted.
+release_list=$(/root/deploy/release.sh --programs) || fail "ti-release --programs failed"
+mapfile -t release_programs < <(printf '%s\n' "$release_list" | awk '{ print $1 }')
+test "${#release_programs[@]}" -gt 0 || fail "ti-release --programs printed no programs"
+for b in "${release_programs[@]}"; do
   { cat "/root/dist/$b"; printf 'rehearsal-release'; } >"$rel/v9.9.9/$b"
 done
-(cd "$rel/v9.9.9" && sha256sum ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start >checksums.txt && echo '{}' >attestation.sigstore.json)
+(cd "$rel/v9.9.9" && sha256sum "${release_programs[@]}" >checksums.txt && echo '{}' >attestation.sigstore.json)
 ctl_stub=$(mktemp -d)
 cat >"$ctl_stub/systemctl" <<'STUB'
 #!/bin/bash
@@ -1019,14 +1026,15 @@ grep -q WARNING /root/release.out || fail "ti-release --unverified did not warn"
 grep -q 'maintenance window open until' /root/release.out || fail "ti-release did not open a maintenance window: $(cat /root/release.out)"
 test ! -e "$marker_file" || fail "ti-release left its maintenance window open: $(cat "$marker_file")"
 cmp /root/dist/ti-engine /opt/trend-investing/bin/ti-engine || fail "plain release changed engine"
-for b in ti-reporter ti-dashboard operator journal-query ti-gateway-start; do
+for b in "${release_programs[@]}"; do
+  test "$b" = ti-engine && continue
   cmp "$rel/v9.9.9/$b" "/opt/trend-investing/bin/$b" || fail "ti-release did not install $b"
 done
 test "$(cat /opt/trend-investing/releases/current)" = v9.9.9 || fail "ti-release did not record the current build"
 grep -q '^restart ti-dashboard' /root/release-ctl.log || fail "ti-release did not restart the dashboard"
 grep -Eq 'ti-engine@' /root/release-ctl.log && grep -E '^(restart|stop|start|kill).*ti-engine' /root/release-ctl.log && fail "ti-release touched the engine"
 /root/deploy/release.sh --rollback >/root/release.out 2>&1 || { cat /root/release.out; fail "ti-release --rollback failed"; }
-for b in ti-engine ti-reporter ti-dashboard operator journal-query ti-gateway-start; do
+for b in "${release_programs[@]}"; do
   cmp "/root/dist/$b" "/opt/trend-investing/bin/$b" || fail "rollback did not restore $b byte for byte"
 done
 grep -q 'maintenance window open until' /root/release.out || fail "ti-release --rollback did not open a maintenance window"
