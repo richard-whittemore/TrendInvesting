@@ -177,6 +177,10 @@ The ticket numbers age the moment those tickets close, and the same fact (which 
 
 Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file.
 
+## Shell lint
+
+`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in `.github/workflows/ci.yml`, and the script reads it from there. It fails, with the install command, when shellcheck is missing or is any other version; it never skips. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, and that a missing or different version fails naming the pin.
+
 ## Local checks
 
 Run the same checks used by CI:
