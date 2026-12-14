@@ -446,8 +446,10 @@ A new strategy is three things:
    the same registry and refuses an id it does not hold. The registry test
    (`TestTheRegistryListsExactlyTheLiveStrategies`) lists the live ids, and
    `TestEveryRegistryStrategyCanBeShadowReplayed` needs a synthetic run of
-   each id in `shadowRecorders` (`cmd/engine/shadow_test.go`), so both
-   change in the same pull request.
+   each id in `shadowRecorders` (`cmd/engine/shadow_test.go`), and
+   `TestComposeRecordedAppliesNoLoadTimeDefault` a synthetic configuration
+   of each id in `recordedConfigurations`, leaving out a field its load-time
+   default fills, so all three change in the same pull request.
 3. **One configuration section.** Its parameters, under its own key in the
    configuration, validated for its id and refused for any other (as
    `TargetWeightConfigurationPayload.Validate` does for the `boost` and

@@ -200,7 +200,8 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 	}
 	first := recovery.Entries[0].Envelope
 	if recovery.Entries[0].Kind != journal.KindInput || !isLiveConfigurationType(first.Type) {
-		return fail("it does not open with a target-weight configuration input, nor any live strategy's configuration input, so it is not a run of %s this build can re-decide (ADR 0026; ADR 0029, point 2)", strings.Join(liveStrategyIDs(), " or "))
+		return fail("it does not open with a live strategy's configuration input (%s), so it is not a run of %s this build can re-decide (ADR 0029, point 2)",
+			strings.Join(liveConfigurationTypes(), " or "), strings.Join(liveStrategyIDs(), " or "))
 	}
 	// The strategy is the registry entry the recorded strategy_id names, as
 	// at start (compose; ADR 0029, point 2): an id the registry does not
@@ -267,6 +268,20 @@ func isLiveConfigurationType(eventType string) bool {
 		}
 	}
 	return false
+}
+
+// liveConfigurationTypes lists the registry's configuration input types,
+// each once, in registry order: the types a durable log may open with.
+func liveConfigurationTypes() []string {
+	var types []string
+	seen := map[string]bool{}
+	for _, s := range liveStrategies {
+		if !seen[s.configurationType] {
+			seen[s.configurationType] = true
+			types = append(types, s.configurationType)
+		}
+	}
+	return types
 }
 
 // recordedLiveStrategy is the registry entry the strategy_id of a recorded

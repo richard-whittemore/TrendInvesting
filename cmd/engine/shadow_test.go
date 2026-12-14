@@ -342,12 +342,39 @@ func TestTheReplayNeverPrintsAnAccountID(t *testing.T) {
 }
 
 // TestALogOfAnotherStrategyOrConfigurationIsRefused: a log that does not
-// open with a target-weight configuration is not a run the replay can
-// re-decide, and fails.
+// open with the configuration input of a strategy in the registry is not a
+// run the replay can re-decide, and fails, naming the configuration input
+// types the registry accepts.
 func TestALogOfAnotherStrategyOrConfigurationIsRefused(t *testing.T) {
+	path := headlessLog(t)
+	report, err := shadowReplayOf(t, path)
+	if err == nil || !strings.Contains(report, "does not open with a live strategy's configuration input ("+event.TargetWeightConfigurationEventType+")") {
+		t.Fatalf("shadow-replay = %v\n%s", err, report)
+	}
+}
+
+// TestTheOpeningInputRefusalNamesEveryRegistryConfigurationType: the
+// refusal of a log that opens with no live strategy's configuration input
+// lists the configuration input types and the ids of the registry the build
+// holds, so a strategy added to the registry is named in it (ADR 0029,
+// point 2; docs/development.md, "Adding a strategy").
+func TestTheOpeningInputRefusalNamesEveryRegistryConfigurationType(t *testing.T) {
+	path := headlessLog(t)
+	original := liveStrategies
+	t.Cleanup(func() { liveStrategies = original })
+	liveStrategies = append(append([]liveStrategy(nil), original...), liveStrategy{id: "test-other", configurationType: "test.other.configuration"})
+	report, err := shadowReplayOf(t, path)
+	want := "does not open with a live strategy's configuration input (" + event.TargetWeightConfigurationEventType + " or test.other.configuration), so it is not a run of boost or momentum or test-other"
+	if err == nil || !strings.Contains(report, want) {
+		t.Fatalf("shadow-replay = %v\n%s\nwant it to contain %q", err, report, want)
+	}
+}
+
+// headlessLog re-writes a synthetic Boost log from its second group, so it
+// opens with an adapter input under a valid chain, and returns its path.
+func headlessLog(t *testing.T) string {
+	t.Helper()
 	recovery := recoverFile(t, boostDryRunLog(t))
-	// The log re-written from its second group: it opens with an adapter
-	// input, under a valid chain.
 	path := filepath.Join(t.TempDir(), "headless.log")
 	file, err := os.Create(path)
 	if err != nil {
@@ -361,10 +388,7 @@ func TestALogOfAnotherStrategyOrConfigurationIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = file.Close()
-	report, err := shadowReplayOf(t, path)
-	if err == nil || !strings.Contains(report, "does not open with a target-weight configuration") {
-		t.Fatalf("shadow-replay = %v\n%s", err, report)
-	}
+	return path
 }
 
 // rewriteLog writes the committed groups of recovery, each passed through
@@ -575,6 +599,69 @@ func TestEveryRegistryStrategyCanBeShadowReplayed(t *testing.T) {
 	}
 }
 
+// recordedConfigurations names, for each live strategy, a synthetic
+// configuration that leaves out a field the load-time default fills: the
+// Momentum cash buffer (event.TargetWeightConfigurationPayload's
+// DefaultCashBuffer). Boost has no load-time default, so its configuration
+// is read back unchanged either way.
+var recordedConfigurations = map[string]string{
+	event.TargetWeightStrategyBoost:    boostConfigPath,
+	event.TargetWeightStrategyMomentum: momentumConfigPath,
+}
+
+// TestComposeRecordedAppliesNoLoadTimeDefault: every registry entry's
+// composeRecorded composes a recorded configuration exactly as recorded,
+// a field the load-time default would fill left absent, while compose, the
+// load path, fills it: replay never applies the new-load default (ADR 0026,
+// amendment of 2026-10-31). The synthetic logs record a configuration whose
+// default is already materialized, so only a payload without it shows the
+// difference.
+func TestComposeRecordedAppliesNoLoadTimeDefault(t *testing.T) {
+	asOf := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+	defaulted := 0
+	for _, s := range liveStrategies {
+		path, ok := recordedConfigurations[s.id]
+		if !ok {
+			t.Errorf("the registry entry %q has no synthetic configuration in recordedConfigurations", s.id)
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded, err := decodeTargetWeight(path, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if recorded.Execution.CashBufferFraction != nil {
+			t.Fatalf("%s: the synthetic configuration states cash_buffer_fraction, so it cannot show the default is not applied", s.id)
+		}
+		replayed, err := s.composeRecorded(path, raw, candidateBuild, asOf)
+		if err != nil {
+			t.Fatalf("%s: composeRecorded = %v", s.id, err)
+		}
+		want, err := json.Marshal(recorded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(replayed.configEnvelope.Payload, want) {
+			t.Errorf("%s: composeRecorded composed\n%s\nfrom the recorded\n%s", s.id, replayed.configEnvelope.Payload, want)
+		}
+		loaded, err := s.compose(path, raw, candidateBuild, asOf)
+		if err != nil {
+			t.Fatalf("%s: compose = %v", s.id, err)
+		}
+		if loaded.configurationHash != replayed.configurationHash {
+			defaulted++
+		}
+	}
+	// The test proves something only if some entry has a load-time default
+	// the recorded configuration leaves out: today Momentum's cash buffer.
+	if defaulted == 0 {
+		t.Fatal("no registry entry's load path fills a default the synthetic configurations leave out")
+	}
+}
+
 // withRecordedStrategyID rewrites a log's configuration input to name id,
 // its payload hash recomputed, as a log of another strategy would hold it.
 func withRecordedStrategyID(t *testing.T, id string) func([]journal.Entry) {
@@ -605,6 +692,40 @@ func TestAShadowReplayOfAnUnknownStrategyIsRefusedByTheRegistry(t *testing.T) {
 	report, err := shadowReplayOf(t, unknown)
 	if err == nil || !strings.Contains(report, `strategy_id "mean-reversion" is not a live strategy`) || !strings.Contains(report, "boost or momentum") {
 		t.Fatalf("shadow-replay of an unknown strategy = %v\n%s", err, report)
+	}
+}
+
+// TestALogOpeningWithAnotherStrategysConfigurationTypeIsRefused: a log
+// whose configuration names a registry strategy but opens with another
+// registry strategy's configuration input type is refused, naming both
+// types, and never composed by either strategy (fail closed, AGENTS.md;
+// ADR 0029, point 2). The registry is replaced for the test by one whose
+// momentum entry has a configuration type of its own, since today's entries
+// share one type.
+func TestALogOpeningWithAnotherStrategysConfigurationTypeIsRefused(t *testing.T) {
+	log := momentumDryRunLog(t)
+	original := liveStrategies
+	t.Cleanup(func() { liveStrategies = original })
+	composed := false
+	liveStrategies = nil
+	for _, s := range original {
+		s := s
+		s.composeRecorded = func(string, []byte, string, time.Time) (composition, error) {
+			composed = true
+			return composition{}, nil
+		}
+		if s.id == event.TargetWeightStrategyMomentum {
+			s.configurationType = "test.momentum.configuration"
+		}
+		liveStrategies = append(liveStrategies, s)
+	}
+	report, err := shadowReplayOf(t, log)
+	want := `its configuration names strategy_id "momentum", whose configuration input is test.momentum.configuration, but it opens with ` + event.TargetWeightConfigurationEventType
+	if err == nil || !strings.Contains(report, want) || !strings.Contains(report, "FAIL") {
+		t.Fatalf("shadow-replay = %v\n%s\nwant it to contain %q", err, report, want)
+	}
+	if composed {
+		t.Fatal("a log opening with another strategy's configuration type was composed")
 	}
 }
 
