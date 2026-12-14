@@ -1,9 +1,14 @@
 #!/bin/sh
-# The local shell lint's own test (docs/development.md, "Shell lint"):
-# The script fails on a deliberate finding (an unquoted variable, SC2086),
-# passes on a clean file, fails with a message naming the pinned version when
-# the linter is missing or a different version, and reads the pin from the
-# CI workflow.
+# The local shell lint's own test (docs/development.md, "Shell lint"). It checks:
+# - an unquoted variable (SC2086) fails and a clean file passes;
+# - a missing shellcheck fails, naming the pinned version and how to install it;
+# - a different version fails, naming the pinned and the found version;
+# - the no-argument path (what make shellcheck runs) lints the tracked *.sh
+#   files, fails when git fails, and passes on an empty list as CI does;
+# - a workflow with no pin fails, never skips;
+# - the install advice links the pinned release and never suggests brew;
+# - the pin is set once, at workflow level, and the job that runs make check
+#   installs the checksum-verified release.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -87,5 +92,17 @@ grep -q "releases/tag/v$pin" "$work/out" || fail "the install advice does not li
 if grep -q "brew install shellcheck\|brew upgrade shellcheck" "$work/out"; then
   fail "the install advice suggests an unpinned brew install"
 fi
+
+# One pin for every job: SHELLCHECK_VERSION and SHELLCHECK_SHA256 are set once,
+# in the workflow-level env, and the job that runs make check (which runs this
+# lint) installs the verified release before it.
+ci="$root/.github/workflows/ci.yml"
+[ "$(grep -c '^ *SHELLCHECK_VERSION:' "$ci")" -eq 1 ] || fail "SHELLCHECK_VERSION is not set exactly once"
+grep -q '^  SHELLCHECK_VERSION:' "$ci" || fail "SHELLCHECK_VERSION is not in the workflow-level env"
+grep -q '^  SHELLCHECK_SHA256:' "$ci" || fail "SHELLCHECK_SHA256 is not in the workflow-level env"
+job=$(awk '/^  [a-z0-9-]+:$/ { in_job = ($0 == "  go-amd64:") } in_job' "$ci")
+printf '%s\n' "$job" | grep -q 'make check' || fail "the go-amd64 job no longer runs make check"
+printf '%s\n' "$job" | grep -q 'sha256sum -c' || fail "the go-amd64 job does not verify a checksum before make check"
+printf '%s\n' "$job" | grep -q 'SHELLCHECK_SHA256' || fail "the go-amd64 job does not install the pinned shellcheck"
 
 echo "test-shellcheck: ok"
