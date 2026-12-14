@@ -330,7 +330,17 @@ import (
 //     stamped at the close still holds its day's costs (ADR 0019, amended
 //     2026-12-04, "A cost dated by day alone"; reconcile.countedFrom). A
 //     journal holding such a cost reconciles differently under 1.33.0.
-const RulesVersion = "1.34.0"
+//   - 1.35.0 reads operator.run.approved version 7, whose incident in force
+//     states the orders its scope names, and a recorded
+//     strategy.engine.state naming orders, both of which 1.34.0 refused,
+//     and restores that order scope across a restart; while an order is
+//     named the gate freezes every instrument, since it cannot tell an
+//     order's instrument (ADR 0019, amended 2026-09-24, "An affected order
+//     freezes its instrument" and "The state survives a restart"; fail
+//     closed, AGENTS.md); a pending cash read's detail labels the
+//     instruments and orders of the state it leaves in force. A journal
+//     holding either input decides differently under 1.34.0.
+const RulesVersion = "1.35.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

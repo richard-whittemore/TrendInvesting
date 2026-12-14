@@ -237,3 +237,44 @@ func TestAFirstRunsApprovalAndAnEarlierVersionApply(t *testing.T) {
 	stated, ss := configured(t)
 	mustRefuse(t, stated, ss.envelope(t, event.OperatorRunApprovedEventType, 2, "v2-book", at, first), "starting_book")
 }
+
+// TestAFreshRunRestoresTheIncidentsOrderScope: from approval schema version
+// 7 the incident in force states the orders its scope names, and a fresh
+// run restores them with it (ADR 0019, amended 2026-09-24, "The state
+// survives a restart": the same state and scope). An order freezes its
+// instrument, and the gate cannot tell which, so it freezes every
+// instrument: Degraded on another instrument and an order, the first
+// session's sell of SPY is refused engine-degraded, and only the sale back
+// to 98% goes, under the incident's tag (ADR 0019, amended 2026-10-16); on
+// the other instrument alone the sell is released.
+func TestAFreshRunRestoresTheIncidentsOrderScope(t *testing.T) {
+	at := sessionEnd(0)
+	for name, orders := range map[string][]string{"with the order": {"tw-earlier"}, "without it": nil} {
+		h, s := configured(t)
+		p := approval(false)
+		p.IncidentInForce = &event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded,
+			ScopeInstrumentIDs: []string{"QQQ"}, ScopeOrderIDs: orders, SaleAttempted: new(false)}
+		mustApply(t, h, s.envelope(t, event.OperatorRunApprovedEventType, event.OperatorRunApprovedOrderScopeVersion, "approval", at, p))
+		mustApply(t, h, s.envelope(t, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "b", at, bar(100, at)))
+		held := &account{cash: -2000, held: 60}
+		mustApply(t, h, s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "k", at, held.broker(at, 100)))
+		mustApply(t, h, s.envelope(t, event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, "a", at, held.snapshot(at, 100)))
+		mustApply(t, h, s.envelope(t, event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, "m", at, event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: at, Price: 100, Source: event.AdapterIBKR}))
+		out := mustApply(t, h, s.envelope(t, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "s", at, event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"SPY"}}))
+		released, refused := ofType(out, event.OrderReleasedEventType), ofType(out, event.OrderRefusedEventType)
+		if orders != nil {
+			if len(refused) != 1 || !strings.Contains(string(refused[0].Payload), event.RefusedEngineDegraded) {
+				t.Errorf("%s: refused %d; want the sell refused engine-degraded", name, len(refused))
+			}
+			for _, r := range released {
+				if !strings.Contains(string(r.Payload), `"tag":"engine-state:joint:1"`) {
+					t.Errorf("%s: released %s; want only the sale back to 98%% under the incident's tag", name, r.Payload)
+				}
+			}
+			continue
+		}
+		if len(released) != 1 || len(refused) != 0 {
+			t.Errorf("%s: released %d, refused %d; want the sell of an instrument the scope does not name released", name, len(released), len(refused))
+		}
+	}
+}

@@ -51,12 +51,12 @@ func CheckIncidentInForce(entries []journal.Entry, approval event.OperatorRunApp
 	}
 	for _, id := range scope {
 		if !slices.Contains(in.ScopeInstrumentIDs, id) {
-			return fmt.Errorf("engine: %s ended degraded on %s, but the approval's incident in force does not name %s: a restart never narrows a Degraded scope (ADR 0019, amended 2026-09-24, \"The state survives a restart\")", logName, strings.Join(slices.Concat(scope, cash), ", "), id)
+			return fmt.Errorf("engine: %s ended degraded on %s, but the approval's incident in force does not name %s: a restart never narrows a Degraded scope (ADR 0019, amended 2026-09-24, \"The state survives a restart\")", logName, strings.Join(slices.Concat(scope, orders, cash), ", "), id)
 		}
 	}
 	for _, c := range cash {
 		if !slices.Contains(in.ScopeCashComponents, c) {
-			return fmt.Errorf("engine: %s ended degraded on %s, but the approval's incident in force does not name the cash component %s: a restart never narrows a Degraded scope (ADR 0019, amended 2026-09-24, \"The state survives a restart\")", logName, strings.Join(slices.Concat(scope, cash), ", "), c)
+			return fmt.Errorf("engine: %s ended degraded on %s, but the approval's incident in force does not name the cash component %s: a restart never narrows a Degraded scope (ADR 0019, amended 2026-09-24, \"The state survives a restart\")", logName, strings.Join(slices.Concat(scope, orders, cash), ", "), c)
 		}
 	}
 	for _, o := range orders {

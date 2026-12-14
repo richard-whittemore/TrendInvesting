@@ -168,6 +168,33 @@ func TestAFreshIRARunResumesTheIncidentItsApprovalCarries(t *testing.T) {
 	}
 }
 
+// TestAFreshIRARunRestoresTheIncidentsOrderScope: from approval schema
+// version 7 the incident in force states the orders its scope names, and a
+// fresh IRA run restores them (ADR 0019, amended 2026-09-24, "The state
+// survives a restart": the same state and scope), so an incident Degraded on
+// an order alone is restored Degraded and the month's buys are refused
+// engine-degraded, none released.
+func TestAFreshIRARunRestoresTheIncidentsOrderScope(t *testing.T) {
+	approval := iraApproval(nil)
+	approval.IncidentInForce = &event.IncidentInForce{IncidentID: "engine-state:" + iraAccount + ":1", State: event.EngineStateDegraded,
+		ScopeOrderIDs: []string{"tw-earlier"}, SaleAttempted: new(false)}
+	r := simulateMomentum(t, momentumOptions{approval: approval, stopAfter: "2025-01-31"})
+	if n := len(released(t, r.decisions)); n != 0 {
+		t.Fatalf("an IRA Degraded on an order released %d orders", n)
+	}
+	refused := ofType(r.decisions, event.OrderRefusedEventType)
+	if len(refused) == 0 {
+		t.Fatal("an IRA Degraded on an order refused nothing: the order scope was not restored")
+	}
+	for _, e := range refused {
+		var p event.OrderRefusedPayload
+		decode(t, e, &p)
+		if p.Reason != event.RefusedEngineDegraded {
+			t.Errorf("refusal: %+v", p)
+		}
+	}
+}
+
 // TestTheHandlerReadsAnApprovalByTheDecodersRule: the handler reads an
 // approval as the approval's own decoder does (DecodeRecordedOperatorRunApproved),
 // so a momentum state that does not state its rebalance key, `{}`, is

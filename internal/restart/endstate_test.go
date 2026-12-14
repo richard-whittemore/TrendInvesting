@@ -543,4 +543,19 @@ func TestAnIncidentDegradedOnAnOrderIsCarriedInForceWithItsOrderScope(t *testing
 	if err := restart.CheckIncidentInForce(entries, p, "run-1.log"); err != nil {
 		t.Errorf("CheckIncidentInForce = %v, want the proposed approval accepted", err)
 	}
+	// A refusal for a narrowed instrument or cash scope names the log's whole
+	// scope, its orders included.
+	wide := []journal.Entry{engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x",
+		ScopeInstrumentIDs: []string{"SPY"}, ScopeOrderIDs: orders, ScopeCashComponents: []string{event.ReconciliationComponentCash}})}
+	for name, in := range map[string]event.IncidentInForce{
+		"instrument": {ScopeOrderIDs: orders, ScopeCashComponents: []string{event.ReconciliationComponentCash}},
+		"cash":       {ScopeInstrumentIDs: []string{"SPY"}, ScopeOrderIDs: orders},
+	} {
+		narrowed := p
+		in.IncidentID, in.State, in.SaleAttempted = p.IncidentInForce.IncidentID, event.EngineStateDegraded, p.IncidentInForce.SaleAttempted
+		narrowed.IncidentInForce = &in
+		if err := restart.CheckIncidentInForce(wide, narrowed, "run-1.log"); err == nil || !strings.Contains(err.Error(), "tw-1") {
+			t.Errorf("%s narrowed: CheckIncidentInForce = %v, want a refusal naming the order tw-1", name, err)
+		}
+	}
 }

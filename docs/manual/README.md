@@ -59,7 +59,7 @@ are what this build runs):
 
 | What | Version |
 | --- | --- |
-| Target-weight rules (Boost and momentum), `RulesVersion` | 1.28.0 |
+| Target-weight rules (Boost and momentum), `RulesVersion` | 1.35.0 (an incident's order scope survives a restart, freezing every instrument while an order is named) |
 | IBKR broker snapshot (`account.broker.snapshot`) and mark (`market.mark.recorded`) the adapter writes | 2 (an IRA's marks: 3, with their IBKR contract) |
 | Account snapshot (`account.snapshot`) the adapter writes | 3 for Boost; 4 for an IRA (with settled and total cash) |
 | Target-weight configuration schema | 7 |

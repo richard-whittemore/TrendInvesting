@@ -488,17 +488,30 @@ func (g *Gate) pend(id string, o reconcile.Outcome, p event.ReconciliationPayloa
 
 // stateClause states the account's engine state as a pending cash read
 // leaves it: a pending cash read is no state, so it is the state already in
-// force, a Degraded one with its scope.
+// force, a Degraded one with its scope, each part labelled.
 func (g *Gate) stateClause() string {
 	switch g.state {
 	case StateHalted:
 		return "the account stays Halted"
 	case StateDegraded:
-		scope := slices.Concat(g.scope, g.orderScope)
-		if len(g.cashScope) > 0 {
-			scope = append(scope, "cash")
+		// The parts are labelled, so an order ID is never read as an
+		// instrument, and an order freezes every instrument while it is
+		// named (frozen).
+		var parts []string
+		if len(g.scope) > 0 {
+			parts = append(parts, "instruments ["+strings.Join(g.scope, ", ")+"]")
 		}
-		return "the account stays Degraded on " + strings.Join(scope, ", ")
+		if len(g.orderScope) > 0 {
+			parts = append(parts, "orders ["+strings.Join(g.orderScope, ", ")+"] (every instrument frozen while one is named)")
+		}
+		if len(g.cashScope) > 0 {
+			parts = append(parts, "cash")
+		}
+		last := len(parts) - 1
+		if last > 0 {
+			parts = append(parts[:last-1], parts[last-1]+" and "+parts[last])
+		}
+		return "the account stays Degraded on " + strings.Join(parts, ", ")
 	}
 	return "the account stays Normal"
 }

@@ -138,7 +138,9 @@ func TestAnApprovalIsReadAtTheVersionItWasRecordedAt(t *testing.T) {
 // TestAnIncidentInForceShowsItsCashScope: a reconciliation can carry an
 // account Degraded on a cash component alone (ADR 0019, amended
 // 2026-09-24), so the approval's incident in force is shown with its whole
-// scope, instruments then cash components, as the operator tool describes it.
+// scope, instruments then cash components, as the operator tool describes it,
+// then the orders it names, which freeze every instrument while one is named
+// (risklimit.Gate.frozen; ADR 0019, amended 2026-09-24).
 func TestAnIncidentInForceShowsItsCashScope(t *testing.T) {
 	d := at(time.March, 2)
 	approval := event.OperatorRunApprovedPayload{
@@ -150,15 +152,21 @@ func TestAnIncidentInForceShowsItsCashScope(t *testing.T) {
 	in := *approval.IncidentInForce
 	in.ScopeInstrumentIDs = []string{"SPY"}
 	both.IncidentInForce = &in
+	withOrders := approval
+	ordered := *approval.IncidentInForce
+	ordered.ScopeOrderIDs = []string{"tw-1"}
+	withOrders.IncidentInForce = &ordered
 	table, err := journalquery.Operator([]journalquery.Journal{load(t, "run.journal", build(t,
 		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, approval},
-		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, both}))}, journalquery.Filter{})
+		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, both},
+		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, withOrders}))}, journalquery.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, want := range []string{
 		"after run-1.log, latched false; incident engine-state:A:1 in force, degraded on " + event.ReconciliationComponentCash + ", sale attempted false",
 		"after run-1.log, latched false; incident engine-state:A:1 in force, degraded on SPY;" + event.ReconciliationComponentCash + ", sale attempted false",
+		"after run-1.log, latched false; incident engine-state:A:1 in force, degraded on " + event.ReconciliationComponentCash + ", orders tw-1 (every instrument frozen while one is named), sale attempted false",
 	} {
 		if got := cell(table, i, "action"); got != want {
 			t.Errorf("row %d: %s, want %s", i, got, want)

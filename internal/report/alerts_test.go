@@ -773,8 +773,9 @@ func TestTheDegradedAlertTextForACashDifference(t *testing.T) {
 
 // TestADegradedScopeNamingAnOrderFreezesItsInstrument: an affected order
 // freezes its instrument as if the instrument were named (ADR 0019, amended
-// 2026-09-24, "An affected order freezes its instrument"), so the text says
-// the named orders' instruments are withheld too.
+// 2026-09-24, "An affected order freezes its instrument"); the gate cannot
+// tell an order's instrument, so it freezes every instrument while one is
+// named (risklimit.Gate.frozen), and the text says no other sell goes.
 func TestADegradedScopeNamingAnOrderFreezesItsInstrument(t *testing.T) {
 	s := newStream(t)
 	s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "state:0", day(0), event.EngineStatePayload{
@@ -787,7 +788,10 @@ func TestADegradedScopeNamingAnOrderFreezesItsInstrument(t *testing.T) {
 	if len(got) != 1 || got[0].Kind != report.KindDegraded {
 		t.Fatalf("kinds = %v", kinds(got))
 	}
-	if want := "Withheld: every buy, and every order on the named instruments and the named orders' instruments, except"; !contains(got[0].Body, want) {
+	if want := "Withheld: every buy, and every order on every instrument while an order is named, except"; !contains(got[0].Body, want) || contains(got[0].Body, "sells of other instruments") {
+		t.Errorf("degraded body lacks %q or says other instruments' sells go on: %q", want, got[0].Body)
+	}
+	if want := "Still going: no other sell."; !contains(got[0].Body, want) {
 		t.Errorf("degraded body lacks %q: %q", want, got[0].Body)
 	}
 }
