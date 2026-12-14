@@ -96,6 +96,7 @@ loops=$(grep -E '^[[:space:]]*for [A-Za-z_][A-Za-z0-9_]* in ' <<<"$verify" || tr
 test -n "$loops" || fail "the rehearsal's release loops were not found"
 while IFS= read -r l; do
   test -z "$l" && continue
+  # shellcheck disable=SC2016  # the loop's own source text is searched for, unexpanded
   grep -Fq 'in "${release_programs[@]}"; do' <<<"$l" || fail "a rehearsal release loop does not walk the shared list: $l"
 done <<<"$loops"
 
