@@ -616,6 +616,11 @@ var recordedConfigurations = map[string]string{
 // amendment of 2026-10-31). The synthetic logs record a configuration whose
 // default is already materialized, so only a payload without it shows the
 // difference.
+//
+// The test checks target-weight configurations only: it decodes each entry's
+// configuration with decodeTargetWeight and checks that
+// Execution.CashBufferFraction is absent. A strategy with another
+// configuration type must extend this decode and its absent-field check.
 func TestComposeRecordedAppliesNoLoadTimeDefault(t *testing.T) {
 	asOf := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
 	defaulted := 0

@@ -449,7 +449,11 @@ A new strategy is three things:
    each id in `shadowRecorders` (`cmd/engine/shadow_test.go`), and
    `TestComposeRecordedAppliesNoLoadTimeDefault` a synthetic configuration
    of each id in `recordedConfigurations`, leaving out a field its load-time
-   default fills, so all three change in the same pull request.
+   default fills, so all three change in the same pull request. That last
+   test checks target-weight configurations only (it decodes each with
+   `decodeTargetWeight` and checks the cash buffer is absent); a strategy
+   with another configuration type must extend its decode and its
+   absent-field check.
 3. **One configuration section.** Its parameters, under its own key in the
    configuration, validated for its id and refused for any other (as
    `TargetWeightConfigurationPayload.Validate` does for the `boost` and

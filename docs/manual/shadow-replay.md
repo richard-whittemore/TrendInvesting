@@ -263,7 +263,9 @@ configuration input type is refused, and a log opening with no live
 strategy's configuration input is refused with the registry's types and ids
 named; every registry entry reads a recorded configuration back with no
 load-time default applied (a Momentum configuration with no cash buffer
-keeps none, while the load path gives it the default). `internal/shadow/shadow_test.go`
+keeps none, while the load path gives it the default; the test checks
+target-weight configurations, so a strategy with another configuration type
+must extend its decode and its absent-field check). `internal/shadow/shadow_test.go`
 covers the pairing of records, an input recorded twice, the declarations
 file, the masking (masked whole before a long value is shortened) and the
 rules classification.
