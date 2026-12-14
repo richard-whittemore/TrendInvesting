@@ -13,7 +13,7 @@ script=$repo/deploy/release.sh
 wf=$repo/.github/workflows/release.yml
 build=$repo/deploy/build-engine.sh
 provision=$repo/deploy/provision.sh
-inside=$repo/deploy/rehearsal/inside.sh
+inside=${REHEARSAL_INSIDE:-$repo/deploy/rehearsal/inside.sh}
 
 failures=0
 fail() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
@@ -77,13 +77,18 @@ for p in $names; do
 done
 # The list is read by command substitution whose exit status is checked, so a
 # command that fails part-way is refused rather than a partial list accepted.
-# The line must be exactly `name=$(.../release.sh --programs) || fail ...`: a
-# `|| true` inside the substitution, or a `|| fail` in a comment or a string,
-# does not check the status and is refused.
-read_line=$(grep -F 'release.sh --programs' <<<"$section" || true)
-if grep -Fq '<(' <<<"$read_line"; then fail "the rehearsal reads ti-release's program list through process substitution, which discards its exit status"; fi
-grep -Eq '\$\(' <<<"$read_line" || fail "the rehearsal does not read ti-release's program list by command substitution"
-grep -Eq '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=\$\([^|)]*release\.sh --programs\)[[:space:]]*\|\|[[:space:]]+fail[[:space:]]' <<<"$read_line" || fail "the rehearsal does not check the exit status of ti-release --programs"
+# Every line that runs `release.sh --programs` must be exactly
+# `name=$(.../release.sh --programs) || fail ...`: a `|| true` inside the
+# substitution, or a `|| fail` in a comment or a string, does not check the
+# status and is refused, and so is a second read that does not check it.
+read_lines=$(grep -F 'release.sh --programs' <<<"$section" || true)
+check_re='^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=\$\([^|)]*release\.sh --programs\)[[:space:]]*\|\|[[:space:]]+fail[[:space:]]'
+while IFS= read -r read_line; do
+  test -z "$read_line" && continue
+  if grep -Fq '<(' <<<"$read_line"; then fail "the rehearsal reads ti-release's program list through process substitution, which discards its exit status: $read_line"; fi
+  grep -Eq '\$\(' <<<"$read_line" || fail "the rehearsal does not read ti-release's program list by command substitution: $read_line"
+  grep -Eq "$check_re" <<<"$read_line" || fail "the rehearsal does not check the exit status of ti-release --programs: $read_line"
+done <<<"$read_lines"
 # Every loop from the build through the rollback verification walks the list,
 # whatever its variable is named.
 verify=$(sed -n '/^rel=\/root\/fake-release$/,/rollback did not open a maintenance window/p' <<<"$code")
