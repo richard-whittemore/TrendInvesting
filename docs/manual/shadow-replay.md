@@ -254,7 +254,10 @@ reported without failing, and fails when it is its strategy's newest; a
 changed configuration hash is never declared; two copies of one run count
 each session once, and an account with no session fails; a declaration
 citing a missing section, or climbing out with `..`, is refused; a paper
-account's ID is never printed, even in a mistyped flag. `internal/shadow/shadow_test.go`
+account's ID is never printed, even in a mistyped flag; every strategy in
+the engine's registry has a synthetic run that replays, the replay composes
+each log through the registry entry its `strategy_id` names, and a log
+naming a strategy the registry does not hold is refused. `internal/shadow/shadow_test.go`
 covers the pairing of records, an input recorded twice, the declarations
 file, the masking (masked whole before a long value is shortened) and the
 rules classification.
@@ -268,6 +271,7 @@ rules classification.
 | `left out a torn tail of N byte(s) at byte M` | Re-decides the committed records before the tail, as a resume does (ADR 0027); the tail itself was never committed and nothing of it was released | Nothing, if the run crashed or the log was copied while its engine ran. If the engine had stopped cleanly, copy the log again: the copy is incomplete |
 | `cannot be replayed: the folder holds no durable log` | Fails the replay | Name the folder the logs were copied into |
 | `it does not open with a target-weight configuration input` | Fails the replay: it is not a Boost or Momentum run | Leave out files that are not engine logs |
+| `its configuration's strategy_id "…" is not a live strategy` | Fails the replay: the log names a strategy this build's registry does not hold (ADR 0029, point 2), so there is nothing to re-decide it with; there is no fallback strategy | Check the log came from this system's engine; a strategy removed from the build cannot be shadow-replayed by it |
 | `difference: …` and `FAIL` | Fails the replay; lists every difference | Do not approve the install; fix the build, or declare an intended change in its PR and run again |
 | `input not recorded` and `stopped:` | Fails the replay: the candidate refused an input production read, so the rest of that log is not compared | Treat it as a defect in the candidate (often an input version it no longer reads, ADR 0015) |
 | `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |

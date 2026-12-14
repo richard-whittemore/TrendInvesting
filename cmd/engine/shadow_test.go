@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -539,5 +541,97 @@ func TestSessionsAreCountedPerAccountAndOnce(t *testing.T) {
 	report, err = shadowReplayOf(t, configurationOnly, momentumDryRunLog(t))
 	if err == nil || !strings.Contains(report, "no session was compared for account(s) joint") {
 		t.Fatalf("an account with no session passed: %v\n%s", err, report)
+	}
+}
+
+// shadowRecorders records a synthetic durable log for each live strategy,
+// so every strategy the engine runs is one the shadow replay re-decides
+// (docs/development.md, "Adding a strategy").
+var shadowRecorders = map[string]func(*testing.T) string{
+	event.TargetWeightStrategyBoost:    boostDryRunLog,
+	event.TargetWeightStrategyMomentum: momentumDryRunLog,
+}
+
+// TestEveryRegistryStrategyCanBeShadowReplayed: every strategy in the
+// registry (ADR 0029, point 2) has a compose function for a configuration
+// read back from its log, and the current build re-decides a synthetic run
+// of it exactly. A strategy added to the registry with no recorded run here
+// fails this test.
+func TestEveryRegistryStrategyCanBeShadowReplayed(t *testing.T) {
+	for _, s := range liveStrategies {
+		if s.composeRecorded == nil {
+			t.Errorf("the registry entry %q has no compose function for a recorded configuration", s.id)
+			continue
+		}
+		record, ok := shadowRecorders[s.id]
+		if !ok {
+			t.Errorf("the registry entry %q has no synthetic run to shadow-replay; add one to shadowRecorders", s.id)
+			continue
+		}
+		report, err := shadowReplayOf(t, record(t))
+		if err != nil || !strings.Contains(report, "PASS") || !strings.Contains(report, "("+s.id+")") {
+			t.Errorf("%s: shadow-replay = %v\n%s", s.id, err, report)
+		}
+	}
+}
+
+// withRecordedStrategyID rewrites a log's configuration input to name id,
+// its payload hash recomputed, as a log of another strategy would hold it.
+func withRecordedStrategyID(t *testing.T, id string) func([]journal.Entry) {
+	return func(g []journal.Entry) {
+		if g[0].Envelope.Type != event.TargetWeightConfigurationEventType {
+			return
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(g[0].Envelope.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		payload["strategy_id"] = id
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g[0].Envelope.Payload, g[0].Envelope.PayloadHash = raw, event.HashPayload(raw)
+	}
+}
+
+// TestAShadowReplayOfAnUnknownStrategyIsRefusedByTheRegistry: a log whose
+// configuration names a strategy the registry does not hold is refused by
+// the registry lookup, naming the id and the live strategies, and fails the
+// replay (fail closed, AGENTS.md; ADR 0029, point 2).
+func TestAShadowReplayOfAnUnknownStrategyIsRefusedByTheRegistry(t *testing.T) {
+	recovery := recoverFile(t, boostDryRunLog(t))
+	unknown := rewriteLog(t, "unknown.log", recovery, recovery.Header, nil, withRecordedStrategyID(t, "mean-reversion"))
+	report, err := shadowReplayOf(t, unknown)
+	if err == nil || !strings.Contains(report, `strategy_id "mean-reversion" is not a live strategy`) || !strings.Contains(report, "boost or momentum") {
+		t.Fatalf("shadow-replay of an unknown strategy = %v\n%s", err, report)
+	}
+}
+
+// TestTheShadowReplayComposesThroughTheRegistry: the replay composes a log's
+// configuration with the registry entry its strategy_id names, so a strategy
+// added to the registry is re-decided by its own compose function
+// (docs/development.md, "Adding a strategy").
+func TestTheShadowReplayComposesThroughTheRegistry(t *testing.T) {
+	original := liveStrategies
+	t.Cleanup(func() { liveStrategies = original })
+	calls := map[string]int{}
+	liveStrategies = nil
+	for _, s := range original {
+		s := s
+		inner := s.composeRecorded
+		s.composeRecorded = func(path string, raw []byte, build string, asOf time.Time) (composition, error) {
+			calls[s.id]++
+			return inner(path, raw, build, asOf)
+		}
+		liveStrategies = append(liveStrategies, s)
+	}
+	report, err := shadowReplayOf(t, boostDryRunLog(t), momentumDryRunLog(t))
+	if err != nil {
+		t.Fatalf("shadow-replay = %v\n%s", err, report)
+	}
+	want := map[string]int{event.TargetWeightStrategyBoost: 1, event.TargetWeightStrategyMomentum: 1}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("the registry composed %v, want %v", calls, want)
 	}
 }
