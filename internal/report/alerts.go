@@ -247,15 +247,14 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// (risklimit.Gate.RestoreIncidentState), so every state record the run
 	// writes carries the incident forward without its orders, never proving
 	// them none. From that version the approval states the orders and the
-	// gate restores them, so they are known, except for an incident that
-	// an earlier approval carried with its orders unknown: a later approval
-	// states only the orders its approved log named, never the ones that
-	// earlier run was not told, so the same incident keeps them unknown
-	// (fail closed, AGENTS.md). The next approval sets it afresh.
+	// gate restores them, so they are known. A run log holds at most one
+	// approval and the reporter reads one log, so it cannot see that an
+	// earlier run's approval below that version carried the same incident
+	// without its orders; the manual has the owner check those orders by
+	// hand (docs/manual/reconciliation.md, "What can
+	// go wrong, and what the program does then"). The next approval sets it
+	// afresh.
 	ordersUnknown := false
-	// unknownIncident is the ID of the incident whose orders are unknown,
-	// while ordersUnknown holds.
-	unknownIncident := ""
 	// flagged holds each refusal reason the gate is proven to flag: a record
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
@@ -301,14 +300,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 				return nil, err
 			}
 			// An approval with no incident in force starts the run clear.
-			carried := ordersUnknown
 			inForce, ordersUnknown = nil, false
 			if in := p.IncidentInForce; in != nil {
-				ordersUnknown = in.State == event.EngineStateDegraded && (e.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion || carried && in.IncidentID == unknownIncident)
-				unknownIncident = ""
-				if ordersUnknown {
-					unknownIncident = in.IncidentID
-				}
+				ordersUnknown = in.State == event.EngineStateDegraded && e.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion
 				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, orders: in.ScopeOrderIDs, cash: in.ScopeCashComponents, ordersUnknown: ordersUnknown}
 			}
 		case event.ReconciliationResultEventType:
@@ -503,9 +497,10 @@ func acknowledgeLine(key string) string {
 
 // gateState is the account's engine state as the gate holds it: Degraded or
 // Halted, and a Degraded state's whole scope. orders are the orders the
-// scope names; each freezes its instrument (ADR 0019, amended 2026-09-24,
-// "An affected order freezes its instrument"), so a state naming one is
-// never cash-only. ordersUnknown marks a Degraded state of a run whose
+// scope names; while any is named every instrument is frozen, since the
+// gate cannot tell an order's instrument (orderFreeze; ADR 0019, amended
+// 2026-09-24, "An affected order freezes its instrument"; fail closed,
+// AGENTS.md), so a state naming one is never cash-only. ordersUnknown marks a Degraded state of a run whose
 // approval, recorded before event.OperatorRunApprovedOrderScopeVersion,
 // carried the incident in force with no order scope (event.IncidentInForce): its orders may be any, so it is never cash-only
 // either, and the gate was given none, so the text says to treat their
@@ -680,9 +675,10 @@ func (g gateState) cashOnly() bool {
 	return len(g.instruments)+len(g.orders) == 0 && !g.ordersUnknown && len(g.cash) > 0
 }
 
-// frozen states what a Degraded state that is not cash-only freezes: its
-// instruments and each order's instrument (ADR 0019, amended 2026-09-24,
-// "An affected order freezes its instrument"); and, when its orders are
+// frozen states what a Degraded state that is not cash-only freezes: every
+// instrument while an order is named (orderFreeze; ADR 0019, amended
+// 2026-09-24, "An affected order freezes its instrument"; fail closed,
+// AGENTS.md), otherwise its named instruments; and, when its orders are
 // unknown, that the instruments of any it named are to be treated as frozen,
 // never that the gate freezes them, since the gate was given none
 // (unknownOrdersNote).

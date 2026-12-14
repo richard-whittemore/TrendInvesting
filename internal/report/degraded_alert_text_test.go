@@ -507,23 +507,3 @@ func TestACarriedIncidentsOrdersAreNamedFrozen(t *testing.T) {
 		}
 	}
 }
-
-// TestAVersion7ApprovalOfAnIncidentCarriedWithUnknownOrdersKeepsThemUnknown:
-// a version 7 approval states only the orders the approved log named, and a
-// run whose approval was recorded before that version carried its incident
-// without them, so the same incident carried on by a version 7 approval
-// still has orders the gate was never told: the page keeps telling the
-// owner to treat their instruments as frozen and never says every sell
-// continues (fail closed, AGENTS.md).
-func TestAVersion7ApprovalOfAnIncidentCarriedWithUnknownOrdersKeepsThemUnknown(t *testing.T) {
-	s := newStream(t)
-	s.approveIncident(0, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{event.ReconciliationComponentCash})
-	s.approveIncidentAt(1, 7, "operator-run-approved:y", event.EngineStateDegraded, nil, nil, []string{event.ReconciliationComponentCash})
-	s.cashOnlyResult(2, "r")
-	a := stateAlert(t, s, "boost")
-	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
-		if !contains(body, "treat the instruments of any orders the incident in force named as frozen") || contains(body, "every sell continues") {
-			t.Errorf("%s =\n%s\nwant the unknown orders' instruments treated as frozen, never every sell continuing", name, body)
-		}
-	}
-}

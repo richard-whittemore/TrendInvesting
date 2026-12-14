@@ -36,6 +36,7 @@ stops ordering, not an order resting at the broker.
    | --- | --- | --- |
    | **Degraded** on an instrument | sells of other instruments, sized from IBKR's latest holding; for the joint account, the one sale back to 98% | every buy; every order on the named instrument |
    | **Degraded** on `total-cash` (only the cash differs) | every sell | every buy |
+   | **Degraded** on an order (the alert says "every instrument is frozen while an order is named") | for the joint account only, the one sale back to 98%; no other sell, since the engine cannot tell an order's instrument and so freezes every instrument (fail closed, ADR 0019) | every buy; every order on every instrument, until no order is named |
    | **Degraded**, carried in force by a fresh run you approved (the alert says "any orders the incident in force named") | sells of other instruments; possibly the engine's own sells of those orders' instruments, since the approval does not record the orders (the alert says where they are recorded); for the joint account, the one sale back to 98% | every buy; every order on the named instruments. To stop the sells of the orders' instruments too, engage the kill switch (step 4): it refuses every other order as well, every sell included, and cancels nothing already at IBKR |
    | **Halted** | for the joint account only, the one sale back to 98% when Boost's exit fires or the margin alarm is urgent | every other order |
 
