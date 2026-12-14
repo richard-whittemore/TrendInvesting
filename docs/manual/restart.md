@@ -122,27 +122,42 @@ latch can never quietly switch the boost off.
 
 Check this by hand before you upgrade the engine to the build that writes
 approval schema version 7. An approval at schema version 6 or earlier does
-not record which orders an incident named, so a Degraded incident that such
-an approval carried into a run reaches the new build with no orders: the
-first version 7 approval would record none, and the engine would restore
-only a cash-scope freeze, not every instrument. Nothing warns you of it.
+not record which orders a Degraded incident named. An incident such an
+approval carries in force into a run reaches the new build with the orders
+older logs recorded unknown: the next approval holds only the orders the
+approved log itself recorded, and may hold none. The engine restores the
+instruments and cash components the approval names, but it loses the
+every-instrument freeze an order's scope gives. Nothing warns you of it.
 
-For each account, find out whether a Degraded incident is in force: whether
-the run you are about to approve, or an earlier run's approval it carries,
-has any `strategy.engine.state` record out of Normal that nothing has cleared.
-`journal-query operator` on the approved run's log shows the approval and
-its incident ([operator](operator.md), "Seeing what was recorded"); read the
-`strategy.engine.state` records with `journal-query` for the rest. If one is
-in force, do one of two things before you upgrade:
+An incident that opened in the log being approved is not affected: the
+approval folds in that log's own records, orders included. Only an incident
+carried in force by an approval at version 6 or earlier is.
 
-- clear it: `operator approve -clear-incident <id>` after the recovery in
-  `docs/runbooks/reconciliation.md`; or
-- write its orders into the version 7 approval yourself: the
-  `scope_order_ids` of the incident's `strategy.engine.state` records from
-  the one whose ID is the incident's onward, read from the older logs, the
-  run log where the incident opened and every later run's log.
+For each account and each instance (the joint account and every IRA), find
+the log you are about to approve and read its opening approval:
+`journal-query operator <log>` shows it as a `run-approved` row
+([operator](operator.md), "Seeing what was recorded"). If that row reads
+`incident <id> in force, degraded` and names no `orders`, the incident
+reaches the upgrade with its older orders unknown. Treat any such row as
+affected, since the table does not show the schema version it was recorded
+at. If the row clears an incident, carries none, or the account has no
+earlier run, nothing more is needed for that account.
 
-If neither account has a Degraded incident in force, nothing more is needed.
+For an affected account, either:
+
+- clear the incident: `operator approve -clear-incident <id>` after the
+  recovery in `docs/runbooks/reconciliation.md`; or
+- at or after the upgrade, write the orders into the version 7 approval
+  yourself. `operator approve` has no flag for it, so edit the approval file
+  by hand: set `incident_in_force.scope_order_ids` to a JSON array of the
+  incident's order IDs, strictly ascending (sorted, no repeats). The IDs are
+  the `scope_order_ids` of the incident's `strategy.engine.state` records from
+  the one whose ID is the incident's onward, read from the run log where the
+  incident opened and every later run's log. A build below version 7 refuses
+  the field, so this cannot be done before the upgrade. The engine accepts a
+  list that is a superset of the log's scope but refuses one that leaves out
+  an order the approved log records, or one not strictly ascending, before it
+  opens its socket.
 
 ## What can go wrong, and what the engine does then
 
