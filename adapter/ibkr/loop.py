@@ -97,8 +97,11 @@ neither to compare with, its reconciliation goes alone, its snapshots
 withheld, so the engine, with no book, classifies it unverifiable and halts
 (ADR 0019). A batch read once the next NYSE session has closed too, by the
 adapter's clock or by the reading's own stamp, takes no reading and waits
-for that session's closes file, both then going as one batch
-(_held_for_later_close; docs/manual/boost.md, step 3).
+for that session's closes file, both then going as one batch; a batch held
+on the stamp stays held without reading the account again. The hold ends
+at the next NYSE open after the session waited for: the batch is then read
+as any other, a reading stamped at its read time being withheld by the
+engine (_held_for_later_close; docs/manual/boost.md, step 3).
 A stream entry is sent as the data job
 wrote it, with the engine's next sequence (the file's own is a file-local
 ordinal) and its send time as its recorded time, as every input the
@@ -647,8 +650,13 @@ class AdapterLoop:
         self._proof_waited = None
         # The session whose closes file a held batch last logged that it waits for (_held_for_later_close).
         self._held_for = None
-        # The session whose hold was last released at the next open, unfilled (_held_for_later_close).
+        # The session whose hold was last released at the next open, its closes file not having come
+        # (_held_for_later_close).
         self._released_for = None
+        # (close, stamp) of the batch last held on the reading's own stamp, IBKR's time: until that hold is
+        # released its later steps are judged on that stamp too, so they hold without reading the account
+        # again. In memory only: a restart decides afresh (_held_for_later_close).
+        self._held_on_stamp = None
         # Set by _morning_proof when the proof failed in a way a later firing of the Flex reader can clear,
         # before PROOF_WAIT_UNTIL: the batch then waits rather than withhold (_post_close_reading).
         self._proof_retryable = False
@@ -1338,7 +1346,10 @@ class AdapterLoop:
         does. A resumed run's start or reconnect reconciliation is not this
         reading and still goes at once (ADR 0025 point 5); a fresh run's
         first reading is the held batch's, so no order can be accepted
-        before it. Said once per session waited for. A close the calendar
+        before it. Said once per session waited for. A batch held on the
+        stamp is remembered, in memory only, so its later steps are judged on
+        that stamp too and hold without reading the account again (a restart
+        decides afresh). A close the calendar
         cannot place a next session after is not held (the reading's own
         checks then decide, as before).
 
@@ -1346,11 +1357,12 @@ class AdapterLoop:
         session has closed (SESSION_OPEN, 9:30 New York, on the next NYSE day
         from the calendar, so after a weekend or holiday), that session's
         file was due by the morning delivery, so the batch is no longer held.
-        It is read and stamped at its read time as before, the engine
-        withholds it (stale-account-snapshot) and the reporter pages
-        urgently, "decision withheld" (docs/manual/ibkr-adapter.md, "A batch
-        held for a later session's file"). Fail closed, and a person is told. Said
-        once, at INFO, naming the session. A waited-for session the calendar
+        It is read as any other: a reading stamped at its read time is
+        withheld by the engine (stale-account-snapshot) and the reporter
+        pages urgently, "decision withheld" (docs/manual/ibkr-adapter.md, "A
+        batch held for a later session's file"). Fail closed, and a person is
+        told. The release is said once, at INFO, naming the session, and only
+        for a batch this process held. A waited-for session the calendar
         cannot place a next open after is not held either.
         """
         day = close.astimezone(nyse_calendar.NEW_YORK).date()
@@ -1359,6 +1371,8 @@ class AdapterLoop:
         except nyse_calendar.OutOfRange:
             return False
         judged = self._now() if at is None else at
+        if at is None and self._held_on_stamp is not None and self._held_on_stamp[0] == close:
+            judged = max(judged, self._held_on_stamp[1])
         if judged < nyse_calendar.session_close(later):
             return False
         try:
@@ -1366,13 +1380,15 @@ class AdapterLoop:
         except nyse_calendar.OutOfRange:
             return False
         if judged >= opens:
-            if self._released_for != later:
+            if self._held_for == later and self._released_for != later:
                 self._released_for = later
                 log.info("ibkr stream batch through session %s released from its hold: session %s closes file had "
-                         "not come by the next open (%s), so it is read now and stamped at its read time; the engine "
-                         "withholds and the reporter pages (decision withheld)", day.isoformat(), later.isoformat(),
-                         _stamp(opens))
+                         "not come by the next open (%s), so the batch is read now; a reading stamped at its read "
+                         "time leaves the engine to withhold it (docs/manual/ibkr-adapter.md, \"A batch held for a "
+                         "later session's file\")", day.isoformat(), later.isoformat(), _stamp(opens))
             return False
+        if at is not None:
+            self._held_on_stamp = (close, at)
         if self._held_for != later:
             self._held_for = later
             log.info("ibkr stream batch through session %s held: read after session %s closed, it could stand for "

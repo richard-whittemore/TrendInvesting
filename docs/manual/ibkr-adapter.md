@@ -564,7 +564,10 @@ reading is the held batch's, so it reconciles then, and one that is not the
 book still halts. The hold is judged twice: on the adapter's clock before
 the read, and on the reading's own stamp (IBKR's time) after it, so a read
 begun just before the next close and stamped after it is held too, not
-stamped after that close. The held session itself is not decided; only
+stamped after that close; a batch held on the stamp is remembered (in
+memory; a restart decides afresh), so its later attempts hold without
+reading the account again and its `outcome=waiting` keeps naming the hold.
+The held session itself is not decided; only
 the later one is saved. The hold is bounded: it lasts until the next NYSE
 open after the session it waits for has closed (9:30 New York on the next
 NYSE day from the calendar, so after a weekend or a holiday, the next
@@ -572,11 +575,10 @@ trading day's open), by when that session's file was due from the morning
 delivery. If the file has not come by then, the hold is released: the
 adapter logs once `ibkr stream batch through session <day> released from
 its hold: session <next> closes file had not come by the next open
-(<time>), so it is read now and stamped at its read time; the engine
-withholds and the reporter pages (decision withheld)`, and the batch is
-read and stamped at its read time as before the hold. The engine withholds
-(`stale-account-snapshot`) and the reporter pages urgently, `decision
-withheld` (runbook D15). While the batch is held, before that open, no page
+(<time>), so the batch is read now; ...` (only when this process held it),
+and the batch is read as before the hold. A reading stamped at its read
+time is withheld by the engine (`stale-account-snapshot`) and the reporter
+pages urgently, `decision withheld` (runbook D15). While the batch is held, before that open, no page
 comes from the hold itself: for a resumed run each start and reconnect
 reconciliation (the Gateway's nightly restart included) still writes the
 engine's log, so the reporter's `<account>: no engine heartbeat` does not

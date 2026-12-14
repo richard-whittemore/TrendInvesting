@@ -51,6 +51,7 @@ from test_connection import Clock, config
 from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, session_envelopes, write_stream
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
 from delivery import nyse_calendar
+import loop as loop_module
 from loop import UNCHECKED, AdapterLoop, ReconcileIncomplete
 from relay import RELEASED
 from reports import FILL_TYPE, FILL_VERSION
@@ -122,12 +123,13 @@ class PostCloseTests(unittest.TestCase):
         Path(self.engine_log).unlink()
         self.engine = LoggedEngine(self.engine_log, approval=approval)
 
-    def loop(self, engine=None):
+    def loop(self, engine=None, **settings):
         clock = Clock()
 
         def sleep(seconds):
             clock.now += seconds
-        loop = AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT),
+        loop = AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT,
+                                  **settings),
                            self.fake, engine or self.engine, self.pending, self.engine_log,
                            now=lambda: self.wall, today=lambda: loop._now().astimezone(SESSION_ZONE).date(),
                            sleep=sleep, monotonic=clock, poll=0,
@@ -1209,6 +1211,40 @@ class HeldBatchTests(PostCloseTests):
         self.at(EVENING_AT)
         self.run_steps(loop)
         self.assertEqual([e["payload"]["as_of"] for e in self.sent(ACCOUNT_SNAPSHOT)], [TUESDAY_CLOSE, CLOSE])
+
+    def test_a_batch_held_on_ibkrs_stamp_stays_held_without_reading_the_account_again(self):
+        # Held on IBKR's stamp while the adapter's clock is still before the
+        # 14th's close: the hold is remembered, so later steps neither read
+        # the account again nor resolve contracts, and the batch's waiting
+        # reason, which the same-day probe reads, keeps naming the hold.
+        (tue, tue_lines), (wed, wed_lines), _ = self.parts([TUESDAY], [WEDNESDAY], [FRIDAY])
+        self.at(datetime(2027, 1, 12, 22, 5, tzinfo=timezone.utc))
+        write_stream(self.folder, tue, tue_lines)
+        first = self.loop()
+        first.start()
+        self.run_steps(first)
+        first.close()
+        write_stream(self.folder, wed, wed_lines)
+        self.wall = datetime(2027, 1, 14, 20, 59, tzinfo=timezone.utc)
+        self.fake.server_time = int(datetime(2027, 1, 14, 21, 0, 20, tzinfo=timezone.utc).timestamp())
+        loop = self.loop(resolve_contracts=True)
+        with self.assertLogs("ibkr", "INFO") as logs:
+            loop.start()
+            self.run_steps(loop)
+        self.assertEqual(len(self.held_lines(logs)), 1, "said once, naming the session it waits for")
+        snapshots = len(self.sent(ACCOUNT_SNAPSHOT))
+        with mock.patch.object(loop_module, "read_account", wraps=loop_module.read_account) as reads, \
+                self.assertLogs("ibkr", "INFO") as logs:
+            for second in (10, 30, 50):
+                self.wall = datetime(2027, 1, 14, 20, 59, second, tzinfo=timezone.utc)
+                self.run_steps(loop)
+            logging.getLogger("ibkr").info("the clock moved on")
+        self.assertEqual(reads.call_count, 0, "no account read during the hold")
+        self.assertEqual([line for line in logs.output if "contracts resolved" in line], [])
+        self.assertEqual([line for line in logs.output if "outcome=waiting" in line and "held" not in line], [],
+                         "the waiting reason keeps naming the hold")
+        self.assertIn("waits for session 2027-01-14", loop._last_wait)
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), snapshots, "nothing more is stamped during the hold")
 
     def held_at(self, close, when):
         """Whether a batch whose last session closes at close (New York date) is held at when (UTC)."""

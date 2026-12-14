@@ -769,7 +769,10 @@ order. Still to come, and not needed for it:
   for), sends it with that file as one batch stamped as of the newest close,
   still sends a resumed run's start reconciliation at once, still halts a
   fresh run whose first reading is not the book, and writes nothing to the
-  engine's log while the file never comes; a start after the file arrived,
+  engine's log while it is held; a batch whose file never comes is released
+  at the next NYSE open after that session's close, read then and stamped at
+  its read time, so the engine withholds it; a batch held on IBKR's stamp
+  stays held without reading the account again; a start after the file arrived,
   a fill since the close and an order working at IBKR behave as before.
 - `adapter/ibkr/tests/test_delivery.py`, the day's market data against the
   fake gateway and the stand-in engine: a file reaches the engine after the
