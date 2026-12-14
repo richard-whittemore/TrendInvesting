@@ -223,6 +223,7 @@ from datetime import datetime, time as clock, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
+from masking import mask_account_numbers
 from relay import LOG_INPUT, RUN_APPROVED, ResolveRefused, marketdata_module, run_chain
 
 nyse_calendar = marketdata_module("nyse_calendar")
@@ -375,9 +376,6 @@ Statement = namedtuple("Statement", "account_id from_date to_date postings")
 """The instance's Flex statement: its account, the period IBKR states (yyyyMMdd, from_date not after to_date), and
 every detail posting in order."""
 
-# An IBKR account number: one or two capital letters and digits (U1234567, DU1234567), or DU with letters and digits
-# after it (DUX1234567); the letters-then-digits form alone would not match the second.
-ACCOUNT_NUMBER = re.compile(r"\b(?:[A-Z]{1,2}[0-9]{5,9}|DU(?=[A-Z0-9]*[0-9])[A-Z0-9]{5,9})\b")
 RECORD_FIELDS = ("id", "type", "schema_version", "event_time", "source", "payload")
 OPTIONAL_RECORD_FIELDS = ("note",)
 # A record's note, beside the engine's payload (internal/event CashMovementPayload, which has no field for it):
@@ -438,11 +436,12 @@ class FlexUnavailable(Exception):
 
 
 def mask(text, *secrets):
-    """text with each secret, and anything shaped like an IBKR account number, replaced: errors are pasted."""
+    """text with each secret, and anything shaped like an IBKR account number (masking), replaced: errors are
+    pasted."""
     for secret in secrets:
         if secret:
             text = text.replace(secret, "<secret>")
-    return ACCOUNT_NUMBER.sub("<account>", text)
+    return mask_account_numbers(text)
 
 
 def _flex_time(text, where):

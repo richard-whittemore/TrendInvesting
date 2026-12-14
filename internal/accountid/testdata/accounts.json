@@ -1,0 +1,20 @@
+{
+  "about": "The one table of IBKR account-number masking, read by the Go tests (internal/accountid, internal/report, internal/shadow) and the adapter's Python tests (adapter/ibkr/tests/test_account_shape.py). Every ID is synthetic. Each case: the text in, the text out with every account number replaced by <account>, and the account numbers it holds.",
+  "cases": [
+    {"in": "account DU1234567 refused", "out": "account <account> refused", "ids": ["DU1234567"]},
+    {"in": "paper advisor DF7654321 decided", "out": "paper advisor <account> decided", "ids": ["DF7654321"]},
+    {"in": "DF0000001 and DFX000002", "out": "<account> and <account>", "ids": ["DF0000001", "DFX000002"]},
+    {"in": "letters after DF: DFA12B345 DFXXXXX9", "out": "letters after DF: <account> <account>", "ids": ["DFA12B345", "DFXXXXX9"]},
+    {"in": "letters after DU: DUX1234567 DUA0B1C2D3 DU12AB345 DUAB12C34", "out": "letters after DU: <account> <account> <account> <account>", "ids": ["DUX1234567", "DUA0B1C2D3", "DU12AB345", "DUAB12C34"]},
+    {"in": "live U1234567 and short U1234", "out": "live <account> and short <account>", "ids": ["U1234567", "U1234"]},
+    {"in": "two capitals AB12345 or one X123456789", "out": "two capitals <account> or one <account>", "ids": ["AB12345", "X123456789"]},
+    {"in": "a long paper DU12345678901234", "out": "a long paper <account>", "ids": ["DU12345678901234"]},
+    {"in": "broker_DF0000003_snapshot", "out": "broker_<account>_snapshot", "ids": ["DF0000003"]},
+    {"in": "{\"id\":\"DU0000004\",\"n\":1}", "out": "{\"id\":\"<account>\",\"n\":1}", "ids": ["DU0000004"]},
+    {"in": "(DF0000005), DU0000006.", "out": "(<account>), <account>.", "ids": ["DF0000005", "DU0000006"]},
+    {"in": "capitals with no digit after DU or DF: DURATION DUPLICATE DUXXXXXXX DFXXXXX", "out": "capitals with no digit after DU or DF: DURATION DUPLICATE DUXXXXXXX DFXXXXX", "ids": []},
+    {"in": "CANCELLED order SPY500 at 09:30 DAY USD UTILITIES", "out": "CANCELLED order SPY500 at 09:30 DAY USD UTILITIES", "ids": []},
+    {"in": "short DUK DUOL DF1234 U123 and lower du1234567 u1234567", "out": "short DUK DUOL DF1234 U123 and lower du1234567 u1234567", "ids": []},
+    {"in": "inside a word ABC12345 xDU1234567 DU1234567x EDUCATING prefixDUSYNTH", "out": "inside a word ABC12345 xDU1234567 DU1234567x EDUCATING prefixDUSYNTH", "ids": []}
+  ]
+}
