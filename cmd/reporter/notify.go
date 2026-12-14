@@ -600,18 +600,22 @@ const (
 	// always keeps room; one longer is cut with an ellipsis.
 	pushoverKeyLimit     = 512
 	pushoverAccountLimit = 128
+	// pushoverTitleRoom is the room the page keeps for the title when the
+	// alert key and account are long: they are cut first, down to it.
+	pushoverTitleRoom = 120
+	// pushoverFullText says where the alert's full text is.
+	pushoverFullText = "Full text: ntfy and the dashboard"
 )
 
 // pushoverSender sends an alert through the Pushover messages API
 // (https://pushover.net/api). A page (an urgent alert) is an emergency,
 // priority 2: the phone repeats it every pushoverRetry until it is
 // acknowledged on the phone or pushoverExpire passes. Every other alert is
-// priority 1. It carries what the PagerDuty payload carries (title, detail,
-// alert key and account) and nothing more: no account number and no secret.
-// An alert is one message, cut to Pushover's limits, never several, so a long
-// page never opens a second emergency; the detail is shortened first, and the
-// alert key and account that end the message are kept whole up to their own
-// limits (pushoverKeyLimit, pushoverAccountLimit), beyond which each is cut. A retried delivery follows
+// priority 1. It carries the short page (pushoverMessage: the title, what to
+// do now, where the full text is, the alert key and account) and nothing
+// more: no account number and no secret. An alert is one message within
+// Pushover's limits, never several, so a long page never opens a second
+// emergency. A retried delivery follows
 // the reporter's rules (ADR 0019, ADR 0026): a message Pushover did not
 // accept is sent again on the next firing, and a repeat of an unacknowledged
 // alert is a new emergency only when the repeat interval says so, until the
@@ -647,16 +651,26 @@ func cutRunes(text string, limit int) string {
 	return string([]rune(text)[:limit-1]) + "\u2026"
 }
 
-// pushoverMessage is the detail of an alert within Pushover's limit: the
-// body, shortened as needed, then the alert key (cut at pushoverKeyLimit
-// characters) and account (cut at pushoverAccountLimit), which are kept whole
-// up to those limits, so the body always keeps room.
+// pushoverMessage is Pushover's short page for an alert (ADR 0019,
+// "Alerting": the same channels and urgency, a shorter text on the
+// size-capped channel; docs/manual/alerts-and-dashboard.md, "Where alerts
+// go"), in order: the title (the account and its state), what to do now
+// (report.WhatToDo, the first sentence of the alert's manual row), where the
+// full text is, and the alert key with its account. The body is not sent:
+// cut at Pushover's 1024 characters, a long page lost the sentences that say
+// what to do, and ntfy and the alerts repository carry it whole. What to do
+// and the full-text line are never cut; the title gives way first, down to
+// pushoverTitleRoom characters, then the key and account.
 func pushoverMessage(a report.Alert) string {
-	suffix := "\n\nAlert: " + cutRunes(a.Key, pushoverKeyLimit)
+	const sep = "\n\n"
+	middle := sep + report.WhatToDo(a.Title) + sep + pushoverFullText + sep
+	key := "Alert: " + cutRunes(a.Key, pushoverKeyLimit)
 	if a.AccountID != "" {
-		suffix += " (" + cutRunes(a.AccountID, pushoverAccountLimit) + ")"
+		key += " (" + cutRunes(a.AccountID, pushoverAccountLimit) + ")"
 	}
-	return cutRunes(a.Body, pushoverMessageLimit-utf8.RuneCountInString(suffix)) + suffix
+	room := pushoverMessageLimit - utf8.RuneCountInString(middle)
+	key = cutRunes(key, room-pushoverTitleRoom)
+	return cutRunes(a.Title, room-utf8.RuneCountInString(key)) + middle + key
 }
 
 func (p *pushoverSender) send(a report.Alert, repeat int) error {

@@ -1,0 +1,159 @@
+package main
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
+)
+
+// carriedIncidentReconciliation is the journal of a fresh run whose approval
+// carried a Degraded incident in force, whose orders it does not record
+// (event.IncidentInForce), followed by a morning reconciliation that finds
+// the instrument and the cash short: the longest Degraded page the account's
+// state can produce, since its effect names instruments, cash and the
+// incident's unknown orders, and ends with the note on those orders.
+func carriedIncidentReconciliation(t *testing.T, cfg event.Envelope, account, instrument string) []event.Envelope {
+	t.Helper()
+	at := t0.Add(24 * time.Hour)
+	approved := event.OperatorRunApprovedPayload{
+		AccountID: account, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+		ApprovedBy: "owner", ApprovedAt: t0, Boost: event.BoostStateInForce{Latched: new(false)},
+		IncidentInForce: &event.IncidentInForce{
+			IncidentID: "engine-state:" + account + ":0", State: event.EngineStateDegraded,
+			ScopeInstrumentIDs: []string{instrument}, ScopeCashComponents: []string{event.ReconciliationComponentCash}, SaleAttempted: new(true),
+		},
+	}
+	input := event.ReconciliationPayload{
+		AccountID: account, ReconciliationID: "morning:r", Trigger: event.ReconciliationTriggerMorning, AsOf: at,
+		Unreadable: []string{}, Positions: []event.AccountPosition{{InstrumentID: instrument, Quantity: 140}}, TotalCash: -4712.3, Currency: "USD",
+	}
+	result := event.ReconciliationResultPayload{
+		AccountID: account, ReconciliationID: "morning:r", InputID: "r", AnchorID: "snapshot:0",
+		Classification: event.ReconciliationUnexplained, Action: event.ReconciliationActionDegrade, CashCompared: true, Currency: "USD",
+		Components: []event.ReconciliationComponent{
+			{Component: event.ReconciliationComponentCash, Book: -470000, Expected: -470000, Observed: -471230, Residual: -1230, Explanations: []string{}},
+			{Component: event.ReconciliationComponentPosition, InstrumentID: instrument, Book: 147, Expected: 147, Observed: 140, Residual: -7, Explanations: []string{}},
+		},
+		ScopeInstrumentIDs: []string{instrument}, ScopeCashComponents: []string{event.ReconciliationComponentCash},
+		Detail: "unexplained: total cash: expected -4700.00 USD, broker -4712.30 (residual -12.30); " + instrument + ": book 147, expected 147, broker 140 (residual -7)",
+	}
+	res := envelope(t, 4, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, "reconciliation-result:"+account+":r", at, result)
+	res.CausationID = "r"
+	return []event.Envelope{
+		cfg,
+		envelope(t, 2, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:x", t0, approved),
+		envelope(t, 3, event.ReconciliationEventType, event.ReconciliationSchemaVersion, "r", at, input),
+		res,
+	}
+}
+
+// TestTheUnknownOrdersPageLeadsPushoverWithWhatToDo: Pushover cuts a message
+// at 1024 characters, and the Degraded page of a carried incident whose
+// orders are unknown is longer than that on both accounts. So Pushover gets
+// the short page (ADR 0019, "Alerting": the same channels and urgency, a
+// shorter text on the size-capped channel; docs/manual/alerts-and-dashboard.md,
+// "Where alerts go"): the title, what to do now whole, where the full text
+// is, and the alert key, while ntfy and the alerts repository keep the full
+// text.
+func TestTheUnknownOrdersPageLeadsPushoverWithWhatToDo(t *testing.T) {
+	for _, c := range []struct {
+		name, instance, account, instrument string
+		cfg                                 event.Envelope
+	}{
+		{"joint", "boost", "joint", "SPY", haltedEntries(t)[0].Envelope},
+		{"ira", "trad-ira", "trad-ira", "AAA", iraEntries(t, "trad-ira")[0].Envelope},
+	} {
+		alerts, err := report.Alerts(carriedIncidentReconciliation(t, c.cfg, c.account, c.instrument), c.instance)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		var page *report.Alert
+		for i := range alerts {
+			if alerts[i].Kind == report.KindReconciliation {
+				page = &alerts[i]
+			}
+		}
+		if page == nil {
+			t.Fatalf("%s: no reconciliation page among %d alerts", c.name, len(alerts))
+		}
+		if n := len([]rune(page.Body)); n <= pushoverMessageLimit {
+			t.Fatalf("%s: the body is %d characters; this case is the page too long for Pushover", c.name, n)
+		}
+		msg := pushoverMessage(*page)
+		if n := len([]rune(msg)); n > pushoverMessageLimit {
+			t.Errorf("%s: the message is %d characters, over Pushover's %d", c.name, n, pushoverMessageLimit)
+		}
+		do := report.WhatToDo(page.Title)
+		want := page.Title + "\n\n" + do + "\n\n" + pushoverFullText + "\n\nAlert: " + page.Key + " (" + page.AccountID + ")"
+		if do == "" || msg != want {
+			t.Errorf("%s: Pushover's page is\n%s\nwant\n%s", c.name, msg, want)
+		}
+	}
+}
+
+// pageTitleExtras are the alert titles cmd/reporter sets itself, beside
+// internal/report's, that reach Pushover.
+var pageTitleExtras = []string{
+	"%s: the daily summary has no channel: name your own ntfy server",
+	"%s: %s session used by another login",
+	"%s: IB Gateway is logged in but IBKR's servers are unreachable",
+}
+
+// TestEveryAlertsPushoverPageKeepsItsWhatToDoWhole: for every alert title
+// the reporter sends, of every kind, a Pushover page with the longest body,
+// title, key and account the channel can be handed still fits Pushover's
+// limit and keeps the alert's what-to-do sentence whole, ahead of where the
+// full text is and the alert key. The sentences are held to the manual by
+// internal/manualaudit.
+func TestEveryAlertsPushoverPageKeepsItsWhatToDoWhole(t *testing.T) {
+	formats := report.WhatToDoTitles()
+	if len(formats) < 30 {
+		t.Fatalf("WhatToDo knows %d alert titles; every alert title needs one", len(formats))
+	}
+	for _, extra := range pageTitleExtras {
+		if !slices.Contains(formats, extra) {
+			t.Errorf("WhatToDo does not know the reporter's own title %q", extra)
+		}
+	}
+	verb := regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z%]`)
+	for _, format := range formats {
+		for _, fill := range []string{"trad-ira", strings.Repeat("é", 300)} {
+			title := verb.ReplaceAllStringFunc(format, func(v string) string {
+				if v == "%%" {
+					return "%"
+				}
+				return fill
+			})
+			do := report.WhatToDo(title)
+			if do == "" {
+				t.Errorf("%q: no what-to-do sentence", format)
+				continue
+			}
+			for _, a := range []report.Alert{
+				{Key: "synthetic:" + fill, AccountID: "trad-ira", Title: title, Body: strings.Repeat("b", 5000)},
+				{Key: strings.Repeat("k", 5000), AccountID: strings.Repeat("a", 5000), Title: title, Body: strings.Repeat("b", 5000)},
+			} {
+				msg := pushoverMessage(a)
+				if n := len([]rune(msg)); n > pushoverMessageLimit {
+					t.Errorf("%q: the message is %d characters, over Pushover's %d", format, n, pushoverMessageLimit)
+				}
+				i := strings.Index(msg, "\n\n"+do+"\n\n"+pushoverFullText+"\n\nAlert: ")
+				if i < 0 {
+					t.Errorf("%q: the page does not keep %q whole before the full-text line and the key:\n%s", format, do, msg)
+					continue
+				}
+				if !strings.HasPrefix(title, strings.TrimSuffix(msg[:i], "\u2026")) {
+					t.Errorf("%q: the page does not open with the title: %q", format, msg[:i])
+				}
+				if strings.Contains(msg, "bbb") {
+					t.Errorf("%q: the page carries the body; Pushover gets the short page", format)
+				}
+			}
+		}
+	}
+}
