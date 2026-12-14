@@ -118,6 +118,32 @@ Every item must be written, even when it is "none" (`null`): the engine
 refuses an approval that leaves one out rather than guess, so a forgotten
 latch can never quietly switch the boost off.
 
+## Before upgrading to the build that records an incident's orders
+
+Check this by hand before you upgrade the engine to the build that writes
+approval schema version 7. An approval at schema version 6 or earlier does
+not record which orders an incident named, so a Degraded incident that such
+an approval carried into a run reaches the new build with no orders: the
+first version 7 approval would record none, and the engine would restore
+only a cash-scope freeze, not every instrument. Nothing warns you of it.
+
+For each account, find out whether a Degraded incident is in force: whether
+the run you are about to approve, or an earlier run's approval it carries,
+has any `strategy.engine.state` record out of Normal that nothing has cleared.
+`journal-query operator` on the approved run's log shows the approval and
+its incident ([operator](operator.md), "Seeing what was recorded"); read the
+`strategy.engine.state` records with `journal-query` for the rest. If one is
+in force, do one of two things before you upgrade:
+
+- clear it: `operator approve -clear-incident <id>` after the recovery in
+  `docs/runbooks/reconciliation.md`; or
+- write its orders into the version 7 approval yourself: the
+  `scope_order_ids` of the incident's `strategy.engine.state` records from
+  the one whose ID is the incident's onward, read from the older logs, the
+  run log where the incident opened and every later run's log.
+
+If neither account has a Degraded incident in force, nothing more is needed.
+
 ## What can go wrong, and what the engine does then
 
 Every check below is made before the engine opens its socket, so a refused
