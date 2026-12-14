@@ -11,6 +11,12 @@ permissions:
 env:
   COVERAGE_MIN: "80.0"
   GOTOOLCHAIN: local
+  # The shellcheck pin, set once: the lint job and the job that runs make
+  # check (whose lint runs shellcheck.sh) install this release, and
+  # scripts/shellcheck/shellcheck.sh reads the version from here
+  # (docs/dependency-policy.md, "Pinned linter binaries"; docs/development.md, "Shell lint").
+  SHELLCHECK_VERSION: "0.11.0"
+  SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 
 jobs:
   go:
@@ -102,8 +108,6 @@ jobs:
     env:
       ACTIONLINT_VERSION: "1.7.12"
       ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-      SHELLCHECK_VERSION: "0.11.0"
-      SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -168,6 +172,20 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+
+      - name: Install pinned shellcheck
+        # make check runs scripts/shellcheck/shellcheck.sh, which requires the
+        # pinned version; the runner image's own shellcheck is older. Verified
+        # by SHA-256 like the lint job's copy (docs/dependency-policy.md).
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          cd "$RUNNER_TEMP"
+          curl -fsSLo shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.xz"
+          echo "${SHELLCHECK_SHA256}  shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf shellcheck.tar.xz
+          mv "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" bin/
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Run quality gates
         # The momentum memory-budget test on its two-year fixture (Makefile, check-run).
