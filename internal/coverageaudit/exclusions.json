@@ -1045,6 +1045,13 @@
       "occurrence": 7,
       "category": "unreachable-by-invariant",
       "reason": "ADR 0026 Scaling never enlarges an order: preflight has accepted every original BuyReservation. The bisection starts with low 0 and high a nonnegative ratio capped at 1 by initial scaling or fractionalFeeScale; every midpoint and subsequent endpoint stays in [0,1]. fractionalOrdersAtScale floors each original increment-aligned quantity at that midpoint, retaining only positive quantities no greater than the originals. Its unchanged finite price, fees and valid slack give a monotone reservation bounded by the already finite original, so its error cannot occur. TestBuyCostAndFractionalScalingRefuseUnrepresentableDebits pins preflight refusal and independently reaches the ordering helper's error."
+    },
+    {
+      "file": "internal/report/alerts.go",
+      "function": "(gateState).name",
+      "statement": "return \"Degraded on a scope the journal does not name\"",
+      "category": "unreachable-by-invariant",
+      "reason": "Every source of a Degraded gateState names a scope: an engine-state record that does not name one fails EngineStatePayload.Validate (\"a degraded state names its scope\"), an approval's incident in force fails OperatorRunApprovedPayload.Validate the same way and also sets ordersUnknown, and a reconciliation result that degrades is unexplained, whose scope ReconciliationResultPayload.Validate requires to be non-empty. The reporter reads each through read(), which validates, and with() only widens a scope. So parts is never empty for Degraded. The fallback keeps the alert from rendering \"Degraded on \" with nothing after it if one of those validators ever stops holding."
     }
   ]
 }

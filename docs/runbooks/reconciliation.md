@@ -28,17 +28,15 @@ stops ordering, not an order resting at the broker.
 1. **Read the alert.** It names what differs (an instrument, the cash, or
    "could not be compared") and the account's whole state. On the public
    ntfy relay it carries no figures: read them on Pushover, the dashboard,
-   or with `journal-query`. Two lines of the alert's text are left over
-   from the old stop-order strategy: "restoring a missing Protective Stop"
-   and "check the protection of the named positions at the broker". These
-   accounts have no stops: ignore those two lines. (Correcting the alert
-   text belongs to the reporter follow-up issue on alerts.)
+   or with `journal-query`. A Degraded alert also says what is withheld
+   and what still goes, as the table below does.
 2. **Know what the state means for this account:**
 
    | State | What still goes | What has stopped |
    | --- | --- | --- |
    | **Degraded** on an instrument | sells of other instruments, sized from IBKR's latest holding; for the joint account, the one sale back to 98% | every buy; every order on the named instrument |
    | **Degraded** on `total-cash` (only the cash differs) | every sell | every buy |
+   | **Degraded**, carried in force by a fresh run you approved (the alert says "any orders the incident in force named") | sells of other instruments; possibly the engine's own sells of those orders' instruments, since the approval does not record the orders (the alert says where they are recorded); for the joint account, the one sale back to 98% | every buy; every order on the named instruments. To stop the sells of the orders' instruments too, engage the kill switch (step 4): it refuses every other order as well, every sell included, and cancels nothing already at IBKR |
    | **Halted** | for the joint account only, the one sale back to 98% when Boost's exit fires or the margin alarm is urgent | every other order |
 
    Neither state ends by itself: a later matching reconciliation does not
@@ -228,5 +226,3 @@ tell you.
   corporate action.
 - Matching each cash item with IBKR's own activity rows, rather than one net
   total.
-- The alert text without the stop-order lines, pointing here and to
-  `docs/runbooks/halted-account.md`.
