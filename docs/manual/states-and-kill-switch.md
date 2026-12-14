@@ -61,7 +61,11 @@ Each move out of Normal is written to the journal as a
 which instruments are frozen (the *scope*). A reconciliation's scope can also
 name the account's cash (`total-cash`) when only the cash differs: then no
 instrument is frozen, every buy is refused and sells carry on. A second breach
-on another instrument widens the scope; it never narrows. Degraded can become Halted.
+on another instrument widens the scope; it never narrows. A scope can also
+name an order (an unknown order, or a cancelled stop): an order freezes its
+instrument, and since the record does not say which instrument that is, a
+scope naming any order freezes every instrument until the incident is
+cleared. Degraded can become Halted.
 Halted never becomes Degraded again.
 
 **A pending cash read is not a state.** When an IRA's reconciliation finds

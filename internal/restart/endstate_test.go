@@ -511,3 +511,36 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 		})
 	}
 }
+
+// TestAnIncidentDegradedOnAnOrderIsCarriedInForceWithItsOrderScope: a
+// Degraded scope can name orders, and "an affected order freezes its
+// instrument" (ADR 0019, amended 2026-09-24); a restart never narrows a
+// Degraded scope, so the approval the operator tool proposes carries the
+// order scope in force, and the engine accepts it against the log it was
+// read from.
+func TestAnIncidentDegradedOnAnOrderIsCarriedInForceWithItsOrderScope(t *testing.T) {
+	orders := []string{"tw-1"}
+	degraded := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x", ScopeOrderIDs: orders})
+	entries := []journal.Entry{degraded}
+
+	end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end.State != event.EngineStateDegraded || !slices.Equal(end.ScopeOrders, orders) {
+		t.Fatalf("ReadEndState = %+v, want Degraded on the orders %v", end, orders)
+	}
+	p, err := restart.ProposeApproval(end, restart.ApprovalRequest{
+		AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("a", 64),
+		ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 15, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("ProposeApproval = %v, want the order scope carried in force", err)
+	}
+	if in := p.IncidentInForce; in == nil || !slices.Equal(in.ScopeOrderIDs, orders) {
+		t.Fatalf("incident in force %+v, want scope order ids %v", p.IncidentInForce, orders)
+	}
+	if err := restart.CheckIncidentInForce(entries, p, "run-1.log"); err != nil {
+		t.Errorf("CheckIncidentInForce = %v, want the proposed approval accepted", err)
+	}
+}

@@ -225,3 +225,41 @@ func TestAnApprovalNeverDropsTheCashScope(t *testing.T) {
 		}
 	}
 }
+
+// TestAnApprovalNeverDropsAnIncidentsOrders: a Degraded scope can name
+// orders, and "an affected order freezes its instrument" (ADR 0019, amended
+// 2026-09-24); a restart resumes "in that same state and scope", so an
+// approval carrying the incident in force names at least the orders the log
+// ended with, whether a strategy.engine.state record or the log's own
+// approval named them, and one that drops an order is refused.
+func TestAnApprovalNeverDropsAnIncidentsOrders(t *testing.T) {
+	recorded := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x", ScopeInstrumentIDs: []string{"SPY"}, ScopeOrderIDs: []string{"tw-1"}})
+	inForce := func(orders ...string) *event.IncidentInForce {
+		return &event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded, ScopeInstrumentIDs: []string{"SPY"}, ScopeOrderIDs: orders, SaleAttempted: new(false)}
+	}
+	inherited := approvalEntry(t, event.OperatorRunApprovedPayload{
+		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+		ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC),
+		Boost: event.BoostStateInForce{Latched: new(false)}, IncidentInForce: inForce("tw-1"),
+	})
+	for _, c := range []struct {
+		name    string
+		entries []journal.Entry
+		in      *event.IncidentInForce
+		refusal string
+	}{
+		{"recorded, carried", []journal.Entry{recorded}, inForce("tw-1"), ""},
+		{"recorded, widened", []journal.Entry{recorded}, inForce("tw-1", "tw-2"), ""},
+		{"recorded, dropped", []journal.Entry{recorded}, inForce(), "tw-1"},
+		{"inherited, carried", []journal.Entry{inherited}, inForce("tw-1"), ""},
+		{"inherited, dropped", []journal.Entry{inherited}, inForce(), "tw-1"},
+	} {
+		err := restart.CheckIncidentInForce(c.entries, event.OperatorRunApprovedPayload{IncidentInForce: c.in}, "run-1.log")
+		switch {
+		case c.refusal == "" && err != nil:
+			t.Errorf("%s: %v", c.name, err)
+		case c.refusal != "" && (err == nil || !strings.Contains(err.Error(), c.refusal)):
+			t.Errorf("%s: CheckIncidentInForce = %v, want a refusal naming %q", c.name, err, c.refusal)
+		}
+	}
+}

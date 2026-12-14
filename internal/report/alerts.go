@@ -240,12 +240,15 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 		return nil, err
 	}
 	var inForce *gateState
-	// ordersUnknown holds for the rest of a run whose approval carried a
-	// Degraded incident in force: the approval states no order scope
+	// ordersUnknown holds for the rest of a run whose approval, recorded
+	// before event.OperatorRunApprovedOrderScopeVersion, carried a Degraded
+	// incident in force: that approval states no order scope
 	// (event.IncidentInForce) and the gate restores none
 	// (risklimit.Gate.RestoreIncidentState), so every state record the run
 	// writes carries the incident forward without its orders, never proving
-	// them none. The next approval sets it afresh.
+	// them none. From that version the approval states the orders and the
+	// gate restores them, so they are known. The next approval sets it
+	// afresh.
 	ordersUnknown := false
 	// flagged holds each refusal reason the gate is proven to flag: a record
 	// of that reason earlier in the journal carried the flag.
@@ -294,8 +297,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			// An approval with no incident in force starts the run clear.
 			inForce, ordersUnknown = nil, false
 			if in := p.IncidentInForce; in != nil {
-				ordersUnknown = in.State == event.EngineStateDegraded
-				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, cash: in.ScopeCashComponents, ordersUnknown: ordersUnknown}
+				ordersUnknown = in.State == event.EngineStateDegraded && e.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion
+				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, orders: in.ScopeOrderIDs, cash: in.ScopeCashComponents, ordersUnknown: ordersUnknown}
 			}
 		case event.ReconciliationResultEventType:
 			var p event.ReconciliationResultPayload
@@ -492,8 +495,8 @@ func acknowledgeLine(key string) string {
 // scope names; each freezes its instrument (ADR 0019, amended 2026-09-24,
 // "An affected order freezes its instrument"), so a state naming one is
 // never cash-only. ordersUnknown marks a Degraded state of a run whose
-// approval carried the incident in force, which states no order scope
-// (event.IncidentInForce): its orders may be any, so it is never cash-only
+// approval, recorded before event.OperatorRunApprovedOrderScopeVersion,
+// carried the incident in force with no order scope (event.IncidentInForce): its orders may be any, so it is never cash-only
 // either, and the gate was given none, so the text says to treat their
 // instruments as frozen rather than that the gate freezes them.
 type gateState struct {
@@ -655,7 +658,8 @@ func (g gateState) name() string {
 }
 
 // unknownOrders names the orders of an incident in force that an approval
-// carried: it states none (event.IncidentInForce), so they are any it named.
+// recorded before event.OperatorRunApprovedOrderScopeVersion carried: it
+// states none (event.IncidentInForce), so they are any it named.
 const unknownOrders = "any orders the incident in force named"
 
 // cashOnly reports that the state is known to name cash and no instrument
@@ -693,7 +697,8 @@ func (g gateState) frozen() string {
 }
 
 // unknownOrdersNote is the sentence that follows the effect when the
-// state's orders are unknown: the approval states none
+// state's orders are unknown: the approval, recorded before
+// event.OperatorRunApprovedOrderScopeVersion, states none
 // (event.IncidentInForce) and the gate restores none
 // (risklimit.Gate.RestoreIncidentState), so the engine's own sells of their
 // instruments may continue. It says what the kill switch would stop: every

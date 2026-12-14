@@ -17,12 +17,14 @@ import (
 // their union (internal/risklimit). Clearing the incident by its ID is the
 // owner's recovery step (ADR 0019); otherwise the incident in force must be
 // that incident, under its ID, Halted, or Degraded over at least the same
-// instruments and cash components. The incident's ID is the inherited incident's, or else the
+// instruments, orders and cash components ("an affected order freezes its
+// instrument", ADR 0019, amended 2026-09-24). The incident's ID is the inherited incident's, or else the
 // ID of the first strategy.engine.state record out of Normal
 // (event.IncidentInForce); a log that ended Normal has none to clear and
 // none to carry in force. logName names the approved log in a refusal.
 func CheckIncidentInForce(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
-	incident, state, scope, cash, err := incidentAtEnd(entries, logName)
+	incident, state, at, err := incidentAtEnd(entries, logName)
+	scope, orders, cash := at.instruments, at.orders, at.cash
 	if err != nil {
 		return err
 	}
@@ -57,13 +59,25 @@ func CheckIncidentInForce(entries []journal.Entry, approval event.OperatorRunApp
 			return fmt.Errorf("engine: %s ended degraded on %s, but the approval's incident in force does not name the cash component %s: a restart never narrows a Degraded scope (ADR 0019, amended 2026-09-24, \"The state survives a restart\")", logName, strings.Join(slices.Concat(scope, cash), ", "), c)
 		}
 	}
+	for _, o := range orders {
+		if !slices.Contains(in.ScopeOrderIDs, o) {
+			return fmt.Errorf("engine: %s ended degraded on the orders %s, but the approval's incident in force does not name the order %s: a restart never narrows a Degraded scope, and an affected order freezes its instrument (ADR 0019, amended 2026-09-24, \"The state survives a restart\")", logName, strings.Join(orders, ", "), o)
+		}
+	}
 	return nil
+}
+
+// incidentScope is a Degraded incident's scope as incidentAtEnd folds it:
+// the instruments, orders and cash components it names.
+type incidentScope struct {
+	instruments, orders, cash []string
 }
 
 // incidentAtEnd folds the incident the approved log ends in, as
 // CheckIncidentInForce describes: its ID, its state and its scope of
-// instruments and cash components, or nothing when the log ended Normal.
-func incidentAtEnd(entries []journal.Entry, logName string) (incident, state string, scope, cash []string, err error) {
+// instruments, orders and cash components, or nothing when the log ended
+// Normal.
+func incidentAtEnd(entries []journal.Entry, logName string) (incident, state string, scope incidentScope, err error) {
 	widen := func(to, ids []string) []string {
 		for _, id := range ids {
 			if !slices.Contains(to, id) {
@@ -72,15 +86,16 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 		}
 		return to
 	}
-	fold := func(id, next string, ids, cashIDs []string) {
+	fold := func(id, next string, ids, orderIDs, cashIDs []string) {
 		if incident == "" {
 			incident = id
 		}
 		if next == event.EngineStateHalted || state == event.EngineStateHalted {
-			state, scope, cash = event.EngineStateHalted, nil, nil
+			state, scope = event.EngineStateHalted, incidentScope{}
 			return
 		}
-		state, scope, cash = event.EngineStateDegraded, widen(scope, ids), widen(cash, cashIDs)
+		state = event.EngineStateDegraded
+		scope = incidentScope{widen(scope.instruments, ids), widen(scope.orders, orderIDs), widen(scope.cash, cashIDs)}
 	}
 	for _, entry := range entries {
 		env := entry.Envelope
@@ -92,18 +107,18 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 			// schema version it was recorded at (ADR 0015).
 			inherited, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
 			if err != nil {
-				return "", "", nil, nil, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
+				return "", "", incidentScope{}, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
 			}
 			if in := inherited.IncidentInForce; in != nil {
-				fold(in.IncidentID, in.State, in.ScopeInstrumentIDs, in.ScopeCashComponents)
+				fold(in.IncidentID, in.State, in.ScopeInstrumentIDs, in.ScopeOrderIDs, in.ScopeCashComponents)
 			}
 		case entry.Kind == journal.KindDecision && env.Type == event.EngineStateEventType:
 			var p event.EngineStatePayload
 			if err := json.Unmarshal(env.Payload, &p); err != nil {
-				return "", "", nil, nil, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+				return "", "", incidentScope{}, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
 			}
-			fold(env.ID, p.State, p.ScopeInstrumentIDs, p.ScopeCashComponents)
+			fold(env.ID, p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents)
 		}
 	}
-	return incident, state, scope, cash, nil
+	return incident, state, scope, nil
 }

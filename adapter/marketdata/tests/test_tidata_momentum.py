@@ -720,8 +720,8 @@ class LogHoldingsRefusalTest(unittest.TestCase):
 
     def test_a_fill_or_an_approval_of_a_version_the_job_does_not_read_is_refused(self):
         self.assertIn("execution.fill version 4", self.refused([("execution.fill", 4, {"instrument_id": "AAA"})]))
-        approval = ("operator.run.approved", 7, {"starting_book": {"positions": []}})
-        self.assertIn("operator.run.approved version 7", self.refused([approval]))
+        approval = ("operator.run.approved", 8, {"starting_book": {"positions": []}})
+        self.assertIn("operator.run.approved version 8", self.refused([approval]))
 
     def test_a_log_whose_record_hash_chain_breaks_is_refused_naming_it(self):
         why = self.refused([snapshot("AAA"), snapshot("CCC")], broken=3)

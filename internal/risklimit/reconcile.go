@@ -494,7 +494,7 @@ func (g *Gate) stateClause() string {
 	case StateHalted:
 		return "the account stays Halted"
 	case StateDegraded:
-		scope := slices.Clone(g.scope)
+		scope := slices.Concat(g.scope, g.orderScope)
 		if len(g.cashScope) > 0 {
 			scope = append(scope, "cash")
 		}
@@ -722,7 +722,7 @@ func (g *Gate) consequence(id string, r event.ReconciliationResultPayload) Recon
 	switch {
 	case r.Action == event.ReconciliationActionHalt && g.state != StateHalted:
 		state = &event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonReconciliationUnverifiable, Detail: "reconciliation " + r.ReconciliationID + " " + r.Detail}
-		g.scope, g.cashScope = nil, nil
+		g.scope, g.orderScope, g.cashScope = nil, nil, nil
 		out.StateID = g.move(StateHalted, id)
 	case r.Action == event.ReconciliationActionDegrade && g.state != StateHalted:
 		scope, cash := union(g.scope, r.ScopeInstrumentIDs), union(g.cashScope, r.ScopeCashComponents)
@@ -733,7 +733,7 @@ func (g *Gate) consequence(id string, r event.ReconciliationResultPayload) Recon
 		state = &event.EngineStatePayload{
 			State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained,
 			Detail:             "reconciliation " + r.ReconciliationID + " " + r.Detail,
-			ScopeInstrumentIDs: slices.Clone(scope), ScopeCashComponents: slices.Clone(cash),
+			ScopeInstrumentIDs: slices.Clone(scope), ScopeOrderIDs: slices.Clone(g.orderScope), ScopeCashComponents: slices.Clone(cash),
 		}
 		out.StateID = g.move(StateDegraded, id)
 	}
