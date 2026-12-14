@@ -61,12 +61,12 @@ func TestTheMarginCushionPageGivesItsLevelsOwnInstruction(t *testing.T) {
 	}
 }
 
-// TestEverySellByHandPageOpensWithTheGuardSteps: a page that tells the owner
-// to sell by hand first says to stop the adapter, then the engine
+// TestEverySellByHandPageCarriesTheGuardSteps: a page that tells the owner
+// to sell by hand says, before any hand sale, to stop the adapter, then the engine
 // (states-and-kill-switch.md, "Selling by hand safely", step 1), so a hand
 // sale cannot go out beside the program's; each reason has its own clause,
 // and an unknown reason keeps the guard and points to the manual.
-func TestEverySellByHandPageOpensWithTheGuardSteps(t *testing.T) {
+func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 	const guard = "stop the adapter, then the engine"
 	titles := []string{
 		"joint: sale back to 98% refused, sell by hand (SPY)",

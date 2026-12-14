@@ -691,7 +691,8 @@ page has four parts, each separated by a blank line:
    reporter's other channels` for one it does not show: one the reporter
    raises from the host (a failed unit, the Gateway, the clock, the state at
    start) or reads from the journal itself (an order not acknowledged,
-   acknowledged or retired, a venue report not read);
+   acknowledged or retired, a venue report or an operator clearance not
+   read, a clearance refused);
 4. `Alert: <key> (<account>)`, the key you acknowledge it with.
 
 For example, a reconciliation that found an unexplained difference pages:

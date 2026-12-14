@@ -611,7 +611,8 @@ const (
 // IncompleteSellAlerts and SellEndedAlerts (docs/manual/alerts-and-dashboard.md,
 // "Pushover details"); an alert the reporter raises from the host, or reads
 // from the journal itself (an order not acknowledged, acknowledged or
-// retired, a venue report not read), is not among them.
+// retired, a venue report or an operator clearance not read, a clearance
+// refused), is not among them.
 var journalKinds = map[report.Kind]bool{
 	report.KindRefusal: true, report.KindDegraded: true, report.KindHalted: true,
 	report.KindWithheld: true, report.KindRebalanceWithheld: true, report.KindPickWithheld: true,
