@@ -194,3 +194,30 @@ func TestAStateAtStartTitleTakesItsAlertsOwnInstruction(t *testing.T) {
 		t.Errorf("the marked unknown-working-sell page lacks the guard: %q", got)
 	}
 }
+
+// WhatToDoValues gives exactly the keys of each format's own clauses, so the
+// manual audit holds every keyed clause to the manual; an unknown format has
+// none.
+func TestWhatToDoValuesAreEachFormatsOwnKeys(t *testing.T) {
+	keyed := 0
+	for _, w := range whatToDo {
+		got := WhatToDoValues(w.format)
+		if len(got) != len(w.by) {
+			t.Fatalf("%q: WhatToDoValues gives %d values, the table has %d", w.format, len(got), len(w.by))
+		}
+		for _, v := range got {
+			if _, ok := w.by[v]; !ok {
+				t.Fatalf("%q: WhatToDoValues gives %q, which the table does not key", w.format, v)
+			}
+		}
+		if len(w.by) > 0 {
+			keyed++
+		}
+	}
+	if keyed == 0 {
+		t.Fatal("no format has keyed clauses: the test checks nothing")
+	}
+	if got := WhatToDoValues("not a format the table knows"); len(got) != 0 {
+		t.Fatalf("an unknown format gives %v, want none", got)
+	}
+}
