@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -172,6 +173,12 @@ func TestThePagesFullTextLineNamesOnlyWhereTheTextIs(t *testing.T) {
 		{report.KindGatewayLoggedOut, false},
 		{report.KindStateAtStart, false},
 		{report.KindChannelRefused, false},
+		// Read from the journal by the reporter alone (report's
+		// UnacknowledgedAlerts and UnreadReportAlerts), never the dashboard.
+		{report.KindUnacknowledged, false},
+		{report.KindAcknowledged, false},
+		{report.KindRetired, false},
+		{report.KindVenueReportUnread, false},
 		{"synthetic", false},
 	} {
 		msg := pushoverMessage(report.Alert{Key: "k", Kind: c.kind, Title: "joint: synthetic", Body: "b"})
@@ -207,5 +214,25 @@ func TestAnInstanceGatewaysPageKeepsItsInstruction(t *testing.T) {
 		if !strings.Contains(pushoverMessage(a), do) {
 			t.Errorf("%q: the page does not carry %q", a.Title, do)
 		}
+	}
+}
+
+// TestAPagesKeyThatFitsIsKeptWhole: the title is cut first and the key and
+// account only past it (alerts-and-dashboard.md, "Pushover details"), so a
+// key that fits beside a short title is never cut.
+func TestAPagesKeyThatFitsIsKeptWhole(t *testing.T) {
+	title := "joint: the history of earlier runs is unavailable"
+	middle := "\n\n" + report.WhatToDo(title) + "\n\n" + pushoverFullTextLine(report.Alert{Kind: report.KindHistoryUnavailable}) + "\n\n"
+	keyRoom := pushoverMessageLimit - utf8.RuneCountInString(middle) - utf8.RuneCountInString(title) - len("Alert: ")
+	if keyRoom <= 0 || keyRoom > pushoverKeyLimit {
+		t.Fatalf("no key fits beside the title in this case (room %d)", keyRoom)
+	}
+	key := strings.Repeat("k", keyRoom)
+	msg := pushoverMessage(report.Alert{Key: key, Kind: report.KindHistoryUnavailable, Title: title})
+	if !strings.HasSuffix(msg, "Alert: "+key) || !strings.HasPrefix(msg, title+"\n\n") {
+		t.Errorf("a key and title that fit are cut:\n%s", msg)
+	}
+	if n := utf8.RuneCountInString(msg); n > pushoverMessageLimit {
+		t.Errorf("page is %d characters", n)
 	}
 }

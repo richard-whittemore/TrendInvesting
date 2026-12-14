@@ -217,3 +217,19 @@ func namesTitle(format string) *regexp.Regexp {
 	b.WriteString(regexp.QuoteMeta(format[last:]))
 	return regexp.MustCompile(b.String())
 }
+
+// TestEveryKeyedClauseIsAudited: every level or reason whatToDo gives a
+// clause of its own is one keyedCells checks against its row, and a title
+// with no keyed row has none, so no clause is sent without manual text
+// behind it.
+func TestEveryKeyedClauseIsAudited(t *testing.T) {
+	for _, format := range report.WhatToDoTitles() {
+		got := report.WhatToDoValues(format)
+		slices.Sort(got)
+		want := slices.Clone(keyedCells[format].values)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: whatToDo has clauses for %q, the audit checks %q", format, got, want)
+		}
+	}
+}

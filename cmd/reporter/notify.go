@@ -596,25 +596,26 @@ const (
 	// is not Pushover's.
 	pushoverAnswerLimit = 1 << 16
 	// pushoverKeyLimit and pushoverAccountLimit are the most characters of
-	// the alert key and of the account the message carries, so that the body
-	// always keeps room; one longer is cut with an ellipsis.
+	// the alert key and of the account the page carries, so that what to do
+	// and the full-text line always keep room; one longer is cut with an
+	// ellipsis.
 	pushoverKeyLimit     = 512
 	pushoverAccountLimit = 128
-	// pushoverTitleRoom is the least of the title the page keeps when the
-	// alert key and account are long: the key and account give way first,
-	// and the title is cut only past them, never below this many characters.
+	// pushoverTitleRoom is the least room kept for the title: the title is
+	// cut first, down to this many characters, and only then the key and
+	// account.
 	pushoverTitleRoom = 120
 )
 
-// journalKinds are the alerts read from the journal, the ones the dashboard
-// lists (docs/manual/alerts-and-dashboard.md, "Pushover details"); an alert
-// the reporter raises from the host is not among them.
+// journalKinds are the alerts the dashboard lists, those of report's Alerts,
+// IncompleteSellAlerts and SellEndedAlerts (docs/manual/alerts-and-dashboard.md,
+// "Pushover details"); an alert the reporter raises from the host, or reads
+// from the journal itself (an order not acknowledged, acknowledged or
+// retired, a venue report not read), is not among them.
 var journalKinds = map[report.Kind]bool{
 	report.KindRefusal: true, report.KindDegraded: true, report.KindHalted: true,
 	report.KindWithheld: true, report.KindRebalanceWithheld: true, report.KindPickWithheld: true,
-	report.KindMissingData: true, report.KindReconciliation: true,
-	report.KindUnacknowledged: true, report.KindAcknowledged: true, report.KindRetired: true,
-	report.KindVenueReportUnread: true, report.KindMarginAlarm: true,
+	report.KindMissingData: true, report.KindReconciliation: true, report.KindMarginAlarm: true,
 	report.KindSaleSent: true, report.KindSaleFilled: true, report.KindSaleFailed: true,
 	report.KindSaleByHand: true, report.KindSellIncomplete: true, report.KindSellEnded: true,
 }
@@ -689,7 +690,7 @@ func pushoverMessage(a report.Alert) string {
 		key += " (" + cutRunes(a.AccountID, pushoverAccountLimit) + ")"
 	}
 	room := pushoverMessageLimit - utf8.RuneCountInString(middle)
-	key = cutRunes(key, room-pushoverTitleRoom)
+	key = cutRunes(key, room-min(pushoverTitleRoom, utf8.RuneCountInString(a.Title)))
 	return cutRunes(a.Title, room-utf8.RuneCountInString(key)) + middle + key
 }
 

@@ -230,8 +230,8 @@ reconciliation's: an account already Halted is told it is still Halted, and a
 Degraded account's scope includes what was already frozen. It repeats (every 30 minutes by default) until you acknowledge it
 with `operator acknowledge` ([operator](operator.md)). On the public ntfy
 relay the alert names what is in doubt but carries no figure; the figures
-go to Pushover, your own ntfy server and the dashboard, which shows the
-full alert. `journal-query refusals` shows the engine-state change and its
+go to your own ntfy server, the alerts repository and the dashboard, which
+shows the full alert (Pushover carries the short page, with no figure). `journal-query refusals` shows the engine-state change and its
 detail, but no `journal-query` report lists the reconciliation result's
 figures themselves ([journal-query](journal-query.md)). A reconciliation
 that could not be verified says only that on the public relay, and sends you

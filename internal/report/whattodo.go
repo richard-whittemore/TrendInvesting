@@ -28,7 +28,7 @@ var whatToDo = []struct {
 	{"%s: no recorded mark for %s",
 		"Check the adapter is receiving prices (journalctl -u ti-adapter-boost); then the runbook.", nil},
 	{"%s: sale of %s withheld (%s)",
-		"Check the Gateway and the adapter.", nil},
+		"Check the Gateway and the adapter; if snapshots stay old and you must sell by hand, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), or the sale decided from the next good snapshot can go out beside yours.", nil},
 	{"%s: engine %s (%s)",
 		"Acknowledge it with the key at the end of its text (operator acknowledge, operator), then work the halted-account runbook.", nil},
 	{"%s: order %s rejected, two orders in a row; Boost buys stopped",
@@ -48,7 +48,7 @@ var whatToDo = []struct {
 	{"%s: the reporter cannot deliver to %s",
 		"Fix that channel's line in secrets.env (alerts and dashboard, \"Where alerts go\", names each channel's), or the unit's -channel; the next firing delivers to it everything it missed.", nil},
 	{"%s: the history of earlier runs is unavailable",
-		"Before any restart, restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader (alerts and dashboard, \"The history across restarts\").", nil},
+		"Before any restart, restore the earlier log the full text names from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader (alerts and dashboard, \"The history across restarts\").", nil},
 	{"%s: a restored log looks newer than the current run",
 		"Before any restart, restore the log again from its backup with sudo rsync -a --chown=ti-trader:ti-trader (or sudo cp -p then sudo chown ti-trader:ti-trader), or set its time back with sudo touch -d '<a time before the current log's>' <restored log>, and check with ls -l --time-style=full-iso that it is older than the current log (alerts and dashboard, \"The history across restarts\").", nil},
 	{"%s: rebalance withheld (%s)",
@@ -62,11 +62,11 @@ var whatToDo = []struct {
 	{"%s: sell of %s incomplete after the session ending %s (%s shares outstanding)",
 		"Stop the account's adapter (sudo systemctl stop ti-adapter@<instance>), then its engine (sudo systemctl stop ti-engine@<instance>).", nil},
 	{"%s: operator clearance %s refused",
-		"Check which of those orders IBKR never received, then journal a corrected clearance.", nil},
+		"Read the order IDs this clearance names in the full text, check which of them IBKR never received, then journal a corrected clearance.", nil},
 	{"%s: operator clearance %s not read",
-		"Check which of those orders IBKR never received, then journal a corrected clearance.", nil},
+		"Read the order IDs this clearance names in the full text, check which of them IBKR never received, then journal a corrected clearance.", nil},
 	{"%s: venue report %s not read",
-		"Look in IBKR at the order the alert names, or at every order around the time it was recorded when the ID is empty.", nil},
+		"Look in IBKR at the order this report names in the full text, or at every order around the time the full text gives when the ID is empty.", nil},
 	{"%s: order %s retired (%s)",
 		"Nothing for session over, beyond finding out why the order could not go out on its day (usually the link to IBKR was down; see paper trading).", nil},
 	{"%s: order %s acknowledged",
@@ -87,7 +87,7 @@ var whatToDo = []struct {
 	{"%s: sale back to 98%% filled %s of %s (%s)",
 		"Nothing, unless it stops partway: then a sale back to 98% failed alert follows.", nil},
 	{"%s: sale back to 98%% failed (%s, %s)",
-		"Check the account at IBKR.", nil},
+		"Check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale (\"Selling by hand safely\", step 1; the kill switch does not stop the sale back to 98%).", nil},
 	{"%s: sale back to 98%% refused, sell by hand (%s)",
 		"Before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, sell back to 98% by hand, and start again as a fresh run whose approval states the book after your sale.", nil},
 	{"%s: sale of %s withheld, sell by hand (%s)",
@@ -190,8 +190,12 @@ var gatewayInstanceTitle = regexp.MustCompile(`IB Gateway \(([a-z0-9][a-z0-9-]*)
 // the first sentence of its manual row (whatToDo), or, for a title the table
 // does not know, where in the manual to find its row. A per-instance
 // Gateway's title takes the joint Gateway's sentence with that instance's
-// unit and login-failures file. It is never empty.
+// unit and login-failures file, and an open alert re-sent at the reporter's
+// start, its title beginning StateAtStartTitle, takes its own alert's
+// (alerts-and-dashboard.md, the state at reporter start row). It is never
+// empty.
 func WhatToDo(title string) string {
+	title = strings.TrimPrefix(title, StateAtStartTitle)
 	instance := ""
 	if m := gatewayInstanceTitle.FindStringSubmatch(title); m != nil {
 		instance = m[1]
@@ -247,6 +251,21 @@ func WhatToDoTitles() []string {
 	out := make([]string, 0, len(whatToDo))
 	for _, w := range whatToDo {
 		out = append(out, w.format)
+	}
+	return out
+}
+
+// WhatToDoValues returns the values of a title format's last value that
+// whatToDo gives a clause of their own (its by keys), in no set order; none
+// for a format without them or one the table does not know.
+func WhatToDoValues(format string) []string {
+	var out []string
+	for _, w := range whatToDo {
+		if w.format == format {
+			for v := range w.by {
+				out = append(out, v)
+			}
+		}
 	}
 	return out
 }

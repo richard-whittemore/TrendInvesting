@@ -71,6 +71,8 @@ func TestEverySellByHandPageOpensWithTheGuardSteps(t *testing.T) {
 	titles := []string{
 		"joint: sale back to 98% refused, sell by hand (SPY)",
 		"joint: sale back to 98% released, not sent (dry-run)",
+		"joint: sale back to 98% failed (canceled, SPY)",
+		"joint: sale of SPY withheld (stale-broker-snapshot)",
 	}
 	for _, reason := range []string{"broker-values-unreadable", "unknown-working-sell", "non-positive-broker-values", "synthetic"} {
 		title := "joint: sale of SPY withheld, sell by hand (" + reason + ")"
@@ -116,7 +118,7 @@ func TestAnInstanceGatewaysTitleTakesItsInstancesInstruction(t *testing.T) {
 func TestNoSentenceRefersToWhatThePageLacks(t *testing.T) {
 	for _, w := range whatToDo {
 		for _, s := range []string{w.do} {
-			for _, bad := range []string{"the rows below", "row above", "next row", "the page names", "Read the page", "the page gives", "\", above", "In both cases", "in the page"} {
+			for _, bad := range []string{"the rows below", "row above", "next row", "the page names", "Read the page", "the page gives", "\", above", "In both cases", "in the page", "those ", "the alert names", "the named"} {
 				if strings.Contains(s, bad) {
 					t.Errorf("%q: %q refers to %q", w.format, s, bad)
 				}
@@ -158,5 +160,37 @@ func TestAValueCannotSelectAnotherFormat(t *testing.T) {
 				t.Errorf("%q (from %q, a value %q) selects %q", title, format, fill, got)
 			}
 		}
+	}
+}
+
+// TestAStateAtStartTitleTakesItsAlertsOwnInstruction: an open alert re-sent
+// to a channel at the reporter's start has its title begin
+// StateAtStartTitle (alerts-and-dashboard.md, the state at reporter start
+// row), and its page gives the same instruction as the alert's own, the
+// guard and CONTAINMENT REQUIRED of a sale to make by hand included.
+func TestAStateAtStartTitleTakesItsAlertsOwnInstruction(t *testing.T) {
+	titles := []string{
+		"joint: sale of SPY withheld, sell by hand (unknown-working-sell)",
+		"joint: sale of SPY withheld, sell by hand (broker-values-unreadable)",
+		"joint: sale back to 98% refused, sell by hand (SPY)",
+		"joint: margin cushion urgent",
+		"host: IB Gateway (trad-ira) is logged out",
+	}
+	for _, format := range WhatToDoTitles() {
+		titles = append(titles, titleVerb.ReplaceAllStringFunc(format, func(v string) string {
+			if v == "%%" {
+				return "%"
+			}
+			return "joint"
+		}))
+	}
+	for _, title := range titles {
+		want := WhatToDo(title)
+		if got := WhatToDo(StateAtStartTitle + title); got != want {
+			t.Errorf("%q: %q, want its own %q", StateAtStartTitle+title, got, want)
+		}
+	}
+	if got := WhatToDo(StateAtStartTitle + "joint: sale of SPY withheld, sell by hand (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") || !strings.Contains(got, "stop the adapter, then the engine") {
+		t.Errorf("the marked unknown-working-sell page lacks the guard: %q", got)
 	}
 }

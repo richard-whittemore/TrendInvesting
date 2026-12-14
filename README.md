@@ -101,7 +101,7 @@ runs one engine per account, each in its own mode. It runs eight Go programs
 `ti-gateway-start`, `ti-gateway-heal` and `universe-rank`), the Python IBKR
 adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
 ntfy server. Alerts go to Pushover (urgent pages: a short page with the title, what to do
-now and the alert key; the full text is on the reporter's other channels, and the dashboard for an alert read from the journal), a Healthchecks heartbeat,
+now and the alert key; the full text is on the reporter's other channels, and the dashboard for an alert it lists), a Healthchecks heartbeat,
 the project's own ntfy (the daily summary) and issues in a private alerts
 repository. When something goes wrong, start with `docs/runbooks/halted-account.md`.
 
