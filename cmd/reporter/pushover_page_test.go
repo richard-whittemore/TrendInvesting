@@ -55,9 +55,7 @@ func carriedIncidentReconciliation(t *testing.T, cfg event.Envelope, account, in
 // TestTheUnknownOrdersPageLeadsPushoverWithWhatToDo: Pushover cuts a message
 // at 1024 characters, and the Degraded page of a carried incident whose
 // orders are unknown is longer than that on both accounts. So Pushover gets
-// the short page (ADR 0019, "Alerting": the same channels and urgency, a
-// shorter text on the size-capped channel; docs/manual/alerts-and-dashboard.md,
-// "Where alerts go"): the title, what to do now whole, where the full text
+// the short page (docs/manual/alerts-and-dashboard.md, "Pushover details"): the title, what to do now whole, where the full text
 // is, and the alert key, while ntfy and the alerts repository keep the full
 // text.
 func TestTheUnknownOrdersPageLeadsPushoverWithWhatToDo(t *testing.T) {
@@ -89,7 +87,7 @@ func TestTheUnknownOrdersPageLeadsPushoverWithWhatToDo(t *testing.T) {
 			t.Errorf("%s: the message is %d characters, over Pushover's %d", c.name, n, pushoverMessageLimit)
 		}
 		do := report.WhatToDo(page.Title)
-		want := page.Title + "\n\n" + do + "\n\n" + pushoverFullText + "\n\nAlert: " + page.Key + " (" + page.AccountID + ")"
+		want := page.Title + "\n\n" + do + "\n\n" + pushoverFullTextLine(*page) + "\n\nAlert: " + page.Key + " (" + page.AccountID + ")"
 		if do == "" || msg != want {
 			t.Errorf("%s: Pushover's page is\n%s\nwant\n%s", c.name, msg, want)
 		}
@@ -142,7 +140,7 @@ func TestEveryAlertsPushoverPageKeepsItsWhatToDoWhole(t *testing.T) {
 				if n := len([]rune(msg)); n > pushoverMessageLimit {
 					t.Errorf("%q: the message is %d characters, over Pushover's %d", format, n, pushoverMessageLimit)
 				}
-				i := strings.Index(msg, "\n\n"+do+"\n\n"+pushoverFullText+"\n\nAlert: ")
+				i := strings.Index(msg, "\n\n"+do+"\n\n"+pushoverFullTextLine(a)+"\n\nAlert: ")
 				if i < 0 {
 					t.Errorf("%q: the page does not keep %q whole before the full-text line and the key:\n%s", format, do, msg)
 					continue
@@ -154,6 +152,60 @@ func TestEveryAlertsPushoverPageKeepsItsWhatToDoWhole(t *testing.T) {
 					t.Errorf("%q: the page carries the body; Pushover gets the short page", format)
 				}
 			}
+		}
+	}
+}
+
+// TestThePagesFullTextLineNamesOnlyWhereTheTextIs: the dashboard lists only
+// the alerts read from the journal (docs/manual/alerts-and-dashboard.md,
+// "The dashboard"), so the page names it only for those; a page the reporter
+// raises from the host, such as a failed unit or a logged-out Gateway, never
+// sends the owner to it.
+func TestThePagesFullTextLineNamesOnlyWhereTheTextIs(t *testing.T) {
+	for _, c := range []struct {
+		kind      report.Kind
+		dashboard bool
+	}{
+		{report.KindReconciliation, true},
+		{report.KindSaleByHand, true},
+		{report.KindUnitFailed, false},
+		{report.KindGatewayLoggedOut, false},
+		{report.KindStateAtStart, false},
+		{report.KindChannelRefused, false},
+		{"synthetic", false},
+	} {
+		msg := pushoverMessage(report.Alert{Key: "k", Kind: c.kind, Title: "joint: synthetic", Body: "b"})
+		if got := strings.Contains(msg, "and the dashboard"); got != c.dashboard {
+			t.Errorf("%s: names the dashboard %v, want %v:\n%s", c.kind, got, c.dashboard, msg)
+		}
+		if !strings.Contains(msg, pushoverFullTextLine(report.Alert{Kind: c.kind})) {
+			t.Errorf("%s: no full-text line", c.kind)
+		}
+	}
+}
+
+// TestAnInstanceGatewaysPageKeepsItsInstruction: present() names a separate
+// Gateway "IB Gateway (<instance>)" in its titles (server.md, "The
+// Traditional IRA's Gateway"); each of those pages still leads with its own
+// instruction, naming that instance's unit, never the index fallback.
+func TestAnInstanceGatewaysPageKeepsItsInstruction(t *testing.T) {
+	fallback := report.WhatToDo("synthetic: a title no table knows")
+	g := gatewayTarget{instance: "trad-ira"}
+	for _, title := range []string{
+		"host: IB Gateway is logged out",
+		"host: IB Gateway reset wait",
+		"host: IB Gateway is logged in but IBKR's servers are unreachable",
+	} {
+		a := g.present(report.Alert{Key: "k", AccountID: "host", Title: title})
+		if !strings.Contains(a.Title, "IB Gateway (trad-ira)") {
+			t.Fatalf("present did not name the instance: %q", a.Title)
+		}
+		do := report.WhatToDo(a.Title)
+		if do == fallback || (strings.Contains(do, "ti-gateway") && !strings.Contains(do, "trad-ira")) {
+			t.Errorf("%q: %q", a.Title, do)
+		}
+		if !strings.Contains(pushoverMessage(a), do) {
+			t.Errorf("%q: the page does not carry %q", a.Title, do)
 		}
 	}
 }

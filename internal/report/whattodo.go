@@ -10,97 +10,110 @@ import (
 // first sentence of the "What you do" cell of that title's row in the owner's
 // manual, as a phone shows it (a link's text without its target, no backticks
 // or bold). Pushover, the size-capped channel, sends this sentence in place
-// of the full text (ADR 0019, "Alerting": the same channels and urgency, a
-// shorter text on the size-capped channel; docs/manual/alerts-and-dashboard.md,
-// "Where alerts go"). internal/manualaudit holds every internal/report title
-// to its row's sentence, so a title or a row changed alone fails the audit.
-var whatToDo = []struct{ format, do string }{
+// of the full text (docs/manual/alerts-and-dashboard.md, "Pushover details").
+// A row whose cell gives one clause per value of the title's last value (a
+// margin cushion's level, a withheld sale's reason) has them in by, keyed by
+// that value, after the cell's first sentence in do when the cell opens with
+// one; a value by does not know takes the fallback. internal/manualaudit
+// holds every internal/report title to its row's sentence, so a title or a
+// row changed alone fails the audit.
+var whatToDo = []struct {
+	format, do string
+	by         map[string]string
+}{
 	{"%s: reconciliation %s (%s)",
-		"Follow docs/runbooks/reconciliation.md, \"First, in every case\"."},
+		"Follow docs/runbooks/reconciliation.md, \"First, in every case\".", nil},
 	{"%s: order refused (%s)",
-		"Look the reason up in \"Which chapter explains each alert\" in the alerts chapter; that chapter's table says what to do."},
+		"Look the reason up in \"Which chapter explains each alert\" in the alerts chapter; that chapter's table says what to do.", nil},
 	{"%s: no recorded mark for %s",
-		"Check the adapter is receiving prices (journalctl -u ti-adapter-boost); then the runbook."},
+		"Check the adapter is receiving prices (journalctl -u ti-adapter-boost); then the runbook.", nil},
 	{"%s: sale of %s withheld (%s)",
-		"Check the Gateway and the adapter."},
+		"Check the Gateway and the adapter.", nil},
 	{"%s: engine %s (%s)",
-		"Acknowledge it with the key at the end of its text (operator acknowledge, operator), then work the halted-account runbook."},
+		"Acknowledge it with the key at the end of its text (operator acknowledge, operator), then work the halted-account runbook.", nil},
 	{"%s: order %s rejected, two orders in a row; Boost buys stopped",
-		"Find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it."},
+		"Find the reason in IBKR's order log (journal-query orders lists the rejections) and fix it.", nil},
 	{"%s: order %s rejected: another rejection while Boost's buys are stopped (%s since the stop)",
-		"As the row above: find the reason in IBKR's order log, fix it, start a fresh run you approve."},
+		"Find the reason in IBKR's order log (journal-query orders lists the rejections), fix it, and start a fresh run you approve.", nil},
 	{"%s: decision withheld (%s)",
-		"Look the reason up in \"Why a decision was withheld\" in the alerts chapter; that chapter says what to do."},
+		"Look the reason up in \"Why a decision was withheld\" in the alerts chapter; that chapter says what to do.", nil},
 	{"%s: no engine heartbeat",
-		"systemctl status ti-engine@<instance> and journalctl -u ti-engine@<instance>."},
+		"systemctl status ti-engine@<instance> and journalctl -u ti-engine@<instance>.", nil},
 	{"%s: the reporter cannot read the journal",
-		"Check the file with sudo -u ti-trader journal-query (journal-query); never edit it."},
+		"Check the file with sudo -u ti-trader journal-query (journal-query); never edit it.", nil},
 	{"%s: the run's settings file is missing",
-		"Write run.env back as docs/runbooks/durable-log.md, \"Restarting an engine\", says; the next firing follows the log."},
+		"Write run.env back as docs/runbooks/durable-log.md, \"Restarting an engine\", says; the next firing follows the log.", nil},
 	{"%s: the reporter cannot check the heartbeat",
-		"Install a build whose calendar covers the year."},
+		"Install a build whose calendar covers the year.", nil},
 	{"%s: the reporter cannot deliver to %s",
-		"Fix that channel's line in secrets.env (the rows below say which), or the unit's -channel; the next firing delivers to it everything it missed."},
+		"Fix that channel's line in secrets.env (alerts and dashboard, \"Where alerts go\", names each channel's), or the unit's -channel; the next firing delivers to it everything it missed.", nil},
 	{"%s: the history of earlier runs is unavailable",
-		"Before any restart, restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader (\"The history across restarts\", above)."},
+		"Before any restart, restore the named earlier log from a backup of it as the engine wrote it, keeping its modification time and owned by ti-trader (sudo rsync -a --chown=ti-trader:ti-trader, or sudo cp -p then sudo chown ti-trader:ti-trader), and check with ls -l --time-style=full-iso that it is older than the current log and owned by ti-trader (alerts and dashboard, \"The history across restarts\").", nil},
 	{"%s: a restored log looks newer than the current run",
-		"Before any restart, restore the log again from its backup with sudo rsync -a --chown=ti-trader:ti-trader (or sudo cp -p then sudo chown ti-trader:ti-trader), or set its time back with sudo touch -d '<a time before the current log's>' <restored log>, and check with ls -l --time-style=full-iso that it is older than the current log (\"The history across restarts\", above)."},
+		"Before any restart, restore the log again from its backup with sudo rsync -a --chown=ti-trader:ti-trader (or sudo cp -p then sudo chown ti-trader:ti-trader), or set its time back with sudo touch -d '<a time before the current log's>' <restored log>, and check with ls -l --time-style=full-iso that it is older than the current log (alerts and dashboard, \"The history across restarts\").", nil},
 	{"%s: rebalance withheld (%s)",
-		"Read the reason in the page and the row of that reason in the chapter that explains it."},
+		"Read the reason in the title and the row of that reason in the chapter that explains it.", nil},
 	{"%s: %s withheld this month (missing mark: %s — %s)",
-		"Acknowledge the page."},
+		"Acknowledge the page.", nil},
 	{"%s: the server's clock failed its check",
-		"Run the check by hand and fix the time syncing, or on the Mac mini turn on the Mac's automatic date and time (server, \"The clock\")."},
+		"Run the check by hand and fix the time syncing, or on the Mac mini turn on the Mac's automatic date and time (server, \"The clock\").", nil},
 	{"%s: IB Gateway is logged out",
-		"\"The Gateway is logged out\", above: check the selected login on IBKR's website, log out of any other session with the paper username, delete /var/lib/ti-gateway/login-failures, sudo systemctl restart ti-gateway."},
+		"Check the selected login on IBKR's website, log out of any other session with the paper username, delete /var/lib/ti-gateway/login-failures and run sudo systemctl restart ti-gateway (server, \"The Gateway is logged out\").", nil},
 	{"%s: sell of %s incomplete after the session ending %s (%s shares outstanding)",
-		"Stop the account's adapter (sudo systemctl stop ti-adapter@<instance>), then its engine (sudo systemctl stop ti-engine@<instance>)."},
+		"Stop the account's adapter (sudo systemctl stop ti-adapter@<instance>), then its engine (sudo systemctl stop ti-engine@<instance>).", nil},
 	{"%s: operator clearance %s refused",
-		"Check which of those orders IBKR never received, then journal a corrected clearance."},
+		"Check which of those orders IBKR never received, then journal a corrected clearance.", nil},
 	{"%s: operator clearance %s not read",
-		"Check which of those orders IBKR never received, then journal a corrected clearance."},
+		"Check which of those orders IBKR never received, then journal a corrected clearance.", nil},
 	{"%s: venue report %s not read",
-		"Look in IBKR at the order the alert names, or at every order around the time it was recorded when the ID is empty."},
+		"Look in IBKR at the order the alert names, or at every order around the time it was recorded when the ID is empty.", nil},
 	{"%s: order %s retired (%s)",
-		"Nothing for session over, beyond finding out why the order could not go out on its day (usually the link to IBKR was down; see paper trading)."},
+		"Nothing for session over, beyond finding out why the order could not go out on its day (usually the link to IBKR was down; see paper trading).", nil},
 	{"%s: order %s acknowledged",
-		"Nothing."},
+		"Nothing.", nil},
 	{"%s: order %s not acknowledged",
-		"In both cases, look in IBKR for an order whose orderRef is the client order ID before placing anything by hand: a second order with the same tag is one reconciliation cannot explain."},
+		"Look in IBKR for an order whose orderRef is the client order ID before placing anything by hand: a second order with the same tag is one reconciliation cannot explain.", nil},
 	{"%s: IB Gateway reset wait",
-		"Let the bounded reset wait finish."},
-	{"%s: margin cushion %s",
-		"Warning: check the account at IBKR the same day."},
+		"Let the bounded reset wait finish.", nil},
+	{"%s: margin cushion %s", "", map[string]string{
+		"warning": "Warning: check the account at IBKR the same day.",
+		"urgent":  "Urgent: watch for the alerts of the sale back to 98%, and act by hand only if it is withheld, following that alert's own steps.",
+		"clear":   "Clear: nothing (docs/runbooks/margin-warning.md).",
+	}},
 	{"%s: sale back to 98%% sent (%s)",
-		"Check IBKR for the order whose order reference is the client order ID in the alert."},
+		"Check IBKR for the order whose order reference is the client order ID in the alert.", nil},
 	{"%s: sale back to 98%% released, not sent (%s)",
-		"If the account really is borrowed and needs it, sell back to 98% by hand at IBKR, following \"Selling by hand safely\"."},
+		"If the account really is borrowed and needs it, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand at IBKR.", nil},
 	{"%s: sale back to 98%% filled %s of %s (%s)",
-		"Nothing, unless it stops partway (next row)."},
+		"Nothing, unless it stops partway: then a sale back to 98% failed alert follows.", nil},
 	{"%s: sale back to 98%% failed (%s, %s)",
-		"Check the account at IBKR."},
+		"Check the account at IBKR.", nil},
 	{"%s: sale back to 98%% refused, sell by hand (%s)",
-		"Check the holding at IBKR."},
+		"Before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, sell back to 98% by hand, and start again as a fresh run whose approval states the book after your sale.", nil},
 	{"%s: sale of %s withheld, sell by hand (%s)",
-		"Act by hand at IBKR now: sell back to 98% of net liquidation, following the steps the page gives (\"Selling by hand safely\"; docs/runbooks/margin-warning.md)."},
+		"Before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard).", map[string]string{
+			"broker-values-unreadable":   "broker-values-unreadable: the program will not try again; cancel every open order on the instrument, confirm none is open, sell back to 98% of net liquidation at IBKR, and start again as a fresh run whose approval states the book after your sale (docs/runbooks/margin-warning.md).",
+			"unknown-working-sell":       "unknown-working-sell: CONTAINMENT REQUIRED: a sell this program did not release is working at IBKR; cancel or settle it first, confirm none is open, and only then sell back to 98% by hand.",
+			"non-positive-broker-values": "non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours.",
+		}},
 	{"%s: sell of %s ended %s, %s shares still held",
-		"Either leave the shares (the next month-end decides afresh from IBKR's holdings) or sell them by hand now, as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says."},
+		"Either leave the shares (the next month-end decides afresh from IBKR's holdings) or sell them by hand now, as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil},
 	{"%s: state at reporter start: %s",
-		"Read the page and act on each open alert as you would on its first page; acknowledge each with operator acknowledge and the key it gives (operator, \"Acknowledging an alert\")."},
+		"Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with operator acknowledge and the key it gives (operator, \"Acknowledging an alert\").", nil},
 	{"%s: %s failed",
-		"Read the manual row the page names (the engine's or the adapter's chapter; for the data job, server, \"The data job fails\"), journalctl -u <unit> for the whole reason, then start the engine or the adapter as that row says."},
+		"Read the unit's row in its chapter (the engine's or the adapter's; for the data job, server, \"The data job fails\"), journalctl -u <unit> for the whole reason, then start the engine or the adapter as that row says.", nil},
 	{"%s: %s still failing",
-		"Act on the first page's manual row; for the reporter, the row of its error (journalctl -u ti-reporter@boost), such as starting the engine once or fixing a channel."},
+		"Act on the first page's manual row; for the reporter, the row of its error (journalctl -u ti-reporter@boost), such as starting the engine once or fixing a channel.", nil},
 	// The titles cmd/reporter sets itself: the account boundary, the summary
 	// with no channel, and the Gateway's session and reachability.
 	{"%s: account changed",
-		"Nothing, if the account changed as intended."},
+		"Nothing, if the account changed as intended.", nil},
 	{"%s: the daily summary has no channel: name your own ntfy server",
-		"Set up your own ntfy server (server, \"Your own ntfy server\"), put its URL in TI_NTFY_SERVER and keep ntfy in the unit's -channel."},
+		"Set up your own ntfy server (server, \"Your own ntfy server\"), put its URL in TI_NTFY_SERVER and keep ntfy in the unit's -channel.", nil},
 	{"%s: %s session used by another login",
-		"Stop using that username elsewhere."},
+		"Stop using that username elsewhere.", nil},
 	{"%s: IB Gateway is logged in but IBKR's servers are unreachable",
-		"Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then sudo systemctl restart ti-gateway, approve any phone prompt and start the affected adapters (server.md, “Gateway healer”)."},
+		"Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then sudo systemctl restart ti-gateway, approve any phone prompt and start the affected adapters (server.md, “Gateway healer”).", nil},
 }
 
 // whatToDoFallback is what to do for a title the table does not know: find
@@ -112,50 +125,120 @@ var titleVerb = regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z%]`)
 
 type titleMatcher struct {
 	format, do string
+	by         map[string]string
 	pattern    *regexp.Regexp
-	literal    int
+	// lead is the length of the fixed text after the account or host, up to
+	// the next value; literal is the format's whole fixed text.
+	lead, literal int
 }
 
-// whatToDoMatchers are the table's formats as anchored patterns, a value the
-// reporter fills in matching any text, the format with the most fixed text
-// first, so a title that two formats match ("order X acknowledged" and
+// whatToDoMatchers are the table's formats as anchored patterns, the leading
+// account or host matching text with no colon and any other value the
+// reporter fills in matching any text. The format with the longest fixed
+// text right after the account comes first, so a value holding another
+// format's words cannot take the title over (a reconciliation's reason
+// ending "withheld this month" is still a reconciliation); among those, the
+// one with the most fixed text, so a title that two formats match ("order X acknowledged" and
 // "order X not acknowledged") takes the more specific one.
 var whatToDoMatchers = func() []titleMatcher {
 	out := make([]titleMatcher, 0, len(whatToDo))
 	for _, w := range whatToDo {
 		var b strings.Builder
 		b.WriteString("^")
-		last, literal := 0, 0
-		for _, loc := range titleVerb.FindAllStringIndex(w.format, -1) {
+		last, literal, lead := 0, 0, -1
+		for n, loc := range titleVerb.FindAllStringIndex(w.format, -1) {
 			b.WriteString(regexp.QuoteMeta(w.format[last:loc[0]]))
 			literal += loc[0] - last
-			if w.format[loc[0]:loc[1]] == "%%" {
+			if n == 1 {
+				lead = loc[0] - last
+			}
+			switch {
+			case w.format[loc[0]:loc[1]] == "%%":
 				b.WriteString("%")
 				literal++
-			} else {
-				b.WriteString("(?s:.+)")
+			case n == 0 && loc[0] == 0:
+				// The account or host, which never holds a colon, so the
+				// text after it decides the format.
+				b.WriteString("([^:\n]+)")
+			default:
+				b.WriteString("((?s:.+))")
 			}
 			last = loc[1]
 		}
 		b.WriteString(regexp.QuoteMeta(w.format[last:]))
 		literal += len(w.format) - last
+		if lead < 0 {
+			lead = len(w.format) - last
+		}
 		b.WriteString("$")
-		out = append(out, titleMatcher{w.format, w.do, regexp.MustCompile(b.String()), literal})
+		out = append(out, titleMatcher{w.format, w.do, w.by, regexp.MustCompile(b.String()), lead, literal})
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].literal > out[j].literal })
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].lead != out[j].lead {
+			return out[i].lead > out[j].lead
+		}
+		return out[i].literal > out[j].literal
+	})
 	return out
 }()
 
+// gatewayInstanceTitle is a per-instance Gateway's name in a title, as the
+// reporter writes it (server.md, "The Traditional IRA's Gateway").
+var gatewayInstanceTitle = regexp.MustCompile(`IB Gateway \(([a-z0-9][a-z0-9-]*)\)`)
+
 // WhatToDo returns what the owner does now about an alert with this title:
 // the first sentence of its manual row (whatToDo), or, for a title the table
-// does not know, where in the manual to find its row. It is never empty.
+// does not know, where in the manual to find its row. A per-instance
+// Gateway's title takes the joint Gateway's sentence with that instance's
+// unit and login-failures file. It is never empty.
 func WhatToDo(title string) string {
-	for _, m := range whatToDoMatchers {
-		if m.pattern.MatchString(title) {
-			return m.do
+	instance := ""
+	if m := gatewayInstanceTitle.FindStringSubmatch(title); m != nil {
+		instance = m[1]
+		title = strings.Replace(title, m[0], "IB Gateway", 1)
+	}
+	do := whatToDoOf(title)
+	if instance != "" {
+		do = strings.NewReplacer(
+			"/var/lib/ti-gateway/login-failures", "/var/lib/ti-gateway-"+instance+"/login-failures",
+			"systemctl restart ti-gateway", "systemctl restart ti-gateway@"+instance,
+		).Replace(do)
+	}
+	return do
+}
+
+func whatToDoOf(title string) string {
+	m, values := match(title)
+	if m == nil {
+		return whatToDoFallback
+	}
+	if m.by == nil {
+		return m.do
+	}
+	clause, ok := m.by[values[len(values)-1]]
+	if !ok {
+		clause = whatToDoFallback
+	}
+	return strings.TrimSpace(m.do + " " + clause)
+}
+
+// match is the matcher a title takes, and the values it fills in; nil when
+// none takes it.
+func match(title string) (m *titleMatcher, values []string) {
+	for i := range whatToDoMatchers {
+		if v := whatToDoMatchers[i].pattern.FindStringSubmatch(title); v != nil {
+			return &whatToDoMatchers[i], v[1:]
 		}
 	}
-	return whatToDoFallback
+	return nil, nil
+}
+
+// matchFormat is the format a title takes, or "" when none does.
+func matchFormat(title string) string {
+	if m, _ := match(title); m != nil {
+		return m.format
+	}
+	return ""
 }
 
 // WhatToDoTitles returns the title formats WhatToDo knows, in the table's

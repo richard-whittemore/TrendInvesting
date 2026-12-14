@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,8 +44,8 @@ func placeholderTitle(format string) string {
 
 // TestEveryAlertsWhatToDoIsItsManualRowsFirstSentence: Pushover's page leads
 // with what to do now, the first sentence of the alert's "What you do" cell
-// in the manual (ADR 0019, "Alerting": the size-capped channel gets a shorter
-// text; docs/manual/alerts-and-dashboard.md, "Where alerts go"). So every
+// in the manual (docs/manual/alerts-and-dashboard.md,
+// "Pushover details"). So every
 // alert title internal/report sends has that sentence, word for word as a
 // phone shows the manual's cell, and an edit of the row that changes its
 // first sentence fails here until the page follows.
@@ -61,7 +62,23 @@ func TestEveryAlertsWhatToDoIsItsManualRowsFirstSentence(t *testing.T) {
 			continue // TestEveryAlertTitleIsExplainedInExactlyOneRow reports it
 		}
 		cs := cells(rows[0].row)
-		want := firstSentence(cs[len(cs)-1])
+		cell := cs[len(cs)-1]
+		if k, ok := keyedCells[title]; ok {
+			for _, value := range k.values {
+				want := clause(cell, k.label(value))
+				if k.prefixed {
+					want = firstSentence(cell) + " " + want
+				}
+				filled := placeholderTitle(title)
+				filled = filled[:strings.LastIndex(filled, "synthetic")] + value + filled[strings.LastIndex(filled, "synthetic")+len("synthetic"):]
+				if got := report.WhatToDo(filled); got != want {
+					t.Errorf("alert %q at %s: Pushover's what to do is %q; its clause in its row in %s is %q",
+						title, value, got, rows[0].chapter, want)
+				}
+			}
+			continue
+		}
+		want := firstSentence(cell)
 		if got := report.WhatToDo(placeholderTitle(title)); got != want {
 			t.Errorf("alert %q: Pushover's what to do is %q; the first sentence of its row in %s is %q",
 				title, got, rows[0].chapter, want)
@@ -69,8 +86,51 @@ func TestEveryAlertsWhatToDoIsItsManualRowsFirstSentence(t *testing.T) {
 	}
 }
 
+// keyedCell is a "What you do" cell that gives one clause per value of the
+// title's last value, each opening "<label>: ", after the cell's first
+// sentence when prefixed.
+type keyedCell struct {
+	values   []string
+	prefixed bool
+	capital  bool
+}
+
+func (k keyedCell) label(value string) string {
+	if k.capital {
+		return strings.ToUpper(value[:1]) + value[1:]
+	}
+	return value
+}
+
+// keyedCells are the titles whose row gives one clause per level or reason
+// (states-and-kill-switch.md, the margin cushion and the withheld sale to
+// make by hand).
+var keyedCells = map[string]keyedCell{
+	"%s: margin cushion %s": {values: []string{"warning", "urgent", "clear"}, capital: true},
+	"%s: sale of %s withheld, sell by hand (%s)": {
+		values:   []string{"broker-values-unreadable", "unknown-working-sell", "non-positive-broker-values"},
+		prefixed: true,
+	},
+}
+
+// clause is a cell's clause that opens "<label>: ", up to its full stop.
+func clause(cell, label string) string {
+	text := plainText(cell)
+	i := strings.Index(text, label+": ")
+	if i < 0 {
+		return ""
+	}
+	text = text[i:]
+	if j := strings.Index(text, ". "); j >= 0 {
+		text = text[:j]
+	}
+	return strings.TrimSuffix(strings.TrimSpace(text), ".") + "."
+}
+
 // reporterTitles are the alert titles cmd/reporter sets itself, outside
-// internal/report, whose what-to-do sentences are read from the manual too.
+// internal/report, that reach Pushover. Those set by fmt.Sprintf are read
+// from its source too, so a new one fails here until it is listed; the daily
+// summary never reaches Pushover.
 var reporterTitles = []string{
 	"%s: account changed",
 	"%s: the daily summary has no channel: name your own ntfy server",
@@ -78,37 +138,82 @@ var reporterTitles = []string{
 	"%s: IB Gateway is logged in but IBKR's servers are unreachable",
 }
 
-// TestTheReportersOwnTitlesWhatToDoIsInTheManual: each of the reporter's own
-// titles has its own sentence, found word for word, as a phone shows it, in
-// a row of the manual.
-func TestTheReportersOwnTitlesWhatToDoIsInTheManual(t *testing.T) {
+// TestTheReportersOwnTitlesWhatToDoIsInTheirOwnRow: each of the reporter's
+// own titles has its own sentence, found word for word, as a phone shows it,
+// in the "What you do" cell of a row that names that title.
+func TestTheReportersOwnTitlesWhatToDoIsInTheirOwnRow(t *testing.T) {
 	root := repoRoot(t)
+	read, _ := titlesIn(parseDir(t, filepath.Join(root, "cmd", "reporter")))
+	for _, title := range read {
+		if title != "%s: daily summary %s" && !slices.Contains(reporterTitles, title) {
+			t.Errorf("cmd/reporter sets the title %q, which reporterTitles does not list", title)
+		}
+	}
+	rows := manualRows(t, root)
+	fallback := report.WhatToDo("synthetic: a title no table knows")
+	for _, title := range reporterTitles {
+		do := report.WhatToDo(placeholderTitle(title))
+		if do == fallback {
+			t.Errorf("alert %q: no what to do of its own", title)
+			continue
+		}
+		named, found := 0, false
+		for _, row := range rows {
+			cs := cells(row)
+			if len(cs) < 2 || !namesTitle(title).MatchString(cs[0]) {
+				continue
+			}
+			named++
+			if strings.Contains(plainText(cs[len(cs)-1]), strings.TrimSuffix(do, ".")) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("alert %q: what to do %q is in the last cell of none of the %d rows that name it", title, do, named)
+		}
+	}
+}
+
+// manualRows are every table row of the manual.
+func manualRows(t *testing.T, root string) []string {
+	t.Helper()
 	dir := filepath.Join(root, "docs", "manual")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var manual strings.Builder
+	var out []string
 	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".md") {
-			text, err := os.ReadFile(filepath.Join(dir, e.Name()))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, line := range strings.Split(string(text), "\n") {
-				if strings.HasPrefix(strings.TrimSpace(line), "|") {
-					for _, c := range cells(line) {
-						manual.WriteString(plainText(c) + "\n")
-					}
-				}
+		if !strings.HasSuffix(e.Name(), ".md") {
+			continue
+		}
+		text, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range strings.Split(string(text), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "|") {
+				out = append(out, line)
 			}
 		}
 	}
-	fallback := report.WhatToDo("synthetic: a title no table knows")
-	for _, title := range reporterTitles {
-		do := report.WhatToDo(placeholderTitle(title))
-		if do == fallback || !strings.Contains(manual.String(), strings.TrimSuffix(do, ".")) {
-			t.Errorf("alert %q: what to do %q is not a manual row's sentence", title, do)
+	return out
+}
+
+// namesTitle matches a first cell that writes the title, each value as a
+// placeholder in angle brackets, or the Gateway's name the reporter fills in.
+func namesTitle(format string) *regexp.Regexp {
+	var b strings.Builder
+	last := 0
+	for _, loc := range verb.FindAllStringIndex(format, -1) {
+		b.WriteString(regexp.QuoteMeta(format[last:loc[0]]))
+		if format[loc[0]:loc[1]] == "%%" {
+			b.WriteString("%")
+		} else {
+			b.WriteString("(?:<[^<>|`\n]+>|IB Gateway)")
 		}
+		last = loc[1]
 	}
+	b.WriteString(regexp.QuoteMeta(format[last:]))
+	return regexp.MustCompile(b.String())
 }

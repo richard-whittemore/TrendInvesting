@@ -600,12 +600,33 @@ const (
 	// always keeps room; one longer is cut with an ellipsis.
 	pushoverKeyLimit     = 512
 	pushoverAccountLimit = 128
-	// pushoverTitleRoom is the room the page keeps for the title when the
-	// alert key and account are long: they are cut first, down to it.
+	// pushoverTitleRoom is the least of the title the page keeps when the
+	// alert key and account are long: the key and account give way first,
+	// and the title is cut only past them, never below this many characters.
 	pushoverTitleRoom = 120
-	// pushoverFullText says where the alert's full text is.
-	pushoverFullText = "Full text: ntfy and the dashboard"
 )
+
+// journalKinds are the alerts read from the journal, the ones the dashboard
+// lists (docs/manual/alerts-and-dashboard.md, "Pushover details"); an alert
+// the reporter raises from the host is not among them.
+var journalKinds = map[report.Kind]bool{
+	report.KindRefusal: true, report.KindDegraded: true, report.KindHalted: true,
+	report.KindWithheld: true, report.KindRebalanceWithheld: true, report.KindPickWithheld: true,
+	report.KindMissingData: true, report.KindReconciliation: true,
+	report.KindUnacknowledged: true, report.KindAcknowledged: true, report.KindRetired: true,
+	report.KindVenueReportUnread: true, report.KindMarginAlarm: true,
+	report.KindSaleSent: true, report.KindSaleFilled: true, report.KindSaleFailed: true,
+	report.KindSaleByHand: true, report.KindSellIncomplete: true, report.KindSellEnded: true,
+}
+
+// pushoverFullTextLine says where the alert's full text is: the reporter's
+// other channels, and the dashboard only for an alert it lists.
+func pushoverFullTextLine(a report.Alert) string {
+	if journalKinds[a.Kind] {
+		return "Full text: the reporter's other channels and the dashboard"
+	}
+	return "Full text: the reporter's other channels"
+}
 
 // pushoverSender sends an alert through the Pushover messages API
 // (https://pushover.net/api). A page (an urgent alert) is an emergency,
@@ -651,19 +672,18 @@ func cutRunes(text string, limit int) string {
 	return string([]rune(text)[:limit-1]) + "\u2026"
 }
 
-// pushoverMessage is Pushover's short page for an alert (ADR 0019,
-// "Alerting": the same channels and urgency, a shorter text on the
-// size-capped channel; docs/manual/alerts-and-dashboard.md, "Where alerts
-// go"), in order: the title (the account and its state), what to do now
-// (report.WhatToDo, the first sentence of the alert's manual row), where the
-// full text is, and the alert key with its account. The body is not sent:
-// cut at Pushover's 1024 characters, a long page lost the sentences that say
-// what to do, and ntfy and the alerts repository carry it whole. What to do
+// pushoverMessage is Pushover's short page for an alert
+// (docs/manual/alerts-and-dashboard.md, "Pushover details"), in order: the
+// title (the account and its state), what to do now (report.WhatToDo, the
+// alert's manual row's instruction), where the full text is
+// (pushoverFullTextLine), and the alert key with its account. The body is
+// not sent: cut at Pushover's 1024 characters, a long page lost the
+// sentences that say what to do, and the reporter's other channels carry it. What to do
 // and the full-text line are never cut; the title gives way first, down to
 // pushoverTitleRoom characters, then the key and account.
 func pushoverMessage(a report.Alert) string {
 	const sep = "\n\n"
-	middle := sep + report.WhatToDo(a.Title) + sep + pushoverFullText + sep
+	middle := sep + report.WhatToDo(a.Title) + sep + pushoverFullTextLine(a) + sep
 	key := "Alert: " + cutRunes(a.Key, pushoverKeyLimit)
 	if a.AccountID != "" {
 		key += " (" + cutRunes(a.AccountID, pushoverAccountLimit) + ")"

@@ -113,7 +113,7 @@ func TestPushoverCarriesTheTitleTheShortPageAndTheKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	form := po.received()[0]
-	if form.Get("title") != "joint: halted" || !strings.HasPrefix(form.Get("message"), "joint: halted\n\n") || !strings.Contains(form.Get("message"), pushoverFullText) || !strings.HasSuffix(form.Get("message"), "Alert: refusal:short (joint)") {
+	if form.Get("title") != "joint: halted" || !strings.HasPrefix(form.Get("message"), "joint: halted\n\n") || !strings.Contains(form.Get("message"), "Full text: ") || !strings.HasSuffix(form.Get("message"), "Alert: refusal:short (joint)") {
 		t.Errorf("form = %v, want the title, the short page and the alert key", form)
 	}
 	if strings.Contains(form.Get("message"), "the engine halted") {
