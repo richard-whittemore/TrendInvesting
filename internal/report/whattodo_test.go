@@ -317,3 +317,22 @@ func TestWhatToDoValuesAreEachFormatsOwnKeys(t *testing.T) {
 		t.Fatalf("an unknown format gives %v, want none", got)
 	}
 }
+
+// TestSellEndedPageNamesTheInstancesUnitsNotTheMarginAccountsProcedure: the
+// page for a sell that ended with shares held is raised for any instance, so
+// it names that instance's adapter and engine units and does not send the
+// owner to the margin account's hand-sale procedure, whose step 1 stops the
+// margin account's own units.
+func TestSellEndedPageNamesTheInstancesUnitsNotTheMarginAccountsProcedure(t *testing.T) {
+	got := WhatToDo("trad-ira: sell of SPY ended part-filled, 3 shares still held")
+	for _, want := range []string{"ti-adapter@<instance>", "ti-engine@<instance>", "stop the adapter, then the engine"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("page lacks %q: %q", want, got)
+		}
+	}
+	for _, bad := range []string{"Selling by hand safely", "ti-adapter-boost", "ti-engine@boost"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("page cites the margin account's procedure (%q): %q", bad, got)
+		}
+	}
+}
