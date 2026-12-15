@@ -179,8 +179,8 @@ were not built then: the owner chose whole shares for the IRAs on
 2026-10-16, and on 2026-10-18 dropped D7-F from what parity must show (ADR
 0026, amendment of 2026-10-18). D7-F has been built since (ADR 0026,
 amendment of 2026-10-30), and it is what the Traditional IRA runs (amendment
-of 2026-11-29); no parity run covers it. See "What no parity run covers"
-below.
+of 2026-11-29); its own tests cover it and no parity run does. See "What
+no parity run covers" below.
 
 **A stock delisted or acquired at the rebalance.** The backtest's
 universe still ranks such a stock from the session before, so the IRA
@@ -394,8 +394,13 @@ more: it trades D7-F at a one-share increment (ADR 0026, amendment of
 2026-11-29), with a 1% cash buffer (amendment of 2026-10-31) and a
 per-order rounding slack (amendment of 2026-10-30). D7-F was dropped from
 the parity scope while the owner had chosen D7-L, and the buffer and the
-slack came after the buy scaling was compared. So the live IRA path is not
-described as parity-checked. Comparing it is not built yet: issue #892.
+slack came after the buy scaling was compared. The owner's decision of
+2026-10-18 makes D7-F's own tests the requirement (ADR 0026, amendment of
+2026-10-18: "if D7-F is ever built, it enters with its own tests"), and
+they exist. An extra parity run of the path the IRA actually trades is
+planned (issue #892). It adds assurance and is not a gate; until it has
+run, the live IRA path is not described as parity-checked, and a failing
+result would be a finding for you, not a stop.
 
 ## What can go wrong, and what the program does then
 

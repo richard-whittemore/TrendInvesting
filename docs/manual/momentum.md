@@ -19,8 +19,10 @@ was checked for the rule itself, the glide path, the minimum lot (D7-L), the
 IRA buy delay and buy scaling without a cash buffer ([parity](parity.md)).
 Those checks pass on the rules as they stood on 2026-10-19. The Traditional
 IRA now trades D7-F at a one-share increment with a 1% cash buffer and
-per-order rounding slack, and none of those has a parity result yet (not
-built: issue #892), so the live IRA path is not parity-checked. **The
+per-order rounding slack. Those are covered by D7-F's own tests (ADR 0026,
+amendment of 2026-10-18), not by a parity result; an extra parity run of
+that path is planned (issue #892) and is not a gate, so the live IRA path
+is not described as parity-checked. **The
 Traditional IRA's engine starts on the server in dry-run** (since
 2026-10-28): the engine program composes a momentum configuration
 (`cmd/engine/compose.go`), `deploy/etc/engines/trad-ira.config` is its
