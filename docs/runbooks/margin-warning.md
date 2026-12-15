@@ -74,7 +74,11 @@ reporter checks every 5 minutes, around the clock, seven days a week).
      steps the page gives ("Selling by hand safely").
 3. **No reading** (the cause says `no-reading`): the adapter has had no
    Excess Liquidity for the stale period. Check the gateway first
-   (`gateway-login.md`).
+   (`gateway-login.md`). If IBKR snapshots stopped altogether, the engine
+   raises no alarm and sells nothing; the reporter's Pushover page "no
+   Excess Liquidity reading for 30 minutes while the market is open" is
+   then the only signal. Read the cushion in IBKR's app and, if it is
+   below 20%, sell back to 98% by hand ("Selling by hand safely").
 4. **After the sale**, the account stays Normal unless something else
    moved it; the boost may buy again when Boost's rule says so. If you want
    it not to, engage the kill switch or stop the

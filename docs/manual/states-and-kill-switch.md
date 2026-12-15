@@ -493,6 +493,17 @@ and the worst one: there is no ratio, but it is below every threshold, so
 the alarm is urgent at once, market open or not (cause
 `non-positive-net-liquidation`).
 
+The engine decides the alarm only when a broker snapshot arrives, so if
+snapshots stop altogether it raises no alarm and fires no sale. The reporter
+covers that gap with a page of its own: at each firing, while the NYSE market
+is open, it pages urgently once the journal holds no Excess Liquidity reading
+for the same 30 minutes ("no Excess Liquidity reading for 30 minutes while the
+market is open", [alerts](alerts-and-dashboard.md#alerts-this-chapter-explains)).
+That page is not a `risk.margin.alarm` and sells nothing; check the cushion
+in IBKR's app and sell by hand if it is below 20%. A recorded clock that
+would let the engine itself turn the alarm urgent without a snapshot is not
+built; it would need an ADR first.
+
 Every IBKR snapshot must say whether the market was open and list its open
 orders; a snapshot that leaves either out is refused as invalid. "No open
 orders" is an empty list. When IBKR cannot supply the orders, the snapshot
