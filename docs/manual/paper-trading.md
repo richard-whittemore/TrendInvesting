@@ -83,7 +83,10 @@ When those all agree, one order goes out like this:
    adapter stops for you. With a Monday holiday, Friday's close first recorded
    on Monday sends its order on Monday, and IBKR works it Tuesday; first
    recorded on Tuesday (the adapter was down on the holiday), it sends its
-   order on Tuesday; first recorded on Wednesday, it is retired. If any of that
+   order on Tuesday; first recorded on Wednesday, it is retired. A Friday
+   holiday is dated the same way: Thursday's close first recorded on the
+   Friday, the Saturday or the Sunday sends its order that day for IBKR to work
+   on Monday, and first recorded on Monday sends it on Monday. If any of that
    fails, it sends nothing and records nothing
    about the order, and no order number is used. Whether it can go out
    later depends on why it was refused: see "The link is down" and the rows

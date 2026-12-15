@@ -853,6 +853,37 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(self.sent, [])
                 self.assertEqual([d["retired"] for d in self.pending.decisions()], ["session over"])
 
+    def test_a_retirement_stopped_before_the_second_after_holiday_order_leaves_only_that_one_sendable(self):
+        # A relay that dated both orders by their close retired the first and
+        # stopped before the second: after the restart the first stays
+        # retired and the second is sent on its own session (ADR 0026,
+        # release-dating note of 2026-12-15).
+        waiting = dict(envelope(0), **self.AFTER_HOLIDAY)
+        self.pending.save(waiting)
+        at = datetime(2027, 1, 19, 11, 5, 1, tzinfo=timezone.utc)
+        relay_module.retire_order(self.pending, released("tw-1")["payload"], relay_module.RETIRED_SESSION_OVER,
+                                  "its session is over", relay_module.RETIRED_BY_ADAPTER, at, date(2027, 1, 19),
+                                  waiting["id"])
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1"), released("tw-2")]}),
+                                            date(2027, 1, 19), now=at + timedelta(minutes=1))
+        relay.exchange(waiting)
+        self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-2", date(2027, 1, 19))])
+        self.assertEqual([d["client_order_id"] for d in self.pending.decisions()], ["tw-1"])
+
+    def test_an_after_holiday_order_stopped_before_place_order_can_only_be_resent_that_session(self):
+        def socket_closed(request):
+            raise NotHandedOver(request.client_order_id)
+        first = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=socket_closed,
+                           today=date(2027, 1, 19))
+        with self.assertRaises(NotHandedOver):
+            first.exchange(dict(envelope(0), **self.AFTER_HOLIDAY))
+        first.close()
+        with self.assertRaisesRegex(ResolveRefused, "was not committed in today's session"):
+            resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2027, 1, 20))
+        self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"})
+        resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2027, 1, 19))
+        self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2027-01-19"})
+
     def test_an_after_holiday_order_first_asked_for_on_a_later_day_is_retired(self):
         relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2027, 1, 20),
                                             now=datetime(2027, 1, 20, 11, 5, tzinfo=timezone.utc))
@@ -3215,6 +3246,8 @@ class SessionDateTests(unittest.TestCase):
                 ("the holiday itself", "2027-01-15", "2027-01-18", "2027-01-18"),
                 ("after that session: stale", "2027-01-15", "2027-01-20", "2027-01-15"),
                 ("early close, Friday Christmas, weekend", "2026-12-24", "2026-12-28", "2026-12-28"),
+                ("the Saturday after a Friday holiday", "2026-12-24", "2026-12-26", "2026-12-26"),
+                ("the Sunday after a Friday holiday", "2026-12-24", "2026-12-27", "2026-12-27"),
                 ("after that session: stale", "2026-12-24", "2026-12-29", "2026-12-24"),
                 ("Thanksgiving itself", "2026-11-25", "2026-11-26", "2026-11-26"),
                 ("the Friday after Thanksgiving", "2026-11-25", "2026-11-27", "2026-11-27"),

@@ -51,6 +51,8 @@ when, what happens, and what is checked. In plain words:
 | 1 | A weekday morning: Monday's close delivered Tuesday at 6:05 | The engine decides Monday from a reading as of Monday's close; its order reaches IBKR on Tuesday morning, once, as a whole-share DAY limit order exactly as released, and IBKR's acceptance reaches the engine | [paper trading](paper-trading.md), "A paper day" |
 | 2 | Monday after a weekend: Friday's close delivered Monday | The order reaches IBKR on Monday, the next session after Friday | the same |
 | 3 | A Monday market holiday: Friday's close delivered on the holiday | The order goes to IBKR on the holiday; on Tuesday IBKR fills it and the fill reaches the engine once, with nothing sent again | the same |
+| 3 | The adapter down on that holiday: Friday's close first delivered Tuesday at 6:05 | One reading, taken Tuesday, as of Friday's close; the engine decides Friday and its order reaches IBKR once, on Tuesday, and is not retired | the same |
+| 3 | Friday's close first sent to the engine on the Wednesday after the holiday (Tuesday's reading of Friday was recorded, then the adapter died before the close went) | The order's day is Friday's, long over, so the adapter retires it (`session over`) and nothing is sent | the same |
 | 4 | The adapter down from Friday to Wednesday while the data job runs each morning | On Wednesday one reading, as of Tuesday's close, goes behind all three files; Friday and Monday are withheld (`stale-account-snapshot`, the reading is after their closes), so nothing is ever ordered for Friday; Tuesday is decided and its order goes out Wednesday | the same; [reconciliation](reconciliation.md) |
 | 4 | Friday's close first sent to the engine on Wednesday (Monday's reading of Friday was recorded, then the adapter died before Friday's close went) | The engine decides Friday and releases an order; its day is Friday's, long over, so the adapter retires it (`session over`, by the adapter) and nothing is sent | [paper trading](paper-trading.md), "The link stayed down past the end of the order's day" |
 | 5 | The adapter dies just after the engine commits Monday's close, and starts again Wednesday morning | It asks the engine for the waiting reply again; the order's day is Tuesday, when the input was recorded, so it is retired `session over` and never sent | the same |
@@ -69,6 +71,9 @@ the fix of 2026-11-23 (dating an order by its close instead of by the day
 its input was recorded), scenarios 1 and 2 fail: the order is retired
 "session over" instead of sent. So do 3, the first part of 4, 6, 7 and 8,
 whose orders are also sent the morning after their close.
+Against the adapter as it was before 2026-12-15 (counting weekdays, not
+NYSE sessions), the second row of 3 fails: the order is retired "session
+over" on Tuesday instead of sent.
 
 ## What they leave out
 
