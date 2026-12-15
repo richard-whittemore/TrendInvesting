@@ -1794,18 +1794,29 @@ func TestAnOffUnitGoQuantityFailsThePlanOnce(t *testing.T) {
 // TestAnOverflowRefusalNamesTheSameHoldingEveryRun: with several share
 // counts too large for ticks, the export's refusal names the first held
 // name in order, then the first working one, so the same inputs record the
-// same failure (AGENTS.md rule 6; ADR 0026, amendment 2026-10-30).
+// same failure (AGENTS.md rule 5; ADR 0026, amendment 2026-10-30).
 func TestAnOverflowRefusalNamesTheSameHoldingEveryRun(t *testing.T) {
 	limit := math.MaxInt64 / event.FractionalQuantityScale
-	for range 50 {
-		m, orders := d7fMonth()
-		for _, s := range []string{"MMM", "BBB", "ZZZ", "AAA", "QQQ"} {
-			m.Held[s] = limit + 1
-		}
-		m.Working["CCC"] = limit + 1
-		r := parity.CompareIRA("I", []string{"2020-05"}, []parity.IRAMonth{m}, orders, iraSessions)
-		if c := checkNamed(r, parity.CheckIRAExport); !strings.HasPrefix(c.First, "2020-05: AAA:") {
-			t.Fatalf("ira-export first %q; want the refusal of AAA, the first held name", c.First)
+	for _, c := range []struct {
+		name          string
+		held, working []string
+		want          string
+	}{
+		{"held before working", []string{"MMM", "BBB", "ZZZ", "CCC", "QQQ"}, []string{"AAA"}, "BBB"},
+		{"working alone", nil, []string{"MMM", "BBB", "ZZZ", "CCC", "QQQ"}, "BBB"},
+	} {
+		for range 50 {
+			m, orders := d7fMonth()
+			for _, s := range c.held {
+				m.Held[s] = limit + 1
+			}
+			for _, s := range c.working {
+				m.Working[s] = limit + 1
+			}
+			r := parity.CompareIRA("I", []string{"2020-05"}, []parity.IRAMonth{m}, orders, iraSessions)
+			if got := checkNamed(r, parity.CheckIRAExport); !strings.HasPrefix(got.First, "2020-05: "+c.want+":") {
+				t.Fatalf("%s: ira-export first %q; want the refusal of %s", c.name, got.First, c.want)
+			}
 		}
 	}
 }

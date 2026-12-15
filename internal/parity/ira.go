@@ -1107,7 +1107,7 @@ func iraInput(m *IRAMonth) (orderplan.IRAInput, error) {
 	sort.Strings(held)
 	// A D7-F share count is upcast to ticks with overflow checked (ADR 0026,
 	// amendment 2026-10-30), held then working names in order, so the same
-	// record is refused with the same name (AGENTS.md rule 6).
+	// record is refused with the same name (AGENTS.md rule 5).
 	limit := math.MaxInt64 / m.unit()
 	for _, q := range []map[string]int64{m.Held, m.Working} {
 		for _, s := range unionKeys(q, nil) {
