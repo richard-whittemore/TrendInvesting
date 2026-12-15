@@ -67,6 +67,15 @@ run reuses them. The key and an unsettled session are checked before
 anything is written. The key is never printed: main replaces it in every
 message it prints.
 
+A session the exchange cancelled (encode.record_retraction) is no session to
+the job: it is never asked for nor counted, the next file steps over it, and
+when it is the latest settled one the firing's session is the last real close
+before it (_last_real_session). Nothing about it reaches the stream, since
+Boost reads no calendar (encode.py). A trading day with no bars and no
+retraction is refused as before. A retraction of a day a written file already
+holds stops the job for a person: its bars are recorded, so the two disagree,
+or, with the bars taken away, the file no longer re-encodes (step 4).
+
 Idempotent: when a stream already holds the session, the run fetches
 nothing, re-verifies every stream as in step 4, and returns that stream.
 
@@ -822,6 +831,18 @@ def _actions_reach(data, start):
     return min(reach)
 
 
+def _last_real_session(data, session, retracted):
+    """The last session on or before ``session`` that the exchange did not cancel, so a file is never named after a
+    cancelled day. Refuses a cancelled day that has bars recorded, as encode.py does, before stepping over it."""
+    while session in retracted:
+        for kind in ("grouped", "universe"):
+            if os.path.exists(os.path.join(data, "{}_{}.json".format(kind, session.isoformat()))):
+                raise Refused("{} is retracted, but its {} bars are recorded; this stops the job for a person "
+                              "(docs/manual/market-data.md, \"A session the exchange cancels\")".format(session, kind))
+        session = _session_before(session)
+    return session
+
+
 def run(data, streams, config, engine_log, key, now, settle, session=None, backfill_from=None,
         client_factory=massive.Client):
     """Runs the job once (see above) and returns the stream's path."""
@@ -833,6 +854,11 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
         session = settled_session(now(), settle)
     else:
         steps.require_settled(session, now, settle)
+    retracted = encode.load_retractions(data)
+    if cfg.warm_up_start in retracted:
+        raise Refused("warm_up_start {} is retracted: the exchange cancelled that session, so no close can seed the "
+                      "indicators from it".format(cfg.warm_up_start))
+    session = _last_real_session(data, session, retracted)
     if session < cfg.warm_up_start:
         raise Refused("session {} precedes the warm-up start {}".format(session, cfg.warm_up_start))
     log = read_engine_log(engine_log)
@@ -853,15 +879,15 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
         raise Refused("run {} has no stream yet: run the warm-up once first, ti-data --backfill-from {}".format(
             run_id, cfg.warm_up_start))
     first = cfg.warm_up_start if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
-    span = nyse_calendar.sessions(first, session)
+    span = [d for d in nyse_calendar.sessions(first, session) if d not in retracted]
     if previous is None and len(span) < cfg.min_sessions:
         raise Refused("the history {}..{} holds {} sessions; the indicators need {}".format(
             first, session, len(span), cfg.min_sessions))
-    latest = settled_session(now(), settle)
+    latest = _last_real_session(data, settled_session(now(), settle), retracted)
     # Only the latest settled session is awaited quietly (None matches no day).
     client = _LatestSession(client_factory(key), session if session == latest else None)
     try:
-        history.backfill(client, data, session, len(span), now=now, settle=settle)
+        history.backfill(client, data, session, len(span), now=now, settle=settle, retracted=retracted)
     except NotAvailableYet as e:
         if now() >= quiet_until(session):
             raise Refused("Massive still refuses session {} at or after {} New York on the next trading day, when "
@@ -1006,7 +1032,7 @@ def _check_chain(spans, retracted):
 def _session_before(day):
     """The NYSE session before ``day`` by the committed rules calendar (nyse_calendar.py, plan.md section 4).
     It does not know recorded retractions: a caller stepping off a cancelled day skips those itself
-    (_run_momentum's session, encode.py's retraction rule)."""
+    (_last_real_session, encode.py's retraction rule)."""
     day -= dt.timedelta(days=1)
     while not nyse_calendar.is_trading_day(day):
         day -= dt.timedelta(days=1)
@@ -1452,16 +1478,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     if session < base:
         raise Refused("session {} precedes the run's base {}".format(session, base))
     retracted = encode.load_retractions(data)
-    # A file is never named after a session the exchange cancelled: the job's session, and the latest, are
-    # the last real closes on or before them (encode.py treats a retracted day as no session).
-    while session in retracted:
-        # The cancelled day was recorded with no bars (encode.py refuses a retracted day with bars, and so
-        # does this job before it steps over it).
-        for kind in ("grouped", "universe"):
-            if os.path.exists(os.path.join(data, "{}_{}.json".format(kind, session.isoformat()))):
-                raise Refused("{} is retracted, but its {} bars are recorded; this stops the job for a person "
-                              "(docs/manual/market-data.md, \"A session the exchange cancels\")".format(session, kind))
-        session = _session_before(session)
+    # The job's session, and the latest, are the last real closes on or before them.
+    session = _last_real_session(data, session, retracted)
     if session < base:
         raise Refused("session {} precedes the run's base {}".format(session, base))
     latest = settled_session(now(), settle)
