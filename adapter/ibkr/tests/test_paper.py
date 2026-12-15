@@ -1251,6 +1251,52 @@ class OrderReportJournalTests(unittest.TestCase):
         with self.assertRaises(UnreportableOrder):
             after.on_record(self.new_order_7())
 
+    def test_the_highest_order_id_journalled_for_this_client_is_the_senders_floor(self):
+        # The sender places above every order ID journalled for this client
+        # in the runs read at start, so an ID an earlier run journalled never
+        # reaches IBKR again (docs/manual/paper-trading.md).
+        j, _ = self.journal()
+        self.assertEqual(j.highest_order_id(), 0)
+        written = self.filled_order_7()
+        j, _ = self.journal(journalled=list(written))
+        self.assertEqual(j.highest_order_id(), 7)
+        from snapshot import Record
+        other = Record(LIFECYCLE_TYPE, LIFECYCLE_VERSION, dict(written[0].payload, order_id="order:12:40"))
+        later = Record(LIFECYCLE_TYPE, LIFECYCLE_VERSION, dict(written[0].payload, order_id="order:11:9",
+                                                                client_order_id="tw-9"))
+        j, _ = self.journal(journalled=list(written) + [other, later])
+        # Another client ID's orders are not this client's IDs.
+        self.assertEqual(j.highest_order_id(), 9)
+        # An order this run sends counts too.
+        self.sent(j, order_id=30, client_order_id="tw-30")
+        self.assertEqual(j.highest_order_id(), 30)
+
+    def test_reports_for_two_orders_under_one_order_id_never_mix_in_either_order_or_across_a_restart(self):
+        # An order ID IBKR gave again: each order's reports are its own,
+        # named by client order ID (ADR 0026 point 2, "Order identity").
+        written = self.filled_order_7()
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self.held_path = str(Path(self.dir.name) / "held-mix-{}".format(restart))
+                j, inputs = self.journal(journalled=list(written))
+                self.sent(j, client_order_id="tw-2")
+                j.on_record(self.new_order_7())
+                j.on_record(self.status("submitted", client_order_id="tw-2"))
+                if restart:
+                    j, more = self.journal(journalled=list(written) + list(inputs))
+                    j.on_record(self.new_order_7())
+                    j.on_record(self.status("submitted", client_order_id="tw-2"))
+                    self.assertEqual(more, [], "a restart records nothing twice")
+                    inputs = more
+                # A late repeat of the old order's report under the same ID
+                # is never taken as the new order's, nor journalled for it.
+                with self.assertRaises(UnreportableOrder):
+                    j.on_record(open_order_record(7, contract(), order(order_ref="tw-1", action="SELL",
+                                                                       total_quantity=Decimal("3"),
+                                                                       order_type="LMT", lmt_price=401.5,
+                                                                       client_id=11), None))
+                self.assertTrue(all(r.payload["client_order_id"] == "tw-2" for r in inputs))
+
     def test_a_status_of_a_new_order_under_a_reused_id_is_not_taken_for_the_old_orders(self):
         # A status naming another client order ID than the one journalled
         # under its order ID is never passed over as the old order's repeat:

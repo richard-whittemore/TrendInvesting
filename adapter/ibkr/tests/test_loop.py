@@ -1763,6 +1763,21 @@ class LoopTests(unittest.TestCase):
         self.assertEqual([e["type"] for e in third.inputs()], ["operator.run.approved"])
         self.assertEqual(len(self.fake.placed), 1)
 
+    def test_a_fresh_run_never_sends_under_an_order_id_an_earlier_run_journalled(self):
+        # IBKR's API order IDs restart low: after a restart IBKR may offer
+        # the earlier run's order ID again as its next valid ID. The fresh
+        # run's floor is above every order ID journalled for its client in
+        # the runs read at start (docs/manual/paper-trading.md).
+        self.filled_under_the_first_run()
+        first_id = self.fake.placed[0][0]
+        self.fake.next_order_id = 1
+        second = self.fresh_run("engine.log", "run-2.log")
+        loop = self.loop(engine=second, engine_log=second.path)
+        loop.start()
+        self.assertEqual(loop.conn.next_order_id, 1)
+        self.assertEqual(loop.conn.order_id_floor, first_id + 1)
+        loop.close()
+
     def test_the_adapter_reads_nothing_and_records_nothing_until_the_engine_is_listening(self):
         # The engine records a fresh run's Run approval before it opens its
         # socket. An adapter that read the log first would see a chain of one

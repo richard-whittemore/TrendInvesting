@@ -81,7 +81,10 @@ earlier run journalled can come back on a later day's order: a different
 client order ID under an order ID whose order ended (its last journalled
 status terminal, or its journalled fills its whole quantity) is a new
 order, and what was kept for the old one is dropped; under one whose order
-has not ended it raises UnreportableOrder.
+has not ended it raises UnreportableOrder. The sender never places under
+an order ID journalled here (highest_order_id is its floor,
+Connection.order_id_floor), so such a reuse can come only from an order
+this adapter did not number.
 """
 import json
 import math
@@ -268,6 +271,8 @@ class OrderReportJournal:
         # a held report waits for IBKR's replay of its executions no longer
         # than commission_wait from then.
         self._started = None
+        # The highest IBKR order ID journalled or sent under this client ID.
+        self._highest = 0
         for record in journalled:
             self._seed(record)
         self._require_lock()
@@ -309,6 +314,8 @@ class OrderReportJournal:
                 raise UnreportableOrder("journalled {} schema and quantity scale disagree".format(record.event_type))
         if record.event_type == LIFECYCLE_TYPE:
             key = _order_key(payload.get("order_id"))
+            if key is not None and key[0] == self.client_id:
+                self._highest = max(self._highest, key[1])
             if key is not None:
                 try:
                     quantity = shares(payload.get("quantity"), payload.get("quantity_scale", 0))
@@ -464,6 +471,18 @@ class OrderReportJournal:
         """Remember the request an order was sent as, for a refusal IBKR reports before any openOrder."""
         self._take_order_id((record.client_id, record.broker_order_id), record.request.client_order_id)
         self._requests[(record.client_id, record.broker_order_id)] = record.request
+        if record.client_id == self.client_id:
+            self._highest = max(self._highest, record.broker_order_id)
+
+    def highest_order_id(self):
+        """The highest IBKR order ID journalled or sent for this client ID (0 for none): the sender's floor.
+
+        IBKR's API order IDs restart low, so the sender places above this
+        (Connection.order_id_floor) and an order ID an earlier run journalled
+        never reaches IBKR again (docs/manual/paper-trading.md, "What can go
+        wrong").
+        """
+        return self._highest
 
     def awaiting_commission(self):
         """Whether an execution of this adapter's orders awaits its commission, so its fill is not yet recorded."""

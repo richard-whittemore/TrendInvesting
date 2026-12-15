@@ -208,6 +208,13 @@ class Connection:
         # from fresh reads.
         self.link_changes = 0
         self.next_order_id = None
+        # The lowest order ID the sender may place under, whatever IBKR's
+        # nextValidId says: above every order ID journalled for this client
+        # in the runs read at start and every one sent on this connection.
+        # IBKR's API order IDs restart low and have come back on later days,
+        # so a connect never lowers it (docs/manual/paper-trading.md, "What
+        # can go wrong").
+        self.order_id_floor = 0
         self.managed_accounts = frozenset()
         self.last_server_time = None
         # The latest IBKR server time answered on this link, as (IBKR's

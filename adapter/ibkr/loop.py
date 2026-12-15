@@ -755,6 +755,11 @@ class AdapterLoop:
             held_path=self._pending_path + HELD_SUFFIX, owns_lock=self.relay.holds, ready=self.ready,
             journalled=self._journalled(chain), acknowledged=self.pending.acknowledged_corrections(),
             late_fills=self.pending.acknowledged_late_fills(), quantity_scale=quantity_scale(cfg))
+        # Every order goes out above the highest order ID journalled for this
+        # client in the runs just read: IBKR's API order IDs restart low, and
+        # one an earlier run journalled is never sent again
+        # (docs/manual/paper-trading.md, "What can go wrong").
+        self.conn.order_id_floor = max(self.conn.order_id_floor, self.reports.highest_order_id() + 1)
         self.tracker = OrderTracker(cfg.account_id, cfg.client_id, self.reports.on_record,
                                     unverified_receipt=lambda: unverified_receipt(self.conn))
         self.conn.subscribe(self._cross_check_gateway_clock)
