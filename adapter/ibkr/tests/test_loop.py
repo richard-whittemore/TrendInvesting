@@ -19,6 +19,7 @@ import threading
 import unittest
 from unittest import mock
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 tests_dir = Path(__file__).resolve().parent
@@ -389,12 +390,135 @@ class LoopTests(unittest.TestCase):
             loop.start()
         self.assertIn("order is due", str(caught.exception))
 
+    def sent_then_reconnected_incomplete(self, on_place):
+        """The released order is sent and its input settled (no hand-over mark is left); then the link drops and
+        every later read leaves positions unread. on_place names IBKR's answer to the order, or None for none yet."""
+        fake, loop = self.incomplete_loop(withheld=None)
+        fake.on_place = getattr(fake, on_place) if on_place else None
+        loop.start()
+        self.session_closed(loop)
+        self.settle(loop)
+        self.assertEqual(len(fake.placed), 1)
+        self.assertIsNone(PendingInput(self.pending).load(), "the input is settled")
+        self.assertEqual(PendingInput(self.pending).handovers(), {}, "its hand-over record is cleared with it")
+        fake.withheld = 10 ** 6
+        fake.drop()
+        return fake, loop
+
+    def test_an_order_sent_that_ibkr_has_neither_acknowledged_nor_ended_is_an_order_due(self):
+        # Clarification 1: "the adapter sent an order that is not yet
+        # acknowledged or terminal" is an order due, so three tries then a
+        # stop for a person, never the wait.
+        fake, loop = self.sent_then_reconnected_incomplete(on_place=None)
+        with self.assertRaises(ReconcileIncomplete) as caught:
+            self.settle(loop, steps=200)
+        self.assertIn("order is due", str(caught.exception))
+        self.assertIn("tw-paper-1", str(caught.exception))
+        self.assertEqual(len(fake.placed), 1, "never sent again")
+        self.assertIsNone(self.episode(), "a stop clears the episode")
+
+    def test_an_order_sent_whose_terminal_report_is_recorded_is_not_an_order_due(self):
+        fake, loop = self.sent_then_reconnected_incomplete(on_place="reject")
+        self.assertIn(LIFECYCLE_TYPE, [e["type"] for e in self.engine.inputs()], "IBKR's refusal is recorded")
+        self.settle(loop, steps=200)
+        self.assertFalse(loop.ready())
+        self.assertEqual(self.episode()["order_due"], "", "the read waits")
+        self.assertEqual(len(fake.placed), 1)
+
+    def test_an_order_sent_and_acknowledged_by_ibkr_is_due_while_working_and_after_it_is_no_longer_shown(self):
+        # An acknowledgement alone never accounts for a sent order: while
+        # IBKR shows it working it is due under the clarification's first
+        # condition, and once IBKR no longer shows it, with no terminal report
+        # recorded, its end cannot be told, so it is still due.
+        fake, loop = self.sent_then_reconnected_incomplete(on_place="accept")
+        with self.assertRaises(ReconcileIncomplete) as caught:
+            self.settle(loop, steps=200)
+        self.assertIn("working or pending", str(caught.exception))
+        recorded = [e["payload"]["status"] for e in self.engine.inputs(LIFECYCLE_TYPE)]
+        self.assertEqual(recorded, ["submitted"], "IBKR's acknowledgement is recorded")
+        clean = SimpleNamespace(unread=frozenset(), open_orders=[])
+        none_open = SimpleNamespace(open_orders=[], executions=[])
+        self.assertIn("tw-paper-1", loop._order_due(clean, none_open),
+                      "acknowledged, IBKR shows it nowhere and no terminal report is recorded: due")
+
+    def test_an_order_ibkr_acknowledged_that_it_no_longer_shows_with_no_terminal_report_is_an_order_due(self):
+        # An acknowledged order gone from IBKR's open-order list and account
+        # read, with no terminal report recorded, is one whose end the
+        # adapter cannot tell: anything it cannot tell counts as due.
+        fake, loop = self.sent_then_reconnected_incomplete(on_place="accept")
+        recorded = [e["payload"]["status"] for e in self.engine.inputs(LIFECYCLE_TYPE)]
+        self.assertEqual(recorded, ["submitted"], "IBKR's acknowledgement is recorded")
+        fake.open_orders = []
+        with self.assertRaises(ReconcileIncomplete) as caught:
+            self.settle(loop, steps=200)
+        self.assertIn("order is due", str(caught.exception))
+        self.assertIn("tw-paper-1", str(caught.exception))
+        self.assertNotIn("working or pending", str(caught.exception))
+        self.assertEqual(len(fake.placed), 1, "never sent again")
+        self.assertIsNone(self.episode(), "a stop clears the episode")
+
+    def accept_and_fill(self, fake, short):
+        """An on_place that accepts the order, then fills all of its quantity but short shares."""
+        def on_place(order_id, contract_, order_):
+            fake.accept(order_id, contract_, order_)
+            done = Decimal(str(order_.totalQuantity)) - short
+            self.assertGreater(done, 0)
+            fake.fill(order_id, shares=str(done), price=401.25, exec_id="0001f4e8.paper.01.01", cum_qty=str(done))
+        return on_place
+
+    def test_an_order_sent_whose_fills_of_its_whole_quantity_are_recorded_is_not_an_order_due(self):
+        fake, loop = self.incomplete_loop(withheld=None)
+        fake.on_place = self.accept_and_fill(fake, 0)
+        loop.start()
+        self.session_closed(loop)
+        self.settle(loop)
+        self.assertIn(FILL_TYPE, [e["type"] for e in self.engine.inputs()], "the fill is recorded")
+        fake.withheld = 10 ** 6
+        fake.drop()
+        self.settle(loop, steps=200)
+        self.assertFalse(loop.ready())
+        self.assertEqual(self.episode()["order_due"], "", "the read waits")
+
+    def test_an_order_sent_partly_filled_that_ibkr_no_longer_shows_is_an_order_due(self):
+        fake, loop = self.incomplete_loop(withheld=None)
+        fake.on_place = self.accept_and_fill(fake, 1)
+        loop.start()
+        self.session_closed(loop)
+        self.settle(loop)
+        self.assertIn(FILL_TYPE, [e["type"] for e in self.engine.inputs()], "the part fill is recorded")
+        fake.open_orders = []
+        fake.withheld = 10 ** 6
+        fake.drop()
+        with self.assertRaises(ReconcileIncomplete) as caught:
+            self.settle(loop, steps=200)
+        self.assertIn("tw-paper-1", str(caught.exception))
+
+    def test_a_sent_mark_left_from_an_earlier_session_with_its_terminal_recorded_is_not_an_order_due(self):
+        # A stop between clearing an input and its hand-over record leaves
+        # the SENT mark (PendingInput.clear). On a later session's restart,
+        # the order's recorded terminal report accounts for it: the read
+        # waits, and the report is never recorded again.
+        fake, loop = self.sent_then_reconnected_incomplete(on_place="reject")
+        loop.close()
+        PendingInput(self.pending).mark("tw-paper-1", relay_module.SENT)
+        before = self.engine.inputs()
+        self.received += timedelta(days=1)
+        fake2, loop2 = self.incomplete_loop(withheld=10 ** 6, today=lambda: self.received.date())
+        loop2.start()
+        self.settle(loop2, steps=200)
+        self.assertFalse(loop2.ready())
+        self.assertEqual(self.episode()["order_due"], "")
+        self.assertEqual(self.engine.inputs(), before, "the terminal report is not recorded twice")
+        self.assertEqual(fake2.placed, [])
+
     def test_anything_unreadable_or_unknown_is_an_order_due(self):
         fake, loop = self.incomplete_loop(withheld=0)
         loop.start()
         clean = SimpleNamespace(unread=frozenset(), open_orders=[])
-        none_open = SimpleNamespace(open_orders=[])
+        none_open = SimpleNamespace(open_orders=[], executions=[])
         self.assertEqual(loop._order_due(clean, none_open), "", "nothing due: positions missing alone are not due")
+        with mock.patch.object(loop.pending, "settled_orders", side_effect=HandoverRecordInvalid("damaged")):
+            self.assertIn("sent orders and their reports could not be read", loop._order_due(clean, none_open))
         with mock.patch.object(loop.pending, "handovers", side_effect=HandoverRecordInvalid("damaged")):
             self.assertIn("hand-over record could not be read", loop._order_due(clean, none_open))
         with mock.patch.object(loop.pending, "load", side_effect=ValueError("partial")):

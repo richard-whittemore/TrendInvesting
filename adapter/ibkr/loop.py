@@ -196,11 +196,11 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, WAIT_SLICE, IncompleteReadWait
-from relay import (HANDING_OVER, RESEND, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
+from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, run_logs)
-from reports import FILL_TYPE, LIFECYCLE_TYPE, OrderReportJournal
-from quantities import quantity_scale
+from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal
+from quantities import quantity_scale, shares
 from sender import NotReconciled, make_sender, release_to_request
 from engine_config import load_limits
 from limits import LimitCheck
@@ -950,8 +950,9 @@ class AdapterLoop:
 
         An order is due when an input awaits the engine's reply (its reply
         may release an order), an order is being handed over or allowed to be
-        sent again, or IBKR shows a working or pending order in the account
-        read or the last open-order list. Anything that cannot be read counts
+        sent again, IBKR shows a working or pending order in the account
+        read or the last open-order list, or an order the adapter sent is not
+        known to have ended (_sent_unaccounted). Anything that cannot be read counts
         as an order due. Positions or cash missing do not by themselves make
         an order due.
         """
@@ -977,7 +978,65 @@ class AdapterLoop:
             return "no open-order list of IBKR's has been completed"
         if broker.open_orders:
             return "IBKR's last open-order list shows {} working or pending order(s)".format(len(broker.open_orders))
+        try:
+            unaccounted = self._sent_unaccounted(marks, broker)
+        except Exception as err:  # unreadable counts as due (fail closed)
+            return "the adapter's sent orders and their reports could not be read ({})".format(type(err).__name__)
+        if unaccounted:
+            return "order(s) {} were sent and no terminal report of theirs is recorded nor does IBKR show them ended".format(
+                ", ".join(unaccounted))
         return ""
+
+    def _sent_unaccounted(self, marks, broker):
+        """The orders the adapter sent whose end it cannot tell, sorted (ADR 0025 and ADR 0019, amended 2026-12-14,
+        clarification 1: an order sent "that is not yet acknowledged or terminal" is due, and anything the adapter
+        cannot tell counts as due).
+
+        Sent: each order the run chain's durable logs released to be sent
+        (relay.run_logs; the hand-over record is cleared with its input, so
+        the logs are the lasting record), and each the hand-over record
+        marks SENT or AT_BROKER, less those the adapter's own records settle
+        as never sent or ended (PendingInput.settled_orders: an order a
+        person settled with relay.py resolve or retire among them).
+        Accounted for only when it is known to have ended: a terminal
+        lifecycle report (reports.TERMINAL) or fills of its whole quantity
+        recorded where the report journal is seeded from (_journalled: the
+        chain's logs, the run-ended settlements, the input awaiting its
+        reply and the outbox), or an execution under this client in IBKR's
+        settled lists whose cumulative quantity is the order's whole
+        quantity. An acknowledgement alone does not account for an order:
+        acknowledged and no longer shown by IBKR, its end cannot be told.
+        The order's quantity is read from its recorded lifecycle reports;
+        with none recorded, fills cannot show it ended. A terminal report
+        the journal holds for its executions' commissions is not yet a
+        record, so it does not count. Reads raise; the caller counts that
+        as an order due (fail closed).
+        """
+        settled = self.pending.settled_orders()
+        logs = run_logs(self._engine_log_path, self._session(), settled=settled)
+        sent = {cid for cid, mark in marks.items() if mark in (SENT, AT_BROKER)}
+        for path in logs:
+            sent |= released_client_order_ids(path)
+        sent -= settled.ended
+        chain = [(run_identity(path), read_engine_log(path)) for path in logs]
+        ended, quantity, fills = set(), {}, {}
+        for record in self._journalled(chain):
+            payload = record.payload
+            cid = payload.get("client_order_id")
+            if record.event_type == LIFECYCLE_TYPE:
+                quantity[cid] = shares(payload.get("quantity"), payload.get("quantity_scale", 0))
+                if payload.get("status") in TERMINAL:
+                    ended.add(cid)
+            elif record.event_type == FILL_TYPE:
+                fills[payload.get("fill_id")] = (cid, shares(payload.get("quantity"), payload.get("quantity_scale", 0)))
+        filled = {}
+        for cid, amount in fills.values():
+            filled[cid] = filled.get(cid, 0) + amount
+        ended |= {cid for cid, amount in filled.items() if cid in quantity and amount >= quantity[cid]}
+        ended |= {r.client_order_id for r in broker.executions
+                  if r.client_id == self.config.client_id and r.client_order_id in quantity
+                  and r.cum_qty >= quantity[r.client_order_id]}
+        return sorted(sent - ended)
 
     def _waiting_deliveries(self):
         """The deliveries waiting behind the read (a waiting delivery; not an order due; ADR 0025, amended
