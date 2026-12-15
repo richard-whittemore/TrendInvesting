@@ -611,7 +611,8 @@ class AdapterLoop:
         self.config = config
         # The wait behind an incomplete read and its episode record, which the
         # reporter pages from (incomplete_read; ADR 0019, "Alerting").
-        self._incomplete = IncompleteReadWait(pending_path + EPISODE_SUFFIX, now, monotonic)
+        self._incomplete = IncompleteReadWait(pending_path + EPISODE_SUFFIX, now, monotonic,
+                                              reads_after_close=streams is not None)
         # Incomplete account reads in a row while an order is due (ADR 0025, amended 2026-10-18 and 2026-12-14).
         self._incomplete_due_reads = 0
         # IBKR's open orders from the last reconcile completed on any link, None before one (_order_due).
@@ -695,6 +696,8 @@ class AdapterLoop:
         self._last_wait = ""
         # How the reading after the close now being taken was cut off, "" while it was not (_batch_reading).
         self._cut_off = ""
+        # Whether IBKR finished its positions, open orders and account values in an attempt of that reading.
+        self._answered = False
         self.delivery = None if streams is None else Deliverer(
             streams, pending_path + DELIVERED_SUFFIX, self.outbox, engine_log_path, self._batch_reading, new_id,
             wait_reason=lambda: self._last_wait)
@@ -1583,10 +1586,14 @@ class AdapterLoop:
         tell a person (fail closed, AGENTS.md; incomplete_read). Inside the
         nightly restart window none is counted, as a reconnect's is not
         (docs/manual/ibkr-adapter.md, "Nightly Gateway restart").
-        SnapshotRefused ends the episode, as every stop for a person does.
+        SnapshotRefused ends the episode, as every stop for a person does,
+        and so does a reading IBKR finished, whether it is delivered or the
+        adapter holds it. That is judged once the reading is over: one cut
+        off after an attempt IBKR finished is still cut off. A wait in which
+        no reading is taken neither counts nor ends it.
         """
         said = []
-        self._cut_off = ""
+        self._cut_off, self._answered = "", False
 
         class Last(logging.Handler):
             def emit(self, record):
@@ -1609,8 +1616,11 @@ class AdapterLoop:
             raise
         finally:
             log.removeHandler(handler)
-        if self._cut_off and not self.conn.in_nightly_restart():
-            self._incomplete.cut_off("at {} was cut off: {}".format(_stamp(close), self._cut_off))
+        if self._cut_off:
+            if not self.conn.in_nightly_restart():
+                self._incomplete.cut_off("at {} was cut off: {}".format(_stamp(close), self._cut_off))
+        elif self._answered:
+            self._incomplete.finished()
         # A reading that waits again without a new word (the proof wait is
         # said once per close) keeps the last reason it gave, so the batch's
         # waiting line names it, never a generic one.
@@ -1787,6 +1797,8 @@ class AdapterLoop:
                 self._cut_off = "the link to IB Gateway went"
                 log.info("ibkr link went during the broker snapshot; the stream waits until it is reconciled")
                 return None
+            if confirm is not None and not reading.unread and not confirm.unread:
+                self._answered = True
             if self._activity() != before:
                 log.info("ibkr broker snapshot read again (attempt %d of %d): an order report or execution "
                          "arrived between its reads", attempt, BROKER_SNAPSHOT_ATTEMPTS)
@@ -1804,9 +1816,6 @@ class AdapterLoop:
                          "or cash changed between its reads", attempt, BROKER_SNAPSHOT_ATTEMPTS)
                 unread = None
                 continue
-            # IBKR finished every answer, whatever the reading is judged to
-            # stand for: an episode of readings cut off ends here.
-            self._incomplete.complete()
             judged = self._not_as_of_close(confirm, close, closes, broker)
             if judged is None:
                 return None

@@ -30,8 +30,10 @@ replayed execution's fill is recorded.
 
 Synthetic figures only; nothing here reaches IBKR.
 """
+import itertools
 import json
 import logging
+import os
 import sys
 import tempfile
 import threading
@@ -126,7 +128,7 @@ class PostCloseTests(unittest.TestCase):
         Path(self.engine_log).unlink()
         self.engine = LoggedEngine(self.engine_log, approval=approval)
 
-    def loop(self, engine=None, **settings):
+    def loop(self, engine=None, streams_folder=True, **settings):
         clock = Clock()
 
         def sleep(seconds):
@@ -136,7 +138,8 @@ class PostCloseTests(unittest.TestCase):
                            self.fake, engine or self.engine, self.pending, self.engine_log,
                            now=lambda: self.wall, today=lambda: loop._now().astimezone(SESSION_ZONE).date(),
                            sleep=sleep, monotonic=clock, poll=0,
-                           new_id=self.new_id, streams=str(self.streams), cash_ledger=getattr(self, "ledger", None), engine_config=UNCHECKED)
+                           new_id=self.new_id, streams=str(self.streams) if streams_folder else None,
+                           cash_ledger=getattr(self, "ledger", None), engine_config=UNCHECKED)
         self.addCleanup(loop.close)
         return loop
 
@@ -772,6 +775,122 @@ class PostCloseTests(unittest.TestCase):
             with self.assertRaises(SnapshotRefused):
                 self.steps(loop, 3)
         self.assertIsNone(self.episode(), "the exit pages; a later start never resumes the episode")
+
+    def test_a_record_that_cannot_be_written_is_logged_and_the_reading_is_taken_again(self):
+        loop, cut = self.started()
+        with mock.patch("incomplete_read._write_whole", side_effect=OSError(28, "no space")):
+            with self.assertLogs("ibkr", "ERROR") as logs:
+                self.steps(loop, 2, minutes=10)
+        self.assertIn("could not be written", "\n".join(logs.output))
+        first = self.wall - timedelta(minutes=20)
+        self.steps(loop, 1)
+        self.assertEqual(datetime.fromisoformat(self.episode()["started"]), first, "the start is kept meanwhile")
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "the session is delivered")
+
+    def test_a_record_that_cannot_be_removed_is_logged_and_never_discards_a_finished_reading(self):
+        loop, cut = self.started()
+        self.steps(loop, 2)
+        cut.clear()
+        remove = os.remove
+
+        def stuck(path, *args, **kwargs):
+            if str(path).endswith(".incomplete-read"):
+                raise PermissionError(13, "denied")
+            return remove(path, *args, **kwargs)
+        with mock.patch("incomplete_read.os.remove", side_effect=stuck):
+            with self.assertLogs("ibkr", "ERROR") as logs:
+                self.steps(loop, 3)
+        self.assertIn("could not be removed", "\n".join(logs.output))
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "the session is delivered")
+
+    def test_a_record_that_cannot_be_removed_never_replaces_the_refusal(self):
+        loop, cut = self.started()
+        self.steps(loop, 2)
+        with mock.patch.object(loop, "_post_close_reading", side_effect=SnapshotRefused("not read in full")), \
+                mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")):
+            with self.assertLogs("ibkr", "ERROR") as logs, self.assertRaises(SnapshotRefused):
+                self.steps(loop, 3)
+        self.assertIn("could not be removed", "\n".join(logs.output))
+
+    def test_with_no_streams_folder_a_good_reconcile_clears_every_record(self):
+        # No reading after the close is ever taken there, so nothing else could end the episode.
+        loop, _ = self.started()
+        self.steps(loop, 2)
+        left = Path(self.pending + ".incomplete-read").read_text()
+        loop.close()
+        for text in (left, "{part"):
+            with self.subTest(text=text):
+                Path(self.pending + ".incomplete-read").write_text(text)
+                bare = self.loop(streams_folder=None)
+                bare.start()
+                self.assertTrue(bare.ready(), "setup: the reconcile succeeds")
+                self.assertFalse(Path(self.pending + ".incomplete-read").exists())
+                bare.close()
+
+    def changing_holdings(self, each):
+        """loop.read_account with the quantity held changing at every read; each(n) runs before the nth."""
+        read, count = loop_module.read_account, itertools.count(1)
+
+        def changed(conn):
+            n = next(count)
+            each(n)
+            reading = read(conn)
+            return reading if reading.unended else reading._replace(positions={"SPY": n})
+        return mock.patch.object(loop_module, "read_account", side_effect=changed)
+
+    def test_a_reading_ibkr_finished_but_the_adapter_holds_ends_the_episode(self):
+        for held in ("holdings", "stamp"):
+            with self.subTest(held=held):
+                self.setUp()
+                loop, cut = self.started()
+                self.steps(loop, 2)
+                self.assertIsNotNone(self.episode())
+                loop.conn.maintain()
+                loop.reconcile()
+                cut.clear()
+                hold = (self.changing_holdings(lambda n: None) if held == "holdings"
+                        else mock.patch.object(loop, "_not_as_of_close", return_value=None))
+                with hold:
+                    self.assertIsNone(loop._batch_reading(*self.batch()), "setup: the adapter holds the reading")
+                self.assertIsNone(self.episode(), "IBKR answered in full")
+
+    def batch(self):
+        return datetime.fromisoformat(CLOSE), {"SPY": Decimal(str(OFFICIAL))}
+
+    def test_a_reading_cut_off_after_a_finished_attempt_keeps_the_episode(self):
+        # Every attempt but the last is finished and overtaken: ending the
+        # episode at the first would start the 60 minutes again each time.
+        loop, cut = self.started()
+        self.steps(loop, 2)
+        started = self.episode()["started"]
+        loop.conn.maintain()
+        loop.reconcile()
+        cut.clear()
+
+        def each(n):
+            self.fake.end_positions = n < 3  # the second attempt's first read is never ended
+        with self.changing_holdings(each):
+            loop._post_close_reading = type(loop)._post_close_reading.__get__(loop)
+            self.assertIsNone(loop._batch_reading(*self.batch()))
+        self.assertEqual(self.episode()["started"], started)
+        self.assertEqual(self.episode()["attempts"], 3)
+
+    def test_a_wait_with_no_reading_taken_neither_counts_nor_ends_the_episode(self):
+        # Nothing shows IBKR answers in full: after each reconnect an
+        # execution it replays can await its commission for a turn.
+        loop, _ = self.started()
+        self.steps(loop, 2)
+        before = self.episode()
+        loop.conn.maintain()
+        loop.reconcile()
+        for wait in (mock.patch.object(loop.reports, "awaiting_commission", return_value=True),
+                     mock.patch.object(loop, "_held_for_later_close", return_value=True),
+                     mock.patch.object(loop, "_awaits_proof", return_value=True)):
+            with wait:
+                self.assertIsNone(loop._batch_reading(*self.batch()))
+            self.assertEqual(self.episode(), before)
 
     def test_a_cut_off_inside_the_nightly_restart_window_is_not_counted(self):
         loop, _ = self.started()
