@@ -225,3 +225,23 @@ func TestAnUnreadableEpisodeRecordIsSaidOnceAsOperational(t *testing.T) {
 		t.Errorf("title %q body %q", a.Title, a.Body)
 	}
 }
+
+func TestTheDashboardsLineForAnOpenEpisode(t *testing.T) {
+	known := episodeRecord(readStart, true, readStart.Add(21*time.Minute), "", "")
+	for name, tc := range map[string]struct {
+		raw  []byte
+		want string
+	}{
+		"start known":   {known, "waiting for a complete IBKR reading since 2026-03-07 15:00Z (3 attempts)"},
+		"one attempt":   {[]byte(strings.Replace(string(known), `"attempts": 3`, `"attempts": 1`, 1)), "waiting for a complete IBKR reading since 2026-03-07 15:00Z (1 attempt)"},
+		"start unknown": {episodeRecord(readStart, false, readStart.Add(21*time.Minute), "", ""), "waiting for a complete IBKR reading since an unknown time (3 attempts)"},
+	} {
+		got, err := IncompleteReadWaiting(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %q, %v; want %q", name, got, err, tc.want)
+		}
+	}
+	if got, err := IncompleteReadWaiting(known[:40]); err == nil || got != "" {
+		t.Errorf("part of a record gave %q, %v; want an error", got, err)
+	}
+}

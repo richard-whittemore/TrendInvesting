@@ -109,6 +109,28 @@ func IncompleteReadAlerts(instance string, raw []byte, now time.Time) ([]Alert, 
 	return out, nil
 }
 
+// IncompleteReadWaiting is the dashboard's line for the open episode the
+// adapter's record raw holds: since when the adapter waits, to the minute in
+// UTC as the card gives its times, and after how many incomplete reads. A
+// start the adapter marked unknown is said so, never shown as a time (ADR
+// 0025, amended 2026-12-14, clarification 4). A record of any other shape
+// than the adapter writes is an error, as for IncompleteReadAlerts.
+func IncompleteReadWaiting(raw []byte) (string, error) {
+	e, started, _, err := decodeEpisode(raw)
+	if err != nil {
+		return "", err
+	}
+	since := "an unknown time"
+	if e.StartKnown {
+		since = started.UTC().Format("2006-01-02 15:04Z")
+	}
+	attempts := string(e.Attempts) + " attempts"
+	if attempts == "1 attempts" {
+		attempts = "1 attempt"
+	}
+	return fmt.Sprintf("waiting for a complete IBKR reading since %s (%s)", since, attempts), nil
+}
+
 // incompleteReadDeliveryTitle names the one delivery waiting, or counts them.
 func incompleteReadDeliveryTitle(instance string, deliveries []string) string {
 	if len(deliveries) > 1 {
