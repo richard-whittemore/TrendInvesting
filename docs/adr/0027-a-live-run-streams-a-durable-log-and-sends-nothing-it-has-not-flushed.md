@@ -523,10 +523,24 @@ configuration naming its adapter "still to be built". It is now built: see ADR
 ## Amendment (2026-12-15, PROPOSED, awaiting the owner's ratification: a clean stop marks its log)
 
 *Proposed, not in force and not built. If ratified, it supersedes the "Not
-decided here" bullet of the 2026-10-17 amendment, whose text is kept. It
-adds one case to §5 and one refusal to §6, and changes no owner decision: it
-makes the engine enforce "a crash resumes; every other restart is a fresh
+decided here" bullet of the 2026-10-17 amendment, whose text is kept, and
+amends §2 (the log may end in a marker), §3 (one more write and flush), §5
+(one more ending a log may have), §6 (one more refusal) and the amendment
+"Abandoned resume attempts" (one exception). It changes no owner decision:
+it makes the engine enforce "a crash resumes; every other restart is a fresh
 run", which today rests on the owner picking the right flag.*
+
+**What the owner is asked to ratify:**
+
+1. When the engine is asked to stop and finishes everything properly, it
+   adds a short "stopped" mark to the very end of its log. A crash, a kill,
+   or an engine that stops itself with an error leaves no mark.
+2. `-resume` refuses a log with that mark and says to start a fresh run with
+   the owner's approval. There is no override.
+3. A resumed run that is stopped cleanly before it does anything new still
+   counts as a run. Today the engine ignores it and offers the older,
+   crashed log for resuming, which would get round the refusal.
+4. A log without the mark is treated exactly as today.
 
 **The gap.** SIGTERM leaves a log that looks like a crashed one, so
 `-resume` of it is accepted and the owner's approval of a fresh run is never
@@ -551,15 +565,18 @@ asked for.
   rule: a log that has already failed takes no marker, and a failed marker
   is never retried.
 - **What counts as a clean stop.** The process was asked to stop (SIGTERM or
-  SIGINT; a normal server shutdown is a SIGTERM) and everything above
-  succeeded.
+  SIGINT; a normal server shutdown is a SIGTERM) and would otherwise exit
+  with no error. A journal on disk is not enough: the engine also writes one
+  when it stops itself with an error, and that run gets no marker.
 
   | How the run ended | Marker |
   | --- | --- |
   | SIGTERM while idle | Yes |
-  | SIGTERM during an input | Yes, once that input's group is flushed, or if the engine never took it. The adapter may hold no reply; the fresh run's procedure settles that, as today |
-| SIGTERM that interrupts the delivery of an operator or Flex record ahead of an input | No: the engine already ends such a run with an error |
-| SIGTERM while a resume is still copying the old log | No: the copy stops with an error and stays an abandoned attempt |
+  | SIGTERM during an input | Yes. If the engine had begun applying the input, its group is flushed first; if not, nothing of it is recorded. The adapter gets no reply; the fresh run's procedure settles that, as today |
+  | SIGTERM while operator or Flex records are delivered ahead of an input | Yes: the records already taken are in the log, and the rest wait for the next start. Only if the signal lands in the instant before a record is applied does the engine exit with an error, and then No |
+  | SIGTERM before a start, or a resume's copy, is complete | No: the engine exits with an error, and a partial copy stays an abandoned attempt |
+  | SIGTERM while a resume applies the last copied input | Yes: the copy finishes, and the engine opens its socket and stops. If the resume still has an approval to record, No: that is refused and the engine exits with an error |
+  | SIGTERM after the engine has begun stopping itself with an error | No: it still exits with that error |
   | SIGTERM of a run that is Halted, Degraded, or deciding nothing more after a decision passed its deadline | Yes: these states do not end the process, and the stop is deliberate |
   | The engine stops itself with an error (a failed log write, the record bound, an adapter it was not configured for) | No |
   | The journal could not be written, or its directory not flushed | No; the engine exits with an error |
@@ -583,9 +600,12 @@ asked for.
 - The two possible mistakes are not equal. A marker lost to a crash gives
   today's behaviour. A marker that survives a failed flush costs the owner
   an approval and loses nothing, since everything was committed before it.
-- `RecoverLogStart` stops before the end of a log, so it never states
-  whether the log was cleanly stopped; the latest-run rule reads logs whole
-  where that matters.
+- `RecoverLogStart` follows the same rule when a log is shorter than the
+  groups asked for and it reads to the end: it reports a clean stop, never a
+  torn tail. When it stops earlier, it reports neither. The dashboard and
+  the reporter ask for two groups, and a marked log holds at least two, so
+  they stop before the marker. The latest-run rule reads logs whole where
+  the marker matters.
 
 ### Why it is not a record
 
@@ -595,8 +615,9 @@ produced it). It has no sequence of its own, is not chained, and is in
 neither the journal nor the recovered entries. So `journal.Resume`, the
 final record hash an approval names, the journal's bytes and shadow replay,
 all computed from committed records alone, are unchanged. It is not proof
-against editing: it can be removed without breaking the chain, which gives
-today's behaviour.
+against editing: it can be removed by hand without breaking the chain, which
+gives today's behaviour, or added by hand, which only costs an approval. The
+service journal remains the record of how the process ended.
 
 ### Resume, abandoned attempts and approvals
 
@@ -606,6 +627,18 @@ today's behaviour.
   with a new `-log`, a new `-as-of` and `-approval` naming this log
   (`operator approve -log <log>`; runbook, "Start a fresh run after an
   earlier one"). Nothing overrides it.
+- **Which refusal comes first.** Outside a backtest, a log that holds no
+  record, is an abandoned attempt or is not the latest run is refused for
+  that, as today. The marker refusal comes next, so it speaks only of the
+  latest run. It comes before the checks of the approval and of the build,
+  configuration and `-as-of`, because their advice (resume with other
+  settings) would be wrong for a marked log. A backtest has no latest-run
+  check, so there the marker refusal comes first.
+- **No refusal suggests resuming a marked log.** Those that today say to
+  resume the latest run (an abandoned start, an abandoned attempt, a log
+  that is not the latest, a fresh run with no approval) say to start a fresh
+  run with `-approval` when the latest run is marked. The refusal of a
+  `-log` that already exists does the same when that log is marked.
 - **A log ending in the marker is never an abandoned resume attempt.** The
   rule above calls a newer log whose records are a prefix of an older one's
   an attempt, and an equal log is such a prefix. So if A crashed, B resumed
@@ -616,8 +649,7 @@ today's behaviour.
   records, and the marker is not one.
 - **Approvals are unchanged.** They name a log by file name and final record
   hash, and the marker alters neither. A fresh run after a crashed log is
-  still allowed. The fresh-run refusal stops suggesting `-resume` when the
-  latest log is marked.
+  still allowed.
 
 ### Other readers, older builds and older logs
 
