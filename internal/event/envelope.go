@@ -10,8 +10,8 @@
 // (<Type><Change>Version), a version with exact fractional quantities is
 // <Type>FractionalVersion (ADR 0026, D7-F), and a version read only from
 // older journals is named for what it recorded. The versions a reader
-// accepts are the type's <Type>Versions function or its ValidateSchema,
-// never one constant alone.
+// accepts are whatever that reader's check names: the type's <Type>Versions
+// list, its ValidateSchema bounds, or a single named constant.
 package event
 
 import (

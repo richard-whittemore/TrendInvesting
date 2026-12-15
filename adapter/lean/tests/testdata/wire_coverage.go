@@ -103,7 +103,7 @@ var fractionalEventTypes = map[string]string{
 	"OrderRefusedFractionalVersion":                          "risk.order.refused",
 	"TargetsDecidedFractionalVersion":                        "strategy.targets.decided",
 	"TargetWeightConfigurationFractionalVersion":             "strategy.target-weight.configuration",
-	"OrderSkippedFractionalSchemaVersion":                    "strategy.order.skipped",
+	"OrderSkippedFractionalVersion":                          "strategy.order.skipped",
 	"OrderRetiredFractionalVersion":                          "execution.order.retired",
 	"ReconciliationFractionalVersion":                        "account.reconciliation",
 	"ReconciliationResultFractionalVersion":                  "risk.reconciliation.result",

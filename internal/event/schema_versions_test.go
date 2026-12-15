@@ -58,3 +58,16 @@ func TestEngineStateNormal(t *testing.T) {
 		t.Fatalf("EngineStateNormal = %q, want normal", event.EngineStateNormal)
 	}
 }
+
+// A skip's fractional version is named as every other type's fractional
+// version is, <Type>FractionalVersion (ADR 0026, D7-F), and a reader accepts
+// it alongside the whole-share version (ADR 0015).
+func TestOrderSkippedFractionalVersionIsNamedLikeItsSiblings(t *testing.T) {
+	if event.OrderSkippedFractionalVersion != 2 {
+		t.Fatalf("OrderSkippedFractionalVersion = %d, want 2", event.OrderSkippedFractionalVersion)
+	}
+	want := []uint32{event.OrderSkippedSchemaVersion, event.OrderSkippedFractionalVersion}
+	if got := event.OrderSkippedVersions(); !slices.Equal(got, want) {
+		t.Fatalf("OrderSkippedVersions() = %v, want %v", got, want)
+	}
+}

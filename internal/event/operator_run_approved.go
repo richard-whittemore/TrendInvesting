@@ -414,13 +414,13 @@ func (p OperatorRunApprovedPayload) firstRunErrors() []error {
 // incident's order scope (ADR 0019, amended 2026-09-24), each refused under an
 // earlier version; any other version is refused.
 func (p OperatorRunApprovedPayload) ValidateSchema(version uint32) error {
-	if version < 1 || version > OperatorRunApprovedSchemaVersion {
-		return fmt.Errorf("the approval's schema version %d is not one this build reads (1 to %d; ADR 0015)", version, OperatorRunApprovedSchemaVersion)
+	if version < OperatorRunApprovedNoCashScopeVersion || version > OperatorRunApprovedSchemaVersion {
+		return fmt.Errorf("the approval's schema version %d is not one this build reads (%d to %d; ADR 0015)", version, OperatorRunApprovedNoCashScopeVersion, OperatorRunApprovedSchemaVersion)
 	}
 	in := p.IncidentInForce
 	switch {
-	case version == 1 && in != nil && len(in.ScopeCashComponents) > 0:
-		return fmt.Errorf("a schema version 1 approval cannot state incident_in_force.%s", incidentCashKey)
+	case version == OperatorRunApprovedNoCashScopeVersion && in != nil && len(in.ScopeCashComponents) > 0:
+		return fmt.Errorf("a schema version %d approval cannot state incident_in_force.%s", OperatorRunApprovedNoCashScopeVersion, incidentCashKey)
 	case version < startingBookVersion && p.StartingBook != nil:
 		return fmt.Errorf("a schema version %d approval cannot state a starting book; version %d states it", version, startingBookVersion)
 	case version < retiredAttemptsVersion && in != nil && in.SaleRetiredAttempts != 0:
@@ -569,8 +569,8 @@ func DecodeOperatorRunApproved(raw []byte) (OperatorRunApprovedPayload, error) {
 // states (checkMomentumKeys; ValidateSchema); any other version is refused
 // (ADR 0015).
 func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (OperatorRunApprovedPayload, error) {
-	if schemaVersion < 1 || schemaVersion > OperatorRunApprovedSchemaVersion {
-		return OperatorRunApprovedPayload{}, fmt.Errorf("the approval's schema version %d is not one this build reads (1 to %d; ADR 0015)", schemaVersion, OperatorRunApprovedSchemaVersion)
+	if schemaVersion < OperatorRunApprovedNoCashScopeVersion || schemaVersion > OperatorRunApprovedSchemaVersion {
+		return OperatorRunApprovedPayload{}, fmt.Errorf("the approval's schema version %d is not one this build reads (%d to %d; ADR 0015)", schemaVersion, OperatorRunApprovedNoCashScopeVersion, OperatorRunApprovedSchemaVersion)
 	}
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &keys); err != nil {
@@ -621,9 +621,9 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 		required := incidentKeys
 		_, statesCash := incident[incidentCashKey]
 		switch {
-		case schemaVersion == 1 && statesCash:
-			return OperatorRunApprovedPayload{}, fmt.Errorf("a schema version 1 approval cannot state incident_in_force.%s", incidentCashKey)
-		case schemaVersion != 1:
+		case schemaVersion == OperatorRunApprovedNoCashScopeVersion && statesCash:
+			return OperatorRunApprovedPayload{}, fmt.Errorf("a schema version %d approval cannot state incident_in_force.%s", OperatorRunApprovedNoCashScopeVersion, incidentCashKey)
+		case schemaVersion != OperatorRunApprovedNoCashScopeVersion:
 			required = append(slices.Clone(incidentKeys), incidentCashKey)
 		}
 		for _, key := range required {

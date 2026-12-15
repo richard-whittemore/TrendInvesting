@@ -40,9 +40,11 @@ import (
 var reasonPrefixes = []string{"Refused", "Withheld", "SaleWithheld", "OrderSkipped", "EngineStateReason"}
 
 // notAReasonSuffixes name the constants that share a set's prefix but are
-// the set's event type or schema version, not one of its reasons
-// (OrderSkippedEventType is "strategy.order.skipped").
-var notAReasonSuffixes = []string{"EventType", "SchemaVersion"}
+// the set's event type or one of its schema versions, not one of its reasons
+// (OrderSkippedEventType is "strategy.order.skipped"). Every version is
+// named <Type>...Version (internal/event's package comment), so the suffix
+// Version covers <Type>SchemaVersion and <Type>FractionalVersion alike.
+var notAReasonSuffixes = []string{"EventType", "Version"}
 
 // notOwnerFacing are the constants under those prefixes that no account this
 // manual covers can record: the Turtle Baseline's own halt reason. The
@@ -1035,6 +1037,7 @@ const reasonSource = "package event\n" +
 	"type Reason string\n" +
 	"const OrderSkippedEventType = \"strategy.order.skipped\"\n" +
 	"const OrderSkippedSchemaVersion uint32 = 1\n" +
+	"const OrderSkippedFractionalVersion uint32 = 2\n" +
 	"const (\n" +
 	"\tRefusedPlain = \"plain-reason\"\n" +
 	"\tRefusedRaw = `raw-reason`\n" +
