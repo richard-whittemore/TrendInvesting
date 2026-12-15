@@ -57,6 +57,12 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 					if scope := slices.Concat(in.ScopeInstrumentIDs, in.ScopeCashComponents); len(scope) > 0 {
 						action += " on " + strings.Join(scope, ";")
 					}
+					// An order freezes every instrument while it is named,
+					// since the gate cannot tell its instrument
+					// (risklimit.Gate.frozen; ADR 0019, amended 2026-09-24).
+					if len(in.ScopeOrderIDs) > 0 {
+						action += ", orders " + strings.Join(in.ScopeOrderIDs, ";") + " (every instrument frozen while one is named)"
+					}
 					action += fmt.Sprintf(", sale attempted %t", *in.SaleAttempted)
 				default:
 					action += "no incident"

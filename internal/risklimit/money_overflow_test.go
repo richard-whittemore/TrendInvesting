@@ -25,7 +25,7 @@ func TestBuyCostOverflowRefusesWithoutPanic(t *testing.T) {
 			if !strings.Contains(out.Refused.Detail, "finite") {
 				t.Fatalf("refusal omits arithmetic reason: %s", out.Refused.Detail)
 			}
-			if err := g.RestoreIncidentState("overflow-incident", event.EngineStateHalted, nil, nil); err != nil {
+			if err := g.RestoreIncidentState("overflow-incident", event.EngineStateHalted, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			halted := checkBook(t, g, risklimit.Book{QuantityScale: scale, CashAvailable: math.MaxFloat64}, o)[0]

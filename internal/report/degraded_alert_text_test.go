@@ -219,10 +219,10 @@ func TestACashOnlyReconciliationOverAnOrderScopeKeepsTheOrdersInstrumentFrozen(t
 	if len(got) != 2 || got[1].Kind != report.KindReconciliation {
 		t.Fatalf("kinds = %v", kinds(got))
 	}
-	const want = "The account is Degraded on orders [order-1] and cash [total-cash]: it opens no new risk and refuses buys; the named instruments and the named orders' instruments are frozen"
+	const want = "The account is Degraded on orders [order-1] and cash [total-cash]: it opens no new risk and refuses buys; every instrument is frozen while an order is named"
 	for name, body := range map[string]string{"body": got[1].Body, "public body": got[1].PublicBody} {
-		if !contains(body, want) || contains(body, "every sell continues") {
-			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues", name, body, want)
+		if !contains(body, want) || contains(body, "every sell continues") || contains(body, "sells of other instruments") {
+			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell or other instruments' sells continue", name, body, want)
 		}
 	}
 }
@@ -259,25 +259,33 @@ func TestACashOnlyReconciliationWhoseStateNamesAnOrderKeepsItsInstrumentFrozen(t
 	if a.Kind != report.KindReconciliation {
 		t.Fatalf("kind = %v", a.Kind)
 	}
-	const want = "The account is Degraded on orders [order-1] and cash [total-cash]: it opens no new risk and refuses buys; the named instruments and the named orders' instruments are frozen"
+	const want = "The account is Degraded on orders [order-1] and cash [total-cash]: it opens no new risk and refuses buys; every instrument is frozen while an order is named"
 	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
-		if !contains(body, want) || contains(body, "every sell continues") {
-			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell continues", name, body, want)
+		if !contains(body, want) || contains(body, "every sell continues") || contains(body, "sells of other instruments") {
+			t.Errorf("%s =\n%s\nwant it to contain\n%s\nand never say every sell or other instruments' sells continue", name, body, want)
 		}
 	}
 }
 
 // approveIncident records the owner's approval of a fresh run at day(n)
 // carrying an incident in force in state, on instruments and cash; a
-// Halted incident names neither (event.IncidentInForce). The incident's ID
-// is the stream account's, as risklimit.Gate.move derives it.
+// Halted incident names neither (event.IncidentInForce). It is recorded at
+// schema version 6, which could not state the incident's orders, so they
+// are unknown. The incident's ID is the stream account's, as
+// risklimit.Gate.move derives it.
 func (s *stream) approveIncident(n int, id, state string, instruments, cash []string) {
-	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, id, day(n), event.OperatorRunApprovedPayload{
+	s.approveIncidentAt(n, 6, id, state, instruments, nil, cash)
+}
+
+// approveIncidentAt is approveIncident at schema version, naming orders in
+// the incident's scope too (from version 7).
+func (s *stream) approveIncidentAt(n int, version uint32, id, state string, instruments, orders, cash []string) {
+	s.add(event.OperatorRunApprovedEventType, version, id, day(n), event.OperatorRunApprovedPayload{
 		AccountID: s.accountID(), PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
 		ApprovedBy: "owner", ApprovedAt: day(n), Boost: event.BoostStateInForce{Latched: new(false)},
 		IncidentInForce: &event.IncidentInForce{
 			IncidentID: "engine-state:" + s.accountID() + ":0", State: state,
-			ScopeInstrumentIDs: instruments, ScopeCashComponents: cash, SaleAttempted: new(true),
+			ScopeInstrumentIDs: instruments, ScopeOrderIDs: orders, ScopeCashComponents: cash, SaleAttempted: new(true),
 		},
 	})
 }
@@ -331,8 +339,8 @@ func reconciliationAlerts(t *testing.T, s *stream) []report.Alert {
 }
 
 // TestACashOnlyReconciliationAfterAnApprovedIncidentFailsClosed: a fresh
-// run's approval carries the incident in force without its order scope
-// (event.IncidentInForce names instruments and cash only), so the reporter
+// run's approval recorded before schema version 7 carries the incident in
+// force without its order scope (event.IncidentInForce), so the reporter
 // cannot know the incident named no order. An order freezes its instrument
 // (ADR 0019, amended 2026-09-24, "An affected order freezes its
 // instrument"), so a cash-only reconciliation that moves nothing never says
@@ -475,5 +483,27 @@ func TestAStateRecordAfterAnApprovedIncidentKeepsItsOrdersUnknown(t *testing.T) 
 	const cashOnlyText = "The account is Degraded on cash [total-cash]: it opens no new risk and refuses every buy; every sell continues"
 	if !contains(got[2].Body, cashOnlyText) || contains(got[2].Body, "any orders the incident in force named") {
 		t.Errorf("after an approval with no incident =\n%s\nwant it to contain\n%s", got[2].Body, cashOnlyText)
+	}
+}
+
+// TestACarriedIncidentsOrdersAreNamedFrozen: from schema version 7 a fresh
+// run's approval states the orders its incident in force names
+// (event.IncidentInForce.ScopeOrderIDs), and the gate restores them
+// (risklimit.Gate.RestoreIncidentState), so the orders are known: an order
+// freezes its instrument (ADR 0019, amended 2026-09-24, "An affected order
+// freezes its instrument"), and the gate, unable to tell an order's
+// instrument, freezes every instrument while one is named
+// (risklimit.Gate.frozen): the page says so, never that other instruments'
+// sells continue or that the orders are unknown, and a cash-only
+// reconciliation never says every sell continues.
+func TestACarriedIncidentsOrdersAreNamedFrozen(t *testing.T) {
+	s := newStream(t)
+	s.approveIncidentAt(0, 7, "operator-run-approved:x", event.EngineStateDegraded, nil, []string{"tw-1"}, []string{event.ReconciliationComponentCash})
+	s.cashOnlyResult(1, "r")
+	a := stateAlert(t, s, "boost")
+	for name, body := range map[string]string{"body": a.Body, "public body": a.PublicBody} {
+		if !contains(body, "every instrument is frozen while an order is named") || contains(body, "sells of other instruments") || contains(body, unknownOrdersHead) || contains(body, "any orders the incident in force named") || contains(body, "every sell continues") {
+			t.Errorf("%s =\n%s\nwant every instrument frozen, never other instruments' sells continuing, the orders unknown or every sell continuing", name, body)
+		}
 	}
 }

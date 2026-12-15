@@ -511,3 +511,51 @@ func TestLatestSnapshotMissingCashRefusesUndecodableEvidence(t *testing.T) {
 		})
 	}
 }
+
+// TestAnIncidentDegradedOnAnOrderIsCarriedInForceWithItsOrderScope: a
+// Degraded scope can name orders, and "an affected order freezes its
+// instrument" (ADR 0019, amended 2026-09-24); a restart never narrows a
+// Degraded scope, so the approval the operator tool proposes carries the
+// order scope in force, and the engine accepts it against the log it was
+// read from.
+func TestAnIncidentDegradedOnAnOrderIsCarriedInForceWithItsOrderScope(t *testing.T) {
+	orders := []string{"tw-1"}
+	degraded := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x", ScopeOrderIDs: orders})
+	entries := []journal.Entry{degraded}
+
+	end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end.State != event.EngineStateDegraded || !slices.Equal(end.ScopeOrders, orders) {
+		t.Fatalf("ReadEndState = %+v, want Degraded on the orders %v", end, orders)
+	}
+	p, err := restart.ProposeApproval(end, restart.ApprovalRequest{
+		AccountID: "joint", PreviousLog: "run-1.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("a", 64),
+		ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 15, 0, 0, 0, time.UTC),
+	})
+	if err != nil {
+		t.Fatalf("ProposeApproval = %v, want the order scope carried in force", err)
+	}
+	if in := p.IncidentInForce; in == nil || !slices.Equal(in.ScopeOrderIDs, orders) {
+		t.Fatalf("incident in force %+v, want scope order ids %v", p.IncidentInForce, orders)
+	}
+	if err := restart.CheckIncidentInForce(entries, p, "run-1.log"); err != nil {
+		t.Errorf("CheckIncidentInForce = %v, want the proposed approval accepted", err)
+	}
+	// A refusal for a narrowed instrument or cash scope names the log's whole
+	// scope, its orders included.
+	wide := []journal.Entry{engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x",
+		ScopeInstrumentIDs: []string{"SPY"}, ScopeOrderIDs: orders, ScopeCashComponents: []string{event.ReconciliationComponentCash}})}
+	for name, in := range map[string]event.IncidentInForce{
+		"instrument": {ScopeOrderIDs: orders, ScopeCashComponents: []string{event.ReconciliationComponentCash}},
+		"cash":       {ScopeInstrumentIDs: []string{"SPY"}, ScopeOrderIDs: orders},
+	} {
+		narrowed := p
+		in.IncidentID, in.State, in.SaleAttempted = p.IncidentInForce.IncidentID, event.EngineStateDegraded, p.IncidentInForce.SaleAttempted
+		narrowed.IncidentInForce = &in
+		if err := restart.CheckIncidentInForce(wide, narrowed, "run-1.log"); err == nil || !strings.Contains(err.Error(), "tw-1") {
+			t.Errorf("%s narrowed: CheckIncidentInForce = %v, want a refusal naming the order tw-1", name, err)
+		}
+	}
+}

@@ -755,6 +755,28 @@ func TestTheApprovalCarriesACashScopeInForce(t *testing.T) {
 	}
 }
 
+// TestTheApprovalPrintsTheOrderScopeInForce: a log that ended Degraded on
+// an order is approved with that order carried in force (a restart never
+// narrows a Degraded scope; ADR 0019, amended 2026-09-24), and the tool
+// names the order and says that it freezes every instrument while it is
+// named, since the gate cannot tell its instrument (risklimit.Gate.frozen).
+func TestTheApprovalPrintsTheOrderScopeInForce(t *testing.T) {
+	dir := t.TempDir()
+	degraded := event.Envelope{ID: "engine-state:joint:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
+		Payload: encoded(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "test",
+			ScopeOrderIDs: []string{"tw-1"}})}
+	logPath := filepath.Join(dir, "run-1.log")
+	previousLog(t, logPath, degraded)
+
+	out, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", filepath.Join(dir, "carried.json"), "-at", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "degraded, orders tw-1 (every instrument frozen while one is named)"; !strings.Contains(out, want) {
+		t.Errorf("printed %q, want it to contain %q", out, want)
+	}
+}
+
 // TestTheFirstRunsApprovalStatesTheStartingBook: an account's first run is
 // approved with the holdings and total cash the owner checked in IBKR, which
 // the adapter compares the run's first reading after a close with (ADR 0019

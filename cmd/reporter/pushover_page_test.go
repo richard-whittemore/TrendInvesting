@@ -12,9 +12,10 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
-// carriedIncidentReconciliation is the journal of a fresh run whose approval
-// carried a Degraded incident in force, whose orders it does not record
-// (event.IncidentInForce), followed by a morning reconciliation that finds
+// carriedIncidentReconciliation is the journal of a fresh run whose approval,
+// written before approvals recorded orders (a schema version before
+// event.OperatorRunApprovedOrderScopeVersion), carried a Degraded incident in
+// force whose orders it does not record (event.IncidentInForce), followed by a morning reconciliation that finds
 // the instrument and the cash short: the longest Degraded page the account's
 // state can produce, since its effect names instruments, cash and the
 // incident's unknown orders, and ends with the note on those orders.
@@ -47,7 +48,7 @@ func carriedIncidentReconciliation(t *testing.T, cfg event.Envelope, account, in
 	res.CausationID = "r"
 	return []event.Envelope{
 		cfg,
-		envelope(t, 2, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "operator-run-approved:x", t0, approved),
+		envelope(t, 2, event.OperatorRunApprovedEventType, event.OperatorRunApprovedOrderScopeVersion-1, "operator-run-approved:x", t0, approved),
 		envelope(t, 3, event.ReconciliationEventType, event.ReconciliationSchemaVersion, "r", at, input),
 		res,
 	}
@@ -55,7 +56,8 @@ func carriedIncidentReconciliation(t *testing.T, cfg event.Envelope, account, in
 
 // TestTheUnknownOrdersPageLeadsPushoverWithWhatToDo: Pushover cuts a message
 // at 1024 characters, and the Degraded page of a carried incident whose
-// orders are unknown is longer than that on both accounts. So Pushover gets
+// orders are unknown (an approval recorded before approvals stated orders,
+// schema version 6 or earlier) is longer than that on both accounts. So Pushover gets
 // the short page (docs/manual/alerts-and-dashboard.md, "Pushover details"): the title, what to do now whole, where the full text
 // is, and the alert key, while ntfy and the alerts repository keep the full
 // text.

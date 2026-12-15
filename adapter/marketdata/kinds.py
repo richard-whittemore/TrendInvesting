@@ -51,10 +51,10 @@ POSITIONS_SNAPSHOTS = (ACCOUNT_SNAPSHOT, ACCOUNT_SNAPSHOT_CASH, ACCOUNT_SNAPSHOT
 # to the Turtle reducer (ADR 0026, D7-F; ADR 0015).
 TARGET_WEIGHT_FILL = ("execution.fill", 5)
 TARGET_WEIGHT_FILLS = (TARGET_WEIGHT_FILL, ("execution.fill", 6))
-# The owner's Run approval: versions 1 and 2 state no starting book, 3 to 6
+# The owner's Run approval: versions 1 and 2 state no starting book, 3 to 7
 # may (OperatorRunApprovedSchemaVersion; a later version is refused until
 # this table names it).
-RUN_APPROVED_VERSIONS = (1, 2, 3, 4, 5, 6)
+RUN_APPROVED_VERSIONS = (1, 2, 3, 4, 5, 6, 7)
 RUN_APPROVED_BOOK_FROM = 3
 
 # Every input a run's stream delivers: the data job's KINDS plus the adapter's

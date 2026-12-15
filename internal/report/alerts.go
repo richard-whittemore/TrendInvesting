@@ -240,12 +240,19 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 		return nil, err
 	}
 	var inForce *gateState
-	// ordersUnknown holds for the rest of a run whose approval carried a
-	// Degraded incident in force: the approval states no order scope
+	// ordersUnknown holds for the rest of a run whose approval, recorded
+	// before event.OperatorRunApprovedOrderScopeVersion, carried a Degraded
+	// incident in force: that approval states no order scope
 	// (event.IncidentInForce) and the gate restores none
 	// (risklimit.Gate.RestoreIncidentState), so every state record the run
 	// writes carries the incident forward without its orders, never proving
-	// them none. The next approval sets it afresh.
+	// them none. From that version the approval states the orders and the
+	// gate restores them, so they are known. A run log holds at most one
+	// approval and the reporter reads one log, so it cannot see that an
+	// earlier run's approval below that version carried the same incident
+	// without its orders; the manual has the owner check those orders by
+	// hand (docs/manual/reconciliation.md, "What can go wrong, and what the
+	// program does then"). It is set from the run's one approval.
 	ordersUnknown := false
 	// flagged holds each refusal reason the gate is proven to flag: a record
 	// of that reason earlier in the journal carried the flag.
@@ -294,8 +301,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			// An approval with no incident in force starts the run clear.
 			inForce, ordersUnknown = nil, false
 			if in := p.IncidentInForce; in != nil {
-				ordersUnknown = in.State == event.EngineStateDegraded
-				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, cash: in.ScopeCashComponents, ordersUnknown: ordersUnknown}
+				ordersUnknown = in.State == event.EngineStateDegraded && e.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion
+				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, orders: in.ScopeOrderIDs, cash: in.ScopeCashComponents, ordersUnknown: ordersUnknown}
 			}
 		case event.ReconciliationResultEventType:
 			var p event.ReconciliationResultPayload
@@ -489,13 +496,16 @@ func acknowledgeLine(key string) string {
 
 // gateState is the account's engine state as the gate holds it: Degraded or
 // Halted, and a Degraded state's whole scope. orders are the orders the
-// scope names; each freezes its instrument (ADR 0019, amended 2026-09-24,
-// "An affected order freezes its instrument"), so a state naming one is
-// never cash-only. ordersUnknown marks a Degraded state of a run whose
-// approval carried the incident in force, which states no order scope
-// (event.IncidentInForce): its orders may be any, so it is never cash-only
-// either, and the gate was given none, so the text says to treat their
-// instruments as frozen rather than that the gate freezes them.
+// scope names; while any is named every instrument is frozen, since the
+// gate cannot tell an order's instrument (orderFreeze; ADR 0019, amended
+// 2026-09-24, "An affected order freezes its instrument"; fail closed,
+// AGENTS.md), so a state naming one is never cash-only. ordersUnknown marks
+// a Degraded state of a run whose approval, recorded before
+// event.OperatorRunApprovedOrderScopeVersion, carried the incident in force
+// with no order scope (event.IncidentInForce): its orders may be any, so it
+// is never cash-only either, and the gate was given none, so the text says
+// to treat their instruments as frozen rather than that the gate freezes
+// them.
 type gateState struct {
 	state         string
 	instruments   []string
@@ -560,7 +570,7 @@ func reconciliationAlert(account string, boost bool, e event.Envelope, p event.R
 	// instrument or order (ADR 0019, amended 2026-09-24); otherwise it fails
 	// closed to frozen.
 	if !after.cashOnly() {
-		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; " + after.frozen() + degradedSale(boost, "; ") + "sells of other instruments continue." + after.unknownOrdersNote(boost)
+		effect = "The account is " + after.name() + ": it opens no new risk and refuses buys; " + after.frozen() + degradedSale(boost, "; ") + after.otherSells() + after.unknownOrdersNote(boost)
 	}
 	doubt := fmt.Sprintf("an unexplained difference in [%s]", strings.Join(slicesConcat(p.ScopeInstrumentIDs, p.ScopeCashComponents), ","))
 	publicDoubt := doubt
@@ -655,7 +665,8 @@ func (g gateState) name() string {
 }
 
 // unknownOrders names the orders of an incident in force that an approval
-// carried: it states none (event.IncidentInForce), so they are any it named.
+// recorded before event.OperatorRunApprovedOrderScopeVersion carried: it
+// states none (event.IncidentInForce), so they are any it named.
 const unknownOrders = "any orders the incident in force named"
 
 // cashOnly reports that the state is known to name cash and no instrument
@@ -665,9 +676,10 @@ func (g gateState) cashOnly() bool {
 	return len(g.instruments)+len(g.orders) == 0 && !g.ordersUnknown && len(g.cash) > 0
 }
 
-// frozen states what a Degraded state that is not cash-only freezes: its
-// instruments and each order's instrument (ADR 0019, amended 2026-09-24,
-// "An affected order freezes its instrument"); and, when its orders are
+// frozen states what a Degraded state that is not cash-only freezes: every
+// instrument while an order is named (orderFreeze; ADR 0019, amended
+// 2026-09-24, "An affected order freezes its instrument"; fail closed,
+// AGENTS.md), otherwise its named instruments; and, when its orders are
 // unknown, that the instruments of any it named are to be treated as frozen,
 // never that the gate freezes them, since the gate was given none
 // (unknownOrdersNote).
@@ -675,7 +687,7 @@ func (g gateState) frozen() string {
 	var parts []string
 	switch {
 	case len(g.orders) > 0:
-		parts = append(parts, "the named instruments and the named orders' instruments are frozen")
+		parts = append(parts, "every instrument is frozen while an order is named")
 	case len(g.instruments) > 0:
 		parts = append(parts, "the named instruments are frozen")
 	}
@@ -692,8 +704,26 @@ func (g gateState) frozen() string {
 	return strings.Join(parts, "; ")
 }
 
+// orderFreeze is what a known order scope freezes: the gate cannot tell an
+// order's instrument, so it freezes every instrument while any order is
+// named rather than leave the order's instrument free
+// (risklimit.Gate.frozen; ADR 0019, amended 2026-09-24, "An affected order
+// freezes its instrument"; fail closed, AGENTS.md).
+const orderFreeze = "every instrument while an order is named"
+
+// otherSells states what the sells outside the frozen instruments do: they
+// continue, unless the state names an order, which freezes every instrument
+// (orderFreeze), so no other sell goes.
+func (g gateState) otherSells() string {
+	if len(g.orders) > 0 {
+		return "no other sell goes."
+	}
+	return "sells of other instruments continue."
+}
+
 // unknownOrdersNote is the sentence that follows the effect when the
-// state's orders are unknown: the approval states none
+// state's orders are unknown: the approval, recorded before
+// event.OperatorRunApprovedOrderScopeVersion, states none
 // (event.IncidentInForce) and the gate restores none
 // (risklimit.Gate.RestoreIncidentState), so the engine's own sells of their
 // instruments may continue. It says what the kill switch would stop: every
@@ -835,18 +865,18 @@ func stateRunbook(reason string) string {
 // instrument"), is frozen, except for the one sale back toward 98% the
 // margin account keeps on the instrument Boost holds (ADR 0019, amended
 // 2026-10-16, which does not apply to the IRAs); sells of every other
-// instrument continue, sized from IBKR's latest holding. A cash-only scope
+// instrument continue, sized from IBKR's latest holding, unless the scope
+// names an order, which freezes every instrument (orderFreeze). A cash-only scope
 // names no instrument, so every sell continues (ADR 0019, amended
 // 2026-09-24, "A cash-only discrepancy names no instrument").
 func degradedEffect(p event.EngineStatePayload, boost bool) string {
 	if len(p.ScopeInstrumentIDs)+len(p.ScopeOrderIDs) == 0 {
 		return "Withheld: every buy. Still going: every sell, sized from IBKR's latest holding."
 	}
-	named := "the named instruments"
 	if len(p.ScopeOrderIDs) > 0 {
-		named = "the named instruments and the named orders' instruments"
+		return "Withheld: every buy, and every order on " + orderFreeze + degradedSale(boost, ". ") + "Still going: no other sell."
 	}
-	return "Withheld: every buy, and every order on " + named + degradedSale(boost, ". ") + "Still going: sells of other instruments, sized from IBKR's latest holding."
+	return "Withheld: every buy, and every order on the named instruments" + degradedSale(boost, ". ") + "Still going: sells of other instruments, sized from IBKR's latest holding."
 }
 
 // degradedSale is the exception a Degraded account's frozen instruments

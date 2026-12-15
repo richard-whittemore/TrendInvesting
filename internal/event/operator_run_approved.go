@@ -37,9 +37,11 @@ const OperatorRunApprovedEventType = "operator.run.approved"
 // (IncidentInForce.SaleSettlements), omitted when none; version 6 adds an
 // IRA's momentum state in force (Momentum), the rebalance in progress or
 // none, stated by an IRA approval in place of Boost's latch and omitted by a
-// Boost approval; DecodeRecordedOperatorRunApproved reads each (ADR 0015: a
-// payload's shape is versioned).
-const OperatorRunApprovedSchemaVersion uint32 = 6
+// Boost approval; version 7 adds the orders the incident in force's Degraded
+// scope names (IncidentInForce.ScopeOrderIDs), omitted when none;
+// DecodeRecordedOperatorRunApproved reads each (ADR 0015: a payload's shape
+// is versioned).
+const OperatorRunApprovedSchemaVersion uint32 = 7
 
 // recordHashPattern is a journal record hash as the chain writes it (ADR
 // 0017): "sha256:" and 64 lower-case hex digits.
@@ -229,6 +231,12 @@ type IncidentInForce struct {
 	State               string   `json:"state"`
 	ScopeInstrumentIDs  []string `json:"scope_instrument_ids"`
 	ScopeCashComponents []string `json:"scope_cash_components"`
+	// ScopeOrderIDs are the orders a Degraded state's scope names, strictly
+	// ascending, from schema version 7 and left out when none: "an affected
+	// order freezes its instrument" (ADR 0019, amended 2026-09-24), so a
+	// Degraded state may name orders alone. An approval recorded at an
+	// earlier version could not state them and is read with none.
+	ScopeOrderIDs []string `json:"scope_order_ids,omitempty"`
 	// SaleAttempted is required: whether the incident's sale was attempted,
 	// sent or withheld (an unreadable broker value or an unknown working
 	// sell is an attempt; nothing to sell is not).
@@ -296,7 +304,7 @@ func (p OperatorRunApprovedPayload) Validate() error {
 		case p.IncidentID:
 			errs = append(errs, fmt.Errorf("incident %q cannot be both the one the approval clears and the one in force", in.IncidentID))
 		}
-		scoped := len(in.ScopeInstrumentIDs)+len(in.ScopeCashComponents) > 0
+		scoped := len(in.ScopeInstrumentIDs)+len(in.ScopeCashComponents)+len(in.ScopeOrderIDs) > 0
 		switch in.State {
 		case EngineStateHalted:
 			if scoped {
@@ -304,13 +312,14 @@ func (p OperatorRunApprovedPayload) Validate() error {
 			}
 		case EngineStateDegraded:
 			if !scoped {
-				errs = append(errs, errors.New("incident in force: a degraded state names its scope instruments or cash components: scope is never inferred from absence"))
+				errs = append(errs, errors.New("incident in force: a degraded state names its scope instruments, orders or cash components: scope is never inferred from absence"))
 			}
 		default:
 			errs = append(errs, fmt.Errorf("incident in force: state %q is not %q or %q; the state in force is stated, never assumed (ADR 0019, amended 2026-09-24)", in.State, EngineStateDegraded, EngineStateHalted))
 		}
 		errs = append(errs, ascendingIDs("incident in force: scope instrument id", in.ScopeInstrumentIDs)...)
 		errs = append(errs, ascendingIDs("incident in force: scope cash component", in.ScopeCashComponents)...)
+		errs = append(errs, ascendingIDs("incident in force: scope order id", in.ScopeOrderIDs)...)
 		switch {
 		case in.SaleAttempted == nil:
 			errs = append(errs, errors.New("incident in force: sale attempted is required (ADR 0019, amended 2026-10-15: one attempt per incident)"))
@@ -401,7 +410,8 @@ func (p OperatorRunApprovedPayload) firstRunErrors() []error {
 // DecodeRecordedOperatorRunApproved); version 3 adds a starting book (ADR
 // 0027, amended 2026-10-18), version 4 an incident's retired sale attempts,
 // version 5 its settlements of never-sent sales, and version 6 an IRA's
-// momentum state (ADR 0027, note of 2026-10-28), each refused under an
+// momentum state (ADR 0027, note of 2026-10-28), and version 7 an
+// incident's order scope (ADR 0019, amended 2026-09-24), each refused under an
 // earlier version; any other version is refused.
 func (p OperatorRunApprovedPayload) ValidateSchema(version uint32) error {
 	if version < 1 || version > OperatorRunApprovedSchemaVersion {
@@ -419,19 +429,30 @@ func (p OperatorRunApprovedPayload) ValidateSchema(version uint32) error {
 		return fmt.Errorf("a schema version %d approval cannot state incident_in_force.sale_settlements; version %d states them", version, settlementsVersion)
 	case version < momentumVersion && p.Momentum != nil:
 		return fmt.Errorf("a schema version %d approval cannot state a %s state; version %d states it", version, momentumKey, momentumVersion)
+	case version < orderScopeVersion && in != nil && len(in.ScopeOrderIDs) > 0:
+		return fmt.Errorf("a schema version %d approval cannot state incident_in_force.scope_order_ids; version %d states them", version, orderScopeVersion)
 	}
 	return p.Validate()
 }
 
-// startingBookVersion, retiredAttemptsVersion and settlementsVersion are
-// the approval schema versions that add the starting book, an incident's
-// retired sale attempts and its settlements of never-sent sales.
+// startingBookVersion, retiredAttemptsVersion, settlementsVersion,
+// momentumVersion and orderScopeVersion are the approval schema versions
+// that add the starting book, an incident's retired sale attempts, its
+// settlements of never-sent sales, an IRA's momentum state and an incident's
+// order scope.
 const (
 	startingBookVersion    uint32 = 3
 	retiredAttemptsVersion uint32 = 4
 	settlementsVersion     uint32 = 5
 	momentumVersion        uint32 = 6
+	orderScopeVersion             = OperatorRunApprovedOrderScopeVersion
 )
+
+// OperatorRunApprovedOrderScopeVersion is the first approval schema version
+// whose incident in force states the orders its Degraded scope names
+// (IncidentInForce.ScopeOrderIDs); an approval recorded earlier could not,
+// so its orders are unknown (ADR 0015; ADR 0019, amended 2026-09-24).
+const OperatorRunApprovedOrderScopeVersion uint32 = 7
 
 // momentumKey is an IRA approval's momentum state, a key from schema
 // version 6, left out of a Boost approval; rebalanceKey is the key it must
@@ -511,12 +532,13 @@ func DecodeOperatorRunApproved(raw []byte) (OperatorRunApprovedPayload, error) {
 // DecodeRecordedOperatorRunApproved decodes and validates an approval
 // recorded at schemaVersion, as DecodeOperatorRunApproved does: version 1
 // could not state an incident's cash scope, so it is read with none and may
-// not name one; versions 2 to 6 must state it; versions 3 to 6 must also
+// not name one; versions 2 to 7 must state it; versions 3 to 7 must also
 // state the starting_book key, null when the approval states no book, and a
 // book it states must state its positions, total_cash and currency, none
-// null, while versions 1 and 2 may not state the key; versions 4 to 6 may
-// state an incident's sale_retired_attempts, versions 5 and 6 its
-// sale_settlements, each of which may be left out as none; only version 6
+// null, while versions 1 and 2 may not state the key; versions 4 to 7 may
+// state an incident's sale_retired_attempts, versions 5 to 7 its
+// sale_settlements and version 7 its scope_order_ids, each of which may be
+// left out as none; only versions 6 and 7
 // may state the momentum key, an IRA approval's, which must state its
 // rebalance_in_progress, null when none, and every key of a rebalance it
 // states (checkMomentumKeys; ValidateSchema); any other version is refused

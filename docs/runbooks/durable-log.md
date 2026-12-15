@@ -166,14 +166,17 @@ The engine reads its settings from
    unless the new run continues an incident; then it is
    `{"incident_id": "<id>", "state": "degraded"|"halted",
    "scope_instrument_ids": ["SPY"], "scope_cash_components": ["total-cash"],
+   "scope_order_ids": ["<id>", "... left out when none"],
    "sale_attempted": true|false,
    "sale_client_order_id": "<id, only if the sale was sent>",
    "sale_retired_attempts": <n, left out when none>}`: the state
    and scope the incident holds the account in (degraded names its
-   instruments and its cash components, each in ascending order, at least
-   one of either: `["total-cash"]` when a reconciliation found unexplained
-   cash, which refuses every buy, else `[]`; halted names none: `[]` for
-   both), from the last
+   instruments, its cash components and its orders, each in ascending order,
+   at least one of them: `["total-cash"]` when a reconciliation found unexplained
+   cash, which refuses every buy, else `[]`; an order freezes its instrument,
+   and since the approval does not say which, a scope naming any order
+   freezes every instrument; halted names none: `[]` for
+   both, no orders), from the last
    `strategy.engine.state` records in the previous log, or, if it recorded
    none since its start, the `incident_in_force` its own approval carried
    (a continued incident records no new state); the new run starts

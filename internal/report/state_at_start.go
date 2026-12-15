@@ -63,7 +63,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 			if in := p.IncidentInForce; in != nil {
 				headline = stateName(in.State)
 				line := fmt.Sprintf("The engine is %s, carried in force by the run's approval (incident %s)%s.",
-					stateName(in.State), in.IncidentID, scopeOf(in.ScopeInstrumentIDs, nil, in.ScopeCashComponents))
+					stateName(in.State), in.IncidentID, scopeOf(in.ScopeInstrumentIDs, in.ScopeOrderIDs, in.ScopeCashComponents))
 				state = []string{line, line}
 			}
 		case event.EngineStateEventType:

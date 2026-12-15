@@ -240,7 +240,7 @@ func TestAnIRASellIsNeverCheckedAgainstAStaleSnapshot(t *testing.T) {
 // sale's tag is in force, whatever its state (ADR 0019).
 func TestAnIRAGateNamesNoSaleTag(t *testing.T) {
 	g := iraGate(t, 0)
-	if err := g.RestoreIncidentState("incident-1", event.EngineStateHalted, nil, nil); err != nil {
+	if err := g.RestoreIncidentState("incident-1", event.EngineStateHalted, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if tag := g.SaleTag(event.SaleTriggerMarginUrgent, "SPY"); tag != "" {
