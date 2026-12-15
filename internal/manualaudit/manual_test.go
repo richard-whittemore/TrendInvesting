@@ -243,7 +243,7 @@ func hasReasonPrefix(name string) bool {
 
 // eventTypeValue is the shape of an event type: lower-case words joined by
 // hyphens, in two or more dot-separated parts ("strategy.order.skipped").
-var eventTypeValue = regexp.MustCompile(`^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+$`)
+var eventTypeValue = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*(\.[a-z0-9]+(-[a-z0-9]+)*)+$`)
 
 // constInt reports whether e is an integer constant: an integer literal, in
 // parentheses, or another constant that is one.
@@ -1131,13 +1131,17 @@ func TestOwnerReasonsFailsOnAConstantItCannotClassify(t *testing.T) {
 		"\tRefusedUnsupportedVersion = \"unsupported_version\"\n" +
 		"\tRefusedBadEventType = \"Not Dotted\"\n" +
 		"\tRefusedTextVersion = \"2\"\n" +
+		"\tRefusedUndottedEventType = \"undotted-\"\n" +
+		"\tRefusedFirstTrailingEventType = \"a-.b\"\n" +
+		"\tRefusedLaterLeadingEventType = \"a.-b\"\n" +
+		"\tRefusedLaterTrailingEventType = \"a.b-\"\n" +
 		"\tWithheldOpaqueEventType = 7\n" +
 		"\tWithheldUnreadableVersion = f()\n" +
 		"\tRefusedAliasVersion = RefusedUpper\n" +
 		")\n"
 	_, problems := reasonsIn(parseSource(t, src))
-	if len(problems) != 10 {
-		t.Errorf("problems %q; want one each for RefusedUpper, RefusedNumber, WithheldA, WithheldB and the six suffixed constants that are neither a schema version nor an event type", problems)
+	if len(problems) != 14 {
+		t.Errorf("problems %q; want one each for RefusedUpper, RefusedNumber, WithheldA, WithheldB and the ten suffixed constants that are neither a schema version nor an event type", problems)
 	}
 	var alias string
 	for _, p := range problems {
