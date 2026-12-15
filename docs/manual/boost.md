@@ -335,15 +335,16 @@ the run carries on by itself.
 
 Now and then the exchange closes on a day its normal rules call a session (a
 national day of mourning, a storm). That is not a session with no SPY bar.
-Once the closure is recorded
+Once the closure is recorded and Massive confirms it has no bars for the day
 ([market data](market-data.md#a-session-the-exchange-cancels)), the engine is
 sent nothing for the day: no decision, no `missing-bars` page and no
 `gap_sessions`. The latch stays as it was, and the next session decides with
 RSI(2) and both averages carried on over the closes received, because they
 count sessions with a close, never calendar days (ADR 0026, point 5).
 
-Until it is recorded, the data job refuses the day as missing and writes no
-file, so Boost decides nothing new. The engine reads no calendar; the data
+Until then the data job writes no file past the day, so Boost decides nothing
+new. If Massive does have bars, the day traded and the job refuses, so a
+closure recorded by mistake cannot drop a real session. The engine reads no calendar; the data
 job's check against the NYSE rules is what notices a missing session.
 
 Only the data job knows of the recorded closure. The adapter goes by the NYSE

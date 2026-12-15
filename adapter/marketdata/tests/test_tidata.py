@@ -830,8 +830,8 @@ class BoostBytesTest(unittest.TestCase):
 
 class BoostRetractionTest(unittest.TestCase):
     """The job on a session the exchange cancelled (docs/manual/market-data.md, "A session the exchange cancels"):
-    with the retraction recorded the day is never asked for and the next file steps over it; without it the day is
-    a gap, and a retraction of a day already written stops the job for a person."""
+    with the retraction recorded and Massive's clean empty answer for the day, the next file steps over it; without
+    either the job writes no file past it, and a retraction of a day already written stops the job for a person."""
 
     CANCELLED = D(2026, 3, 17)   # a Tuesday; the fake vendor serves no bars for it, as for a day with no trading
 
@@ -847,9 +847,13 @@ class BoostRetractionTest(unittest.TestCase):
         encode.record_retraction(str(self.job.data), day, "NYSE closed (synthetic)", recorded_at=at)
 
     def fire(self, day, *extra):
-        status, out, err = self.job.main(after_settle(day), *extra)
-        self.assertEqual(status, 0, err)
+        status, out, self.err = self.job.main(after_settle(day), *extra)
+        self.assertEqual(status, 0, self.err)
         return out.strip()
+
+    def stepped(self):
+        """The stderr lines of the last firing that name a cancelled day stepped over."""
+        return [line for line in self.err.splitlines() if "stepped over" in line]
 
     def refused(self, day, *extra):
         before = self.written()
@@ -882,15 +886,21 @@ class BoostRetractionTest(unittest.TestCase):
         for extra in ((), ("--session", "2026-03-17")):
             self.assertEqual(self.fire(self.CANCELLED, *extra), self.path("2026-03-16"))
             self.assertEqual(self.written(), before)
+            self.assertEqual(len(self.stepped()), 1, self.err)
+            self.assertIn("2026-03-17", self.stepped()[0])
         self.assertEqual(self.fire(D(2026, 3, 18)), self.path("2026-03-18"))
         self.assertEqual(self.closes("2026-03-18"), ["2026-03-18"])
-        self.assertNotIn(self.CANCELLED, self.asked())
+        self.assertEqual(len(self.stepped()), 1, self.err)
+        self.assertEqual(self.asked().count(self.CANCELLED), 3, "asked once by each firing that steps over it")
+        self.assertFalse((self.job.data / "grouped_2026-03-17.json").exists(), "nothing is recorded for the day")
         after = self.written()
         self.assertEqual({k: after[k] for k in before}, before)
         # Every later firing checks the files again over the skipped day.
         self.assertEqual(self.fire(D(2026, 3, 18)), self.path("2026-03-18"))
         self.assertEqual(self.fire(D(2026, 3, 19)), self.path("2026-03-19"))
         self.assertEqual(self.written()["boost-2026-03-18.jsonl"], after["boost-2026-03-18.jsonl"])
+        self.assertEqual(self.asked().count(self.CANCELLED), 3, "not asked again once a file is written past it")
+        self.assertEqual(self.stepped(), [])
 
     def test_a_catch_up_over_the_cancelled_day_skips_it(self):
         self.warm()
@@ -898,7 +908,8 @@ class BoostRetractionTest(unittest.TestCase):
         self.fire(D(2026, 3, 18))
         self.assertEqual(self.closes("2026-03-18"), ["2026-03-16", "2026-03-18"])
         self.assertEqual([e["sequence"] for e in self.job.envelopes("2026-03-18")], [1, 2, 3, 4])
-        self.assertNotIn(self.CANCELLED, self.asked())
+        self.assertEqual(self.asked().count(self.CANCELLED), 1)
+        self.assertEqual(self.job.made, 2, "one client a firing, so its pacing covers the question too")
 
     def test_the_file_before_the_cancelled_day_is_written_late_under_its_own_name(self):
         self.warm()
@@ -921,7 +932,7 @@ class BoostRetractionTest(unittest.TestCase):
         self.warm()
         self.assertEqual(len(self.closes(WARM)), 9)
         self.assertNotIn(str(cancelled), self.closes(WARM))
-        self.assertNotIn(cancelled, self.asked())
+        self.assertEqual(self.asked().count(cancelled), 1)
         self.assertNotIn(D(2026, 2, 27), self.asked(), "the cancelled day is not made up from before the warm-up")
         with tempfile.TemporaryDirectory() as root:
             self.job = Job(root, trend_days=10)   # ten sessions by the rules, nine real ones
@@ -959,6 +970,87 @@ class BoostRetractionTest(unittest.TestCase):
         err = self.refused(D(2026, 3, 16))
         self.assertIn("2026-03-10 is retracted, but its grouped bars are recorded", err)
         self.assertIn("a person", err)
+
+    def test_a_retraction_of_a_day_that_traded_is_refused_and_no_file_is_written(self):
+        # A mistyped date: Massive has the day's bars, so the retraction is wrong. Skipping a real session would
+        # lose its close for the life of the run.
+        self.warm()
+        self.fire(D(2026, 3, 16))
+        self.job.client.empty = set()
+        self.retract(self.CANCELLED, at="2026-03-16T12:00:00Z")
+        for day in (self.CANCELLED, D(2026, 3, 18)):
+            err = self.refused(day)
+            self.assertIn("2026-03-17 is retracted, but Massive has bars for it", err)
+            self.assertIn("a person", err)
+            self.assertNotIn("stepped over", err)
+        self.assertFalse((self.job.data / "grouped_2026-03-17.json").exists())
+
+    def test_a_warm_up_over_a_retracted_day_that_traded_is_refused(self):
+        self.job.data.mkdir()
+        self.retract(D(2026, 3, 5))
+        self.assertIn("2026-03-05 is retracted, but Massive has bars for it",
+                      self.refused(WARM, "--backfill-from", BASE.isoformat()))
+
+    def test_only_a_clean_empty_answer_confirms_the_cancelled_day(self):
+        self.warm()
+        self.fire(D(2026, 3, 16))
+        self.retract(self.CANCELLED)
+        normal = self.job.client.grouped
+        for answer in ({}, None, [], {"status": "OK"}, {"status": "DELAYED", "resultsCount": 0}, {"resultsCount": 0},
+                       {"status": "OK", "resultsCount": 3}, {"status": "OK", "resultsCount": False},
+                       {"status": "OK", "resultsCount": 0, "results": "none"},
+                       {"status": "OK", "resultsCount": 0, "results": {}}):
+            with mock.patch.object(self.job.client, "grouped",
+                                   lambda day, a=answer: a if day == self.CANCELLED else normal(day)):
+                for day in (self.CANCELLED, D(2026, 3, 18)):
+                    with self.subTest(answer=answer, day=day):
+                        err = self.refused(day)
+                        self.assertIn("2026-03-17", err)
+                        self.assertIn("does not confirm", err)
+        with mock.patch.object(self.job.client, "grouped",
+                               lambda day: {"status": "OK", "resultsCount": 0, "results": []}
+                               if day == self.CANCELLED else normal(day)):
+            self.assertEqual(self.fire(D(2026, 3, 18)), self.path("2026-03-18"))
+
+    def test_an_error_for_the_cancelled_day_is_no_confirmation(self):
+        self.warm()
+        self.fire(D(2026, 3, 16))
+        self.retract(self.CANCELLED)
+        for status in (None, 429, 500):   # None: no HTTP answer at all, a network error
+            self.job.client = Forbidden([self.CANCELLED], status=status)
+            for day in (self.CANCELLED, D(2026, 3, 18)):
+                with self.subTest(status=status, day=day):
+                    self.assertIn("2026-03-17", self.refused(day))
+        # The free plan's 403: a later session's firing is refused, the day's own waits for the last morning firing.
+        self.job.client = Forbidden([self.CANCELLED])
+        self.assertIn("HTTP 403", self.refused(D(2026, 3, 18)))
+        before = self.written()
+        status, out, err = self.job.main(morning(D(2026, 3, 18), 6))
+        self.assertEqual((status, out), (0, ""), err)
+        self.assertIn("session 2026-03-17 is not available yet", err)
+        self.assertNotIn("stepped over", err)
+        self.assertEqual(self.written(), before)
+        status, out, err = self.job.main(morning(D(2026, 3, 18), 8))
+        self.assertEqual((status, out), (1, ""), err)
+        self.assertIn("Massive still refuses session 2026-03-17", err)
+        self.assertEqual(self.written(), before)
+
+    def test_a_403_for_the_last_real_session_before_a_cancelled_day_is_that_sessions_wait_then_refusal(self):
+        # 03-17 is cancelled and 03-16's file is still missing. On the morning of 03-17 the plan may not serve
+        # 03-16 yet: a wait. By the morning after the cancelled day it should: the refusal says the plan does not
+        # serve the latest real session, as for any latest session, not a bare HTTP error.
+        self.warm()
+        self.retract(self.CANCELLED, at="2026-03-16T12:00:00Z")
+        self.job.client = Forbidden([D(2026, 3, 16)])
+        self.job.client.empty = {self.CANCELLED}
+        before = self.written()
+        status, out, err = self.job.main(morning(self.CANCELLED, 6))
+        self.assertEqual((status, out), (0, ""), err)
+        self.assertIn("session 2026-03-16 is not available yet", err)
+        status, out, err = self.job.main(morning(D(2026, 3, 18), 6))
+        self.assertEqual((status, out), (1, ""), err)
+        self.assertIn("Massive still refuses session 2026-03-16", err)
+        self.assertEqual(self.written(), before)
 
     def test_bars_recorded_on_the_cancelled_latest_day_refuse_the_firing(self):
         self.warm()

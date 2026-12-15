@@ -60,7 +60,7 @@ def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, set
     """Records the grouped bars of the last ``sessions`` sessions on or before
     ``asof``, skipping any day already on disk. A ``retracted`` day (one the
     exchange cancelled, encode.load_retractions) is no session: it is neither
-    asked for nor counted. Returns counts."""
+    fetched nor counted. Returns counts."""
     max_weekdays = max_weekdays if max_weekdays is not None else int(sessions * 1.5) + 10
     have = fetched = 0
     for n, day in enumerate(_weekdays_back(asof)):
