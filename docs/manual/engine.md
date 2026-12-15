@@ -23,9 +23,12 @@ the close, and a run's first reading that is not the book it is compared
 with halts the account instead ([reconciliation](reconciliation.md)).
 `make demo-boost-dry-run` shows a full run with an invented account.
 
-One engine runs per account. Today only the Boost account (the joint margin
-account) has a configuration, and it runs in **dry-run**: the engine decides
-and records everything, and marks every order "do not send".
+One engine runs per account. Today the Boost account (the joint margin
+account) and the Traditional IRA each have a configuration and run in
+**paper** on the server: the engine decides and records everything, and the
+adapter sends each order to IBKR's paper account (since 2026-11-20 for Boost
+and 2026-11-30 for the IRA; [paper trading](paper-trading.md)). The Roth IRA
+has no configuration. In **dry-run**, which the demo uses, the engine marks every order "do not send".
 
 ## What it does, step by step
 
@@ -175,7 +178,7 @@ before every start in `/var/lib/trend-investing/engines/<instance>/run.env`
 (the example is `deploy/etc/engines/run.env.example`; the steps are in
 `docs/runbooks/durable-log.md`, "Restarting an engine"). The unit is skipped
 until the stamped binary, the account's `.env` and its `.config` are
-installed, so the two IRA engines, which have no configuration, never start.
+installed, so the Roth IRA's engine, which has no configuration, never starts.
 
 systemd never restarts it by itself (`Restart=no`); restarting is your step
 ([restart](restart.md)). The engines are not started at boot, and the
@@ -310,7 +313,7 @@ it sells again, sized from the 14 shares held.
   `TestAnInstanceLockTheFilesystemCannotTakeRefusesTheStartAndLeavesNoLog`.
 - The synthetic report: ADR 0026, point 3, "Mode" (amended 2026-10-17);
   introduced for momentum in target-weight rules version 1.11.0 and for
-  Boost in 1.22.0 (ADR 0016; the rules are at 1.25.0 now: 1.23.0 also reads a retired order, [order lifecycle](order-lifecycle.md), 1.24.0 keeps a sale back to 98% IBKR has named across a restart, and 1.25.0 keeps one that had ended, so a late fill of it is read, [states and the kill switch](states-and-kill-switch.md)), so a dry-run
+  Boost in 1.22.0 (ADR 0016; the rules have moved on since (the current version is in the README's [versions table](README.md#built-today-and-not-built-yet)); the changes up to 1.25.0 were: 1.23.0 also reads a retired order, [order lifecycle](order-lifecycle.md), 1.24.0 keeps a sale back to 98% IBKR has named across a restart, and 1.25.0 keeps one that had ended, so a late fill of it is read, [states and the kill switch](states-and-kill-switch.md)), so a dry-run
   journal written under an earlier rules version does not replay.
 - Tests of the withheld sessions, in `internal/targetweight`:
   `TestAMissingBarIsSkippedAndBoostDecidesAcrossTheGap`,
@@ -347,11 +350,10 @@ it sells again, sized from the 14 shares held.
 
 ## Not built yet
 
-- A paper run against IBKR's paper servers: the account snapshot as of the
-  close, the recorded mark, the adapter's main loop, its link to the
-  engine's socket, the real IBKR client, the paper sending switch and the
-  delivery of the data job's stream are built and rehearsed against a
-  stand-in gateway ([IBKR adapter](ibkr-adapter.md)).
+- A paper run against IBKR's paper servers is built and running: Boost's
+  first paper order filled on 2026-11-30 and the Traditional IRA's first
+  month-end rebalance on 2026-12-01 ([paper trading](paper-trading.md);
+  [IBKR adapter](ibkr-adapter.md)).
 - The reconciliations ADR 0019 also asks for after every fill, before every
   order and on a timer; a comparison of open orders; and the joint
   account's cash. The engine's reconciliation does not compare it, because

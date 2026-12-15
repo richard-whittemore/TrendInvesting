@@ -295,8 +295,8 @@ Order of starting, each on the server, each an explicit step of yours:
    `TWS_READONLY_API=no`, then `sudo systemctl restart ti-gateway` and
    approve the phone prompt if it comes; wait until the check in A4 shows
    port 4002 listening again. On the Mac: untick Read-Only API in
-   Gateway's API settings. From here until you turn it back on (C), the
-   Gateway accepts orders from the adapter.
+   Gateway's API settings. From here on the Gateway accepts orders
+   from the adapter; it stays off while paper runs (C).
 4. **Approve the account's first run with its starting book.** In IBKR
    (Client Portal or TWS), read the paper account's holdings, share for
    share, and its total cash (`TotalCashValue` in USD, cash including
@@ -502,9 +502,13 @@ first paper order is done. Leave the Read-Only API off while paper trading
 runs (owner decision of 2026-11-24): turning it back on would refuse every
 later paper order. Turn it back on only if you stop paper sending for good: on
 the server set `TWS_READONLY_API=yes` in `ibkr-login-joint.env` and `sudo
-systemctl restart ti-gateway`; on the Mac tick Read-Only API in Gateway's
-settings. While it stays off, the IBC `reject` setting and the Tailscale
-rules from B4 are the guards. Record the
+systemctl restart ti-gateway`, and the same in `ibkr-login-trad-ira.env` with
+`sudo systemctl restart ti-gateway@trad-ira` for the Traditional IRA's Gateway,
+which also sends paper orders; on the Mac tick Read-Only API in Gateway's
+settings. While it stays off, the guards are IBC's `reject` setting, the
+server's `ti_gateway_guard` nftables table, the Tailscale rules from B4, and,
+against a stray start, the adapter's `paper_sending_enabled` switch and the
+paper-account checks (`docs/manual/paper-trading.md`, "What sends"). Record the
 result: which machine, which Gateway and API builds, the date, and what you
 saw. Phase 4 continues from here with the
 daily checks (plan section 9).

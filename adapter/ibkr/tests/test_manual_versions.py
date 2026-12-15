@@ -1,9 +1,11 @@
 """The manual's "Current versions" table states what the code runs (docs/manual/README.md; AGENTS.md rule 8).
 
-Each row is read from docs/manual/README.md and compared with the constant that
-defines it: the Go schema versions, the adapter's configuration schema, the pins
-in deploy/versions.env and .go-version. A version bumped without the table
-fails here, so the table cannot drift.
+Each row's version value is read from docs/manual/README.md and compared with
+the constant that defines it: the Go schema versions, the adapter's
+configuration schema, the pins in deploy/versions.env and .go-version. A
+version bumped without the table fails here. A row with no check, or a label
+that repeats, also fails. The words around a version (the history in a label,
+a parenthetical) are not compared.
 """
 import re
 import unittest
@@ -12,20 +14,36 @@ from pathlib import Path
 repo = Path(__file__).resolve().parents[3]
 
 
-def go_const(path, name):
-    """The value of Go constant name in path (a quoted string or an unsigned integer)."""
-    text = (repo / path).read_text()
-    m = re.search(r"^\s*(?:const\s+)?" + re.escape(name) + r"\s+(?:uint32\s+)?=\s+\"?([0-9][0-9.]*)\"?", text, re.M)
+def parse_go_const(text, name):
+    """The value of Go constant name in text: a quoted string or an unsigned integer, then at most a comment."""
+    m = re.search(r"^\s*(?:const\s+)?" + re.escape(name) + r"\s+(?:uint32\s+)?=\s+\"?([0-9][0-9.]*)\"?\s*(?://.*)?$", text, re.M)
     if not m:
-        raise AssertionError("{} not found in {}".format(name, path))
+        raise AssertionError("{} not found as a plain version value".format(name))
+    return m.group(1)
+
+
+def go_const(path, name):
+    return parse_go_const((repo / path).read_text(), name)
+
+
+def marks_version(cell):
+    """The whole number after "marks: " in a versions cell."""
+    m = re.search(r"marks: (\d+)\b", cell)
+    if not m:
+        raise AssertionError("no 'marks: N' in {!r}".format(cell))
+    return m.group(1)
+
+
+def parse_py_const(text, name):
+    """The value of Python constant name in text: an unsigned integer, then at most a comment."""
+    m = re.search(r"^" + re.escape(name) + r"\s*=\s*(\d+)\s*(?:#.*)?$", text, re.M)
+    if not m:
+        raise AssertionError("{} not found as a plain version value".format(name))
     return m.group(1)
 
 
 def py_const(path, name):
-    m = re.search(r"^" + re.escape(name) + r"\s*=\s*(\d+)", (repo / path).read_text(), re.M)
-    if not m:
-        raise AssertionError("{} not found in {}".format(name, path))
-    return m.group(1)
+    return parse_py_const((repo / path).read_text(), name)
 
 
 def pin(name):
@@ -35,9 +53,8 @@ def pin(name):
     return m.group(1)
 
 
-def table():
-    """The versions table's rows: first cell to second cell."""
-    text = (repo / "docs/manual/README.md").read_text()
+def parse_table(text):
+    """The versions table's rows in text: first cell to last cell. A repeated first cell is an error."""
     start = text.index("**Current versions**")
     rows = {}
     for line in text[start:].splitlines()[1:]:
@@ -45,8 +62,26 @@ def table():
             break
         if line.startswith("|") and not line.startswith("| ---") and not line.startswith("| What"):
             cells = [c.strip() for c in line.strip().strip("|").split(" | ")]
+            if cells[0] in rows:
+                raise AssertionError("versions row repeated: {!r}".format(cells[0]))
             rows[cells[0]] = cells[-1]
     return rows
+
+
+def table():
+    return parse_table((repo / "docs/manual/README.md").read_text())
+
+
+# The first words of every row the tests below compare; a row matching none is unchecked.
+CHECKED_ROWS = (
+    "Target-weight rules", "IBKR broker snapshot", "Account snapshot",
+    "Target-weight configuration schema", "Decision record", "Fresh-run approval",
+    "Cash movement", "IB Gateway", "IBKR TWS API", "IBC", "Go",
+)
+
+
+def unchecked_rows(rows):
+    return [k for k in rows if not any(k.startswith(p) for p in CHECKED_ROWS)]
 
 
 def row(rows, prefix):
@@ -71,7 +106,7 @@ class ManualVersionsTable(unittest.TestCase):
         cell = row(self.rows, "IBKR broker snapshot")
         self.assertEqual(go_const("internal/event/target_weight_safety.go", "BrokerSnapshotReadAtVersion"), cell.split()[0])
         self.assertEqual(go_const("internal/event/target_weight_inputs.go", "MarkRecordedEvidenceVersion"), cell.split()[0])
-        self.assertIn("marks: " + go_const("internal/event/target_weight_inputs.go", "MarkRecordedContractVersion"), cell)
+        self.assertEqual(go_const("internal/event/target_weight_inputs.go", "MarkRecordedContractVersion"), marks_version(cell))
 
     def test_account_snapshot(self):
         cell = row(self.rows, "Account snapshot")
@@ -96,11 +131,55 @@ class ManualVersionsTable(unittest.TestCase):
         self.assertEqual(go_const("internal/event/cash_movement.go", "CashMovementTransferVersion"),
                          row(self.rows, "Cash movement"))
 
+    def test_every_row_has_a_check(self):
+        self.assertEqual([], unchecked_rows(self.rows))
+
     def test_pins(self):
         self.assertEqual(pin("GATEWAY_BUILD"), row(self.rows, "IB Gateway"))
         self.assertEqual(pin("TWSAPI_VERSION"), row(self.rows, "IBKR TWS API"))
         self.assertEqual(pin("IBC_VERSION"), row(self.rows, "IBC"))
         self.assertEqual((repo / ".go-version").read_text().strip(), row(self.rows, "Go"))
+
+
+class ParserEdges(unittest.TestCase):
+    """The readers fail closed on a value that only starts like the constant's."""
+
+    def test_go_const_rejects_a_value_with_a_suffix(self):
+        with self.assertRaises(AssertionError):
+            parse_go_const('const RulesVersion = "1.35.0-rc1"\n', "RulesVersion")
+
+    def test_go_const_rejects_an_expression(self):
+        with self.assertRaises(AssertionError):
+            parse_go_const("const X uint32 = 6 + 4\n", "X")
+
+    def test_go_const_accepts_a_trailing_comment(self):
+        self.assertEqual("10", parse_go_const("const X uint32 = 10 // was 9\n", "X"))
+
+    def test_go_const_accepts_a_quoted_string(self):
+        self.assertEqual("1.35.0", parse_go_const('\tRulesVersion = "1.35.0"\n', "RulesVersion"))
+
+    def test_py_const_rejects_an_expression(self):
+        with self.assertRaises(AssertionError):
+            parse_py_const("SCHEMA_VERSION = 7 + 1\n", "SCHEMA_VERSION")
+
+    def test_py_const_accepts_a_trailing_comment(self):
+        self.assertEqual("7", parse_py_const("SCHEMA_VERSION = 7  # was 6\n", "SCHEMA_VERSION"))
+
+    def test_marks_version_is_the_whole_number(self):
+        self.assertEqual("3", marks_version("2 (an IRA's marks: 3, with their IBKR contract)"))
+        self.assertEqual("30", marks_version("2 (an IRA's marks: 30, with their IBKR contract)"))
+
+    def test_marks_version_missing_is_an_error(self):
+        with self.assertRaises(AssertionError):
+            marks_version("2")
+
+    def test_duplicate_first_cell_is_an_error(self):
+        text = "**Current versions**\n\n| What | Version |\n| --- | --- |\n| Go | 1 |\n| Go | 2 |\n"
+        with self.assertRaises(AssertionError):
+            parse_table(text)
+
+    def test_row_without_a_check_is_named(self):
+        self.assertEqual(["Brand new schema"], unchecked_rows({"Go": "1", "Brand new schema": "1"}))
 
 
 if __name__ == "__main__":
