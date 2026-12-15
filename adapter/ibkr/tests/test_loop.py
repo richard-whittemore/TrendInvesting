@@ -31,6 +31,7 @@ from types import SimpleNamespace
 
 from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
+from thread_guard import fail_on_thread_exceptions
 from connection import AccountNotManaged
 from engine_client import EngineRejected
 from relay import EngineUnavailable
@@ -267,6 +268,7 @@ class PositionsWithheld(FakeTWS):
 
 class LoopTests(unittest.TestCase):
     def setUp(self):
+        fail_on_thread_exceptions(self)
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.pending = str(Path(self.dir.name) / "pending.json")
