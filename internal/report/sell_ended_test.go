@@ -512,9 +512,11 @@ func (r *logRun) momentumDecision(id string, m int, outcome string) {
 // TestAnEndedSellIsCurrentOnlyUntilTheNextDecidedRebalance: the page and the
 // dashboard card for a sell that ended unsold say "the next month-end decides
 // afresh from IBKR's holdings" (docs/manual/alerts-and-dashboard.md, the
-// sell-ended row), so once a later month-end decision of the account is
-// recorded the ended sell is history: it is listed no more, and a reporter
-// that lost its state does not page it again. A withheld decision decides
+// sell-ended row), so once a later decided month-end rebalance of the same
+// account is recorded the ended sell is history: the dashboard lists it no
+// more. Its page is still returned, marked history, so a reporter that has
+// not yet delivered it pages it once (ADR 0026, amendment of 2026-12-05, "a
+// Momentum sell that ends unfilled pages once"). A withheld decision decides
 // nothing, so the ended sell stays current through it; its own rebalance's
 // decision, recorded before it, does not end it.
 func TestAnEndedSellIsCurrentOnlyUntilTheNextDecidedRebalance(t *testing.T) {
@@ -524,16 +526,17 @@ func TestAnEndedSellIsCurrentOnlyUntilTheNextDecidedRebalance(t *testing.T) {
 	run.session(0)
 	run.release(0, sell)
 	run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
-	if got := sellEnded(t, run); len(got) != 1 {
-		t.Fatalf("pages = %+v, want the ended sell", got)
+	if got := sellEnded(t, run); len(got) != 1 || got[0].History {
+		t.Fatalf("pages = %+v, want the ended sell, current", got)
 	}
 	run.momentumDecision("targets:withheld", 2, event.TargetsOutcomeWithheld)
-	if got := sellEnded(t, run); len(got) != 1 {
+	if got := sellEnded(t, run); len(got) != 1 || got[0].History {
 		t.Fatalf("after a withheld decision pages = %+v, want the ended sell still current", got)
 	}
 	run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
-	if got := sellEnded(t, run); len(got) != 0 {
-		t.Fatalf("after the next decided rebalance pages = %+v, want none: the ended sell is history", got)
+	got := sellEnded(t, run)
+	if len(got) != 1 || !got[0].History || got[0].Key != "sell-ended:tw-sell-a@"+sell.AccountID {
+		t.Fatalf("after the next decided rebalance pages = %+v, want the ended sell marked history", got)
 	}
 
 	// The next rebalance's own ended sell is current, and only it.
@@ -541,8 +544,153 @@ func TestAnEndedSellIsCurrentOnlyUntilTheNextDecidedRebalance(t *testing.T) {
 	next.Tag = "targets:next"
 	run.release(3, next)
 	run.sellRetire(day(4), next)
+	got = sellEnded(t, run)
+	if len(got) != 2 || !got[0].History || got[1].History || got[1].Key != "sell-ended:tw-sell-b@"+next.AccountID {
+		t.Fatalf("pages = %+v, want the first sell history and only the next rebalance's ended sell current", got)
+	}
+}
+
+// TestAnEndedSellStaysCurrentThroughWhatDecidesNothingAfresh: only a later
+// decided month-end rebalance of the same account, under a rebalance ID other
+// than the sell's own, makes an ended sell history; anything else may leave
+// the shares still held, so the sell stays current (fail closed). The
+// owner's clearance supersedes nothing (docs/manual/alerts-and-dashboard.md,
+// the sell-ended row), nor does the sell's own decision recorded again, a
+// decided record of another account or of another strategy, or one the
+// reporter cannot read.
+func TestAnEndedSellStaysCurrentThroughWhatDecidesNothingAfresh(t *testing.T) {
+	cases := map[string]func(r *logRun, o event.OrderReleasedPayload){
+		// Accepted: a second sell of the rebalance is still working, and the
+		// clearance names exactly it (event.OrderReports.Clear).
+		"clearance": func(r *logRun, o event.OrderReleasedPayload) {
+			working := iraSell("tw-sell-b")
+			working.InstrumentID = "BBB"
+			r.release(0, working)
+			r.add(journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "clear", day(2),
+				event.RebalanceClearedPayload{AccountID: o.AccountID, AsOf: day(2), DecisionID: o.Tag, ClientOrderIDs: []string{working.ClientOrderID},
+					Operator: "owner", Detail: "sold by hand"})
+			if got := sellEnded(r.t, r); len(got) != 1 || !got[0].History && !strings.Contains(got[0].Body, "The owner's clearance ended the rebalance's remaining sells") {
+				r.t.Fatalf("pages = %+v, want the clearance accepted", got)
+			}
+		},
+		"own decision recorded again": func(r *logRun, o event.OrderReleasedPayload) {
+			r.momentumDecision(o.Tag, 1, event.TargetsOutcomeDecided)
+		},
+		"another account": func(r *logRun, o event.OrderReleasedPayload) {
+			p := iraDecision(3)
+			p.AccountID = "other-account"
+			r.add(journal.KindDecision, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, "targets:other", monthEnd(3), p)
+		},
+		"another strategy": func(r *logRun, o event.OrderReleasedPayload) {
+			p := event.TargetsDecidedPayload{AccountID: o.AccountID, StrategyID: event.TargetWeightStrategyBoost, DecisionTime: monthEnd(3), SessionPeriodEnd: monthEnd(3),
+				Outcome: event.TargetsOutcomeDecided, Targets: []event.TargetWeight{{InstrumentID: "SPY", Weight: 0.98}},
+				Boost: event.BoostFigures{InstrumentID: "SPY", Close: 100}}
+			if err := p.Validate(); err != nil {
+				r.t.Fatalf("the Boost decision must be readable, so only its strategy keeps the sell current: %v", err)
+			}
+			r.add(journal.KindDecision, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, "targets:boost", monthEnd(3), p)
+		},
+		"unknown schema version": func(r *logRun, o event.OrderReleasedPayload) {
+			r.add(journal.KindDecision, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion+99, "targets:future", monthEnd(3), iraDecision(3))
+		},
+	}
+	for name, after := range cases {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			run.momentumDecision(sell.Tag, 1, event.TargetsOutcomeDecided)
+			run.session(0)
+			run.release(0, sell)
+			run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+			after(run, sell)
+			if got := sellEnded(t, run); len(got) != 1 || got[0].History {
+				t.Fatalf("pages = %+v, want the ended sell still current", got)
+			}
+		})
+	}
+}
+
+// TestEverySellOfARebalanceThatEndedBecomesHistoryTogether: with several
+// sells of one rebalance ended unsold, each pages once and each stays current
+// until the account's next decided rebalance, which makes them all history.
+func TestEverySellOfARebalanceThatEndedBecomesHistoryTogether(t *testing.T) {
+	run := &logRun{t: t}
+	a, b := iraSell("tw-sell-a"), iraSell("tw-sell-b")
+	b.InstrumentID = "BBB"
+	run.momentumDecision(a.Tag, 1, event.TargetsOutcomeDecided)
+	run.session(0)
+	run.release(0, a)
+	run.release(0, b)
+	run.sellCancel(day(1).Add(-2*time.Hour), a, event.OrderLifecycleStatusCanceled)
+	run.sellRetire(day(1).Add(-time.Hour), b)
 	got := sellEnded(t, run)
-	if len(got) != 1 || got[0].Key != "sell-ended:tw-sell-b@"+next.AccountID {
-		t.Fatalf("pages = %+v, want only the next rebalance's ended sell", got)
+	if len(got) != 2 || got[0].History || got[1].History {
+		t.Fatalf("pages = %+v, want both ended sells current", got)
+	}
+	run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+	got = sellEnded(t, run)
+	if len(got) != 2 || !got[0].History || !got[1].History {
+		t.Fatalf("after the next decided rebalance pages = %+v, want both marked history", got)
+	}
+}
+
+// TestAHistoryPageSaysALaterRebalanceWasDecided: a page first delivered
+// after the account's next decided rebalance does not state as current that
+// the shares are held or that the next month-end is still to decide: it says
+// a later rebalance has since been decided and that the share count is as of
+// the sell's end (docs/manual/alerts-and-dashboard.md, the sell-ended rows).
+// Its key, urgency and kind are the current page's, so it stays one page per
+// order (ADR 0026, amendment of 2026-12-05, "a Momentum sell that ends
+// unfilled pages once").
+func TestAHistoryPageSaysALaterRebalanceWasDecided(t *testing.T) {
+	at := day(1).Add(-2 * time.Hour)
+	for _, c := range []struct {
+		name, short, unsold string
+		end                 func(r *logRun, o event.OrderReleasedPayload)
+	}{
+		{"cancelled", "cancelled", "10", func(r *logRun, o event.OrderReleasedPayload) { r.sellCancel(at, o, event.OrderLifecycleStatusCanceled) }},
+		{"part-filled", "part-filled", "6", func(r *logRun, o event.OrderReleasedPayload) {
+			r.sellFill(1, o, "f-part", 4)
+			r.sellCancel(at.Add(30*time.Minute), o, event.OrderLifecycleStatusCanceled)
+		}},
+		{"retired", "retired", "10", func(r *logRun, o event.OrderReleasedPayload) { r.sellRetire(at, o) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			run.session(0)
+			run.release(0, sell)
+			c.end(run, sell)
+			before := sellEnded(t, run)
+			run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+			after := sellEnded(t, run)
+			if len(before) != 1 || len(after) != 1 || before[0].History || !after[0].History {
+				t.Fatalf("pages = %+v then %+v, want one current, then the same one history", before, after)
+			}
+			current, history := before[0], after[0]
+			if history.Key != current.Key || history.Kind != current.Kind || history.Severity != current.Severity || !history.At.Equal(current.At) ||
+				history.Standing != current.Standing || history.Repeat != current.Repeat {
+				t.Errorf("history page = %+v, want the current page's key, kind, urgency and delivery %+v", history, current)
+			}
+			if want := "sell of AAA ended " + c.short + ", " + c.unsold + " shares unsold at its end; a later rebalance has since been decided"; !strings.HasSuffix(history.Title, want) {
+				t.Errorf("title = %q, want it to end %q", history.Title, want)
+			}
+			for _, want := range []string{"A later month-end rebalance of this account has since been decided", c.unsold + " of its 10 shares were unsold when it ended",
+				"as of the sell's end", "check the actual position", "tw-sell-a", "docs/runbooks/missed-rebalance.md", "ti-adapter@" + iraInstance, "This page comes once for this order."} {
+				if !strings.Contains(history.Body, want) {
+					t.Errorf("the history page does not say %q:\n%s", want, history.Body)
+				}
+			}
+			for _, text := range []string{history.Title + "\n" + history.Body, report.WhatToDo(history.Title)} {
+				for _, stale := range []string{"still held", "next month-end decides afresh", "buys are planned now"} {
+					if strings.Contains(text, stale) {
+						t.Errorf("the history page states %q as current:\n%s", stale, text)
+					}
+				}
+			}
+			if do := report.WhatToDo(history.Title); !strings.Contains(do, "Check the account's actual position at IBKR first") {
+				t.Errorf("the phone's what to do = %q, want the position checked first", do)
+			}
+		})
 	}
 }

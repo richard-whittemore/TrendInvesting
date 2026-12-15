@@ -59,14 +59,16 @@ type sellLog struct {
 	// with shares unsold, by client order ID. A fill completing a sell, the
 	// owner's clearance and a dry-run's synthetic cancel are not recorded.
 	ended map[string]sellEnd
-	// history holds each ended sell that a later decided month-end
-	// rebalance of the account has superseded, by client order ID: the page
+	// history holds each ended sell superseded by a decided momentum record
+	// recorded after the sell ended, of the sell's own account and under a
+	// rebalance ID other than the sell's own, by client order ID: the page
 	// says "the next month-end decides afresh from IBKR's holdings"
 	// (docs/manual/alerts-and-dashboard.md, the sell-ended row; ADR 0026,
 	// point 5, amended 2026-10-22, "once the rebalance's orders are all
 	// terminal the next decision decides afresh"), so from then on it is no
-	// longer current. A withheld decision decides nothing and supersedes
-	// none.
+	// longer current. A withheld decision, the owner's clearance, the sell's
+	// own decision recorded again and a record that cannot be read supersede
+	// none: the shares may still be held.
 	history map[string]bool
 	// retiredTags are the rebalances (released orders' Tag) with a sell
 	// retired as never sent: their buy phase is never started (ADR 0026,
@@ -169,7 +171,9 @@ func readSells(entries []journal.Entry) sellLog {
 			var p event.TargetsDecidedPayload
 			if read(e, decidedVersions, &p) == nil && isMomentum(p.StrategyID) && p.Outcome == event.TargetsOutcomeDecided {
 				for id := range log.ended {
-					log.history[id] = true
+					if o, _ := log.reports.Order(id); o != nil && o.Released.AccountID == p.AccountID && o.Released.Tag != e.ID {
+						log.history[id] = true
+					}
 				}
 			}
 		case event.RebalanceClearedEventType:
