@@ -85,6 +85,31 @@ jobs:
           # program the build did not make fails here.
           xargs sha256sum <"$RUNNER_TEMP/programs" >checksums.txt
 
+      - name: Shadow-replay the engine it built
+        # The replay of every committed log takes well under a minute; a hang
+        # ends here, not at GitHub's six-hour default.
+        timeout-minutes: 10
+        # The program the server would install re-decides the committed
+        # synthetic logs before it is attested or published
+        # (docs/manual/shadow-replay.md, "In the release and nightly on
+        # main"): an undeclared difference, or a log it cannot replay, fails
+        # the release, so no engine that decides the past differently is
+        # published (fail closed, AGENTS.md rule 5). A retry replays the
+        # same tag and fails again; the merge that fixes or declares the
+        # difference gets a new tag (docs/manual/server.md, "Tagging a
+        # release").
+        run: |
+          set -euo pipefail
+          # The engine is the one engine-class program of ti-release's list
+          # (docs/manual/server.md, "What a release carries"), never a name
+          # written here.
+          engine=$(deploy/release.sh --programs | awk '$2 == "engine" { print $1 }')
+          test "$(printf '%s\n' "$engine" | grep -c .)" = 1 || { echo "ti-release's list has no single engine-class program: $engine" >&2; exit 1; }
+          # Last, so its exit status is the step's: the script prints the
+          # report, writes it to the run's summary page and exits with the
+          # engine's result.
+          scripts/shadow-replay/replay-committed-logs.sh "$RUNNER_TEMP/release/$engine"
+
       - name: Attest the build
         id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

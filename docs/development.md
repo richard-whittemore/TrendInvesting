@@ -453,7 +453,11 @@ A new strategy is three things:
    each id in `shadowRecorders` (`cmd/engine/shadow_test.go`), and
    `TestComposeRecordedAppliesNoLoadTimeDefault` a synthetic configuration
    of each id in `recordedConfigurations`, leaving out a field its load-time
-   default fills, so all three change in the same pull request. That last
+   default fills, so all three change in the same pull request. Its first
+   synthetic run is also committed as a log the release replays
+   (`TestEveryLiveStrategyHasACommittedLogUnderItsCurrentRules`, recorded
+   with `-add-shadow-logs`; `docs/manual/shadow-replay.md`, "In the release
+   and nightly on main"). That last
    test checks target-weight configurations only (it decodes each with
    `decodeTargetWeight` and checks the cash buffer is absent); a strategy
    with another configuration type must extend its decode and its

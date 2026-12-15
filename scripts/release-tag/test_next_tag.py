@@ -44,6 +44,22 @@ class Decide(unittest.TestCase):
         ]
         self.assertIsNone(run(changed, ["v0.1.0"]))
 
+    def test_release_shadow_replay_inputs_tag(self):
+        # The release replays the committed logs against their declarations
+        # before publishing; a merge that changes only those, such as a
+        # declared difference clearing a failed replay, must get a tag, or
+        # the retry replays the old tag's tree and fails the same way.
+        for path in ["cmd/engine/testdata/shadow-replay/expected.json",
+                     "cmd/engine/testdata/shadow-replay/boost-1.34.0.log",
+                     "scripts/shadow-replay/replay-committed-logs.sh"]:
+            with self.subTest(path=path):
+                self.assertEqual(run([path], ["v0.1.0"]), ("create", "v0.1.1"))
+
+    def test_other_engine_testdata_and_replay_test_give_no_tag(self):
+        self.assertIsNone(run(["cmd/engine/testdata/other/case.json",
+                               "scripts/shadow-replay/test-replay-committed-logs.sh"],
+                              ["v0.1.0"]))
+
     def test_go_file_outside_program_packages_gives_no_tag(self):
         self.assertIsNone(run(["internal/research/sim.go"], ["v0.1.0"]))
 

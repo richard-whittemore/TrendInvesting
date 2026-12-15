@@ -1,0 +1,61 @@
+name: Shadow replay nightly
+
+# Every night, main's own Linux x86_64 engine, built the way the release
+# builds it, re-decides the committed synthetic logs
+# (docs/manual/shadow-replay.md, "In the release and nightly on main"). A
+# tagged merge's own release replays first; this run covers main after
+# merges that get no tag, and changes in the runner or the toolchain. It
+# reads and builds only: nothing is tagged, published or deployed, and a
+# difference fails only this run.
+on:
+  schedule:
+    # Once a night, 06:30 UTC.
+    - cron: "30 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  shadow-replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          # git describe needs the tags and history to stamp the build.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          # Built from source, as the release builds its programs.
+          cache: false
+
+      - name: Build main's Linux programs
+        run: deploy/build-engine.sh --out "$RUNNER_TEMP/build"
+
+      - name: Shadow-replay main's engine
+        # The replay of every committed log takes well under a minute; a hang
+        # ends here, not at GitHub's six-hour default.
+        timeout-minutes: 10
+        # An undeclared difference, or a log it cannot replay, fails this
+        # run (fail closed, AGENTS.md rule 5).
+        run: |
+          set -euo pipefail
+          # The engine is the one engine-class program of ti-release's list
+          # (docs/manual/server.md, "What a release carries"), never a name
+          # written here.
+          engine=$(deploy/release.sh --programs | awk '$2 == "engine" { print $1 }')
+          test "$(printf '%s\n' "$engine" | grep -c .)" = 1 || { echo "ti-release's list has no single engine-class program: $engine" >&2; exit 1; }
+          # Last, so its exit status is the step's: the script prints the
+          # report, writes it to the run's summary page and exits with the
+          # engine's result.
+          scripts/shadow-replay/replay-committed-logs.sh "$RUNNER_TEMP/build/$engine"

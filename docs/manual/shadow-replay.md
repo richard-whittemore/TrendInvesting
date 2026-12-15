@@ -89,6 +89,106 @@ re-decides the committed records before it, exactly what a resume trusts
 log damaged in any other way (cut inside its header, a broken record hash
 chain) fails.
 
+## In the release and nightly on main
+
+The server installs the release's Linux x86_64 program, not the Mac mini's
+build, so that program is replayed too, in GitHub's runners, before anyone
+can install it:
+
+- **In the release.** The release workflow (`release.yml`) builds the
+  programs, then runs the engine it just built with
+  `scripts/shadow-replay/replay-committed-logs.sh`, before it attests or
+  publishes anything; the step stops after 10 minutes (the replay takes
+  under a second), and no step after it runs on a failure. A FAIL stops
+  the release: no release is published for
+  that tag, so `ti-release` has nothing to install, the engine or the other
+  programs. A retry, by hand or by the next merge's tag run (server,
+  "Tagging a release"), replays the same tag's tree, so a FAIL stays a
+  FAIL for that tag. The fix, or the declaration, is merged as a new
+  change: a merge that changes the committed logs, their declarations or
+  `scripts/shadow-replay/replay-committed-logs.sh` is tagged like a
+  program change, so it gets a new tag and its own release, with no hand
+  tag needed.
+- **Every night on main** (`shadow-replay-nightly.yml`, 06:30 UTC, or
+  started by hand), main's own Linux program is built the same way and
+  replayed the same way. A merge that changes a release program is tagged
+  and its release replays first, straight after the merge, so the nightly
+  adds the merges that get no tag (a change to `deploy/build-engine.sh` or
+  the `Makefile`, say) and any change in GitHub's runner or the toolchain.
+  It reads and builds only, and a difference fails only its own run.
+- **In every pull request**, `make check` replays the same logs with the
+  build under test (`TestTheCommittedShadowLogsPassOnThisBuild`), so the
+  change that breaks them fails in its own pull request first.
+
+The report is in each run's log and its summary page.
+
+**The logs it replays are synthetic, not the server's.** The server's logs
+name the real accounts and hold real prices, which never go into the
+repository. So CI replays logs the real engine recorded from invented
+inputs, for accounts named `joint` and `trad-ira`, committed in
+`cmd/engine/testdata/shadow-replay/` as `<strategy>-<rules version>.log`,
+with Boost's long run as `boost-<rules version>-long.log`:
+
+- **Boost, 30 sessions** (dry run): the 200-session trend is never ready,
+  so every decision is the 98% weight; one buy planned and released with
+  send false.
+- **Boost, 260 sessions** (dry run): the trend is ready from session 200,
+  so it holds the boost to 147%, the latch and the exit below the 5-day
+  mean.
+- **Momentum, one month** (dry run): one rebalance decision from an empty
+  book, with two buys.
+
+All are dry runs, so no order is sent and none fills: the logs hold no
+fill, no held position, no sale or sell sizing, no risk-off month or
+glide share, no risk-gate refusal and no Degraded or Halted state. A
+change to those decides no committed log differently; the engine's own
+tests are what cover them. Each log's SHA-256 is pinned in
+`cmd/engine/testdata/shadow-replay/SHA256SUMS`. `make check` fails, and
+the release's and the nightly run's replay script stops before the engine
+runs, when a log is cut short, edited, missing from that list or listed
+but not committed, or a name is listed twice, so a torn log cannot pass by
+replaying fewer sessions.
+
+They prove the released program decides as the engine that recorded them;
+they do not prove it decides the server's sessions as production did. That
+is still the replay of the copied logs on the Mac mini, above, before a
+fresh-run approval.
+
+- **A rules version change** adds a log for each strategy under the new
+  rules: `go test ./cmd/engine -run
+  TestEveryLiveStrategyHasACommittedLogUnderItsCurrentRules
+  -add-shadow-logs`, which records only the logs missing, writes each to a
+  temporary file linked into place when whole, adds its SHA-256 to
+  `SHA256SUMS` and never rewrites one. Without it that test fails. The older logs stay and are reported,
+  not gated (below). If that run stops after a log is linked into place
+  but before its SHA-256 is added, the new log is left unlisted: `make
+  check` reports it as not pinned, and a second `-add-shadow-logs` run
+  does not pin it, because the log already exists. That log was never
+  committed, so delete it (`git status` shows it as the one untracked
+  file in `cmd/engine/testdata/shadow-replay/`) and run the command again.
+- **A change that decides a committed log differently** under the same
+  rules version declares it, as below, in
+  `cmd/engine/testdata/shadow-replay/expected.json`, which the release, the
+  nightly run and `make check` all pass with `-expected` when it exists.
+  A declaration there must name its `session` and one exact `record_id`
+  (no `*` prefix): the committed logs are never rewritten, so a broader
+  declaration would exempt every later change of that kind in that log for
+  as long as its rules version is current. `make check` refuses a broader
+  one (`TestTheCommittedDeclarationsAreNarrow`).
+- **When an entry is removed.** An entry stays while the log it covers is
+  under the current rules: that log still differs, and always will, so
+  removing the entry fails the replay. Remove an entry in the pull request
+  that adds the logs of a new rules version for its strategy. The old log
+  is then reported, not gated, and its differences are not declared, so
+  the entry covers nothing and the report lists it as "declared but not
+  seen". Left in place it would not be harmless: successive rules
+  versions' logs hold the same sessions and record IDs, so it would cover
+  the same record in the new, gated log the day a defect changed it. So
+  `make check` fails while the committed logs' report lists any entry as
+  "declared but not seen" (`TestTheCommittedShadowLogsPassOnThisBuild`),
+  and that pull request cannot pass until the entry is gone. Remove the
+  file when it holds no entry, since the engine refuses an empty one.
+
 ## Reading the result
 
 The report has one paragraph per log: the strategy, the account (masked),
@@ -195,7 +295,8 @@ it does not know. Records made in another order are named `reordered` even
 when the same records also changed, so a declared change never hides a
 change of order. A declaration
 that matched nothing is listed as "declared but not seen", which does not
-fail the replay but tells you the change did not do what it said it would.
+fail the replay but tells you the change did not do what it said it would;
+for the committed logs' declarations `make check` fails on it (above).
 An input the candidate refuses before deciding anything can never be
 declared, nor can a configuration this build hashes differently from the
 hash the run was recorded under: the `configuration` kind covers only a
@@ -270,6 +371,35 @@ covers the pairing of records, an input recorded twice, the declarations
 file, the masking (masked whole before a long value is shortened) and the
 rules classification.
 
+`cmd/engine/shadow_fixtures_test.go` replays the committed synthetic logs
+with the build under test, and fails when a live strategy has no committed
+log under its current rules version, or when Boost has no long log under
+it. `TestEveryCommittedLogIsWholeAsRecorded` checks every committed log
+against the SHA-256 pinned for it in `SHA256SUMS`, and
+`TestTheSumsCheckRefusesALogNotAsRecorded` proves that check fails on a log
+cut short or edited, a log the list does not name, a listed log that is
+missing, a name listed twice and a malformed line.
+`TestTheCommittedLogsReachBoostsRules` checks that Boost's long log holds
+decisions with the trend ready, the boost latched and its exit.
+`scripts/shadow-replay/test-replay-committed-logs.sh`
+(`make shadow-replay-test`) checks that the script refuses, before the
+engine runs, a log that does not match `SHA256SUMS` (cut, edited, unlisted,
+listed but missing, a name listed twice, a malformed line, or no list at
+all); that it runs the named engine on
+those logs, passes the declarations only when they exist, prints the report
+and writes it to the run's summary page, and exits with the engine's
+status; that the release workflow replays the engine it built before
+attesting it and the nightly workflow replays main's build; and that in
+both the replay is the step's last command, with no `|| true`, no
+continue-on-error and no `if:` on the step, on any later step or on the
+job, and the step has its own `timeout-minutes`, checked against copies of
+the release workflow broken each of those ways. In
+`cmd/engine/shadow_fixtures_test.go`, `TestTheCommittedDeclarationsAreNarrow`
+refuses a committed declaration that does not name its session and record,
+and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay` checks that a
+committed declaration no log under the current rules uses fails the
+committed logs' replay.
+
 ## What can go wrong
 
 | What you see | What the program does | What you do |
@@ -287,6 +417,7 @@ rules classification.
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
 | `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | Copy the account's logs that hold a session; after an upgrade with no session closed yet, wait for one close |
 | `Logs recorded under older rules` | Reports those logs and their differences; they do not decide the result | Read them; each difference should be what a rules change since explains |
-| `declared but not seen` | Lists the declaration; does not fail the replay | Check the change does what its declaration says |
+| `declared but not seen` | Lists the declaration; does not fail the replay. For the committed logs' `expected.json`, `make check` fails on it | Check the change does what its declaration says; for the committed logs, remove the entry |
 | `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |
 | `declaration 1 cites section "…" of …, which has no heading with that anchor` | Stops before reading any log | Cite the heading's anchor as GitHub links it (lower case, punctuation dropped, spaces as `-`) |
+| The release run fails at `Shadow-replay the engine it built`, or the nightly run fails | No release is published for the tag (the release); nothing is published either way | Read the report in the run's summary. A defect: fix it in a pull request. An intended change: declare it in `cmd/engine/testdata/shadow-replay/expected.json`, naming its session and record, or, for a new rules version, add its logs with `-add-shadow-logs`. That merge gets a new tag and its own release; re-running the failed release replays the same tag and fails again |
