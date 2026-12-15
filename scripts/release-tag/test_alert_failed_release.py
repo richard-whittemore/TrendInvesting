@@ -14,7 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 ALERT = os.path.join(HERE, "alert-failed-release.sh")
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "release.yml")
-TITLE = "Release run failed: no release was published"
+TITLE = "Release run failed"
 BOT = "app/github-actions"
 
 # The three gh commands the alert uses; any other fails. The list's --jq is
@@ -142,10 +142,13 @@ class Workflow(unittest.TestCase):
         with open(WORKFLOW, encoding="utf-8") as f:
             self.text = f.read()
         parts = re.split(r"(?m)^  ([\w-]+):\n", self.text[self.text.index("\njobs:\n"):])
+        # Every name in order, repeats kept: the shadow-replay test leaves out
+        # each job named alert, so a second one would be checked by nothing.
+        self.names = parts[1::2]
         self.jobs = {name: code(body) for name, body in zip(parts[1::2], parts[2::2])}
 
     def test_there_is_one_release_job_and_one_alert_job(self):
-        self.assertEqual(list(self.jobs), ["release", "alert"])
+        self.assertEqual(self.names, ["release", "alert"])
 
     def test_each_job_has_a_time_limit_above_its_steps_limits(self):
         for name, lines in self.jobs.items():

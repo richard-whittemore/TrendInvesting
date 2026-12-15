@@ -8,7 +8,7 @@
 set -euo pipefail
 
 : "${GH_TOKEN:?}" "${GH_REPO:?}" "${TAG:?}" "${RESULT:?}" "${RUN_URL:?}"
-title="Release run failed: no release was published"
+title="Release run failed"
 
 body=$(mktemp)
 trap 'rm -f "$body"' EXIT
