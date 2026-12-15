@@ -1,6 +1,7 @@
 package parity_test
 
 import (
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -379,6 +380,48 @@ func TestAnOrderTheCheckCannotEvaluateFails(t *testing.T) {
 			}
 			if !found {
 				t.Errorf("unevaluated %+v; want order %d, %q", r.Unevaluated, c.id, c.why)
+			}
+		})
+	}
+}
+
+// TestAMonthTheGateCannotCheckIsNotEvaluated: when the gate refuses to read
+// a phase's plan, or a holding does not fit its quantity units, every order
+// of that phase fails naming why, and the month's other phase and the next
+// month are still judged (fail closed, AGENTS.md).
+func TestAMonthTheGateCannotCheckIsNotEvaluated(t *testing.T) {
+	const tooMany = "9223372036854775807 shares overflow the account's quantity units"
+	const badLimit = "risklimit: order 1: invalid order planned payload: limit price must be finite and positive\n" +
+		"a buy's limit must not be below its reference price"
+	for name, c := range map[string]struct {
+		change       func(*parity.IRAMonth)
+		released     int
+		noSubmission int
+		want         map[int]string
+	}{
+		"a plan the gate refuses": {func(m *parity.IRAMonth) { m.Buys[0].Limit = 0 }, 3, 3, map[int]string{2: badLimit, 3: badLimit, 4: badLimit}},
+		"a holding of no order": {func(m *parity.IRAMonth) { m.Held["ZZZ"] = math.MaxInt64 }, 2, 0,
+			map[int]string{1: "ZZZ: " + tooMany, 2: "ZZZ: " + tooMany, 3: "ZZZ: " + tooMany, 4: "ZZZ: " + tooMany}},
+		"a holding of an order's own stock": {func(m *parity.IRAMonth) { m.Held["AAA"] = math.MaxInt64 }, 2, 0,
+			map[int]string{1: "AAA: " + tooMany, 2: "AAA: " + tooMany + "\n" + tooMany, 3: "AAA: " + tooMany, 4: "AAA: " + tooMany}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ms, orders := limitsRun()
+			c.change(&ms[0])
+			r, err := parity.CheckIRALimits(shippedLimits(t, "trad-ira.config"), "I", ms, orders)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[int]string{}
+			for _, f := range r.Unevaluated {
+				if f.Month != "2020-04" {
+					t.Errorf("another month's order is not evaluated: %+v", f)
+				}
+				got[f.OrderID] = f.Detail
+			}
+			if r.Pass() || len(r.Refused) != 0 || r.Released != c.released || r.NoSubmissionPrice != c.noSubmission || !maps.Equal(got, c.want) {
+				t.Errorf("pass %v, refused %+v, released %d, untested at submission %d, not evaluated %v; want %d, %d, %v",
+					r.Pass(), r.Refused, r.Released, r.NoSubmissionPrice, got, c.released, c.noSubmission, c.want)
 			}
 		})
 	}

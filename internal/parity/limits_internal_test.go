@@ -26,3 +26,17 @@ func TestAFractionalBuyCarriesTheConfiguredRoundingSlack(t *testing.T) {
 		}
 	}
 }
+
+// TestAMonthWithNoGateIsAnError: a configuration the gate refuses stops the
+// check with the gate's reason, before any order is counted.
+func TestAMonthWithNoGateIsAnError(t *testing.T) {
+	r := LimitReport{}
+	cfg := event.TargetWeightConfigurationPayload{StrategyID: event.TargetWeightStrategyMomentum, AccountID: "DU0000000"}
+	err := r.month(cfg, &IRAMonth{Month: "2020-04"}, map[string][]Order{PhaseBuy: {{ID: 1, Quantity: 1}}})
+	if err == nil || err.Error() != "parity: limits: targetweight: risklimit: the maximum broker snapshot age must be positive: no permissive default" {
+		t.Errorf("error %v", err)
+	}
+	if r.Released != 0 || len(r.Refused) != 0 || len(r.Unevaluated) != 0 {
+		t.Errorf("an order was counted with no gate: %+v", r)
+	}
+}

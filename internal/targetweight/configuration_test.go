@@ -105,4 +105,13 @@ func TestNewGateWordsItsErrorsAsTheHandlerAlwaysHas(t *testing.T) {
 		err.Error() != "targetweight: risklimit: the maximum broker snapshot age must be positive: no permissive default" {
 		t.Errorf("snapshot age: %v", err)
 	}
+	boost, err := targetweight.LoadConfiguration("x.config", []byte(shippedConfiguration(t, "boost.config")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	boost.Limits.ExcessLiquidityWarning, boost.Limits.ExcessLiquidityUrgent, boost.Limits.ExcessLiquidityStaleMinutes = 0, 0, 0
+	if gate, err := targetweight.NewGate(boost); gate != nil || err == nil ||
+		err.Error() != "targetweight: risklimit: a margin account's limits set the excess liquidity thresholds" {
+		t.Errorf("boost without its margin cushion: %v", err)
+	}
 }
