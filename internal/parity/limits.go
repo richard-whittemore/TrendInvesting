@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
 	"github.com/richard-whittemore/TrendInvesting/internal/risklimit"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
@@ -34,25 +35,45 @@ type LimitReport struct {
 	Run                      string
 	Read, Carriers, Released int
 	Refused, Unevaluated     []LimitFailure
+	// Outside is each order shown to be one the planner never made, its
+	// Detail saying how it was identified. It neither passes nor fails.
+	Outside []LimitFailure
+	// SubmissionBand is each order the gate would have refused by price band
+	// had its mark been QuantConnect's price at submission, and
+	// NoSubmissionPrice counts those it could not have tested so. Both are
+	// information: Pass reads neither.
+	SubmissionBand    []SubmissionMove
+	NoSubmissionPrice int
+}
+
+// SubmissionMove is an order and how far QuantConnect's price at its
+// submission had moved from the official close it was planned from, as a
+// fraction of that close.
+type SubmissionMove struct {
+	OrderID              int
+	Month, Phase, Ticker string
+	Move                 float64
 }
 
 // Pass reports whether every order of the run passes (ADR 0026, point 7,
-// item 4): at least one was released, and every order read is a carrier or
-// released. A run of no orders proves nothing, so it fails.
+// item 4): at least one was released, and every order read is a carrier,
+// one the planner never made (Outside), or released. A run of no orders
+// proves nothing, so it fails.
 func (r LimitReport) Pass() bool {
-	return r.Released > 0 && len(r.Refused) == 0 && len(r.Unevaluated) == 0 && r.Read == r.Carriers+r.Released
+	return r.Released > 0 && len(r.Refused) == 0 && len(r.Unevaluated) == 0 && r.Read == r.Carriers+len(r.Outside)+r.Released
 }
 
-// Markdown renders the run's row, then every order it fails on.
+// Markdown renders the run's row, every order it fails on, the orders
+// outside the check, and what the price at submission would have refused.
 func (r LimitReport) Markdown() string {
 	var b strings.Builder
 	result := "PASS"
 	if !r.Pass() {
 		result = "FAIL"
 	}
-	fmt.Fprintf(&b, "| run | orders read | export carriers | released | refused | not evaluated | result |\n")
-	fmt.Fprintf(&b, "| --- | --- | --- | --- | --- | --- | --- |\n")
-	fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %s |\n", r.Run, r.Read, r.Carriers, r.Released, len(r.Refused), len(r.Unevaluated), result)
+	fmt.Fprintf(&b, "| run | orders read | export carriers | outside the check | released | refused | not evaluated | result |\n")
+	fmt.Fprintf(&b, "| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %d | %s |\n", r.Run, r.Read, r.Carriers, len(r.Outside), r.Released, len(r.Refused), len(r.Unevaluated), result)
 	counted := func(title string, failures []LimitFailure, why func(LimitFailure) string) {
 		if len(failures) == 0 {
 			return
@@ -71,13 +92,27 @@ func (r LimitReport) Markdown() string {
 	for _, list := range []struct {
 		title    string
 		failures []LimitFailure
-	}{{"Refused", r.Refused}, {"Not evaluated", r.Unevaluated}} {
+	}{{"Refused", r.Refused}, {"Not evaluated", r.Unevaluated},
+		{"Outside the check, never made by the planner (neither passed nor failed)", r.Outside}} {
 		if len(list.failures) == 0 {
 			continue
 		}
 		fmt.Fprintf(&b, "\n%s:\n\n", list.title)
 		for _, f := range list.failures {
 			b.WriteString("- " + f.String() + "\n")
+		}
+	}
+	// A run with no order checked has nothing to say about them.
+	if r.Released+len(r.Refused) > 0 {
+		fmt.Fprintf(&b, "\nThe price band compares each order's official close with itself here, so it refuses nothing and this run is no evidence about it. "+
+			"For information only, neither passed nor failed: against QuantConnect's price at submission instead of the plan's official close, "+
+			"the gate would have refused %d of the %d orders it checked by price band, not counting those it would refuse as engine-degraded after one; %d could not be tested so (no price at submission).\n",
+			len(r.SubmissionBand), r.Released+len(r.Refused), r.NoSubmissionPrice)
+		if len(r.SubmissionBand) > 0 {
+			b.WriteString("\n")
+		}
+		for _, m := range r.SubmissionBand {
+			fmt.Fprintf(&b, "- order %d %s %s %s: %+.2f%% from the close\n", m.OrderID, m.Month, m.Phase, m.Ticker, 100*m.Move)
 		}
 	}
 	return b.String()
@@ -117,14 +152,30 @@ func limitsFor(cfg event.TargetWeightConfigurationPayload, strategy string, orde
 	return nil
 }
 
-// CheckBoostLimits fails every order of a Boost run as not evaluated. The
-// gate takes every limit on a buy as a share of net liquidation (ADR 0026,
-// point 3), and the Boost export records none; nor can one be rebuilt from
-// the orders, since the backtest also charges financing to its cash and the
-// export does not say how much on any day. A value is never made up for it.
-func CheckBoostLimits(cfg event.TargetWeightConfigurationPayload, run string, orders []Order) (LimitReport, error) {
+// CheckBoostLimits fails every order of a Boost run as not evaluated,
+// naming why. The gate takes every limit on a buy as a share of net
+// liquidation (ADR 0026, point 3). An export that lacks it on any decided
+// session cannot be checked: it cannot be rebuilt from the orders, since the
+// backtest also charges financing to its cash and the export does not say
+// how much on any day, and a value is never made up for it. One that records
+// it is not evaluated either, since no Boost evaluation is built.
+func CheckBoostLimits(cfg event.TargetWeightConfigurationPayload, run string, sessions []BoostSession, orders []Order) (LimitReport, error) {
 	if err := limitsFor(cfg, event.TargetWeightStrategyBoost, orders); err != nil {
 		return LimitReport{}, err
+	}
+	decided, lacks := 0, 0
+	for _, s := range sessions {
+		if s.Warmup {
+			continue
+		}
+		decided++
+		if s.NetLiquidation == nil {
+			lacks++
+		}
+	}
+	why := "the export records net liquidation, and this check does not evaluate Boost orders yet"
+	if decided == 0 || lacks > 0 {
+		why = "the Boost export records no net liquidation, of which every limit on a buy is a share"
 	}
 	r := LimitReport{Run: run, Read: len(orders)}
 	for _, o := range orders {
@@ -132,8 +183,7 @@ func CheckBoostLimits(cfg event.TargetWeightConfigurationPayload, run string, or
 			r.Carriers++
 			continue
 		}
-		r.Unevaluated = append(r.Unevaluated, LimitFailure{OrderID: o.ID, Ticker: o.Ticker,
-			Detail: "the Boost export records no net liquidation, of which every limit on a buy is a share"})
+		r.Unevaluated = append(r.Unevaluated, LimitFailure{OrderID: o.ID, Ticker: o.Ticker, Detail: why})
 	}
 	return r, nil
 }
@@ -159,16 +209,21 @@ func boostCarrier(o Order) bool {
 // against those holdings less what the sells filled, with the run's
 // recorded budget as the cash available. Each order has its placed shares,
 // the planner's recorded limit price and previous close, the month's
-// recorded net liquidation, and as its mark the last price QuantConnect
-// recorded when it was placed. That mark stands in for IBKR's last price: it
-// is recorded, never made up, and for a buy that waited for the month's
-// sells it is a later close than the reference price. The official-close
-// mark (ADR 0026, amendment of 2026-10-18, "the mark") would be the
-// reference price itself, and the price band could then refuse nothing.
-// Nothing missing is filled in: an order that lacks an input, or is not one
-// the plan made, is listed as not evaluated, which fails the run. The
-// exports hold no broker snapshot, so the gate's broker-holding check, the
-// kill switch and the states a run starts in are not exercised.
+// recorded net liquidation, and as its mark the official close the plan was
+// priced from, the mark live when IBKR gives no price (ADR 0026, amendment
+// of 2026-10-18, "the mark"). That close is the reference price itself, so
+// the price band refuses nothing here: this check is no evidence about it.
+// Live, the band compares with IBKR's last price, read after that close and
+// so near it, never with the next session's price QuantConnect fills at.
+// What the band would have refused against QuantConnect's price at
+// submission is reported as information (SubmissionBand).
+//
+// Nothing missing is filled in: an order that lacks an input is listed as
+// not evaluated, which fails the run, and so is one the plan did not make
+// unless it is shown to be of a kind the planner never makes
+// (neverPlanned). The exports hold no broker snapshot, so the gate's
+// broker-holding check, the kill switch and the states a run starts in are
+// not exercised.
 //
 // A month is judged only under a configuration it was planned for: one whose
 // price band, fee allowance or share sizing is not the configuration's
@@ -190,6 +245,7 @@ func CheckIRALimits(cfg event.TargetWeightConfigurationPayload, run string, mont
 		exported[m.Month] = true
 	}
 	placed := map[string]map[string][]Order{}
+	names := placedNames(months, orders)
 	byID := slices.SortedFunc(slices.Values(orders), func(a, b Order) int { return a.ID - b.ID })
 	for _, o := range byID {
 		listed[o.ID] = true
@@ -202,6 +258,10 @@ func CheckIRALimits(cfg event.TargetWeightConfigurationPayload, run string, mont
 			continue
 		}
 		if why != "" {
+			if outside, ok := neverPlanned(o, months, names); ok {
+				r.Outside = append(r.Outside, outside)
+				continue
+			}
 			r.unevaluated(month, phase, o, o.Ticker, why)
 			continue
 		}
@@ -254,6 +314,35 @@ func iraOrderOf(o Order) (month, phase, why string) {
 	return month, phase, fmt.Sprintf("tagged %q: no phase sell or buy", o.Tag)
 }
 
+// neverPlanned identifies o as one of the two kinds of filled order the IRA
+// planner never makes: LEAN's own sale, at its delisting, of a stock held
+// since the last rebalance, and the template's untagged buy of a target that
+// had no reference price at that rebalance, matched by security ID
+// (pendingBuy). ok is false for any other order, and for one a month's
+// export records as placed by its plan: what is not positively identified
+// stays in the check.
+func neverPlanned(o Order, months []IRAMonth, names map[string][]string) (f LimitFailure, ok bool) {
+	at, err := time.Parse(time.RFC3339, o.Time)
+	if err != nil || o.Status != OrderFilled {
+		return f, false
+	}
+	last := lastRebalance(months, at.In(nysecalendar.NewYork).Format(time.DateOnly))
+	if last == nil || slices.ContainsFunc(months, func(m IRAMonth) bool { _, planned := m.Placed[o.ID]; return planned }) {
+		return f, false
+	}
+	f = LimitFailure{OrderID: o.ID, Month: last.Month, Ticker: o.Ticker}
+	switch {
+	case o.Tag == LEANDelistingTag && o.Quantity < 0:
+		f.Detail = "LEAN's own sale of the holding at the stock's delisting"
+		return f, goHeld(append([]string{o.Ticker, o.SecurityID}, names[o.SecurityID]...), last)
+	case o.Tag == "" && o.Quantity > 0:
+		name, why := pendingBuy(o, last)
+		f.Ticker, f.Detail = name, "the template's own buy of a target that had no reference price at the rebalance"
+		return f, why == ""
+	}
+	return f, false
+}
+
 func (r *LimitReport) unevaluated(month, phase string, o Order, ticker, why string) {
 	r.Unevaluated = append(r.Unevaluated, LimitFailure{OrderID: o.ID, Month: month, Phase: phase, Ticker: ticker, Detail: why})
 }
@@ -276,9 +365,14 @@ func (r *LimitReport) month(cfg event.TargetWeightConfigurationPayload, m *IRAMo
 		}
 		return nil
 	}
+	submission, err := targetweight.NewGate(cfg)
+	if err != nil {
+		return fmt.Errorf("parity: limits: %w", err)
+	}
 	tag := "parity:" + m.Month
 	gate.RecordDecision(tag)
-	c := monthLimits{r: r, cfg: cfg, m: m, gate: gate, tag: tag}
+	submission.RecordDecision(tag)
+	c := monthLimits{r: r, cfg: cfg, m: m, gate: gate, submission: submission, tag: tag}
 	c.phase(PhaseSell, m.Decision, m.Held, 0, placed[PhaseSell])
 	// Only shares a sell filled have left the account when the buys go.
 	held := maps.Clone(m.Held)
@@ -335,13 +429,16 @@ func sizedOtherwise(cfg event.TargetWeightConfigurationPayload, m *IRAMonth) str
 	return "the month was not planned as the configuration trades: the export: " + strings.Join(why, "; ")
 }
 
-// monthLimits checks one month's phases through its one gate.
+// monthLimits checks one month's phases through its one gate. submission is
+// a second gate of the same configuration, given the same orders with
+// QuantConnect's price at submission as their mark, for information only: it
+// never decides an order.
 type monthLimits struct {
-	r    *LimitReport
-	cfg  event.TargetWeightConfigurationPayload
-	m    *IRAMonth
-	gate *risklimit.Gate
-	tag  string
+	r                *LimitReport
+	cfg              event.TargetWeightConfigurationPayload
+	m                *IRAMonth
+	gate, submission *risklimit.Gate
+	tag              string
 }
 
 // phase checks the orders of one phase, placed on session after prior
@@ -364,6 +461,7 @@ func (c *monthLimits) phase(phase, session string, held map[string]int64, prior 
 	if len(plan) == 0 {
 		return
 	}
+	c.atSubmission(book, plan, checked)
 	outcomes, err := c.gate.Check(book, plan)
 	for i, o := range checked {
 		switch {
@@ -375,6 +473,33 @@ func (c *monthLimits) phase(phase, session string, held map[string]int64, prior 
 			refused := outcomes[i].Refused
 			c.r.Refused = append(c.r.Refused, LimitFailure{OrderID: o.ID, Month: c.m.Month, Phase: phase, Ticker: c.name(o),
 				Reason: refused.Reason, Detail: refused.Detail})
+		}
+	}
+}
+
+// atSubmission records which orders of plan the gate would refuse by price
+// band against QuantConnect's price at their submission, and how many it
+// could not test: an order with no such price, or a plan it cannot check.
+func (c *monthLimits) atSubmission(book risklimit.Book, plan []risklimit.Order, orders []Order) {
+	marked := slices.Clone(plan)
+	for i, o := range orders {
+		marked[i].Mark, marked[i].MarkSet, marked[i].MarkSource = o.SubmittedPrice, o.SubmittedPrice > 0, ""
+	}
+	outcomes, err := c.submission.Check(book, marked)
+	if err != nil {
+		c.r.NoSubmissionPrice += len(marked)
+		return
+	}
+	for i, o := range orders {
+		refused := outcomes[i].Refused
+		switch {
+		case refused == nil:
+		case refused.Reason == event.RefusedMissingMark:
+			c.r.NoSubmissionPrice++
+		case refused.Reason == event.RefusedPriceBand:
+			p := plan[i].Planned
+			c.r.SubmissionBand = append(c.r.SubmissionBand, SubmissionMove{OrderID: o.ID, Month: c.m.Month, Phase: p.Phase, Ticker: p.InstrumentID,
+				Move: (o.SubmittedPrice - p.ReferencePrice) / p.ReferencePrice})
 		}
 	}
 }
@@ -452,11 +577,8 @@ func (c *monthLimits) order(phase string, o Order) (risklimit.Order, error) {
 	if phase == PhaseBuy && exec.ShareQuantity == event.ShareQuantityFractional {
 		p.RoundingSlack = exec.RoundingSlack()
 	}
-	out := risklimit.Order{PlanID: "order-planned:" + p.ClientOrderID, Planned: p}
-	if o.SubmittedPrice > 0 {
-		out.Mark, out.MarkSet = o.SubmittedPrice, true
-	}
-	return out, nil
+	return risklimit.Order{PlanID: "order-planned:" + p.ClientOrderID, Planned: p,
+		Mark: price, MarkSet: true, MarkSource: event.MarkSourceOfficialClose}, nil
 }
 
 // units is a whole number of shares in the configuration's quantity units

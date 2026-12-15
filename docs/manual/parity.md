@@ -527,12 +527,31 @@ reads it).
 
 **What an IRA order is checked with.** All of it is in the export: the
 shares placed, the planned limit price, the previous close, and the month's
-net liquidation, holdings, working sells and buying budget. The mark for the
-price band is the last price QuantConnect recorded when the order was
-placed. A month's buys are checked after its sells, against the holdings
-the sells left. Each month starts with a Normal account, so one refusal does
+net liquidation, holdings, working sells and buying budget. A month's buys
+are checked after its sells, against the holdings the sells left. Each month starts with a Normal account, so one refusal does
 not refuse every later month; inside its month a refusal does stop the buys
 after it (`engine-degraded`), as it would live.
+
+**The price band tests nothing here.** The mark is the official close the
+plan was priced from, as it is live when IBKR gives no price (ADR 0026,
+amendment of 2026-10-18). The band then compares that close with itself and
+can refuse nothing, so a pass is no evidence about the band. Live, the band
+compares the close with IBKR's last price, read after that close and so near
+it. It never sees the price QuantConnect fills a backtested order at, which
+is the next session's. For information only, the report also counts and names
+the orders the gate would have refused by price band against QuantConnect's
+price when the order was placed, each with its move from the close. Often
+that price is one session later than the plan's close. These neither pass nor
+fail the run. Within a month the count stops at the first such refusal,
+because the gate refuses the later buys as `engine-degraded`.
+
+**Orders the planner never made are named outside the check.** They neither
+pass nor fail. There are two kinds: LEAN's own sale of a holding at the
+stock's delisting (its exact tag, filled, of a stock held since the last
+rebalance), and the template's own buy of a target that had no price at the
+rebalance (untagged, filled, matched by security ID to the month's list of
+such targets). Any other order without a plan, and any of these that does not
+match in full, is listed as not evaluated, which fails the run.
 
 **A month is judged only under the settings it was planned for.** The price
 band, the fee allowance per buy, the share quantity, its increment, the cash
@@ -544,23 +563,24 @@ than assuming it agrees.
 **What it prints.** For each run, the orders read, the export carriers (the
 cancelled 1-share orders that only carried the data; for Boost, whose real
 orders carry data too, only a limit buy of 1 share at 1% of the price,
-cancelled unfilled), the orders released, refused and not evaluated, and PASS
-or FAIL; counts by reason; then each refused order with
-the gate's reason, and each order not evaluated with what was missing. It
-exits 0 only when every order but the carriers was released, 1 when any was
-refused or not evaluated or none was released, and 2 when an input cannot be
-read: no configuration or an invalid one, an unknown strategy, a missing
+cancelled unfilled), the orders outside the check, released, refused and not
+evaluated, and PASS or FAIL; counts by reason; then each refused order with
+the gate's reason, each order not evaluated with what was missing, each order
+outside the check with how it was identified, and the price-band information.
+It exits 0 only when every order but the carriers and those outside the check
+was released, 1 when any was refused or not evaluated or none was released,
+and 2 when an input cannot be read: no configuration or an invalid one, an unknown strategy, a missing
 file, a file with no export in it, or another kind of run's export, which it
 names.
 
 **The result on the kept exports (2026-12-15): it does not pass.** Run by
 hand against the shipped limits:
 
-| Run | Orders | Carriers | Released | Refused | Not evaluated |
-| --- | --- | --- | --- | --- | --- |
-| IRA_PARITY_R5 | 5,741 | 203 | 0 | 0 | 5,538 |
-| OOS_IRA_PARITY_R5 | 3,875 | 138 | 0 | 0 | 3,737 |
-| BX_PARITY | 438 | 7 | 0 | 0 | 431 |
+| Run | Orders | Carriers | Outside the check | Released | Refused | Not evaluated |
+| --- | --- | --- | --- | --- | --- | --- |
+| IRA_PARITY_R5 | 5,741 | 203 | 33 | 0 | 0 | 5,505 |
+| OOS_IRA_PARITY_R5 | 3,875 | 138 | 23 | 0 | 0 | 3,714 |
+| BX_PARITY | 438 | 7 | 0 | 0 | 0 | 431 |
 
 - **The IRA runs were planned in whole shares.** `trad-ira.config` trades
   D7-F at increment 1 with a 1% cash buffer and a rounding slack, so none of
@@ -570,34 +590,24 @@ hand against the shipped limits:
 - **What the whole-share runs show.** As a trial, not a pass of any deployed
   configuration, they were also checked against a scratch copy of
   `trad-ira.config` set to whole shares with no buffer, its limits
-  unchanged:
+  unchanged. The gate released all 9,219 planned orders, so order size, order
+  count, exposure and cash refuse none of them. For the price band it shows
+  nothing, as said above:
 
-  | Run | Released | Refused | Not evaluated |
-  | --- | --- | --- | --- |
-  | IRA_PARITY_R5 | 3,942 | 1,563 (156 `price-band`, 1,407 `engine-degraded` after them) | 33 |
-  | OOS_IRA_PARITY_R5 | 2,754 | 960 (100 `price-band`, 860 `engine-degraded` after them) | 23 |
+  | Run | Released | Refused | Not evaluated | Information: refused by price band at the price at submission |
+  | --- | --- | --- | --- | --- |
+  | IRA_PARITY_R5 | 5,505 | 0 | 0 | 156 |
+  | OOS_IRA_PARITY_R5 | 3,714 | 0 | 0 | 100 |
 
-  Every first refusal is a buy whose stock moved more than 5% between the
-  close the plan was priced at and the close before the buy was placed,
-  usually one session later, after the sells. Live, the band compares the
-  plan's close with IBKR's last price, or with the official close when IBKR
-  gives none. The plan's price is that official close, so the band then
-  refuses nothing. Which of the two a backtested order should be held to is
-  not decided, so the stricter one, which the export records, is used. With
-  the plan's own close as the mark instead, tried once on a scratch copy of
-  the exports, the gate refused none of the 9,219 planned orders. The D7-F
-  runs will meet the same question.
-- **IRA orders the planner never made.** 55 sales LEAN made itself when a stock was
-  delisted, and one buy of a fund that had no price at the rebalance. The
-  planner did not plan these, so they have no limit price or previous close
-  to check, whatever the configuration.
-- **Boost.** The Boost export records no net liquidation, and
-  every limit on a buy is a share of it. It cannot be worked out from the
-  orders, because the backtest also took financing costs out of its cash and
-  the export does not say how much on any day. So no Boost order is checked
-  yet. A Boost run whose export records it is needed first.
+- **Boost.** The kept Boost export records no net liquidation, and every
+  limit on a buy is a share of it. It cannot be worked out from the orders,
+  because the backtest also took financing costs out of its cash and the
+  export does not say how much on any day. The logging template now records
+  it on every decided session, but no run has been made with it, and the
+  check does not evaluate Boost orders yet: it says so for an export that
+  has it. So no Boost order is checked.
 
-**What it does not cover.** The glide-path (`-glide`), minimum-lot (`-lot`)
+**What it does not cover.** The price band, as said above. The glide-path (`-glide`), minimum-lot (`-lot`)
 and momentum (`-momentum`) runs, whose orders were not made by the IRA
 planner, so no bond sleeve above the risk-off IEF is checked. An order QuantConnect refused to place is not in
 the listing, so it is not checked. The exports hold no broker snapshot, so
@@ -622,7 +632,7 @@ status.
 | Any other check FAIL (`ranked-order`, `cap-marks`, `weights`, `scores`, `volatility`, `risk-off`, `history`, `boost-rsi`, `boost-sma`, `boost-state`, and the other `glide-`, `d7l-` and `ira-` checks). The first failure line says where | The Go code and the backtest disagree. This is a result, not a tool fault. | Record it, open an issue for it, and do not change a threshold after seeing it. |
 | A check that compared nothing shows FAIL with "nothing was compared" | It proves nothing, so it fails. | Check the plan and the export actually cover what you meant to compare. |
 | `parity limits` prints FAIL with refused orders | The report names each order and the gate's reason. Nothing else happens: no configuration is changed and nothing is sent. | ADR 0026 point 3 calls a limit that refuses a backtested order a configuration error. Take the first refusal of a month first: the `engine-degraded` ones follow from it. Do not change a limit to make it pass; that is your decision, recorded in the ADR. |
-| `parity limits` prints FAIL with orders not evaluated | Each is named with the input the export lacks, or the setting its month was planned under that is not the configuration's. It is never counted as passing. | Check a run planned as the configuration trades, export the missing input from QuantConnect, or decide in the ADR that such orders are outside the check. |
+| `parity limits` prints FAIL with orders not evaluated | Each is named with the input the export lacks, or the setting its month was planned under that is not the configuration's. It is never counted as passing. | Check a run planned as the configuration trades, or export the missing input from QuantConnect. An order with no plan that is not one of the two kinds named outside the check needs its cause found first. |
 | A later re-run fails after the PASS | The tool prints FAIL and exits 1. Nothing else happens: no alert, no stop to trading, no automatic run. | Nothing in the plan (`docs/live-trading/plan.md`, section 6), ADR 0026 or the deploy files says who re-runs the comparison after a rule change, or when. They name it as a gate before dry-run, and the research note re-ran it by hand after each rule change so far. Whether to re-run it after every change to the rules, and who must, is your decision. If it fails, treat it as the row above says and do not start a dry run or paper run on code that fails it. |
 
 ## Tests that back it
@@ -657,11 +667,16 @@ pass what matches and fail each kind of alteration.
   `TestEveryBacktestedIRAOrderWithinTheLimitsPasses`,
   `TestARefusedBacktestedOrderFailsNamingTheOrderAndTheReason`,
   `TestARefusalInOneMonthDoesNotHideTheNext`,
+  `TestThePriceBandIsTestedAgainstThePlansOfficialClose`,
+  `TestOrdersThePlannerNeverMadeAreNamedOutsideTheCheck`,
+  `TestAnOrderNotShownToBeOutsideThePlanStaysAFailure`,
   `TestAMonthSizedOtherwiseThanTheConfigurationIsNotEvaluated`,
   `TestAWholeShareConfigurationRefusesAFractionalMonthAndABuffer`,
   `TestAnOrderTheCheckCannotEvaluateFails`, `TestAnUnfilledSellStaysHeld`,
-  `TestTheLimitsCheckRefusesWhatProvesNothing` and
-  `TestBoostOrdersAreNotEvaluatedWithoutNetLiquidation`; and
+  `TestTheLimitsCheckRefusesWhatProvesNothing`,
+  `TestBoostOrdersAreNotEvaluatedWithoutNetLiquidation` and
+  `TestABoostExportWithNetLiquidationIsStillNotEvaluated`; and
+  `internal/parity/decode_test.go`: `TestABoostRowCarriesItsNetLiquidation`; and
   `internal/parity/limits_internal_test.go`:
   `TestAFractionalBuyCarriesTheConfiguredRoundingSlack`.
 - `cmd/parity/limits_test.go`:

@@ -1,6 +1,7 @@
 package parity_test
 
 import (
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -143,14 +144,6 @@ func TestARefusedBacktestedOrderFailsNamingTheOrderAndTheReason(t *testing.T) {
 		ticker string
 		reason string
 	}{
-		"price band": {func(_ *event.TargetWeightConfigurationPayload, _ []parity.IRAMonth, o []parity.Order) {
-			o[2].SubmittedPrice = 40
-		},
-			3, "BBB", event.RefusedPriceBand},
-		"no mark": {func(_ *event.TargetWeightConfigurationPayload, _ []parity.IRAMonth, o []parity.Order) {
-			o[2].SubmittedPrice = 0
-		},
-			3, "BBB", event.RefusedMissingMark},
 		"order size": {func(c *event.TargetWeightConfigurationPayload, _ []parity.IRAMonth, _ []parity.Order) {
 			c.Limits.MaxOrderFraction = 0.235
 		}, 2, "AAA", event.RefusedOrderSize},
@@ -200,8 +193,7 @@ func TestARefusedBacktestedOrderFailsNamingTheOrderAndTheReason(t *testing.T) {
 // checked by a Normal gate of its own.
 func TestARefusalInOneMonthDoesNotHideTheNext(t *testing.T) {
 	ms, orders := limitsRun()
-	orders[2].SubmittedPrice = 40
-	orders[6].SubmittedPrice = 200
+	ms[0].Budget, ms[1].Budget = 4000, 500
 	r, err := parity.CheckIRALimits(shippedLimits(t, "trad-ira.config"), "I", ms, orders)
 	if err != nil {
 		t.Fatal(err)
@@ -210,8 +202,126 @@ func TestARefusalInOneMonthDoesNotHideTheNext(t *testing.T) {
 	for _, f := range r.Refused {
 		got = append(got, f.Ticker+" "+f.Reason)
 	}
-	if want := []string{"BBB price-band", "IEF engine-degraded", "IEF price-band"}; !slices.Equal(got, want) || r.Released != 3 {
+	if want := []string{"BBB insufficient-cash", "IEF engine-degraded", "IEF insufficient-cash"}; !slices.Equal(got, want) || r.Released != 3 {
 		t.Errorf("refused %v, released %d; want %v, 3", got, r.Released, want)
+	}
+}
+
+// TestThePriceBandIsTestedAgainstThePlansOfficialClose: a backtested order's
+// mark is the official close it was planned from, as it is live when IBKR
+// gives no price (ADR 0026, amendment of 2026-10-18), so a price at
+// submission off that close refuses nothing. The orders the gate would have
+// refused by price band against that price are listed with their move from
+// the close, the first of each month, and neither pass nor fail the run.
+func TestThePriceBandIsTestedAgainstThePlansOfficialClose(t *testing.T) {
+	cfg := shippedLimits(t, "trad-ira.config")
+	ms, orders := limitsRun()
+	orders[0].SubmittedPrice = 40  // a sell, which the band exempts
+	orders[1].SubmittedPrice = 0   // no price recorded
+	orders[2].SubmittedPrice = 24  // 20% under its close of 30
+	orders[3].SubmittedPrice = 200 // after a refusal of its month
+	orders[6].SubmittedPrice = 196 // twice its close of 98
+	r, err := parity.CheckIRALimits(cfg, "I", ms, orders)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Pass() || r.Released != 6 {
+		t.Errorf("a price at submission failed the run: %+v", r)
+	}
+	want := []parity.SubmissionMove{
+		{OrderID: 3, Month: "2020-04", Phase: "buy", Ticker: "BBB", Move: -0.2},
+		{OrderID: 7, Month: "2020-05", Phase: "buy", Ticker: "IEF", Move: 1},
+	}
+	same := func(a, b parity.SubmissionMove) bool {
+		near := math.Abs(a.Move-b.Move) < 1e-12
+		a.Move, b.Move = 0, 0
+		return near && a == b
+	}
+	if !slices.EqualFunc(r.SubmissionBand, want, same) || r.NoSubmissionPrice != 1 {
+		t.Errorf("submission band %+v, without a price %d; want %+v, 1", r.SubmissionBand, r.NoSubmissionPrice, want)
+	}
+	text := r.Markdown()
+	for _, w := range []string{"| PASS |", "refuses nothing and this run is no evidence about it", "For information only", "refused 2 ", "1 could not be tested so", "- order 3 2020-04 buy BBB: -20.00% from the close", "- order 7 2020-05 buy IEF: +100.00% from the close"} {
+		if !strings.Contains(text, w) {
+			t.Errorf("the report lacks %q:\n%s", w, text)
+		}
+	}
+	ms, orders = limitsRun()
+	if r, err = parity.CheckIRALimits(cfg, "I", ms, orders); err != nil || len(r.SubmissionBand) != 0 || !strings.Contains(r.Markdown(), "refused 0 ") {
+		t.Errorf("no order off its close: %v\n%s", err, r.Markdown())
+	}
+}
+
+// outsideRun is limitsRun with the two kinds of order the planner never
+// makes: LEAN's sale of the held DDD at its delisting, and the untagged buy
+// of NEW, pending since the May rebalance and since renamed.
+func outsideRun() ([]parity.IRAMonth, []parity.Order) {
+	ms, orders := limitsRun()
+	ms[1].Version, ms[1].Unpriced, ms[1].Pending = 4, []string{"NEW"}, []string{"NEW"}
+	ms[1].PendingIDs = map[string]string{"NEW": "NEW X"}
+	return ms, append(orders,
+		parity.Order{ID: 8, Ticker: "DDD", SecurityID: "DDD X", Quantity: -100, Status: parity.OrderFilled, Time: "2020-04-20T04:00:00Z",
+			LastFillTime: "2020-04-20T04:00:00Z", Tag: parity.LEANDelistingTag},
+		parity.Order{ID: 9, Ticker: "REN", SecurityID: "NEW X", Quantity: 5, Status: parity.OrderFilled, Time: "2020-05-04T20:00:00Z",
+			LastFillTime: "2020-05-05T20:00:00Z"})
+}
+
+// TestOrdersThePlannerNeverMadeAreNamedOutsideTheCheck: they neither pass
+// nor fail the run, and one of nothing else still proves nothing.
+func TestOrdersThePlannerNeverMadeAreNamedOutsideTheCheck(t *testing.T) {
+	cfg := shippedLimits(t, "trad-ira.config")
+	ms, orders := outsideRun()
+	r, err := parity.CheckIRALimits(cfg, "I", ms, orders)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Pass() || r.Read != 9 || r.Carriers != 1 || r.Released != 6 || len(r.Outside) != 2 || r.Outside[0].OrderID != 8 || r.Outside[1].OrderID != 9 {
+		t.Fatalf("pass %v: %+v", r.Pass(), r)
+	}
+	text := r.Markdown()
+	for _, w := range []string{"| I | 9 | 1 | 2 | 6 | 0 | 0 | PASS |", "Outside the check", "- order 8 2020-04 DDD: ", "delisting", "- order 9 2020-05 NEW: ", "no reference price"} {
+		if !strings.Contains(text, w) {
+			t.Errorf("the report lacks %q:\n%s", w, text)
+		}
+	}
+	if r, err := parity.CheckIRALimits(cfg, "I", []parity.IRAMonth{{Month: "2020-04", Decision: "2020-04-01", Held: map[string]int64{"DDD": 100}}}, orders[7:8]); err != nil || len(r.Outside) != 1 || r.Pass() {
+		t.Errorf("only an order outside the check: %+v, %v", r, err)
+	}
+}
+
+// TestAnOrderNotShownToBeOutsideThePlanStaysAFailure: only an order
+// positively identified as one the planner never made leaves the check.
+func TestAnOrderNotShownToBeOutsideThePlanStaysAFailure(t *testing.T) {
+	const sale, buy = 7, 8
+	for name, c := range map[string]struct {
+		at     int
+		change func([]parity.IRAMonth, *parity.Order)
+	}{
+		"a delisting of a stock not held": {sale, func(m []parity.IRAMonth, _ *parity.Order) { delete(m[0].Held, "DDD") }},
+		"a delisting not filled":          {sale, func(_ []parity.IRAMonth, o *parity.Order) { o.Status = 1 }},
+		"a delisting that buys":           {sale, func(_ []parity.IRAMonth, o *parity.Order) { o.Quantity = 100 }},
+		"another tag":                     {sale, func(_ []parity.IRAMonth, o *parity.Order) { o.Tag += " soon" }},
+		"a delisting the month placed":    {sale, func(m []parity.IRAMonth, o *parity.Order) { m[0].Placed[o.ID] = "DDD" }},
+		"a delisting before any month":    {sale, func(_ []parity.IRAMonth, o *parity.Order) { o.Time = "2020-03-20T04:00:00Z" }},
+		"no readable time":                {sale, func(_ []parity.IRAMonth, o *parity.Order) { o.Time = "" }},
+		"an untagged sell":                {buy, func(_ []parity.IRAMonth, o *parity.Order) { o.Quantity = -5 }},
+		"an untagged buy not filled":      {buy, func(_ []parity.IRAMonth, o *parity.Order) { o.Status = parity.OrderCanceled }},
+		"another security":                {buy, func(_ []parity.IRAMonth, o *parity.Order) { o.SecurityID = "REN Y" }},
+		"a stock not pending":             {buy, func(m []parity.IRAMonth, _ *parity.Order) { m[1].PendingIDs = nil }},
+		"a buy the month placed":          {buy, func(m []parity.IRAMonth, o *parity.Order) { m[1].Placed[o.ID] = "NEW" }},
+		"an untagged buy before any month": {buy, func(_ []parity.IRAMonth, o *parity.Order) {
+			o.Time = "2020-03-20T04:00:00Z"
+		}},
+	} {
+		ms, orders := outsideRun()
+		c.change(ms, &orders[c.at])
+		r, err := parity.CheckIRALimits(shippedLimits(t, "trad-ira.config"), "I", ms, orders)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Pass() || len(r.Outside) != 1 || len(r.Unevaluated) != 1 || r.Unevaluated[0].OrderID != orders[c.at].ID {
+			t.Errorf("%s: pass %v, outside %+v, unevaluated %+v", name, r.Pass(), r.Outside, r.Unevaluated)
+		}
 	}
 }
 
@@ -342,7 +452,7 @@ func TestBoostOrdersAreNotEvaluatedWithoutNetLiquidation(t *testing.T) {
 	} {
 		o := carrier
 		c.change(&o)
-		r, err := parity.CheckBoostLimits(cfg, "B", []parity.Order{o})
+		r, err := parity.CheckBoostLimits(cfg, "B", []parity.BoostSession{{Date: "2020-04-01", Warmup: true}, {Date: "2020-04-02"}}, []parity.Order{o})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -350,12 +460,38 @@ func TestBoostOrdersAreNotEvaluatedWithoutNetLiquidation(t *testing.T) {
 			t.Errorf("%s: %+v", name, r)
 			continue
 		}
-		if !c.carrier && !strings.Contains(r.Unevaluated[0].Detail, "net liquidation") {
+		if !c.carrier && !strings.Contains(r.Unevaluated[0].Detail, "records no net liquidation") {
 			t.Errorf("%s: %+v", name, r.Unevaluated)
 		}
 	}
-	if _, err := parity.CheckBoostLimits(shippedLimits(t, "trad-ira.config"), "B", []parity.Order{carrier}); err == nil {
+	if _, err := parity.CheckBoostLimits(shippedLimits(t, "trad-ira.config"), "B", nil, []parity.Order{carrier}); err == nil {
 		t.Error("Boost orders were checked under the IRA's configuration")
+	}
+}
+
+// TestABoostExportWithNetLiquidationIsStillNotEvaluated: the check does not
+// evaluate Boost orders yet, so recording the input passes none of them, and
+// an export that lacks it on any decided session is said to lack it.
+func TestABoostExportWithNetLiquidationIsStillNotEvaluated(t *testing.T) {
+	nlv := 1000.0
+	orders := []parity.Order{{ID: 1, Ticker: "SPY", Quantity: 10, Status: parity.OrderFilled, Tag: "BPARITY1 {}"}}
+	warm, with, without := parity.BoostSession{Warmup: true}, parity.BoostSession{NetLiquidation: &nlv}, parity.BoostSession{}
+	for name, c := range map[string]struct {
+		sessions []parity.BoostSession
+		why      string
+	}{
+		"recorded":              {[]parity.BoostSession{warm, with, with}, "does not evaluate Boost orders yet"},
+		"missing on a session":  {[]parity.BoostSession{warm, with, without}, "records no net liquidation"},
+		"no decided session":    {[]parity.BoostSession{warm}, "records no net liquidation"},
+		"no session whatsoever": {nil, "records no net liquidation"},
+	} {
+		r, err := parity.CheckBoostLimits(shippedLimits(t, "boost.config"), "B", c.sessions, orders)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Pass() || len(r.Unevaluated) != 1 || !strings.Contains(r.Unevaluated[0].Detail, c.why) {
+			t.Errorf("%s: %+v, want %q", name, r, c.why)
+		}
 	}
 }
 

@@ -56,7 +56,7 @@ func TestLimitsPassesOnlyWhenEveryOrderIsReleased(t *testing.T) {
 	if err != nil || !pass {
 		t.Fatalf("pass %v, err %v:\n%s", pass, err, out.String())
 	}
-	for _, want := range []string{"| I_D7F | 2 | 1 | 1 | 0 | 0 | PASS |", "**Overall: PASS**"} {
+	for _, want := range []string{"| I_D7F | 2 | 1 | 0 | 1 | 0 | 0 | PASS |", "**Overall: PASS**"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("report lacks %q:\n%s", want, out.String())
 		}
@@ -76,12 +76,27 @@ func TestLimitsPassesOnlyWhenEveryOrderIsReleased(t *testing.T) {
 }
 
 func TestLimitsFailsOnBoostOrdersItCannotEvaluate(t *testing.T) {
-	orders := writeFullOrders(t, []fullOrder{{ID: 1, Symbol: map[string]string{"value": "SPY", "id": "SPY X"}, Quantity: 10, Status: 3,
-		Time: "2002-08-01T20:00:00Z", Tag: boostTag(t, boostRows(t, 3, 1))}})
+	boost := configurationFile(t, "boost.config", "", "")
+	for _, c := range []struct {
+		nlv []any
+		why string
+	}{{nil, "records no net liquidation"}, {[]any{nil, 1000.5, 1001.5}, "does not evaluate Boost orders yet"}} {
+		rows := boostRows(t, 3, 1)
+		for i, v := range c.nlv {
+			rows[i] = append(rows[i], v)
+		}
+		orders := writeFullOrders(t, []fullOrder{{ID: 1, Symbol: map[string]string{"value": "SPY", "id": "SPY X"}, Quantity: 10, Status: 3,
+			Time: "2002-08-01T20:00:00Z", Tag: boostTag(t, rows)}})
+		var out, errs bytes.Buffer
+		pass, err := run([]string{"limits", "-config", boost, "B=" + orders}, &out, &errs)
+		if err != nil || pass || !strings.Contains(out.String(), c.why) {
+			t.Errorf("pass %v, err %v, want %q:\n%s", pass, err, c.why, out.String())
+		}
+	}
+	bad := writeFullOrders(t, []fullOrder{{ID: 1, Tag: boostPrefix + `{"rows":[["2001-01-02"]]}`}})
 	var out, errs bytes.Buffer
-	pass, err := run([]string{"limits", "-config", configurationFile(t, "boost.config", "", ""), "B=" + orders}, &out, &errs)
-	if err != nil || pass || !strings.Contains(out.String(), "net liquidation") {
-		t.Errorf("pass %v, err %v:\n%s", pass, err, out.String())
+	if _, err := run([]string{"limits", "-config", boost, "B=" + bad}, &out, &errs); err == nil || !strings.Contains(err.Error(), "order 1") {
+		t.Errorf("an export that cannot be decoded: %v", err)
 	}
 }
 

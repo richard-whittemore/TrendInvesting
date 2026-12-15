@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -106,7 +107,11 @@ func checkLimits(cfg event.TargetWeightConfigurationPayload, name, path string) 
 		return parity.LimitReport{}, err
 	}
 	if cfg.StrategyID == event.TargetWeightStrategyBoost {
-		return parity.CheckBoostLimits(cfg, name, orders)
+		chunks, err := decodeAll(tags, parity.DecodeBoost)
+		if err != nil {
+			return parity.LimitReport{}, err
+		}
+		return parity.CheckBoostLimits(cfg, name, slices.Concat(chunks...), orders)
 	}
 	months, err := decodeAll(tags, parity.DecodeIRA)
 	if err != nil {

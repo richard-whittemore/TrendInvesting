@@ -325,18 +325,7 @@ func CompareIRA(run string, planned []string, months []IRAMonth, orders []Order,
 			}
 		}
 	}
-	r.named = map[string][]string{}
-	sids := map[int]string{}
-	for _, o := range orders {
-		sids[o.ID] = o.SecurityID
-	}
-	for _, m := range months {
-		for id, n := range m.Placed {
-			if sid := sids[id]; sid != "" {
-				r.named[sid] = append(r.named[sid], n)
-			}
-		}
-	}
+	r.named = placedNames(months, orders)
 	exported := map[string]bool{}
 	for i := range months {
 		exported[months[i].Month] = true
@@ -356,6 +345,23 @@ func CompareIRA(run string, planned []string, months []IRAMonth, orders []Order,
 	}
 	out.Checks = append(out.Checks, differencesCheck(run, r.diffs))
 	return out
+}
+
+// placedNames is each security ID's names in the exports: those the run's
+// IRAORD1 orders of it were placed under.
+func placedNames(months []IRAMonth, orders []Order) map[string][]string {
+	named, sids := map[string][]string{}, map[int]string{}
+	for _, o := range orders {
+		sids[o.ID] = o.SecurityID
+	}
+	for _, m := range months {
+		for id, n := range m.Placed {
+			if sid := sids[id]; sid != "" {
+				named[sid] = append(named[sid], n)
+			}
+		}
+	}
+	return named
 }
 
 // outside accounts for an order not tagged IRAORD1 (see CompareIRA).
