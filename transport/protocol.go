@@ -5,9 +5,9 @@
 // [event.Envelope] followed by a newline. A reply is one JSON-encoded
 // [Response] followed by a newline. Requests are answered in order on a
 // connection, so a connection is a strictly sequential request/response
-// channel — which is what the adapter needs: it sends one input (a market
-// session, an account or broker snapshot, a report on an order) and sends no
-// other until it holds the reply (ADR 0027 section 4).
+// channel — which is what the adapter needs: it sends one input (for
+// example a market session, an account or broker snapshot, or a report on an
+// order) and sends no other until it holds the reply (ADR 0027 section 4).
 //
 // The domain never imports this package: it lives outside internal/ precisely
 // so that the `domain-purity` depguard rule keeps networking out of the

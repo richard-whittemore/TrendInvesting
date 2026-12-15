@@ -1911,18 +1911,20 @@ class RelayTests(unittest.TestCase):
                     journalled_reports(str(journal))
 
     def test_the_acknowledge_commands_work_on_a_log_holding_a_dry_run_engines_synthetic_reports(self):
-        # A dry-run engine records a synthetic terminal report (synthetic:
-        # true) for each order it releases and never sends, as its own
-        # decision (CONTEXT.md, "Order lifecycle report"): never IBKR's, so
-        # it ends no order and is no fill, and it hides no report that is.
+        # A dry-run engine records a synthetic terminal report (version 3,
+        # or 5 for fractional shares) for each order it releases and never
+        # sends, as its own decision (CONTEXT.md, "Order lifecycle report"):
+        # never IBKR's, so it ends no order, and it hides no report that is.
         journal = Path(self.dir.name) / "log.jsonl"
         write_ended_journal(journal, ["e.1.01"], [("tw-1", "canceled")])
         with open(journal, "a", encoding="utf-8") as f:
             f.write("".join(log_group(5, [
                 ("input", "market.session.closed", 1, {}),
                 ("decision", "execution.order.lifecycle", 3,
-                 dict(lifecycle_payload("tw-dry-1", "canceled"), synthetic=True)),
-                ("decision", "execution.fill", 5, dict(fill_payload("e.8.01"), synthetic=True))])))
+                 dict(lifecycle_payload("tw-dry-1", "canceled"), order_id="", synthetic=True)),
+                ("decision", "execution.order.lifecycle", 5,
+                 dict(lifecycle_payload("tw-dry-2", "canceled"), order_id="", synthetic=True,
+                      quantity_scale=10000))])))
             f.write("".join(log_group(8, [("input", "execution.fill", 5, fill_payload("e.2.01"))])))
             f.write("".join(log_group(9, [("input", "execution.order.lifecycle", 2,
                                            lifecycle_payload("tw-2", "canceled"))])))
@@ -1931,7 +1933,7 @@ class RelayTests(unittest.TestCase):
         path, log = self.pending.path, ["--journal", str(journal)]
         correct = ["acknowledge-correction", path] + log
         late = ["acknowledge-late-fill", path] + log
-        self.assertEqual(main(correct + ["e.8.02", "--corrects", "e.8.01", "--reason", "x"]), 1, "never IBKR's fill")
+        self.assertEqual(main(correct + ["e.8.02", "--corrects", "e.8.01", "--reason", "x"]), 1, "never a fill")
         self.assertEqual(main(late + ["e.5.01", "--after", "tw-dry-1", "--reason", "x"]), 1, "IBKR ended no such order")
         self.assertEqual(main(correct + ["e.2.02", "--corrects", "e.2.01", "--reason", "x"]), 0)
         self.assertEqual(main(late + ["e.5.01", "--after", "tw-2", "--reason", "x"]), 0)
@@ -1953,6 +1955,36 @@ class RelayTests(unittest.TestCase):
                                                       ("decision", event_type, version, dict(payload, **mark))])))
                     with self.assertRaises(ResolveRefused):
                         journalled_reports(str(journal))
+
+    def test_a_decision_marked_synthetic_but_not_as_the_engine_records_one_is_refused(self):
+        # The engine records only a lifecycle report so (version 3, or 5 for
+        # fractional shares), canceled and naming no venue order
+        # (internal/event LimitOrderLifecyclePayload.ValidateSchema): it
+        # never records a synthetic fill, so any other is not its writing
+        # (fail closed, AGENTS.md).
+        report = dict(lifecycle_payload("tw-3", "canceled"), order_id="", synthetic=True)
+        fractional = dict(report, quantity_scale=10000)
+        lifecycle = "execution.order.lifecycle"
+        cases = {
+            "a fill": ("execution.fill", 5, dict(fill_payload("e.3.01"), synthetic=True)),
+            "a fill at version 3": ("execution.fill", 3, dict(fill_payload("e.3.01"), synthetic=True)),
+            "a venue's version": (lifecycle, 2, report),
+            "a venue's fractional version": (lifecycle, 4, fractional),
+            "version 3 with a quantity scale": (lifecycle, 3, fractional),
+            "version 5 without one": (lifecycle, 5, report),
+            "another status": (lifecycle, 3, dict(report, status="invalid")),
+            "a venue order ID": (lifecycle, 3, dict(report, order_id="order:11:7")),
+            "no order_id field": (lifecycle, 3, {k: v for k, v in report.items() if k != "order_id"}),
+        }
+        journal = Path(self.dir.name) / "log.jsonl"
+        for name, (event_type, version, payload) in cases.items():
+            with self.subTest(name):
+                write_engine_journal(journal, ["e.1.01"])
+                with open(journal, "a", encoding="utf-8") as f:
+                    f.write("".join(log_group(4, [("input", "market.session.closed", 1, {}),
+                                                  ("decision", event_type, version, payload)])))
+                with self.assertRaises(ResolveRefused):
+                    journalled_reports(str(journal))
 
     def test_a_report_input_marked_synthetic_is_never_skipped(self):
         # Only the engine's own decision is skipped: an input is a report

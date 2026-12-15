@@ -14,9 +14,12 @@ import (
 // ErrUnavailable reports that the decision engine could not be reached, or
 // stopped answering part-way through an exchange.
 //
-// This is the error the adapter must treat as "enter safe mode and submit no
-// new orders" (docs/architecture.md). It is deliberately distinct from a
-// [ProtocolError], which means the engine is alive and refused one input.
+// A caller of this client must stop sending on it: with no engine, no new
+// orders (docs/architecture.md). It is deliberately distinct from a
+// [ProtocolError], which means the engine is alive and refused one input. The
+// IBKR adapter does not use this client: its own
+// (adapter/ibkr/engine_client.py) raises relay.EngineUnavailable for the same
+// case, and the adapter reconnects and asks once more, then stops.
 var ErrUnavailable = errors.New("transport: decision engine unavailable")
 
 // ErrOutOfOrder reports a reply that does not answer the request just sent.
@@ -43,8 +46,8 @@ func (c ClientConfig) maxFrameBytes() int {
 }
 
 // Client is a sequential request/response client. It is not safe for
-// concurrent use: a connection carries one exchange at a time, as the IBKR
-// adapter's own Python client (adapter/ibkr/engine_client.py) uses one.
+// concurrent use: a connection carries one exchange at a time, as it does for
+// the IBKR adapter's own client (adapter/ibkr/engine_client.py).
 type Client struct {
 	conn   net.Conn
 	reader *frameReader
@@ -55,8 +58,9 @@ type Client struct {
 // Dial connects to a decision engine listening at path.
 //
 // A dial failure is the "Go side absent at startup" case and is reported as
-// [ErrUnavailable]; the adapter's correct response is to refuse to trade, not
-// to retry silently.
+// [ErrUnavailable]; the caller's correct response is to stop, not to retry
+// silently. The IBKR adapter's own client raises relay.EngineUnavailable for
+// it, and the adapter stops.
 func Dial(path string) (*Client, error) {
 	return DialConfig(path, ClientConfig{})
 }

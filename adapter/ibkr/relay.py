@@ -2791,9 +2791,10 @@ def journalled_reports(path):
     client order ID of every order a committed lifecycle input ended
     (cancelled or invalid) or a committed retirement input retired. A lifecycle input not as the IBKR adapter
     journals one (version 2, a client order ID and a status) is refused
-    like a fill. A dry-run engine's synthetic report (_is_synthetic) is its
-    own decision, never IBKR's, and is skipped; any other fill or lifecycle
-    report that is a decision is refused, since the engine writes none.
+    like a fill. A dry-run engine's synthetic lifecycle report
+    (_is_synthetic) is its own decision, never IBKR's, and is skipped; any
+    other lifecycle report, and any fill, that is a decision is refused,
+    since the engine records none.
 
     The engine streams that log as it runs (ADR 0027), so it is read while
     the engine runs: the lines after the last commit are a group not yet
@@ -2825,14 +2826,19 @@ def journalled_reports(path):
 
 
 def _is_synthetic(kind, envelope):
-    """Whether a committed record is a decision marked synthetic: a dry-run engine's own report on an order it never sent.
+    """Whether a committed record is a dry-run engine's own lifecycle report on an order it never sent, exactly as it records one.
 
-    CONTEXT.md, "Order lifecycle report"; ADR 0026 point 3, "Mode". An input
-    is never one, whatever its payload carries: every report IBKR made is an
-    input.
+    A decision, version 3 (whole shares) or 5 (fractional), marked
+    synthetic, canceled and with an empty venue order ID (CONTEXT.md, "Order
+    lifecycle report"; ADR 0026 point 3, "Mode"; internal/event
+    LimitOrderLifecyclePayload.ValidateSchema). An input is never one,
+    whatever its payload carries: every report IBKR made is an input.
     """
     payload = envelope["payload"]
-    return kind == LOG_DECISION and isinstance(payload, dict) and payload.get("synthetic") is True
+    return (kind == LOG_DECISION and envelope["type"] == LIFECYCLE_TYPE
+            and _quantity_schema(envelope["schema_version"], payload, 3, 5)
+            and payload.get("synthetic") is True and payload.get("status") == "canceled"
+            and payload.get("order_id") == "")
 
 
 def released_client_order_ids(path):
