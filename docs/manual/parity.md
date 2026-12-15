@@ -172,7 +172,8 @@ tag, not only the rebalance's own; the delay applies when a sell is placed
 or still working at the rebalance. That is how the tool and the template
 apply ADR 0026 point 2 ("Amendment (2026-10-18, owner decision): the remaining parity scope"). A sell that can never
 complete, as in the held-out IRA run, is decided there (owner, 2026-10-18):
-it is set aside as `unfinished` and does not block that rebalance's buys;
+it is set aside (reported as `set-aside`, or `delisted` when refused as
+non-tradable) and does not block that rebalance's buys;
 the buys are scaled to the cash actually available, never counting the
 stuck sell's proceeds; the stuck holding is reported, and live trading
 pages the owner.
@@ -404,8 +405,8 @@ the parity scope while the owner had chosen D7-L. The owner's decision of
 with its own tests (ADR 0026, "Amendment (2026-10-18, owner decision): the
 remaining parity scope"). The 1% buffer and the per-order slack came after
 the buy scaling was compared, so buffered buy scaling falls under ADR 0026
-point 2's parity rerun ("Repeat with each D7 option and with the IRA buy
-delay"). Each has its own tests, named below, but no parity PASS covers the
+point 2's parity rerun ("This scaling is new, not in the backtest, and goes
+into the parity rerun"). Each has its own tests, named below, but no parity PASS covers the
 buffer since it was added. The tests that
 exist are these.
 
@@ -431,9 +432,10 @@ exist are these.
 No single test runs increment 1, the buffer and the slack together through
 the engine; each is tested on its own, and the whole engine path is
 exercised with fractional increments by `TestFractionalEngineMonth` in
-`cmd/engine`. An extra parity run of the path the IRA actually trades is
-planned (issue #892): it is the parity rerun that ADR 0026 point 2 asks of
-buffered buy scaling. Until it has passed, the path the IRA trades on paper is
+`cmd/engine`. The parity rerun of the path the IRA actually trades is
+planned (issue #892): it is the rerun ADR 0026 point 2 asks of buffered buy
+scaling. It has not been run yet, and the IRA has traded on paper since
+2026-11-30 without it. Until it has passed, the path the IRA trades on paper is
 not described as parity-checked. If it fails, what that means for the running
 IRA is the owner's decision. Until he decides, the default in "A later re-run
 fails after the PASS" below applies to any new dry or paper start: do not start
