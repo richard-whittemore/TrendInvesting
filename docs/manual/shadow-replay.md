@@ -143,9 +143,11 @@ fill, no held position, no sale or sell sizing, no risk-off month or
 glide share, no risk-gate refusal and no Degraded or Halted state. A
 change to those decides no committed log differently; the engine's own
 tests are what cover them. Each log's SHA-256 is pinned in
-`cmd/engine/testdata/shadow-replay/SHA256SUMS`, and `make check` fails
-when a log is cut short, edited or missing from that list, so a torn log
-cannot pass by replaying fewer sessions.
+`cmd/engine/testdata/shadow-replay/SHA256SUMS`. `make check` fails, and
+the release's and the nightly run's replay script stops before the engine
+runs, when a log is cut short, edited, missing from that list or listed
+but not committed, or a name is listed twice, so a torn log cannot pass by
+replaying fewer sessions.
 
 They prove the released program decides as the engine that recorded them;
 they do not prove it decides the server's sessions as production did. That
@@ -366,15 +368,27 @@ rules classification.
 
 `cmd/engine/shadow_fixtures_test.go` replays the committed synthetic logs
 with the build under test, and fails when a live strategy has no committed
-log under its current rules version. `scripts/shadow-replay/test-replay-committed-logs.sh`
-(`make shadow-replay-test`) checks that the script runs the named engine on
+log under its current rules version, or when Boost has no long log under
+it. `TestEveryCommittedLogIsWholeAsRecorded` checks every committed log
+against the SHA-256 pinned for it in `SHA256SUMS`, and
+`TestTheSumsCheckRefusesALogNotAsRecorded` proves that check fails on a log
+cut short or edited, a log the list does not name, a listed log that is
+missing, a name listed twice and a malformed line.
+`TestTheCommittedLogsReachBoostsRules` checks that Boost's long log holds
+decisions with the trend ready, the boost latched and its exit.
+`scripts/shadow-replay/test-replay-committed-logs.sh`
+(`make shadow-replay-test`) checks that the script refuses, before the
+engine runs, a log that does not match `SHA256SUMS` (cut, edited, unlisted,
+listed but missing, a name listed twice, a malformed line, or no list at
+all); that it runs the named engine on
 those logs, passes the declarations only when they exist, prints the report
 and writes it to the run's summary page, and exits with the engine's
 status; that the release workflow replays the engine it built before
 attesting it and the nightly workflow replays main's build; and that in
 both the replay is the step's last command, with no `|| true`, no
-continue-on-error and no `if:` on the step or the job, checked against
-copies of the release workflow broken each of those ways. In
+continue-on-error and no `if:` on the step, on any later step or on the
+job, and the step has its own `timeout-minutes`, checked against copies of
+the release workflow broken each of those ways. In
 `cmd/engine/shadow_fixtures_test.go`, `TestTheCommittedDeclarationsAreNarrow`
 refuses a committed declaration that does not name its session and record,
 and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay` checks that a

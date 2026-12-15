@@ -8,6 +8,12 @@
 #
 #   scripts/shadow-replay/replay-committed-logs.sh <ti-engine>
 #
+# Before the engine runs, every committed log is checked against
+# SHA256SUMS in its folder: a log cut short or edited, a log the list does
+# not name, a listed log that is missing, a name listed twice or a
+# malformed line fails here, so a damaged log never replays fewer sessions
+# and passes (AGENTS.md rule 6: a committed log is never rewritten).
+#
 # The candidate tree is this checkout, so each declaration's ADR or manual
 # section is looked up in it; the committed declarations file is passed
 # only when it exists, since the engine refuses an empty one. The engine's
@@ -22,6 +28,20 @@ logs=$root/cmd/engine/testdata/shadow-replay
 test $# -eq 1 || { echo "usage: scripts/shadow-replay/replay-committed-logs.sh <ti-engine>" >&2; exit 2; }
 engine=$1
 test -x "$engine" && test -f "$engine" || { echo "replay-committed-logs: $engine is not an executable engine program" >&2; exit 2; }
+
+sums_fail() { echo "replay-committed-logs: $logs/SHA256SUMS: $*" >&2; exit 1; }
+test -f "$logs/SHA256SUMS" || sums_fail "missing: every committed log is listed there with its SHA-256"
+if grep -Evq '^[0-9a-f]{64}  [A-Za-z0-9._-]+\.log$' "$logs/SHA256SUMS"; then
+  sums_fail "a line is not \"<sha256>  <name>.log\""
+fi
+twice=$(cut -c67- "$logs/SHA256SUMS" | sort | uniq -d)
+test -z "$twice" || sums_fail "lists $twice more than once"
+for path in "$logs"/*.log; do
+  test -e "$path" || continue
+  grep -qxF "$(basename "$path")" <(cut -c67- "$logs/SHA256SUMS") || sums_fail "does not list $(basename "$path")"
+done
+if command -v sha256sum >/dev/null 2>&1; then check=(sha256sum -c); else check=(shasum -a 256 -c); fi
+(cd "$logs" && "${check[@]}" SHA256SUMS) >&2 || sums_fail "a committed log does not have its recorded SHA-256"
 
 args=(shadow-replay -repo "$root")
 if test -f "$logs/expected.json"; then args+=(-expected "$logs/expected.json"); fi

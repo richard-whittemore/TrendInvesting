@@ -8,6 +8,10 @@
 # - the engine's exit status is the script's, its report is printed, and in
 #   a GitHub Actions run it is also written to the run's summary page;
 # - a missing or non-executable engine fails before anything runs;
+# - the committed logs are checked against their SHA256SUMS before the
+#   engine runs: a log cut or edited, a log the list does not name, a listed
+#   log that is missing, a name listed twice, a malformed line or no list at
+#   all fails, and the engine is never run;
 # - the release workflow replays the program it built, before it attests or
 #   publishes it, and the nightly workflow replays main's own Linux build;
 #   in both, the script's result is the step's and the job's: nothing after
@@ -55,15 +59,54 @@ fi
 test "$(cat "$work/args")" = "$want" || fail "the engine was run with $(tr '\n' ' ' <"$work/args"), want $(echo "$want" | tr '\n' ' ')"
 
 # -expected is passed exactly when the declarations file exists: checked on
-# a copy of the tree's layout so the real folder is never written.
+# a copy of the tree's layout so the real folder is never written. The copy
+# holds one log with its SHA-256 listed.
 fake=$work/tree
-mkdir -p "$fake/scripts/shadow-replay" "$fake/cmd/engine/testdata/shadow-replay"
+flogs=$fake/cmd/engine/testdata/shadow-replay
+mkdir -p "$fake/scripts/shadow-replay" "$flogs"
 cp "$script" "$fake/scripts/shadow-replay/" 2>/dev/null || fail "the script is missing"
+echo 'a synthetic log' >"$flogs/a-1.0.0.log"
+if command -v sha256sum >/dev/null 2>&1; then sum_of() { sha256sum "$1" | cut -d' ' -f1; }; else sum_of() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
+good_sums="$(sum_of "$flogs/a-1.0.0.log")  a-1.0.0.log"
+printf '%s\n' "$good_sums" >"$flogs/SHA256SUMS"
 "$fake/scripts/shadow-replay/replay-committed-logs.sh" "$work/ti-engine" >/dev/null 2>&1 || fail "the replay failed on a tree with no declarations"
 grep -qx -- -expected "$work/args" && fail "-expected was passed with no declarations file"
 echo '{}' >"$fake/cmd/engine/testdata/shadow-replay/expected.json"
 "$fake/scripts/shadow-replay/replay-committed-logs.sh" "$work/ti-engine" >/dev/null 2>&1 || fail "the replay failed on a tree with declarations"
 grep -qx -- "$fake/cmd/engine/testdata/shadow-replay/expected.json" "$work/args" || fail "the declarations file was not passed with -expected"
+
+# The logs are checked against SHA256SUMS before the engine runs: each way
+# a log can differ from the list fails, and the engine is never run, so a
+# cut log never replays fewer sessions and passes (AGENTS.md rule 6).
+rm -f "$flogs/expected.json"
+sums_refused() {
+  local what=$1
+  rm -f "$work/args"
+  s=0
+  "$fake/scripts/shadow-replay/replay-committed-logs.sh" "$work/ti-engine" >"$work/out" 2>&1 || s=$?
+  test "$s" != 0 || fail "a tree with $what passed"
+  test ! -f "$work/args" || fail "the engine ran on a tree with $what"
+  grep -q 'SHA256SUMS' "$work/out" || fail "the failure on a tree with $what does not name SHA256SUMS: $(cat "$work/out")"
+}
+cp "$flogs/a-1.0.0.log" "$work/a.saved"
+printf 'a synthetic' >"$flogs/a-1.0.0.log"
+sums_refused 'a log cut short'
+echo 'an edited log' >"$flogs/a-1.0.0.log"
+sums_refused 'an edited log'
+cp "$work/a.saved" "$flogs/a-1.0.0.log"
+echo 'unlisted' >"$flogs/b-1.0.0.log"
+sums_refused 'a log the list does not name'
+rm -f "$flogs/b-1.0.0.log"
+printf '%s\n%s  b-1.0.0.log\n' "$good_sums" "$(sum_of "$work/a.saved")" >"$flogs/SHA256SUMS"
+sums_refused 'a listed log that is missing'
+printf '%s\n%s\n' "$good_sums" "$good_sums" >"$flogs/SHA256SUMS"
+sums_refused 'a name listed twice'
+printf '%s\nnot a sum line\n' "$good_sums" >"$flogs/SHA256SUMS"
+sums_refused 'a malformed line in the list'
+rm -f "$flogs/SHA256SUMS"
+sums_refused 'no SHA256SUMS'
+printf '%s\n' "$good_sums" >"$flogs/SHA256SUMS"
+"$fake/scripts/shadow-replay/replay-committed-logs.sh" "$work/ti-engine" >"$work/out" 2>&1 || fail "the replay failed on a tree whose logs match SHA256SUMS: $(cat "$work/out")"
 
 # Failing: the engine's FAIL is the script's failure.
 s=0

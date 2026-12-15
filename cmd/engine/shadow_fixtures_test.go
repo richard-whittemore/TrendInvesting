@@ -24,7 +24,10 @@ var addShadowLogs = flag.Bool("add-shadow-logs", false,
 // the nightly run on main shadow-replay (docs/manual/shadow-replay.md, "In
 // the release and nightly on main"). Each was recorded by the real engine
 // from invented inputs, so it names no broker account and holds no market
-// price; each is named <strategy>-<rules version>.log.
+// price. Each is named <strategy>-<rules version>.log, or
+// <strategy>-<rules version>-long.log for a strategy's longer run
+// (longShadowLogSuffix); SHA256SUMS beside them pins each log's SHA-256
+// (shadowLogsSums).
 const shadowLogsDir = "testdata/shadow-replay"
 
 // shadowLogsExpected is the declarations file the committed logs are
@@ -177,45 +180,113 @@ func addCommittedLog(t *testing.T, path, from string) {
 }
 
 // TestEveryCommittedLogIsWholeAsRecorded: every committed log is listed in
-// shadowLogsSums and has the SHA-256 recorded when it was added, and the
-// list names no log that is missing; a log cut short, torn or edited fails
-// here (AGENTS.md rule 6).
+// shadowLogsSums with the SHA-256 recorded when it was added, and the list
+// names no log that is missing (AGENTS.md rule 6).
 func TestEveryCommittedLogIsWholeAsRecorded(t *testing.T) {
 	raw, err := os.ReadFile(shadowLogsSums)
 	if err != nil {
 		t.Fatalf("%s: %v", shadowLogsSums, err)
 	}
+	if err := committedLogsMatchSums(string(raw), shadowLogsDir); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestTheSumsCheckRefusesALogNotAsRecorded: committedLogsMatchSums fails on
+// a log cut short or edited, a log the list does not name, a listed log
+// that is missing and a name listed twice, so none of them replays fewer or
+// other sessions and still passes (AGENTS.md rule 6).
+func TestTheSumsCheckRefusesALogNotAsRecorded(t *testing.T) {
+	whole := []byte("a committed log, whole as recorded\n")
+	other := []byte("another committed log\n")
+	line := func(name string, content []byte) string {
+		sum := sha256.Sum256(content)
+		return hex.EncodeToString(sum[:]) + "  " + name + "\n"
+	}
+	good := line("a.log", whole) + line("b.log", other)
+	cases := []struct {
+		name  string
+		sums  string
+		files map[string][]byte
+		want  string
+	}{
+		{"as recorded", good, map[string][]byte{"a.log": whole, "b.log": other}, ""},
+		{"a log cut short", good, map[string][]byte{"a.log": whole[:10], "b.log": other}, "a.log has SHA-256"},
+		{"an edited log", good, map[string][]byte{"a.log": []byte("a committed log, edited as recorded\n"), "b.log": other}, "a.log has SHA-256"},
+		{"an unlisted log", good, map[string][]byte{"a.log": whole, "b.log": other, "c.log": other}, "c.log is not pinned"},
+		{"a listed log missing", good, map[string][]byte{"a.log": whole}, "b.log, which is not committed"},
+		{"a name listed twice", line("a.log", other) + good, map[string][]byte{"a.log": whole, "b.log": other}, "a.log twice"},
+		{"a line not a sum", "not a sum line\n" + good, map[string][]byte{"a.log": whole, "b.log": other}, "line 1"},
+		{"no sums", "", map[string][]byte{"a.log": whole}, "a.log is not pinned"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range c.files {
+				if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := committedLogsMatchSums(c.sums, dir)
+			switch {
+			case c.want == "" && err != nil:
+				t.Errorf("logs as recorded = %v, want nil", err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Errorf("committedLogsMatchSums = %v, want a failure naming %q", err, c.want)
+			}
+		})
+	}
+}
+
+// committedLogsMatchSums checks every *.log in dir against sums, the text
+// of a SHA256SUMS file ("<sha256>  <name>" per line): each log is listed
+// once, with the SHA-256 recorded when it was added, and every listed log
+// is in dir. It reports every mismatch, so a log cut short, torn, edited,
+// unlisted or missing, or a name listed twice, fails (AGENTS.md rule 6: a
+// committed log is evidence and is never rewritten).
+func committedLogsMatchSums(sums, dir string) error {
+	var problems []string
 	pinned := map[string]string{}
-	for i, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+	for i, line := range strings.Split(strings.TrimSpace(sums), "\n") {
+		if line == "" {
+			continue
+		}
 		sum, name, ok := strings.Cut(line, "  ")
 		if !ok || len(sum) != 64 || name == "" {
-			t.Fatalf("%s line %d is not \"<sha256>  <name>\": %q", shadowLogsSums, i+1, line)
+			return fmt.Errorf("%s line %d is not \"<sha256>  <name>\": %q", shadowLogsSums, i+1, line)
+		}
+		if _, twice := pinned[name]; twice {
+			return fmt.Errorf("%s lists %s twice: a log has one recorded SHA-256", shadowLogsSums, name)
 		}
 		pinned[name] = sum
 	}
-	logs, err := filepath.Glob(filepath.Join(shadowLogsDir, "*.log"))
+	logs, err := filepath.Glob(filepath.Join(dir, "*.log"))
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	for _, path := range logs {
 		name := filepath.Base(path)
 		want, ok := pinned[name]
 		if !ok {
-			t.Errorf("%s is not pinned in %s", name, shadowLogsSums)
+			problems = append(problems, fmt.Sprintf("%s is not pinned in %s", name, shadowLogsSums))
 			continue
 		}
 		delete(pinned, name)
 		content, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		if got := sha256.Sum256(content); hex.EncodeToString(got[:]) != want {
-			t.Errorf("%s has SHA-256 %x, want %s as recorded: a committed log is never rewritten or cut", name, got, want)
+			problems = append(problems, fmt.Sprintf("%s has SHA-256 %x, want %s as recorded: a committed log is never rewritten or cut", name, got, want))
 		}
 	}
 	for name := range pinned {
-		t.Errorf("%s pins %s, which is not committed", shadowLogsSums, name)
+		problems = append(problems, fmt.Sprintf("%s pins %s, which is not committed", shadowLogsSums, name))
 	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
 }
 
 // TestTheCommittedShadowLogsPassOnThisBuild: this build re-decides every
