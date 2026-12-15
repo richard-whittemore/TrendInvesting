@@ -135,7 +135,7 @@ class NextMorningTests(ScenarioTest):
         self.assertEqual([a["payload"]["client_order_id"] for a in self.accepted()], [released["client_order_id"]])
 
     def test_2_mondays_delivery_of_fridays_close_sends_the_order_on_monday(self):
-        """Scenario 2, Monday after a weekend (docs/manual/paper-trading.md, "A paper day": the first weekday after
+        """Scenario 2, Monday after a weekend (docs/manual/paper-trading.md, "A paper day": the next session after
         the close).
 
         | When | What happens | Checked |
@@ -143,7 +143,7 @@ class NextMorningTests(ScenarioTest):
         | Monday 5:30 a.m. | The Flex reader's proof reaches Monday's midnight | |
         | Monday 6:05 a.m. | The data job writes Friday's file | |
         | Within seconds | One account reading as of Friday's close | the snapshot is as of Friday's close |
-        | At the close's input | The engine decides Friday; the order's day is Monday, the first weekday after Friday | sent once, on Monday; not retired |
+        | At the close's input | The engine decides Friday; the order's day is Monday, the next session after Friday | sent once, on Monday; not retired |
         """
         s = self.begin(FRIDAY)
         self.assertEqual(self.morning(MONDAY, self.sent_or_retired), 0, s.log_tail())
@@ -154,13 +154,13 @@ class NextMorningTests(ScenarioTest):
         self.assert_sent_on(released, MONDAY)
 
     def test_3_a_monday_holiday_sends_fridays_order_on_monday_and_ibkr_works_it_tuesday(self):
-        """Scenario 3, a Monday market holiday (docs/manual/paper-trading.md, "A paper day": weekdays, not an
-        exchange calendar, so on a Monday holiday Friday's order is sent on Monday and IBKR works it Tuesday).
+        """Scenario 3, a Monday market holiday (docs/manual/paper-trading.md, "A paper day": on a
+        Monday holiday Friday's order is sent on Monday and IBKR works it Tuesday).
 
         | When | What happens | Checked |
         | Friday 4:00 p.m. | The market closes before a Monday holiday | |
         | Monday (holiday) 6:05 a.m. | The data job writes Friday's file; one reading as of Friday's close | |
-        | At the close's input | The engine decides Friday; the order goes to IBKR on Monday, the first weekday after Friday | sent once, on the holiday |
+        | At the close's input | The engine decides Friday; the order goes to IBKR on Monday, when the input was recorded | sent once, on the holiday |
         | Tuesday 10:00 a.m. | IBKR works it: the fill and its commission reach the engine | the fill recorded once; nothing sent again |
         """
         self.assertFalse(nyse_calendar.is_trading_day(HOLIDAY), "the scenario's premise: the calendar closes the holiday")
@@ -175,6 +175,59 @@ class NextMorningTests(ScenarioTest):
                          [("0001f4e8.scenario3.01.01", released["quantity"])])
         self.assertEqual(len(s.gateway.placed), 1, "worked, not sent again")
 
+    def holiday_without_the_adapter(self):
+        """Friday's run begun, then the Monday holiday's reader and data job run with the adapter down."""
+        self.assertFalse(nyse_calendar.is_trading_day(HOLIDAY), "the scenario's premise: the calendar closes the holiday")
+        s = self.begin(HOLIDAY_FRIDAY)
+        s.at(HOLIDAY, 5, 30)
+        s.executions_proof()
+        s.at(HOLIDAY, 6, 5)
+        s.data_job()
+        return s
+
+    def test_3_the_adapter_down_on_the_holiday_sends_fridays_order_on_tuesday(self):
+        """Scenario 3, the adapter down on the Monday holiday (docs/manual/paper-trading.md, "A paper day": a close
+        first recorded no later than the next NYSE session is dated by its recording; ADR 0026, release-dating note
+        of 2026-12-15).
+
+        | When | What happens | Checked |
+        | Monday (holiday) 6:05 a.m. | The data job writes Friday's file; the adapter is down | Friday's close not with the engine |
+        | Tuesday 6:05 a.m. | The adapter starts: one reading as of Friday's close, then Friday's bar, mark and close | the snapshot is as of Friday's close, read Tuesday |
+        | At the close's input | The engine decides Friday; the order's day is Tuesday, the next session after Friday | sent once, on Tuesday; not retired |
+        """
+        s = self.holiday_without_the_adapter()
+        self.assertFalse(s.committed(close_id(HOLIDAY_FRIDAY)))
+        self.assertEqual(self.morning(AFTER_HOLIDAY, self.sent_or_retired), 0, s.log_tail())
+        broker = s.of(BROKER_SNAPSHOT)[-1]["payload"]
+        self.assertEqual((broker["as_of"], broker["as_of_close"]),
+                         (stamp(nyse_calendar.session_close(HOLIDAY_FRIDAY)), True))
+        self.assertTrue(broker["read_at"].startswith(AFTER_HOLIDAY.isoformat()))
+        released = self.released(HOLIDAY_FRIDAY)
+        self.assertEqual(self.retired(released["client_order_id"]), [], "retired as session over")
+        self.assert_sent_on(released, AFTER_HOLIDAY)
+
+    def test_3_fridays_close_first_recorded_on_wednesday_after_the_holiday_is_retired(self):
+        """Scenario 3, Friday's close first recorded on Wednesday, after the next session (docs/manual/paper-trading.md,
+        "A paper day"): the adapter took Tuesday's reading of Friday, then died before the close was sent. (With no
+        reading before Wednesday, the engine withholds Friday instead, as scenario 4 shows.)
+
+        | When | What happens | Checked |
+        | Tuesday 6:05 a.m. | One reading as of Friday's close; the adapter dies after Friday's bar | Friday's close not with the engine |
+        | Wednesday 6:00 a.m. | The adapter starts and sends Friday's close, recorded Wednesday | |
+        | At the close's input | The engine decides Friday and releases an order; its day is Friday's, long over | retired, `session over`, by the adapter; no order at IBKR |
+        """
+        s = self.holiday_without_the_adapter()
+        status = self.morning(AFTER_HOLIDAY, lambda: False,
+                              crash_after="marketdata:bar:SPY:{}".format(HOLIDAY_FRIDAY))
+        self.assertEqual(status, 1, s.log_tail())
+        self.assertFalse(s.committed(close_id(HOLIDAY_FRIDAY)))
+        s.at(AFTER_HOLIDAY + timedelta(days=1), 6, 0)
+        self.assertEqual(s.adapter(self.sent_or_retired), 0, s.log_tail())
+        released = self.released(HOLIDAY_FRIDAY)
+        self.assertEqual([(r["reason"], r["retired_by"]) for r in self.retired(released["client_order_id"])],
+                         [(relay.RETIRED_SESSION_OVER, relay.RETIRED_BY_ADAPTER)], s.log_tail())
+        self.assertEqual(s.gateway.placed, [])
+
 
 class LateDeliveryTests(ScenarioTest):
     def test_4_adapter_down_from_friday_to_wednesday_orders_nothing_for_friday(self):
@@ -187,7 +240,7 @@ class LateDeliveryTests(ScenarioTest):
         | Monday, Tuesday, Wednesday 6:05 a.m. | The data job writes Friday's, Monday's and Tuesday's files | |
         | Wednesday 6:10 a.m. | The adapter starts: one reading, as of Tuesday's close, behind all three files | |
         | At each close's input | Friday and Monday are withheld (`stale-account-snapshot`): the reading is after their closes | nothing released for Friday or Monday |
-        | | Tuesday is decided; its order's day is Wednesday, the first weekday after Tuesday | sent once, on Wednesday |
+        | | Tuesday is decided; its order's day is Wednesday, the next session after Tuesday | sent once, on Wednesday |
         """
         s = self.begin(FRIDAY)
         for day in (MONDAY, TUESDAY):
@@ -207,8 +260,8 @@ class LateDeliveryTests(ScenarioTest):
     def test_4_fridays_close_first_recorded_on_wednesday_is_retired_session_over_and_never_sent(self):
         """Scenario 4, Friday's close first delivered to the engine on Wednesday: Monday's reading of Friday was
         recorded, and the adapter died before Friday's close was sent (docs/manual/paper-trading.md, "A paper day"
-        and "The link stayed down past the end of the order's day": an input first recorded later than the first
-        weekday after its close is dated by its close and retired as session over).
+        and "The link stayed down past the end of the order's day": an input first recorded later than the next
+        session after its close is dated by its close and retired as session over).
 
         | When | What happens | Checked |
         | Monday 6:05 a.m. | Friday's file and one reading as of Friday's close; the adapter dies after Friday's bar, before the mark and close are sent | Friday's close not with the engine |
@@ -357,7 +410,7 @@ class IraRebalanceTests(ScenarioTest):
         | Monday 6:05 a.m. | The day's compact file: the bars, the universe snapshot, the picks' close histories, the close | |
         | Within seconds | One reading as of Friday's close; a mark for each pick, its contract resolved at IBKR | |
         | At the close's input | The engine decides the month and releases its buys, each a whole number of shares | decided; every quantity whole |
-        | | Each goes to IBKR on Monday, the first weekday after Friday, as a DAY limit order | each sent once, on Monday, whole shares |
+        | | Each goes to IBKR on Monday, the next session after Friday, as a DAY limit order | each sent once, on Monday, whole shares |
         """
         from scenario_harness import IraScenario
         last, morning = date(2025, 1, 31), date(2025, 2, 3)

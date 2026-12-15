@@ -869,6 +869,59 @@ func TestTheNextVersionOfEveryReadRecordIsRefused(t *testing.T) {
 	}
 }
 
+// TestAnEngineStateIsReadOnlyWhereTheEngineReadsIt: every report refuses the
+// engine-state records the engine's own restore refuses, and reads the ones it
+// reads. Version 1 knows only halted, unscoped, for a missing Protective Stop;
+// degraded, a scope and every later reason need version 2, and an order's
+// instrument or unknown orders version 3; a later version is not read (ADR
+// 0015; ADR 0019, amended 2026-09-24, "The schema change").
+func TestAnEngineStateIsReadOnlyWhereTheEngineReadsIt(t *testing.T) {
+	d := at(time.March, 2)
+	degraded := event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x", ScopeInstrumentIDs: []string{"AAA"}}
+	scopedHalt := event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonCampaignWithoutProtectiveStop, Detail: "x", ScopeInstrumentIDs: []string{"AAA"}}
+	stopless := event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonCampaignWithoutProtectiveStop, Detail: "x"}
+	breached := event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"}
+	placed, unknown := degraded, degraded
+	placed.ScopeOrderIDs, placed.ScopeOrderInstruments = []string{"tw-1"}, []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "AAA"}}
+	unknown.OrdersUnknown = true
+	for name, tt := range map[string]struct {
+		version uint32
+		payload event.EngineStatePayload
+		refused string
+	}{
+		"version 1 degraded":                 {event.EngineStateSchemaVersion, degraded, "schema version 1 records only"},
+		"version 1 halted with a scope":      {event.EngineStateSchemaVersion, scopedHalt, "schema version 1 records only"},
+		"version 1 halted, a later reason":   {event.EngineStateSchemaVersion, breached, "schema version 1 records only the reason"},
+		"version 1 halted, its one reason":   {event.EngineStateSchemaVersion, stopless, ""},
+		"version 2 degraded":                 {event.EngineStateScopedVersion, degraded, ""},
+		"version 2 halted":                   {event.EngineStateScopedVersion, breached, ""},
+		"version 2 halted, the first reason": {event.EngineStateScopedVersion, stopless, ""},
+		"version 2, an order's instrument":   {event.EngineStateScopedVersion, placed, "cannot state scope_order_instruments"},
+		"version 2, unknown orders":          {event.EngineStateScopedVersion, unknown, "cannot state orders_unknown"},
+		"version 3, an order's instrument":   {event.EngineStateOrderInstrumentsVersion, placed, ""},
+		"version 3, unknown orders":          {event.EngineStateOrderInstrumentsVersion, unknown, ""},
+		"version 4":                          {event.EngineStateOrderInstrumentsVersion + 1, placed, "does not read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The second snapshot gives Reconcile a comparison to make.
+			js := []journalquery.Journal{load(t, "j", build(t, snap(d), dec(event.EngineStateEventType, tt.version, d, tt.payload), snap(at(time.March, 3))))}
+			for report, fn := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
+				"orders": journalquery.Orders, "fills": journalquery.Fills, "totals": journalquery.Totals,
+				"refusals": journalquery.Refusals, "positions": journalquery.Positions, "operator": journalquery.Operator,
+				"reconcile": journalquery.Reconcile,
+			} {
+				_, err := fn(js, journalquery.Filter{})
+				switch {
+				case tt.refused == "" && err != nil:
+					t.Errorf("%s refused a record the engine reads: %v", report, err)
+				case tt.refused != "" && (err == nil || !strings.Contains(err.Error(), "record 2:") || !strings.Contains(err.Error(), tt.refused)):
+					t.Errorf("%s: error %v, want record 2 refused with %q", report, err, tt.refused)
+				}
+			}
+		})
+	}
+}
+
 func TestInvalidTargetWeightRecordsAreRefused(t *testing.T) {
 	d := at(time.March, 2)
 	for name, r := range map[string]rec{

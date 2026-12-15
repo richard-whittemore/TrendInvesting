@@ -18,7 +18,8 @@ A journal is the engine's logbook for one run: one line per event, in order,
 under a header naming the configuration the run used. Each line carries a
 fingerprint (a hash) built from the line before it, so changing or removing
 any line in the middle breaks every fingerprint after it. That makes an edited
-journal detectable (ADR 0017). The tool checks the fingerprints before it
+journal detectable (ADR 0017). A fingerprint must match exactly, capital
+and small letters included. The tool checks the fingerprints before it
 reports anything.
 
 ## Running it
@@ -303,7 +304,13 @@ refusals of versions 1 through 5 (version 3 adds the broker figures, refusal 4
 adds the pending-cash-decrease reason, and release 4 and refusal 5 use fractional units),
 withheld sales back to 98% (`risk.sale.withheld`, listed by `refusals` with
 their reason, `lapsed` included), skipped trades of versions 1 and 2
-(`strategy.order.skipped`, whole-share and fractional, listed by `orders`), engine-state changes of versions 1 to 3,
+(`strategy.order.skipped`, whole-share and fractional, listed by `orders`),
+engine-state changes of versions 1 to 3 (version 1, which the retired Turtle
+engine wrote, knows only a halt of the whole engine for a missing protective
+stop; a version-1 record that says degraded, names a scope or gives any other
+reason is refused, as the engine refuses it; only version 3 states the
+instrument of each order a degraded scope names, or that the incident's orders
+are unknown, and an earlier version stating either is refused),
 kill switches, rebalance clearances, approvals, symbol changes, split
 corporate actions (`market.corporate-action` versions 1 to 3, read through the
 engine's own upcaster; delistings, dividends and symbol-change actions are
