@@ -121,7 +121,7 @@ func TestEveryReportOverOneHandBuiltJournal(t *testing.T) {
 		dec(event.OrderReleasedEventType, 1, d, event.OrderReleasedPayload{AccountID: "A", ClientOrderID: "c", PlanID: "p", Tag: "t", InstrumentID: "AAA", Side: "buy", Quantity: 1, LimitPrice: 3, Mode: "paper", Figures: figures}),
 		dec(event.OrderRefusedEventType, 1, d, event.OrderRefusedPayload{AccountID: "A", ClientOrderID: "c", PlanID: "p", InstrumentID: "AAA", Side: "sell", Quantity: 1, LimitPrice: 3, Reason: "order-size", Detail: "d", Figures: figures}),
 		rec{journal.KindInput, event.OrderLifecycleEventType, 1, d, event.OrderLifecyclePayload{InstrumentID: "AAA", OrderID: "o", Tag: "stop", Status: "submitted", Quantity: -7, StopPrice: 1.5, OccurredAt: d}},
-		dec(event.EngineStateEventType, 1, d, event.EngineStatePayload{State: "halted", Reason: "risk-limit-breached", Detail: "x"}),
+		dec(event.EngineStateEventType, event.EngineStateScopedVersion, d, event.EngineStatePayload{State: "halted", Reason: "risk-limit-breached", Detail: "x"}),
 		rec{journal.KindInput, event.AccountSnapshotEventType, event.AccountSnapshotSchemaVersion, d, map[string]any{"equity": 1}},
 		snap(at(time.March, 3), event.AccountPosition{InstrumentID: "AAA", Quantity: 12}, event.AccountPosition{InstrumentID: "ZZZ", Quantity: 1}),
 	)
@@ -866,6 +866,50 @@ func TestTheNextVersionOfEveryReadRecordIsRefused(t *testing.T) {
 		if _, err := journalquery.Orders(js, journalquery.Filter{}); err == nil || !strings.Contains(err.Error(), "does not read") {
 			t.Errorf("%s v%d: %v", r.typ, r.schema, err)
 		}
+	}
+}
+
+// TestAnEngineStateIsReadOnlyWhereTheEngineReadsIt: every report refuses the
+// engine-state records the engine's own restore refuses, and reads the ones it
+// reads. Version 1 knows only halted, unscoped, for a missing Protective Stop;
+// degraded, a scope and every later reason need version 2 (ADR 0015; ADR 0019,
+// amended 2026-09-24, "The schema change").
+func TestAnEngineStateIsReadOnlyWhereTheEngineReadsIt(t *testing.T) {
+	d := at(time.March, 2)
+	degraded := event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x", ScopeInstrumentIDs: []string{"AAA"}}
+	scopedHalt := event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonCampaignWithoutProtectiveStop, Detail: "x", ScopeInstrumentIDs: []string{"AAA"}}
+	stopless := event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonCampaignWithoutProtectiveStop, Detail: "x"}
+	breached := event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"}
+	for name, tt := range map[string]struct {
+		version uint32
+		payload event.EngineStatePayload
+		refused string
+	}{
+		"version 1 degraded":                 {event.EngineStateSchemaVersion, degraded, "schema version 1 records only"},
+		"version 1 halted with a scope":      {event.EngineStateSchemaVersion, scopedHalt, "schema version 1 records only"},
+		"version 1 halted, a later reason":   {event.EngineStateSchemaVersion, breached, "schema version 1 records only the reason"},
+		"version 1 halted, its one reason":   {event.EngineStateSchemaVersion, stopless, ""},
+		"version 2 degraded":                 {event.EngineStateScopedVersion, degraded, ""},
+		"version 2 halted":                   {event.EngineStateScopedVersion, breached, ""},
+		"version 2 halted, the first reason": {event.EngineStateScopedVersion, stopless, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The second snapshot gives Reconcile a comparison to make.
+			js := []journalquery.Journal{load(t, "j", build(t, snap(d), dec(event.EngineStateEventType, tt.version, d, tt.payload), snap(at(time.March, 3))))}
+			for report, fn := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
+				"orders": journalquery.Orders, "fills": journalquery.Fills, "totals": journalquery.Totals,
+				"refusals": journalquery.Refusals, "positions": journalquery.Positions, "operator": journalquery.Operator,
+				"reconcile": journalquery.Reconcile,
+			} {
+				_, err := fn(js, journalquery.Filter{})
+				switch {
+				case tt.refused == "" && err != nil:
+					t.Errorf("%s refused a record the engine reads: %v", report, err)
+				case tt.refused != "" && (err == nil || !strings.Contains(err.Error(), "record 2:") || !strings.Contains(err.Error(), tt.refused)):
+					t.Errorf("%s: error %v, want record 2 refused with %q", report, err, tt.refused)
+				}
+			}
+		})
 	}
 }
 
