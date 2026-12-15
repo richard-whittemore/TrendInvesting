@@ -455,15 +455,15 @@ func Encode(w io.Writer, entry Entry) error {
 // practice. A status stored as-is would let a run describe itself however it
 // liked, and a later count of what failed would be wrong.
 func Decode(r io.Reader) (Entry, error) {
-	decoder := json.NewDecoder(r)
-	decoder.DisallowUnknownFields()
-
-	var entry Entry
-	if err := decoder.Decode(&entry); err != nil {
-		return Entry{}, fmt.Errorf("registry: decode the run: %w", err)
+	raw, err := io.ReadAll(r)
+	if err != nil {
+		return Entry{}, fmt.Errorf("registry: read the run: %w", err)
 	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+	var entry Entry
+	if err := event.DecodeStrict(raw, &entry); errors.Is(err, event.ErrTrailingData) {
 		return Entry{}, errors.New("registry: the file holds more than one run; a run is recorded in a file of its own, which is what keeps two runs from writing the same path")
+	} else if err != nil {
+		return Entry{}, fmt.Errorf("registry: decode the run: %w", err)
 	}
 	if err := entry.Validate(); err != nil {
 		return Entry{}, err

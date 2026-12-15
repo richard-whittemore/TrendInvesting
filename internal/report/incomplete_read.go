@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
 // The kinds of the pages an adapter's incomplete-read episode record calls
@@ -135,9 +137,7 @@ func decodeEpisode(raw []byte) (e episode, started, lastRead time.Time, err erro
 	if err := exactKeys(raw, incompleteReadKeys); err != nil {
 		return e, time.Time{}, time.Time{}, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&e); err != nil {
+	if err := event.DecodeStrict(raw, &e); err != nil {
 		return e, time.Time{}, time.Time{}, fmt.Errorf("incomplete-read record: %w", err)
 	}
 	if string(e.Version) != fmt.Sprint(incompleteReadVersion) {

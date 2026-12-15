@@ -611,9 +611,7 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 		}
 	}
 	var p OperatorRunApprovedPayload
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&p); err != nil {
+	if err := DecodeStrict(raw, &p); err != nil {
 		return OperatorRunApprovedPayload{}, fmt.Errorf("decode the approval: %w", err)
 	}
 	if err := p.ValidateSchema(schemaVersion); err != nil {

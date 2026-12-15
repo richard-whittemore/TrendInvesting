@@ -1,8 +1,6 @@
 package event
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -295,7 +293,7 @@ func UpcastCorporateActionPayload(schemaVersion uint32, payload []byte) (Corpora
 	switch {
 	case schemaVersion == 1:
 		var old corporateActionV1
-		if err := decodeStrict(payload, &old); err != nil {
+		if err := DecodeStrict(payload, &old); err != nil {
 			return CorporateActionPayload{}, fmt.Errorf("decode schema-1 corporate action payload: %w", err)
 		}
 		if old.Kind != CorporateActionKindDelisting {
@@ -304,7 +302,7 @@ func UpcastCorporateActionPayload(schemaVersion uint32, payload []byte) (Corpora
 		decoded = CorporateActionPayload{InstrumentID: old.InstrumentID, Kind: old.Kind, EffectiveAt: old.EffectiveAt}
 	case schemaVersion == 2:
 		var old corporateActionV2
-		if err := decodeStrict(payload, &old); err != nil {
+		if err := DecodeStrict(payload, &old); err != nil {
 			return CorporateActionPayload{}, fmt.Errorf("decode schema-2 corporate action payload: %w", err)
 		}
 		if old.Kind != CorporateActionKindDelisting && old.Kind != CorporateActionKindSplit {
@@ -317,7 +315,7 @@ func UpcastCorporateActionPayload(schemaVersion uint32, payload []byte) (Corpora
 			RawSharesLost:           old.RawSharesLost, CashInLieu: old.CashInLieu, Currency: old.Currency,
 		}
 	case schemaVersion == MarketCorporateActionSchemaVersion:
-		if err := decodeStrict(payload, &decoded); err != nil {
+		if err := DecodeStrict(payload, &decoded); err != nil {
 			return CorporateActionPayload{}, fmt.Errorf("decode corporate action payload: %w", err)
 		}
 	case schemaVersion > MarketCorporateActionSchemaVersion:
@@ -329,18 +327,4 @@ func UpcastCorporateActionPayload(schemaVersion uint32, payload []byte) (Corpora
 		return CorporateActionPayload{}, err
 	}
 	return decoded, nil
-}
-
-// decodeStrict decodes payload into into, refusing any field into does not
-// declare and anything after the one JSON value.
-func decodeStrict(payload []byte, into any) error {
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(into); err != nil {
-		return err
-	}
-	if decoder.More() {
-		return errors.New("trailing data after the payload")
-	}
-	return nil
 }

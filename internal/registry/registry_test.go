@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -949,6 +951,21 @@ func TestAFileHoldingMoreThanOneEntryIsRefused(t *testing.T) {
 
 	if _, err := registry.Decode(bytes.NewReader(encoded.Bytes())); err == nil {
 		t.Fatal("registry.Decode() error = nil, want a file holding two entries to be refused")
+	}
+}
+
+// TestAnEntryThatCannotBeReadToItsEndIsRefused: a whole entry followed by a
+// read fault is refused as the fault, since what follows the entry is unknown.
+func TestAnEntryThatCannotBeReadToItsEndIsRefused(t *testing.T) {
+	t.Parallel()
+
+	var encoded bytes.Buffer
+	if err := registry.Encode(&encoded, mustEntry(t, completedRun("first"))); err != nil {
+		t.Fatalf("registry.Encode() error = %v", err)
+	}
+	fault := errors.New("disk fault")
+	if _, err := registry.Decode(io.MultiReader(&encoded, iotest.ErrReader(fault))); !errors.Is(err, fault) {
+		t.Fatalf("registry.Decode() error = %v, want the read fault", err)
 	}
 }
 

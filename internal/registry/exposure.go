@@ -1,7 +1,6 @@
 package registry
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -158,9 +157,7 @@ func (r *Report) UnmarshalJSON(raw []byte) error {
 		*wire
 		Exposure json.RawMessage `json:"exposure"`
 	}{wire: &decoded}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&shape); err != nil {
+	if err := event.DecodeStrict(raw, &shape); err != nil {
 		return err
 	}
 	switch decoded.SchemaVersion {
@@ -173,9 +170,7 @@ func (r *Report) UnmarshalJSON(raw []byte) error {
 		if shape.Exposure == nil {
 			return errors.New("report: schema 2 requires exposure")
 		}
-		d := json.NewDecoder(bytes.NewReader(shape.Exposure))
-		d.DisallowUnknownFields()
-		if err := d.Decode(&decoded.Exposure); err != nil {
+		if err := event.DecodeStrict(shape.Exposure, &decoded.Exposure); err != nil {
 			return err
 		}
 	default:
