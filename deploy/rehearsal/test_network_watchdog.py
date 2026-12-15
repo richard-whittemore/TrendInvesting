@@ -330,7 +330,7 @@ class NetworkWatchdogTests(unittest.TestCase):
 
     def test_a_state_with_no_usable_up_time_keeps_its_waits_and_starts_the_hour_again(self):
         missing = object()
-        for value in (missing, None, "x", True, -1, 0, float("nan"), float("-inf"), [], {}):
+        for value in (missing, None, "x", True, -1, 0, float("nan"), float("-inf"), float("inf"), 10**12, [], {}):
             with self.subTest(value="missing" if value is missing else value):
                 self.host = Host()
                 state = dict(load().FRESH, interface="net7", backoff=5, last_restart=self.host.clock - 3600)

@@ -143,8 +143,11 @@ def well_formed(state):
 def load(path, now):
     try:
         state = json.loads(path.read_text())
-        if isinstance(state, dict) and not well_formed(state):
-            # With no usable up time the settled hour starts again; the backoff is kept.
+        up = state.get("up_since") if isinstance(state, dict) else None
+        if isinstance(state, dict) and (not well_formed(state)
+                                        or type(up) in (int, float) and up > now):
+            # With no usable up time (none, malformed, or later than the boot-time
+            # clock) the settled hour starts again; the backoff is kept.
             state["up_since"] = None
         if not well_formed(state):
             raise ValueError
