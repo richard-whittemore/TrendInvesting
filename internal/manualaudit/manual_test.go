@@ -39,11 +39,6 @@ import (
 // state. Each set's constants share its prefix.
 var reasonPrefixes = []string{"Refused", "Withheld", "SaleWithheld", "OrderSkipped", "EngineStateReason"}
 
-// notAReasonSuffixes name the constants that share a set's prefix but are
-// the set's event type or schema version, not one of its reasons
-// (OrderSkippedEventType is "strategy.order.skipped").
-var notAReasonSuffixes = []string{"EventType", "SchemaVersion"}
-
 // notOwnerFacing are the constants under those prefixes that no account this
 // manual covers can record: the Turtle Baseline's own halt reason. The
 // target-weight accounts (Boost and momentum) hold no protective stop.
@@ -211,12 +206,16 @@ func reasonsIn(src source) (reasons map[string][]string, problems []string) {
 	sort.Strings(names)
 	reasons = map[string][]string{}
 	for _, name := range names {
-		if !hasReasonPrefix(name) || notOwnerFacing[name] || hasNotAReasonSuffix(name) {
+		if !hasReasonPrefix(name) || notOwnerFacing[name] {
 			continue
 		}
 		v, ok := constString(consts.values[name], consts, 0)
-		if !ok || !reasonValue.MatchString(v) {
-			problems = append(problems, fmt.Sprintf("constant %s is under a reason prefix but is not a reason value this audit can read (lower-case words joined by hyphens): name it as a set's event type or schema version, list it in notOwnerFacing, or teach constString its form", name))
+		isReason := ok && reasonValue.MatchString(v)
+		if !isReason && isEventTypeOrVersion(name, consts.values[name], consts) {
+			continue
+		}
+		if !isReason {
+			problems = append(problems, fmt.Sprintf("constant %s is under a reason prefix but is not a reason value this audit can read (lower-case words joined by hyphens): a name ending in Version must be set to an integer constant and one ending in EventType to a dotted lower-case event type, so the value must agree with the suffix; otherwise list it in notOwnerFacing, or teach constString (constInt for a Version) its form", name))
 			continue
 		}
 		reasons[v] = append(reasons[v], name)
@@ -242,11 +241,50 @@ func hasReasonPrefix(name string) bool {
 	return false
 }
 
-func hasNotAReasonSuffix(name string) bool {
-	for _, s := range notAReasonSuffixes {
-		if strings.HasSuffix(name, s) {
-			return true
-		}
+// eventTypeValue is the shape of an event type: lower-case words joined by
+// hyphens, in two or more dot-separated parts ("strategy.order.skipped").
+var eventTypeValue = regexp.MustCompile(`^[a-z][a-z0-9-]*(\.[a-z0-9-]+)+$`)
+
+// constInt reports whether e is an integer constant: an integer literal, in
+// parentheses, or another constant that is one.
+func constInt(e ast.Expr, consts constants, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	switch e := e.(type) {
+	case *ast.BasicLit:
+		return e.Kind == token.INT
+	case *ast.ParenExpr:
+		return constInt(e.X, consts, depth+1)
+	case *ast.Ident:
+		v, ok := consts.values[e.Name]
+		return ok && v != nil && constInt(v, consts, depth+1)
+	}
+	return false
+}
+
+// isEventTypeOrVersion reports whether a constant that shares a set's prefix
+// is the set's event type or one of its schema versions, not one of its reasons
+// (OrderSkippedEventType is "strategy.order.skipped"). Every version is
+// named <Type>...Version (internal/event's package comment), so the suffix
+// Version covers <Type>SchemaVersion and <Type>FractionalVersion alike. A
+// constant is skipped only when its name ends in EventType or Version and its
+// value is what the suffix says: an integer constant for Version, a dotted
+// event-type string for EventType. A suffixed constant whose value is
+// anything else, or that the audit cannot read, is a problem like any
+// constant it cannot classify, and one whose value reads as a reason
+// (RefusedUnsupportedVersion = "unsupported-version") is a reason, so a
+// reason's name cannot hide it from the manual.
+func isEventTypeOrVersion(name string, e ast.Expr, consts constants) bool {
+	if e == nil {
+		return false
+	}
+	switch {
+	case strings.HasSuffix(name, "Version"):
+		return constInt(e, consts, 0)
+	case strings.HasSuffix(name, "EventType"):
+		v, ok := constString(e, consts, 0)
+		return ok && eventTypeValue.MatchString(v)
 	}
 	return false
 }
@@ -1035,6 +1073,9 @@ const reasonSource = "package event\n" +
 	"type Reason string\n" +
 	"const OrderSkippedEventType = \"strategy.order.skipped\"\n" +
 	"const OrderSkippedSchemaVersion uint32 = 1\n" +
+	"const OrderSkippedFractionalVersion uint32 = 2\n" +
+	"const OrderSkippedNewestVersion = OrderSkippedFractionalVersion\n" +
+	"const OrderSkippedParenVersion = (3)\n" +
 	"const (\n" +
 	"\tRefusedPlain = \"plain-reason\"\n" +
 	"\tRefusedRaw = `raw-reason`\n" +
@@ -1042,6 +1083,8 @@ const reasonSource = "package event\n" +
 	"\tRefusedWrapped = Reason(\"wrapped-reason\")\n" +
 	"\tRefusedParens = (\"parens-reason\")\n" +
 	"\tRefusedAlias = RefusedPlain\n" +
+	"\tRefusedSomethingVersion = \"something-version\"\n" +
+	"\tRefusedSomethingEventType = \"something-event-type\"\n" +
 	")\n"
 
 func TestOwnerReasonsReadsEverySpellingAndWrapper(t *testing.T) {
@@ -1055,6 +1098,10 @@ func TestOwnerReasonsReadsEverySpellingAndWrapper(t *testing.T) {
 		"typed-reason":   {"RefusedTyped"},
 		"wrapped-reason": {"RefusedWrapped"},
 		"parens-reason":  {"RefusedParens"},
+		// A reason's name may end in a suffix a set's event type or schema
+		// version uses; its reason-shaped value still makes it a reason.
+		"something-version":    {"RefusedSomethingVersion"},
+		"something-event-type": {"RefusedSomethingEventType"},
 	}
 	for v := range reasons {
 		sort.Strings(reasons[v])
@@ -1079,9 +1126,30 @@ func TestOwnerReasonsFailsOnAConstantItCannotClassify(t *testing.T) {
 		"const (\n" +
 		"\tWithheldA = iota\n" +
 		"\tWithheldB\n" +
+		")\n" +
+		"const (\n" +
+		"\tRefusedUnsupportedVersion = \"unsupported_version\"\n" +
+		"\tRefusedBadEventType = \"Not Dotted\"\n" +
+		"\tRefusedTextVersion = \"2\"\n" +
+		"\tWithheldOpaqueEventType = 7\n" +
+		"\tWithheldUnreadableVersion = f()\n" +
+		"\tRefusedAliasVersion = RefusedUpper\n" +
 		")\n"
-	if _, problems := reasonsIn(parseSource(t, src)); len(problems) != 4 {
-		t.Errorf("problems %q; want one each for RefusedUpper, RefusedNumber, WithheldA and WithheldB", problems)
+	_, problems := reasonsIn(parseSource(t, src))
+	if len(problems) != 10 {
+		t.Errorf("problems %q; want one each for RefusedUpper, RefusedNumber, WithheldA, WithheldB and the six suffixed constants that are neither a schema version nor an event type", problems)
+	}
+	var alias string
+	for _, p := range problems {
+		if strings.Contains(p, "RefusedAliasVersion") {
+			alias = p
+		}
+	}
+	if alias == "" {
+		t.Errorf("no problem for RefusedAliasVersion, a Version set from a string constant: %q", problems)
+	}
+	if !strings.Contains(alias, "must agree with") || strings.Contains(alias, "name it as") {
+		t.Errorf("problem %q; want it to say the value must agree with the name's suffix, not advise renaming", alias)
 	}
 }
 
