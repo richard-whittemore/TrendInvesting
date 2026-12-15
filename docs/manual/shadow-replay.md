@@ -146,10 +146,16 @@ fresh-run approval.
 - **When an entry is removed.** An entry stays while the log it covers is
   under the current rules: that log still differs, and always will, so
   removing the entry fails the replay. Remove an entry in the pull request
-  that adds the logs of a new rules version for its strategy (the old log
-  is then reported, not gated, so the entry no longer decides anything),
-  and remove any entry the report lists as "declared but not seen". Remove
-  the file when it holds no entry, since the engine refuses an empty one.
+  that adds the logs of a new rules version for its strategy. The old log
+  is then reported, not gated, and its differences are not declared, so
+  the entry covers nothing and the report lists it as "declared but not
+  seen". Left in place it would not be harmless: successive rules
+  versions' logs hold the same sessions and record IDs, so it would cover
+  the same record in the new, gated log the day a defect changed it. So
+  `make check` fails while the committed logs' report lists any entry as
+  "declared but not seen" (`TestTheCommittedShadowLogsPassOnThisBuild`),
+  and that pull request cannot pass until the entry is gone. Remove the
+  file when it holds no entry, since the engine refuses an empty one.
 
 ## Reading the result
 
@@ -257,7 +263,8 @@ it does not know. Records made in another order are named `reordered` even
 when the same records also changed, so a declared change never hides a
 change of order. A declaration
 that matched nothing is listed as "declared but not seen", which does not
-fail the replay but tells you the change did not do what it said it would.
+fail the replay but tells you the change did not do what it said it would;
+for the committed logs' declarations `make check` fails on it (above).
 An input the candidate refuses before deciding anything can never be
 declared, nor can a configuration this build hashes differently from the
 hash the run was recorded under: the `configuration` kind covers only a
@@ -342,9 +349,12 @@ status; that the release workflow replays the engine it built before
 attesting it and the nightly workflow replays main's build; and that in
 both the replay is the step's last command, with no `|| true`, no
 continue-on-error and no `if:` on the step or the job, checked against
-copies of the release workflow broken each of those ways. The same file's
-`TestTheCommittedDeclarationsAreNarrow` refuses a committed declaration
-that does not name its session and record.
+copies of the release workflow broken each of those ways. In
+`cmd/engine/shadow_fixtures_test.go`, `TestTheCommittedDeclarationsAreNarrow`
+refuses a committed declaration that does not name its session and record,
+and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay` checks that a
+committed declaration no log under the current rules uses fails the
+committed logs' replay.
 
 ## What can go wrong
 
@@ -363,7 +373,7 @@ that does not name its session and record.
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
 | `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | Copy the account's logs that hold a session; after an upgrade with no session closed yet, wait for one close |
 | `Logs recorded under older rules` | Reports those logs and their differences; they do not decide the result | Read them; each difference should be what a rules change since explains |
-| `declared but not seen` | Lists the declaration; does not fail the replay | Check the change does what its declaration says |
+| `declared but not seen` | Lists the declaration; does not fail the replay. For the committed logs' `expected.json`, `make check` fails on it | Check the change does what its declaration says; for the committed logs, remove the entry |
 | `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |
 | `declaration 1 cites section "…" of …, which has no heading with that anchor` | Stops before reading any log | Cite the heading's anchor as GitHub links it (lower case, punctuation dropped, spaces as `-`) |
 | The release run fails at `Shadow-replay the engine it built`, or the nightly run fails | No release is published for the tag (the release); nothing is published either way | Read the report in the run's summary. A defect: fix it in a pull request. An intended change: declare it in `cmd/engine/testdata/shadow-replay/expected.json`, naming its session and record, or, for a new rules version, add its logs with `-add-shadow-logs`. That merge gets a new tag and its own release; re-running the failed release replays the same tag and fails again |

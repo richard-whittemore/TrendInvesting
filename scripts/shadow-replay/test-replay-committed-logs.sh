@@ -123,10 +123,10 @@ replay_step_decides() {
     index($0, cmd) { found = 1 }
     END { if (found) printf "%s", block }' "$wf")
   test -n "$step" || { fail "$wf has no step that runs $cmd"; return; }
-  if printf '%b' "$step" | grep -Eq '^\s+(continue-on-error|if):'; then fail "$wf: the replay step has continue-on-error or an if:"; fi
+  if printf '%s\n' "$step" | grep -Eq '^\s+(continue-on-error|if):'; then fail "$wf: the replay step has continue-on-error or an if:"; fi
   if grep -Eq '^    (continue-on-error|if):' "$wf"; then fail "$wf: a job has continue-on-error or an if:"; fi
   local last
-  last=$(printf '%b' "$step" | grep -v '^\s*$' | tail -1 | sed 's/^ *//')
+  last=$(printf '%s\n' "$step" | grep -v '^\s*$' | tail -1 | sed 's/^ *//')
   test "$last" = "$cmd" || fail "$wf: the replay step does not end with the replay itself (its last line is: $last)"
 }
 replay_step_decides "$wf" 'scripts/shadow-replay/replay-committed-logs.sh "$RUNNER_TEMP/release/$engine"'
@@ -149,6 +149,10 @@ mutant() {
 }
 mutant '`|| true` after the replay' 's{(replay-committed-logs\.sh "\$RUNNER_TEMP/release/\$engine")$}{$1 || true}'
 mutant 'a command after the replay' 's{^(\s+)(scripts/shadow-replay/replay-committed-logs\.sh .*)$}{$1$2\n$1true}'
+# Escapes in the step's text are read as written: a literal \n that would
+# split an echo line in two must not make the echo's argument look like the
+# step's last command.
+mutant 'the replay only echoed, behind a literal backslash-n' 's{^(\s+)(scripts/shadow-replay/replay-committed-logs\.sh .*)$}{$1echo \\n$1$2}'
 mutant 'continue-on-error on the step' 's{^(      - name: Shadow-replay.*)$}{$1\n        continue-on-error: true}'
 mutant 'an if: on the step' 's{^(      - name: Shadow-replay.*)$}{$1\n        if: false}'
 mutant 'continue-on-error on the job' 's{^(    runs-on:.*)$}{$1\n    continue-on-error: true}'

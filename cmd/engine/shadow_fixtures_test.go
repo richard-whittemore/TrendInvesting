@@ -111,7 +111,7 @@ func TestTheCommittedShadowLogsPassOnThisBuild(t *testing.T) {
 		args = append(args, "-expected", shadowLogsExpected)
 	}
 	report, err := shadowReplayOf(t, append(args, shadowLogsDir)...)
-	if err != nil {
+	if err := committedReplayVerdict(report, err); err != nil {
 		t.Fatalf("shadow-replay of the committed logs = %v\n%s", err, report)
 	}
 	for _, s := range liveStrategies {
@@ -121,6 +121,28 @@ func TestTheCommittedShadowLogsPassOnThisBuild(t *testing.T) {
 	}
 	if !strings.Contains(report, "PASS") {
 		t.Errorf("the report does not pass:\n%s", report)
+	}
+}
+
+// TestACommittedDeclarationNoGatedLogUsesFailsTheReplay: a committed
+// declaration that covers no difference in a log under the current rules
+// fails the committed logs' replay. Successive rules versions' logs hold the
+// same sessions and record IDs, so an entry left behind after its rules
+// version's logs are superseded would cover the same record in the new,
+// gated log the day a defect changes it (docs/manual/shadow-replay.md, "In
+// the release and nightly on main").
+func TestACommittedDeclarationNoGatedLogUsesFailsTheReplay(t *testing.T) {
+	expected := filepath.Join(t.TempDir(), "expected.json")
+	stale := `{"declarations":[{"reference":"docs/manual/shadow-replay.md#in-the-release-and-nightly-on-main",` +
+		`"reason":"an entry left behind by an earlier rules version","strategy":"boost",` +
+		`"record_type":"strategy.order.planned","kind":"changed","session":"2024-01-02","record_id":"order-planned:none"}]}`
+	if err := os.WriteFile(expected, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report, err := shadowReplayOf(t, "-repo", filepath.Join("..", ".."), "-expected", expected, shadowLogsDir)
+	verdict := committedReplayVerdict(report, err)
+	if verdict == nil || !strings.Contains(verdict.Error(), "declared but not seen") {
+		t.Errorf("the committed replay with a declaration no gated log uses = %v, want it refused as declared but not seen\n%s", verdict, report)
 	}
 }
 
@@ -183,6 +205,26 @@ func narrowCommittedDeclarations(declarations []shadow.Declaration) error {
 			return fmt.Errorf("declaration %d names no record_id; a declaration for the committed logs names the record it covers", i+1)
 		case strings.HasSuffix(d.RecordID, "*"):
 			return fmt.Errorf("declaration %d covers the record ID prefix %q; a declaration for the committed logs names one record", i+1, d.RecordID)
+		}
+	}
+	return nil
+}
+
+// committedReplayVerdict is the result of a replay of the committed logs:
+// the engine's own result, and a failure when the report lists a committed
+// declaration as "declared but not seen". The engine declares only the
+// differences of logs under the current rules, so an unused entry is one no
+// gated log needs, and left in place it would cover the same session and
+// record in the next rules version's log (docs/manual/shadow-replay.md,
+// "In the release and nightly on main").
+func committedReplayVerdict(report string, err error) error {
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(report, "\n") {
+		if strings.Contains(line, "declared but not seen:") {
+			return fmt.Errorf("a committed declaration covers no difference in a log under the current rules; remove it from %s: %s",
+				shadowLogsExpected, strings.TrimSpace(line))
 		}
 	}
 	return nil
