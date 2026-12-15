@@ -131,6 +131,23 @@ class CheckReleaseTag(unittest.TestCase):
         self.checkout(side)
         self.assert_refused(self.check(side), "not on main")
 
+    def test_a_missing_main_is_refused(self):
+        self.push_tag(self.second)
+        self.checkout(self.second)
+        self.git(self.origin, "update-ref", "-d", "refs/heads/main")
+        self.assert_refused(self.check(self.second), "main could not be read from origin")
+
+    def test_a_tag_named_like_the_full_ref_does_not_stand_in_for_a_missing_main(self):
+        # With no branch of that exact name, git's short-name lookup would
+        # read refs/tags/refs/heads/main.
+        self.git(self.author, "switch", "-q", "-c", "side")
+        side = self.commit("unreviewed")
+        self.push_tag(side)
+        self.push_tag(side, name="refs/heads/main")
+        self.checkout(side)
+        self.git(self.origin, "update-ref", "-d", "refs/heads/main")
+        self.assert_refused(self.check(side), "main could not be read from origin")
+
     def test_a_ref_that_is_not_a_version_tag_is_refused(self):
         self.push_tag(self.second)
         self.checkout(self.second)

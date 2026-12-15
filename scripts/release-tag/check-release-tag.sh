@@ -35,6 +35,10 @@ test "$kind" = tag || refuse "$tag is a lightweight tag: create release tags wit
 commit=$(git rev-parse --verify --quiet "$ref^{commit}") || refuse "$tag does not name a commit"
 test "$commit" = "$sha" || refuse "$tag has moved since this run started: it names $commit, and the run is on $sha"
 
-# By its full name: a tag called main would otherwise stand in for the branch.
+# By its full name, which origin must list exactly: otherwise git's short-name
+# lookup could let a tag called main, or one called refs/heads/main while the
+# branch is missing, stand in for the branch.
+heads=$(git ls-remote origin refs/heads/main) || refuse "main could not be read from origin"
+grep -q $'\trefs/heads/main$' <<<"$heads" || refuse "main could not be read from origin"
 git fetch --no-tags origin refs/heads/main || refuse "main could not be read from origin"
 git merge-base --is-ancestor "$commit" FETCH_HEAD || refuse "$tag is not on main: only a commit that passed review is released"
