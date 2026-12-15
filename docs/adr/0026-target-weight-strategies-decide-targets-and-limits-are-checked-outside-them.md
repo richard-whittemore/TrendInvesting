@@ -100,6 +100,7 @@ rebalance (`defensive_v2.py:167`). Current weight wᵢ = qᵢ·pᵢ / V.
 5. A sell never exceeds the broker-reported holding minus every working or pending sell (including `cancel-pending` ones, which may still execute)
    (ADR 0019, amended 2026-09-24, "working sell quantity never exceeds the
    holding").
+   Clarified 2026-12-15: a sell the owner cleared that no IBKR report has ended stays counted until a fresh run, in the IRA as in Boost.
 6. Sells come first, in instrument order. Buys follow, in instrument order.
 
 **IRA execution** (`plan.md` lines 369-377). Buys are planned only after

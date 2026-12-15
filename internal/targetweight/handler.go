@@ -346,7 +346,12 @@ import (
 //     latest broker snapshot, which sizes that sale, is never one (ADR 0026,
 //     point 6, note of 2026-12-15). 1.35.0 refuses the input, so a journal
 //     holding one cannot replay under it. A momentum run refuses it still.
-const RulesVersion = "1.36.0"
+//   - 1.37.0 nets every sell the gate counts as pending from an IRA's sells,
+//     in the plan and in the gate's book, as Boost's already are: one the
+//     owner placed by hand that IBKR lists, and one the owner cleared that
+//     no IBKR report ended, so such an exit is cut or skipped where 1.36.0
+//     planned it in full (ADR 0026, point 2.5, clarified 2026-12-15).
+const RulesVersion = "1.37.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

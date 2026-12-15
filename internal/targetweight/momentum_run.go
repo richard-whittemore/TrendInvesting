@@ -86,9 +86,12 @@ import (
 //
 // # Execution
 //
-// No order is working when a rebalance is planned, since an earlier
-// rebalance's order still working withholds it, so the planner and the gate
-// start with no working sells. The sells are planned at the decision; the buys only once every released
+// No order this run released is working when a rebalance is planned, since an
+// earlier rebalance's order still working withholds it. The planner and the
+// gate's book still net every sell the gate counts as pending at the
+// decision (workingSells), so a sell that rule does not see, such as one the
+// owner placed by hand or cleared, is never sold over (ADR 0026, point 2.5).
+// The sells are planned at the decision; the buys only once every released
 // sell is terminal, as a second set of orders caused by the last terminal
 // report, or at once when no sell was released (ADR 0026, point 2, "IRA
 // execution"). The buys are budgeted from cash under the D5 rule and scaled
@@ -154,15 +157,19 @@ type momentumRun struct {
 
 // rebalance is the decision time in progress: what its buy phase needs.
 type rebalance struct {
-	decisionID   string
-	decision     event.TargetsDecidedPayload // immutable original targets and decision session
-	session      time.Time
-	snapshot     event.AccountCashSnapshotPayload
-	prices       map[string]float64
-	buys         []event.OrderPlannedPayload
-	withheld     map[string]bool // once withheld, stays cash through the buy phase
-	sells        []string        // client order IDs of released sells
-	sold         map[string]int64
+	decisionID string
+	decision   event.TargetsDecidedPayload // immutable original targets and decision session
+	session    time.Time
+	snapshot   event.AccountCashSnapshotPayload
+	prices     map[string]float64
+	buys       []event.OrderPlannedPayload
+	withheld   map[string]bool // once withheld, stays cash through the buy phase
+	sells      []string        // client order IDs of released sells
+	sold       map[string]int64
+	// working is the shares of each holding already being sold when the
+	// rebalance was planned, before it released a sell of its own
+	// (workingSells): the planner's figure and the gate's book's alike.
+	working      map[string]int64
 	sellsPlanned int
 	budget       *orderplan.Budget
 	// sellRetired is set once a sell of the rebalance is retired as never
@@ -407,6 +414,11 @@ func (r *momentumRun) applySnapshot(in event.Envelope) ([]event.Envelope, error)
 			TotalCash: p.TotalCash, Currency: p.Currency,
 		}, "IBKR sent no settled cash, which the settled-cash rule budgets buys from")
 	}
+	// The snapshot the planner sizes from is the one the gate's pending sells
+	// are netted for (risklimit.Gate.PendingSells; ADR 0026, point 2.5).
+	if err := r.h.gate.ObserveAccount(p.AccountPositionsSnapshotPayload); err != nil {
+		return nil, err
+	}
 	r.snapshot = &p
 	return r.h.checkBook(in, reconcile.CashBook(in.ID, p), p.AsOf)
 }
@@ -637,13 +649,16 @@ func (r *momentumRun) decide(b *emissions, end time.Time, at int, u *event.Unive
 	r.applyGlide(&p, d, figures)
 
 	var plan orderplan.IRAPlan
+	var working map[string]int64
 	if p.Outcome == event.TargetsOutcomeDecided {
 		reason, detail := r.withhold(p, end)
 		if reason == "" {
+			working = r.workingSells()
 			plan, err = orderplan.PlanIRA(orderplan.IRAInput{
 				Tag: decisionID(h.cfg.AccountID, end), Decision: p, Snapshot: r.snapshot.AccountPositionsSnapshotPayload,
 				QuantityScale: r.exec.QuantityScale(), FractionalIncrement: r.exec.FractionalIncrement,
 				ReferencePrices: r.raw, PriceBand: h.cfg.Limits.PriceBand, RebalanceBand: r.cfg.RebalanceBand,
+				WorkingSells: working,
 			})
 			b.fail(err)
 			// Keep the intended weights, including the withheld allocation,
@@ -669,7 +684,7 @@ func (r *momentumRun) decide(b *emissions, end time.Time, at int, u *event.Unive
 	h.gate.RecordDecision(id)
 	reb := &rebalance{
 		decisionID: id, decision: p, session: end, snapshot: *r.snapshot, prices: maps.Clone(r.raw),
-		buys: plan.Buys, sold: map[string]int64{}, sellsPlanned: len(plan.Sells),
+		buys: plan.Buys, sold: map[string]int64{}, working: working, sellsPlanned: len(plan.Sells),
 		budget:   orderplan.NewBudget(r.cash(*r.snapshot)),
 		withheld: map[string]bool{},
 	}
@@ -712,6 +727,26 @@ func (r *momentumRun) held() map[string]bool {
 		}
 	}
 	return held
+}
+
+// workingSells is the gate's pending sells of each instrument the latest
+// account snapshot holds, in the snapshot's quantity units (the gate refuses
+// any other): the shares already being sold that the snapshot still shows as
+// held (risklimit.Gate.PendingSells; ADR 0026, point 2.5). An instrument
+// with none is left out.
+//
+// Invariant: it is read once per rebalance, before the gate releases any of
+// its sells. Read later it would count those sells too, which the book takes
+// from its holdings as they are released (risklimit.Gate.Check) and filled
+// (rebalance.sold).
+func (r *momentumRun) workingSells() map[string]int64 {
+	working := map[string]int64{}
+	for _, p := range r.snapshot.Positions {
+		if n := r.h.gate.PendingSells(p.InstrumentID); n > 0 {
+			working[p.InstrumentID] = n
+		}
+	}
+	return working
 }
 
 // sellsTerminal reports whether every sell the rebalance released is
@@ -1067,7 +1102,7 @@ func (r *momentumRun) check(b *emissions, reb *rebalance, orders []event.OrderPl
 	for id, sold := range reb.sold {
 		holdings[id] -= sold
 	}
-	book := risklimit.Book{QuantityScale: r.exec.QuantityScale(), Holdings: holdings, Prices: reb.prices, PriorOrders: prior, CashAvailable: reb.budget.Remaining(), At: b.at}
+	book := risklimit.Book{QuantityScale: r.exec.QuantityScale(), Holdings: holdings, Prices: reb.prices, WorkingSells: reb.working, PriorOrders: prior, CashAvailable: reb.budget.Remaining(), At: b.at}
 	plan := make([]risklimit.Order, len(orders))
 	for i, o := range orders {
 		plan[i] = risklimit.Order{PlanID: "order-planned:" + o.ClientOrderID, Planned: o}

@@ -197,6 +197,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident. Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then `sudo systemctl restart ti-gateway` (server.md, “Gateway healer”) |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)` | Class: capital-safety |
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held` | Class: capital-safety |
+| `<instance>: sell of <instrument> held back, <n> of its <m> shares counted as already being sold` | Class: capital-safety |
 | `<account>: operator clearance <input> refused` | Class: capital-safety |
 | `<account>: operator clearance <input> not read` | Class: capital-safety |
 | `<account>: venue report <input> not read` | Class: capital-safety |
@@ -302,6 +303,7 @@ account.
 | A momentum pick has no mark: `<account>: <instrument> withheld this month (missing mark: <transient\|final> …)`, with the adapter's recorded detail | urgent, repeated until acknowledged | account, decision month and instrument |
 | A momentum rebalance's sell is still incomplete at a session after its release | urgent | order and session |
 | A momentum rebalance's sell ended without filling in full: cancelled or rejected by IBKR, part-filled and then ended, or retired as never sent. Never for a sell that filled in full, one your `operator rebalance-cleared` ended, or a dry-run's own cancel | urgent | order: once |
+| A momentum exit or reduction was skipped or cut because its shares are counted as already being sold, though no order of the run is known to be working: a sell placed by hand that IBKR lists, or one you cleared that IBKR never reported ended | urgent, repeated until acknowledged | order: one per month and instrument |
 | An order to be sent was not acknowledged by IBKR within `-ack-within` of its commit ([order lifecycle](order-lifecycle.md)). A report that the engine reads counts as the acknowledgement. In a Boost run a fill is read by the risk gate's own rule, so a fill that names the order and fits it (part or whole, even one that arrives after IBKR canceled the order) acknowledges it, and a fill the gate refuses (past the order's size, for another account or side, or a fill number reused for a different execution) does not. A refused fill on an order already acknowledged is paged as a report the engine did not read (two rows down) | urgent | order (its client order ID) |
 | An order already alerted as unacknowledged has since been acknowledged | routine | order |
 | An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page: the retirement notice itself is routine. A momentum sell retired with shares unsold also gets the sell-ended page (the row above for a sell that ended without filling in full) | order; it also answers an earlier unacknowledged-order page for it |
@@ -362,7 +364,7 @@ or by `-account`, or by the log file's name.
 
 ## Repeated until you acknowledge it
 
-A Degraded, Halted, reconciliation, withheld momentum rebalance or withheld-pick alert is sent again, on every channel,
+A Degraded, Halted, reconciliation, withheld momentum rebalance, withheld-pick or held-back-sell alert is sent again, on every channel,
 each `-repeat-interval` (default 30 minutes, your setting under ADR 0019),
 for as long as you have not acknowledged it, overnight and at weekends too
 (below, "When the reporter runs"). Every other alert is sent once. ADR 0019
@@ -468,7 +470,7 @@ always does, inside a window too: an order refused (the kill switch is a
 refusal), a Halted or Degraded account, a reconciliation that did not match
 (no install causes one, and a cash decrease is a money signal), a decision withheld, an order the venue has not
 acknowledged, a sale that failed or must be made by hand, a margin alarm, a
-momentum sell that ended without filling in full. The
+momentum sell that ended without filling in full or was held back. The
 list is in one place, `NeverHeld` in `internal/report/maintenance.go`
 (`TestNoCapitalSafetyAlertIsHeldByAMaintenanceWindow`); every alert not named
 above (a lost heartbeat, an unreadable journal, a refused channel) is
@@ -2130,6 +2132,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<account>: rebalance withheld (<reason>)` | Class: capital-safety. urgent, repeated until acknowledged | this chapter, "What pages for an IRA" |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)` | Class: capital-safety. urgent | this chapter, "What pages for an IRA" |
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held` | Class: capital-safety. urgent | this chapter, "What pages for an IRA" |
+| `<instance>: sell of <instrument> held back, <n> of its <m> shares counted as already being sold` | Class: capital-safety. urgent, repeated until acknowledged | this chapter, "What pages for an IRA" |
 | `<account>: reconciliation pending-cash-read (<id>)`. Its text begins "<account>: cash differs from the book by <amount> (<direction>) on <day>; the Flex reader has not covered that day yet; the account stays <state>; <buys>; it becomes Degraded if unexplained after the Flex reader covers <day> or more than 2 sessions close since, whichever comes first.", where `<state>` is the state already in force, and the sentence reads "the account is <state>" instead of "stays" when the same reconciliation input also moved the state (it settled an earlier pending difference as Degraded on cash), `<direction>` is "an increase, like a deposit" or "a decrease, like a withdrawal", and `<buys>` is "buys continue, sized without the increase until the reader explains it" or "buys are withheld until the reader explains it, and sells and exits continue". The account's state does not change; the public relay's copy leaves the amount out; a later reading of the same difference sends nothing, its settling sends nothing, and only its turning Degraded sends the reconciliation alert above | urgent, repeated until acknowledged | [reconciliation](reconciliation.md), "A deposit or withdrawal you make" |
 | `<account>: venue report <id> not read` | Class: capital-safety. urgent | [order lifecycle](order-lifecycle.md) |
 | `<account>: operator clearance <id> not read`. Its text names the clearance's order IDs when its record can be read that far | Class: capital-safety. urgent | [order lifecycle](order-lifecycle.md) |
@@ -2176,8 +2179,9 @@ and whether the alert is urgent:
   [states and kill switch](states-and-kill-switch.md);
   `reconciliation-unexplained` and `reconciliation-unverifiable` in
   [reconciliation](reconciliation.md).
-- A skipped trade: `below-one-share`, `scaled-below-one-share` and
-  `held-by-working-sells` send no alert; they are listed under "Trades
+- A skipped trade: `below-one-share` and `scaled-below-one-share` send no
+  alert; `held-by-working-sells` in an IRA sends `sell of <instrument> held
+  back` ("What pages for an IRA", below). All are listed under "Trades
   skipped" in the summary and the dashboard; see
   [momentum minimum lot](momentum-minimum-lot.md).
 
@@ -2231,7 +2235,7 @@ decision. A decided month with no withheld picks emits no such page.
 The Traditional IRA runs the same reporter and dashboard as Boost, as its own
 instance (`ti-reporter@trad-ira`), and everything it says names the IRA's own
 units: `ti-engine@trad-ira`, `ti-adapter@trad-ira`, `ti-flex@trad-ira` and
-`ti-data@trad-ira`. No page for an IRA ever names Boost's units. Four things
+`ti-data@trad-ira`. No page for an IRA ever names Boost's units. Five things
 page you for an IRA, and one does not:
 
 - A **unit failed.** Each of the four units above hands its failure to the same
@@ -2280,6 +2284,15 @@ page you for an IRA, and one does not:
   sell was still working at a session first, its still-working pages stop
   when it ends and this page follows; it says it supersedes them. Your own
   `operator rebalance-cleared` ends orders without this page.
+- A **sell was held back** at the month-end: the decision wanted to sell or
+  trim a holding whose shares are counted as already being sold, though no
+  order of the run is known to be working. Either a sell placed by hand is
+  open at IBKR, or you cleared a sell that IBKR never reported ended. The page
+  names the holding and the shares counted. It repeats until you acknowledge
+  it, and a later month that is held back again pages again. A sell placed by
+  hand stops being counted once IBKR's snapshot no longer lists it. A cleared
+  sell stays counted until a fresh run, even after IBKR shows it ended: the
+  clearance does not release it ([momentum](momentum.md); ADR 0026, point 2.5).
 - A **decided rebalance** whose sells complete pages nothing; the daily summary
   and the dashboard show it.
 
@@ -2294,6 +2307,7 @@ the other cards are unaffected.
 | `<account>: <instrument> withheld this month (missing mark: <transient or final> — <detail>)`, urgent, repeated until acknowledged, one per month and instrument. | Class: capital-safety. The month-end decision could not value this pick: the adapter found no mark for it (a lookup that timed out twice is transient; an IBKR refusal or an unresolvable name is final; the detail is the adapter's own words). The gate refused that buy only; the pick's weight stays in cash for the month, the other buys proceed and the account is not degraded (ADR 0026, amendment of 2026-10-29). | Acknowledge the page. If the failure is final, check the name's spelling against IBKR before the next month-end; if transient, nothing: the next month-end asks again. |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)`, urgent | Class: capital-safety. A sell the rebalance released has not filled in full or ended by the first session after its release. Sells finish first (by fill or another accepted terminal event); buys then fit settled cash. Once per session while incomplete, using the current outstanding quantity; none once filled, cancelled, retired or cleared (a sell that ends cancelled, rejected or retired with shares unsold then pages once as `sell of <instrument> ended`, the row below) | Stop the account's adapter (`sudo systemctl stop ti-adapter@<instance>`), then its engine (`sudo systemctl stop ti-engine@<instance>`). Use the deployment instance, such as `trad-ira`, from the reporter's `-account` flag or dashboard engine-directory name, never the journal's IBKR account number. In IBKR cancel the program's working order for the instrument and confirm no open order exists for the account from any client, including cancel-pending orders; check the actual position. Only then sell the outstanding shares by hand. Once the manual order has filled or been cancelled, record the hand sale with a fresh run approved with the post-sale book, then clear the carried unfinished rebalance with `operator rebalance-cleared` as `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance", says. A fresh run carries the unfinished rebalance and withholds every month until you clear it ([momentum](momentum.md)); it does not plan that rebalance again |
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held`, urgent | Class: capital-safety. A sell the rebalance released ended without filling in full: `<how>` is `cancelled` or `rejected` (by IBKR, nothing filled), `part-filled` (some filled, then cancelled or rejected), or `retired` (never sent, as its day ended first or you retired it). Nothing more of it is sent. The page says what the buy phase did: once every sell has finished the buys are planned on the cash available, which lacks the unsold proceeds (a Degraded or Halted engine refuses its buys); it says they went ahead only once IBKR reported on one of them; when the last sell's report reached the engine within 5 minutes of the close or after it (IBKR's end-of-day cancel comes after it) the buys are retired as session over, never sent, and the page says nothing was bought and the cash waits for the next month-end, or, with no buy outcome in the log yet, that the buys are planned now and are retired so if the report came within 5 minutes of the close or after it; with a retired sell the rebalance's buys never start; and once your clearance has ended the rebalance's remaining sells, its buy phase is never planned. Once per order, sent at once; a still-working page for the same order stops when it ends. None for a sell that filled in full, one your clearance ended, or a dry-run's own cancel. None either for a sell a fresh run carried from an earlier run: that run never released it, so the engine refuses IBKR's cancel of it and you get `venue report <id> not read` instead; the carried rebalance is dealt with by `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance", and step 5 of "A sell that ended without filling in full" | Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as `docs/runbooks/missed-rebalance.md`, "A sell that ended without filling in full", says. To sell: stop the account's adapter, then its engine (the page gives the units, from the deployment instance, never the IBKR account number); confirm at IBKR no open order exists for the account and check the actual position; sell by hand; once that order has filled or been cancelled, start a fresh run approved with the post-sale book, and if the approval states a rebalance still in progress, record the clearance it prints with `operator rebalance-cleared` |
+| `<instance>: sell of <instrument> held back, <n> of its <m> shares counted as already being sold`, urgent, repeated until acknowledged, one per month and instrument | Class: capital-safety. The month-end decided to sell or trim the holding, but those shares are counted as already being sold, so nothing more (or only the rest) was planned: no share is ever sold twice. This alone does not degrade the account; the month's other sells and its buys go ahead within the cash, so the account keeps one holding more than the strategy wants and never borrows. The program does not try again before the next month-end. In fractional shares the count is rounded up to the order increment | Check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open, only a fresh run releases the count (another `rebalance-cleared` does not), as `docs/runbooks/missed-rebalance.md`, "A sell held back", says. The full text has the steps for selling the shares now. Acknowledge the page with the key it ends with; that does not release the count |
 
 ### The reporter itself
 
