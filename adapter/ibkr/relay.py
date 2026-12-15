@@ -3023,13 +3023,26 @@ def _open_orders(groups, ended, fills):
                     and payload.get("send") is True and _is_text(payload.get("client_order_id"))):
                 continue
             cid = payload["client_order_id"]
-            quantity = payload.get("quantity")
-            scale = payload.get("quantity_scale", 0)
-            if cid in ended or (_is_count(quantity) and valid_scale(scale)
-                                and quantity <= INT64_MAX and filled.get(cid, 0) >= shares(quantity, scale)):
+            whole = released_quantity(payload)
+            if cid in ended or (whole is not None and filled.get(cid, 0) >= whole):
                 continue
             still.add(cid)
     return still
+
+
+def released_quantity(payload):
+    """The whole quantity, in shares, a risk.order.released decision's payload released, or None.
+
+    None when its quantity and quantity_scale cannot be read as a count at a
+    valid scale: such an order is never taken as filled (fail closed). The
+    one reading of a release's quantity for both judges of whether an order
+    has ended (_open_orders here, and the adapter loop's order-due check).
+    """
+    quantity = payload.get("quantity")
+    scale = payload.get("quantity_scale", 0)
+    if _is_count(quantity) and valid_scale(scale) and quantity <= INT64_MAX:
+        return shares(quantity, scale)
+    return None
 
 
 def _last_session(groups):
