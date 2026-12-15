@@ -87,7 +87,10 @@ def inputs(path):
 
 
 def rewrite(row, payload, sequence, header):
-    envelope = dict(row, sequence=sequence, strategy_version=header['strategy_version'],
+    # This stands in for the adapter, the one sender a serving engine accepts (ADR 0025, point 3), so it sends
+    # under the adapter's name every input but the data job's, which the adapter forwards unchanged.
+    source = 'marketdata' if row['source'] == 'marketdata' else 'ibkr'
+    envelope = dict(row, sequence=sequence, source=source, strategy_version=header['strategy_version'],
                     configuration_hash=header['configuration_hash'],
                     payload_hash=hashlib.sha256(payload.encode()).hexdigest())
     del envelope['payload']

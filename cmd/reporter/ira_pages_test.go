@@ -240,3 +240,60 @@ func TestTheReporterPagesAnEndedSellOnceAndStopsTheStillWorkingPage(t *testing.T
 		now = now.Add(2 * time.Hour)
 	}
 }
+
+// TestTheReporterPagesASellSupersededBeforeItsFirstDelivery: a sell that
+// ends unsold and is superseded by the account's next decided rebalance
+// before the reporter's next firing is still paged, once: supersession takes
+// the dashboard card away but never a page that was not delivered (ADR 0026,
+// amendment of 2026-12-05, "a Momentum sell that ends unfilled pages once").
+func TestTheReporterPagesASellSupersededBeforeItsFirstDelivery(t *testing.T) {
+	entries := iraEntries(t, "DU0000001")
+	var released event.OrderReleasedPayload
+	if err := json.Unmarshal(entries[3].Envelope.Payload, &released); err != nil {
+		t.Fatal(err)
+	}
+	var decided event.TargetsDecidedPayload
+	if err := json.Unmarshal(entries[2].Envelope.Payload, &decided); err != nil {
+		t.Fatal(err)
+	}
+	at := t0.Add(30 * time.Hour)
+	cancel := event.LimitOrderLifecyclePayload{AccountID: released.AccountID, ClientOrderID: released.ClientOrderID, OrderID: "7", InstrumentID: released.InstrumentID,
+		Side: released.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: released.Quantity, LimitPrice: released.LimitPrice, OccurredAt: at}
+	later := t0.Add(32 * time.Hour)
+	decided.Outcome, decided.WithheldReason, decided.Detail = event.TargetsOutcomeDecided, "", ""
+	decided.DecisionTime, decided.SessionPeriodEnd = later, later
+	decided.Targets = []event.TargetWeight{{InstrumentID: "AAA", Weight: 0.49, Shares: []event.SleeveShare{{Sleeve: event.SleeveMomentum, Weight: 0.49}}}}
+	entries = append(entries,
+		journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 6, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "cancel", at, cancel)},
+		journal.Entry{Kind: journal.KindDecision, Envelope: envelope(t, 7, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, "targets:next", later, decided)})
+	var buf bytes.Buffer
+	if err := journal.Write(&buf, journal.NewHeader("h", "v", t0.Add(-time.Hour), at), entries); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ira.journal")
+	writeFileT(t, path, buf.String())
+	r := &relay{sent: map[string][]string{}}
+	args := []string{"-journal", path, "-account", "trad-ira", "-state", filepath.Join(dir, "state.json"), "-channel", "ntfy"}
+	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.test"})
+	now := t0.Add(48 * time.Hour)
+	for firing := 0; firing < 2; firing++ {
+		if err := run(args, environment, func() time.Time { return now }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+			t.Fatal(err)
+		}
+		ended := 0
+		for _, body := range r.to("ntfy.test") {
+			title, _, _ := strings.Cut(body, "\n")
+			if strings.Contains(title, "trad-ira: sell of AAA ended cancelled, 10 shares still held") {
+				t.Errorf("firing %d: the superseded sell is paged as a current holding: %s", firing, title)
+			}
+			if strings.Contains(title, "trad-ira: sell of AAA ended cancelled, 10 shares unsold at its end; a later rebalance has since been decided") {
+				ended++
+			}
+		}
+		if ended != 1 {
+			t.Errorf("firing %d: %d sell-ended pages, want exactly one", firing, ended)
+		}
+		now = now.Add(2 * time.Hour)
+	}
+}

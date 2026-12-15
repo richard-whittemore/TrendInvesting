@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
 )
 
@@ -82,9 +83,7 @@ func ParseIBKRSchedule(raw []byte) (IBKRSchedule, error) {
 			Zone  string   `json:"zone"`
 		} `json:"windows"`
 	}
-	dec = json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&input); err != nil {
+	if err := event.DecodeStrict(raw, &input); err != nil {
 		return out, err
 	}
 	if input.Windows == nil {

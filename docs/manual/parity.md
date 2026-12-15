@@ -685,6 +685,7 @@ pass what matches and fail each kind of alteration.
   `TestLimitsRefusesWhatItCannotRead`.
 - `internal/targetweight/configuration_test.go`:
   `TestLoadConfigurationReadsTheShippedConfigurationsAndRefusesAnyOther`,
+  `TestDecodeConfigurationRefusesWhatItDoesNotKnow`,
   `TestNewGateHoldsTheConfigurationsLimits` and
   `TestNewGateWordsItsErrorsAsTheHandlerAlwaysHas`; and
   `cmd/engine/configuration_error_test.go`:

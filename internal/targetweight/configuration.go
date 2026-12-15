@@ -1,8 +1,6 @@
 package targetweight
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -11,30 +9,24 @@ import (
 )
 
 // DecodeConfiguration decodes a target-weight configuration strictly: a
-// field this build does not know is refused, never ignored. It applies no
-// default and validates nothing, so a configuration read back from a
-// durable log stays as recorded (ADR 0026, amendment of 2026-10-31).
+// field this build does not know, or anything after the configuration, is
+// refused, never ignored (event.DecodeStrict). It applies no default and
+// validates nothing, so a configuration read back from a durable log stays
+// as recorded (ADR 0026, amendment of 2026-10-31).
 func DecodeConfiguration(raw []byte) (event.TargetWeightConfigurationPayload, error) {
 	var cfg event.TargetWeightConfigurationPayload
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
+	if err := event.DecodeStrict(raw, &cfg); err != nil {
 		return event.TargetWeightConfigurationPayload{}, err
 	}
 	return cfg, nil
 }
 
 // LoadConfiguration reads the configuration file at path, its bytes given,
-// as the engine runs it: decoded strictly, with nothing after the one JSON
-// value, the load-time defaults applied (ADR 0026, amendment of 2026-10-31),
-// then validated.
+// as the engine runs it: decoded strictly (DecodeConfiguration), the
+// load-time defaults applied (ADR 0026, amendment of 2026-10-31), then
+// validated.
 func LoadConfiguration(path string, raw []byte) (event.TargetWeightConfigurationPayload, error) {
 	cfg, err := DecodeConfiguration(raw)
-	if err == nil {
-		// A decoder stops after the first value; Unmarshal refuses more.
-		var whole json.RawMessage
-		err = json.Unmarshal(raw, &whole)
-	}
 	if err != nil {
 		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("decode the target-weight configuration in %s: %w", path, err)
 	}

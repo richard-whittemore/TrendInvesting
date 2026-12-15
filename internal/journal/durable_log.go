@@ -343,7 +343,7 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 		return Recovery{}, errors.New("journal: the durable log's header line is incomplete; a log is created with its header flushed before any input, so nothing was ever recorded in it")
 	}
 	var header LogHeader
-	if err := decodeStrict(headerLine.bytes, &header); err != nil {
+	if err := event.DecodeStrict(headerLine.bytes, &header); err != nil {
 		return Recovery{}, fmt.Errorf("journal: decode the durable log header: %w", err)
 	}
 	if err := checkLogVersion(header.LogVersion); err != nil {
@@ -402,8 +402,10 @@ func (s *logScan) accept(line logLineRead, end int64) string {
 	if line.tooLong {
 		return fmt.Sprintf("a line is longer than the %d bytes a record may take", maxLineBytes)
 	}
+	// A durable log is read back only by the build family that wrote it, so a
+	// field or value the line should not hold is damage.
 	var parsed logLine
-	if err := decodeStrict(line.bytes, &parsed); err != nil {
+	if err := event.DecodeStrict(line.bytes, &parsed); err != nil {
 		return fmt.Sprintf("the line is not a durable log line: %v", err)
 	}
 	switch {
@@ -493,21 +495,6 @@ func readLogLine(r *bufio.Reader) (logLineRead, error) {
 			return logLineRead{}, err
 		}
 	}
-}
-
-// decodeStrict decodes one JSON value that must fill the whole line and name
-// no field the type does not declare: a durable log is read back only by the
-// build family that wrote it, so anything unexpected is damage.
-func decodeStrict(line []byte, v any) error {
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(v); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("the line holds more than one JSON value")
-	}
-	return nil
 }
 
 // checkLogVersion fails closed in both directions, as checkFormatVersion

@@ -1,7 +1,6 @@
 package shadow
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -49,14 +48,13 @@ type declarationsFile struct {
 // without what it covers, or a file declaring nothing is refused, so a
 // mistyped declaration can never quietly cover nothing or everything.
 func ReadDeclarations(r io.Reader) ([]Declaration, error) {
-	decoder := json.NewDecoder(r)
-	decoder.DisallowUnknownFields()
-	var file declarationsFile
-	if err := decoder.Decode(&file); err != nil {
+	raw, err := io.ReadAll(r)
+	if err != nil {
 		return nil, fmt.Errorf("shadow: read the declarations: %w", err)
 	}
-	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return nil, errors.New("shadow: read the declarations: the file holds more than one JSON value")
+	var file declarationsFile
+	if err := event.DecodeStrict(raw, &file); err != nil {
+		return nil, fmt.Errorf("shadow: read the declarations: %w", err)
 	}
 	if len(file.Declarations) == 0 {
 		return nil, errors.New("shadow: the declarations file declares nothing; leave it out when no difference is expected")

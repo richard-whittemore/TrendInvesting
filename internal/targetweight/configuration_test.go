@@ -1,6 +1,7 @@
 package targetweight_test
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -45,6 +46,26 @@ func TestLoadConfigurationReadsTheShippedConfigurationsAndRefusesAnyOther(t *tes
 		if _, err := targetweight.LoadConfiguration("x.config", []byte(raw)); err == nil {
 			t.Errorf("%s: loaded", name)
 		}
+	}
+}
+
+// TestDecodeConfigurationRefusesWhatItDoesNotKnow: the decoder a recorded
+// configuration is read back with fails closed on an unknown field and on
+// anything after the one value (ADR 0015), and applies no default (ADR 0026,
+// amendment of 2026-10-31).
+func TestDecodeConfigurationRefusesWhatItDoesNotKnow(t *testing.T) {
+	ira := shippedConfiguration(t, "trad-ira.config")
+	cfg, err := targetweight.DecodeConfiguration([]byte(strings.Replace(ira, `"cash_buffer_fraction": 0.01,`, "", 1)))
+	if err != nil || cfg.Execution.CashBufferFraction != nil {
+		t.Errorf("a recorded configuration was refused or given a default: %+v, %v", cfg.Execution, err)
+	}
+	for name, trailing := range map[string]string{"a second value": "{}", "text": " x", "a stray brace": "}"} {
+		if _, err := targetweight.DecodeConfiguration([]byte(ira + trailing)); !errors.Is(err, event.ErrTrailingData) {
+			t.Errorf("%s after the configuration: %v, want %v", name, err, event.ErrTrailingData)
+		}
+	}
+	if _, err := targetweight.DecodeConfiguration([]byte(strings.Replace(ira, `"mode"`, `"surprise": 1, "mode"`, 1))); err == nil {
+		t.Error("an unknown field was decoded")
 	}
 }
 

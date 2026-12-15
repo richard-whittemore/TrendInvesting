@@ -33,6 +33,10 @@ type composition struct {
 	// (boost or momentum), whose state in force an approval must state;
 	// empty for a Turtle configuration.
 	strategyID string
+	// adapter is the adapter a target-weight configuration names (ADR 0025,
+	// point 3), the one a serving engine accepts; empty for a Turtle
+	// configuration.
+	adapter string
 }
 
 // configurationKind is the one field read before a configuration is decoded:
@@ -172,7 +176,8 @@ func composeRecordedTargetWeight(path string, payload []byte, build string, asOf
 }
 
 // decodeTargetWeight decodes a target-weight configuration strictly: a
-// field this build does not know is refused, never ignored.
+// field this build does not know, or anything after the configuration, is
+// refused, never ignored.
 func decodeTargetWeight(path string, raw []byte) (event.TargetWeightConfigurationPayload, error) {
 	cfg, err := targetweight.DecodeConfiguration(raw)
 	if err != nil {
@@ -217,7 +222,7 @@ func composeTargetWeightConfiguration(path string, cfg event.TargetWeightConfigu
 	}
 	return composition{
 		handler: handler, configurationHash: hash, strategyVersion: strategyVersion,
-		configEnvelope: envelope, mode: cfg.Mode, accountID: cfg.AccountID, strategyID: cfg.StrategyID,
+		configEnvelope: envelope, mode: cfg.Mode, accountID: cfg.AccountID, strategyID: cfg.StrategyID, adapter: cfg.Adapter,
 	}, nil
 }
 
