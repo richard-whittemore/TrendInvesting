@@ -140,10 +140,16 @@ type Gate struct {
 	exitRetry        string
 	exitWithheld     *event.SaleWithheldPayload
 
-	alarmLevel     string
-	alarmID        string
+	alarmLevel string
+	alarmID    string
+	// lastReading is the latest time an Excess Liquidity reading is stamped
+	// and lastReadAt the latest time one was read, from a broker snapshot or
+	// a margin reading; marginReadAt is the latest margin reading's time,
+	// zero before one (ObserveMarginReading).
 	lastReading    time.Time
+	lastReadAt     time.Time
 	lastReadingSet bool
+	marginReadAt   time.Time
 
 	// released holds every client order ID the journal released, so a
 	// working broker order is recognised by it. saleTags holds the tags a

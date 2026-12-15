@@ -10,9 +10,10 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 )
 
-// Observation is what one broker snapshot changed: the margin alarm's new
-// level when it changed, to be journalled under AlarmID, and Urgent when the
-// alarm has just turned urgent, which fires the sale back to 98%.
+// Observation is what one broker snapshot or margin reading changed: the
+// margin alarm's new level when it changed, to be journalled under AlarmID,
+// and Urgent when the alarm has just turned urgent, which fires the sale
+// back to 98%. RetryExit is a broker snapshot's alone.
 type Observation struct {
 	Alarm   *event.MarginAlarmPayload
 	AlarmID string
@@ -117,8 +118,10 @@ func (g *Gate) SetKillSwitch(id string, p event.KillSwitchPayload) error {
 // period: since the last reading, or, with none yet, since the run's first
 // broker snapshot, which starts the clock. Without a reading and short of
 // that, the level stands, and a sale the urgent alarm fired, withheld from a
-// snapshot that could not size it, is decided again from one that can. An
-// alarm is returned only when its level changes.
+// snapshot that could not size it, is decided again from one that can. A
+// snapshot read before the latest margin reading leaves the level as that
+// later reading set it (ObserveMarginReading). An alarm is returned only
+// when its level changes.
 // A sale withheld from a snapshot that could not size it lapses when what
 // fired it is no longer in force: the account no longer refuses Boost's
 // exit, or the alarm is no longer urgent.
@@ -144,29 +147,128 @@ func (g *Gate) ObserveBroker(id string, s event.BrokerSnapshotPayload) (Observat
 	}
 	alarm, decided := g.alarmFor(id, s)
 	if alarm.ReadingSet {
-		g.lastReading, g.lastReadingSet = s.AsOf, true
+		g.recordReading(s.AsOf, snapshotReadAt(s))
 	}
 	changed := decided && alarm.Level != g.alarmLevel
 	urgent, exit := g.fires(s, alarm.Level, changed, retryExit)
 	if !changed {
 		return Observation{Urgent: urgent, RetryExit: exit, Lapsed: lapsed}, nil
 	}
+	alarmID, l := g.setLevel(alarm, id, "broker snapshot")
+	if l != nil {
+		lapsed = append(lapsed, *l)
+	}
+	return Observation{Alarm: &alarm, AlarmID: alarmID, Urgent: urgent, RetryExit: exit, Lapsed: lapsed}, nil
+}
+
+// ObserveMarginReading applies a recorded account.margin.reading with
+// envelope ID id: the margin-cushion alarm is evaluated from it as from a
+// broker snapshot's reading, by the same thresholds and on the same basis
+// (ADR 0026, point 6, note of 2026-12-15; ADR 0019, amended 2026-10-18:
+// Excess Liquidity over IBKR's own net liquidation at the same read), and it
+// starts the "no reading" clock again. Nothing else is touched: the latest
+// broker snapshot, the pending orders, the stale episode and a withheld
+// sale's retry are the broker snapshot's alone (ADR 0019, amendment of
+// 2026-10-17, readings 1 and 10), so Urgent is set only when this reading
+// turned the alarm urgent, and the sale it fires is sized from the latest
+// broker snapshot (Sale). A reading that ends an urgent alarm lapses its
+// withheld sale. One that does not follow the last reading, by when each was
+// read, is refused.
+func (g *Gate) ObserveMarginReading(id string, p event.MarginReadingPayload) (Observation, error) {
+	if err := g.checkMarginReading(id, p); err != nil {
+		return Observation{}, err
+	}
+	alarm := g.cushion(id, p.AsOf, p.ExcessLiquidity, p.NetLiquidation)
+	g.recordReading(p.AsOf, p.AsOf)
+	g.marginReadAt = p.AsOf
+	if alarm.Level == g.alarmLevel {
+		return Observation{}, nil
+	}
+	alarmID, l := g.setLevel(alarm, id, "margin reading")
+	obs := Observation{Alarm: &alarm, AlarmID: alarmID, Urgent: alarm.Level == event.MarginAlarmUrgent}
+	if l != nil {
+		obs.Lapsed = []event.SaleWithheldPayload{*l}
+	}
+	return obs, nil
+}
+
+// MarginReadingFires reports whether ObserveMarginReading would fire the
+// urgent alarm's sale from margin reading p with envelope ID id, changing
+// nothing, and ObserveMarginReading's error for a reading it would refuse,
+// as BrokerFires does for a broker snapshot.
+func (g *Gate) MarginReadingFires(id string, p event.MarginReadingPayload) (urgent bool, err error) {
+	if err := g.checkMarginReading(id, p); err != nil {
+		return false, err
+	}
+	level := g.cushion(id, p.AsOf, p.ExcessLiquidity, p.NetLiquidation).Level
+	return level != g.alarmLevel && level == event.MarginAlarmUrgent, nil
+}
+
+// checkMarginReading is every refusal of margin reading p with envelope ID
+// id that ObserveMarginReading makes before it changes anything.
+func (g *Gate) checkMarginReading(id string, p event.MarginReadingPayload) error {
+	if err := p.Validate(); err != nil {
+		return fmt.Errorf("risklimit: %w", err)
+	}
+	if id == "" {
+		return errors.New("risklimit: a margin reading needs its envelope ID")
+	}
+	if p.AccountID != g.accountID {
+		return fmt.Errorf("risklimit: margin reading for account %q; this gate is %q", p.AccountID, g.accountID)
+	}
+	if g.ira {
+		return fmt.Errorf("risklimit: margin reading for IRA %q, which has no margin alarm (ADR 0026, point 6)", p.AccountID)
+	}
+	if g.lastReadingSet && !p.AsOf.After(g.lastReadAt) {
+		return fmt.Errorf("risklimit: margin reading as of %s does not follow the last reading, read at %s", p.AsOf.UTC().Format(time.RFC3339), g.lastReadAt.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// snapshotReadAt is when broker snapshot s was read: its read time when it
+// states one (version 2), else the time it is stamped as of.
+func snapshotReadAt(s event.BrokerSnapshotPayload) time.Time {
+	if s.ReadAt.IsZero() {
+		return s.AsOf
+	}
+	return s.ReadAt
+}
+
+// recordReading records an Excess Liquidity reading stamped asOf and read at
+// readAt. Neither time moves back: a snapshot stamped at the last close may
+// be recorded after a margin reading of the session that follows it.
+func (g *Gate) recordReading(asOf, readAt time.Time) {
+	if !g.lastReadingSet || asOf.After(g.lastReading) {
+		g.lastReading = asOf
+	}
+	if !g.lastReadingSet || readAt.After(g.lastReadAt) {
+		g.lastReadAt = readAt
+	}
+	g.lastReadingSet = true
+}
+
+// setLevel moves the margin-cushion alarm to alarm's level, which differs
+// from the one in force, as the record named kind and id gave it. It returns
+// the alarm's ID, the tag of an urgent alarm's sale, and the lapse to
+// journal when the alarm that fired a withheld sale is no longer urgent.
+func (g *Gate) setLevel(alarm event.MarginAlarmPayload, id, kind string) (alarmID string, lapsed *event.SaleWithheldPayload) {
 	if g.urgentRetry {
 		// The level changed, so the alarm that fired the withheld sale is no
 		// longer urgent: a new urgent alarm is a new sale.
 		w := g.urgentWithheld
 		g.urgentRetry, g.urgentWithheld = false, nil
 		if alarm.Level != event.MarginAlarmUrgent && w != nil && !armed(g.exitWithheld, w.ClientOrderID) {
-			lapsed = append(lapsed, lapse(*w, fmt.Sprintf("broker snapshot %s finds the margin alarm %s, no longer urgent", id, alarm.Level)))
+			l := lapse(*w, fmt.Sprintf("%s %s finds the margin alarm %s, no longer urgent", kind, id, alarm.Level))
+			lapsed = &l
 		}
 	}
-	alarmID := "margin-alarm:" + g.accountID + ":" + id
+	alarmID = "margin-alarm:" + g.accountID + ":" + id
 	g.alarmLevel = alarm.Level
 	if alarm.Level == event.MarginAlarmUrgent {
 		g.alarmID = alarmID
 		g.saleTags[alarmID] = true
 	}
-	return Observation{Alarm: &alarm, AlarmID: alarmID, Urgent: urgent, RetryExit: exit, Lapsed: lapsed}, nil
+	return alarmID, lapsed
 }
 
 // BrokerFires reports which sale back to 98% ObserveBroker would fire from
@@ -217,58 +319,70 @@ func (g *Gate) retriesExit(s event.BrokerSnapshotPayload) bool {
 }
 
 // alarmFor is the margin-cushion alarm broker snapshot s with envelope ID id
-// gives (ObserveBroker), and decided false when it gives no level: no
-// reading, short of the stale period, so the level stands. It changes
-// nothing; the run's first broker snapshot starts the stale clock at its own
-// time, as ObserveBroker records it.
+// gives (ObserveBroker), and decided false when it gives no level, so the
+// level stands: no reading, short of the stale period, or read before the
+// latest margin reading, which is the later evidence. It changes nothing;
+// the run's first broker snapshot starts the stale clock at its own time
+// when there has been no reading, as ObserveBroker records it.
 func (g *Gate) alarmFor(id string, s event.BrokerSnapshotPayload) (alarm event.MarginAlarmPayload, decided bool) {
-	alarm = event.MarginAlarmPayload{
-		AccountID: g.accountID, SnapshotID: id, AsOf: s.AsOf,
-		Warning: g.limits.ExcessLiquidityWarning, Urgent: g.limits.ExcessLiquidityUrgent, StaleMinutes: g.limits.ExcessLiquidityStaleMinutes,
-	}
 	since := g.noReadingSince()
-	if g.broker == nil {
+	if g.broker == nil && !g.lastReadingSet {
 		since = s.AsOf
 	}
 	stale := time.Duration(g.limits.ExcessLiquidityStaleMinutes) * time.Minute
-	// One price basis per rule (ADR 0019, amended 2026-10-18): Excess
-	// Liquidity over IBKR's own net liquidation at the same read.
-	nl := s.AlarmNetLiquidation()
 	switch {
-	case s.Readable(event.BrokerComponentExcessLiquidity) && s.Readable(event.BrokerComponentNetLiquidation) && !(nl > 0):
-		// A reading, and the most alarming: no ratio, but below every
-		// threshold, so urgent at once rather than awaited as no reading.
-		alarm.Cause, alarm.ReadingSet, alarm.Level = event.MarginAlarmCauseNonPositive, true, event.MarginAlarmUrgent
-		alarm.ExcessLiquidity, alarm.NetLiquidation = s.ExcessLiquidity, nl
-		alarm.Detail = fmt.Sprintf("net liquidation %v is not positive (excess liquidity %v): below every threshold", nl, s.ExcessLiquidity)
+	case snapshotReadAt(s).Before(g.marginReadAt):
+		return event.MarginAlarmPayload{}, false
 	case s.Readable(event.BrokerComponentExcessLiquidity) && s.Readable(event.BrokerComponentNetLiquidation):
-		alarm.Cause, alarm.ReadingSet = event.MarginAlarmCauseRatio, true
-		alarm.ExcessLiquidity, alarm.NetLiquidation = s.ExcessLiquidity, nl
-		alarm.Ratio = s.ExcessLiquidity / nl
-		switch {
-		case alarm.Ratio < g.limits.ExcessLiquidityUrgent:
-			alarm.Level = event.MarginAlarmUrgent
-		case alarm.Ratio < g.limits.ExcessLiquidityWarning:
-			alarm.Level = event.MarginAlarmWarning
-		default:
-			alarm.Level = event.MarginAlarmClear
-		}
-		alarm.Detail = fmt.Sprintf("excess liquidity %v is %v of net liquidation %v (warning below %v, urgent below %v)",
-			s.ExcessLiquidity, alarm.Ratio, nl, alarm.Warning, alarm.Urgent)
+		return g.cushion(id, s.AsOf, s.ExcessLiquidity, s.AlarmNetLiquidation()), true
 	case s.MarketOpen && s.AsOf.Sub(since) >= stale:
+		alarm = g.alarmAt(id, s.AsOf)
 		alarm.Cause, alarm.Level = event.MarginAlarmCauseNoReading, event.MarginAlarmUrgent
 		alarm.Detail = fmt.Sprintf("no excess liquidity reading for %d minutes while the market is open", g.limits.ExcessLiquidityStaleMinutes)
 		if !g.lastReadingSet {
 			alarm.Detail = fmt.Sprintf("no excess liquidity reading in the %d minutes since the run's first broker snapshot, while the market is open", g.limits.ExcessLiquidityStaleMinutes)
 		}
+		alarm.LastReadingAt, alarm.LastReadingSet = g.lastReading, g.lastReadingSet
+		return alarm, true
+	}
+	return event.MarginAlarmPayload{}, false
+}
+
+// alarmAt is the margin-cushion alarm of the record id stamped asOf, with
+// the configured thresholds and no level yet.
+func (g *Gate) alarmAt(id string, asOf time.Time) event.MarginAlarmPayload {
+	return event.MarginAlarmPayload{
+		AccountID: g.accountID, SnapshotID: id, AsOf: asOf,
+		Warning: g.limits.ExcessLiquidityWarning, Urgent: g.limits.ExcessLiquidityUrgent, StaleMinutes: g.limits.ExcessLiquidityStaleMinutes,
+	}
+}
+
+// cushion is the margin-cushion alarm the reading in record id, stamped
+// asOf, gives: excess, Excess Liquidity, over nl, IBKR's own net liquidation
+// at the same read, one price basis per rule (ADR 0019, amended 2026-10-18).
+func (g *Gate) cushion(id string, asOf time.Time, excess, nl float64) event.MarginAlarmPayload {
+	alarm := g.alarmAt(id, asOf)
+	alarm.ReadingSet, alarm.ExcessLiquidity, alarm.NetLiquidation = true, excess, nl
+	alarm.LastReadingAt, alarm.LastReadingSet = asOf, true
+	if !(nl > 0) {
+		// A reading, and the most alarming: no ratio, but below every
+		// threshold, so urgent at once rather than awaited as no reading.
+		alarm.Cause, alarm.Level = event.MarginAlarmCauseNonPositive, event.MarginAlarmUrgent
+		alarm.Detail = fmt.Sprintf("net liquidation %v is not positive (excess liquidity %v): below every threshold", nl, excess)
+		return alarm
+	}
+	alarm.Cause, alarm.Ratio = event.MarginAlarmCauseRatio, excess/nl
+	switch {
+	case alarm.Ratio < g.limits.ExcessLiquidityUrgent:
+		alarm.Level = event.MarginAlarmUrgent
+	case alarm.Ratio < g.limits.ExcessLiquidityWarning:
+		alarm.Level = event.MarginAlarmWarning
 	default:
-		return alarm, false
+		alarm.Level = event.MarginAlarmClear
 	}
-	alarm.LastReadingAt, alarm.LastReadingSet = g.lastReading, g.lastReadingSet
-	if alarm.ReadingSet {
-		alarm.LastReadingAt, alarm.LastReadingSet = s.AsOf, true
-	}
-	return alarm, true
+	alarm.Detail = fmt.Sprintf("excess liquidity %v is %v of net liquidation %v (warning below %v, urgent below %v)",
+		excess, alarm.Ratio, nl, alarm.Warning, alarm.Urgent)
+	return alarm
 }
 
 // fires is which sale snapshot s fires: a level changed to urgent fires the

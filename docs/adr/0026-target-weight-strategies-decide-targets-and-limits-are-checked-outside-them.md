@@ -391,7 +391,8 @@ run and is hashed by ADR 0016's derivation. It holds:
   tolerance. Configuration validation rejects a
   missing, zero or negative `MaxSnapshotAge`.
 - **Limits:** every value in point 3, and the Excess Liquidity thresholds of
-  40%, 20% and 30 minutes.
+  40%, 20% and 30 minutes (what the alarm reads while the market is open: the
+  note of 2026-12-15 below).
 - **Identity:** the account, the mode, the adapter name `ibkr` (ADR 0025,
   point 3), the sector-label source and the universe data source.
 
@@ -2148,3 +2149,57 @@ are the supervisor's build choices within it.
    Each unit points at its engine's `-config` file. A failed check stops
    paper sending and pages, as intended.
 
+## Note (2026-12-15): the margin alarm's intraday reading is a record of its own
+
+To point 6's Excess Liquidity thresholds and to the event types of the
+amendment of 2026-10-17. Plan section 5 has the adapter read Excess Liquidity
+every few minutes while the market is open. This note names the record that
+reading is sent as. **It is a schema record (ADR 0015), not a rule change**:
+the thresholds, the division (Excess Liquidity over IBKR's own net liquidation
+at the same read, ADR 0019, amended 2026-10-18), the one sale per alarm and
+the snapshot rule (ADR 0019, amendment of 2026-10-17, reading 1) stand as
+they are.
+
+- **The type.** `account.margin.reading`, version 1, an input: `account_id`,
+  `as_of` (IBKR's server time after the download, in whole seconds),
+  `currency` (`USD`), `net_liquidation` and `excess_liquidity`, both from one
+  download. All five are required. There is no list of unreadable values: a
+  value that is missing, conflicting or not in US dollars means **no record**,
+  since an unavailable balance is not zero (ADR 0019).
+- **Only the margin-cushion alarm reads it.** It carries no holding, order or
+  mark, so no sale or order is sized or checked from it. It is never "the
+  latest broker snapshot", ends no stale episode, changes no pending order
+  and never decides a withheld sale again; those stay
+  `account.broker.snapshot`'s. A reduced broker snapshot was rejected for
+  this: it would replace the snapshot every sell is checked against, and with
+  its positions marked unreadable one urgent reading would spend the alarm's
+  one sale.
+- **Order.** Evidence counts by when it was read. A reading not later than the
+  last reading, whichever record gave that one, is refused. A broker snapshot
+  read (`read_at`, or `as_of` where it states none) before the latest margin
+  reading still becomes the latest snapshot, and leaves the alarm's level.
+  While that level is urgent it also decides a withheld sale again: ADR 0019's
+  reading 1 orders snapshots by journal sequence, not broker timestamp, and
+  gives the retry to the next readable, fresh and positive one, with no
+  condition on when the alarm's own evidence was read. This note does not
+  change that.
+- **An urgent reading during a session pages at once; the sale normally
+  waits.** The latest full snapshot is then usually the last close's, older
+  than `MaxSnapshotAge`, so the sale is withheld as `stale-broker-snapshot`
+  with its attempt unspent and is decided again from the next full snapshot,
+  as reading 1 already says. The page says so and tells the owner to sell by
+  hand if it matters now. With a full snapshot still fresh the sale goes at
+  once, sized from that snapshot; with the latest one unreadable, or none
+  recorded yet in the run, reading 1's "Unreadable" applies and the attempt is
+  consumed, so the adapter is to send no reading before the run's first full
+  snapshot.
+- **Silence is not a reading.** A failed read leaves no record, and no sale
+  follows from its absence.
+- **Who reads it.** Boost's run, the margin account's, from target-weight
+  rules version 1.36.0, which 1.35.0 and earlier refuse (ADR 0016). The
+  version is shared, so Momentum's moves too, with no change to what it
+  decides; a momentum run refuses the record, an IRA having no margin alarm.
+- **Not built by this note:** the adapter that sends the readings, the
+  30-minute rule counting from them while nothing else arrives, and a full
+  snapshot taken on demand when a sale is withheld as stale, which must land
+  before the joint account goes live.
