@@ -1,0 +1,10 @@
+[Unit]
+Description=Read CPU steal every five minutes, in every week
+
+[Timer]
+OnCalendar=*-*-* *:0/5:00 UTC
+AccuracySec=1s
+Unit=ti-cpu-steal.service
+
+[Install]
+WantedBy=timers.target

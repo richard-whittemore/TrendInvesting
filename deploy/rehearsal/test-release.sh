@@ -1546,28 +1546,30 @@ grep -Fq 'ti-maintenance' "$script" || fail "release.sh does not mention ti-main
 # shellcheck disable=SC2016  # the script holds a literal $here
 grep -Fq 'install -m 0755 "$here/maintenance.sh" /usr/local/sbin/ti-maintenance' "$script" || fail "--install does not install ti-maintenance"
 
-# The installed reporter unit names the network watchdog; a previous build
-# whose reporter refuses that name is not rolled back to, and one whose
-# reporter knows it is (docs/manual/server.md, "The network watchdog").
-watch_units='ti-network-watchdog.service'
+# The installed reporter unit names the host watch units; a previous build
+# whose reporter refuses those names is not rolled back to, and one whose
+# reporter knows them is (docs/manual/server.md, "The network watchdog").
+watch_units='ti-cpu-steal.service,ti-network-watchdog.service'
 mkdir -p "$work/units"
 export TI_UNIT_DIR=$work/units
-for known in none ti-network-watchdog; do
+for known in none ti-cpu-steal ti-network-watchdog both; do
   rm -f "$work/units/ti-reporter@.service"
   fresh_server
   expect "a first release" 0 "$(run --engine v1.0.0)"
   expect "a second release" 0 "$(run --engine v1.1.0)"
   kept=$TI_PREFIX/releases/v1.0.0
-  fake_program "$kept/ti-reporter" "echo ti-reporter v1.0.0 $known"
+  text=$known
+  if test "$known" = both; then text="ti-cpu-steal|ti-network-watchdog"; fi
+  fake_program "$kept/ti-reporter" "echo ti-reporter v1.0.0 $text"
   { grep -v ' ti-reporter$' "$kept/checksums.txt"; printf '%s  ti-reporter\n' "$(sha "$kept/ti-reporter")"; } >"$work/sums"
   mv "$work/sums" "$kept/checksums.txt"
   printf '[Service]\nExecStart=/x/ti-reporter -resolve-units ti-memory.service,%s\n' "$watch_units" >"$work/units/ti-reporter@.service"
-  if test "$known" = ti-network-watchdog; then
-    expect "a rollback to a reporter that knows the network watchdog" 0 "$(run --rollback)"
+  if test "$known" = both; then
+    expect "a rollback to a reporter that knows the watch units" 0 "$(run --rollback)"
     continue
   fi
-  expect "a rollback to a reporter that does not know the network watchdog" 1 "$(run --rollback)"
-  grep -q 'its ti-reporter does not know' "$work/out" || fail "the network-watchdog refusal does not say why: $(cat "$work/out")"
+  expect "a rollback to a reporter that knows $known of the watch units" 1 "$(run --rollback)"
+  grep -q 'its ti-reporter does not know' "$work/out" || fail "the watch-unit refusal does not say why: $(cat "$work/out")"
   expect "the refused rollback changed nothing" "echo ti-reporter v1.1.0" "$(installed ti-reporter)"
   # With no current build recorded, the refusal names no tag to go back to.
   rm "$TI_PREFIX/releases/current"
@@ -1579,22 +1581,28 @@ done
 # knows the names installs.
 printf '[Service]\nExecStart=/x/ti-reporter -resolve-units ti-memory.service,%s\n' "$watch_units" >"$work/units/ti-reporter@.service"
 make_release v1.5.0
-fake_program "$work/rel/v1.5.0/ti-reporter" "echo ti-reporter v1.5.0 ti-network-watchdog"
+fake_program "$work/rel/v1.5.0/ti-reporter" "echo ti-reporter v1.5.0 ti-cpu-steal|ti-network-watchdog"
+make_release v1.4.1
+fake_program "$work/rel/v1.4.1/ti-reporter" "echo ti-reporter v1.4.1 ti-network-watchdog"
+reseal v1.4.1
 reseal v1.5.0
 fresh_server
-expect "a first release that does not know the network watchdog" 1 "$(run v1.0.0)"
+expect "a first release that does not know the watch units" 1 "$(run v1.0.0)"
 grep -q 'its ti-reporter does not know' "$work/out" || fail "the first release's refusal does not say why: $(cat "$work/out")"
 expect "the refused first release recorded nothing" none "$(state current)"
 all_are "the refused first release" hand
-expect "a newer tag that knows the network watchdog" 0 "$(run v1.5.0)"
-expect "the newer tag's reporter" "echo ti-reporter v1.5.0 ti-network-watchdog" "$(installed ti-reporter)"
-: >"$work/ctl.log"
-expect "an older tag that does not know the network watchdog" 1 "$(run v1.0.0)"
-grep -q 'its ti-reporter does not know' "$work/out" || fail "the older tag's refusal does not say why: $(cat "$work/out")"
-expect "the refused older tag changed nothing" "echo ti-reporter v1.5.0 ti-network-watchdog" "$(installed ti-reporter)"
-expect "the refused older tag is not recorded" v1.5.0 "$(state current)"
-if grep -qE '^(restart|MAINT start)' "$work/ctl.log"; then fail "the refused older tag opened a window or restarted the dashboard"; fi
-# A server whose reporter unit does not name it rolls back as before.
+expect "a newer tag that knows the watch units" 0 "$(run v1.5.0)"
+expect "the newer tag's reporter" "echo ti-reporter v1.5.0 ti-cpu-steal|ti-network-watchdog" "$(installed ti-reporter)"
+# v1.0.0 knows neither name, v1.4.1 only the network watchdog's.
+for older in v1.0.0 v1.4.1; do
+  : >"$work/ctl.log"
+  expect "the older tag $older" 1 "$(run "$older")"
+  grep -q 'its ti-reporter does not know ti-cpu-steal' "$work/out" || fail "the refusal of $older does not say why: $(cat "$work/out")"
+  expect "the refused $older changed nothing" "echo ti-reporter v1.5.0 ti-cpu-steal|ti-network-watchdog" "$(installed ti-reporter)"
+  expect "the refused $older is not recorded" v1.5.0 "$(state current)"
+  if grep -qE '^(restart|MAINT start)' "$work/ctl.log"; then fail "the refused $older opened a window or restarted the dashboard"; fi
+done
+# A server whose reporter unit does not name them rolls back as before.
 printf '[Service]\nExecStart=/x/ti-reporter -resolve-units ti-memory.service\n' >"$work/units/ti-reporter@.service"
 fresh_server
 expect "a first release" 0 "$(run --engine v1.0.0)"

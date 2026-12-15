@@ -120,5 +120,126 @@ class MemoryRecordTests(unittest.TestCase):
         self.assertEqual(len(self.record.read_text().splitlines()), 2, "week ends automatically")
 
 
+class CpuStealTests(unittest.TestCase):
+    """Synthetic /proc readings (docs/manual/server.md, "CPU steal")."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.proc = Path(folder.name) / "proc"
+        (self.proc / "sys/kernel/random").mkdir(parents=True)
+        self.state = Path(folder.name) / "cpu-steal.json"
+        self.steal_ticks = self.total = 0
+        self.uptime, self.boot, self.said = 1000.0, "boot-a", []
+        spec = importlib.util.spec_from_file_location("memory", SCRIPT)
+        self.memory = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.memory)
+        self.assertFalse(self.read(0))
+
+    def write(self):
+        user = self.total - self.steal_ticks
+        # guest (the ninth field) is already inside user, so it is not added.
+        (self.proc / "stat").write_text(f"cpu  {user} 0 0 0 0 0 0 {self.steal_ticks} {user} 0\ncpu0 1 2 3\n")
+        (self.proc / "uptime").write_text(f"{self.uptime} 5.0\n")
+        (self.proc / "sys/kernel/random/boot_id").write_text(self.boot + "\n")
+
+    def check(self):
+        return self.memory.steal(self.state, proc=self.proc, say=self.said.append)
+
+    def read(self, percent, seconds=300):
+        self.uptime += seconds
+        self.total += seconds * 100
+        self.steal_ticks += seconds * percent
+        self.write()
+        return self.check()
+
+    def test_fifteen_minutes_above_thirty_percent_fails_until_it_is_low_again(self):
+        self.assertEqual([self.read(58) for _ in range(4)], [False, False, True, True])
+        self.assertIn("58.0%", self.said[-1])
+        # A dip is the same episode; fifteen low minutes end it.
+        self.assertEqual([self.read(p) for p in (5, 60, 5, 5, 5, 5)], [True, True, True, True, False, False])
+
+    def test_a_timer_a_second_early_still_counts_as_fifteen_minutes(self):
+        self.assertEqual([self.read(40, s) for s in (300, 299, 300)], [False, False, True])
+
+    def test_the_threshold_itself_and_a_short_burst_do_not_page(self):
+        self.assertEqual([self.read(p) for p in (30, 30, 30, 30, 90, 90, 10, 90, 90)], [False] * 9)
+
+    def test_a_reset_counter_is_not_a_low_reading(self):
+        for reboot in (False, True):
+            with self.subTest(reboot=reboot):
+                self.setUp()
+                self.read(58), self.read(58)
+                self.steal_ticks = self.total = 0
+                if reboot:
+                    self.boot, self.uptime = "boot-b", 0.0
+                    self.total = 10**9
+                self.uptime += 300
+                self.write()
+                self.assertFalse(self.check())
+                self.assertIn("unknown", self.said[-1])
+                self.assertTrue(self.read(58), "the two high readings before the reset still count")
+                self.steal_ticks = self.total = 0
+                self.uptime += 300
+                self.write()
+                self.assertTrue(self.check(), "a reset does not end an episode")
+
+    def test_an_unreadable_counter_fails_visibly_and_changes_nothing(self):
+        self.read(58), self.read(58)
+        before = self.state.read_text()
+        for text in ("", "cpu  1 2 3\n", "cpu  1 2 3 4 5 6 7 x\n"):
+            (self.proc / "stat").write_text(text)
+            with self.assertRaises(ValueError):
+                self.check()
+        self.assertEqual(self.state.read_text(), before)
+        self.assertTrue(self.read(58))
+        (self.proc / "stat").write_text("")
+        self.assertTrue(self.check(), "an open episode stays open")
+
+    def test_a_malformed_record_starts_again(self):
+        good = json.loads(self.state.read_text())
+        bad = [[], dict(good, last={}), dict(good, last=[]), dict(good, high_seconds="x"), dict(good, high_seconds=True),
+               dict(good, low_seconds=-1), dict(good, low_seconds=float("nan")), dict(good, episode=1)]
+        bad += [dict(good, last=dict(good["last"], **{key: value})) for key, value in
+                (("boot", 1), ("uptime", "x"), ("uptime", float("nan")), ("total_ticks", None),
+                 ("total_ticks", 1.5), ("steal_ticks", True), ("steal_ticks", -1))]
+        for record in bad:
+            with self.subTest(record=record):
+                self.said.clear()
+                self.state.write_text(json.dumps(record))
+                self.assertFalse(self.read(58))
+                self.assertIn("corrupt", self.said[0])
+                self.assertEqual([self.read(58) for _ in range(3)], [False, False, True])
+
+    def test_a_manual_start_seconds_after_the_timer_is_not_a_reading(self):
+        self.read(58), self.read(58)
+        self.assertFalse(self.read(0, 2))
+        self.assertTrue(self.read(58, 298))
+
+    def test_the_weekly_record_keeps_the_raw_counters_and_null_when_unreadable(self):
+        self.read(58)
+        (self.proc / "meminfo").write_text("MemTotal: 2048 kB\nMemAvailable: 512 kB\n")
+        record = self.proc.parent / "week.jsonl"
+
+        def systemctl(*args):
+            return "LoadState=loaded\nActiveState=inactive\n" if args[0] == "show" else ""
+        for minute, text in ((0, None), (5, "cpu  broken\n")):
+            if text:
+                (self.proc / "stat").write_text(text)
+            self.memory.sample(record, "2026-10-19", now=START + timedelta(minutes=minute), systemctl=systemctl,
+                               meminfo=self.proc / "meminfo", proc=self.proc)
+        rows = [json.loads(line) for line in record.read_text().splitlines()]
+        self.assertEqual([row["cpu"] for row in rows],
+                         [dict(total_ticks=self.total, steal_ticks=self.steal_ticks), None])
+
+    def test_the_unit_runs_unattended_and_pages_through_the_existing_hook(self):
+        systemd = SCRIPT.parent / "systemd"
+        unit = (systemd / "ti-cpu-steal.service").read_text()
+        for text in ("memory.py steal --record /var/lib/trend-investing/memory/cpu-steal.json",
+                     "OnFailure=ti-unit-failed@%n.service", "User=ti-trader", "ProtectSystem=strict"):
+            self.assertIn(text, unit)
+        self.assertIn("OnCalendar=*-*-* *:0/5:00 UTC", (systemd / "ti-cpu-steal.timer").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -155,10 +155,11 @@ func TestMemoryFailurePagesOnceAndResolvesAfterAGoodRun(t *testing.T) {
 	timerJobPagesOnceAndResolves(t, "ti-memory.service", "The memory sample fails")
 }
 
-// TestHostJobsPageOnceAndResolveAfterAGoodRun: a restarted
-// network is one page per episode (docs/manual/server.md, "The network
-// watchdog"; ADR 0019, "Alerting").
+// TestHostJobsPageOnceAndResolveAfterAGoodRun: sustained CPU steal and a
+// restarted network are each one page per episode (docs/manual/server.md,
+// "CPU steal" and "The network watchdog"; ADR 0019, "Alerting").
 func TestHostJobsPageOnceAndResolveAfterAGoodRun(t *testing.T) {
+	timerJobPagesOnceAndResolves(t, "ti-cpu-steal.service", "CPU steal stays high")
 	timerJobPagesOnceAndResolves(t, "ti-network-watchdog.service", "The network failed and was restarted")
 }
 

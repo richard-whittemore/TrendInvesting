@@ -34,6 +34,7 @@ var UnitManualRows = []struct{ prefix, row string }{
 	{"ti-data.", `docs/manual/server.md, "What can go wrong, and what happens then", the row "The data job fails"`},
 	{"ti-data@", `docs/manual/server.md, "What can go wrong, and what happens then", the row "The data job fails"`},
 	{"ti-memory.", `docs/manual/server.md, "What can go wrong, and what happens then", the row "The memory sample fails"`},
+	{"ti-cpu-steal.", `docs/manual/server.md, "What can go wrong, and what happens then", the row "CPU steal stays high"`},
 	{"ti-network-watchdog.", `docs/manual/server.md, "What can go wrong, and what happens then", the row "The network failed and was restarted"`},
 	{"ti-flex@", `docs/manual/reconciliation.md, "What can go wrong, and what the program does then", the rows that begin "ti-flex@<instance> failed"`},
 }
@@ -66,15 +67,18 @@ func isDataJob(unit string) bool {
 func isFlexReader(unit string) bool { return strings.HasPrefix(unit, "ti-flex@") }
 
 // isTimerJob is a unit its timer runs again: a data job, Flex reader, memory
-// sampler or network watchdog (ADR 0019, "Alerting";
+// sampler, CPU steal check or network watchdog (ADR 0019, "Alerting";
 // lessons-2026-10.md L1/L8).
 func isTimerJob(unit string) bool {
-	return isDataJob(unit) || isFlexReader(unit) || unit == "ti-memory.service" || unit == networkWatchdogUnit
+	return isDataJob(unit) || isFlexReader(unit) || unit == "ti-memory.service" || unit == cpuStealUnit || unit == networkWatchdogUnit
 }
 
-// networkWatchdogUnit is the host's watch job, whose failure is the page for
-// what it watches (docs/manual/server.md, "The network watchdog").
-const networkWatchdogUnit = "ti-network-watchdog.service"
+// The host's two watch jobs, whose failure is the page for what they watch
+// (docs/manual/server.md, "CPU steal" and "The network watchdog").
+const (
+	cpuStealUnit        = "ti-cpu-steal.service"
+	networkWatchdogUnit = "ti-network-watchdog.service"
+)
 
 // restartSentence says who starts the failed unit again, per unit. The rule
 // is the restart model (ADR 0027): systemd never restarts the engine or the
@@ -83,6 +87,9 @@ const networkWatchdogUnit = "ti-network-watchdog.service"
 func restartSentence(unit string) string {
 	if unit == "ti-memory.service" {
 		return "The memory sampler is run again by its timer at the next firing; fix the cause and retry to avoid gaps in the measurement week."
+	}
+	if unit == cpuStealUnit {
+		return "CPU steal stayed above 30% for 15 minutes, or could not be read: the server is being given less CPU than it asks for, usually because its CPU credits have run out. The check is run again by its timer every five minutes."
 	}
 	if unit == networkWatchdogUnit {
 		return "The watchdog restarted networking (never the machine) because the primary interface had failed or lost its address, or the watchdog itself failed: its last journal line says which. It is run again by its timer every minute."
