@@ -12,7 +12,9 @@ import (
 // only; it never names an order.
 const TargetsDecidedEventType = "strategy.targets.decided"
 
-// TargetsDecidedSchemaVersion is the current schema version of TargetsDecidedPayload.
+// TargetsDecidedSchemaVersion is the newest whole-share schema version of
+// TargetsDecidedPayload; TargetsDecidedFractionalVersion, version 11, is the
+// newest of all.
 //
 //   - Version 1 recorded Boost decisions only.
 //   - Version 2 adds momentum decisions: StrategyID momentum, the Momentum
@@ -113,8 +115,8 @@ const TargetsDecidedSchemaVersion uint32 = 10
 const TargetsDecidedRetiredVersion uint32 = 7
 
 // TargetsDecidedLiveSaleVersion is version 8, the last version before the
-// run's own ended sale was recorded; a reader reads it beside the current
-// version (ADR 0015).
+// run's own ended sale was recorded; a reader reads it beside the later
+// versions (ADR 0015).
 const TargetsDecidedLiveSaleVersion uint32 = 8
 
 // TargetsDecidedEndedSaleVersion is version 9, before per-pick withholding
@@ -122,8 +124,8 @@ const TargetsDecidedLiveSaleVersion uint32 = 8
 const TargetsDecidedEndedSaleVersion uint32 = 9
 
 // TargetsDecidedVersions are the schema versions a reader of the log reads
-// a decision at: versions 7, 8 and 9, which earlier builds wrote, and the
-// current one.
+// a decision at: versions 7, 8 and 9, which earlier builds wrote, the newest
+// whole-share version 10, and the fractional version 11.
 func TargetsDecidedVersions() []uint32 {
 	return []uint32{TargetsDecidedRetiredVersion, TargetsDecidedLiveSaleVersion, TargetsDecidedEndedSaleVersion, TargetsDecidedSchemaVersion, TargetsDecidedFractionalVersion}
 }
@@ -1117,8 +1119,8 @@ func (p TargetsDecidedPayload) ValidateWritten() error {
 // sale that ended or filled in full, which only version 9 records, so a
 // record carrying a later version's field is refused. Below version 10,
 // per-pick withholding is likewise refused (ADR 0015; ADR 0026,
-// point 2, "Order identity"). A version above the current one, or none, is
-// refused.
+// point 2, "Order identity"). No version, or one above the fractional
+// version 11, is refused.
 func (p TargetsDecidedPayload) ValidateSchema(version uint32) error {
 	if err := quantitySchema(p.QuantityScale, version, TargetsDecidedFractionalVersion); err != nil {
 		return err
@@ -1132,7 +1134,7 @@ func (p TargetsDecidedPayload) ValidateSchema(version uint32) error {
 	r := p.Boost.RestoredSale
 	switch {
 	case version == 0 || version > TargetsDecidedSchemaVersion:
-		return fmt.Errorf("targets decided schema version %d is not between 1 and %d", version, TargetsDecidedSchemaVersion)
+		return fmt.Errorf("targets decided schema version %d is not recognised: whole-share decisions are versions 1 to %d and fractional ones version %d", version, TargetsDecidedSchemaVersion, TargetsDecidedFractionalVersion)
 	case version < TargetsDecidedLiveSaleVersion:
 		if r != nil && r.Order != nil && r.Order.recordsVersion8() {
 			return fmt.Errorf("a version %d decision's restored sale records its side, attempt, naming, venue order ID, executions or end, which only version 8 and later record", version)
@@ -1668,12 +1670,12 @@ func OrderPlannedVersions() []uint32 {
 // OrderReleasedVersions: see OrderPlannedVersions. Version 1 checked the
 // order's own instrument's exposure, and is read as it was written.
 func OrderReleasedVersions() []uint32 {
-	return []uint32{1, OrderReleasedSchemaVersion, OrderReleasedSafetyVersion, OrderReleasedFractionalVersion}
+	return []uint32{OrderReleasedInstrumentVersion, OrderReleasedSchemaVersion, OrderReleasedSafetyVersion, OrderReleasedFractionalVersion}
 }
 
 // OrderRefusedVersions: see OrderPlannedVersions.
 func OrderRefusedVersions() []uint32 {
-	return []uint32{1, OrderRefusedSchemaVersion, OrderRefusedSafetyVersion, OrderRefusedPendingCashVersion, OrderRefusedFractionalVersion}
+	return []uint32{OrderRefusedInstrumentVersion, OrderRefusedSchemaVersion, OrderRefusedSafetyVersion, OrderRefusedPendingCashVersion, OrderRefusedFractionalVersion}
 }
 
 // checkSafetyVersion refuses a schema version outside 1 to latest, and one
@@ -1790,7 +1792,9 @@ const (
 // that holds it, and never below version 2, since every figure this build
 // writes is account-wide.
 //
-//   - Version 1 checked the order's own instrument's exposure.
+//   - Version 1 checked the order's own instrument's exposure
+//     (OrderReleasedInstrumentVersion, OrderRefusedInstrumentVersion); it is
+//     read as it was written and never written.
 //   - Version 2 checks account-wide exposure, and adds the IRA's cash check
 //     to RiskFigures (CashChecked, BuyCost, CashAvailable) and its refusal
 //     reasons (ira-exposure, insufficient-cash, sell-exceeds-holding,
@@ -1806,10 +1810,12 @@ const (
 // Each version reads every earlier version's fields, and refuses a later
 // version's.
 const (
-	OrderReleasedSchemaVersion uint32 = 2
-	OrderReleasedSafetyVersion uint32 = 3
-	OrderRefusedSchemaVersion  uint32 = 2
-	OrderRefusedSafetyVersion  uint32 = 3
+	OrderReleasedInstrumentVersion uint32 = 1
+	OrderRefusedInstrumentVersion  uint32 = 1
+	OrderReleasedSchemaVersion     uint32 = 2
+	OrderReleasedSafetyVersion     uint32 = 3
+	OrderRefusedSchemaVersion      uint32 = 2
+	OrderRefusedSafetyVersion      uint32 = 3
 	// OrderRefusedPendingCashVersion adds the refusal reason
 	// pending-cash-decrease (ADR 0019, amended 2026-10-21).
 	OrderRefusedPendingCashVersion uint32 = 4

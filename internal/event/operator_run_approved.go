@@ -26,7 +26,7 @@ import (
 // system's own decision.
 const OperatorRunApprovedEventType = "operator.run.approved"
 
-// OperatorRunApprovedSchemaVersion is the current schema version of
+// OperatorRunApprovedSchemaVersion is the newest schema version of
 // OperatorRunApprovedPayload. Version 2 adds the incident in force's cash
 // scope (IncidentInForce.ScopeCashComponents), which version 1 could not
 // state; version 3 adds the starting book (StartingBook), and with it a
@@ -453,6 +453,31 @@ const (
 // (IncidentInForce.ScopeOrderIDs); an approval recorded earlier could not,
 // so its orders are unknown (ADR 0015; ADR 0019, amended 2026-09-24).
 const OperatorRunApprovedOrderScopeVersion uint32 = 7
+
+// OperatorRunApprovedNoCashScopeVersion is approval version 1, which could
+// not state an incident in force's cash scope; OperatorRunApprovedCashScopeVersion
+// is version 2, the first that could (ADR 0015; ADR 0019, amended 2026-09-24).
+const (
+	OperatorRunApprovedNoCashScopeVersion uint32 = 1
+	OperatorRunApprovedCashScopeVersion   uint32 = 2
+)
+
+// OperatorRunApprovedVersions returns the approval versions a fresh run
+// starts from: version 2 to the newest. A run never starts from version 1,
+// since it cannot state the cash scope of the incident it carries in force,
+// and scope is never inferred from absence (ADR 0019, amended 2026-09-24).
+// Each call returns a new slice.
+func OperatorRunApprovedVersions() []uint32 {
+	return []uint32{OperatorRunApprovedCashScopeVersion, startingBookVersion, retiredAttemptsVersion, settlementsVersion, momentumVersion, OperatorRunApprovedSchemaVersion}
+}
+
+// OperatorRunApprovedRecordedVersions returns every approval version a
+// reader of a recorded journal reads: version 1, which older journals hold
+// and which is read as it was written, and each version a run starts from
+// (ADR 0015). Each call returns a new slice.
+func OperatorRunApprovedRecordedVersions() []uint32 {
+	return append([]uint32{OperatorRunApprovedNoCashScopeVersion}, OperatorRunApprovedVersions()...)
+}
 
 // momentumKey is an IRA approval's momentum state, a key from schema
 // version 6, left out of a Boost approval; rebalanceKey is the key it must
