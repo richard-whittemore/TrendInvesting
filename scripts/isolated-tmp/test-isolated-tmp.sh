@@ -13,6 +13,9 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 run="$here/run.sh"
+# The TMPDIR this script inherited: under make check, the outer run's own
+# folder, which this script must never remove.
+outer_tmp=${TMPDIR:-}
 work=$(mktemp -d)
 trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 
@@ -30,6 +33,29 @@ wait_for() {
 
 # True while the process with this pid runs; asks ps, sends no signal.
 running() { ps -p "$1" >/dev/null 2>&1; }
+
+# True when "$1" is one run.sh folder this script may remove: exactly
+# /tmp/ti. and six letters or digits, as mktemp's XXXXXX gives (no slash,
+# dot or other character, so no ".." or deeper path), an existing directory
+# that is not a symlink, and neither the TMPDIR this script inherited nor
+# a parent of it, compared both as written and with symlinks resolved. A
+# run.sh that reused its caller's folder would otherwise have this script
+# remove the outer make check's folder.
+removable_run_dir() {
+  local dir=$1 outer real_dir real_outer
+  [[ "$dir" =~ ^/tmp/ti\.[A-Za-z0-9]{6}$ ]] || return 1
+  test -d "$dir" && test ! -L "$dir" || return 1
+  outer=$outer_tmp
+  while test "${outer%/}" != "$outer"; do outer=${outer%/}; done
+  if test -n "$outer"; then
+    case "$outer/" in "$dir"/*) return 1 ;; esac
+    real_dir=$(cd -P -- "$dir" && pwd) || return 1
+    if real_outer=$(cd -P -- "$outer" 2>/dev/null && pwd); then
+      case "$real_outer/" in "$real_dir"/*) return 1 ;; esac
+    fi
+  fi
+  return 0
+}
 
 # The command sees a TMPDIR of its own: an existing folder under /tmp, not
 # the caller's, short enough for a Unix socket path inside it.
@@ -103,12 +129,18 @@ for sig in TERM HUP; do
   test "$status" -gt 128 || fail "a SIG$sig run exited $status, not a signal's status"
 done
 
-# make check fails when a suite under it fails (docs/development.md, "Local
-# checks"): run.sh around a make whose stand-in target runs a Python
-# unittest exits non-zero when that unittest fails, and when the run's own
-# TMPDIR is removed while a test is using it. A stand-in whose unittest
-# passes exits 0, so neither failure is the stand-in's own doing. The inner
-# make is cleared of the outer make's MAKEFLAGS, as above.
+# run.sh passes on a make's failure (docs/development.md, "Local checks"):
+# around a stand-in Makefile, not the real check-run, run.sh exits non-zero
+# when the stand-in's Python unittest fails, and when the run's own TMPDIR
+# is removed while a test is using it, and make runs no later recipe line
+# after the failing one. A stand-in whose unittest passes exits 0, so
+# neither failure is the stand-in's own doing. The real check-run's
+# prerequisites in the Makefile stop at the first failure by make's
+# default stop-on-error alone (no -k, .IGNORE or "-" recipe prefix), which
+# this does not run. The inner make is run without the outer make's
+# MAKEFLAGS and MAKELEVEL: under make check they carry its options (a -k
+# would keep the stand-in going past its failure, a -n would run nothing)
+# and make the stand-in a sub-make of it.
 standin="$work/standin"
 mkdir "$standin"
 cat >"$standin/test_standin.py" <<'EOF'
@@ -165,16 +197,46 @@ touch "$work/go-kept"
 STANDIN_READY="$work/ready-kept" STANDIN_GO="$work/go-kept" standin_make uses-tmp >"$work/kept.out" 2>&1 \
   || { cat "$work/kept.out" >&2; fail "run.sh failed a make whose unittest's folder was left in place"; }
 
+# The removal guard refuses every path but a run.sh-shaped folder of its
+# own: a path that only looks like one, a missing folder, a symlink, and
+# the inherited TMPDIR or a parent of it. The folders checked here are
+# made, and removed, by this script.
+for bad in '/tmp/ti.a/../x' '/tmp/ti./../..' '/tmp/ti.ab/cde' '/tmp/ti.abc$de' '/tmp/ti.abcdefg' '/tmp/ti.abcde' '/tmp' ''; do
+  if removable_run_dir "$bad"; then fail "the removal guard accepted $bad"; fi
+done
+made=$(mktemp -d /tmp/ti.XXXXXX)
+link=$(mktemp -u /tmp/ti.XXXXXX)
+ln -s "$made" "$link"
+saved_outer=$outer_tmp
+outer_tmp=
+removable_run_dir "$made" || fail "the removal guard refused a fresh run folder $made"
+if removable_run_dir "$link"; then fail "the removal guard accepted the symlink $link"; fi
+outer_tmp=$made
+if removable_run_dir "$made"; then fail "the removal guard accepted the inherited TMPDIR"; fi
+outer_tmp=$made/
+if removable_run_dir "$made"; then fail "the removal guard accepted the inherited TMPDIR with a trailing slash"; fi
+mkdir "$made/inner"
+outer_tmp=$made/inner
+if removable_run_dir "$made"; then fail "the removal guard accepted a parent of the inherited TMPDIR"; fi
+outer_tmp=/private$made/inner
+if test -d "$outer_tmp" && removable_run_dir "$made"; then
+  fail "the removal guard accepted a parent of the inherited TMPDIR reached through a symlink"
+fi
+outer_tmp=$saved_outer
+rm -f -- "$link"
+rm -rf -- "$made"
+
 # Removed mid-run, it fails, and so does the run. Only the folder this run
-# reports is removed, and only while it has run.sh's /tmp/ti.XXXXXX shape.
+# reports is removed, and only while removable_run_dir accepts it.
 STANDIN_READY="$work/ready-gone" STANDIN_GO="$work/go-gone" standin_make uses-tmp >"$work/gone.out" 2>&1 &
 gone=$!
 wait_for "$work/ready-gone"
 gone_dir=$(cat "$work/ready-gone")
-case "$gone_dir" in
-  /tmp/ti.??????) ;;
-  *) touch "$work/go-gone"; wait "$gone" || true; fail "the run reported an unexpected TMPDIR $gone_dir" ;;
-esac
+if ! removable_run_dir "$gone_dir"; then
+  touch "$work/go-gone"
+  wait "$gone" || true
+  fail "the run reported a TMPDIR this test may not remove: $gone_dir"
+fi
 rm -rf -- "$gone_dir"
 touch "$work/go-gone"
 set +e
@@ -240,7 +302,9 @@ db_sets_memory_full "$big" \
 # make check runs the momentum memory-budget test on its two-year fixture,
 # as CI does (docs/development.md, "Local checks"): check-run exports
 # TI_MOMENTUM_MEMORY_FULL=1 (a target variable in make's database, whose
-# format differs between Make versions). Runs no recipe.
+# format differs between Make versions). Runs no recipe. MAKEFLAGS and
+# MAKELEVEL are cleared for the reason given at the stand-in make above:
+# the outer make's options must not change what this make reads or prints.
 repo=$(cd "$here/../.." && pwd)
 db=$(env -u MAKEFLAGS -u MAKELEVEL make -C "$repo" -pn check-run 2>/dev/null) \
   || fail "make could not read the Makefile"
