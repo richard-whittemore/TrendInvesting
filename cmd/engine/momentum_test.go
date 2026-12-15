@@ -238,7 +238,7 @@ func (f *momentumFeed) send(in fixtureInput) {
 	raw := bytes.ReplaceAll(in.Payload, []byte(`"account_id":"`+fixtureAccount+`"`), []byte(`"account_id":"`+f.account+`"`))
 	env := event.Envelope{
 		ID: in.ID, Type: in.Type, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: in.SchemaVersion,
-		EventTime: in.EventTime, RecordedAt: in.EventTime, Sequence: f.sequence, Source: "test-adapter",
+		EventTime: in.EventTime, RecordedAt: in.EventTime, Sequence: f.sequence, Source: event.AdapterIBKR,
 		StrategyVersion: f.version, ConfigurationHash: f.hash, PayloadHash: event.HashPayload(raw), Payload: raw,
 	}
 	reply, err := f.client.Decide(context.Background(), env)

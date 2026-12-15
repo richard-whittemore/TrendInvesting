@@ -444,3 +444,27 @@ explain the ratified text above; they do not change it.
    positions or cash is not restarted automatically; the page is the remedy.
 6. Not yet built; until it is installed, the adapter stops after three tries
    as the 2026-10-18 amendment says.
+
+## Status note (2026-12-15): point 3's identity check is built
+
+The decision is unchanged. Points 2 and 3 call the identity check "still to
+be built"; it now is (`cmd/engine/adapter_identity.go`):
+
+- **The name.** The adapter states its name as the source of every envelope
+  it composes, its first included. In dry-run, paper and live the engine
+  checks every envelope and accepts two sources: the adapter the
+  configuration names (`ibkr`), and `marketdata`, the data job whose
+  envelopes that adapter forwards unchanged.
+- **The refusal.** Any other envelope is refused at the boundary, including
+  one claiming a source the engine gives its own inputs (`engine`,
+  `operator`, `ibkr-flex`). The sender gets the refusal and the run stops
+  with an error naming the envelope's source, ID and type. It is not
+  recorded in the durable log, as an envelope that fails validation is not:
+  the log has no mark for a refused sender, so a reader would take the
+  input for one the engine accepted.
+- **Recorded inputs are not judged again.** A resume and the shadow replay
+  re-decide a log's inputs whatever source they name.
+- **A second connection while one is open** is refused by the transport at
+  accept time (`MaxConnections` 1, set in `cmd/engine/engine.go` and enforced
+  in `transport/server.go`;
+  `TestMaxConnectionsRefusesASecondConnectionWhoseCallsDoNotOverlap`).

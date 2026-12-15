@@ -130,6 +130,48 @@ class SenderTests(unittest.TestCase):
 
 
 class PaperSenderTests(unittest.TestCase):
+    def test_paper_never_sends_under_an_order_id_at_or_below_the_journalled_floor(self):
+        # IBKR's API order IDs restart low and have come back on later days,
+        # so the order goes out above both IBKR's next valid ID and every
+        # order ID journalled for this client (the connection's floor):
+        # docs/manual/paper-trading.md, "What can go wrong".
+        for next_id, floor, expected in ((7, 20, 20), (25, 20, 25), (7, 0, 7)):
+            with self.subTest(next_id=next_id, floor=floor):
+                h = paper_harness()
+                h.conn.next_order_id = next_id
+                h.conn.order_id_floor = floor
+                sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION)
+                record = sender.send(limit_request())
+                self.assertEqual(h.fake.placed[-1][0], expected)
+                self.assertEqual(record.broker_order_id, expected)
+                self.assertEqual((h.conn.next_order_id, h.conn.order_id_floor), (expected + 1, expected + 1))
+                # A reconnect's lower nextValidId never brings an ID back.
+                h.conn.next_order_id = 1
+                second = sender.send(limit_request(client_order_id="tag-2"))
+                self.assertEqual(second.broker_order_id, expected + 1)
+
+    def test_a_reconnect_offering_a_lower_next_valid_id_never_brings_an_order_id_back(self):
+        # IB Gateway answers the new link's nextValidId with 1; the floor
+        # survives the connect, so the next order goes out above the last
+        # one sent (docs/manual/paper-trading.md, "What can go wrong").
+        h = paper_harness()
+        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION)
+        first = sender.send(limit_request()).broker_order_id
+        h.fake.next_order_id = 1
+        h.fake.drop()
+        h.conn.pump(0.01)
+        h.conn.reconnect()
+        h.conn.mark_reconciled()
+        clock_checked(h)
+        self.assertEqual(h.conn.next_order_id, 1)
+        second = sender.send(limit_request(client_order_id="tag-2"))
+        self.assertEqual(second.broker_order_id, first + 1)
+        self.assertEqual(h.fake.placed[-1][0], first + 1)
+
+    def test_a_connection_starts_with_no_order_id_floor(self):
+        h = paper_harness()
+        self.assertEqual(h.conn.order_id_floor, 0)
+
     def test_paper_on_a_paper_account_sends_one_order_to_the_gateway_and_journals_it(self):
         h = paper_harness()
         journal = []

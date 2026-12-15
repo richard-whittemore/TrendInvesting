@@ -76,6 +76,12 @@ month-end; and once `operator rebalance-cleared` has ended the rebalance's
 remaining sells, its buys are never planned and the cash waits for the next
 month-end.
 
+If the page's title ends `shares unsold at its end; a later rebalance has
+since been decided`, it reached you only after the account's next month-end
+was decided from IBKR's holdings. The share count is as of the sell's end, so
+check the actual position at IBKR before step 1: there may be nothing left to
+decide.
+
 If you followed the still-working page and cancelled the order at IBKR
 yourself, this page is that cancellation arriving: carry on below.
 

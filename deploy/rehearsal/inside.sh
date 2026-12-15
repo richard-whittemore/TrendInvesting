@@ -764,7 +764,7 @@ def send(kind, version, ident, payload):
     global sequence
     raw = json.dumps(payload, separators=(",", ":"))
     envelope = {"id": ident, "type": kind, "envelope_version": 1, "schema_version": version,
-                "event_time": at, "recorded_at": at, "sequence": sequence, "source": "rehearsal-adapter",
+                "event_time": at, "recorded_at": at, "sequence": sequence, "source": "ibkr",
                 "strategy_version": header["strategy_version"], "configuration_hash": header["configuration_hash"],
                 "payload_hash": hashlib.sha256(raw.encode()).hexdigest(), "payload": json.loads(raw)}
     sock.sendall((json.dumps(envelope, separators=(",", ":")) + "\n").encode())

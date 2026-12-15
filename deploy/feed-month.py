@@ -51,7 +51,7 @@ def stamp(line, header, account, sequence):
     raw = json.dumps(payload, separators=(",", ":"))
     return {"id": line["id"], "type": line["type"], "envelope_version": 1, "schema_version": line["schema_version"],
             "event_time": line["event_time"], "recorded_at": line["event_time"], "sequence": sequence,
-            "source": "feed-month", "strategy_version": header["strategy_version"],
+            "source": "ibkr", "strategy_version": header["strategy_version"],
             "configuration_hash": header["configuration_hash"],
             "payload_hash": hashlib.sha256(raw.encode()).hexdigest(), "payload": json.loads(raw)}
 

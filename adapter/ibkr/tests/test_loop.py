@@ -42,7 +42,7 @@ from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInpu
 import loop as loop_module
 import relay as relay_module
 from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
-from orders import NEW_YORK, ExecutionReport
+from orders import NEW_YORK, ExecutionReport, OrderStatusReport
 
 TESTDATA = tests_dir / "testdata"
 SESSION = date(2026, 10, 16)
@@ -1762,6 +1762,35 @@ class LoopTests(unittest.TestCase):
         self.assertFalse(loop.conn.needs_reconciliation)
         self.assertEqual([e["type"] for e in third.inputs()], ["operator.run.approved"])
         self.assertEqual(len(self.fake.placed), 1)
+
+    def test_a_fresh_run_never_sends_under_an_order_id_an_earlier_run_journalled(self):
+        # IBKR's API order IDs restart low: after a restart IBKR may offer
+        # the earlier run's order ID again as its next valid ID. The fresh
+        # run's floor is above every order ID journalled for its client in
+        # the runs read at start (docs/manual/paper-trading.md).
+        self.filled_under_the_first_run()
+        first_id = self.fake.placed[0][0]
+        self.fake.next_order_id = 1
+        second = self.fresh_run("engine.log", "run-2.log")
+        own = released_order()
+        own["payload"]["client_order_id"] = "tw-paper-2"
+        second.decisions["session:2"] = [own]
+        loop = self.loop(engine=second, engine_log=second.path)
+        loop.start()
+        self.assertEqual(loop.conn.next_order_id, 1)
+        self.assertEqual(loop.conn.order_id_floor, first_id + 1)
+        loop.submit("market.session.closed", 1, {"period_end": SESSION_CLOSED, "instrument_ids": ["SPY"]},
+                    SESSION_CLOSED, input_id="session:2")
+        self.settle(loop)
+        self.assertEqual([p[0] for p in self.fake.placed], [first_id, first_id + 1])
+        # An order ID IBKR reports for this client after the connect, of an
+        # order no run read at start journalled, raises the floor at once.
+        loop.reports.on_record(OrderStatusReport(
+            client_id=loop.config.client_id, broker_order_id=40, perm_id=None, client_order_id="tw-elsewhere", ibkr_status=None,
+            lifecycle=None, filled=Decimal("0"), remaining=Decimal("3"), avg_fill_price=None,
+            last_fill_price=None, ibkr_code=None, reason=None))
+        self.assertEqual(loop.conn.order_id_floor, 41)
+        loop.close()
 
     def test_the_adapter_reads_nothing_and_records_nothing_until_the_engine_is_listening(self):
         # The engine records a fresh run's Run approval before it opens its
