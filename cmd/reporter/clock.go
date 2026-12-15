@@ -239,15 +239,14 @@ type resolver interface {
 
 // canResolve reports whether the channel named is of a kind that can close
 // what it opened (resolver). It is asked by name because a channel set aside
-// has no sender; the answer is still the sender type's.
+// has no sender; the answer is still the sender type's (channelKinds).
 func canResolve(channel string) bool {
-	for _, kind := range []sender{ntfySender{}, pagerDutySender{}, &pushoverSender{}, &issuesSender{}} {
-		if kind.name() == channel {
-			_, ok := kind.(resolver)
-			return ok
-		}
+	kind, ok := channelKindOf(channel)
+	if !ok {
+		return false
 	}
-	return false
+	_, ok = kind.sender.(resolver)
+	return ok
 }
 
 // awaitingResolve names the channels set aside that can close what they

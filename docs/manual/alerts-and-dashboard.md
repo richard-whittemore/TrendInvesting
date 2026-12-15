@@ -897,9 +897,11 @@ the alert resolves:
   is set aside then (its token is missing, say), the reporter keeps its record
   of the issue in its state file, across restarts, and closes the issue in the
   first firing in which the channel works. If the same fault is back by then,
-  the issue stays open until that fault is over too, except a failed unit's:
-  each failure has its own issue, so the earlier one is closed and the new
-  failure opens another;
+  the old issue stays open until that fault is over too. A Gateway's issue
+  gets a comment about the new outage; a clock check's gets none, so its text
+  and time are the first fault's, and the new one is told only by the page. A
+  failed unit is different: each failure has its own issue, so the new failure
+  is paged and opens another, and then the earlier one is closed;
 - a broken history that is whole again, or a restored-log alert whose folder
   no longer holds a newer log, closes its issue at the end of the firing that
   finds it so, so the same fault arising again opens a new issue that

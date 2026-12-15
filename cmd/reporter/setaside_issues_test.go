@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -318,17 +321,31 @@ func TestTheSummaryNoticeClearedWhileIssuesAreSetAsideClosesItsIssueWhenTheyWork
 	b.want(t, "once the channel works", notice, false)
 }
 
-// Whether a channel set aside can close what it opened is asked by its name
-// (canResolve); the answer must be its sender's, for every channel there is.
+// Whether a channel set aside can close what it opened is asked of the one
+// list buildSenders builds from (channelKinds), so every channel there is has
+// its rule, and the rule is the built sender's own.
 func TestEveryChannelSetAsideIsKeptExactlyWhenItsSenderCanResolve(t *testing.T) {
 	settings := issuesEnv("https://github.private.test")
 	settings["TI_NTFY_TOPIC"] = "t"
 	settings["TI_PAGERDUTY_ROUTING_KEY"] = "k"
 	settings["TI_PUSHOVER_APP_TOKEN"], settings["TI_PUSHOVER_USER_KEY"] = "a", "u"
-	for channel, want := range map[string]bool{"ntfy": false, "pushover": false, "pagerduty": true, issuesChannel: true} {
+	resolves := map[string]bool{"ntfy": false, "pushover": false, "pagerduty": true, issuesChannel: true}
+	if len(channelKinds) != len(resolves) {
+		t.Errorf("%d channels, want the %d this test knows", len(channelKinds), len(resolves))
+	}
+	for _, kind := range channelKinds {
+		channel := kind.sender.name()
+		want, known := resolves[channel]
+		if !known {
+			t.Errorf("%s: a channel this test does not know: say whether it can close what it opened", channel)
+			continue
+		}
 		senders, _, err := buildSenders(channel, env(settings), http.DefaultClient, &bytes.Buffer{})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if got, listed := reflect.TypeOf(senders[0]), reflect.TypeOf(kind.sender); got != listed {
+			t.Errorf("%s: buildSenders builds a %v, and the list names a %v", channel, got, listed)
 		}
 		if _, ok := senders[0].(resolver); ok != want {
 			t.Errorf("%s: its sender can resolve = %v, want %v", channel, ok, want)
@@ -339,5 +356,30 @@ func TestEveryChannelSetAsideIsKeptExactlyWhenItsSenderCanResolve(t *testing.T) 
 	}
 	if len(awaitingResolve([]channelFault{{channel: "nosuch"}})) != 0 {
 		t.Error("an unknown channel's record was kept")
+	}
+}
+
+// closingChannel is a channel no code but this test knows, which can close
+// what it opened.
+type closingChannel struct{}
+
+func (closingChannel) name() string                 { return "closing" }
+func (closingChannel) send(report.Alert, int) error { return nil }
+func (closingChannel) resolve(string) error         { return nil }
+
+// A channel added to the list buildSenders builds from is kept while set
+// aside with nothing else to change.
+func TestANewChannelThatCanResolveIsKeptWhileSetAside(t *testing.T) {
+	saved := channelKinds
+	t.Cleanup(func() { channelKinds = saved })
+	channelKinds = append(slices.Clone(saved), channelKind{closingChannel{}, func(func(string) string, *http.Client) (sender, error) {
+		return nil, errors.New("no secret")
+	}})
+	_, setAside, err := buildSenders("ntfy,closing", env(map[string]string{"TI_NTFY_TOPIC": "t"}), http.DefaultClient, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !awaitingResolve(setAside)["closing"] {
+		t.Errorf("the record of a new channel set aside (%v) would be forgotten", setAside)
 	}
 }
