@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
 // The kinds of the pages an adapter's incomplete-read episode record calls
@@ -109,6 +111,39 @@ func IncompleteReadAlerts(instance string, raw []byte, now time.Time) ([]Alert, 
 	return out, nil
 }
 
+// cardTime is how the dashboard's card gives a time, in UTC.
+const cardTime = "2006-01-02 15:04Z"
+
+// IncompleteReadWaiting is the dashboard's line for the open episode the
+// adapter's record raw holds: since when the adapter waits, to the minute in
+// UTC as the card gives its times, after how many incomplete reads, and when
+// the latest was, so a record a stopped adapter left shows its age. A start
+// the adapter marked unknown is said so, never shown as a time (ADR 0025,
+// amended 2026-12-14, clarification 4). A record of any other shape
+// than the adapter writes, one without a latest read included, is an error,
+// as for IncompleteReadAlerts; a value of the wrong kind is said in plain
+// words, since the line is for the page's reader.
+func IncompleteReadWaiting(raw []byte) (string, error) {
+	e, started, lastRead, err := decodeEpisode(raw)
+	var kind *json.UnmarshalTypeError
+	if errors.As(err, &kind) {
+		key, _, _ := strings.Cut(kind.Field, ".")
+		return "", fmt.Errorf("incomplete-read record: %s is not the kind of value the adapter writes", key)
+	}
+	if err != nil {
+		return "", err
+	}
+	since := "an unknown time"
+	if e.StartKnown {
+		since = started.UTC().Format(cardTime)
+	}
+	attempts := string(e.Attempts) + " attempts"
+	if attempts == "1 attempts" {
+		attempts = "1 attempt"
+	}
+	return fmt.Sprintf("waiting for a complete IBKR reading since %s (%s, latest read %s)", since, attempts, lastRead.UTC().Format(cardTime)), nil
+}
+
 // incompleteReadDeliveryTitle names the one delivery waiting, or counts them.
 func incompleteReadDeliveryTitle(instance string, deliveries []string) string {
 	if len(deliveries) > 1 {
@@ -135,9 +170,7 @@ func decodeEpisode(raw []byte) (e episode, started, lastRead time.Time, err erro
 	if err := exactKeys(raw, incompleteReadKeys); err != nil {
 		return e, time.Time{}, time.Time{}, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&e); err != nil {
+	if err := event.DecodeStrict(raw, &e); err != nil {
 		return e, time.Time{}, time.Time{}, fmt.Errorf("incomplete-read record: %w", err)
 	}
 	if string(e.Version) != fmt.Sprint(incompleteReadVersion) {

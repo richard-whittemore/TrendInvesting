@@ -56,7 +56,7 @@ _(updated as work proceeds)_
 _(edited in place — the current answer, not a diary. The deliverable for research tickets.)_
 
 ## Testing evidence
-Test names, `make check` result, coverage, replay-equivalence outcome.
+Test names, CI's `make check` result, coverage, replay-equivalence outcome.
 
 ## Concerns / new issues
 Anything discovered that is out of scope. Each becomes a new linked issue before closing.
@@ -74,7 +74,7 @@ Anything discovered that is out of scope. Each becomes a new linked issue before
 Close a ticket only when **all** of the following hold, and say so in the closing comment:
 
 1. Acceptance criteria in **What** are met.
-2. **Testing evidence** is recorded and `make check` passes.
+2. **Testing evidence** is recorded and CI's `make check` passes.
 3. Durable findings are committed, with the commit or PR linked.
 4. Every item under **Concerns** has been filed as its own issue.
 

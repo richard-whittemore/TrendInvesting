@@ -80,7 +80,7 @@ A long-lived `cmd/engine` run given `-log` also streams a **durable log** beside
 
 ## Local transport
 
-Envelopes cross the Python-to-Go boundary over a Unix-domain socket carrying newline-delimited JSON, one request and one reply at a time per connection. Local gRPC was measured against it and rejected: at the universe size this system runs it was no faster, worse at p99, and cost 37 modules of transitive dependency. ADR 0014 records the measurements and the constraints the choice imposes — notably that a socket on a macOS bind mount cannot be reached from inside the container, that a reply must be checked against the bar it answers, and that a connection whose exchange did not complete must be abandoned rather than reused.
+Envelopes cross the Python-to-Go boundary over a Unix-domain socket carrying newline-delimited JSON, one request and one reply at a time per connection. Local gRPC was measured against it and rejected: at the universe size this system runs it was no faster, worse at p99, and cost 37 modules of transitive dependency. ADR 0014 records the measurements and the constraints the choice imposes — notably that a socket on a macOS bind mount cannot be reached from inside the container, that a reply must be checked against the input it answers, and that a connection whose exchange did not complete must be abandoned rather than reused.
 
 The socket is `0600` inside a `0700` directory owned by the engine effective UID (ADR 0014, access amendment). The adapter shares that dedicated numeric UID and kernel identity mapping. The private directory protects the bind-to-chmod interval; deployment must keep its ancestors stable and exclude unrelated workloads from that identity. This boundary does not elect or fence the single active executor.
 

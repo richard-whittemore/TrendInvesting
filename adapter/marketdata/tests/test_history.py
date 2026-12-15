@@ -35,6 +35,15 @@ class BackfillTest(unittest.TestCase):
             self.assertEqual(len(opener.requests), 2)
             self.assertFalse(os.path.exists(os.path.join(d, "grouped_2026-04-03.json")))
 
+    def test_a_retracted_session_costs_no_request_and_is_not_counted(self):
+        with tempfile.TemporaryDirectory() as d:
+            client, opener, _ = make_client(grouped(bar("A")), grouped(bar("A")))
+            got = history.backfill(client, d, asof=D(2026, 3, 27), sessions=2, now=lambda: NOW,
+                                   retracted={D(2026, 3, 26)})
+            self.assertEqual(got, {"sessions": 2, "fetched": 2})
+            self.assertEqual(len(opener.requests), 2)
+            self.assertEqual(sorted(os.listdir(d)), ["grouped_2026-03-25.json", "grouped_2026-03-27.json"])
+
     def test_an_empty_response_on_a_trading_day_records_nothing_and_is_retried_next_run(self):
         with tempfile.TemporaryDirectory() as d:
             client, _, _ = make_client(grouped(bar("A")), {"status": "OK", "resultsCount": 0})
