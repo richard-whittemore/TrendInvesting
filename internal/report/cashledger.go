@@ -162,15 +162,11 @@ func ParseCashLedger(raw []byte) CashLedger {
 // read_ledger), the same set the reader refuses to append past.
 func readLedgerLine(line []byte) (CashMovement, bool) {
 	var r ledgerRecord
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&r) != nil || r.Type != event.CashMovementEventType || r.SchemaVersion != event.CashMovementTransferVersion || r.Source != flexSource {
+	if event.DecodeStrict(line, &r) != nil || r.Type != event.CashMovementEventType || r.SchemaVersion != event.CashMovementTransferVersion || r.Source != flexSource {
 		return CashMovement{}, false
 	}
 	var p event.CashMovementPayload
-	pd := json.NewDecoder(bytes.NewReader(r.Payload))
-	pd.DisallowUnknownFields()
-	if pd.Decode(&p) != nil || p.ValidateSchema(r.SchemaVersion) != nil || r.ID != flexIDPrefix+p.TransactionID || !r.EventTime.Equal(p.AsOf) {
+	if event.DecodeStrict(r.Payload, &p) != nil || p.ValidateSchema(r.SchemaVersion) != nil || r.ID != flexIDPrefix+p.TransactionID || !r.EventTime.Equal(p.AsOf) {
 		return CashMovement{}, false
 	}
 	return CashMovement{AsOf: p.AsOf, Amount: p.Amount, TransactionID: p.TransactionID}, true
