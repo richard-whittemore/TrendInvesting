@@ -434,8 +434,35 @@ the engine; each is tested on its own, and the whole engine path is
 exercised with fractional increments by `TestFractionalEngineMonth` in
 `cmd/engine`. The parity rerun of the path the IRA actually trades is
 planned (issue #892): it is the rerun ADR 0026 point 2 asks of buffered buy
-scaling. It has not been run yet, and the IRA has traded on paper since
-2026-11-30 without it. Until it has passed, the path the IRA trades on paper is
+scaling. Its template and comparator are built; its runs are pending, and
+the IRA has traded on paper since 2026-11-30 without it.
+
+- **The template.** `momentum/ira_parity_log.py` gains four switches, off by
+  default so the October IRA runs are unchanged: `SHARE_QUANTITY`
+  (`"fractional"` for D7-F), `FRACTIONAL_INCREMENT` (only `"1"`; any other
+  stops the run before a plan is made), `CASH_BUFFER_FRACTION` and
+  `ROUNDING_SLACK`. The new runs, IRA_D7F_PARITY and OOS_IRA_D7F_PARITY,
+  are the IRA runs at `trad-ira.config`'s sizing: fractional, increment
+  `1`, a 1% buffer of the decision's net liquidation, $0.10 slack per buy.
+  Each D7-F record adds `cash_buffer`, `rounding_slack`, `share_quantity`,
+  `fractional_increment` and `scale_ratio`, the buy scale as an exact
+  fraction; `budget` is the cash after the buffer.
+- **The comparator.** `-ira` reads a D7-F record through the D7-F planner
+  and scaling, in exact shares; a record with only some of the five fields,
+  another increment, or a `scale_ratio` whose float is not its `scale` is
+  refused. A buy scaled away is compared at its shares times that exact
+  ratio, and Go's `below-increment` and `scaled-below-increment` are the
+  record's `below-one-share` and scaled-away list. Records without the
+  fields are compared as before. Tests: in `internal/parity`, the
+  `TestAD7F...` tests (`TestAD7FScaledAwayBuyIsItsQuantityTimesTheExactRatio`,
+  `TestAD7FMonthWithAWorkingSellNetsItInTicks` among them); in
+  `research/edge-search/test_parity_remaining.py`,
+  `test_d7f_buys_withhold_the_cash_buffer_and_each_order_rounding_slack`,
+  `test_a_d7f_run_at_another_increment_is_refused` and
+  `ScaleFractionalBuysPortTest`.
+- **The runs.** Each pairs with a whole-share run on the same day (the
+  2026-10-16 data-revision rule): IRA_PARITY with IRA_D7F_PARITY, the two
+  held-out runs on another day, compared under the thresholds above. Until it has passed, the path the IRA trades on paper is
 not described as parity-checked. If it fails, what that means for the running
 IRA is the owner's decision. Until he decides, the default in "A later re-run
 fails after the PASS" below applies to any new dry or paper start: do not start

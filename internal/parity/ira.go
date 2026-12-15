@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -106,6 +108,16 @@ type IRAMonth struct {
 	Unfinished bool
 	// Version is the export's version (IRAVersion, or an earlier one).
 	Version int
+	// ShareQuantity is "fractional" for a D7-F record, sized at
+	// FractionalIncrement "1" with each buy's RoundingSlack withheld and
+	// CashBuffer kept back from the budget (ADR 0026); empty for a
+	// whole-share record, which records none of them.
+	ShareQuantity, FractionalIncrement string
+	CashBuffer, RoundingSlack          float64
+	// ScaleRatio is a D7-F record's exact scale, a fraction string whose
+	// float is Scale; a scaled-away buy's shares are its quantity times it
+	// (ADR 0026, D7-F, point 2 "Scaling").
+	ScaleRatio string
 	// Pending names the unpriced names that were targets, which the
 	// template keeps waiting for a price and never sells; an unpriced name
 	// not pending is a holding, sold by the month's unpriced sale. Exports
@@ -562,11 +574,11 @@ func (r *iraRun) month(m *IRAMonth) {
 		return
 	}
 	c := r.checks[CheckIRAPlan]
-	compareOrders(c, m.Month+" sell", planned(plan.Sells), m.Sells)
-	compareOrders(c, m.Month+" buy", planned(plan.Buys), m.Buys)
+	compareOrders(c, m.Month+" sell", planned(plan.Sells, m.unit()), m.Sells)
+	compareOrders(c, m.Month+" buy", planned(plan.Buys, m.unit()), m.Buys)
 	goSkips := map[string]IRASkip{}
 	for _, s := range plan.Skipped {
-		goSkips[s.InstrumentID+" "+s.Side] = IRASkip{Ticker: s.InstrumentID, Side: s.Side, Reason: s.Reason, Shares: s.Shares}
+		goSkips[s.InstrumentID+" "+s.Side] = recordSkip(s)
 	}
 	qcSkips := map[string]IRASkip{}
 	for _, s := range m.Skipped {
@@ -582,7 +594,7 @@ func (r *iraRun) month(m *IRAMonth) {
 	if m.Unfinished {
 		// Never scaled: the buys Go planned are what was never placed.
 		for _, b := range plan.Buys {
-			goBuys[b.InstrumentID] = b.Quantity
+			goBuys[b.InstrumentID] = b.Quantity / m.unit()
 		}
 	} else {
 		goBuys = r.scale(m, plan)
@@ -598,7 +610,7 @@ func (r *iraRun) month(m *IRAMonth) {
 	placed := r.orders[m.Month]
 	goSells := map[string]int64{}
 	for _, o := range plan.Sells {
-		goSells[o.InstrumentID] = -o.Quantity
+		goSells[o.InstrumentID] = -o.Quantity / m.unit()
 	}
 	o := r.checks[CheckIRAOrders]
 	goBy := map[string]map[string]int64{PhaseSell: goSells, PhaseBuy: goBuys}
@@ -727,13 +739,17 @@ func (r *iraRun) month(m *IRAMonth) {
 // scale checks ScaleBuys against the month's scaling and returns Go's kept
 // buys.
 func (r *iraRun) scale(m *IRAMonth, plan orderplan.IRAPlan) map[string]int64 {
-	kept, scaledAway, scale := orderplan.ScaleBuys(plan.Buys, m.Budget, m.MaxFees)
+	buys := slices.Clone(plan.Buys)
+	for i := range buys {
+		buys[i].RoundingSlack = m.RoundingSlack
+	}
+	kept, scaledAway, scale := orderplan.ScaleBuys(buys, m.Budget, m.MaxFees)
 	s := r.checks[CheckIRAScale]
 	d := math.Abs(scale - m.Scale)
 	s.compare(d <= WeightTolerance, d, fmt.Sprintf("%s: Go scale %v, QuantConnect %v", m.Month, scale, m.Scale))
 	goKept := map[string]int64{}
 	for _, k := range kept {
-		goKept[k.InstrumentID] = k.Quantity
+		goKept[k.InstrumentID] = k.Quantity / m.unit()
 	}
 	qcKept := map[string]int64{}
 	for _, k := range m.Kept {
@@ -741,8 +757,25 @@ func (r *iraRun) scale(m *IRAMonth, plan orderplan.IRAPlan) map[string]int64 {
 	}
 	compareShares(s, m.Month+" kept", goKept, qcKept, nil, nil, "")
 	goAway, qcAway := map[string]float64{}, map[string]float64{}
+	ordered := map[string]int64{}
+	for _, b := range buys {
+		ordered[b.InstrumentID] = b.Quantity
+	}
+	ratio, _ := new(big.Rat).SetString(m.ScaleRatio)
 	for _, a := range scaledAway {
-		goAway[a.InstrumentID] = a.Shares
+		switch {
+		case a.Reason == event.OrderSkippedScaledBelowIncrement && ratio != nil:
+			// Go's D7-F skip records money, not shares: the buy's shares
+			// times the record's exact ratio, which the export's shares
+			// are, to the last digit; "scaled-below-increment" is the
+			// export's scaled-below-one-share at increment "1" (ADR 0026).
+			shares := new(big.Rat).SetFrac64(ordered[a.InstrumentID], m.unit())
+			goAway[a.InstrumentID], _ = shares.Mul(shares, ratio).Float64()
+		case a.Reason == event.OrderSkippedScaledBelowOneShare && m.ShareQuantity == "":
+			goAway[a.InstrumentID] = a.Shares
+		default:
+			goAway[a.InstrumentID] = math.NaN() // an unknown reason matches nothing, so the scale fails
+		}
 	}
 	for _, a := range m.ScaledSkipped {
 		qcAway[a.Ticker] = a.Shares
@@ -867,10 +900,10 @@ func (r *iraRun) between(after, through string) ([]string, error) {
 	return r.sessions(after, through)
 }
 
-func planned(orders []event.OrderPlannedPayload) map[string]IRAOrder {
+func planned(orders []event.OrderPlannedPayload, unit int64) map[string]IRAOrder {
 	out := map[string]IRAOrder{}
 	for _, o := range orders {
-		out[o.InstrumentID] = IRAOrder{Ticker: o.InstrumentID, Shares: o.Quantity, Limit: o.LimitPrice}
+		out[o.InstrumentID] = IRAOrder{Ticker: o.InstrumentID, Shares: o.Quantity / unit, Limit: o.LimitPrice}
 	}
 	return out
 }
@@ -983,6 +1016,40 @@ func unionKeys[V any](a, b map[string]V) []string {
 	return out
 }
 
+// unit is the planner's quantity per share: event.FractionalQuantityScale
+// ticks for a D7-F month, one share otherwise. At fractional_increment "1",
+// the only one DecodeIRA accepts, every D7-F quantity is whole shares of
+// ticks, so dividing by it is exact (ADR 0026).
+func (m *IRAMonth) unit() int64 {
+	if m.ShareQuantity == "fractional" {
+		return event.FractionalQuantityScale
+	}
+	return 1
+}
+
+// recordSkip is Go's skip as the export records it. A D7-F skip records
+// its request as money: the export's shares are that over the reference
+// price, and Go's "below-increment" is the export's "below-one-share", the
+// same rounding at increment "1" (ADR 0026).
+func recordSkip(s event.OrderSkippedPayload) IRASkip {
+	k := IRASkip{Ticker: s.InstrumentID, Side: s.Side, Reason: s.Reason, Shares: s.Shares}
+	if s.RequestedValue == "" {
+		return k
+	}
+	if k.Reason == event.OrderSkippedBelowIncrement {
+		k.Reason = event.OrderSkippedBelowOneShare
+	}
+	value, ok := new(big.Rat).SetString(s.RequestedValue)
+	price := new(big.Rat)
+	if ok && s.ReferencePrice > 0 && !math.IsInf(s.ReferencePrice, 0) {
+		price.SetString(strconv.FormatFloat(s.ReferencePrice, 'g', -1, 64)) // orderplan's shortest decimal
+		k.Shares, _ = value.Quo(value, price).Float64()
+	} else {
+		k.Shares = math.NaN() // unreadable: matches nothing, so the plan fails
+	}
+	return k
+}
+
 // iraInput is the planner's input for the month: a decided momentum
 // decision of the run's targets, each the momentum sleeve's alone, and the
 // account at the rebalance, as of the session before it.
@@ -1013,7 +1080,7 @@ func iraInput(m *IRAMonth) (orderplan.IRAInput, error) {
 	sort.Strings(held)
 	positions := make([]event.AccountPosition, 0, len(held))
 	for _, s := range held {
-		positions = append(positions, event.AccountPosition{InstrumentID: s, Quantity: m.Held[s]})
+		positions = append(positions, event.AccountPosition{InstrumentID: s, Quantity: m.Held[s] * m.unit()})
 	}
 	d := event.TargetsDecidedPayload{
 		AccountID: "ira", StrategyID: event.TargetWeightStrategyMomentum, DecisionTime: day, SessionPeriodEnd: day,
@@ -1021,11 +1088,69 @@ func iraInput(m *IRAMonth) (orderplan.IRAInput, error) {
 		Momentum: event.MomentumFigures{CloseSession: day.AddDate(0, 0, -1).Format(time.DateOnly), TrendInstrument: "SPY"},
 		Glide:    event.GlideFigures{RebalanceSession: m.Decision, AgeMonths: 1},
 	}
-	return orderplan.IRAInput{
+	in := orderplan.IRAInput{
 		Tag: "parity:" + m.Month, Decision: d,
 		Snapshot:        event.AccountPositionsSnapshotPayload{AccountID: "ira", AsOf: day, NetLiquidation: m.NLV, Currency: "USD", Positions: positions},
 		ReferencePrices: m.Prices, PriceBand: m.PriceBand, RebalanceBand: m.Band, WorkingSells: m.Working,
-	}, nil
+	}
+	if m.unit() != 1 {
+		// D7-F: held and working quantities in ticks, sized at the record's
+		// increment (ADR 0026).
+		in.QuantityScale, in.FractionalIncrement = m.unit(), m.FractionalIncrement
+		in.Decision.QuantityScale, in.Snapshot.QuantityScale = m.unit(), m.unit()
+		in.WorkingSells = make(map[string]int64, len(m.Working))
+		for s, q := range m.Working {
+			in.WorkingSells[s] = q * m.unit()
+		}
+	}
+	return in, nil
+}
+
+// d7fSizing reads a D7-F record's sizing: all four fields or none, and only
+// fractional quantities at increment "1", the one increment the QuantConnect
+// export sizes exactly (ADR 0026); anything else fails closed.
+func d7fSizing(m *IRAMonth, p iraPayload) error {
+	set := 0
+	for _, present := range []bool{p.CashBuffer != nil, p.RoundingSlack != nil, p.ShareQuantity != nil, p.Increment != nil, p.ScaleRatio != nil} {
+		if present {
+			set++
+		}
+	}
+	switch {
+	case set == 0:
+		return nil
+	case set != 5:
+		return fmt.Errorf("parity: %s: cash_buffer, rounding_slack, share_quantity, fractional_increment and scale_ratio must all be set or none", m.Month)
+	case *p.ShareQuantity != "fractional":
+		return fmt.Errorf("parity: %s: share_quantity %q with D7-F sizing, want \"fractional\"", m.Month, *p.ShareQuantity)
+	case *p.Increment != "1":
+		return fmt.Errorf("parity: %s: fractional_increment %q, only \"1\" is compared", m.Month, *p.Increment)
+	case !(*p.CashBuffer >= 0) || math.IsInf(*p.CashBuffer, 0):
+		return fmt.Errorf("parity: %s: cash_buffer %v", m.Month, *p.CashBuffer)
+	case !(*p.RoundingSlack >= 0) || math.IsInf(*p.RoundingSlack, 0):
+		return fmt.Errorf("parity: %s: rounding_slack %v", m.Month, *p.RoundingSlack)
+	case !ratioIsScale(*p.ScaleRatio, *p.Scale):
+		return fmt.Errorf("parity: %s: scale_ratio %q is not a ratio in [0, 1] whose float is the scale %v", m.Month, *p.ScaleRatio, *p.Scale)
+	}
+	m.ShareQuantity, m.FractionalIncrement = *p.ShareQuantity, *p.Increment
+	m.CashBuffer, m.RoundingSlack, m.ScaleRatio = *p.CashBuffer, *p.RoundingSlack, *p.ScaleRatio
+	return nil
+}
+
+// ratioIsScale reports whether ratio is an exact fraction in [0, 1] whose
+// float is scale, as orderplan's fractional scaling derives the one from
+// the other: the nearest float, or the float just below 1 for a ratio
+// below 1 that rounds to it (ADR 0026, D7-F, point 2 "Scaling").
+func ratioIsScale(ratio string, scale float64) bool {
+	r, ok := new(big.Rat).SetString(ratio)
+	if !ok || r.Sign() < 0 || r.Cmp(big.NewRat(1, 1)) > 0 {
+		return false
+	}
+	f, _ := r.Float64()
+	if r.Cmp(big.NewRat(1, 1)) < 0 && f == 1 {
+		f = math.Nextafter(1, 0)
+	}
+	return f == scale
 }
 
 type iraPayload struct {
@@ -1059,6 +1184,11 @@ type iraPayload struct {
 	Unfinished    *bool               `json:"unfinished"`
 	Pending       []string            `json:"pending"`
 	PendingIDs    map[string]string   `json:"pending_ids"`
+	CashBuffer    *float64            `json:"cash_buffer"`
+	RoundingSlack *float64            `json:"rounding_slack"`
+	ShareQuantity *string             `json:"share_quantity"`
+	Increment     *string             `json:"fractional_increment"`
+	ScaleRatio    *string             `json:"scale_ratio"`
 }
 
 // IRAVersion is the export version the IRA template writes. Version 1, the
@@ -1126,6 +1256,9 @@ func DecodeIRA(raw []byte) (IRAMonth, error) {
 		Unpriced: p.Unpriced, ForSells: *p.ForSells, ForPrice: *p.ForPrice, Unplaced: p.Unplaced,
 		Placed: map[int]string{}, Unfinished: p.Unfinished != nil && *p.Unfinished, Version: version, Pending: p.Pending,
 		PendingIDs: p.PendingIDs}
+	if err := d7fSizing(&m, p); err != nil {
+		return IRAMonth{}, err
+	}
 	var err error
 	if m.Targets, err = required(m.Month, "targets", p.Targets); err != nil {
 		return IRAMonth{}, err

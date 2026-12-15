@@ -2,6 +2,7 @@ package parity_test
 
 import (
 	"math"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -1334,5 +1335,181 @@ func TestACalendarNamingNoSessionsNeverSetsASellAside(t *testing.T) {
 	ms, orders := stuckSell("2020-04-08", 5, 4)
 	if c := checkNamed(parity.CompareIRA("I", iraPlan, ms, orders, none), parity.CheckIRAOrders); c.Pass() {
 		t.Errorf("set aside on a calendar of no sessions: %+v", c)
+	}
+}
+
+// d7f is v1Good as a D7-F record: fractional quantities at increment "1",
+// with the cash buffer and the per-order rounding slack (ADR 0026).
+func d7f(from, to string) string {
+	return strings.Replace(strings.Replace(v1Good, `"placed":[]`,
+		`"placed":[],"cash_buffer":0.5,"rounding_slack":0.1,"share_quantity":"fractional","fractional_increment":"1","scale_ratio":"1"`, 1), from, to, 1)
+}
+
+func TestAD7FRecordDecodesItsSizingAndAnOldOneIsWholeShare(t *testing.T) {
+	m, err := parity.DecodeIRA([]byte(d7f("", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.ShareQuantity != "fractional" || m.FractionalIncrement != "1" || m.CashBuffer != 0.5 || m.RoundingSlack != 0.1 || m.ScaleRatio != "1" {
+		t.Errorf("decoded %+v", m)
+	}
+	old, err := parity.DecodeIRA([]byte(v1Good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.ShareQuantity != "" || old.FractionalIncrement != "" || old.CashBuffer != 0 || old.RoundingSlack != 0 {
+		t.Errorf("old record decoded %+v", old)
+	}
+}
+
+func TestAD7FRecordAtAnotherIncrementOrPartlySetIsRefused(t *testing.T) {
+	for name, raw := range map[string]string{
+		"increment 0.0001":  d7f(`"fractional_increment":"1"`, `"fractional_increment":"0.0001"`),
+		"no increment":      d7f(`,"fractional_increment":"1"`, ``),
+		"no slack":          d7f(`,"rounding_slack":0.1`, ``),
+		"no buffer":         d7f(`"cash_buffer":0.5,`, ``),
+		"whole with sizing": d7f(`"share_quantity":"fractional"`, `"share_quantity":"whole"`),
+		"unknown quantity":  d7f(`"share_quantity":"fractional"`, `"share_quantity":"part"`),
+		"negative buffer":   d7f(`"cash_buffer":0.5`, `"cash_buffer":-0.5`),
+		"negative slack":    d7f(`"rounding_slack":0.1`, `"rounding_slack":-0.1`),
+		"no scale ratio":    d7f(`,"scale_ratio":"1"`, ``),
+		"ratio not scale":   d7f(`"scale_ratio":"1"`, `"scale_ratio":"1/2"`),
+		"ratio above one":   d7f(`"scale_ratio":"1"`, `"scale_ratio":"3/2"`),
+		"ratio negative":    d7f(`"scale_ratio":"1"`, `"scale_ratio":"-1"`),
+		"ratio unreadable":  d7f(`"scale_ratio":"1"`, `"scale_ratio":"one"`),
+	} {
+		if _, err := parity.DecodeIRA([]byte(raw)); err == nil {
+			t.Errorf("%s: decoded", name)
+		}
+	}
+}
+
+// d7fMonth is a D7-F month (ADR 0026) holding only cash: AAA is 0.57 x
+// 10,000 / 3, exactly 1,900 shares, which the whole-share planner's floats
+// size at 1,899; ZZZ's 0.0001 x 10,000 / 7 rounds below the increment.
+func d7fMonth() (parity.IRAMonth, []parity.Order) {
+	m := parity.IRAMonth{
+		Month: "2020-05", Decision: "2020-05-01", BuySession: "2020-05-01", Delay: 1,
+		NLV: 10000, Band: 0.25, PriceBand: 0.05, MaxFees: 2, Budget: 9900, Scale: 1,
+		Targets: map[string]float64{"AAA": 0.57, "ZZZ": 0.0001},
+		Held:    map[string]int64{}, Working: map[string]int64{},
+		Prices:        map[string]float64{"AAA": 3, "ZZZ": 7},
+		Buys:          []parity.IRAOrder{{Ticker: "AAA", Shares: 1900, Limit: 3.15}},
+		Skipped:       []parity.IRASkip{{Ticker: "ZZZ", Side: "buy", Reason: "below-one-share", Shares: 1.0 / 7}},
+		Kept:          []parity.IRAKept{{Ticker: "AAA", Shares: 1900}},
+		ShareQuantity: "fractional", FractionalIncrement: "1", CashBuffer: 100, RoundingSlack: 0.1,
+	}
+	orders := []parity.Order{
+		{ID: 8, Ticker: "AAA", Quantity: 1900, Status: parity.OrderFilled, Time: "2020-05-01T13:00:00Z", LastFillTime: "2020-05-01T20:00:00Z", Tag: "IRAORD1 2020-05 buy"},
+	}
+	return m, orders
+}
+
+func TestAD7FMonthIsPlannedAndScaledInExactShares(t *testing.T) {
+	m, orders := d7fMonth()
+	r := parity.CompareIRA("I", []string{"2020-05"}, []parity.IRAMonth{m}, orders, iraSessions)
+	if !r.Pass() {
+		t.Fatalf("matching D7-F export failed:\n%s", r.Markdown())
+	}
+}
+
+func TestTheSameMonthWithoutD7FSizingIsPlannedInWholeShares(t *testing.T) {
+	m, orders := d7fMonth()
+	m.ShareQuantity, m.FractionalIncrement, m.CashBuffer, m.RoundingSlack = "", "", 0, 0
+	r := parity.CompareIRA("I", []string{"2020-05"}, []parity.IRAMonth{m}, orders, iraSessions)
+	if c := checkNamed(r, parity.CheckIRAPlan); c.Pass() || !strings.Contains(c.First, "1899") {
+		t.Errorf("whole-share plan: pass=%v, first %q; want the 1,899-share float sizing", c.Pass(), c.First)
+	}
+}
+
+func TestAD7FSkipIsItsRequestOverThePricesShortestDecimal(t *testing.T) {
+	m, orders := d7fMonth()
+	m.Prices["ZZZ"] = 1.04
+	m.Skipped[0].Shares = 0.9615384615384616 // 1 / 1.04 in exact decimals, as the export records it
+	r := parity.CompareIRA("I", []string{"2020-05"}, []parity.IRAMonth{m}, orders, iraSessions)
+	if c := checkNamed(r, parity.CheckIRAPlan); !c.Pass() {
+		t.Errorf("ira-plan: %s", c.First)
+	}
+}
+
+func TestAD7FMonthWithASellPlansFromItsHoldingsInTicks(t *testing.T) {
+	m, orders := iraMonth()
+	m.ShareQuantity, m.FractionalIncrement = "fractional", "1"
+	r := parity.CompareIRA("I", iraPlan, []parity.IRAMonth{m}, orders, iraSessions)
+	if c := checkNamed(r, parity.CheckIRAPlan); !c.Pass() || c.Compared != 4 {
+		t.Errorf("ira-plan: pass=%v compared %d: %s", c.Pass(), c.Compared, c.First)
+	}
+	if !r.Pass() {
+		t.Errorf("D7-F sell month failed:\n%s", r.Markdown())
+	}
+}
+
+// TestAD7FScaledAwayBuyIsItsQuantityTimesTheExactRatio: BBB's one share,
+// scaled by 1,999.80 / 5,992.15 (the budget less two buys' slack, over the
+// buys at their limits plus two fees), rounds below the increment; its
+// scaled-away shares are that exact ratio, which the export records as a
+// fraction string, so Go and the export agree to the last digit (ADR 0026).
+func TestAD7FScaledAwayBuyIsItsQuantityTimesTheExactRatio(t *testing.T) {
+	m, _ := d7fMonth()
+	m.Targets["BBB"], m.Prices["BBB"] = 0.0003, 3
+	m.Buys = append(m.Buys, parity.IRAOrder{Ticker: "BBB", Shares: 1, Limit: 3.15})
+	m.Budget = 2000
+	ratio := new(big.Rat).SetFrac64(199980, 599215)
+	m.ScaleRatio = ratio.RatString()
+	m.Scale, _ = ratio.Float64()
+	m.Kept = []parity.IRAKept{{Ticker: "AAA", Shares: 634}}
+	m.ScaledSkipped = []parity.IRAScaledSkip{{Ticker: "BBB", Shares: m.Scale}}
+	orders := []parity.Order{
+		{ID: 8, Ticker: "AAA", Quantity: 634, Status: parity.OrderFilled, Time: "2020-05-01T13:00:00Z", LastFillTime: "2020-05-01T20:00:00Z", Tag: "IRAORD1 2020-05 buy"},
+	}
+	r := parity.CompareIRA("I", []string{"2020-05"}, []parity.IRAMonth{m}, orders, iraSessions)
+	if c := checkNamed(r, parity.CheckIRAScale); !c.Pass() {
+		t.Errorf("ira-scale: %s", c.First)
+	}
+	m.ScaledSkipped[0].Shares = math.Nextafter(m.Scale, 0) // one ulp off: not the exact ratio
+	r = parity.CompareIRA("I", []string{"2020-05"}, []parity.IRAMonth{m}, orders, iraSessions)
+	if c := checkNamed(r, parity.CheckIRAScale); c.Pass() {
+		t.Errorf("ira-scale passed a scaled-away share one ulp off the exact ratio")
+	}
+	m.ScaledSkipped[0].Shares = m.Scale
+	m.ScaleRatio = "" // a D7-F month with no exact ratio: nothing to derive shares from
+	r = parity.CompareIRA("I", []string{"2020-05"}, []parity.IRAMonth{m}, orders, iraSessions)
+	if c := checkNamed(r, parity.CheckIRAScale); c.Pass() {
+		t.Errorf("ira-scale passed a D7-F scaled-away buy with no exact ratio")
+	}
+}
+
+// TestARatioJustBelowOneIsTheFloatJustBelowOne: orderplan records a ratio
+// below 1 whose nearest float is 1 as the float just below 1, so the
+// record's scale is that float (ADR 0026, D7-F, point 2 "Scaling").
+func TestARatioJustBelowOneIsTheFloatJustBelowOne(t *testing.T) {
+	raw := d7f(`"scale_ratio":"1"`, `"scale_ratio":"999999999999999999/1000000000000000000"`)
+	raw = strings.Replace(raw, `"scale":1.0`, `"scale":0.9999999999999999`, 1)
+	if _, err := parity.DecodeIRA([]byte(raw)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parity.DecodeIRA([]byte(strings.Replace(raw, `"scale":0.9999999999999999`, `"scale":1.0`, 1))); err == nil {
+		t.Error("a ratio below 1 decoded at scale 1")
+	}
+}
+
+// TestAD7FMonthWithAWorkingSellNetsItInTicks: CCC's 40 shares are still
+// being sold by last month's sell, so this month plans no new sale of them;
+// D7-F reads the working quantity in ticks, as it reads the holdings
+// (ADR 0026, D7-F).
+func TestAD7FMonthWithAWorkingSellNetsItInTicks(t *testing.T) {
+	for _, fractional := range []bool{false, true} {
+		m, orders := iraMonth()
+		m.Working = map[string]int64{"CCC": 40}
+		m.Sells = nil
+		m.Skipped = []parity.IRASkip{{Ticker: "CCC", Side: "sell", Reason: "held-by-working-sells", Shares: 40}}
+		if fractional {
+			m.ShareQuantity, m.FractionalIncrement = "fractional", "1"
+		}
+		r := parity.CompareIRA("I", iraPlan, []parity.IRAMonth{m}, orders, iraSessions)
+		c := checkNamed(r, parity.CheckIRAPlan)
+		if !c.Pass() {
+			t.Errorf("fractional=%v ira-plan: %s", fractional, c.First)
+		}
 	}
 }
