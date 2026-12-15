@@ -246,6 +246,11 @@ func TestThePriceBandIsTestedAgainstThePlansOfficialClose(t *testing.T) {
 			t.Errorf("the report lacks %q:\n%s", w, text)
 		}
 	}
+	// An order with no price is counted even after a refusal of its month.
+	orders[3].SubmittedPrice = 0
+	if r, err = parity.CheckIRALimits(cfg, "I", ms, orders); err != nil || r.NoSubmissionPrice != 2 || len(r.SubmissionBand) != 2 {
+		t.Errorf("without a price %d, band %+v (%v); want 2 and the same two moves", r.NoSubmissionPrice, r.SubmissionBand, err)
+	}
 	ms, orders = limitsRun()
 	if r, err = parity.CheckIRALimits(cfg, "I", ms, orders); err != nil || len(r.SubmissionBand) != 0 || !strings.Contains(r.Markdown(), "refused 0 ") {
 		t.Errorf("no order off its close: %v\n%s", err, r.Markdown())

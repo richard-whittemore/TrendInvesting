@@ -2221,11 +2221,19 @@ class BoostParityLogTest(unittest.TestCase):
         self.assertEqual(algo.limits, [])
 
     def test_a_row_carries_the_net_liquidation_the_order_is_sized_from(self):
-        # Read before the order and before the day's financing is charged.
+        # Read before the order, and so before the financing charged after it.
         algo = self._algo()
         algo.rsi2 = _Indicator(5.0)
         algo.equity = 2500.5
+        placed = algo.SetHoldings
+
+        def set_holdings(target, size=None):
+            placed(target, size)
+            algo.equity = 2400.0
+            algo.refresh()
+        algo.SetHoldings = set_holdings
         _day(algo, 100.0, when=_dt.datetime(1992, 1, 15))
+        self.assertEqual(float(algo.Portfolio.TotalPortfolioValue), 2400.0)  # the order moved it
         row = json.loads(algo.Transactions.tickets[0].tags[0][9:])["rows"][0]
         self.assertEqual(row[5:], [1, 1.47, 2500.5])
 

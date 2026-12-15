@@ -493,9 +493,9 @@ func (c *monthLimits) atSubmission(book risklimit.Book, plan []risklimit.Order, 
 	for i, o := range orders {
 		refused := outcomes[i].Refused
 		switch {
-		case refused == nil:
-		case refused.Reason == event.RefusedMissingMark:
+		case !marked[i].MarkSet: // whatever the gate refused it for first
 			c.r.NoSubmissionPrice++
+		case refused == nil:
 		case refused.Reason == event.RefusedPriceBand:
 			p := plan[i].Planned
 			c.r.SubmissionBand = append(c.r.SubmissionBand, SubmissionMove{OrderID: o.ID, Month: c.m.Month, Phase: p.Phase, Ticker: p.InstrumentID,
