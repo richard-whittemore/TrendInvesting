@@ -1,5 +1,7 @@
 """Memory evidence seam, synthetic samples only (docs/live-trading/lessons-2026-10.md L1)."""
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -210,6 +212,32 @@ class CpuStealTests(unittest.TestCase):
                 self.assertFalse(self.read(58))
                 self.assertIn("corrupt", self.said[0])
                 self.assertEqual([self.read(58) for _ in range(3)], [False, False, True])
+
+    def run_main(self):
+        """memory.py steal through main(): the exit status is the page."""
+        def steal(record):
+            return original(record, proc=self.proc, say=self.said.append)
+        original, self.memory.steal = self.memory.steal, steal
+        argv, sys.argv = sys.argv, ["memory.py", "steal", "--record", str(self.state)]
+        try:
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                return self.memory.main(), stderr.getvalue()
+        finally:
+            self.memory.steal, sys.argv = original, argv
+
+    def test_the_exit_status_is_the_page(self):
+        self.uptime += 300
+        self.total += 30000
+        self.write()
+        self.assertEqual(self.run_main(), (0, ""), "no episode: the unit succeeds")
+        self.read(58), self.read(58), self.read(58)
+        self.assertEqual(self.run_main()[0], 1, "an open episode fails the unit")
+        (self.proc / "stat").write_text("")
+        self.assertEqual(self.run_main()[0], 1, "an episode stays open when counters are unreadable")
+        self.state.unlink()
+        status, stderr = self.run_main()
+        self.assertEqual(status, 1, "unreadable counters outside an episode fail the unit")
+        self.assertIn("memory: FAIL", stderr)
 
     def test_a_manual_start_seconds_after_the_timer_is_not_a_reading(self):
         self.read(58), self.read(58)

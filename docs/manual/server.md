@@ -1024,14 +1024,22 @@ plan's burst CPU credits have run out. On 2026-11-25 it reached 58 to 77%;
 the network service then gave up, and the server was offline for about a day.
 
 `ti-cpu-steal.timer` runs `memory.py steal` every five minutes, in every
-week, apart from the measurement week above. Each run writes one line,
+week, the measurement week above included; it does not depend on that week.
+Each run writes one line,
 such as `cpu-steal: 4.2% over 300 s`, to `journalctl -u ti-cpu-steal`.
 
 - **When it pages.** Steal above 30% for 15 minutes (three readings). The
   unit fails, which is the page ("A failed unit"), and it goes on failing
   without a second page until steal has been at or below 30% for 15 minutes.
 - **A reboot** resets the counters. That reading is logged as unknown. It
-  counts as neither high nor low.
+  counts as neither high nor low. Time counted before a reboot, or before an
+  outage, is kept however long the gap: two high readings, a day offline and
+  one high reading after the boot open a page.
+- **A corrupt saved record** (the file the check keeps between runs) ends an
+  open episode: the check starts again from nothing, the run succeeds, and the
+  open page resolves although steal may still be high. It shows only as the
+  line `cpu-steal: the saved readings are corrupt; starting again` in
+  `journalctl -u ti-cpu-steal`. A new page needs three more high readings.
 - **Counters that cannot be read** fail the unit too, so you are told. They
   never count as low, and never end a page that is open.
 
