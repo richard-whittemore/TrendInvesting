@@ -444,3 +444,17 @@ explain the ratified text above; they do not change it.
    positions or cash is not restarted automatically; the page is the remedy.
 6. Not yet built; until it is installed, the adapter stops after three tries
    as the 2026-10-18 amendment says.
+
+## Amendment (2026-12-15, proposed): a reading after the next open can stand for the close
+
+**Status: proposed, awaiting the owner's ratification.** Nothing changes
+until the owner has ratified it and it is built and installed.
+
+To the amendments of 2026-10-18 and 2026-10-27, where they say the reading
+is taken "before the next open". The same-dated amendment of
+[ADR 0026](0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md)
+proposes that, for every account, a reading taken after that open still
+stands for the close when all four conditions it lists hold. The rule is
+stated there once, and that text governs. Once ratified, it supersedes
+"before the next open" here for that case only; the earlier text is not
+edited.
