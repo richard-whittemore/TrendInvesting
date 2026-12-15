@@ -18,7 +18,9 @@ import (
 // for, and why none is ordered.
 const OrderSkippedEventType = "strategy.order.skipped"
 
-// OrderSkippedSchemaVersion is the current schema version of OrderSkippedPayload.
+// OrderSkippedSchemaVersion is the newest whole-share schema version of
+// OrderSkippedPayload; OrderSkippedFractionalVersion is the newest of
+// all.
 const OrderSkippedSchemaVersion uint32 = 1
 
 // The closed set of reasons a trade is skipped.
@@ -154,27 +156,29 @@ func (p OrderSkippedPayload) SharesText() string { return FormatSkippedShares(p.
 
 // Fractional skips retain the unrounded monetary request and the increment,
 // never a binary floating-point quantity (ADR 0015; ADR 0026, D7-F).
-const OrderSkippedFractionalSchemaVersion uint32 = 2
+const OrderSkippedFractionalVersion uint32 = 2
 const OrderSkippedBelowIncrement = "below-increment"
 const OrderSkippedScaledBelowIncrement = "scaled-below-increment"
 
 // SchemaVersion states this skip's quantity representation (ADR 0015).
 func (p OrderSkippedPayload) SchemaVersion() uint32 {
 	if p.QuantityScale != 0 {
-		return OrderSkippedFractionalSchemaVersion
+		return OrderSkippedFractionalVersion
 	}
 	return OrderSkippedSchemaVersion
 }
 
 // OrderSkippedVersions includes legacy skipped whole-share trades (ADR 0015).
-func OrderSkippedVersions() []uint32 { return []uint32{1, 2} }
+func OrderSkippedVersions() []uint32 {
+	return []uint32{OrderSkippedSchemaVersion, OrderSkippedFractionalVersion}
+}
 
 // ValidateSchema refuses a quantity-unit mismatch (ADR 0015).
 func (p OrderSkippedPayload) ValidateSchema(v uint32) error {
-	if v < 1 || v > 2 {
+	if v < OrderSkippedSchemaVersion || v > OrderSkippedFractionalVersion {
 		return fmt.Errorf("unsupported skip version %d", v)
 	}
-	if err := quantitySchema(p.QuantityScale, v, 2); err != nil {
+	if err := quantitySchema(p.QuantityScale, v, OrderSkippedFractionalVersion); err != nil {
 		return err
 	}
 	return p.Validate()

@@ -68,6 +68,8 @@ func run(args []string, log io.Writer) error {
 	flags.Var(&cashLedgers, "cash-ledger", "the Flex reader's ledger of an account's deposits and withdrawals (/var/lib/trend-investing/flex/<instance>/cash-movements.jsonl), which the equity comparison's shadow account mirrors, and beside which the reader's costs.jsonl gives the costs card: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir, always for a -journal; accepted only from the account's own flex/<instance> folder; repeat for each account")
 	var skippedDividends stringList
 	flags.Var(&skippedDividends, "skipped-dividends", "the data job's skip file for an IRA (/var/lib/trend-investing/data/streams/<instance>/skipped-dividends.jsonl), which lists dividends skipped for want of an exchange rate; the card shows them only when it lists some: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir; repeat for each IRA")
+	var incompleteReads stringList
+	flags.Var(&incompleteReads, "incomplete-read", "an account adapter's incomplete-read episode record (/var/lib/trend-investing/adapters/<instance>/pending.json.incomplete-read), read only: the card says the adapter waits for a complete IBKR reading while the record is there, and that its state is unknown when the record or its folder cannot be read: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir; accepted only from the account's own adapters/<instance> folder; repeat for each account")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -82,11 +84,15 @@ func run(args []string, log io.Writer) error {
 	if err != nil {
 		return err
 	}
+	readings, err := readingsOf(incompleteReads, journals, engineDirs)
+	if err != nil {
+		return err
+	}
 	if err := checkListenAddr(*addr, hostInterfaces); err != nil {
 		return err
 	}
 	server := &http.Server{
-		Addr: *addr, Handler: newHandlerWith(source{journals: journals, dirs: engineDirs, ledgers: ledgers, skips: skips, enginesRoot: *enginesRoot, maintenance: maintenanceFileFor(engineDirs)}, *benchmark, os.ReadFile),
+		Addr: *addr, Handler: newHandlerWith(source{journals: journals, dirs: engineDirs, ledgers: ledgers, skips: skips, readings: readings, enginesRoot: *enginesRoot, maintenance: maintenanceFileFor(engineDirs)}, *benchmark, os.ReadFile),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
 	}
 	_, _ = fmt.Fprintf(log, "dashboard: read-only, listening on %s\n", *addr)
@@ -179,6 +185,10 @@ type account struct {
 	// be read. Both are empty for a run with no skips, and then not shown.
 	SkippedDividends []report.SkippedDividend `json:",omitempty"`
 	SkipNote         string                   `json:",omitempty"`
+	// AdapterReading is the adapter's wait for a complete IBKR reading, or
+	// that its state is unknown (adapterReading); empty when no episode is
+	// open, and then not shown. A message card carries it too.
+	AdapterReading string `json:",omitempty"`
 	// Name and Message, set for an engine directory that cannot be shown, are
 	// the whole card: the directory's name, and "<name>: <why>", in place of
 	// the account's figures. Every other account still renders in full.
@@ -191,11 +201,15 @@ type account struct {
 	Anchor string `json:"-"`
 }
 
-// MarshalJSON gives a message card its name and message alone, so a consumer
-// cannot take it for an account with a zero balance.
+// MarshalJSON gives a message card its name, its message and any adapter
+// reading line alone, so a consumer cannot take it for an account with a zero
+// balance.
 func (a account) MarshalJSON() ([]byte, error) {
 	if a.Message != "" {
-		return json.Marshal(struct{ Name, Message string }{a.Name, a.Message})
+		return json.Marshal(struct {
+			Name, Message  string
+			AdapterReading string `json:",omitempty"`
+		}{a.Name, a.Message, a.AdapterReading})
 	}
 	type plain account
 	return json.Marshal(plain(a))
@@ -353,7 +367,10 @@ type source struct {
 	journals, dirs []string
 	ledgers        map[string]string
 	// skips maps an account's source to its data job's skip file, if given.
-	skips       map[string]string
+	skips map[string]string
+	// readings maps an account's source to its adapter's incomplete-read
+	// episode record, if given.
+	readings    map[string]string
 	enginesRoot string
 	// maintenance is the host's maintenance marker (maintenanceFileFor).
 	maintenance string
@@ -374,6 +391,12 @@ func ledgersOf(values, journals, dirs []string) (map[string]string, error) {
 // a skip file shown on the wrong account would mislead about both.
 func skipsOf(values, journals, dirs []string) (map[string]string, error) {
 	return placeBySource("-skipped-dividends", "skip file", values, journals, dirs)
+}
+
+// readingsOf places each -incomplete-read value as ledgersOf places a ledger:
+// one adapter's wait shown on another account would mislead about both.
+func readingsOf(values, journals, dirs []string) (map[string]string, error) {
+	return placeBySource("-incomplete-read", "incomplete-read record", values, journals, dirs)
 }
 
 // placeBySource is the placing rule of ledgersOf, for the flag named, whose
@@ -411,21 +434,22 @@ func placeBySource(flagName, noun string, values, journals, dirs []string) (map[
 // the current run's holdings, state, alerts and day's figures do not depend
 // on it.
 func load(src source, benchmark string, logs *logCache) ([]account, error) {
-	// Ledger folders retain their account check (report.LoadCashLedgerFor);
+	// Ledger folders, and adapters' record folders (adapterReading), retain
+	// their account check by ledgerInstance (report.LoadCashLedgerFor);
 	// alert commands require a provisioned deployment (ADR 0019, "Alerting").
-	type current struct{ path, warning, name, message, ledger, ledgerInstance, instance, skips string }
+	type current struct{ path, warning, name, message, ledger, ledgerInstance, instance, skips, reading string }
 	var paths []current
 	for _, path := range src.journals {
-		paths = append(paths, current{path: path, ledger: src.ledgers[path], ledgerInstance: filepath.Base(filepath.Dir(path)), instance: deploymentInstance(filepath.Dir(path), src.enginesRoot), skips: src.skips[path]})
+		paths = append(paths, current{path: path, ledger: src.ledgers[path], ledgerInstance: filepath.Base(filepath.Dir(path)), instance: deploymentInstance(filepath.Dir(path), src.enginesRoot), skips: src.skips[path], reading: src.readings[path]})
 	}
 	for _, dir := range src.dirs {
 		path, warning, err := currentLogIn(dir, logs)
 		if err != nil {
 			// One directory's trouble is that account's card only.
-			paths = append(paths, current{name: filepath.Base(dir), message: filepath.Base(dir) + ": " + reason(err)})
+			paths = append(paths, current{name: filepath.Base(dir), message: filepath.Base(dir) + ": " + reason(err), ledgerInstance: filepath.Base(filepath.Clean(dir)), reading: src.readings[dir]})
 			continue
 		}
-		paths = append(paths, current{path: path, warning: warning, name: filepath.Base(dir), ledger: src.ledgers[dir], ledgerInstance: filepath.Base(filepath.Clean(dir)), instance: deploymentInstance(dir, src.enginesRoot), skips: src.skips[dir]})
+		paths = append(paths, current{path: path, warning: warning, name: filepath.Base(dir), ledger: src.ledgers[dir], ledgerInstance: filepath.Base(filepath.Clean(dir)), instance: deploymentInstance(dir, src.enginesRoot), skips: src.skips[dir], reading: src.readings[dir]})
 	}
 	var out []account
 	for i, c := range paths {
@@ -436,13 +460,14 @@ func load(src source, benchmark string, logs *logCache) ([]account, error) {
 			c.message = c.name + ": " + reason(err)
 		}
 		if c.message != "" {
-			out = append(out, account{Name: c.name, Message: c.message, Anchor: "dir-" + strconv.Itoa(i)})
+			out = append(out, account{Name: c.name, Message: c.message, Anchor: "dir-" + strconv.Itoa(i), AdapterReading: adapterReading(c.reading, c.ledgerInstance, logs)})
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
 		a.SkippedDividends, a.SkipNote = report.LoadSkippedDividends(c.skips, logs.readFile)
+		a.AdapterReading = adapterReading(c.reading, c.ledgerInstance, logs)
 		out = append(out, a)
 	}
 	return out, nil
@@ -763,6 +788,11 @@ func view(history report.History, ledger report.CashLedger, costs report.CostLed
 	alerts = append(alerts, report.SellEndedAlerts(instance, entries, summary.StrategyID)...)
 	a := account{Summary: summary}
 	for _, al := range alerts {
+		// A superseded alert is no longer current, so it is not listed
+		// (docs/manual/alerts-and-dashboard.md, the sell-ended row).
+		if al.History {
+			continue
+		}
 		a.Alerts = append(a.Alerts, alertView{Kind: al.Kind, Severity: al.Severity, At: al.At, Title: al.Title, Body: al.Body})
 	}
 	return a, nil

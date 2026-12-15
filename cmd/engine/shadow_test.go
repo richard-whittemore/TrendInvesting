@@ -266,7 +266,7 @@ func TestAMissingOrDamagedLogFailsClosed(t *testing.T) {
 		}
 		return path
 	}
-	broken := bytes.Replace(good, []byte(`"source":"test-adapter"`), []byte(`"source":"test-adaptor"`), 1)
+	broken := bytes.Replace(good, []byte(`"source":"ibkr"`), []byte(`"source":"ibkq"`), 1)
 	if bytes.Equal(broken, good) {
 		t.Fatal("the fixture log holds no adapter input to alter")
 	}

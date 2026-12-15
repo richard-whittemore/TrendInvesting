@@ -23,6 +23,7 @@ from tws import Inbox
 from datetime import date
 from decimal import Decimal
 from test_connection import config
+from thread_guard import fail_on_thread_exceptions
 from relay import HandoverUnconfirmed
 from sender import LiveSendingDisabled, OrderRequest, SendRefused, request_shape
 
@@ -273,6 +274,9 @@ class WithoutIbapiTests(unittest.TestCase):
 
 
 class ForwardingTests(unittest.TestCase):
+    def setUp(self):
+        fail_on_thread_exceptions(self)
+
     def tearDown(self):
         _EClient.connect_gate = None
         _EClient.after_connect = None
@@ -821,6 +825,9 @@ class OrderMappingTests(unittest.TestCase):
 
 class PlacingOrdersTests(unittest.TestCase):
     """can_place_orders: paper mode, a DU account the session's login manages, and the configuration's switch."""
+
+    def setUp(self):
+        fail_on_thread_exceptions(self)
 
     def tearDown(self):
         _EClient.on_place = None

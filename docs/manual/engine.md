@@ -23,9 +23,12 @@ the close, and a run's first reading that is not the book it is compared
 with halts the account instead ([reconciliation](reconciliation.md)).
 `make demo-boost-dry-run` shows a full run with an invented account.
 
-One engine runs per account. Today only the Boost account (the joint margin
-account) has a configuration, and it runs in **dry-run**: the engine decides
-and records everything, and marks every order "do not send".
+One engine runs per account. Today the Boost account (the joint margin
+account) and the Traditional IRA each have a configuration and run in
+**paper** on the server: the engine decides and records everything, and the
+adapter sends each order to IBKR's paper account (since 2026-11-20 for Boost
+and 2026-11-30 for the IRA; [paper trading](paper-trading.md)). The Roth IRA
+has no configuration. In **dry-run**, which the demo uses, the engine marks every order "do not send".
 
 ## What it does, step by step
 
@@ -78,7 +81,11 @@ and records everything, and marks every order "do not send".
    from the daily data job's file, behind one account reading after the
    close: the account snapshot and the broker snapshot (IBKR's view of the
    account, which the sale back to 98% and the margin alarm read), and the
-   recorded mark. When the reading cannot be stamped as of the close, the
+   recorded mark. Boost's engine also accepts a **margin reading**
+   (`account.margin.reading`) at any time of the day, which moves only the
+   margin alarm ([states-and-kill-switch](states-and-kill-switch.md#the-margin-cushion-alarm));
+   the adapter does not send them yet, and an engine older than rules version
+   1.36.0 refuses them, so the engine is installed first. When the reading cannot be stamped as of the close, the
    session is withheld (see "What can go wrong"). On the
    close the engine decides Boost's target (98% invested, or 147% when the
    boost is on), plans the one order that moves the account there, and
@@ -175,7 +182,7 @@ before every start in `/var/lib/trend-investing/engines/<instance>/run.env`
 (the example is `deploy/etc/engines/run.env.example`; the steps are in
 `docs/runbooks/durable-log.md`, "Restarting an engine"). The unit is skipped
 until the stamped binary, the account's `.env` and its `.config` are
-installed, so the two IRA engines, which have no configuration, never start.
+installed, so the Roth IRA's engine, which has no configuration, never starts.
 
 systemd never restarts it by itself (`Restart=no`); restarting is your step
 ([restart](restart.md)). The engines are not started at boot, and the
@@ -270,6 +277,7 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | `missing-bars`. Alert: `<account>: decision withheld (missing-bars)`, urgent, sent once for each run of sessions withheld for this reason | A session closed without the bar the decision needs, so nothing is decided. **Boost** withholds that session only and decides again at the next session with a bar, its readings computed over the closes it has (the missing close is not filled in), naming the gap (`gap_sessions`); one page per gap ([boost](boost.md)). A **momentum IRA** withholds when a held or targeted name, a ranked name or the trend instrument has no bar for the decision session, or a decision session never closed. | Find why the bar is missing: `journalctl -u ti-data` and the data job's stream ([market data](market-data.md)). For Boost nothing more: the run recovers by itself, so do not start a fresh run for a gap. For a momentum IRA, see [momentum](momentum.md). |
 | An order breaks a hard limit, or the kill switch or a Degraded or Halted state stops it | The risk gate refuses it. | See [states-and-kill-switch](states-and-kill-switch.md), "What can go wrong". |
 | An input refused with a message starting `targetweight:` (a bar out of order, for another instrument, on another price base, or before the warm-up start) | Nothing is decided from that input; the adapter is told why. | Read the adapter's journal: it is a fault in what was delivered, not in the decision. See [IBKR adapter](ibkr-adapter.md) and [market data](market-data.md). |
+| `input "..." of type "..." names source "...", and this run's configuration names the adapter "ibkr"` | Something other than the IBKR adapter sent the engine an input in dry-run, paper or live, or claimed one of the engine's own names (`engine`, `operator`, `ibkr-flex`). The engine refuses it, decides nothing from it and stops with an error, so its unit fails and you are paged (ADR 0025, point 3). The input is **not** in the durable log; this line, in the service journal, is the record of it, with its ID, type and source. | Find what connected to the engine's socket and stop it first: a restart with it still sending stops again. Then resume the run as after a crash ([restart](restart.md)). If a resume was itself stopped this way before it recorded anything new, its log is only a copy: resume the run it copied, which the engine names. |
 | `... was given sequence N and not recorded; the run stops, so its log ends at sequence N-1` | The durable log could not be written (the disk is full, or failing). It releases nothing more and stops: a decision is never answered before it is on disk (ADR 0027). The process exits with an error. | Free space (`df -h /var/lib/trend-investing`). The log is intact up to the last recorded input, so resume it as after a crash ([restart](restart.md)); the adapter sends the unrecorded input again. |
 | `this decision's deadline passed while it was still running ...; no further decisions will be made` | A decision took longer than `-decision-timeout` (5 seconds). The engine can no longer vouch for its state, so it decides nothing more. | Stop the engine and start a fresh run you approve ([restart](restart.md)). Open an issue: no decision should take that long. |
 | `the journal was not written; this run's decisions are not on disk` when it stops | The end-of-run journal could not be written (often a full disk). The durable log still holds every decision. | Free space. The journal is missing, so treat it as a crash: resume from the log ([restart](restart.md)). |
@@ -310,7 +318,7 @@ it sells again, sized from the 14 shares held.
   `TestAnInstanceLockTheFilesystemCannotTakeRefusesTheStartAndLeavesNoLog`.
 - The synthetic report: ADR 0026, point 3, "Mode" (amended 2026-10-17);
   introduced for momentum in target-weight rules version 1.11.0 and for
-  Boost in 1.22.0 (ADR 0016; the rules are at 1.25.0 now: 1.23.0 also reads a retired order, [order lifecycle](order-lifecycle.md), 1.24.0 keeps a sale back to 98% IBKR has named across a restart, and 1.25.0 keeps one that had ended, so a late fill of it is read, [states and the kill switch](states-and-kill-switch.md)), so a dry-run
+  Boost in 1.22.0 (ADR 0016; the rules have moved on since (the current version is in the README's [versions table](README.md#built-today-and-not-built-yet)); the changes up to 1.25.0 were: 1.23.0 also reads a retired order, [order lifecycle](order-lifecycle.md), 1.24.0 keeps a sale back to 98% IBKR has named across a restart, and 1.25.0 keeps one that had ended, so a late fill of it is read, [states and the kill switch](states-and-kill-switch.md)), so a dry-run
   journal written under an earlier rules version does not replay.
 - Tests of the withheld sessions, in `internal/targetweight`:
   `TestAMissingBarIsSkippedAndBoostDecidesAcrossTheGap`,
@@ -336,6 +344,8 @@ it sells again, sized from the 14 shares held.
   `TestAnUnknownStrategyIDIsRefused`,
   `TestAnUnknownStrategyIDIsRefusedAtStart`,
   `TestTheAccountMustMatchTheMode`,
+  `TestAForeignEnvelopeIsRefusedUnrecordedAndStopsTheRun`,
+  `TestARunStoppedByAForeignEnvelopeResumes`,
   `TestAnUnstampedBuildRefusesEveryModeButBacktest`,
   `TestTheMakefileStampsTheBuildTheEngineRecords`,
   `TestTheServiceFileStartsTheEngineWithExplicitSettings`, and for the
@@ -347,11 +357,10 @@ it sells again, sized from the 14 shares held.
 
 ## Not built yet
 
-- A paper run against IBKR's paper servers: the account snapshot as of the
-  close, the recorded mark, the adapter's main loop, its link to the
-  engine's socket, the real IBKR client, the paper sending switch and the
-  delivery of the data job's stream are built and rehearsed against a
-  stand-in gateway ([IBKR adapter](ibkr-adapter.md)).
+- A paper run against IBKR's paper servers is built and running: Boost's
+  first paper order filled on 2026-11-30 and the Traditional IRA's first
+  month-end rebalance on 2026-12-01 ([paper trading](paper-trading.md);
+  [IBKR adapter](ibkr-adapter.md)).
 - The reconciliations ADR 0019 also asks for after every fill, before every
   order and on a timer; a comparison of open orders; and the joint
   account's cash. The engine's reconciliation does not compare it, because
@@ -361,12 +370,14 @@ it sells again, sized from the 14 shares held.
   unexplained cash. The
   ones at every start, reconnect and delivery are built
   ([reconciliation](reconciliation.md), "What is not built yet").
-- The IRAs' daily stream, adapter and reporter: the engine composes a
-  momentum configuration and the Traditional IRA's engine starts on the
-  server in dry-run from `trad-ira.config`, decided so far on a synthetic
-  month only; no daily job writes the IRAs' stream, no adapter feeds an IRA
-  engine, and the Roth IRA has no configuration ([momentum](momentum.md),
-  "Where this stands").
+- The Roth IRA: it has no configuration and nothing runs for it (owner
+  decision of 2026-11-03). The Traditional IRA's engine runs in paper on
+  the server from `trad-ira.config`, fed by its own daily stream and
+  adapter, and its first month-end rebalance filled on 2026-12-01
+  ([momentum](momentum.md), "Where this stands"). Still open for it:
+  fractional orders (IBKR's API refuses them, so orders are whole shares)
+  and the owner's decision on buys from unsettled proceeds in the real
+  IRA, a cash account, before it goes live.
 
 Re-delivery of released orders after a restart is built: see
 [re-delivery](redelivery.md). The README's

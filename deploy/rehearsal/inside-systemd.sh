@@ -354,12 +354,10 @@ UNIT
 systemctl daemon-reload
 
 instances() { if test -e "$reports/hook-instances"; then wc -l <"$reports/hook-instances"; else echo 0; fi; }
-ntfy_pages() { grep -c '^/rehearsal$' "$probe/posts" || true; }
-# Pushover's messages are form posts: the pages are the posts to its endpoint,
-# and the text of a page is its form decoded.
-pushover_pages() { grep -c '^/1/messages.json$' "$probe/posts" || true; }
-decoded_bodies() { python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.unquote_plus(sys.stdin.read()))' <"$probe/posts.bodies"; }
-last_page() { grep 'priority=2' "$probe/posts.bodies" | tail -1 | python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.unquote_plus(sys.stdin.read()).replace("\n", " "))'; }
+# The pages the stand-in recorded (ntfy_pages, pushover_pages, decoded_bodies,
+# last_page) and the check of a silent run's page.
+# shellcheck source=deploy/rehearsal/pages.sh
+. /deploy/rehearsal/pages.sh
 # wait_hook n: the hook has started n times and is no longer running.
 wait_hook() {
   for _ in $(seq 150); do
@@ -429,12 +427,7 @@ fail_engine
 wait_hook 3
 { test "$(ntfy_pages)" = 2 && test "$(pushover_pages)" = 2; } || fail "a failure after the episode ended did not page again"
 second=$(last_page)
-case $second in
-  *marker-A*) fail "the second page's reason is the first run's line" ;;
-  *"No entries"*) fail "the second page's reason is journalctl's own notice: $second" ;;
-  *"Failed with result 'exit-code'"*) ;;
-  *) fail "the second page's reason is not systemd's line about its run: $second" ;;
-esac
+check_silent_run_page "$second"
 pass "a failure after the episode ended pages again, keyed by its new run, with systemd's line about that run as the reason"
 
 # Run 4: a new episode, a start refused for a missing EnvironmentFile (the

@@ -197,6 +197,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident. Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then `sudo systemctl restart ti-gateway` (server.md, “Gateway healer”) |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)` | Class: capital-safety |
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held` | Class: capital-safety |
+| `<instance>: sell of <instrument> ended <how>, <n> shares unsold at its end; a later rebalance has since been decided` | Class: capital-safety |
 | `<account>: operator clearance <input> refused` | Class: capital-safety |
 | `<account>: operator clearance <input> not read` | Class: capital-safety |
 | `<account>: venue report <input> not read` | Class: capital-safety |
@@ -264,7 +265,7 @@ account.
   ledger (`-cash-ledger`, below; [reconciliation](reconciliation.md),
   "Deposits and withdrawals, read from IBKR"), not from the engine's log, so
   a transfer is counted once however it is also recorded.
-- The reporter (not the dashboard) also reads the account adapter's
+- The reporter also reads the account adapter's
   incomplete-read record (`-incomplete-read`, below): the adapter writes it
   while a start-up or reconnect read stays without positions or cash, and
   the reporter pages from it once after 60 minutes, and at once for each
@@ -274,6 +275,8 @@ account.
   "What can go wrong"; ADR 0025, amended 2026-12-14). The adapter's folder
   belongs to `ti-trader`, the reporter's user, and the reporter unit's
   `ProtectSystem=strict` keeps it read-only, so no access was added for it.
+  The dashboard reads the same record, read-only and as the same user, for
+  the line on the account's card ("The adapter's wait on the card", below).
 
 ## What triggers an alert
 
@@ -285,7 +288,7 @@ account.
 | A sale back to 98% was not placed because IBKR's values could not be read (`broker-values-unreadable`) or a sell this program did not release is working at IBKR (`unknown-working-sell`, CONTAINMENT REQUIRED). The program will not try again: sell by hand. The page carries the steps of [Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely): stop the adapter, then the engine, cancel every open order on the instrument, confirm none is open, sell, and start again as a fresh run whose approval states the book after your sale | urgent | withheld sale |
 | A sale back to 98% was not placed because IBKR reported a net liquidation or mark of zero or less (`non-positive-broker-values`). It is decided again from the next positive snapshot, but until one comes nothing sells; the page carries the same hand-sale steps, so a sale you make cannot go out beside the program's | urgent | sale (the same sale withheld again at the next snapshot sends nothing more) |
 | The risk gate refused the sale back to 98% itself as larger than IBKR's holding (`broker-holding`), beside the refused-order alert. The refusal spends the attempt, so the program will not try again: sell by hand, with the same hand-sale steps | urgent | sale |
-| The margin-cushion alarm changed level ([margin warning](../runbooks/margin-warning.md)): warning (check the account the same day), urgent (the program sells back to 98% once) or clear | urgent for the urgent level; routine for warning and clear | change of level |
+| The margin-cushion alarm changed level ([margin warning](../runbooks/margin-warning.md)): warning (check the account the same day), urgent (the program sells back to 98% once; when the latest full IBKR snapshot is too old to size the sale, the page says instead that the automatic sale waits for a fresh account reading, and to sell by hand if it matters now, with the steps) or clear. It names the record it was judged from, a broker snapshot or a margin reading (the adapter does not send margin readings yet) | urgent for the urgent level; routine for warning and clear | change of level |
 | A sale back to 98% was released to be sent, sized from the IBKR snapshot it names; in dry-run, released and not sent | routine | sale (its client order ID) |
 | A sale back to 98% filled, in part or in full: the alert says how many shares are filled and how many are left | routine | fill (its fill ID; a resent fill is not counted again) |
 | IBKR canceled or refused a sale back to 98% before it filled in full. The program will not try again: sell the rest by hand | urgent | sale |
@@ -301,7 +304,7 @@ account.
 | A momentum account's month-end decision was withheld, whatever the reason: this replaces the momentum rows above (it skips the whole month, so it is always paged; see "What pages for an IRA") | urgent, repeated until acknowledged | withheld month and reason |
 | A momentum pick has no mark: `<account>: <instrument> withheld this month (missing mark: <transient\|final> …)`, with the adapter's recorded detail | urgent, repeated until acknowledged | account, decision month and instrument |
 | A momentum rebalance's sell is still incomplete at a session after its release | urgent | order and session |
-| A momentum rebalance's sell ended without filling in full: cancelled or rejected by IBKR, part-filled and then ended, or retired as never sent. Never for a sell that filled in full, one your `operator rebalance-cleared` ended, or a dry-run's own cancel | urgent | order: once |
+| A momentum rebalance's sell ended without filling in full: cancelled or rejected by IBKR, part-filled and then ended, or retired as never sent. Never for a sell that filled in full, one your `operator rebalance-cleared` ended, or a dry-run's own cancel. A page not yet delivered when the account's next month-end rebalance is decided is still sent, once, saying that a later rebalance has since been decided and that the share count is as of the sell's end | urgent | order: once |
 | An order to be sent was not acknowledged by IBKR within `-ack-within` of its commit ([order lifecycle](order-lifecycle.md)). A report that the engine reads counts as the acknowledgement. In a Boost run a fill is read by the risk gate's own rule, so a fill that names the order and fits it (part or whole, even one that arrives after IBKR canceled the order) acknowledges it, and a fill the gate refuses (past the order's size, for another account or side, or a fill number reused for a different execution) does not. A refused fill on an order already acknowledged is paged as a report the engine did not read (two rows down) | urgent | order (its client order ID) |
 | An order already alerted as unacknowledged has since been acknowledged | routine | order |
 | An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page: the retirement notice itself is routine. A momentum sell retired with shares unsold also gets the sell-ended page (the row above for a sell that ended without filling in full) | order; it also answers an earlier unacknowledged-order page for it |
@@ -705,7 +708,8 @@ page has four parts, each separated by a blank line:
    raises from the host (a failed unit, the Gateway, the clock, the state at
    start) or reads from the journal itself (an order not acknowledged,
    acknowledged or retired, a venue report or an operator clearance not
-   read, a clearance refused);
+   read, a clearance refused), and a sell-ended page delivered only after
+   the account's next decided rebalance took its card off the dashboard;
 4. `Alert: <key> (<account>)`, the key you acknowledge it with.
 
 For example, a reconciliation that found an unexplained difference pages:
@@ -1490,6 +1494,52 @@ a ledger from another folder is not read, and the card says "ledger not
 accepted: it belongs to <x>, not <y>". An account given no ledger is
 compared assuming no transfer, and its card says so.
 
+### The adapter's wait on the card
+
+`-incomplete-read` names an account adapter's incomplete-read record,
+`/var/lib/trend-investing/adapters/<instance>/pending.json.incomplete-read`,
+the one the reporter pages from. It is written as `-cash-ledger` is
+(`SOURCE=PATH` when there are several accounts), and the server's unit passes
+one for each account. The page reads it on every request and never writes it.
+
+- **An episode is open** (the record is there): the account's card and
+  `/api/summary.json` say `waiting for a complete IBKR reading since <time>
+  (<n> attempts, latest read <time>)`, from the first incomplete read, not
+  only after the reporter's 60 minutes. The first `<time>` is the first incomplete read in UTC, as the
+  card gives its other times, or "an unknown time" when the adapter marked the
+  start unknown; `<n>` is the incomplete reads so far. `ti-adapter` shows as
+  active meanwhile, but nothing is sent to the engine or IBKR
+  ([IBKR adapter](ibkr-adapter.md), "What can go wrong"). The line does not
+  mention that an order is due, when the adapter tries only three times in a
+  row and then stops for a person.
+- **How old the latest read can be.** The adapter's longest wait between reads
+  is 30 minutes, so while it runs with its link up the latest read is at most
+  30 minutes old, plus the time a read takes. An older one means the adapter
+  has stopped, or it is running but cannot read: its link to IB Gateway is
+  down, or the Gateway is in its nightly restart. Check which with
+  `systemctl status ti-adapter-boost` (or `ti-adapter@<instance>`).
+- **The record cannot be trusted**: the card says `adapter reading state
+  unknown` with the cause. The record is there but cannot be read or is not
+  the adapter's whole record, version 1, or the adapter's folder itself is
+  missing or cannot be reached. A record is also accepted only from the
+  account's own folder, `adapters/<instance>`, where `<instance>` is the name
+  `-cash-ledger` is checked by; one from another folder is not read, and the
+  card says `adapter reading state unknown (the incomplete-read record belongs
+  to <x>, not <y>)`.
+- **No record, in a folder that is there**: no line. The adapter removes the
+  record when a read is complete and matched, and writes none at a start, so
+  this is what a healthy adapter leaves; the reporter takes it the same way.
+
+The dashboard does not ask systemd whether the adapter is running, so the
+line speaks of the record alone. An adapter stopped by hand, or failed,
+during a wait can leave its record, and the card goes on showing the wait,
+with a latest read that only gets older, until the adapter runs again and
+completes a read. No line does not mean the adapter is
+running: a failed adapter is paged on its own ([server](server.md), "A failed
+unit"). An account whose engine cannot be shown ("no run yet", "journal
+unavailable") shows the line under that message. An account given no
+`-incomplete-read` shows no line.
+
 ### The history across restarts
 
 Every restart or upgrade of the engine is a new run with its own log, and each
@@ -2130,6 +2180,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<account>: rebalance withheld (<reason>)` | Class: capital-safety. urgent, repeated until acknowledged | this chapter, "What pages for an IRA" |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)` | Class: capital-safety. urgent | this chapter, "What pages for an IRA" |
 | `<instance>: sell of <instrument> ended <how>, <n> shares still held` | Class: capital-safety. urgent | this chapter, "What pages for an IRA" |
+| `<instance>: sell of <instrument> ended <how>, <n> shares unsold at its end; a later rebalance has since been decided` | Class: capital-safety. urgent | this chapter, "What pages for an IRA" |
 | `<account>: reconciliation pending-cash-read (<id>)`. Its text begins "<account>: cash differs from the book by <amount> (<direction>) on <day>; the Flex reader has not covered that day yet; the account stays <state>; <buys>; it becomes Degraded if unexplained after the Flex reader covers <day> or more than 2 sessions close since, whichever comes first.", where `<state>` is the state already in force, and the sentence reads "the account is <state>" instead of "stays" when the same reconciliation input also moved the state (it settled an earlier pending difference as Degraded on cash), `<direction>` is "an increase, like a deposit" or "a decrease, like a withdrawal", and `<buys>` is "buys continue, sized without the increase until the reader explains it" or "buys are withheld until the reader explains it, and sells and exits continue". The account's state does not change; the public relay's copy leaves the amount out; a later reading of the same difference sends nothing, its settling sends nothing, and only its turning Degraded sends the reconciliation alert above | urgent, repeated until acknowledged | [reconciliation](reconciliation.md), "A deposit or withdrawal you make" |
 | `<account>: venue report <id> not read` | Class: capital-safety. urgent | [order lifecycle](order-lifecycle.md) |
 | `<account>: operator clearance <id> not read`. Its text names the clearance's order IDs when its record can be read that far | Class: capital-safety. urgent | [order lifecycle](order-lifecycle.md) |
@@ -2280,6 +2331,32 @@ page you for an IRA, and one does not:
   sell was still working at a session first, its still-working pages stop
   when it ends and this page follows; it says it supersedes them. Your own
   `operator rebalance-cleared` ends orders without this page.
+  The page and its dashboard card stay current only until the account's next
+  month-end rebalance is decided: the page itself says the next month-end
+  decides afresh from IBKR's holdings (ADR 0026, amendment of 2026-10-22:
+  once the rebalance's orders are all terminal the next decision decides
+  afresh), so once a later decision of the same account, for another
+  rebalance, with the outcome `decided` is in the log, the ended sell is
+  history. The dashboard lists it no more. The page is not lost: a reporter
+  that had not yet delivered it (it was down, or the channel refused it and
+  it waits to retry) still sends it once, worded as history: it says a later
+  rebalance has since been decided and that the share count is as of the
+  sell's end, and it leaves out the buy phase. A reporter that lost its state
+  holds it back as history from before its fresh start. A withheld
+  month-end decision decides nothing, so the card stays through it; so it
+  does through your `operator rebalance-cleared`, since clearing a
+  rebalance sells nothing and the shares may still be held, and through the
+  sell's own decision recorded again, a decision of another account, or one
+  the reporter cannot read.
+  A buy-phase outcome that becomes definite only after the page went out
+  (the buys retired as session over, so nothing was bought and the cash
+  waits a month) gets **no notice of its own** (decided 2026-12-15, within
+  ADR 0026's amendment of 2026-12-05, "a Momentum sell that ends unfilled
+  pages once"): that amendment pages such a sell once, and each retired buy
+  already gets the routine "retired (session over)" notice, once per order,
+  which says it was never sent and why. The dashboard card is read afresh
+  from the log each time, so it shows the definite outcome as soon as it is
+  recorded. A second notice would repeat both.
 - A **decided rebalance** whose sells complete pages nothing; the daily summary
   and the dashboard show it.
 
@@ -2293,7 +2370,8 @@ the other cards are unaffected.
 | `<account>: rebalance withheld (<reason>)`, urgent, repeated until acknowledged. The reason is one of the withheld reasons in [momentum](momentum.md) (missing bars, a stale account snapshot, a missing universe, insufficient trend history, no eligible names, a rebalance in progress, all unaffordable, histories missing, labels missing) | Class: capital-safety. The month-end decision was withheld: nothing was ordered, held positions and orders are unchanged, and the account decides again only at the next month-end. One page per withheld month and reason; a decided rebalance sends none | Read the reason in the title and the row of that reason in the chapter that explains it. Fix the cause (data job, universe, labels, a rebalance left in progress) and, if the month must not be skipped, start a fresh run as that row says; acknowledge the page with the alert key it ends with once you have acted |
 | `<account>: <instrument> withheld this month (missing mark: <transient or final> — <detail>)`, urgent, repeated until acknowledged, one per month and instrument. | Class: capital-safety. The month-end decision could not value this pick: the adapter found no mark for it (a lookup that timed out twice is transient; an IBKR refusal or an unresolvable name is final; the detail is the adapter's own words). The gate refused that buy only; the pick's weight stays in cash for the month, the other buys proceed and the account is not degraded (ADR 0026, amendment of 2026-10-29). | Acknowledge the page. If the failure is final, check the name's spelling against IBKR before the next month-end; if transient, nothing: the next month-end asks again. |
 | `<instance>: sell of <instrument> incomplete after the session ending <day> (<n> shares outstanding)`, urgent | Class: capital-safety. A sell the rebalance released has not filled in full or ended by the first session after its release. Sells finish first (by fill or another accepted terminal event); buys then fit settled cash. Once per session while incomplete, using the current outstanding quantity; none once filled, cancelled, retired or cleared (a sell that ends cancelled, rejected or retired with shares unsold then pages once as `sell of <instrument> ended`, the row below) | Stop the account's adapter (`sudo systemctl stop ti-adapter@<instance>`), then its engine (`sudo systemctl stop ti-engine@<instance>`). Use the deployment instance, such as `trad-ira`, from the reporter's `-account` flag or dashboard engine-directory name, never the journal's IBKR account number. In IBKR cancel the program's working order for the instrument and confirm no open order exists for the account from any client, including cancel-pending orders; check the actual position. Only then sell the outstanding shares by hand. Once the manual order has filled or been cancelled, record the hand sale with a fresh run approved with the post-sale book, then clear the carried unfinished rebalance with `operator rebalance-cleared` as `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance", says. A fresh run carries the unfinished rebalance and withholds every month until you clear it ([momentum](momentum.md)); it does not plan that rebalance again |
-| `<instance>: sell of <instrument> ended <how>, <n> shares still held`, urgent | Class: capital-safety. A sell the rebalance released ended without filling in full: `<how>` is `cancelled` or `rejected` (by IBKR, nothing filled), `part-filled` (some filled, then cancelled or rejected), or `retired` (never sent, as its day ended first or you retired it). Nothing more of it is sent. The page says what the buy phase did: once every sell has finished the buys are planned on the cash available, which lacks the unsold proceeds (a Degraded or Halted engine refuses its buys); it says they went ahead only once IBKR reported on one of them; when the last sell's report reached the engine within 5 minutes of the close or after it (IBKR's end-of-day cancel comes after it) the buys are retired as session over, never sent, and the page says nothing was bought and the cash waits for the next month-end, or, with no buy outcome in the log yet, that the buys are planned now and are retired so if the report came within 5 minutes of the close or after it; with a retired sell the rebalance's buys never start; and once your clearance has ended the rebalance's remaining sells, its buy phase is never planned. Once per order, sent at once; a still-working page for the same order stops when it ends. None for a sell that filled in full, one your clearance ended, or a dry-run's own cancel. None either for a sell a fresh run carried from an earlier run: that run never released it, so the engine refuses IBKR's cancel of it and you get `venue report <id> not read` instead; the carried rebalance is dealt with by `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance", and step 5 of "A sell that ended without filling in full" | Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as `docs/runbooks/missed-rebalance.md`, "A sell that ended without filling in full", says. To sell: stop the account's adapter, then its engine (the page gives the units, from the deployment instance, never the IBKR account number); confirm at IBKR no open order exists for the account and check the actual position; sell by hand; once that order has filled or been cancelled, start a fresh run approved with the post-sale book, and if the approval states a rebalance still in progress, record the clearance it prints with `operator rebalance-cleared` |
+| `<instance>: sell of <instrument> ended <how>, <n> shares still held`, urgent | Class: capital-safety. A sell the rebalance released ended without filling in full: `<how>` is `cancelled` or `rejected` (by IBKR, nothing filled), `part-filled` (some filled, then cancelled or rejected), or `retired` (never sent, as its day ended first or you retired it). Nothing more of it is sent. The page says what the buy phase did: once every sell has finished the buys are planned on the cash available, which lacks the unsold proceeds (a Degraded or Halted engine refuses its buys); it says they went ahead only once IBKR reported on one of them; when the last sell's report reached the engine within 5 minutes of the close or after it (IBKR's end-of-day cancel comes after it) the buys are retired as session over, never sent, and the page says nothing was bought and the cash waits for the next month-end, or, with no buy outcome in the log yet, that the buys are planned now and are retired so if the report came within 5 minutes of the close or after it; with a retired sell the rebalance's buys never start; and once your clearance has ended the rebalance's remaining sells, its buy phase is never planned. Once per order, sent at once; a still-working page for the same order stops when it ends. The dashboard shows the card, with the buy phase as the log now stands, until the account's next month-end rebalance is decided; then it is history and goes. A page not yet delivered by then is still sent once, in the wording of the row below; a reporter that lost its state does not send it again. None for a sell that filled in full, one your clearance ended, or a dry-run's own cancel. None either for a sell a fresh run carried from an earlier run: that run never released it, so the engine refuses IBKR's cancel of it and you get `venue report <id> not read` instead; the carried rebalance is dealt with by `docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance", and step 5 of "A sell that ended without filling in full" | Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as `docs/runbooks/missed-rebalance.md`, "A sell that ended without filling in full", says. To sell: stop the account's adapter, then its engine (the page gives the units, from the deployment instance, never the IBKR account number); confirm at IBKR no open order exists for the account and check the actual position; sell by hand; once that order has filled or been cancelled, start a fresh run approved with the post-sale book, and if the approval states a rebalance still in progress, record the clearance it prints with `operator rebalance-cleared` |
+| `<instance>: sell of <instrument> ended <how>, <n> shares unsold at its end; a later rebalance has since been decided`, urgent | Class: capital-safety. The page of the row above, delivered for the first time only after the account's next month-end rebalance was decided (the reporter was down, or the channel refused it). The share count is as of the sell's end: the later rebalance was decided from IBKR's holdings and may already have sold the shares. It leaves out what the sell's own rebalance did about its buys. Same alert key as the row above, so still once per order and channel; the dashboard does not show it | Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as `docs/runbooks/missed-rebalance.md`, "A sell that ended without filling in full", says. Leaving any shares that remain is safe: each month-end decides afresh from IBKR's holdings |
 
 ### The reporter itself
 
@@ -2355,6 +2433,9 @@ the other cards are unaffected.
 | The IRA's card lists "Dividends skipped for want of an exchange rate" | The data job found no usable European Central Bank rate for those dividends, left them out of the stocks' adjusted prices, and recorded each (ticker, ex-date, currency, why). Those stocks are left out of the rankings that reach the ex-date; nothing is alerted | Nothing, if the stocks are not ones you hold. A currency "not covered" will not gain a rate: the stock stays out until its window passes the ex-date. "No usable fixing within 5 days" clears by itself once the bank's rate is recorded ("Dividends skipped for want of an exchange rate", above) |
 | The IRA's card says "the skip record cannot be read" | The data job's skip file is unreadable to `ti-trader`, holds a line of a version the dashboard does not know, or its lines do not all carry one valid session date. Some skips may not be shown | Check the file named by the unit's `-skipped-dividends` is the data job's (`/var/lib/trend-investing/data/streams/<instance>/skipped-dividends.jsonl`) and that the dashboard is the build matching the data job. Never edit it by hand |
 | It will not start: "dashboard: -skipped-dividends ... must be SOURCE=PATH ...", "... names ..., which is no -journal or -engine-dir", "... is given twice for ..." or "... names no skip file" | It refuses to guess which account a skip file belongs to | Name each as `SOURCE=PATH` with SOURCE exactly the `-engine-dir` it belongs to |
+| An account's card says "waiting for a complete IBKR reading since <time> (<n> attempts, latest read <time>)" | The account's adapter has had no complete reading of positions or cash since its start or reconnect. It reads again on its own and sends nothing to the engine or IBKR until one is complete ("The adapter's wait on the card", above) | Check IB Gateway is logged in and reaches IBKR's servers (`docs/runbooks/gateway-login.md`), and that the adapter is running (`systemctl status ti-adapter-boost`, or `ti-adapter@<instance>`): one stopped by hand, or failed, can leave the line up. A latest read more than about 30 minutes old (the longest wait between reads) means the adapter has stopped, or its link to the Gateway is down or the Gateway is in its nightly restart. Never edit or remove the record |
+| An account's card says "adapter reading state unknown (<why>)" | The adapter's incomplete-read record is there but cannot be read or is not whole, or the adapter's folder is missing or cannot be reached, or the unit pairs the account with another account's record ("belongs to <x>, not <y>"), so the card cannot say whether the adapter waits | Read the adapter's journal for "waiting for a complete IBKR reading". Check the folder's owner and mode with `sudo ls -la /var/lib/trend-investing/adapters/<instance>/` (ti-trader), and tell the developer with the card's text. For "belongs to", correct the unit's `-incomplete-read` to the account's own folder. Never edit or remove the record |
+| It will not start: "dashboard: -incomplete-read ... must be SOURCE=PATH ...", "... names ..., which is no -journal or -engine-dir", "... is given twice for ..." or "... names no incomplete-read record" | It refuses to guess which account a record belongs to | Name each as `SOURCE=PATH` with SOURCE exactly the `-engine-dir` it belongs to |
 | It will not start: "dashboard: ... is neither loopback nor a Tailscale address ..." or "... is not an address of this host's Tailscale interface" | It refuses to listen anywhere but loopback or this machine's own Tailscale address | Use `-addr 127.0.0.1:8088` (the unit's) and publish it with `sudo tailscale serve --bg 8088` |
 
 ### The triage job
@@ -2435,6 +2516,13 @@ nor that nothing was analysed ("Its log", above).
   `TestAnUnreadableDecisionDoesNotSilenceTheStandingAndIsNamedAsPossiblyStopping`.
 - Tests in `cmd/dashboard`, among them `TestEveryRouteRefusesEveryWritingMethod`,
   `TestDashboardShowsTheDaysSkippedTrades`,
+  `TestTheCardShowsAnOpenIncompleteReadEpisode`,
+  `TestTheCardSaysNothingOfAClosedEpisodeAndFollowsTheRecordOnEachRequest`,
+  `TestTheCardSaysUnknownWhenTheRecordCannotBeTrusted`,
+  `TestEachRecordShowsOnlyOnItsOwnAccountsCard`,
+  `TestARecordOfAnotherAccountIsNotShownOnTheCard`,
+  `TestAStoppedAdaptersRecordIsStillShownOnACardWithNoRun`,
+  `TestTheServiceFileReadsEveryAdaptersIncompleteReadRecord`,
   `TestDashboardRefusesAJournalThatDoesNotVerify`,
   `TestListenAddressMustBeLoopbackOrThisHostsTailscaleAddress`,
   `TestTheEquityCardOpensWithTheVerdictInWordsAndColour`,

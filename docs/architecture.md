@@ -2,7 +2,7 @@
 
 ## Decision boundary
 
-The system deliberately separates trading decisions from market and brokerage mechanics. LEAN owns market data for backtests; the IBKR adapter owns live market data and brokerage (ADR 0025). Both use the same transport and envelope contract. ADR 0025 adds an identity check, not yet built: a live engine will refuse any adapter but the one its configuration names. The live target-weight strategies (momentum, Boost) decide target weights only; a strategy-independent order planner turns targets into orders, and hard limits are checked outside the strategy, in Go and again in the adapter, which stops at any order outside them (ADR 0026, point 3). Each account runs its own engine.
+The system deliberately separates trading decisions from market and brokerage mechanics. LEAN owns market data for backtests; the IBKR adapter owns live market data and brokerage (ADR 0025). Both use the same transport and envelope contract. A live engine refuses any adapter but the one its configuration names (ADR 0025, point 3): in dry-run, paper and live, an envelope whose source is neither that adapter nor the data job whose envelopes it forwards (`marketdata`) is refused at the boundary: it is not recorded in the durable log, and the run stops. The transport admits one connection at a time. The live target-weight strategies (momentum, Boost) decide target weights only; a strategy-independent order planner turns targets into orders, and hard limits are checked outside the strategy, in Go and again in the adapter, which stops at any order outside them (ADR 0026, point 3). Each account runs its own engine.
 
 ```text
 LEAN container (backtests) or IB Gateway (live, ADR 0025)
@@ -80,7 +80,7 @@ A long-lived `cmd/engine` run given `-log` also streams a **durable log** beside
 
 ## Local transport
 
-Envelopes cross the Python-to-Go boundary over a Unix-domain socket carrying newline-delimited JSON, one request and one reply at a time per connection. Local gRPC was measured against it and rejected: at the universe size this system runs it was no faster, worse at p99, and cost 37 modules of transitive dependency. ADR 0014 records the measurements and the constraints the choice imposes — notably that a socket on a macOS bind mount cannot be reached from inside the container, that a reply must be checked against the bar it answers, and that a connection whose exchange did not complete must be abandoned rather than reused.
+Envelopes cross the Python-to-Go boundary over a Unix-domain socket carrying newline-delimited JSON, one request and one reply at a time per connection. Local gRPC was measured against it and rejected: at the universe size this system runs it was no faster, worse at p99, and cost 37 modules of transitive dependency. ADR 0014 records the measurements and the constraints the choice imposes — notably that a socket on a macOS bind mount cannot be reached from inside the container, that a reply must be checked against the input it answers, and that a connection whose exchange did not complete must be abandoned rather than reused.
 
 The socket is `0600` inside a `0700` directory owned by the engine effective UID (ADR 0014, access amendment). The adapter shares that dedicated numeric UID and kernel identity mapping. The private directory protects the bind-to-chmod interval; deployment must keep its ancestors stable and exclude unrelated workloads from that identity. This boundary does not elect or fence the single active executor.
 

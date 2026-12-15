@@ -56,14 +56,18 @@ def _weekdays_back(asof):
         day -= dt.timedelta(days=1)
 
 
-def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, settle=SETTLE):
+def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, settle=SETTLE, retracted=()):
     """Records the grouped bars of the last ``sessions`` sessions on or before
-    ``asof``, skipping any day already on disk. Returns counts."""
+    ``asof``, skipping any day already on disk. A ``retracted`` day (one the
+    exchange cancelled, encode.load_retractions) is no session: it is neither
+    fetched nor counted. Returns counts."""
     max_weekdays = max_weekdays if max_weekdays is not None else int(sessions * 1.5) + 10
     have = fetched = 0
     for n, day in enumerate(_weekdays_back(asof)):
         if have == sessions:
             break
+        if day in retracted:
+            continue
         if n >= max_weekdays:
             raise MissingData("found {} of {} sessions in {} weekdays up to {}".format(have, sessions, max_weekdays, asof))
         path = _path(directory, day)

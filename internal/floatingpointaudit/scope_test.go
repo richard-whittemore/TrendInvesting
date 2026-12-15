@@ -23,7 +23,7 @@ func TestSourceScope(t *testing.T) {
 		{"cmd_dot_test", "cmd/fixture.test", "shape.go", "main"},
 		{"cmd_test", "cmd/fixture", "shape_test.go", "main"},
 		{"transport", "transport", "shape.go", "transport"},
-		{"spike", "transport/spike", "shape.go", "spike"},
+		{"nested", "transport/nested", "shape.go", "nested"},
 	}
 	shapes := []struct {
 		name, body string

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -33,19 +35,29 @@ func TestRankAnswersEachSnapshotInOrder(t *testing.T) {
 }
 
 func TestRankRefusesWhatTheRunWouldRefuse(t *testing.T) {
+	raw, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trailing := filepath.Join(t.TempDir(), "trailing.json")
+	if err := os.WriteFile(trailing, append(raw, '}'), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct {
 		args []string
 		in   string
 		want string
 	}{
-		"no configuration":      {nil, "", "-config"},
-		"missing configuration": {[]string{"-config", "testdata/none.json"}, "", "no such file"},
-		"not JSON":              {[]string{"-config", config}, "{", "line 1"},
-		"unknown field":         {[]string{"-config", config}, `{"universe":{},"next":"2026-12-01"}` + "\n", "unknown field"},
-		"an invalid snapshot":   {[]string{"-config", config}, `{"universe":{},"next_session":"2026-12-01"}` + "\n", "invalid universe snapshot"},
-		"another source":        {[]string{"-config", config}, strings.Replace(universeLine("2026-11-30", "2026-12-01"), `"massive"`, `"other"`, 1), "this run reads"},
-		"a bad flag":            {[]string{"-nope"}, "", "flag provided but not defined"},
-		"a bars configuration":  {[]string{"-config", "testdata/momentum-bars.json"}, universeLine("2026-11-30", "2026-12-01"), "reads bars"},
+		"no configuration":                {nil, "", "-config"},
+		"missing configuration":           {[]string{"-config", "testdata/none.json"}, "", "no such file"},
+		"not JSON":                        {[]string{"-config", config}, "{", "line 1"},
+		"unknown field":                   {[]string{"-config", config}, `{"universe":{},"next":"2026-12-01"}` + "\n", "unknown field"},
+		"a brace after a line":            {[]string{"-config", config}, universeLine("2026-11-30", "2026-12-01") + "}\n", "line 1"},
+		"a brace after the configuration": {[]string{"-config", trailing}, "", "trailing.json"},
+		"an invalid snapshot":             {[]string{"-config", config}, `{"universe":{},"next_session":"2026-12-01"}` + "\n", "invalid universe snapshot"},
+		"another source":                  {[]string{"-config", config}, strings.Replace(universeLine("2026-11-30", "2026-12-01"), `"massive"`, `"other"`, 1), "this run reads"},
+		"a bad flag":                      {[]string{"-nope"}, "", "flag provided but not defined"},
+		"a bars configuration":            {[]string{"-config", "testdata/momentum-bars.json"}, universeLine("2026-11-30", "2026-12-01"), "reads bars"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out, errs bytes.Buffer

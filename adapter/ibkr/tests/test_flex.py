@@ -33,6 +33,7 @@ from cli import main
 from engine_double import LoggedEngine, final_hash, run_approval
 from fake_tws import ACCOUNT
 from test_delivery import commit
+from thread_guard import fail_on_thread_exceptions
 
 FLEX = tests_dir / "testdata" / "flex"
 TESTDATA = tests_dir / "testdata"
@@ -178,6 +179,9 @@ class ParseTests(unittest.TestCase):
 
 
 class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        fail_on_thread_exceptions(self)
+
     def test_send_request_then_get_statement_at_version_3(self):
         service = FakeFlex()
         self.assertEqual(flex.fetch_statement(TOKEN, QUERY, get=service, sleep=lambda s: None),

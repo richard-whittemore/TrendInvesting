@@ -20,8 +20,8 @@ import (
 // a retirement for a venue's cancel or refusal (ADR 0022).
 const OrderRetiredEventType = "execution.order.retired"
 
-// OrderRetiredSchemaVersion is the current schema version of
-// OrderRetiredPayload.
+// OrderRetiredSchemaVersion is the newest whole-share schema version of
+// OrderRetiredPayload; OrderRetiredFractionalVersion is the newest of all.
 const OrderRetiredSchemaVersion uint32 = 1
 
 // The closed set of reasons an order is retired, and who retires it.
@@ -115,7 +115,9 @@ func (p OrderRetiredPayload) Validate() error {
 const OrderRetiredFractionalVersion uint32 = 2
 
 // OrderRetiredVersions preserves legacy retirement inputs (ADR 0015).
-func OrderRetiredVersions() []uint32 { return []uint32{1, 2} }
+func OrderRetiredVersions() []uint32 {
+	return []uint32{OrderRetiredSchemaVersion, OrderRetiredFractionalVersion}
+}
 
 // SchemaVersion states the release quantity units (ADR 0015).
 func (p OrderRetiredPayload) SchemaVersion() uint32 {
@@ -127,10 +129,10 @@ func (p OrderRetiredPayload) SchemaVersion() uint32 {
 
 // ValidateSchema refuses quantity-unit mismatches (ADR 0015).
 func (p OrderRetiredPayload) ValidateSchema(v uint32) error {
-	if v < 1 || v > 2 {
+	if v < OrderRetiredSchemaVersion || v > OrderRetiredFractionalVersion {
 		return fmt.Errorf("unsupported retirement version %d", v)
 	}
-	if err := quantitySchema(p.QuantityScale, v, 2); err != nil {
+	if err := quantitySchema(p.QuantityScale, v, OrderRetiredFractionalVersion); err != nil {
 		return err
 	}
 	return p.Validate()

@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -31,8 +32,10 @@ from types import SimpleNamespace
 
 from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
+from thread_guard import fail_on_thread_exceptions
 from connection import AccountNotManaged
-from engine_client import EngineRejected
+import engine_client
+from engine_client import EngineClient, EngineRejected, InputTooLarge
 from relay import EngineUnavailable
 from incomplete_read import read_episode
 from loop import (UNCHECKED, OUTBOX_SUFFIX, RECONCILE_CUTOFFS, AdapterLoop, Outbox, OutboxInvalid, ReconcileIncomplete, ReconcileMismatch,
@@ -42,7 +45,7 @@ from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInpu
 import loop as loop_module
 import relay as relay_module
 from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
-from orders import NEW_YORK, ExecutionReport
+from orders import NEW_YORK, ExecutionReport, OrderStatusReport
 
 TESTDATA = tests_dir / "testdata"
 SESSION = date(2026, 10, 16)
@@ -267,6 +270,7 @@ class PositionsWithheld(FakeTWS):
 
 class LoopTests(unittest.TestCase):
     def setUp(self):
+        fail_on_thread_exceptions(self)
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.pending = str(Path(self.dir.name) / "pending.json")
@@ -1677,6 +1681,41 @@ class LoopTests(unittest.TestCase):
             loop.step()
         self.assertEqual(PendingInput(self.pending).load()["id"], "session:1")
 
+    def test_an_input_too_large_to_send_stops_the_adapter_without_a_retry_and_keeps_the_input(self):
+        # Nothing reached the engine, so nothing is decided: the input stays
+        # awaiting its reply and in the outbox, and every start stops at it
+        # again (ADR 0027 section 4; fail closed, AGENTS.md).
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        path = os.path.join(os.path.dirname(self.pending), "e.sock")
+        listener.bind(path)
+        listener.listen(4)
+        connected = []
+
+        def connect():
+            connected.append(EngineClient(path, timeout=2))
+            return connected[-1]
+        for attempt in ("first", "restart"):
+            with self.subTest(attempt=attempt), mock.patch.object(engine_client, "MAX_FRAME_BYTES", 64):
+                connected.clear()
+                fake = self.gateway()
+                loop = self.loop(fake, engine=connect)
+
+                def drive(loop=loop, attempt=attempt):
+                    loop.start()
+                    if attempt == "first":
+                        self.session_closed(loop)
+                    loop.step()
+                with self.assertRaises(InputTooLarge):
+                    drive()
+                self.assertEqual(len(connected), 1, "the same frame is never built again on a new connection")
+                loop.close()
+                self.assertEqual(PendingInput(self.pending).load()["id"], "session:1")
+                self.assertIn("session:1", [e["id"] for e in Outbox(self.pending + OUTBOX_SUFFIX).load()])
+                self.assertEqual(fake.placed, [])
+                with listener.accept()[0] as engine_side:
+                    self.assertEqual(engine_side.recv(1), b"", "nothing was sent to the engine")
+
     def test_an_open_order_or_trade_at_ibkr_the_journal_does_not_know_stops_before_anything_is_sent(self):
         manual = (0, contract(), order(order_ref="", client_id=0, perm_id=4242, order_type="LMT", lmt_price=1.0),
                   SimpleNamespace(status="Submitted"))
@@ -1762,6 +1801,35 @@ class LoopTests(unittest.TestCase):
         self.assertFalse(loop.conn.needs_reconciliation)
         self.assertEqual([e["type"] for e in third.inputs()], ["operator.run.approved"])
         self.assertEqual(len(self.fake.placed), 1)
+
+    def test_a_fresh_run_never_sends_under_an_order_id_an_earlier_run_journalled(self):
+        # IBKR's API order IDs restart low: after a restart IBKR may offer
+        # the earlier run's order ID again as its next valid ID. The fresh
+        # run's floor is above every order ID journalled for its client in
+        # the runs read at start (docs/manual/paper-trading.md).
+        self.filled_under_the_first_run()
+        first_id = self.fake.placed[0][0]
+        self.fake.next_order_id = 1
+        second = self.fresh_run("engine.log", "run-2.log")
+        own = released_order()
+        own["payload"]["client_order_id"] = "tw-paper-2"
+        second.decisions["session:2"] = [own]
+        loop = self.loop(engine=second, engine_log=second.path)
+        loop.start()
+        self.assertEqual(loop.conn.next_order_id, 1)
+        self.assertEqual(loop.conn.order_id_floor, first_id + 1)
+        loop.submit("market.session.closed", 1, {"period_end": SESSION_CLOSED, "instrument_ids": ["SPY"]},
+                    SESSION_CLOSED, input_id="session:2")
+        self.settle(loop)
+        self.assertEqual([p[0] for p in self.fake.placed], [first_id, first_id + 1])
+        # An order ID IBKR reports for this client after the connect, of an
+        # order no run read at start journalled, raises the floor at once.
+        loop.reports.on_record(OrderStatusReport(
+            client_id=loop.config.client_id, broker_order_id=40, perm_id=None, client_order_id="tw-elsewhere", ibkr_status=None,
+            lifecycle=None, filled=Decimal("0"), remaining=Decimal("3"), avg_fill_price=None,
+            last_fill_price=None, ibkr_code=None, reason=None))
+        self.assertEqual(loop.conn.order_id_floor, 41)
+        loop.close()
 
     def test_the_adapter_reads_nothing_and_records_nothing_until_the_engine_is_listening(self):
         # The engine records a fresh run's Run approval before it opens its

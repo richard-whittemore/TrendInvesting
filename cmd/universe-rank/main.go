@@ -12,7 +12,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -51,7 +50,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return err
 	}
 	var cfg event.TargetWeightConfigurationPayload
-	if err := strictDecode(raw, &cfg); err != nil {
+	if err := event.DecodeStrict(raw, &cfg); err != nil {
 		return fmt.Errorf("%s: %w", *configPath, err)
 	}
 	scanner := bufio.NewScanner(stdin)
@@ -59,7 +58,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	out := json.NewEncoder(stdout)
 	for line := 1; scanner.Scan(); line++ {
 		var req request
-		if err := strictDecode(scanner.Bytes(), &req); err != nil {
+		if err := event.DecodeStrict(scanner.Bytes(), &req); err != nil {
 			return fmt.Errorf("line %d: %w", line, err)
 		}
 		answer, err := targetweight.MomentumHistoryRequest(cfg, req.Universe, req.NextSession)
@@ -71,12 +70,4 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		}
 	}
 	return scanner.Err()
-}
-
-// strictDecode decodes raw into v, refusing an unknown field: a misspelt key
-// would otherwise decode as a zero value.
-func strictDecode(raw []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	return dec.Decode(v)
 }

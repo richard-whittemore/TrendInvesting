@@ -32,6 +32,12 @@ const EngineStateSchemaVersion uint32 = 1
 // absence.
 const EngineStateScopedVersion uint32 = 2
 
+// EngineStateNormal means neither Degraded nor Halted is in force. No
+// engine-state record carries it: a record is written only when the state
+// moves to Degraded or Halted, and leaving either is never automatic (ADR
+// 0019, amended 2026-09-24).
+const EngineStateNormal = "normal"
+
 // EngineStateHalted means the run must stop rather than continue past the
 // violation named in Reason; a halted record names no scope, since it covers
 // the whole engine.

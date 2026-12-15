@@ -359,3 +359,44 @@ func TestDashboardShowsAnEndedSell(t *testing.T) {
 		}
 	}
 }
+
+// TestDashboardDropsAnEndedSellOnceTheNextRebalanceDecides: the sell-ended
+// card says the next month-end decides afresh from IBKR's holdings, so once
+// the account's next decided rebalance is recorded the card is no longer
+// listed (docs/manual/alerts-and-dashboard.md, the sell-ended row).
+func TestDashboardDropsAnEndedSellOnceTheNextRebalanceDecides(t *testing.T) {
+	entries := iraEntries(t, "trad-ira")
+	var released event.OrderReleasedPayload
+	if err := json.Unmarshal(entries[3].Envelope.Payload, &released); err != nil {
+		t.Fatal(err)
+	}
+	var decided event.TargetsDecidedPayload
+	if err := json.Unmarshal(entries[2].Envelope.Payload, &decided); err != nil {
+		t.Fatal(err)
+	}
+	at := sessions.Add(30 * time.Hour)
+	cancel := event.LimitOrderLifecyclePayload{AccountID: released.AccountID, ClientOrderID: released.ClientOrderID, OrderID: "7", InstrumentID: released.InstrumentID,
+		Side: released.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: released.Quantity, LimitPrice: released.LimitPrice, OccurredAt: at}
+	later := sessions.Add(48 * time.Hour)
+	decided.Outcome, decided.WithheldReason, decided.Detail = event.TargetsOutcomeDecided, "", ""
+	decided.DecisionTime, decided.SessionPeriodEnd = later, later
+	decided.Targets = []event.TargetWeight{{InstrumentID: "AAA", Weight: 0.49, Shares: []event.SleeveShare{{Sleeve: event.SleeveMomentum, Weight: 0.49}}}}
+	entries = append(entries,
+		journal.Entry{Kind: journal.KindInput, Envelope: iraEnvelope(t, 6, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "cancel", at, cancel)},
+		journal.Entry{Kind: journal.KindDecision, Envelope: iraEnvelope(t, 7, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, "targets:next", later, decided)})
+	var buf bytes.Buffer
+	if err := journal.Write(&buf, journal.NewHeader("h", "v", sessions.Add(-time.Hour), at), entries); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "ira.journal")
+	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newHandlerFor([]string{path}, nil)
+	for _, url := range []string{"/", "/api/summary.json"} {
+		rec := get(h, http.MethodGet, url)
+		if body := rec.Body.String(); rec.Code != http.StatusOK || strings.Contains(body, "sell of AAA ended") {
+			t.Errorf("%s: status %d, want no ended-sell card once the next rebalance decided: %s", url, rec.Code, body)
+		}
+	}
+}

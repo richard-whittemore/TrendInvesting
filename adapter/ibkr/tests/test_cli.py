@@ -5,6 +5,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,12 +23,14 @@ for p in (str(tests_dir), str(adapter_dir)):
 from cli import _parser, main
 from connection import REQUEST_ID_BASE
 from config import AdapterConfig
+from engine_client import EngineClient
 from engine_double import LoggedEngine, run_approval
 from fake_tws import ACCOUNT, FakeTWS
 import ibapi_pin
 from test_ibapi_pin import PINS, SHA, record
 from test_engine_config import BOOST as BOOST_ENGINE_CONFIG, BOOST_HASH as BOOST_ENGINE_HASH
 from test_loop import SUMMARY
+from thread_guard import fail_on_thread_exceptions
 
 CONFIG = dict(host="127.0.0.1", port=4002, client_id=11, mode="paper", paper_sending_enabled=True,
               connect_timeout=0.05, request_timeout=0.05, heartbeat_interval=30.0, heartbeat_timeout=10.0,
@@ -54,6 +57,7 @@ class Steps:
 
 class CommandTests(unittest.TestCase):
     def setUp(self):
+        fail_on_thread_exceptions(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
@@ -425,6 +429,28 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(self.run_main(self.argv()), 1)
         self.assertIn("stopped", self.err.getvalue())
         self.assertIn("total-cash", self.err.getvalue())
+
+    def test_an_input_too_large_to_send_exits_one_and_names_the_limit(self):
+        # The words the owner's manual lists (docs/manual/ibkr-adapter.md),
+        # from the engine's real client, given an input past the limit.
+        from datetime import date
+        from test_delivery import session_envelopes, write_stream
+        from engine_double import STRATEGY_VERSION
+        streams, day = self.dir / "streams", date(2027, 1, 14)
+        write_stream(streams / "run-1", day, session_envelopes(
+            [day], run="run-1", configuration_hash=BOOST_ENGINE_HASH, strategy_version=STRATEGY_VERSION))
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        path = str(self.dir / "engine.sock")
+        listener.bind(path)
+        listener.listen(1)
+        client = EngineClient(path, timeout=2)
+        self.addCleanup(client.close)
+        oversized = mock.Mock(decide=lambda envelope: client.decide(dict(envelope, pad="x" * (1 << 20))))
+        self.engine = lambda: oversized  # what the relay's connect returns
+        self.assertEqual(self.run_main(self.argv("--streams", str(streams)), steps=10), 1)
+        self.assertIn("InputTooLarge", self.err.getvalue())
+        self.assertIn("above the 1048576-byte frame limit", self.err.getvalue())
 
     def test_a_stop_inside_the_nightly_window_waits_and_one_outside_it_does_not(self):
         # The wait is recorded, not slept. The command tests run on MIDDAY
