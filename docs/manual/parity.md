@@ -174,10 +174,13 @@ apply ADR 0026 point 2 (ADR 0026, amendment of 2026-10-18). What should
 happen when a sell can never complete, as in the held-out IRA run, is an
 owner decision still open.
 
-**Fractional shares (D7-F) are out of the parity scope**: they are not
-built, the owner chose whole shares for the IRAs on 2026-10-16, and on
-2026-10-18 dropped D7-F from what parity must show (ADR 0026, amendment
-of 2026-10-18).
+**Fractional shares (D7-F) were out of the scope of these runs.** They
+were not built then: the owner chose whole shares for the IRAs on
+2026-10-16, and on 2026-10-18 dropped D7-F from what parity must show (ADR
+0026, amendment of 2026-10-18). D7-F has been built since (ADR 0026,
+amendment of 2026-10-30), and it is what the Traditional IRA runs (amendment
+of 2026-11-29); no parity run covers it. See "What no parity run covers"
+below.
 
 **A stock delisted or acquired at the rebalance.** The backtest's
 universe still ranks such a stock from the session before, so the IRA
@@ -375,9 +378,12 @@ and Nasdaq, not Morningstar, so which stocks lack a label differs live;
 dry-run and paper trading measure that.
 
 **The later comparisons, 2026-10-18 and 2026-10-19.** The glide path (six
-runs), the minimum lot D7-L (two runs), the IRA buy delay and buy scaling
-(two runs, the final one named IRA_PARITY_R5 and its held-out twin) all
-pass every check. They are recorded in `docs/research/parity-2026-10.md`
+runs) and the minimum lot D7-L (two runs) pass every check. The IRA buy
+delay and buy scaling took five pairs of runs (IRA_PARITY and
+OOS_IRA_PARITY, then R2 to R5 of each): the first four pairs failed one or
+more checks (`ira-orders`, `ira-sequence` or `differences`) and are kept as
+recorded; only IRA_PARITY_R5 and OOS_IRA_PARITY_R5, run after the owner's
+decisions of 2026-10-18, pass every check. They are recorded in `docs/research/parity-2026-10.md`
 ("Remaining scope: result" for the glide path and D7-L; "Comparison,
 round-4 tool" for the IRA planner, buy delay and buy scaling). The held-out
 IRA pass is the fifth reading of that window, as the note says, and the
