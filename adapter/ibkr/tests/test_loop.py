@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -32,7 +33,8 @@ from types import SimpleNamespace
 from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
 from connection import AccountNotManaged
-from engine_client import EngineRejected
+import engine_client
+from engine_client import EngineClient, EngineRejected, InputTooLarge
 from relay import EngineUnavailable
 from incomplete_read import read_episode
 from loop import (UNCHECKED, OUTBOX_SUFFIX, RECONCILE_CUTOFFS, AdapterLoop, Outbox, OutboxInvalid, ReconcileIncomplete, ReconcileMismatch,
@@ -1676,6 +1678,41 @@ class LoopTests(unittest.TestCase):
         with self.assertRaises(EngineRejected):
             loop.step()
         self.assertEqual(PendingInput(self.pending).load()["id"], "session:1")
+
+    def test_an_input_too_large_to_send_stops_the_adapter_without_a_retry_and_keeps_the_input(self):
+        # Nothing reached the engine, so nothing is decided: the input stays
+        # awaiting its reply and in the outbox, and every start stops at it
+        # again (ADR 0027 section 4; fail closed, AGENTS.md).
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        path = os.path.join(os.path.dirname(self.pending), "e.sock")
+        listener.bind(path)
+        listener.listen(4)
+        connected = []
+
+        def connect():
+            connected.append(EngineClient(path, timeout=2))
+            return connected[-1]
+        for attempt in ("first", "restart"):
+            with self.subTest(attempt=attempt), mock.patch.object(engine_client, "MAX_FRAME_BYTES", 64):
+                connected.clear()
+                fake = self.gateway()
+                loop = self.loop(fake, engine=connect)
+
+                def drive(loop=loop, attempt=attempt):
+                    loop.start()
+                    if attempt == "first":
+                        self.session_closed(loop)
+                    loop.step()
+                with self.assertRaises(InputTooLarge):
+                    drive()
+                self.assertEqual(len(connected), 1, "the same frame is never built again on a new connection")
+                loop.close()
+                self.assertEqual(PendingInput(self.pending).load()["id"], "session:1")
+                self.assertIn("session:1", [e["id"] for e in Outbox(self.pending + OUTBOX_SUFFIX).load()])
+                self.assertEqual(fake.placed, [])
+                with listener.accept()[0] as engine_side:
+                    self.assertEqual(engine_side.recv(1), b"", "nothing was sent to the engine")
 
     def test_an_open_order_or_trade_at_ibkr_the_journal_does_not_know_stops_before_anything_is_sent(self):
         manual = (0, contract(), order(order_ref="", client_id=0, perm_id=4242, order_type="LMT", lmt_price=1.0),
