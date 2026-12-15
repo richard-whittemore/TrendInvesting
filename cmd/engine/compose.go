@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -154,11 +153,10 @@ func composeTurtle(path, build string, asOf time.Time) (composition, error) {
 }
 
 func composeTargetWeight(path string, raw []byte, build string, asOf time.Time) (composition, error) {
-	cfg, err := decodeTargetWeight(path, raw)
+	cfg, err := targetweight.LoadConfiguration(raw)
 	if err != nil {
-		return composition{}, err
+		return composition{}, fmt.Errorf("engine: %s: %w", path, err)
 	}
-	cfg.DefaultCashBuffer()
 	return composeTargetWeightConfiguration(path, cfg, build, asOf)
 }
 
@@ -176,10 +174,8 @@ func composeRecordedTargetWeight(path string, payload []byte, build string, asOf
 // decodeTargetWeight decodes a target-weight configuration strictly: a
 // field this build does not know is refused, never ignored.
 func decodeTargetWeight(path string, raw []byte) (event.TargetWeightConfigurationPayload, error) {
-	var cfg event.TargetWeightConfigurationPayload
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
+	cfg, err := targetweight.DecodeConfiguration(raw)
+	if err != nil {
 		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("engine: decode the target-weight configuration in %s: %w", path, err)
 	}
 	return cfg, nil

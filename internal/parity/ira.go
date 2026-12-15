@@ -158,6 +158,17 @@ type Order struct {
 	// quantity, to count them from.
 	FilledQuantity float64
 	FillsKnown     bool
+	// SubmittedPrice is the stock's last price QuantConnect recorded when the
+	// order was placed; 0 when the listing gave none.
+	SubmittedPrice float64
+}
+
+// ended reports whether QuantConnect cancelled or refused the order.
+func (o Order) ended() bool { return o.Status == OrderCanceled || o.Status == OrderInvalid }
+
+// neverFilled reports whether the order's events show it filled nothing.
+func (o Order) neverFilled() bool {
+	return o.FillsKnown && o.FilledQuantity == 0 && o.LastFillTime == ""
 }
 
 // The phases of an IRAORD1 tag: the rebalance's sells, its buys, and the
@@ -347,8 +358,7 @@ func (r *iraRun) outside(o Order, months []IRAMonth) {
 		if strings.HasPrefix(o.Tag, p) {
 			// A carrier is skipped only when it is shown never to have filled:
 			// cancelled or refused, with events that fill nothing.
-			ended := o.Status == OrderCanceled || o.Status == OrderInvalid
-			if (ended || r.endCarrier(o)) && o.FillsKnown && o.FilledQuantity == 0 && o.LastFillTime == "" {
+			if (o.ended() || r.endCarrier(o)) && o.neverFilled() {
 				return
 			}
 			why = "an export carrier not shown never to have filled"
@@ -1522,7 +1532,10 @@ type orderPayload struct {
 	Time         string  `json:"time"`
 	LastFillTime *string `json:"lastFillTime"`
 	Tag          string  `json:"tag"`
-	Events       []struct {
+	Submission   struct {
+		LastPrice float64 `json:"lastPrice"`
+	} `json:"orderSubmissionData"`
+	Events []struct {
 		Time         *float64 `json:"time"`
 		Status       string   `json:"status"`
 		FillQuantity *float64 `json:"fillQuantity"`
@@ -1550,7 +1563,7 @@ func DecodeOrders(raw []byte) ([]Order, error) {
 	out := make([]Order, len(ps))
 	for i, p := range ps {
 		out[i] = Order{ID: p.ID, Ticker: p.Symbol.Value, SecurityID: p.Symbol.ID, Quantity: p.Quantity, Status: p.Status,
-			Time: p.Time, Tag: p.Tag, FillsKnown: len(p.Events) > 0}
+			Time: p.Time, Tag: p.Tag, FillsKnown: len(p.Events) > 0, SubmittedPrice: p.Submission.LastPrice}
 		if p.LastFillTime != nil {
 			out[i].LastFillTime = *p.LastFillTime
 		}

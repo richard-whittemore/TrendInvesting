@@ -194,21 +194,15 @@ func newMomentum(strategyVersion string, cfg event.TargetWeightConfigurationPayl
 	if _, err := glide.AgeMonths(cfg.Glide.Birth, opts.DecideFrom); err != nil {
 		return nil, fmt.Errorf("targetweight: %w", err)
 	}
-	gate, err := risklimit.NewIRAGate(cfg.AccountID, cfg.Limits, cfg.Mode, cfg.Execution.MaxFeesPerOrder, time.Duration(cfg.Execution.MaxSnapshotAge)*time.Minute)
+	gate, err := NewGate(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("targetweight: %w", err)
-	}
-	if err := gate.SetQuantityScale(cfg.Execution.QuantityScale()); err != nil {
-		return nil, err
 	}
 	if cfg.Execution.ShareQuantity == event.ShareQuantityFractional {
 		slack := cfg.Execution.RoundingSlack()
 		// Own the optional value: a caller cannot mutate a frozen run's
 		// cash rule after its configuration hash is derived (ADR 0016).
 		cfg.Execution.RoundingSlackPerOrder = &slack
-		if err := gate.SetRoundingSlackPerOrder(slack); err != nil {
-			return nil, err
-		}
 	}
 	if cfg.Execution.CashBufferFraction != nil {
 		// Freeze the configured reserve before deriving identity (ADR 0016).
