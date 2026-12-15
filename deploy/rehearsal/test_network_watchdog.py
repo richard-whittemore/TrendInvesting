@@ -206,6 +206,8 @@ class NetworkWatchdogTests(unittest.TestCase):
                     dict(unknown=-1), dict(unknown="x"),
                     dict(since="x"), dict(since=float("nan")), dict(since=-1), dict(last_restart=True),
                     dict(last_restart=float("inf")), dict(backoff=1, last_restart=None),
+                    dict(since=10**12), dict(since=10**400), dict(backoff=1, last_restart=10**12),
+                    dict(backoff=1, last_restart=10**400),
                     dict(restarted=1, since=None), dict(down=1, since=None), dict(interface=7), dict(message=None)):
             with self.subTest(bad=bad):
                 self.host = Host()
@@ -330,7 +332,8 @@ class NetworkWatchdogTests(unittest.TestCase):
 
     def test_a_state_with_no_usable_up_time_keeps_its_waits_and_starts_the_hour_again(self):
         missing = object()
-        for value in (missing, None, "x", True, -1, 0, float("nan"), float("-inf"), float("inf"), 10**12, [], {}):
+        for value in (missing, None, "x", True, -1, 0, float("nan"), float("-inf"), float("inf"), Host().clock + 61,
+                      10**12, 10**400, [], {}):
             with self.subTest(value="missing" if value is missing else value):
                 self.host = Host()
                 state = dict(load().FRESH, interface="net7", backoff=5, last_restart=self.host.clock - 3600)
@@ -343,6 +346,16 @@ class NetworkWatchdogTests(unittest.TestCase):
                     self.assertEqual(self.saved()["backoff"], 5)
                 self.fire()
                 self.assertEqual(self.saved()["backoff"], 0)
+
+    def test_a_time_later_than_the_clock_is_not_used_and_one_equal_to_it_is(self):
+        fresh, now = dict(load().FRESH), 10000.0
+        for key in ("up_since", "since", "last_restart"):
+            with self.subTest(key=key):
+                kept = dict(fresh, **{key: now})
+                self.state.write_text(json.dumps(kept))
+                self.assertEqual(load().load(self.state, now), kept)
+                self.state.write_text(json.dumps(dict(kept, **{key: now + 0.001})))
+                self.assertNotEqual(load().load(self.state, now)[key], now + 0.001)
 
     def test_a_network_that_returns_soon_after_the_restart_pages_in_that_run(self):
         self.fire()

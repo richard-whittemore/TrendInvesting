@@ -13,7 +13,6 @@ row. Offline with no route, a run exits 0: no page could leave.
 """
 import argparse
 import json
-import math
 import os
 from pathlib import Path
 import subprocess
@@ -122,13 +121,17 @@ def read(run, remembered):
     return name, addressed and setup != "failed", routed
 
 
-def well_formed(state):
-    """Whether a saved state has FRESH's keys, each with a value a run can use."""
+def well_formed(state, now):
+    """Whether a saved state has FRESH's keys, each with a value a run can use at `now`.
+
+    No saved time is later than the boot-time clock: a wait counted from such a
+    time would never end.
+    """
     def count(value):
         return type(value) is int and value >= 0
 
     def moment(value):
-        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+        return type(value) in (int, float) and 0 <= value <= now
     return (isinstance(state, dict) and set(state) == set(FRESH)
             and (state["interface"] is None or isinstance(state["interface"], str))
             and isinstance(state["message"], str)
@@ -143,13 +146,10 @@ def well_formed(state):
 def load(path, now):
     try:
         state = json.loads(path.read_text())
-        up = state.get("up_since") if isinstance(state, dict) else None
-        if isinstance(state, dict) and (not well_formed(state)
-                                        or type(up) in (int, float) and up > now):
-            # With no usable up time (none, malformed, or later than the boot-time
-            # clock) the settled hour starts again; the backoff is kept.
+        if isinstance(state, dict) and not well_formed(state, now):
+            # With no usable up time the settled hour starts again; the backoff is kept.
             state["up_since"] = None
-        if not well_formed(state):
+        if not well_formed(state, now):
             raise ValueError
         return state
     except FileNotFoundError:
