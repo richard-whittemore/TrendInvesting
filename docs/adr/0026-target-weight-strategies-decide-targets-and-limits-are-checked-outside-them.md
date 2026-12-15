@@ -2225,6 +2225,12 @@ It cost nothing that day, but an adapter outage through a morning can cost
 a session. The open stands in for "the account may have traded since the
 close", and the adapter can check that directly.
 
+**What "reading" means here.** The adapter's full account reading behind a
+delivery: the account snapshot and the broker snapshot. It is not the
+`account.margin.reading` of the note of 2026-12-15 above. That record is not
+a snapshot for condition 3, and it neither meets nor fails any condition
+here.
+
 **The rule.** For every account, a reading taken after the next
 session's open still stands for the close when **all** of these hold. They
 are judged at the reading, and each one fails toward withholding:
