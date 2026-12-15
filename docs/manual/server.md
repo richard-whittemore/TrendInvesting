@@ -972,8 +972,10 @@ no route it is the only Ethernet interface that `systemd-networkd` manages.
   watchdog never reboots the machine and touches no Gateway, engine or
   adapter.
 - **If that does not help** it tries again after 5, 10, 20 and 40 minutes,
-  then once an hour. The waits start over only after an hour with the network
-  up, so an interface that comes and goes is not restarted in a loop.
+  then once an hour. The waits start over only after an unbroken hour with the
+  network up, so an interface that comes and goes is not restarted in a loop.
+  A reading that is down, unknown or without a default route starts that hour
+  again.
 - **Unknown** means a command did not answer, or more than one interface
   could be the primary one. It is logged, and nothing is done. While a
   page is being repeated (below), it keeps the page open and uses up no

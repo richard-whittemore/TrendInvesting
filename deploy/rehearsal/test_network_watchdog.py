@@ -271,6 +271,79 @@ class NetworkWatchdogTests(unittest.TestCase):
             self.fire()
         self.assertEqual(self.host.restarts, 3, "five minutes after the restart, not ten")
 
+    def come_back(self):
+        self.host.setup, self.host.address, self.host.route = "configured", True, True
+
+    def saved(self):
+        return json.loads(self.state.read_text())
+
+    def test_one_up_reading_after_an_hour_down_does_not_start_the_waits_over(self):
+        self.fire()
+        self.host.lose()
+        self.host.heals = False
+        while self.host.restarts < 5:
+            self.fire()
+        last = self.host.clock - 60
+        for _ in range(58):
+            self.fire()
+        self.assertEqual(self.host.restarts, 5)
+        self.come_back()
+        self.fire(minutes=2)
+        self.assertEqual(self.host.clock - last, 61 * 60)
+        self.host.lose()
+        self.fire()
+        self.fire()
+        self.assertEqual(self.host.restarts, 6)
+        for _ in range(58):
+            self.fire()
+        self.assertEqual(self.host.restarts, 6, "the next wait is an hour, not five minutes")
+
+    def test_only_an_unbroken_hour_of_up_readings_starts_the_waits_over(self):
+        def down():
+            self.host.setup = "failed"
+
+        def no_route():
+            self.host.route = False
+
+        def unknown():
+            self.host.broken = {"addr"}
+        for broken_by in (down, no_route, unknown):
+            with self.subTest(broken_by=broken_by.__name__):
+                self.host = Host()
+                self.state.unlink(missing_ok=True)
+                self.fire()
+                self.host.lose()
+                self.fire()
+                self.fire()
+                self.assertEqual((self.host.restarts, self.saved()["backoff"]), (1, 1))
+                for _ in range(59):
+                    self.fire()
+                broken_by()
+                self.fire()
+                self.come_back()
+                self.host.broken = set()
+                for _ in range(60):
+                    self.fire()
+                    self.assertEqual(self.saved()["backoff"], 1)
+                self.fire()
+                self.assertEqual((self.host.restarts, self.saved()["backoff"]), (1, 0))
+
+    def test_a_state_with_no_usable_up_time_keeps_its_waits_and_starts_the_hour_again(self):
+        missing = object()
+        for value in (missing, None, "x", True, -1, 0, float("nan"), float("-inf"), [], {}):
+            with self.subTest(value="missing" if value is missing else value):
+                self.host = Host()
+                state = dict(load().FRESH, interface="net7", backoff=5, last_restart=self.host.clock - 3600)
+                state.pop("up_since", None)
+                if value is not missing:
+                    state["up_since"] = value
+                self.state.write_text(json.dumps(state))
+                for _ in range(60):
+                    self.fire()
+                    self.assertEqual(self.saved()["backoff"], 5)
+                self.fire()
+                self.assertEqual(self.saved()["backoff"], 0)
+
     def test_a_network_that_returns_soon_after_the_restart_pages_in_that_run(self):
         self.fire()
         self.host.lose()

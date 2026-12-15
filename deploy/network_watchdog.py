@@ -33,7 +33,7 @@ BACK_POLL_SECONDS = 5
 # each channel once per episode, so repeats only fill in a missed channel.
 PAGE_RUNS = 3
 FRESH = dict(interface=None, down=0, since=None, restarted=0, backoff=0, last_restart=None, page_runs=0, message="",
-             unknown=0)
+             unknown=0, up_since=None)
 
 
 class Unknown(Exception):
@@ -135,12 +135,17 @@ def well_formed(state):
             and all(count(state[key]) for key in ("down", "restarted", "backoff", "page_runs", "unknown"))
             and all(state[key] is None or moment(state[key]) for key in ("since", "last_restart"))
             and (state["last_restart"] is not None or not state["backoff"])
-            and (state["since"] is not None or not (state["down"] or state["restarted"])))
+            and (state["since"] is not None or not (state["down"] or state["restarted"]))
+            and (state["up_since"] is None or moment(state["up_since"])
+                 and not state["down"] and state["up_since"] >= (state["last_restart"] or 0)))
 
 
 def load(path, now):
     try:
         state = json.loads(path.read_text())
+        if isinstance(state, dict) and not well_formed(state):
+            # With no usable up time the settled hour starts again; the backoff is kept.
+            state["up_since"] = None
         if not well_formed(state):
             raise ValueError
         return state
@@ -180,11 +185,14 @@ def watch(path, *, run=run_command, now=boot_seconds, sleep=time.sleep, say=prin
             say(state["message"])
             return 1
         return 0
+    if state["unknown"]:
+        # The network was not seen to be up through an unknown reading.
+        state["up_since"] = None
     state.update(interface=name, unknown=0)
     if up:
         return healthy(path, state, routed, now(), say)
 
-    state["down"] += 1
+    state.update(down=state["down"] + 1, up_since=None)
     if state["since"] is None:
         state["since"] = now()
     wait = 0
@@ -234,7 +242,11 @@ def healthy(path, state, routed, now, say):
     if not state["restarted"]:
         state["since"] = None
     state["down"] = 0
-    if state["backoff"] and now - state["last_restart"] >= SETTLED_SECONDS:
+    if not routed:
+        state["up_since"] = None
+    elif state["up_since"] is None:
+        state["up_since"] = now
+    if state["backoff"] and state["up_since"] is not None and now - state["up_since"] >= SETTLED_SECONDS:
         state.update(backoff=0, last_restart=None)
     paging = state["page_runs"] > 0
     if paging:
