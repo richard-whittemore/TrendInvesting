@@ -273,8 +273,13 @@ private credential file (`LoadCredential`), never the whole file:
 | `units/reporter.env` | the reporter (`ti-reporter@<account>.service`) and the failed-unit page (`ti-unit-failed@`) | the channel and heartbeat settings it reads: `TI_NTFY_*`, `TI_PUSHOVER_*`, `TI_PAGERDUTY_*`, `TI_HEARTBEAT_URL`, `TI_HEARTBEAT`, `TI_GITHUB_ISSUES_TOKEN`, `TI_GITHUB_ISSUES_REPO`, `TI_GITHUB_API_*`, and the settings it would also take from the file (`TI_REPORTER_CONFIG`, `TI_ESCALATE_AFTER`, `TI_IBKR_MAINTENANCE_FILE`, `TI_GATEWAY_RESTART_TIME`, `TI_GATEWAY_COLD_RESTART`) |
 
 A line goes into a view unchanged when its key is one of the view's;
-comments, blank lines and every other key are left out, so a line that is
-not `KEY=VALUE` no longer reaches the reporter's check of the file. The
+comments, blank lines and every other key are left out. A line that is not
+`KEY=VALUE` (a space or a colon where the `=` belongs, say) stops no unit,
+but it is reported: the reporter's view keeps every line's number and holds
+the word `malformed` in that line's place, none of your text, so every
+firing fails with "the secrets file's line N is not KEY=VALUE", where N is
+the line in `secrets.env`
+([alerts and dashboard](alerts-and-dashboard.md), "What can go wrong"). The
 reporter removes the values it holds from what it sends, so it can no longer
 recognise another unit's key (the Massive key, the Flex token) by its value:
 those programs never print theirs, and addresses and account numbers are
@@ -286,7 +291,11 @@ lock` removes them with the rest. A unit asserts its view, so while it is
 missing systemd refuses the start, as it does while locked. The engines read
 no secret and are handed none; they still wait for the unlock. A new key a
 program reads must be added to its view in `deploy/secrets.sh`
-(`view_keys`); `deploy/rehearsal/test_unit_secrets.py` fails until it is.
+(`view_keys`). `deploy/rehearsal/test_unit_secrets.py` reads the data job's,
+the Flex reader's and the reporter's code and fails until every setting's
+name written out there (upper case, with an underscore) is either in the
+view or listed in the test as not coming from this file; a name built from
+parts it cannot see.
 
 An existing server's `secrets.env` keeps the layout it was provisioned with, because provisioning never overwrites it, so the owner may tidy it by hand to match `deploy/etc/secrets.env.example`.
 

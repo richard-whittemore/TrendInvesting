@@ -471,8 +471,13 @@ view_keys() {
 # one rename from a temporary file of this command's own; with no unlocked
 # secrets.env, no view is left. A line is kept, unchanged, when the text
 # before its first "=", stripped of blanks, is one of the view's keys:
-# comments, blank lines and every other key are left out. No value is
-# printed.
+# comments, blank lines and every other key are left out. The reporter's
+# view keeps each line's number: a line it is not handed is blank, and a line
+# that is not KEY=VALUE (neither blank nor a comment, with no "=" or no key
+# name before it) is the one word "malformed", none of the owner's text, so
+# the reporter reports that line by its number at every firing and the other
+# programs run as before (docs/manual/alerts-and-dashboard.md, "What can go
+# wrong"). No value is printed.
 refresh_views() {
   local v tmp keys
   if ! test -f "$run/secrets.env"; then
@@ -484,10 +489,11 @@ refresh_views() {
     keys=$(view_keys "$v" | tr '\n' ' ')
     tmp=$(mktemp "$run/units/.$v.env.new.XXXXXX")
     tmps+=("$tmp")
-    awk -v keys="$keys" 'BEGIN { n = split(keys, k, " "); for (i = 1; i <= n; i++) want[k[i]] = 1 }
-      { e = index($0, "="); if (e == 0) next
-        key = substr($0, 1, e - 1); gsub(/^[ \t]+|[ \t]+$/, "", key)
-        if (key in want) print }' "$run/secrets.env" >"$tmp"
+    awk -v keys="$keys" -v view="$v" 'BEGIN { n = split(keys, k, " "); for (i = 1; i <= n; i++) want[k[i]] = 1 }
+      { e = index($0, "="); key = substr($0, 1, e ? e - 1 : 0); gsub(/^[ \t]+|[ \t]+$/, "", key)
+        if (e && (key in want)) { print; next }
+        if (view != "reporter") next
+        if ($0 ~ /^[ \t\r]*(#.*)?$/ || key ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print ""; else print "malformed" }' "$run/secrets.env" >"$tmp"
     chmod 0600 "$tmp"
     mv -f -- "$tmp" "$run/units/$v.env"
   done

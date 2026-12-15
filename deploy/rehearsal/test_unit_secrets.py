@@ -4,6 +4,7 @@ secrets live" and "Who can read what a unit writes"; ADR 0028).
 
 Synthetic values only: no real secret or configuration appears here.
 """
+import ast
 import os
 from pathlib import Path
 import re
@@ -55,13 +56,34 @@ def directives(path):
             if line.strip() and not line.lstrip().startswith("#")]
 
 
-def literal_keys(folder, pattern):
-    keys = set()
-    for path in folder.rglob("*"):
-        if path.is_file() and path.suffix in (".go", ".py") and not path.name.endswith("_test.go") \
-                and "tests" not in path.parts:
-            keys.update(re.findall(pattern, path.read_text()))
-    return keys
+# A setting's name as a whole string: upper case, with an underscore.
+NAME = r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
+
+
+def setting_names(*paths):
+    """Every setting's name written out as a string in the programs' files,
+    tests left out. A name built from parts is not seen."""
+    names = set()
+    for path in paths:
+        for source in sorted(path.rglob("*")) if path.is_dir() else [path]:
+            if source.suffix == ".py" and "tests" not in source.parts:
+                names.update(node.value for node in ast.walk(ast.parse(source.read_text()))
+                             if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                             and re.fullmatch(NAME, node.value))
+            elif source.suffix == ".go" and not source.name.endswith("_test.go"):
+                names.update(re.findall('["`](' + NAME + ')["`]', source.read_text()))
+    return names
+
+
+# The names above that are not read from the secrets file: systemd's own
+# variables, the units' Environment= lines, and the prefix flex.py searches
+# an account file for. A name in neither this table nor the view fails the
+# test until it is put in one of them.
+NOT_SECRETS_FILE = {
+    "data": {"CREDENTIALS_DIRECTORY", "TI_DATA_DIR"},
+    "flex": {"TI_IBKR_FLEX"},
+    "reporter": {"INVOCATION_ID", "MONITOR_INVOCATION_ID", "MONITOR_UNIT"},
+}
 
 
 class UnitFileTests(unittest.TestCase):
@@ -81,6 +103,14 @@ class UnitFileTests(unittest.TestCase):
                     with self.subTest(unit=path.name, directive=d):
                         self.assertFalse(d.startswith(("LoadCredential=", "EnvironmentFile="))
                                          and d.endswith(UNLOCKED + "/secrets.env"))
+
+    def test_no_command_hands_a_transient_unit_the_whole_secrets_file(self):
+        whole = re.compile(r"LoadCredential=\w+:" + re.escape(UNLOCKED) + r"/secrets\.env\b")
+        for path in [ROOT / "README.md", *(ROOT / "docs").rglob("*.md"), *(ROOT / "deploy").rglob("*.sh")]:
+            for n, line in enumerate(path.read_text().splitlines(), 1):
+                if whole.search(line):
+                    with self.subTest(file=str(path.relative_to(ROOT)), line=n):
+                        self.fail("hands the whole secrets file over; use the program's view")
 
     def test_each_unit_loads_and_asserts_only_its_view(self):
         for name, view in VIEW_OF_UNIT.items():
@@ -116,8 +146,11 @@ class ViewTests(unittest.TestCase):
         "data": ["MASSIVE_API_KEY=synthetic-massive"],
         "flex": ["TI_IBKR_FLEX_TOKEN=synthetic-flex", "TI_IBKR_FLEX_QUERY_ID=111",
                  "TI_IBKR_FLEX_TRADES_QUERY_ID=222"],
-        "reporter": ["TI_NTFY_TOPIC=synthetic-topic", "  TI_PUSHOVER_USER_KEY = synthetic-user",
-                     "TI_HEARTBEAT_URL=https://heartbeat.invalid/synthetic", "TI_GITHUB_ISSUES_TOKEN=synthetic-gh"],
+        # The reporter's view keeps each line's number: a line it is not
+        # handed is blank.
+        "reporter": ["", "", "TI_NTFY_TOPIC=synthetic-topic", "  TI_PUSHOVER_USER_KEY = synthetic-user",
+                     "TI_HEARTBEAT_URL=https://heartbeat.invalid/synthetic", "TI_GITHUB_ISSUES_TOKEN=synthetic-gh",
+                     "", "", "", "", "", ""],
     }
 
     command = test_roth.IRAFirstEditTests.command
@@ -163,7 +196,7 @@ commit "$tmp" secrets.env''', str(self.plain), phrases=(self.phrase,)))
         self.ok(self.command('cmd_edit secrets.env', phrases=(self.phrase,)))
         views = self.views()
         self.assertEqual(views["data"], [])
-        self.assertEqual(views["reporter"], self.expected["reporter"] + ["TI_NTFY_SERVER=http://127.0.0.1:2586"])
+        self.assertEqual(views["reporter"], self.expected["reporter"][1:] + ["TI_NTFY_SERVER=http://127.0.0.1:2586"])
         self.ok(self.command("cmd_lock"))
         self.assertEqual(list(self.run.iterdir()), [])
 
@@ -175,6 +208,25 @@ commit "$tmp" secrets.env''', str(self.plain), phrases=(self.phrase,)))
         self.ok(self.command("cmd_migrate"))
         self.assertEqual(self.views(), self.expected)
 
+    def test_a_malformed_line_reaches_the_reporter_by_number_and_never_by_text(self):
+        # The reporter reports "the secrets file's line N is not KEY=VALUE"
+        # (cmd/reporter/notify.go, withSecretsFile), so its view holds a
+        # line of that kind at N, with none of the owner's text.
+        lines = ["# a comment with no equals sign", "MASSIVE_API_KEY=synthetic-massive",
+                 "TI_NTFY_SERVER http://hidden.invalid:2586", "",
+                 "TI_PUSHOVER_URL: https://hidden.invalid/?a=b", "=hidden-value", "export TI_HEARTBEAT_URL=hidden",
+                 "TI_IBKR_FLEX_TOKEN=synthetic-flex", "TI_NTFY_TOPIC=synthetic-topic\r", "\r"]
+        (self.run / "secrets.env").write_bytes(("\n".join(lines) + "\n").encode())
+        result = self.ok(self.command("cmd_migrate"))
+        reporter = (self.run / "units/reporter.env").read_bytes().decode().split("\n")
+        self.assertEqual(reporter, ["", "", "malformed", "", "malformed", "malformed", "malformed", "",
+                                    "TI_NTFY_TOPIC=synthetic-topic\r", "", ""])
+        # The other programs run as before: a typo in one line stops neither.
+        self.assertEqual(self.views()["data"], ["MASSIVE_API_KEY=synthetic-massive"])
+        self.assertEqual(self.views()["flex"], ["TI_IBKR_FLEX_TOKEN=synthetic-flex"])
+        for text in (result.stdout, result.stderr, *(p.read_text() for p in (self.run / "units").iterdir())):
+            self.assertNotIn("hidden", text)
+
     def test_locked_secrets_make_no_views(self):
         self.ok(self.command("cmd_migrate"))
         self.assertEqual(list(self.run.iterdir()), [])
@@ -184,13 +236,13 @@ commit "$tmp" secrets.env''', str(self.plain), phrases=(self.phrase,)))
         for view in ("data", "flex", "reporter"):
             result = self.ok(self.command('view_keys "$1"', view))
             keys[view] = set(result.stdout.split())
-        self.assertEqual(keys["data"], {"MASSIVE_API_KEY"})
-        flex = literal_keys(ROOT / "adapter/ibkr", r'"(TI_IBKR_FLEX_[A-Z_]+)"')
-        self.assertEqual(keys["flex"], flex)
-        # The reporter's secrets file is a fallback for every getenv it makes
-        # (withSecretsFile), so every name it reads is in its view.
-        reporter = literal_keys(ROOT / "cmd/reporter", r'"(TI_[A-Z0-9_]+)"')
-        self.assertTrue(reporter <= keys["reporter"], sorted(reporter - keys["reporter"]))
+        # Flex reads its secrets file in flex.py alone; the reporter's file is
+        # a fallback for every getenv it makes (withSecretsFile).
+        programs = {"data": ROOT / "adapter/marketdata", "flex": ROOT / "adapter/ibkr/flex.py",
+                    "reporter": ROOT / "cmd/reporter"}
+        for view, program in programs.items():
+            with self.subTest(view=view):
+                self.assertEqual(setting_names(program) - NOT_SECRETS_FILE[view], keys[view])
         for view, names in keys.items():
             self.assertNotIn("MASSIVE_API_KEY", names - ({"MASSIVE_API_KEY"} if view == "data" else set()))
             self.assertFalse({n for n in names if n.startswith("IBKR_ACCOUNT_")}, view)
