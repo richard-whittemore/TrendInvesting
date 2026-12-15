@@ -69,7 +69,7 @@ func run(args []string, log io.Writer) error {
 	var skippedDividends stringList
 	flags.Var(&skippedDividends, "skipped-dividends", "the data job's skip file for an IRA (/var/lib/trend-investing/data/streams/<instance>/skipped-dividends.jsonl), which lists dividends skipped for want of an exchange rate; the card shows them only when it lists some: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir; repeat for each IRA")
 	var incompleteReads stringList
-	flags.Var(&incompleteReads, "incomplete-read", "an account adapter's incomplete-read episode record (/var/lib/trend-investing/adapters/<instance>/pending.json.incomplete-read), read only: the card says the adapter waits for a complete IBKR reading while the record is there, and that its state is unknown when the record or its folder cannot be read: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir; repeat for each account")
+	flags.Var(&incompleteReads, "incomplete-read", "an account adapter's incomplete-read episode record (/var/lib/trend-investing/adapters/<instance>/pending.json.incomplete-read), read only: the card says the adapter waits for a complete IBKR reading while the record is there, and that its state is unknown when the record or its folder cannot be read: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir; accepted only from the account's own adapters/<instance> folder; repeat for each account")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -434,7 +434,8 @@ func placeBySource(flagName, noun string, values, journals, dirs []string) (map[
 // the current run's holdings, state, alerts and day's figures do not depend
 // on it.
 func load(src source, benchmark string, logs *logCache) ([]account, error) {
-	// Ledger folders retain their account check (report.LoadCashLedgerFor);
+	// Ledger folders, and adapters' record folders (adapterReading), retain
+	// their account check by ledgerInstance (report.LoadCashLedgerFor);
 	// alert commands require a provisioned deployment (ADR 0019, "Alerting").
 	type current struct{ path, warning, name, message, ledger, ledgerInstance, instance, skips, reading string }
 	var paths []current
@@ -445,7 +446,7 @@ func load(src source, benchmark string, logs *logCache) ([]account, error) {
 		path, warning, err := currentLogIn(dir, logs)
 		if err != nil {
 			// One directory's trouble is that account's card only.
-			paths = append(paths, current{name: filepath.Base(dir), message: filepath.Base(dir) + ": " + reason(err), reading: src.readings[dir]})
+			paths = append(paths, current{name: filepath.Base(dir), message: filepath.Base(dir) + ": " + reason(err), ledgerInstance: filepath.Base(filepath.Clean(dir)), reading: src.readings[dir]})
 			continue
 		}
 		paths = append(paths, current{path: path, warning: warning, name: filepath.Base(dir), ledger: src.ledgers[dir], ledgerInstance: filepath.Base(filepath.Clean(dir)), instance: deploymentInstance(dir, src.enginesRoot), skips: src.skips[dir], reading: src.readings[dir]})
@@ -459,14 +460,14 @@ func load(src source, benchmark string, logs *logCache) ([]account, error) {
 			c.message = c.name + ": " + reason(err)
 		}
 		if c.message != "" {
-			out = append(out, account{Name: c.name, Message: c.message, Anchor: "dir-" + strconv.Itoa(i), AdapterReading: adapterReading(c.reading, logs)})
+			out = append(out, account{Name: c.name, Message: c.message, Anchor: "dir-" + strconv.Itoa(i), AdapterReading: adapterReading(c.reading, c.ledgerInstance, logs)})
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
 		a.SkippedDividends, a.SkipNote = report.LoadSkippedDividends(c.skips, logs.readFile)
-		a.AdapterReading = adapterReading(c.reading, logs)
+		a.AdapterReading = adapterReading(c.reading, c.ledgerInstance, logs)
 		out = append(out, a)
 	}
 	return out, nil

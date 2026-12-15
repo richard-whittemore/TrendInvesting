@@ -21,9 +21,17 @@ import (
 // (ADR 0019, "Alerting"), but only in a folder that is there: a missing
 // folder is a fault. The dashboard does not know whether the adapter runs,
 // so it shows the record's state either way and hides no fault.
-func adapterReading(path string, logs *logCache) string {
+//
+// instance is the account's instance name. Each adapter's record is in
+// adapters/<instance> (deploy/systemd/ti-adapter@.service), so a record whose
+// folder names another instance is not read, as a ledger's is not
+// (report.LoadCashLedgerFor).
+func adapterReading(path, instance string, logs *logCache) string {
 	if path == "" {
 		return ""
+	}
+	if owner := filepath.Base(filepath.Dir(path)); instance != "" && owner != instance {
+		return fmt.Sprintf("adapter reading state unknown (the incomplete-read record belongs to %s, not %s)", owner, instance)
 	}
 	raw, err := logs.readFile(path)
 	if errors.Is(err, fs.ErrNotExist) {

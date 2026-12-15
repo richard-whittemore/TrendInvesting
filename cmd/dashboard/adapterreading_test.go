@@ -18,15 +18,19 @@ import (
 const (
 	openEpisode = `{"attempts": 4, "deliveries_waiting": [], "last_read": "2026-03-07T15:21:00Z", "order_due": "", ` +
 		`"reason": "cash unread", "start_known": true, "started": "2026-03-07T15:00:30.250000Z", "version": 1}`
-	waitingLine = "waiting for a complete IBKR reading since 2026-03-07 15:00Z (4 attempts)"
+	waitingLine = "waiting for a complete IBKR reading since 2026-03-07 15:00Z (4 attempts, latest read 2026-03-07 15:21Z)"
 	unknownLine = "adapter reading state unknown"
 )
 
-// readingRecord is the record's path in an adapter folder that exists, and,
-// when raw is not empty, the record in it.
-func readingRecord(t *testing.T, raw string) string {
+// readingRecord is the record's path in instance's adapter folder, which
+// exists, and, when raw is not empty, the record in it.
+func readingRecord(t *testing.T, instance, raw string) string {
 	t.Helper()
-	record := filepath.Join(t.TempDir(), "pending.json.incomplete-read")
+	folder := filepath.Join(t.TempDir(), "adapters", instance)
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(folder, "pending.json.incomplete-read")
 	if raw != "" {
 		if err := os.WriteFile(record, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
@@ -52,14 +56,14 @@ func wantReading(t *testing.T, h http.Handler, want string) {
 
 func TestTheCardShowsAnOpenIncompleteReadEpisode(t *testing.T) {
 	dir, _ := iraDirWithSkips(t, "")
-	wantReading(t, readingHandler(dir, readingRecord(t, openEpisode), os.ReadFile), waitingLine)
+	wantReading(t, readingHandler(dir, readingRecord(t, "trad-ira", openEpisode), os.ReadFile), waitingLine)
 }
 
 // The adapter removes the record when a read completes and writes none at a
 // start, so a folder without one is what a healthy adapter leaves.
 func TestTheCardSaysNothingOfAClosedEpisodeAndFollowsTheRecordOnEachRequest(t *testing.T) {
 	dir, _ := iraDirWithSkips(t, "")
-	record := readingRecord(t, openEpisode)
+	record := readingRecord(t, "trad-ira", openEpisode)
 	h := readingHandler(dir, record, os.ReadFile)
 	wantReading(t, h, waitingLine)
 	if err := os.Remove(record); err != nil {
@@ -85,21 +89,26 @@ func TestTheCardSaysUnknownWhenTheRecordCannotBeTrusted(t *testing.T) {
 		}
 	}
 	dir, _ := iraDirWithSkips(t, "")
-	unreadable := readingRecord(t, openEpisode)
-	noFolder := filepath.Join(t.TempDir(), "absent", "pending.json.incomplete-read")
+	unreadable := readingRecord(t, "trad-ira", openEpisode)
+	noFolder := filepath.Join(t.TempDir(), "trad-ira", "pending.json.incomplete-read")
 	for name, h := range map[string]http.Handler{
 		"unreadable":        readingHandler(dir, unreadable, denied(unreadable)),
 		"folder missing":    readingHandler(dir, noFolder, os.ReadFile),
-		"empty":             readingHandler(dir, readingRecord(t, "\n"), os.ReadFile),
-		"part of a record":  readingHandler(dir, readingRecord(t, openEpisode[:60]), os.ReadFile),
-		"another version":   readingHandler(dir, readingRecord(t, strings.Replace(openEpisode, `"version": 1`, `"version": 2`, 1)), os.ReadFile),
-		"no attempts given": readingHandler(dir, readingRecord(t, strings.Replace(openEpisode, `"attempts": 4, `, "", 1)), os.ReadFile),
+		"empty":             readingHandler(dir, readingRecord(t, "trad-ira", "\n"), os.ReadFile),
+		"part of a record":  readingHandler(dir, readingRecord(t, "trad-ira", openEpisode[:60]), os.ReadFile),
+		"wrong type":        readingHandler(dir, readingRecord(t, "trad-ira", strings.Replace(openEpisode, `"start_known": true`, `"start_known": "yes"`, 1)), os.ReadFile),
+		"another version":   readingHandler(dir, readingRecord(t, "trad-ira", strings.Replace(openEpisode, `"version": 1`, `"version": 2`, 1)), os.ReadFile),
+		"no latest read":    readingHandler(dir, readingRecord(t, "trad-ira", strings.Replace(openEpisode, "2026-03-07T15:21:00Z", "unknown", 1)), os.ReadFile),
+		"no attempts given": readingHandler(dir, readingRecord(t, "trad-ira", strings.Replace(openEpisode, `"attempts": 4, `, "", 1)), os.ReadFile),
 	} {
 		t.Run(name, func(t *testing.T) {
 			wantReading(t, h, unknownLine)
 			page := get(h, http.MethodGet, "/").Body.String()
 			if strings.Contains(page, "since 2026-03-07") {
 				t.Error("a record that cannot be trusted gave a time")
+			}
+			if strings.Contains(page, "json:") || strings.Contains(page, "Go struct") {
+				t.Error("the page shows the decoder's own text")
 			}
 			if strings.Contains(page, "pending.json") {
 				t.Error("the page names the server's path")
@@ -118,9 +127,9 @@ func TestAStoppedAdaptersRecordIsStillShownOnACardWithNoRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for raw, want := range map[string]string{openEpisode: waitingLine, "{part": unknownLine} {
-		wantReading(t, readingHandler(dir, readingRecord(t, raw), os.ReadFile), want)
+		wantReading(t, readingHandler(dir, readingRecord(t, "roth-ira", raw), os.ReadFile), want)
 	}
-	h := readingHandler(dir, readingRecord(t, ""), os.ReadFile)
+	h := readingHandler(dir, readingRecord(t, "roth-ira", ""), os.ReadFile)
 	if page := get(h, http.MethodGet, "/").Body.String(); !strings.Contains(page, "no run yet") || strings.Contains(page, unknownLine) {
 		t.Error("an account never started must say only that it has no run yet")
 	}
@@ -130,6 +139,75 @@ func TestAStoppedAdaptersRecordIsStillShownOnACardWithNoRun(t *testing.T) {
 	}
 	if len(cards) != 1 || len(cards[0]) != 2 {
 		t.Errorf("a message card is its name and message alone: %v", cards)
+	}
+}
+
+// Each adapter's record shows on its own account's card and no other, for an
+// engine folder and for a fixed journal.
+func TestEachRecordShowsOnlyOnItsOwnAccountsCard(t *testing.T) {
+	root := t.TempDir()
+	var dirs []string
+	for _, a := range []string{"trad-ira", "roth-ira"} {
+		dir := filepath.Join(root, "engines", a)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, dir)
+	}
+	boost := filepath.Join(root, "engines", "boost")
+	if err := os.MkdirAll(boost, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	journal := writeJournal(t, boost)
+	for _, open := range []string{"boost", "trad-ira", "roth-ira"} {
+		raw := map[string]string{open: openEpisode}
+		h := newHandlerWith(source{journals: []string{journal}, dirs: dirs, readings: map[string]string{
+			journal: readingRecord(t, "boost", raw["boost"]),
+			dirs[0]: readingRecord(t, "trad-ira", raw["trad-ira"]),
+			dirs[1]: readingRecord(t, "roth-ira", raw["roth-ira"]),
+		}}, "SPY", os.ReadFile)
+		var cards []struct{ AdapterReading string }
+		if err := json.Unmarshal(get(h, http.MethodGet, "/api/summary.json").Body.Bytes(), &cards); err != nil {
+			t.Fatal(err)
+		}
+		if len(cards) != 3 {
+			t.Fatalf("%d cards, want 3", len(cards))
+		}
+		for i, a := range []string{"boost", "trad-ira", "roth-ira"} {
+			want := ""
+			if a == open {
+				want = waitingLine
+			}
+			if cards[i].AdapterReading != want {
+				t.Errorf("episode open on %s: %s's card says %q, want %q", open, a, cards[i].AdapterReading, want)
+			}
+		}
+	}
+}
+
+// A record in another account's adapter folder is never read for this one,
+// as a ledger from another folder is not (report.LoadCashLedgerFor), open
+// episode or none.
+func TestARecordOfAnotherAccountIsNotShownOnTheCard(t *testing.T) {
+	ira, _ := iraDirWithSkips(t, "")
+	boost := filepath.Join(t.TempDir(), "boost")
+	if err := os.Mkdir(boost, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	journal := writeJournal(t, boost)
+	for _, raw := range []string{openEpisode, ""} {
+		record := readingRecord(t, "roth-ira", raw)
+		for instance, src := range map[string]source{
+			"trad-ira": {dirs: []string{ira}, readings: map[string]string{ira: record}},
+			"boost":    {journals: []string{journal}, readings: map[string]string{journal: record}},
+		} {
+			h := newHandlerWith(src, "SPY", os.ReadFile)
+			wantReading(t, h, unknownLine+" (the incomplete-read record belongs to roth-ira, not "+instance+")")
+			page := get(h, http.MethodGet, "/").Body.String()
+			if strings.Contains(page, "complete IBKR reading") || strings.Contains(page, "pending.json") {
+				t.Errorf("%s: the page shows another account's episode, or a path", instance)
+			}
+		}
 	}
 }
 

@@ -1504,24 +1504,37 @@ one for each account. The page reads it on every request and never writes it.
 
 - **An episode is open** (the record is there): the account's card and
   `/api/summary.json` say `waiting for a complete IBKR reading since <time>
-  (<n> attempts)`, from the first incomplete read, not only after the
-  reporter's 60 minutes. `<time>` is the first incomplete read in UTC, as the
+  (<n> attempts, latest read <time>)`, from the first incomplete read, not
+  only after the reporter's 60 minutes. The first `<time>` is the first incomplete read in UTC, as the
   card gives its other times, or "an unknown time" when the adapter marked the
   start unknown; `<n>` is the incomplete reads so far. `ti-adapter` shows as
   active meanwhile, but nothing is sent to the engine or IBKR
-  ([IBKR adapter](ibkr-adapter.md), "What can go wrong").
+  ([IBKR adapter](ibkr-adapter.md), "What can go wrong"). The line does not
+  mention that an order is due, when the adapter tries only three times in a
+  row and then stops for a person.
+- **How old the latest read can be.** The adapter's longest wait between reads
+  is 30 minutes, so while it runs with its link up the latest read is at most
+  30 minutes old, plus the time a read takes. An older one means the adapter
+  has stopped, or it is running but cannot read: its link to IB Gateway is
+  down, or the Gateway is in its nightly restart. Check which with
+  `systemctl status ti-adapter-boost` (or `ti-adapter@<instance>`).
 - **The record cannot be trusted**: the card says `adapter reading state
   unknown` with the cause. The record is there but cannot be read or is not
   the adapter's whole record, version 1, or the adapter's folder itself is
-  missing or cannot be reached.
+  missing or cannot be reached. A record is also accepted only from the
+  account's own folder, `adapters/<instance>`, where `<instance>` is the name
+  `-cash-ledger` is checked by; one from another folder is not read, and the
+  card says `adapter reading state unknown (the incomplete-read record belongs
+  to <x>, not <y>)`.
 - **No record, in a folder that is there**: no line. The adapter removes the
   record when a read is complete and matched, and writes none at a start, so
   this is what a healthy adapter leaves; the reporter takes it the same way.
 
 The dashboard does not ask systemd whether the adapter is running, so the
-line speaks of the record alone. An adapter stopped by hand during a wait
-leaves its record, and the card goes on showing the wait until the adapter
-runs again and completes a read. No line does not mean the adapter is
+line speaks of the record alone. An adapter stopped by hand, or failed,
+during a wait can leave its record, and the card goes on showing the wait,
+with a latest read that only gets older, until the adapter runs again and
+completes a read. No line does not mean the adapter is
 running: a failed adapter is paged on its own ([server](server.md), "A failed
 unit"). An account whose engine cannot be shown ("no run yet", "journal
 unavailable") shows the line under that message. An account given no
@@ -2420,8 +2433,8 @@ the other cards are unaffected.
 | The IRA's card lists "Dividends skipped for want of an exchange rate" | The data job found no usable European Central Bank rate for those dividends, left them out of the stocks' adjusted prices, and recorded each (ticker, ex-date, currency, why). Those stocks are left out of the rankings that reach the ex-date; nothing is alerted | Nothing, if the stocks are not ones you hold. A currency "not covered" will not gain a rate: the stock stays out until its window passes the ex-date. "No usable fixing within 5 days" clears by itself once the bank's rate is recorded ("Dividends skipped for want of an exchange rate", above) |
 | The IRA's card says "the skip record cannot be read" | The data job's skip file is unreadable to `ti-trader`, holds a line of a version the dashboard does not know, or its lines do not all carry one valid session date. Some skips may not be shown | Check the file named by the unit's `-skipped-dividends` is the data job's (`/var/lib/trend-investing/data/streams/<instance>/skipped-dividends.jsonl`) and that the dashboard is the build matching the data job. Never edit it by hand |
 | It will not start: "dashboard: -skipped-dividends ... must be SOURCE=PATH ...", "... names ..., which is no -journal or -engine-dir", "... is given twice for ..." or "... names no skip file" | It refuses to guess which account a skip file belongs to | Name each as `SOURCE=PATH` with SOURCE exactly the `-engine-dir` it belongs to |
-| An account's card says "waiting for a complete IBKR reading since <time> (<n> attempts)" | The account's adapter has had no complete reading of positions or cash since its start or reconnect. It reads again on its own and sends nothing to the engine or IBKR until one is complete ("The adapter's wait on the card", above) | Check IB Gateway is logged in and reaches IBKR's servers (`docs/runbooks/gateway-login.md`), and that the adapter is running (`systemctl status ti-adapter-boost`, or `ti-adapter@<instance>`): a stopped one leaves the line up. Never edit or remove the record |
-| An account's card says "adapter reading state unknown (<why>)" | The adapter's incomplete-read record is there but cannot be read or is not whole, or the adapter's folder is missing or cannot be reached, so the card cannot say whether the adapter waits | Read the adapter's journal for "waiting for a complete IBKR reading". Check the folder's owner and mode with `sudo ls -la /var/lib/trend-investing/adapters/<instance>/` (ti-trader), and tell the developer with the card's text. Never edit or remove the record |
+| An account's card says "waiting for a complete IBKR reading since <time> (<n> attempts, latest read <time>)" | The account's adapter has had no complete reading of positions or cash since its start or reconnect. It reads again on its own and sends nothing to the engine or IBKR until one is complete ("The adapter's wait on the card", above) | Check IB Gateway is logged in and reaches IBKR's servers (`docs/runbooks/gateway-login.md`), and that the adapter is running (`systemctl status ti-adapter-boost`, or `ti-adapter@<instance>`): one stopped by hand, or failed, can leave the line up. A latest read more than about 30 minutes old (the longest wait between reads) means the adapter has stopped, or its link to the Gateway is down or the Gateway is in its nightly restart. Never edit or remove the record |
+| An account's card says "adapter reading state unknown (<why>)" | The adapter's incomplete-read record is there but cannot be read or is not whole, or the adapter's folder is missing or cannot be reached, or the unit pairs the account with another account's record ("belongs to <x>, not <y>"), so the card cannot say whether the adapter waits | Read the adapter's journal for "waiting for a complete IBKR reading". Check the folder's owner and mode with `sudo ls -la /var/lib/trend-investing/adapters/<instance>/` (ti-trader), and tell the developer with the card's text. For "belongs to", correct the unit's `-incomplete-read` to the account's own folder. Never edit or remove the record |
 | It will not start: "dashboard: -incomplete-read ... must be SOURCE=PATH ...", "... names ..., which is no -journal or -engine-dir", "... is given twice for ..." or "... names no incomplete-read record" | It refuses to guess which account a record belongs to | Name each as `SOURCE=PATH` with SOURCE exactly the `-engine-dir` it belongs to |
 | It will not start: "dashboard: ... is neither loopback nor a Tailscale address ..." or "... is not an address of this host's Tailscale interface" | It refuses to listen anywhere but loopback or this machine's own Tailscale address | Use `-addr 127.0.0.1:8088` (the unit's) and publish it with `sudo tailscale serve --bg 8088` |
 
@@ -2506,6 +2519,8 @@ nor that nothing was analysed ("Its log", above).
   `TestTheCardShowsAnOpenIncompleteReadEpisode`,
   `TestTheCardSaysNothingOfAClosedEpisodeAndFollowsTheRecordOnEachRequest`,
   `TestTheCardSaysUnknownWhenTheRecordCannotBeTrusted`,
+  `TestEachRecordShowsOnlyOnItsOwnAccountsCard`,
+  `TestARecordOfAnotherAccountIsNotShownOnTheCard`,
   `TestAStoppedAdaptersRecordIsStillShownOnACardWithNoRun`,
   `TestTheServiceFileReadsEveryAdaptersIncompleteReadRecord`,
   `TestDashboardRefusesAJournalThatDoesNotVerify`,
