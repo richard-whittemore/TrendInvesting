@@ -274,8 +274,9 @@ private credential file (`LoadCredential`), never the whole file:
 
 A line goes into a view unchanged when its key is one of the view's;
 comments, blank lines and every other key are left out. A line that is not
-`KEY=VALUE` (a space or a colon where the `=` belongs, say) stops no unit,
-but it is reported: the reporter's view keeps every line's number and holds
+`KEY=VALUE` (a space or a colon where the `=` belongs, say, or anything but
+one name of letters, digits and underscores before the `=`, so
+`export KEY=VALUE` too) stops no unit, but it is reported: the reporter's view keeps every line's number and holds
 the word `malformed` in that line's place, none of your text, so every
 firing fails with "the secrets file's line N is not KEY=VALUE", where N is
 the line in `secrets.env`

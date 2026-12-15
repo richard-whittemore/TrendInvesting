@@ -473,9 +473,10 @@ view_keys() {
 # before its first "=", stripped of blanks, is one of the view's keys:
 # comments, blank lines and every other key are left out. The reporter's
 # view keeps each line's number: a line it is not handed is blank, and a line
-# that is not KEY=VALUE (neither blank nor a comment, with no "=" or no key
-# name before it) is the one word "malformed", none of the owner's text, so
-# the reporter reports that line by its number at every firing and the other
+# that is not KEY=VALUE (neither blank nor a comment, and either with no "="
+# or with anything but one name of letters, digits and underscores before it,
+# so "export KEY=VALUE" too) is the one word "malformed", none of the owner's
+# text, so the reporter reports that line by its number at every firing and the other
 # programs run as before (docs/manual/alerts-and-dashboard.md, "What can go
 # wrong"). No value is printed.
 refresh_views() {
