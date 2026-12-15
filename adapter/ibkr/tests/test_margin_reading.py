@@ -10,6 +10,7 @@ import json
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -19,6 +20,7 @@ tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
+import margin_reading
 from engine_double import LoggedEngine, run_approval
 from engine_client import EngineRejected
 from fake_tws import ACCOUNT, FakeTWS, contract
@@ -327,6 +329,31 @@ class ReadingTests(unittest.TestCase):
                 self.assertEqual((self.sent(), self.asked()), ([], asked))
                 loop.close()
 
+    def test_a_run_that_reads_no_margin_logs_no_missed_reading_whatever_else_holds_it(self):
+        no_cushion = dict(CONFIGURATION, limits={"max_exposure": 1})
+        for version, configuration in (("boost/1.35.0+test", CONFIGURATION), ("momentum/1.36.0+test", no_cushion),
+                                       (VERSION, no_cushion)):
+            with self.subTest(version=version, configuration=configuration):
+                self.wall = ny(WEDNESDAY, 9, 31, 30)
+                self.start_engine(version, configuration)
+                with closing(self.started()) as loop, self.assertLogs("ibkr", "INFO") as said:
+                    with mock.patch.object(loop, "_margin_held", return_value="the link is not up and reconciled"):
+                        self.at(loop, 9, 35)
+                    self.snapshot(loop)
+                    with mock.patch.object(loop, "_drain"):
+                        self.at(loop, 9, 40)
+                self.assertEqual([o for o in said.output if "missed" in o], [])
+                self.assertEqual(sum("are not sent in this run" in o for o in said.output), 1)
+
+    def test_the_run_log_is_read_at_most_once_a_tick_for_the_margin_reading(self):
+        loop = self.started()
+        with mock.patch("margin_reading.read_engine_log", wraps=margin_reading.read_engine_log) as read, \
+                mock.patch.object(loop, "_margin_held", return_value="the link is not up and reconciled"):
+            self.at(loop, 9, 35, steps=20)
+            self.assertEqual(read.call_count, 1)
+            self.at(loop, 9, 37, steps=20)
+            self.assertEqual(read.call_count, 1, "none between ticks")
+
     def test_no_reading_before_the_runs_first_broker_snapshot(self):
         loop = self.loop()
         loop.start()
@@ -354,6 +381,29 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(self.sent(), [], "30 minutes old: fresh, so the sale would be withheld as unreadable")
         self.at(loop, 9, 55)
         self.assertEqual(len(self.sent()), 1, "stale: the sale waits with its attempt unspent")
+
+    def test_a_snapshot_stale_by_this_clock_but_fresh_at_the_readings_own_time_holds_it_back(self):
+        """The engine judges staleness at the reading's as_of, IBKR's time in whole seconds (internal/orderplan
+        StaleDetail), and calls only a snapshot older than the maximum age stale."""
+        for name, read_at, behind in (
+                ("exactly the maximum age at the tick's second", ny(WEDNESDAY, 9, 5), timedelta()),
+                ("IBKR's clock behind", ny(WEDNESDAY, 9, 4, 50), timedelta(seconds=40))):
+            with self.subTest(name):
+                self.wall = ny(WEDNESDAY, 9, 31, 30)
+                self.start_engine()
+                with closing(self.started()) as loop:
+                    self.snapshot(loop, read_at=read_at, mark=None)
+                    loop.step()
+                    self.fake.server_clock = lambda behind=behind: self.wall - behind
+                    self.move(ny(WEDNESDAY, 9, 35) + timedelta(milliseconds=300))
+                    asked = self.asked()
+                    with self.assertLogs("ibkr", "WARNING") as said:
+                        loop.step()
+                    self.assertGreater(self.asked(), asked, "stale by the adapter's clock, so it was read")
+                    self.assertEqual(self.sent(), [], "fresh at its own time: the sale would be withheld as unreadable")
+                    self.assertIn("a holding with no mark", said.output[-1])
+                    self.at(loop, 9, 40)
+                    self.assertEqual(len(self.sent()), 1, "stale by both")
 
     # -- times -------------------------------------------------------------
     def test_a_future_dated_reading_is_never_sent(self):
