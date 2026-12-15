@@ -23,9 +23,13 @@ from relay import RELEASED, UNCHECKED, PendingInput, Relay
 from sender import PaperSender, release_to_request
 from test_connection import Harness
 from test_sender import clock_checked, wall_clock_at
+from thread_guard import fail_on_thread_exceptions
 
 
 class ExchangeStopTests(unittest.TestCase):
+    def setUp(self):
+        fail_on_thread_exceptions(self)
+
     def test_stop_during_post_reply_open_order_read_preserves_input_for_restart(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

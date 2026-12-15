@@ -1,11 +1,9 @@
 package registry
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"path"
 	"slices"
@@ -86,13 +84,8 @@ func (p Protocol) PriorOpenings(store Store) ([]Opening, error) {
 
 func DecodeOpening(raw []byte) (Opening, error) {
 	var o Opening
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&o); err != nil {
-		return Opening{}, err
-	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
-		return Opening{}, errors.New("opening: trailing data")
+	if err := event.DecodeStrict(raw, &o); err != nil {
+		return Opening{}, fmt.Errorf("opening: %w", err)
 	}
 	// Only the version this code writes is read; a later version must come
 	// with an upcaster before it can be read here (ADR 0015).

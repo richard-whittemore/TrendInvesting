@@ -14,10 +14,13 @@ same keys), and its payload's exact bytes match its payload_hash
 (event.Envelope.Validate's rule; Go's encoding is not re-created here, so
 the bytes are taken from the line as received).
 
-Any failure to get a usable reply raises relay.EngineUnavailable: the relay
-keeps the input on disk and asks for it again under its ID (ADR 0027
-section 4). An error the engine states about the input raises
-EngineRejected, which is its answer, not a lost one: the adapter stops.
+Any failure to get a usable reply to an input sent raises
+relay.EngineUnavailable: the relay keeps the input on disk and asks for it
+again under its ID (ADR 0027 section 4). An error the engine states about
+the input raises EngineRejected, which is its answer, not a lost one: the
+adapter stops. An input above the frame limit raises InputTooLarge before
+anything is sent: it is no answer, and asking again cannot succeed, so the
+adapter stops.
 """
 import hashlib
 import json
@@ -39,6 +42,15 @@ class EngineRejected(Exception):
     def __init__(self, code, message):
         super().__init__("the engine refused the input: {}: {}".format(code, message))
         self.code = code
+
+
+class InputTooLarge(Exception):
+    """The input is above the frame limit, so it was never sent and the engine has decided nothing on it.
+
+    The connection is left as it was. Asking again would build the same
+    frame, so the relay never retries it: the adapter stops for a person,
+    with the input kept on disk (ADR 0027 section 4; fail closed, AGENTS.md).
+    """
 
 
 def _raw_payload(line):
@@ -79,7 +91,7 @@ class EngineClient:
             raise EngineUnavailable("the connection to the engine was abandoned by an earlier failure")
         try:
             return self._exchange(envelope)
-        except EngineRejected:
+        except (EngineRejected, InputTooLarge):
             raise
         except EngineUnavailable:
             self.close()
@@ -91,8 +103,9 @@ class EngineClient:
     def _exchange(self, envelope):
         frame = json.dumps(envelope, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
         if len(frame) > MAX_FRAME_BYTES:
-            raise EngineUnavailable("input {} is {} bytes, above the {}-byte frame limit".format(
-                envelope.get("id"), len(frame), MAX_FRAME_BYTES))
+            raise InputTooLarge("input {} is {} bytes, above the {}-byte frame limit: it was not sent, and the "
+                                "engine has decided nothing on it".format(
+                                    envelope.get("id"), len(frame), MAX_FRAME_BYTES))
         self._sock.sendall(frame)
         line = self._read_line()
         reply = json.loads(line)

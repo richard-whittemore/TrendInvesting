@@ -1,7 +1,6 @@
 package event
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,9 +71,7 @@ func DecodeRunApprovalAccepted(raw []byte, schemaVersion uint32) (RunApprovalAcc
 		return RunApprovalAcceptedPayload{}, fmt.Errorf("the run approval accepted record states no %s; it is required, null when none", rebalanceKey)
 	}
 	var p RunApprovalAcceptedPayload
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&p); err != nil {
+	if err := DecodeStrict(raw, &p); err != nil {
 		return RunApprovalAcceptedPayload{}, fmt.Errorf("decode the run approval accepted record: %w", err)
 	}
 	if err := p.Validate(); err != nil {

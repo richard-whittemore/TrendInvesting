@@ -225,3 +225,34 @@ func TestAnUnreadableEpisodeRecordIsSaidOnceAsOperational(t *testing.T) {
 		t.Errorf("title %q body %q", a.Title, a.Body)
 	}
 }
+
+func TestTheDashboardsLineForAnOpenEpisode(t *testing.T) {
+	known := episodeRecord(readStart, true, readStart.Add(21*time.Minute), "", "")
+	for name, tc := range map[string]struct {
+		raw  []byte
+		want string
+	}{
+		"start known":   {known, "waiting for a complete IBKR reading since 2026-03-07 15:00Z (3 attempts, latest read 2026-03-07 15:21Z)"},
+		"one attempt":   {[]byte(strings.Replace(string(known), `"attempts": 3`, `"attempts": 1`, 1)), "waiting for a complete IBKR reading since 2026-03-07 15:00Z (1 attempt, latest read 2026-03-07 15:21Z)"},
+		"start unknown": {episodeRecord(readStart, false, readStart.Add(21*time.Minute), "", ""), "waiting for a complete IBKR reading since an unknown time (3 attempts, latest read 2026-03-07 15:21Z)"},
+	} {
+		got, err := IncompleteReadWaiting(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %q, %v; want %q", name, got, err, tc.want)
+		}
+	}
+	if got, err := IncompleteReadWaiting(known[:40]); err == nil || got != "" {
+		t.Errorf("part of a record gave %q, %v; want an error", got, err)
+	}
+	// A value of another kind is said in plain words, naming its key.
+	for key, swap := range map[string][2]string{
+		"start_known":        {`"start_known": true`, `"start_known": "yes"`},
+		"last_read":          {`"last_read": "2026-03-07T15:21:00.000000Z"`, `"last_read": 5`},
+		"deliveries_waiting": {`"deliveries_waiting": []`, `"deliveries_waiting": [7]`},
+	} {
+		_, err := IncompleteReadWaiting([]byte(strings.Replace(string(known), swap[0], swap[1], 1)))
+		if want := "incomplete-read record: " + key + " is not the kind of value the adapter writes"; err == nil || err.Error() != want {
+			t.Errorf("%s: got %v, want %q", key, err, want)
+		}
+	}
+}

@@ -1,12 +1,10 @@
 package registry
 
 import (
-	"bytes"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"slices"
 	"time"
@@ -40,13 +38,8 @@ func ResearchProtocol() (Protocol, error) { return DecodeProtocol(protocolJSON) 
 
 func DecodeProtocol(raw []byte) (Protocol, error) {
 	var p Protocol
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&p); err != nil {
-		return Protocol{}, err
-	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
-		return Protocol{}, errors.New("protocol: trailing data")
+	if err := event.DecodeStrict(raw, &p); err != nil {
+		return Protocol{}, fmt.Errorf("protocol: %w", err)
 	}
 	if err := p.Validate(); err != nil {
 		return Protocol{}, err
