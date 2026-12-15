@@ -1545,5 +1545,37 @@ grep -Fq 'ti-maintenance' "$script" || fail "release.sh does not mention ti-main
 # shellcheck disable=SC2016  # the script holds a literal $here
 grep -Fq 'install -m 0755 "$here/maintenance.sh" /usr/local/sbin/ti-maintenance' "$script" || fail "--install does not install ti-maintenance"
 
+# The installed reporter unit names the network watchdog; a previous build
+# whose reporter refuses that name is not rolled back to, and one whose
+# reporter knows it is (docs/manual/server.md, "The network watchdog").
+watch_units='ti-network-watchdog.service'
+mkdir -p "$work/units"
+export TI_UNIT_DIR=$work/units
+for known in none ti-network-watchdog; do
+  fresh_server
+  expect "a first release" 0 "$(run --engine v1.0.0)"
+  expect "a second release" 0 "$(run --engine v1.1.0)"
+  rm -f "$work/units/ti-reporter@.service"
+  kept=$TI_PREFIX/releases/v1.0.0
+  fake_program "$kept/ti-reporter" "echo ti-reporter v1.0.0 $known"
+  { grep -v ' ti-reporter$' "$kept/checksums.txt"; printf '%s  ti-reporter\n' "$(sha "$kept/ti-reporter")"; } >"$work/sums"
+  mv "$work/sums" "$kept/checksums.txt"
+  printf '[Service]\nExecStart=/x/ti-reporter -resolve-units ti-memory.service,%s\n' "$watch_units" >"$work/units/ti-reporter@.service"
+  if test "$known" = ti-network-watchdog; then
+    expect "a rollback to a reporter that knows the network watchdog" 0 "$(run --rollback)"
+    continue
+  fi
+  expect "a rollback to a reporter that does not know the network watchdog" 1 "$(run --rollback)"
+  grep -q 'its ti-reporter does not know' "$work/out" || fail "the network-watchdog refusal does not say why: $(cat "$work/out")"
+  expect "the refused rollback changed nothing" "echo ti-reporter v1.1.0" "$(installed ti-reporter)"
+done
+# A server whose reporter unit does not name it rolls back as before.
+printf '[Service]\nExecStart=/x/ti-reporter -resolve-units ti-memory.service\n' >"$work/units/ti-reporter@.service"
+fresh_server
+expect "a first release" 0 "$(run --engine v1.0.0)"
+expect "a second release" 0 "$(run --engine v1.1.0)"
+expect "a rollback with the older reporter unit" 0 "$(run --rollback)"
+unset TI_UNIT_DIR
+
 if test "$failures" -ne 0; then echo "$failures failure(s)" >&2; exit 1; fi
 echo "test-release: ok"

@@ -35,7 +35,7 @@ missing mark, and a failed trading unit while a session is near. The outside
 Healthchecks heartbeat is capital-safety and remains outside the reporter.
 
 **Operational** incidents include failed units outside that trading exception,
-Gateway logout, reset waits, data jobs, Flex and memory. The rule is **a page only when it makes sense**: the orchestrator acts on operational alerts first.
+Gateway logout, reset waits, data jobs, Flex, memory and the network watchdog. The rule is **a page only when it makes sense**: the orchestrator acts on operational alerts first.
 With `TI_ESCALATE_AFTER` at its default `session`, an operational incident reaches
 Pushover only when a session is near: weekdays 05:30–16:00 ET on an NYSE session
 day. Outside that period it stays on the alerts repository and ntfy. An incident
@@ -952,7 +952,7 @@ the editor and save:
 ```
 [Service]
 ExecStart=
-ExecStart=/opt/trend-investing/bin/ti-reporter -run-env /var/lib/trend-investing/engines/%i/run.env -journal ${TI_STATE_DIR}/${TI_RUN}.log -state ${TI_REPORTS_DIR}/%i.reporter.json -secrets-file %d/secrets -channel ntfy,pushover -summary -account %i -clock-check /usr/local/libexec/trend-investing/clock-check.sh -clock-state ${TI_REPORTS_DIR}/host-clock.json -gateway-owner boost -gateway-adapters ti-adapter-boost.service -gateway-instance-env /etc/trend-investing/gateway-%i.env -gateway-state ${TI_REPORTS_DIR}/host-gateway.json -cash-ledger /var/lib/trend-investing/flex/%i/cash-movements.jsonl -incomplete-read /var/lib/trend-investing/adapters/%i/pending.json.incomplete-read -units ti-engine@boost.service,ti-engine@trad-ira.service,ti-engine@roth-ira.service,ti-adapter-boost.service,ti-adapter@trad-ira.service,ti-adapter@roth-ira.service,ti-gateway.service,ti-gateway@trad-ira.service -resolve-units ti-data.service,ti-data@trad-ira.service,ti-data@roth-ira.service,ti-flex@boost.service,ti-flex@trad-ira.service,ti-flex@roth-ira.service,ti-memory.service,ti-gateway-guard.service -self-unit ti-reporter@%i.service
+ExecStart=/opt/trend-investing/bin/ti-reporter -run-env /var/lib/trend-investing/engines/%i/run.env -journal ${TI_STATE_DIR}/${TI_RUN}.log -state ${TI_REPORTS_DIR}/%i.reporter.json -secrets-file %d/secrets -channel ntfy,pushover -summary -account %i -clock-check /usr/local/libexec/trend-investing/clock-check.sh -clock-state ${TI_REPORTS_DIR}/host-clock.json -gateway-owner boost -gateway-adapters ti-adapter-boost.service -gateway-instance-env /etc/trend-investing/gateway-%i.env -gateway-state ${TI_REPORTS_DIR}/host-gateway.json -cash-ledger /var/lib/trend-investing/flex/%i/cash-movements.jsonl -incomplete-read /var/lib/trend-investing/adapters/%i/pending.json.incomplete-read -units ti-engine@boost.service,ti-engine@trad-ira.service,ti-engine@roth-ira.service,ti-adapter-boost.service,ti-adapter@trad-ira.service,ti-adapter@roth-ira.service,ti-gateway.service,ti-gateway@trad-ira.service -resolve-units ti-data.service,ti-data@trad-ira.service,ti-data@roth-ira.service,ti-flex@boost.service,ti-flex@trad-ira.service,ti-flex@roth-ira.service,ti-memory.service,ti-gateway-guard.service,ti-network-watchdog.service -self-unit ti-reporter@%i.service
 ```
 
 then run `sudo systemctl edit --drop-in=no-github-issues.conf ti-unit-failed@.service`

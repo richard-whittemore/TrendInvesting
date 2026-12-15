@@ -41,6 +41,8 @@ while IFS= read -r program; do
   printf '\076\000new-%s' "$program" >>"$work/dist/$program"
 done <"$work/programs"
 printf '\000new-build\000' >>"$work/dist/ti-engine"
+# The reporter knows the network watchdog its unit file names.
+printf 'ti-network-watchdog' >>"$work/dist/ti-reporter"
 printf 'staged data\n' >"$work/dist/ti-data"
 printf 'override data\n' >"$work/override/ti-data"
 mkdir -p "$work/source/dist"
@@ -170,6 +172,7 @@ export TI_DIST=$work/dist
 while IFS= read -r program; do
   printf 'installed %s\n' "$program" >"$bin/$program"
 done <"$work/programs"
+printf 'ti-network-watchdog\n' >>"$bin/ti-reporter"
 printf 'installed data\n' >"$bin/ti-data"
 printf 'installed-build\n' >"$bin/BUILD"
 cp -R "$bin" "$work/managed-bin"
@@ -196,6 +199,16 @@ for staged_engine in present absent; do
   check_units
   if test "$staged_engine" = absent; then mv "$work/staged-engine" "$work/dist/ti-engine"; fi
 done
+# The reporter unit names the network watchdog, and a reporter that refuses the
+# name fails every firing, so services installs nothing beside an installed one
+# that does not know it (docs/manual/server.md, "The network watchdog").
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+printf 'installed ti-reporter\n' >"$bin/ti-reporter"
+run_scenario
+test "$status" != 0 || fail "services installed units an installed reporter refuses"
+grep -Fq 'does not know' "$work/out" || fail "missing older-reporter diagnostic: $(cat "$work/out")"
+if grep -q '^install ' "$work/calls"; then fail 'services wrote files beside an older reporter'; fi
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
 # A release-managed installation installs no staged Go program, so a staged
 # build for another machine does not stop services (ti-release checks the
 # release's programs itself).
@@ -256,6 +269,18 @@ grep -Fq "universe-rank has the install class 'bogus'" "$work/out" || fail "miss
 cmp -s "$work/managed-bin/universe-rank" "$bin/universe-rank" || fail 'services installed a program with an unknown class'
 mv "$work/saved-release.sh" "$release_sh"
 mv "$work/kept-heal" "$rel/ti-gateway-heal"; mv "$work/kept-rank" "$rel/universe-rank"
+# With no release, the staged reporter is the one services installs, so it is
+# the one checked, whatever is installed now.
+mv "$work/root/opt/trend-investing/releases" "$work/kept-releases"
+cp "$work/dist/ti-reporter" "$work/saved-program"
+run_services
+sed 's/ti-network-watchdog/older/' "$work/saved-program" >"$work/dist/ti-reporter"
+run_scenario
+test "$status" != 0 || fail 'services installed a staged reporter that refuses its own unit'
+if grep -q '^install ' "$work/calls"; then fail 'services wrote files for an older staged reporter'; fi
+mv "$work/saved-program" "$work/dist/ti-reporter"
+mv "$work/kept-releases" "$work/root/opt/trend-investing/releases"
+rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
 # A current release whose checksums are missing is refused loudly.
 rm "$sums"
 run_scenario

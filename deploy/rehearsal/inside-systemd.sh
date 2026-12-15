@@ -542,6 +542,11 @@ systemctl daemon-reload
 . /deploy/rehearsal/maintenance-window.sh
 rehearse_maintenance_window
 
+# The network watchdog (deploy/rehearsal/network-watchdog.sh).
+# shellcheck source=deploy/rehearsal/network-watchdog.sh
+. /deploy/rehearsal/network-watchdog.sh
+rehearse_network_watchdog
+
 # A start refused while the unit is already failed: systemd 255 does not
 # start OnFailure= for it, so only the reporter's firing, which keys by the
 # new invocation, can page it.

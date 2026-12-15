@@ -92,6 +92,7 @@ api_url=${TI_RELEASE_API:-https://api.github.com}
 prefix=${TI_PREFIX:-/opt/trend-investing}
 proc=${TI_PROC:-/proc}
 link_dir=${TI_LINK_DIR:-/usr/local/bin}
+unit_dir=${TI_UNIT_DIR:-/etc/systemd/system}
 systemctl=${TI_SYSTEMCTL:-systemctl}
 gh=${TI_GH:-gh}
 wait_s=${TI_RELEASE_WAIT:-15}
@@ -1046,6 +1047,13 @@ test -n "$prev" && test -d "$releases/$prev" || die "no previous build to roll b
 check_dir "$releases/$prev" || die "the previous build ($prev) is damaged; nothing changed"
 if ! lists "$releases/$prev" ti-gateway-start; then
   die "rolling back to $prev is refused: it holds no ti-gateway-start (it was saved, or installed by hand, before the starter joined the release), so its ti-reporter predates the flags the installed reporter unit passes and would fail every firing. Roll forward instead: sudo ti-release $(read_state current) or a newer tag; nothing changed"
+fi
+# The same for the network watchdog: a reporter that does not know a name its
+# installed unit passes fails every firing (docs/manual/server.md, "The
+# network watchdog"). Its names are compiled in.
+watch=ti-network-watchdog
+if grep -qsF -- "$watch.service" "$unit_dir/ti-reporter@.service" && ! LC_ALL=C grep -aqF -- "$watch" "$releases/$prev/ti-reporter"; then
+  die "rolling back to $prev is refused: its ti-reporter does not know $watch, which the installed reporter unit names, and would fail every firing. Roll forward instead: sudo ti-release $cur or a newer tag; nothing changed"
 fi
 test -n "$cur" && test -d "$releases/$cur" || die "the current build's folder is missing, so it could not be put back; nothing changed"
 check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums, so it could not be put back; nothing changed"
