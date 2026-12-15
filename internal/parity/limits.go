@@ -53,16 +53,21 @@ func (r LimitReport) Markdown() string {
 	fmt.Fprintf(&b, "| run | orders read | export carriers | released | refused | not evaluated | result |\n")
 	fmt.Fprintf(&b, "| --- | --- | --- | --- | --- | --- | --- |\n")
 	fmt.Fprintf(&b, "| %s | %d | %d | %d | %d | %d | %s |\n", r.Run, r.Read, r.Carriers, r.Released, len(r.Refused), len(r.Unevaluated), result)
-	reasons := map[string]int{}
-	for _, f := range r.Refused {
-		reasons[f.Reason]++
-	}
-	if len(reasons) > 0 {
-		b.WriteString("\nRefusals by reason:\n\n")
-		for _, reason := range slices.Sorted(maps.Keys(reasons)) {
-			fmt.Fprintf(&b, "- %s: %d\n", reason, reasons[reason])
+	counted := func(title string, failures []LimitFailure, why func(LimitFailure) string) {
+		if len(failures) == 0 {
+			return
+		}
+		counts := map[string]int{}
+		for _, f := range failures {
+			counts[why(f)]++
+		}
+		fmt.Fprintf(&b, "\n%s:\n\n", title)
+		for _, reason := range slices.Sorted(maps.Keys(counts)) {
+			fmt.Fprintf(&b, "- %s: %d\n", reason, counts[reason])
 		}
 	}
+	counted("Refusals by reason", r.Refused, func(f LimitFailure) string { return f.Reason })
+	counted("Not evaluated by reason", r.Unevaluated, func(f LimitFailure) string { return f.Detail })
 	for _, list := range []struct {
 		title    string
 		failures []LimitFailure
@@ -123,7 +128,7 @@ func CheckBoostLimits(cfg event.TargetWeightConfigurationPayload, run string, or
 	}
 	r := LimitReport{Run: run, Read: len(orders)}
 	for _, o := range orders {
-		if strings.HasPrefix(o.Tag, boostExportPrefix) && o.ended() && o.neverFilled() {
+		if boostCarrier(o) {
 			r.Carriers++
 			continue
 		}
@@ -131,6 +136,18 @@ func CheckBoostLimits(cfg event.TargetWeightConfigurationPayload, run string, or
 			Detail: "the Boost export records no net liquidation, of which every limit on a buy is a share"})
 	}
 	return r, nil
+}
+
+// boostCarrier reports whether o is shown to be an order the Boost template
+// placed only to carry its export: a limit buy of 1 share at 1% of the price
+// (at least a dollar's), to the cent, cancelled with nothing filled
+// (research/edge-search/boost/parity_log.py, _parity_flush). The tag alone
+// proves nothing, since each real order carries the export too.
+func boostCarrier(o Order) bool {
+	const halfCent = 0.005 + 1e-9 // the price's rounding to a cent, and the float error of the difference
+	return strings.HasPrefix(o.Tag, boostExportPrefix) && o.Status == OrderCanceled && o.neverFilled() &&
+		o.Type == OrderLimit && o.Quantity == 1 && o.SubmittedPrice > 0 &&
+		math.Abs(o.LimitPrice-float64(max(o.SubmittedPrice, 1)*0.01)) <= halfCent
 }
 
 // CheckIRALimits checks every order an IRA run placed against the limits of
@@ -152,6 +169,10 @@ func CheckBoostLimits(cfg event.TargetWeightConfigurationPayload, run string, or
 // the plan made, is listed as not evaluated, which fails the run. The
 // exports hold no broker snapshot, so the gate's broker-holding check, the
 // kill switch and the states a run starts in are not exercised.
+//
+// A month is judged only under a configuration it was planned for: one whose
+// price band, fee allowance or share sizing is not the configuration's
+// (sizedOtherwise) has every order listed as not evaluated.
 //
 // Each month has a Normal gate of its own, so a refusal, which degrades the
 // account, does not refuse the months after it; within its month the gate
@@ -243,6 +264,18 @@ func (r *LimitReport) month(cfg event.TargetWeightConfigurationPayload, m *IRAMo
 	if err != nil {
 		return fmt.Errorf("parity: limits: %w", err)
 	}
+	if why := sizedOtherwise(cfg, m); why != "" {
+		for _, phase := range []string{PhaseSell, PhaseBuy} {
+			for _, o := range placed[phase] {
+				ticker := o.Ticker
+				if n := m.Placed[o.ID]; n != "" {
+					ticker = n
+				}
+				r.unevaluated(m.Month, phase, o, ticker, why)
+			}
+		}
+		return nil
+	}
 	tag := "parity:" + m.Month
 	gate.RecordDecision(tag)
 	c := monthLimits{r: r, cfg: cfg, m: m, gate: gate, tag: tag}
@@ -263,6 +296,43 @@ func (r *LimitReport) month(cfg event.TargetWeightConfigurationPayload, m *IRAMo
 	}
 	c.phase(PhaseBuy, m.BuySession, held, len(placed[PhaseSell]), placed[PhaseBuy])
 	return nil
+}
+
+// sizedOtherwise says how the month was planned otherwise than cfg's account
+// trades, or "" when it was not: the price band its limits were set by, the
+// fee allowance per buy, and the share sizing (ADR 0026, D7, "Per-execution
+// rounding reserve" and the cash buffer of 2026-10-31). Its orders and budget
+// follow from these, so under others the gate would judge orders the account
+// would never plan. A whole-share export records no sizing, which is said,
+// not assumed to agree.
+func sizedOtherwise(cfg event.TargetWeightConfigurationPayload, m *IRAMonth) string {
+	var why []string
+	differs := func(what string, export, configured any) {
+		if export != configured {
+			why = append(why, fmt.Sprintf("%s %#v, the configuration %#v", what, export, configured))
+		}
+	}
+	e := cfg.Execution
+	differs("price band", m.PriceBand, cfg.Limits.PriceBand)
+	differs("fee allowance", m.MaxFees, e.MaxFeesPerOrder)
+	switch fractional := e.ShareQuantity == event.ShareQuantityFractional; {
+	case m.ShareQuantity == "" && fractional:
+		why = append(why, fmt.Sprintf("records no share quantity, increment, cash buffer or rounding slack (a whole-share run), the configuration is %q", e.ShareQuantity))
+	case m.ShareQuantity == "" && e.CashBuffer() != 0:
+		why = append(why, fmt.Sprintf("records no cash buffer fraction, the configuration %v", e.CashBuffer()))
+	case m.ShareQuantity == "":
+	case !fractional:
+		differs("share quantity", m.ShareQuantity, e.ShareQuantity)
+	default:
+		differs("share quantity", m.ShareQuantity, e.ShareQuantity)
+		differs("fractional increment", m.FractionalIncrement, e.FractionalIncrement)
+		differs("cash buffer fraction", m.CashBufferFraction, e.CashBuffer())
+		differs("rounding slack", m.RoundingSlack, e.RoundingSlack())
+	}
+	if len(why) == 0 {
+		return ""
+	}
+	return "the month was not planned as the configuration trades: the export: " + strings.Join(why, "; ")
 }
 
 // monthLimits checks one month's phases through its one gate.
@@ -378,6 +448,9 @@ func (c *monthLimits) order(phase string, o Order) (risklimit.Order, error) {
 		Quantity: quantity, QuantityScale: exec.QuantityScale(), FractionalIncrement: exec.FractionalIncrement,
 		LimitPrice: rows[i].Limit, ReferencePrice: price, PriceBand: c.m.PriceBand,
 		TargetWeight: c.m.Targets[name], NetLiquidation: c.m.NLV, HeldQuantity: heldUnits,
+	}
+	if phase == PhaseBuy && exec.ShareQuantity == event.ShareQuantityFractional {
+		p.RoundingSlack = exec.RoundingSlack()
 	}
 	out := risklimit.Order{PlanID: "order-planned:" + p.ClientOrderID, Planned: p}
 	if o.SubmittedPrice > 0 {

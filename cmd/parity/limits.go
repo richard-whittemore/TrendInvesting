@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/parity"
@@ -35,7 +36,7 @@ func runLimits(args []string, stdout, stderr io.Writer) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("limits: %w", err)
 	}
-	cfg, err := targetweight.LoadConfiguration(raw)
+	cfg, err := targetweight.LoadConfiguration(config, raw)
 	if err != nil {
 		return false, fmt.Errorf("limits: %s: %w", config, err)
 	}
@@ -71,8 +72,14 @@ func runLimits(args []string, stdout, stderr io.Writer) (bool, error) {
 	return pass, nil
 }
 
+// exports names the run each logging template's tag prefix belongs to.
+var exports = []struct{ prefix, run string }{
+	{boostPrefix, "a Boost run's"}, {iraPrefix, "an IRA run's"}, {momentumPrefix, "a momentum run's"},
+	{glidePrefix, "a glide-path run's"}, {lotPrefix, "a minimum-lot run's"},
+}
+
 // checkLimits reads one run's orders, as cfg's strategy exports them, and
-// checks them.
+// checks them. An export of another kind of run is refused by name.
 func checkLimits(cfg event.TargetWeightConfigurationPayload, name, path string) (parity.LimitReport, error) {
 	prefix := iraPrefix
 	if cfg.StrategyID == event.TargetWeightStrategyBoost {
@@ -82,11 +89,19 @@ func checkLimits(cfg event.TargetWeightConfigurationPayload, name, path string) 
 	if err != nil {
 		return parity.LimitReport{}, err
 	}
-	tags, _, err := taggedIn(raw, path, prefix)
+	orders, err := parity.DecodeOrders(raw)
 	if err != nil {
 		return parity.LimitReport{}, err
 	}
-	orders, err := parity.DecodeOrders(raw)
+	for _, o := range orders {
+		for _, e := range exports {
+			if e.prefix != prefix && strings.HasPrefix(o.Tag, e.prefix) {
+				return parity.LimitReport{}, fmt.Errorf("the orders are %s (%s), and the configuration's strategy is %s, checked on %s export",
+					e.run, strings.TrimSpace(e.prefix), cfg.StrategyID, strings.TrimSpace(prefix))
+			}
+		}
+	}
+	tags, _, err := taggedIn(raw, path, prefix)
 	if err != nil {
 		return parity.LimitReport{}, err
 	}

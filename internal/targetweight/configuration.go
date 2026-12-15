@@ -24,17 +24,23 @@ func DecodeConfiguration(raw []byte) (event.TargetWeightConfigurationPayload, er
 	return cfg, nil
 }
 
-// LoadConfiguration reads a configuration file's bytes as the engine runs
-// them: decoded strictly, the load-time defaults applied (ADR 0026,
-// amendment of 2026-10-31), then validated.
-func LoadConfiguration(raw []byte) (event.TargetWeightConfigurationPayload, error) {
+// LoadConfiguration reads the configuration file at path, its bytes given,
+// as the engine runs it: decoded strictly, with nothing after the one JSON
+// value, the load-time defaults applied (ADR 0026, amendment of 2026-10-31),
+// then validated.
+func LoadConfiguration(path string, raw []byte) (event.TargetWeightConfigurationPayload, error) {
 	cfg, err := DecodeConfiguration(raw)
+	if err == nil {
+		// A decoder stops after the first value; Unmarshal refuses more.
+		var whole json.RawMessage
+		err = json.Unmarshal(raw, &whole)
+	}
 	if err != nil {
-		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("decode the target-weight configuration: %w", err)
+		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("decode the target-weight configuration in %s: %w", path, err)
 	}
 	cfg.DefaultCashBuffer()
 	if err := cfg.Validate(); err != nil {
-		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("the configuration is invalid: %w", err)
+		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("the configuration in %s is invalid: %w", path, err)
 	}
 	return cfg, nil
 }
@@ -47,11 +53,15 @@ func NewGate(cfg event.TargetWeightConfigurationPayload) (*risklimit.Gate, error
 	maxSnapshotAge := time.Duration(cfg.Execution.MaxSnapshotAge) * time.Minute
 	switch cfg.StrategyID {
 	case event.TargetWeightStrategyBoost:
-		return risklimit.NewGate(cfg.AccountID, cfg.Limits, cfg.Mode, maxSnapshotAge)
+		gate, err := risklimit.NewGate(cfg.AccountID, cfg.Limits, cfg.Mode, maxSnapshotAge)
+		if err != nil {
+			return nil, fmt.Errorf("targetweight: %w", err)
+		}
+		return gate, nil
 	case event.TargetWeightStrategyMomentum:
 		gate, err := risklimit.NewIRAGate(cfg.AccountID, cfg.Limits, cfg.Mode, cfg.Execution.MaxFeesPerOrder, maxSnapshotAge)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("targetweight: %w", err)
 		}
 		if err := gate.SetQuantityScale(cfg.Execution.QuantityScale()); err != nil {
 			return nil, err
@@ -63,5 +73,5 @@ func NewGate(cfg event.TargetWeightConfigurationPayload) (*risklimit.Gate, error
 		}
 		return gate, nil
 	}
-	return nil, fmt.Errorf("strategy %q has no limits gate", cfg.StrategyID)
+	return nil, fmt.Errorf("targetweight: strategy %q has no limits gate", cfg.StrategyID)
 }

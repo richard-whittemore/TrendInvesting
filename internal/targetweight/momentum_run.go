@@ -196,7 +196,7 @@ func newMomentum(strategyVersion string, cfg event.TargetWeightConfigurationPayl
 	}
 	gate, err := NewGate(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("targetweight: %w", err)
+		return nil, err
 	}
 	if cfg.Execution.ShareQuantity == event.ShareQuantityFractional {
 		slack := cfg.Execution.RoundingSlack()

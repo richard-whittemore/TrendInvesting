@@ -19,7 +19,7 @@ func shippedLimits(t *testing.T, name string) event.TargetWeightConfigurationPay
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := targetweight.LoadConfiguration([]byte(strings.Replace(string(raw), `"YYYY-MM"`, `"1985-01"`, 1)))
+	cfg, err := targetweight.LoadConfiguration(name, []byte(strings.Replace(string(raw), `"YYYY-MM"`, `"1985-01"`, 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,11 +27,14 @@ func shippedLimits(t *testing.T, name string) event.TargetWeightConfigurationPay
 }
 
 // limitsRun is iraRun with each order's price at submission: its month's
-// reference price, so no order is off its mark.
+// reference price, so no order is off its mark. Its months are sized as the
+// shipped trad-ira.config trades: D7-F at increment "1".
 func limitsRun() ([]parity.IRAMonth, []parity.Order) {
 	ms, orders := iraRun()
 	for i := range ms {
 		ms[i].Placed = map[int]string{}
+		ms[i].ShareQuantity, ms[i].FractionalIncrement = event.ShareQuantityFractional, "1"
+		ms[i].CashBufferFraction, ms[i].RoundingSlack = 0.01, event.DefaultRoundingSlack
 	}
 	for i, o := range orders {
 		for _, m := range ms {
@@ -44,20 +47,89 @@ func limitsRun() ([]parity.IRAMonth, []parity.Order) {
 	return ms, orders
 }
 
+// wholeShare sizes cfg and ms alike in whole shares, with no cash buffer or
+// rounding slack, as the whole-share exports were.
+func wholeShare(cfg *event.TargetWeightConfigurationPayload, ms []parity.IRAMonth) {
+	none := 0.0
+	e := &cfg.Execution
+	e.ShareQuantity, e.FractionalIncrement, e.CashBufferFraction, e.RoundingSlackPerOrder = event.ShareQuantityMinimumLot, "", &none, nil
+	for i := range ms {
+		ms[i].ShareQuantity, ms[i].FractionalIncrement, ms[i].CashBufferFraction, ms[i].RoundingSlack = "", "", 0, 0
+	}
+}
+
 func TestEveryBacktestedIRAOrderWithinTheLimitsPasses(t *testing.T) {
-	for _, scale := range []string{"fractional", "whole"} {
+	for _, whole := range []bool{false, true} {
 		cfg := shippedLimits(t, "trad-ira.config")
-		if scale == "whole" {
-			cfg.Execution.ShareQuantity, cfg.Execution.FractionalIncrement = event.ShareQuantityMinimumLot, ""
-		}
 		ms, orders := limitsRun()
+		if whole {
+			wholeShare(&cfg, ms)
+		}
 		r, err := parity.CheckIRALimits(cfg, "I", ms, orders)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !r.Pass() || r.Read != 7 || r.Carriers != 1 || r.Released != 6 {
-			t.Errorf("%s: pass %v: %+v", scale, r.Pass(), r)
+			t.Errorf("whole %v: pass %v: %+v", whole, r.Pass(), r)
 		}
+	}
+}
+
+// TestAMonthSizedOtherwiseThanTheConfigurationIsNotEvaluated: a month whose
+// price band, fee allowance or share sizing is not the configuration's was
+// not planned as the account trades, so its orders are not judged under it;
+// the other month still is.
+func TestAMonthSizedOtherwiseThanTheConfigurationIsNotEvaluated(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*parity.IRAMonth)
+		why    string
+	}{
+		"price band": {func(m *parity.IRAMonth) { m.PriceBand = 0.04 }, "price band 0.04, the configuration 0.05"},
+		"fees":       {func(m *parity.IRAMonth) { m.MaxFees = 1 }, "fee allowance 1, the configuration 2"},
+		"increment":  {func(m *parity.IRAMonth) { m.FractionalIncrement = "0.0001" }, `fractional increment "0.0001", the configuration "1"`},
+		"buffer":     {func(m *parity.IRAMonth) { m.CashBufferFraction = 0.02 }, "cash buffer fraction 0.02, the configuration 0.01"},
+		"slack":      {func(m *parity.IRAMonth) { m.RoundingSlack = 0.2 }, "rounding slack 0.2, the configuration 0.1"},
+		"whole shares": {func(m *parity.IRAMonth) {
+			m.ShareQuantity, m.FractionalIncrement, m.CashBufferFraction, m.RoundingSlack = "", "", 0, 0
+		}, `records no share quantity, increment, cash buffer or rounding slack (a whole-share run), the configuration is "fractional"`},
+	} {
+		ms, orders := limitsRun()
+		c.change(&ms[0])
+		r, err := parity.CheckIRALimits(shippedLimits(t, "trad-ira.config"), "I", ms, orders)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Pass() || r.Released != 2 || len(r.Refused) != 0 || len(r.Unevaluated) != 4 {
+			t.Errorf("%s: %+v", name, r)
+			continue
+		}
+		for _, f := range r.Unevaluated {
+			if f.Month != "2020-04" || !strings.Contains(f.Detail, c.why) {
+				t.Errorf("%s: %+v, want %q", name, f, c.why)
+			}
+		}
+		if !strings.Contains(r.Markdown(), "Not evaluated by reason:") {
+			t.Errorf("%s: no count by reason:\n%s", name, r.Markdown())
+		}
+	}
+}
+
+// TestAWholeShareConfigurationRefusesAFractionalMonthAndABuffer: the same
+// the other way round, and a buffer the whole-share export cannot show.
+func TestAWholeShareConfigurationRefusesAFractionalMonthAndABuffer(t *testing.T) {
+	cfg := shippedLimits(t, "trad-ira.config")
+	wholeShare(&cfg, nil)
+	ms, orders := limitsRun()
+	r, err := parity.CheckIRALimits(cfg, "I", ms, orders)
+	if err != nil || r.Released != 0 || len(r.Unevaluated) != 6 || !strings.Contains(r.Unevaluated[0].Detail, "share quantity") {
+		t.Errorf("fractional months: %+v, %v", r, err)
+	}
+	wholeShare(&cfg, ms)
+	buffer := 0.01
+	cfg.Execution.CashBufferFraction = &buffer
+	r, err = parity.CheckIRALimits(cfg, "I", ms, orders)
+	if err != nil || r.Released != 0 || len(r.Unevaluated) != 6 || !strings.Contains(r.Unevaluated[0].Detail, "records no cash buffer fraction, the configuration 0.01") {
+		t.Errorf("no buffer recorded: %+v, %v", r, err)
 	}
 }
 
@@ -241,28 +313,55 @@ func TestTheLimitsCheckRefusesWhatProvesNothing(t *testing.T) {
 // TestBoostOrdersAreNotEvaluatedWithoutNetLiquidation: the Boost export
 // records no net liquidation, which every limit on a buy is a share of, so
 // each order fails as not evaluated rather than being given a made-up one.
+//
+// Only the template's own carrier, a limit buy of 1 share at 1% of the price,
+// cancelled unfilled, is set aside; every real order carries the same tag, so
+// one cancelled unfilled is still listed.
 func TestBoostOrdersAreNotEvaluatedWithoutNetLiquidation(t *testing.T) {
 	cfg := shippedLimits(t, "boost.config")
-	orders := []parity.Order{
-		{ID: 1, Ticker: "SPY", Quantity: 100, Status: parity.OrderFilled, Time: "2020-04-01T20:00:00Z", Tag: "BPARITY1 {}", SubmittedPrice: 10},
-		{ID: 2, Ticker: "SPY", Quantity: 1, Status: parity.OrderCanceled, Time: "2020-04-02T20:00:00Z", Tag: "BPARITY1 {}", FillsKnown: true},
+	carrier := parity.Order{ID: 1, Ticker: "SPY", Quantity: 1, Status: parity.OrderCanceled, Time: "2020-04-02T20:00:00Z", Tag: "BPARITY1 {}",
+		FillsKnown: true, Type: parity.OrderLimit, LimitPrice: 1.23, SubmittedPrice: 123.4}
+	for name, c := range map[string]struct {
+		change  func(*parity.Order)
+		carrier bool
+	}{
+		"the carrier":              {func(*parity.Order) {}, true},
+		"a carrier under a dollar": {func(o *parity.Order) { o.LimitPrice, o.SubmittedPrice = 0.01, 0.5 }, true},
+		"a filled order": {func(o *parity.Order) {
+			o.Status, o.Quantity, o.Type, o.FilledQuantity = parity.OrderFilled, 100, 4, 100
+		}, false},
+		"a cancelled real order":   {func(o *parity.Order) { o.Quantity, o.Type, o.LimitPrice = 100, 4, 0 }, false},
+		"one share, not a limit":   {func(o *parity.Order) { o.Type, o.LimitPrice = 4, 0 }, false},
+		"one share near the price": {func(o *parity.Order) { o.LimitPrice = 123 }, false},
+		"a limit of many shares":   {func(o *parity.Order) { o.Quantity = 2 }, false},
+		"a sell":                   {func(o *parity.Order) { o.Quantity = -1 }, false},
+		"refused, not cancelled":   {func(o *parity.Order) { o.Status = parity.OrderInvalid }, false},
+		"no price at submission":   {func(o *parity.Order) { o.SubmittedPrice = 0 }, false},
+		"fills unknown":            {func(o *parity.Order) { o.FillsKnown = false }, false},
+		"no export tag":            {func(o *parity.Order) { o.Tag = "" }, false},
+	} {
+		o := carrier
+		c.change(&o)
+		r, err := parity.CheckBoostLimits(cfg, "B", []parity.Order{o})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Pass() || r.Read != 1 || (r.Carriers == 1) != c.carrier || (len(r.Unevaluated) == 0) != c.carrier {
+			t.Errorf("%s: %+v", name, r)
+			continue
+		}
+		if !c.carrier && !strings.Contains(r.Unevaluated[0].Detail, "net liquidation") {
+			t.Errorf("%s: %+v", name, r.Unevaluated)
+		}
 	}
-	r, err := parity.CheckBoostLimits(cfg, "B", orders)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if r.Pass() || r.Read != 2 || r.Carriers != 1 || r.Released != 0 || len(r.Unevaluated) != 1 ||
-		r.Unevaluated[0].OrderID != 1 || !strings.Contains(r.Unevaluated[0].Detail, "net liquidation") {
-		t.Errorf("%+v", r)
-	}
-	if _, err := parity.CheckBoostLimits(shippedLimits(t, "trad-ira.config"), "B", orders); err == nil {
+	if _, err := parity.CheckBoostLimits(shippedLimits(t, "trad-ira.config"), "B", []parity.Order{carrier}); err == nil {
 		t.Error("Boost orders were checked under the IRA's configuration")
 	}
 }
 
 func TestOrdersDecodeTheirPriceAtSubmission(t *testing.T) {
-	orders, err := parity.DecodeOrders([]byte(`[{"id":1,"orderSubmissionData":{"bidPrice":1,"askPrice":2,"lastPrice":12.5}},{"id":2}]`))
-	if err != nil || orders[0].SubmittedPrice != 12.5 || orders[1].SubmittedPrice != 0 {
+	orders, err := parity.DecodeOrders([]byte(`[{"id":1,"type":1,"limitPrice":0.13,"orderSubmissionData":{"bidPrice":1,"askPrice":2,"lastPrice":12.5}},{"id":2}]`))
+	if err != nil || orders[0].SubmittedPrice != 12.5 || orders[0].Type != parity.OrderLimit || orders[0].LimitPrice != 0.13 || orders[1].SubmittedPrice != 0 {
 		t.Errorf("%+v, %v", orders, err)
 	}
 }

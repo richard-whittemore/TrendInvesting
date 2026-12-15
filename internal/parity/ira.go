@@ -161,6 +161,10 @@ type Order struct {
 	// SubmittedPrice is the stock's last price QuantConnect recorded when the
 	// order was placed; 0 when the listing gave none.
 	SubmittedPrice float64
+	// Type is QuantConnect's order type (OrderLimit is one), and LimitPrice a
+	// limit order's price, 0 for any other.
+	Type       int
+	LimitPrice float64
 }
 
 // ended reports whether QuantConnect cancelled or refused the order.
@@ -186,6 +190,9 @@ const (
 	OrderInvalid       = 7
 	OrderCancelPending = 8
 )
+
+// OrderLimit is QuantConnect's order type of a limit order.
+const OrderLimit = 1
 
 // maxShares bounds an order's quantity: beyond it a float64 no longer
 // holds every whole number, so no share count can be read from it.
@@ -1532,6 +1539,8 @@ type orderPayload struct {
 	Time         string  `json:"time"`
 	LastFillTime *string `json:"lastFillTime"`
 	Tag          string  `json:"tag"`
+	Type         int     `json:"type"`
+	LimitPrice   float64 `json:"limitPrice"`
 	Submission   struct {
 		LastPrice float64 `json:"lastPrice"`
 	} `json:"orderSubmissionData"`
@@ -1563,7 +1572,8 @@ func DecodeOrders(raw []byte) ([]Order, error) {
 	out := make([]Order, len(ps))
 	for i, p := range ps {
 		out[i] = Order{ID: p.ID, Ticker: p.Symbol.Value, SecurityID: p.Symbol.ID, Quantity: p.Quantity, Status: p.Status,
-			Time: p.Time, Tag: p.Tag, FillsKnown: len(p.Events) > 0, SubmittedPrice: p.Submission.LastPrice}
+			Time: p.Time, Tag: p.Tag, FillsKnown: len(p.Events) > 0, SubmittedPrice: p.Submission.LastPrice,
+			Type: p.Type, LimitPrice: p.LimitPrice}
 		if p.LastFillTime != nil {
 			out[i].LastFillTime = *p.LastFillTime
 		}

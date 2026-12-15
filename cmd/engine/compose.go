@@ -153,9 +153,9 @@ func composeTurtle(path, build string, asOf time.Time) (composition, error) {
 }
 
 func composeTargetWeight(path string, raw []byte, build string, asOf time.Time) (composition, error) {
-	cfg, err := targetweight.LoadConfiguration(raw)
+	cfg, err := targetweight.LoadConfiguration(path, raw)
 	if err != nil {
-		return composition{}, fmt.Errorf("engine: %s: %w", path, err)
+		return composition{}, fmt.Errorf("engine: %w", err)
 	}
 	return composeTargetWeightConfiguration(path, cfg, build, asOf)
 }

@@ -31,10 +31,15 @@ func configurationFile(t *testing.T, name, old, with string) string {
 }
 
 // limitsIRAOrders is a synthetic IRA run of one buy, 50 shares of AAA at
-// $10 from $1,000, with its export on a cancelled carrier.
-func limitsIRAOrders(t *testing.T) string {
+// $10 from $1,000, with its export on a cancelled carrier: sized as the
+// shipped trad-ira.config trades when d7f, else in whole shares.
+func limitsIRAOrders(t *testing.T, d7f bool) string {
 	t.Helper()
 	tag := strings.NewReplacer(`"AAA":0.98`, `"AAA":0.5`, `"AAA",98`, `"AAA",50`).Replace(iraTag)
+	if d7f {
+		tag = strings.TrimSuffix(tag, "}") + `,"cash":1110.0,"cash_buffer_fraction":0.01,"cash_buffer":10.0,"rounding_slack":0.1,` +
+			`"share_quantity":"fractional","fractional_increment":"1","scale_ratio":"1"}`
+	}
 	fill := "2002-08-01T20:00:00Z"
 	return writeFullOrders(t, []fullOrder{
 		{ID: 1, Symbol: map[string]string{"value": "AAA", "id": "AAA X"}, Quantity: 50, Status: 3,
@@ -45,13 +50,13 @@ func limitsIRAOrders(t *testing.T) string {
 }
 
 func TestLimitsPassesOnlyWhenEveryOrderIsReleased(t *testing.T) {
-	orders := limitsIRAOrders(t)
+	orders := limitsIRAOrders(t, true)
 	var out, errs bytes.Buffer
-	pass, err := run([]string{"limits", "-config", configurationFile(t, "trad-ira.config", "", ""), "I=" + orders}, &out, &errs)
+	pass, err := run([]string{"limits", "-config", configurationFile(t, "trad-ira.config", "", ""), "I_D7F=" + orders}, &out, &errs)
 	if err != nil || !pass {
 		t.Fatalf("pass %v, err %v:\n%s", pass, err, out.String())
 	}
-	for _, want := range []string{"| I | 2 | 1 | 1 | 0 | 0 | PASS |", "**Overall: PASS**"} {
+	for _, want := range []string{"| I_D7F | 2 | 1 | 1 | 0 | 0 | PASS |", "**Overall: PASS**"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("report lacks %q:\n%s", want, out.String())
 		}
@@ -59,7 +64,7 @@ func TestLimitsPassesOnlyWhenEveryOrderIsReleased(t *testing.T) {
 
 	out.Reset()
 	tight := configurationFile(t, "trad-ira.config", `"max_order_fraction": 0.6`, `"max_order_fraction": 0.4`)
-	pass, err = run([]string{"limits", "-config", tight, "I=" + orders}, &out, &errs)
+	pass, err = run([]string{"limits", "-config", tight, "I_D7F=" + orders}, &out, &errs)
 	if err != nil || pass {
 		t.Fatalf("pass %v, err %v:\n%s", pass, err, out.String())
 	}
@@ -81,7 +86,7 @@ func TestLimitsFailsOnBoostOrdersItCannotEvaluate(t *testing.T) {
 }
 
 func TestLimitsRefusesWhatItCannotRead(t *testing.T) {
-	ira, boost, orders := configurationFile(t, "trad-ira.config", "", ""), configurationFile(t, "boost.config", "", ""), limitsIRAOrders(t)
+	ira, boost, orders := configurationFile(t, "trad-ira.config", "", ""), configurationFile(t, "boost.config", "", ""), limitsIRAOrders(t, false)
 	empty := writeFullOrders(t, []fullOrder{})
 	for name, args := range map[string][]string{
 		"no configuration":          {"I=" + orders},
@@ -102,7 +107,25 @@ func TestLimitsRefusesWhatItCannotRead(t *testing.T) {
 			t.Errorf("%s: pass %v, err %v", name, pass, err)
 		}
 	}
+	for config, want := range map[string]string{
+		boost: "the orders are an IRA run's (IRAPARITY1), and the configuration's strategy is boost",
+		ira:   "the orders are a Boost run's (BPARITY1), and the configuration's strategy is momentum",
+	} {
+		file := orders
+		if config == ira {
+			file = writeOrders(t, []order{{ID: 1, Tag: boostTag(t, boostRows(t, 3, 1))}})
+		}
+		var out, errs bytes.Buffer
+		if _, err := run([]string{"limits", "-config", config, "I=" + file}, &out, &errs); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v, want %q", err, want)
+		}
+	}
+	lot := writeOrders(t, []order{{ID: 1, Tag: lotTag}})
+	var out bytes.Buffer
 	var errs bytes.Buffer
+	if _, err := run([]string{"limits", "-config", ira, "L=" + lot}, &out, &errs); err == nil || !strings.Contains(err.Error(), "a minimum-lot run's (LOTPARITY1)") {
+		t.Errorf("a minimum-lot export: %v", err)
+	}
 	if _, err := run([]string{"limits", "-config", ira, "I=" + orders}, brokenWriter{}, &errs); err == nil {
 		t.Error("a failed write must be reported")
 	}
