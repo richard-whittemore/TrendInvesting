@@ -19,8 +19,8 @@ import (
 
 const keptUnit = "ti-engine@boost.service"
 
-// keptEpisode is a bench whose unit failed as firstRun, opening issue
-// 1, and recovered while the GitHub-issues channel was set aside.
+// keptEpisode is a bench whose unit failed as firstRun, opening the first
+// alert, and recovered while the GitHub-issues channel was set aside.
 type keptEpisode struct {
 	*asideBench
 	systemd    standInSystemd
