@@ -628,8 +628,10 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
 - **Never one that would waste the automatic sale.** None goes before the
   run's first full snapshot, nor while the latest one could not read the
   positions, the open orders or the net liquidation, nor while it is still
-  fresh but has a holding with no price. An urgent reading would then use up
-  the one sale attempt with nothing sold (ADR 0019, "Unreadable").
+  fresh but has a holding with no price (judged on the adapter's own clock
+  before the read, and again at the reading's time, which is IBKR's). An
+  urgent reading would then use up the one sale attempt with nothing sold
+  (ADR 0019, "Unreadable").
 - **Which engine.** Only Boost's, on rules version 1.36.0 or later, with the
   Excess Liquidity thresholds in its configuration. The adapter reads this from
   the run's log. An IRA's engine gets none.
@@ -637,7 +639,12 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
 **Install order: the engine first, then the adapter; roll back in the opposite
 order.** An older engine refuses the record, and a refusal stops the adapter,
 so the adapter checks the version and sends an older engine none: the alarm
-then works as before, from full snapshots only.
+then works as before, from full snapshots only. If an engine ever does refuse
+a reading, the adapter stops and the reading stays in the pending file, where
+every start asks for it again and stops again, until a person has settled it:
+follow the rows "the engine refused the input" and, once the engine is a fresh
+run, "awaits its reply from an earlier engine run" in
+[Every stop](#every-stop-and-the-command-that-settles-it) below.
 
 What the journal says: `ibkr margin reading of HH:MM UTC missed: <why>; the
 next tick tries again` for each one missed. When the reason will still hold at

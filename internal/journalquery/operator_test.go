@@ -28,7 +28,7 @@ func operatorJournal(t *testing.T) []byte {
 		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, normal},
 		rec{journal.KindInput, event.KillSwitchEventType, event.KillSwitchSchemaVersion, d.Add(time.Hour),
 			event.KillSwitchPayload{AccountID: "A", AsOf: d.Add(time.Hour), Engaged: true, Operator: "owner", Detail: "news"}},
-		dec(event.EngineStateEventType, event.EngineStateSchemaVersion, d.Add(time.Hour),
+		dec(event.EngineStateEventType, event.EngineStateScopedVersion, d.Add(time.Hour),
 			event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "not an operator input"}),
 		rec{journal.KindInput, event.KillSwitchEventType, event.KillSwitchSchemaVersion, at(time.March, 3),
 			event.KillSwitchPayload{AccountID: "A", AsOf: at(time.March, 3), Engaged: false, Operator: "owner", Detail: "clear"}},

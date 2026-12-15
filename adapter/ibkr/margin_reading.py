@@ -28,7 +28,9 @@ Who and from when, judged from the run's own log (_held_by_log):
   be withheld from the latest one as unreadable, which would spend the
   alarm's one attempt (ADR 0019, amendment of 2026-10-17, reading 1,
   "Unreadable"). That rule is the engine's and stands; the adapter only
-  gives it nothing to judge.
+  gives it nothing to judge. It is judged twice, on the adapter's clock
+  before the read and at the reading's own time after it, since the engine
+  ages the snapshot to that time; either one holds the reading back.
 
 A reading is sent only with both values read as US dollars from one ended
 download, stamped with IBKR's server time after it, inside the session, not
@@ -51,6 +53,7 @@ A reading is sent in the turn that takes it. One still in the outbox at a
 later turn, or at a later start, is dropped (drop_unsent): a late one would
 page on an old figure, and a later run may hold no full snapshot.
 """
+import functools
 import json
 import logging
 from datetime import datetime, timedelta, timezone
@@ -129,19 +132,25 @@ def _read_at(entry):
     return None
 
 
-def _spends_the_sale(snapshot, max_age_minutes, now):
+def _spends_the_sale(snapshot, max_age_minutes, at):
     """Why an urgent alarm's sale would be withheld from snapshot as unreadable, its attempt spent; "" if it would not.
 
-    As internal/orderplan PlanSale judges: a component unread first, then
-    staleness, which spends nothing, and only then a holding with no mark.
-    A maximum age not stated counts the snapshot as fresh.
+    at is when the alarm is judged: the reading's own time, or the adapter's
+    clock before there is one. As internal/orderplan PlanSale judges: a
+    component unread first, then staleness, which spends nothing, and only
+    then a holding with no mark. A maximum age not stated counts the
+    snapshot as fresh, and so does one taken after at, which the engine calls
+    stale: that holds back a reading and never spends the attempt. Every
+    position is read whatever the age, so a snapshot that cannot be judged
+    fails at the first call, inside _held_by_log.
     """
     unread = sorted(SALE_COMPONENTS & set(snapshot["unreadable"]))
     if unread:
         return "the latest full snapshot could not read {}; no reading until a full snapshot that can be read".format(
             ", ".join(unread))
-    stale = max_age_minutes is not None and now - _time(snapshot["as_of"]) > timedelta(minutes=max_age_minutes)
-    if not stale and any(not p["mark_set"] for p in snapshot["positions"]):
+    unmarked = any(not p["mark_set"] for p in snapshot["positions"])
+    stale = max_age_minutes is not None and at - _time(snapshot["as_of"]) > timedelta(minutes=max_age_minutes)
+    if not stale and unmarked:
         return ("the latest full snapshot has a holding with no mark; no reading until that snapshot is stale or a "
                 "later one has the mark")
     return ""
@@ -182,25 +191,26 @@ class MarginReadings:
         """Take and record the reading of a tick not yet judged; True once one is in the outbox, for the caller to send.
 
         held() says why nothing may be read now, "" when it may; it is asked
-        again after the read, since the read applies IBKR's callbacks.
+        again after the read, since the read applies IBKR's callbacks. The
+        run's log is judged first, once a tick, so a run that reads no
+        margin says so once and never that a reading was missed.
         """
         now = self._now()
         tick = tick_at(now)
         if tick is None or tick == self._tick:
             return False
         self._tick = tick
-        last, why = None, held() or self._held_by_queue()
+        last, spends, unfit = self._held_by_log(conn.config.account_id, now)
+        if unfit is None:
+            if not self._said_none:
+                self._said_none = True
+                log.info("ibkr margin readings are not sent in this run: its engine or its configuration reads "
+                         "none (Boost from rules %s, with the Excess Liquidity thresholds set)",
+                         ".".join(map(str, FIRST_RULES)))
+            return False
+        why = held() or self._held_by_queue() or unfit
         if not why:
-            last, why = self._held_by_log(conn.config.account_id, now)
-            if why is None:
-                if not self._said_none:
-                    self._said_none = True
-                    log.info("ibkr margin readings are not sent in this run: its engine or its configuration reads "
-                             "none (Boost from rules %s, with the Excess Liquidity thresholds set)",
-                             ".".join(map(str, FIRST_RULES)))
-                return False
-        if not why:
-            payload, why = self._payload(conn, last)
+            payload, why = self._payload(conn, last, spends)
             why = why or held() or self._held_by_queue()
         if not why:
             try:
@@ -219,31 +229,38 @@ class MarginReadings:
         return "an input waits to be sent" if self._outbox.load() else ""
 
     def _held_by_log(self, account, now):
-        """(the latest reading's time, why none may be sent now) from the run's log; (None, None) when the run reads none.
+        """(the latest reading's time, spends, why none may be sent now) from the run's log.
+
+        spends(at) is _spends_the_sale of the latest full snapshot at that
+        time. All three are None when the run reads no margin.
 
         A log that cannot be read is a reason here and nothing more: the
         loop's own reads of it, before each input, are what stop the adapter.
         """
         try:
             if not reads_margin(_header_version(self._engine_log_path)):
-                return None, None
+                return None, None, None
             inputs = read_engine_log(self._engine_log_path).inputs
             settings = next((i.payload for i in inputs if i.event_type == CONFIGURATION_TYPE), {})
             limits = settings.get("limits") or {}
             if not all(limits.get(t) for t in THRESHOLDS):
-                return None, None
+                return None, None, None
             if settings.get("account_id") != account:
-                return None, "the engine's configuration is for another account; no reading in this run"
+                return None, None, "the engine's configuration is for another account; no reading in this run"
             snapshot = next((i.payload for i in reversed(inputs) if i.event_type == BROKER_SNAPSHOT_TYPE), None)
             if snapshot is None:
-                return None, "no full account snapshot yet; no reading until the run's first full account snapshot"
-            why = _spends_the_sale(snapshot, (settings.get("execution") or {}).get("max_snapshot_age_minutes"), now)
-            return max(at for at in map(_read_at, inputs) if at is not None), why
+                return None, None, "no full account snapshot yet; no reading until the run's first full account snapshot"
+            max_age = (settings.get("execution") or {}).get("max_snapshot_age_minutes")
+            spends = functools.partial(_spends_the_sale, snapshot, max_age)
+            return max(at for at in map(_read_at, inputs) if at is not None), spends, spends(now)
         except Exception as err:  # noqa: BLE001 - reads files only; a reading is absent, never a stop (ADR 0026)
-            return None, "the engine's log could not be judged ({})".format(type(err).__name__)
+            return None, None, "the engine's log could not be judged ({})".format(type(err).__name__)
 
-    def _payload(self, conn, last):
-        """(the record's payload, why there is none), one of them empty, from one read of IBKR."""
+    def _payload(self, conn, last, spends):
+        """(the record's payload, why there is none), one of them empty, from one read of IBKR.
+
+        last and spends are _held_by_log's.
+        """
         read, why = self._read(conn)
         if why:
             return None, why
@@ -254,6 +271,9 @@ class MarginReadings:
             return None, "it was read outside the session"
         if as_of <= last:
             return None, "it is not later than the last reading"
+        why = spends(as_of)
+        if why:
+            return None, why
         return {"account_id": conn.config.account_id, "as_of": as_of.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "currency": CURRENCY, "net_liquidation": net, "excess_liquidity": excess}, ""
 
