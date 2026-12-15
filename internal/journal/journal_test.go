@@ -338,6 +338,26 @@ func TestVerifyReportsTheFirstBrokenLinkBySequence(t *testing.T) {
 	}
 }
 
+// TestVerifyRefusesARecordHashInAnotherCase: a record hash is compared as it
+// is written, "sha256:" and lower-case hex (ADR 0017), as RecoverLog compares
+// the durable log's, so a re-cased hash is an edited record.
+func TestVerifyRefusesARecordHashInAnotherCase(t *testing.T) {
+	t.Parallel()
+
+	edited := editRecordLine(t, writeJournal(t), 1, func(r *journal.Record) {
+		r.RecordHash = "sha256:" + strings.ToUpper(strings.TrimPrefix(r.RecordHash, "sha256:"))
+	})
+
+	_, err := journal.Verify(bytes.NewReader(edited))
+	var broken *journal.ChainBrokenError
+	if !errors.As(err, &broken) {
+		t.Fatalf("journal.Verify() error = %v, want a ChainBrokenError", err)
+	}
+	if broken.Sequence != 2 {
+		t.Fatalf("chain reported broken at record %d, want 2", broken.Sequence)
+	}
+}
+
 // TestFlippingARecordsKindBreaksTheChain is why the kind is inside the hash
 // and not merely beside it. Replay equivalence reads the kind to decide what
 // to feed in and what to compare against, so a record relabelled from
