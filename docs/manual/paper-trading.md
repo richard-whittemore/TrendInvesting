@@ -7,11 +7,13 @@ sends, what you will see, and what it does when something goes wrong.*
 start command are built and tested against a stand-in for IB Gateway (a
 "fake gateway" that answers like IBKR, with invented accounts and prices),
 and the whole paper day is rehearsed with the real engine deciding Boost
-("The rehearsal", below). No order has yet been sent to IBKR's real paper
-servers: that is the hand-run test in `docs/runbooks/first-paper-order.md`,
-and it is yours to run. The real IBKR client places an order only when the
-adapter's configuration switches sending on (`"paper_sending_enabled":
-true`, below); it ships switched off. The adapter delivers each day's market
+("The rehearsal", below). Orders have been sent to IBKR's real paper
+servers and filled: Boost's first paper order on 2026-11-30 (the hand-run test
+in `docs/runbooks/first-paper-order.md`) and the Traditional IRA's first
+month-end rebalance on 2026-12-01 (`docs/manual/README.md`, "What this program
+is"). The real IBKR client places an order only when the adapter's
+configuration switches sending on (`"paper_sending_enabled": true`, below);
+the shipped examples have it switched off. The adapter delivers each day's market
 data to the engine behind one account reading after the close, which stands
 for the account as of the close when nothing is working at IBKR, nothing
 has executed since and the account is the previous close's adjusted by the
@@ -306,7 +308,8 @@ never printed.
 The order reaches IBKR only when all of these hold: the configuration is
 paper with `"paper_sending_enabled": true`, the engine runs in paper, and
 IB Gateway's **Read-Only API is off**. Turn Read-Only off just before the
-first order and back on afterwards, as the runbook says. To stop sending
+first order and leave it off while paper runs (owner decision of
+2026-11-24), as the runbook says. To stop sending
 without stopping the engine: stop the adapter, set
 `"paper_sending_enabled": false`, and start it again. An order released
 while sending is off is refused before "about to send" is written ("does
@@ -496,12 +499,13 @@ too, with the file left in place. A link that drops while the snapshot is
 read stops nothing: the adapter waits, and delivers once the link is back
 and matched.
 
-**Not built yet.** Nothing further is needed before the first real paper
-order. Still to come, and not needed for it:
+**Not built yet.** The first real paper orders are done. Still to come:
 
 - the after-fill, pre-order and scheduled reconciliations (ADR 0019): only
   the start, reconnect and daily-delivery ones are sent;
-- the IRA accounts' inputs: only Boost's stream is delivered.
+- the Roth IRA's inputs: it has no configuration and nothing runs for it.
+  Boost's and the Traditional IRA's streams are both delivered, each to
+  its own adapter.
 
 ## What never sends
 
@@ -810,10 +814,10 @@ order. Still to come, and not needed for it:
   rehearsal of the paper days with the real engine passes, and fails when
   the adapter stops or refuses a stream.
 
-Not yet tested: sending to IBKR's real paper servers, installing `ibapi`
-on the server, and Gateway 10.50.1f with API 10.51.01. They are the
-hand-run test in `docs/runbooks/first-paper-order.md`. When you run it,
-also confirm from IBKR's own view of the order (its order window in Client
+Not covered by any automated test: sending to IBKR's real paper servers,
+the installed `ibapi`, and the pinned Gateway and API together. They are the
+hand-run test in `docs/runbooks/first-paper-order.md`, whose first order was
+Boost's on 2026-11-30. Whenever you run it, also confirm from IBKR's own view of the order (its order window in Client
 Portal) that it is a plain DAY limit order: no display size (iceberg),
 minimum quantity, percent offset, discretion, sweep, block, "not held" or
 cash quantity. Those are the defaults the paper test confirms; `ibapi`'s
