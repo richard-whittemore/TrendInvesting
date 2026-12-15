@@ -2,7 +2,7 @@
 
 ## Decision boundary
 
-The system deliberately separates trading decisions from market and brokerage mechanics. LEAN owns market data for backtests; the IBKR adapter owns live market data and brokerage (ADR 0025). Both use the same transport and envelope contract. ADR 0025 adds an identity check, not yet built: a live engine will refuse any adapter but the one its configuration names. The live target-weight strategies (momentum, Boost) decide target weights only; a strategy-independent order planner turns targets into orders, and hard limits are checked outside the strategy, in Go and again in the adapter, which stops at any order outside them (ADR 0026, point 3). Each account runs its own engine.
+The system deliberately separates trading decisions from market and brokerage mechanics. LEAN owns market data for backtests; the IBKR adapter owns live market data and brokerage (ADR 0025). Both use the same transport and envelope contract. A live engine refuses any adapter but the one its configuration names (ADR 0025, point 3): in dry-run, paper and live, an envelope whose source is neither that adapter nor the data job whose envelopes it forwards (`marketdata`) is refused at the boundary: it is not recorded in the durable log, and the run stops. The transport admits one connection at a time. The live target-weight strategies (momentum, Boost) decide target weights only; a strategy-independent order planner turns targets into orders, and hard limits are checked outside the strategy, in Go and again in the adapter, which stops at any order outside them (ADR 0026, point 3). Each account runs its own engine.
 
 ```text
 LEAN container (backtests) or IB Gateway (live, ADR 0025)

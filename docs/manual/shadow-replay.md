@@ -330,6 +330,11 @@ still hold the IDs: keep them out of the repository, issues and iCloud.
 - **Refusals.** The log records what an input decided, not whether the
   engine refused it, so a refusal is compared only through the records it
   changed. The report counts the inputs the candidate refused.
+- **Who sent an input.** A serving engine refuses any adapter but its own
+  and records nothing of it ([engine](engine.md), "What can go wrong"), so
+  a copied log holds no such refusal to compare. The replay does not judge
+  a recorded input's source: a log recorded from another source replays as
+  it was decided.
 - **The adapter, the data job and IBKR.** It re-decides the engine only;
   the inputs are taken as production recorded them. The whole-day
   [scenario tests](scenario-tests.md) cover the other programs.

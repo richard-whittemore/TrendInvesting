@@ -273,6 +273,15 @@ class ReplayValidationTest(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
 
+    def test_every_input_is_sent_as_the_adapter_the_engine_accepts(self):
+        # ADR 0025, point 3: a serving engine refuses the operator and Flex inputs under their own names.
+        header = dict(strategy_version='v', configuration_hash='h')
+        for recorded, sent in (('ibkr', 'ibkr'), ('marketdata', 'marketdata'), ('operator', 'ibkr'),
+                               ('ibkr-flex', 'ibkr')):
+            row = dict(id='x', source=recorded, payload={})
+            self.assertEqual(json.loads(self.replay.rewrite(row, '{}', 2, header))['source'], sent)
+            self.assertEqual(row['source'], recorded)
+
     def test_socket_folders_honor_explicit_root(self):
         with mock.patch.dict(os.environ, TI_TEST_SOCKET_DIR=str(self.work)):
             with mock.patch.object(tempfile, 'mkdtemp', side_effect=RuntimeError('probe')) as mkdir:

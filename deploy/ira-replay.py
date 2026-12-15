@@ -87,7 +87,10 @@ def inputs(path):
 
 
 def rewrite(row, payload, sequence, header):
-    envelope = dict(row, sequence=sequence, strategy_version=header['strategy_version'],
+    # This stands in for the adapter, the one sender a serving engine accepts (ADR 0025, point 3), so it sends the
+    # operator and Flex inputs the recording engine read itself under the adapter's name.
+    source = 'ibkr' if row['source'] in ('operator', 'ibkr-flex') else row['source']
+    envelope = dict(row, sequence=sequence, source=source, strategy_version=header['strategy_version'],
                     configuration_hash=header['configuration_hash'],
                     payload_hash=hashlib.sha256(payload.encode()).hexdigest())
     del envelope['payload']

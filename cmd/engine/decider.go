@@ -129,6 +129,9 @@ type wireGuard struct {
 	// ledger, when set, is the Flex ledger whose records and status are
 	// delivered after the operator inbox's, in the same hold (flexLedger).
 	ledger *flexLedger
+	// identity, when set, is the check that what arrives over the socket is
+	// from the configured adapter (adapterIdentity; ADR 0025, point 3).
+	identity *adapterIdentity
 }
 
 // answer returns the committed group for input, applying input through
@@ -162,6 +165,15 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 	defer g.mu.Unlock()
 	if g.poisoned != nil {
 		return journal.Committed{}, false, false, g.poisoned
+	}
+	// Before the committed lookup, the operator inbox and the engine: an
+	// envelope the configured adapter did not send gets no committed reply,
+	// delivers no pending record and is never recorded, so the log holds only
+	// what the engine applied. The run stops (ADR 0025, point 3).
+	if g.identity != nil {
+		if refusal := g.identity.check(input); refusal != nil {
+			return journal.Committed{}, false, false, g.stopWith(refusal)
+		}
 	}
 	if committed, ok = recorder.Committed(input.ID); ok {
 		return committed, sentWith(recorder, committed, input.Sequence), true, nil

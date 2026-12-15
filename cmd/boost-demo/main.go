@@ -189,7 +189,7 @@ func (f *feeder) send(eventType string, version uint32, id string, at time.Time,
 	}
 	in := event.Envelope{
 		ID: id, Type: eventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: version,
-		EventTime: at, RecordedAt: at, Sequence: f.sequence, Source: "boost-demo",
+		EventTime: at, RecordedAt: at, Sequence: f.sequence, Source: event.AdapterIBKR,
 		StrategyVersion: f.version, ConfigurationHash: f.hash, PayloadHash: event.HashPayload(raw), Payload: raw,
 	}
 	f.sequence++
