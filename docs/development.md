@@ -182,7 +182,9 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 
 ## Local checks
 
-Run the same checks used by CI:
+Before pushing, run the tests for what you changed and `make lint`. CI runs the
+full suite on every push to a pull request, and it gates the merge (`AGENTS.md`,
+rule 2). To run the same checks locally:
 
 ```sh
 make check
