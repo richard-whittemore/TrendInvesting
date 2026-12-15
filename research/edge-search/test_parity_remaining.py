@@ -29,6 +29,12 @@ def _export_module():
     return module
 
 
+#: Cases shared with the Go comparator's tests (synthetic values).
+_SCALE_CASES = os.path.join(HERE, "..", "..", "internal", "parity", "testdata", "d7f_scale_cases.json")
+_NO_BUY_RECORD = os.path.join(HERE, "..", "..", "internal", "parity", "testdata", "d7f_no_buy_month.json")
+_TRADING_RECORD = os.path.join(HERE, "..", "..", "internal", "parity", "testdata", "d7f_trading_month.json")
+
+
 def _decode(tag, prefix):
     assert tag.startswith(prefix), tag[:20]
     return json.loads(tag[len(prefix):])
@@ -81,6 +87,30 @@ class IRAPlanPortTest(unittest.TestCase):
         _, buys, skipped = self.plan({"AAA": 0.2}, 1000, {"AAA": 120}, {"AAA": 1})
         self.assertEqual((buys, [s[:3] for s in skipped]), ([], [["AAA", "buy", "below-one-share"]]))
 
+    def test_d7f_at_increment_one_sizes_in_exact_decimals(self):
+        # orderplan.planFractionalIRA: target x NLV less the held value, over
+        # the price, as exact decimals, floored to the increment. 0.57 x 10,000
+        # / 3 is 1,900 exactly; the whole-share float arithmetic gives 1,899.
+        f = lambda *a, **k: self.x.ira_plan_fractional(*a, **k)
+        self.assertEqual(self.plan({"AAA": 0.57}, 10000, {"AAA": 3})[1], [["AAA", 1899, 3.15]])
+        self.assertEqual(f({"AAA": 0.57}, {}, {"AAA": 3}, 10000, 0.25, 0.05, {}), ([], [["AAA", 1900, 3.15]], []))
+        # Exits, the band, working sells and what rounds to nothing as PlanIRA.
+        self.assertEqual(f({"AAA": 0.5}, {"AAA": 625}, {"AAA": 10}, 10000, 0.25, 0.05, {}), ([], [], []))
+        sells, _, skipped = f({"AAA": 0.1}, {"AAA": 500, "BBB": 30}, {"AAA": 10, "BBB": 10}, 10000, 0.25, 0.05,
+                              {"AAA": 120, "BBB": 30})
+        self.assertEqual(sells, [["AAA", 380, 9.5]])
+        self.assertEqual([s[:3] for s in skipped], [["BBB", "sell", "held-by-working-sells"]])
+        self.assertEqual([s[:3] for s in f({"AAA": 0.001}, {}, {"AAA": 7}, 1000, 0.25, 0.05, {})[2]],
+                         [["AAA", "buy", "below-one-share"]])
+
+    def test_d7f_band_values_the_holding_in_exact_decimals(self):
+        # planFractionalIRA values the holding with event.QuantityValue, the
+        # exact decimal product converted once: 1,117 x 287.16 is
+        # 320757.72 exactly, where the float product is not. At this NLV the
+        # holding sits on the band's edge: exact, it does not trade.
+        f = self.x.ira_plan_fractional
+        self.assertEqual(f({"AAA": 0.04}, {"AAA": 1117}, {"AAA": 287.16}, 6415154.4, 0.25, 0.05, {}), ([], [], []))
+
     def test_the_limit_is_the_bands_edge_rounded_to_a_cent_toward_the_reference(self):
         # Go: LimitPrice. 33.33 x 1.05 = 34.9965 rounds down, x 0.95 = 31.6635 up.
         self.assertEqual(self.x.limit_price("buy", 33.33, 0.05), 34.99)
@@ -119,6 +149,49 @@ class ScaleBuysPortTest(unittest.TestCase):
     def test_no_buy_is_scale_one_with_cash_and_zero_with_a_debit(self):
         self.assertEqual(self.x.scale_buys([], 10, 2), ([], [], 1.0))
         self.assertEqual(self.x.scale_buys([], -10, 2), ([], [], 0.0))
+
+
+class ScaleFractionalBuysPortTest(unittest.TestCase):
+    """parity_export.scale_buys_fractional is orderplan.scaleFractionalBuys
+    at fractional_increment "1" (ADR 0026, D7-F, point 2 "Scaling")."""
+
+    def setUp(self):
+        self.x = _export_module()
+
+    def test_the_exact_ratio_is_returned_with_the_scaled_away_buys(self):
+        from fractions import Fraction
+        # 500 / 1,010 = 50/101: AAA keeps 49 of 100; ZZZ's 50/101 of one
+        # share rounds below the increment and is scaled away.
+        kept, skipped, scale, ratio = self.x.scale_buys_fractional(
+            [["AAA", 100, 10.0], ["ZZZ", 1, 10.0]], 500.0, 0.0, 0.0)
+        self.assertEqual(ratio, Fraction(50, 101))
+        self.assertEqual(scale, float(Fraction(50, 101)))
+        self.assertEqual(kept, [["AAA", 49, 10.0]])
+        self.assertEqual(skipped, [["ZZZ", float(Fraction(50, 101))]])
+
+    def test_no_buys_scale_by_one_as_go_does(self):
+        # orderplan.ScaleBuys takes the fractional path only when a buy is
+        # fractional; with none it returns scale 1, so a D7-F month with no
+        # buy records scale 1 and the exact ratio 1.
+        from fractions import Fraction
+        self.assertEqual(self.x.scale_buys_fractional([], 100.0, 2.0, 0.10), ([], [], 1.0, Fraction(1)))
+        self.assertEqual(self.x.scale_buys_fractional([], 0.0, 2.0, 0.10), ([], [], 1.0, Fraction(1)))
+
+    def test_every_case_in_the_shared_fixture_is_what_go_returns(self):
+        # internal/parity/testdata/d7f_scale_cases.json: one case per branch of
+        # orderplan.scaleFractionalBuys at increment "1" (fits, the first
+        # ratio, the fee correction, the cent-ceiling search, the running
+        # cash, a budget below the slack, no budget, no buys). The Go test
+        # TestTheD7FScalePortsCasesAreWhatScaleBuysReturns runs the same
+        # cases through ScaleBuys, so the port and Go agree bit for bit.
+        from fractions import Fraction
+        with open(_SCALE_CASES) as f:
+            cases = json.load(f)
+        self.assertGreaterEqual(len(cases), 8)
+        for c in cases:
+            kept, skipped, scale, ratio = self.x.scale_buys_fractional(c["buys"], c["budget"], c["fees"], c["slack"])
+            self.assertEqual((kept, skipped, scale, str(ratio)),
+                             (c["kept"], c["scaled_skipped"], c["scale"], c["scale_ratio"]), c["name"])
 
 
 class ExportRecordsTest(unittest.TestCase):
@@ -371,6 +444,132 @@ class IRATemplateTest(unittest.TestCase):
         algo.Time = _dt.datetime(2020, 4, 3, 8)
         self.module.ira_buy_phase(algo)                                   # done: nothing more
         self.assertEqual((len(algo.market), len(algo.limits)), (4, 1))
+
+    def test_d7f_buys_withhold_the_cash_buffer_and_each_order_rounding_slack(self):
+        # trad-ira.config: share_quantity fractional, fractional_increment "1",
+        # cash_buffer_fraction 0.01, and the default rounding slack of $0.10
+        # per buy (internal/event/money.go). The buffer is 1% of the decision's
+        # net liquidation, withheld when the buys start (momentum_run.go);
+        # ScaleBuys sizes on the budget less every buy's slack (ira.go).
+        algo = self._algo({"CCC": 40, "DDD": 100}, cash=6700.0)          # V = 10,000
+        algo.SHARE_QUANTITY, algo.FRACTIONAL_INCREMENT = "fractional", "1"
+        algo.CASH_BUFFER_FRACTION, algo.ROUNDING_SLACK = 0.01, 0.10
+        targets = {"AAA": 0.25, "BBB": 0.24, "DDD": 0.25, "IEF": 0.24}
+        self.module.ira_rebalance(algo, targets, self.closes())
+        algo.Time = _dt.datetime(2020, 4, 2, 8)
+        algo.Portfolio.Cash = 7500.0
+        self.module.ira_buy_phase(algo)
+        # Budget 7,500 - 100 = 7,400; sized on 7,400 - 3 x 0.10 = 7,399.70
+        # against 7,671: BBB rounds to 77, where whole shares on 7,500 give 78.
+        ratio = 7399.7 / 7671.0
+        self.assertEqual(algo.market[1:], [("AAA", int(50 * ratio), "IRAORD1 2020-04 buy"),
+                                           ("BBB", 77, "IRAORD1 2020-04 buy"),
+                                           ("IEF", int(24 * ratio), "IRAORD1 2020-04 buy")])
+        rec = _decode(algo.limits[0]["tag"], "IRAPARITY1 ")
+        self.assertEqual((rec["budget"], rec["cash_buffer"], rec["rounding_slack"]), (7400.0, 100.0, 0.10))
+        self.assertEqual((rec["share_quantity"], rec["fractional_increment"]), ("fractional", "1"))
+        self.assertEqual(rec["kept"], [["AAA", 48], ["BBB", 77], ["IEF", 23]])
+        # The exact ratio, as a fraction string, so that the comparator
+        # derives each scaled-away buy's shares exactly (ADR 0026, D7-F).
+        from fractions import Fraction
+        self.assertEqual(Fraction(rec["scale_ratio"]), Fraction(73997, 76710))
+        self.assertEqual(float(Fraction(rec["scale_ratio"])), rec["scale"])
+
+    def test_a_d7f_run_at_another_increment_is_refused(self):
+        # Only fractional_increment "1" is ported; any other fails closed
+        # before a plan is made (ADR 0026, D7-F).
+        algo = self._algo({"CCC": 40, "DDD": 100}, cash=6700.0)
+        algo.SHARE_QUANTITY, algo.FRACTIONAL_INCREMENT = "fractional", "0.0001"
+        algo.CASH_BUFFER_FRACTION, algo.ROUNDING_SLACK = 0.01, 0.10
+        with self.assertRaises(ValueError):
+            self.module.ira_rebalance(algo, {"AAA": 0.25}, self.closes())
+        self.assertEqual((algo.market, algo.limits), ([], []))
+
+    def _d7f(self, algo):
+        algo.SHARE_QUANTITY, algo.FRACTIONAL_INCREMENT = "fractional", "1"
+        algo.CASH_BUFFER_FRACTION, algo.ROUNDING_SLACK = 0.01, 0.10
+        return algo
+
+    def test_a_d7f_record_carries_the_fraction_and_the_cash_before_the_buffer(self):
+        # ADR 0026, owner decision 2026-10-31: budget = max(0, cash - fraction
+        # x decision NLV); the record carries the fraction and the cash so the
+        # comparator recomputes both (orderplan.CashBuffer).
+        algo = self._d7f(self._algo({"CCC": 40, "DDD": 100}, cash=6700.0))
+        self.module.ira_rebalance(algo, {"AAA": 0.25, "BBB": 0.24, "DDD": 0.25, "IEF": 0.24}, self.closes())
+        algo.Time = _dt.datetime(2020, 4, 2, 8)
+        algo.Portfolio.Cash = 7500.0
+        self.module.ira_buy_phase(algo)
+        rec = _decode(algo.limits[0]["tag"], "IRAPARITY1 ")
+        self.assertEqual((rec["cash"], rec["cash_buffer_fraction"], rec["cash_buffer"], rec["budget"]),
+                         (7500.0, 0.01, 100.0, 7400.0))
+
+    def test_a_d7f_month_with_no_buy_is_the_shared_fixture(self):
+        # DDD is within its band and nothing else is targeted: no sell, no buy.
+        # Go scales no buys by 1; internal/parity's
+        # TestAPortWrittenD7FMonthWithNoBuyPasses compares this very record.
+        algo = self._d7f(self._algo({"DDD": 100}, cash=7500.0))         # V = 10,000
+        self.module.ira_rebalance(algo, {"DDD": 0.26}, self.closes())
+        rec = _decode(algo.limits[0]["tag"], "IRAPARITY1 ")
+        self.assertEqual((rec["buys"], rec["scale"], rec["scale_ratio"]), ([], 1.0, "1"))
+        with open(_NO_BUY_RECORD) as f:
+            self.assertEqual(rec, json.load(f))
+
+    def test_a_d7f_month_that_trades_is_the_shared_fixture(self):
+        # AAA and IEF are bought; DDD (125 x 25 of 10,000, 0.3125 against
+        # 0.25) sits on its band's edge and holds; CCC is sold net of the 6
+        # shares of a sell still working; BBB's 0.0001 x 10,000 / 30 is below
+        # one share; the buys, 5,145 at their limits, are scaled to the
+        # budget of 3,900. internal/parity's
+        # TestAPortWrittenD7FMonthWithTradesPasses compares this very record.
+        t = _Ticket(4)
+        t.Symbol, t.Quantity, t.QuantityFilled, t.Tag = "CCC", -10, -4, ""
+        algo = self._d7f(self._algo({"CCC": 40, "DDD": 125}, cash=6075.0, open_tickets=[t]))   # V = 10,000
+        self.module.ira_rebalance(algo, {"AAA": 0.25, "BBB": 0.0001, "DDD": 0.25, "IEF": 0.24}, self.closes())
+        algo.Transactions.tickets = []                                    # the working sell has filled
+        algo.Time = _dt.datetime(2020, 4, 2, 8)
+        algo.Portfolio.Cash = 4000.0
+        self.module.ira_buy_phase(algo)
+        rec = _decode(algo.limits[0]["tag"], "IRAPARITY1 ")
+        self.assertEqual((rec["sells"], rec["working"]), ([["CCC", 34, 19.0]], {"CCC": 6}))
+        self.assertEqual(rec["buys"], [["AAA", 50, 52.5], ["IEF", 24, 105.0]])
+        self.assertEqual([s[:3] for s in rec["skipped"]], [["BBB", "buy", "below-one-share"]])
+        self.assertLess(rec["scale"], 1.0)
+        with open(_TRADING_RECORD) as f:
+            self.assertEqual(rec, json.load(f))
+
+    def test_an_unfinished_d7f_month_records_its_sizing(self):
+        # So that the comparator plans it with the D7-F planner, not the
+        # whole-share one; no buy phase started, so no cash and ratio 0.
+        algo = self._d7f(self._algo({"CCC": 40}, cash=0.0))
+        self.module.ira_rebalance(algo, {"AAA": 0.5}, self.closes())
+        self.module.ira_unfinished(algo)
+        rec = _decode(algo.limits[0]["tag"], "IRAPARITY1 ")
+        self.assertEqual((rec["unfinished"], rec["share_quantity"], rec["fractional_increment"],
+                          rec["rounding_slack"], rec["cash_buffer_fraction"], rec["scale_ratio"], rec["scale"]),
+                         (True, "fractional", "1", 0.10, 0.01, "0", 0.0))
+        self.assertEqual((rec["cash"], rec["budget"]), (0.0, 0.0))
+        self.assertEqual(rec["cash_buffer"], float(0.01 * rec["nlv"]))
+
+    def test_unknown_or_out_of_bounds_sizing_is_refused_before_any_plan(self):
+        # SHARE_QUANTITY is "whole" or "fractional"; the buffer fraction is
+        # finite in [0, 0.05] (ADR 0026, 2026-10-31); the slack is in [0.01,
+        # 1.00] (event.ValidRoundingSlack); a whole-share run withholds no
+        # buffer here, so a nonzero one is refused rather than ignored.
+        for name, attrs in {
+            "typo": {"SHARE_QUANTITY": "fractionl"},
+            "fraction above": {"CASH_BUFFER_FRACTION": 0.06},
+            "fraction negative": {"CASH_BUFFER_FRACTION": -0.01},
+            "fraction nan": {"CASH_BUFFER_FRACTION": float("nan")},
+            "slack below": {"ROUNDING_SLACK": 0.0},
+            "slack above": {"ROUNDING_SLACK": 1.01},
+            "whole with buffer": {"SHARE_QUANTITY": "whole", "CASH_BUFFER_FRACTION": 0.01},
+        }.items():
+            algo = self._d7f(self._algo({"CCC": 40, "DDD": 100}, cash=6700.0))
+            for k, v in attrs.items():
+                setattr(algo, k, v)
+            with self.assertRaises(ValueError, msg=name):
+                self.module.ira_rebalance(algo, {"AAA": 0.25}, self.closes())
+            self.assertEqual((algo.market, algo.limits), ([], []), name)
 
     def test_with_no_sell_the_buys_go_at_once(self):
         algo = self._algo({}, cash=1000.0)
@@ -701,7 +900,26 @@ class IRATemplateTest(unittest.TestCase):
             c = _class_constants(template, params)
             self.assertEqual((c.pop("IRA_EXEC"), c.pop("EXEC_DELAY"), c.pop("PRICE_BAND"), c.pop("MAX_FEES")),
                              (True, 1, 0.05, 2.0), name)
+            self.assertEqual((c.pop("SHARE_QUANTITY"), c.pop("FRACTIONAL_INCREMENT"),
+                              c.pop("CASH_BUFFER_FRACTION"), c.pop("ROUNDING_SLACK")),
+                             ("whole", "1", 0.0, 0.10), name)
             self.assertEqual(c, _class_constants(*build_variants.VARIANTS[base]), name)
+
+    def test_the_d7f_runs_are_the_ira_runs_at_trad_ira_config_sizing(self):
+        # deploy/etc/engines/trad-ira.config: share_quantity fractional,
+        # fractional_increment "1", cash_buffer_fraction 0.01; the slack is
+        # the default per buy (internal/event/money.go).
+        for name, base in (("IRA_D7F_PARITY", "IRA_PARITY"), ("OOS_IRA_D7F_PARITY", "OOS_IRA_PARITY")):
+            template, params = build_variants.VARIANTS[name]
+            self.assertEqual(template, "momentum/ira_parity_log.py", name)
+            c = _class_constants(template, params)
+            self.assertEqual((c.pop("SHARE_QUANTITY"), c.pop("FRACTIONAL_INCREMENT"),
+                              c.pop("CASH_BUFFER_FRACTION"), c.pop("ROUNDING_SLACK")),
+                             ("fractional", "1", 0.01, 0.10), name)
+            b = _class_constants(*build_variants.VARIANTS[base])
+            for k in ("SHARE_QUANTITY", "FRACTIONAL_INCREMENT", "CASH_BUFFER_FRACTION", "ROUNDING_SLACK"):
+                b.pop(k)
+            self.assertEqual(c, b, name)
 
 
 class RenderedRunsTest(unittest.TestCase):
@@ -710,7 +928,7 @@ class RenderedRunsTest(unittest.TestCase):
                  build_variants.VARIANTS[n][0] in ("momentum/glide_parity_log.py",
                                                    "momentum/minimum_lot_parity_log.py",
                                                    "momentum/ira_parity_log.py")]
-        self.assertEqual(len(names), 10)
+        self.assertEqual(len(names), 12)
         for name in names:
             template, params = build_variants.VARIANTS[name]
             with open(os.path.join(HERE, template)) as f:
