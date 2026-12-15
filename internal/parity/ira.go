@@ -110,10 +110,13 @@ type IRAMonth struct {
 	Version int
 	// ShareQuantity is "fractional" for a D7-F record, sized at
 	// FractionalIncrement "1" with each buy's RoundingSlack withheld and
-	// CashBuffer kept back from the budget (ADR 0026); empty for a
-	// whole-share record, which records none of them.
+	// CashBuffer, CashBufferFraction x NLV, kept back from Cash, the cash
+	// when the buys started, to leave Budget (ADR 0026, owner decision
+	// 2026-10-31); empty for a whole-share record, which records none of
+	// them.
 	ShareQuantity, FractionalIncrement string
 	CashBuffer, RoundingSlack          float64
+	CashBufferFraction, Cash           float64
 	// ScaleRatio is a D7-F record's exact scale, a fraction string whose
 	// float is Scale; a scaled-away buy's shares are its quantity times it
 	// (ADR 0026, D7-F, point 2 "Scaling").
@@ -262,7 +265,7 @@ func CompareIRA(run string, planned []string, months []IRAMonth, orders []Order,
 		{CheckIRAMonths, "every planned month exported once"},
 		{CheckIRAExport, "well-formed"},
 		{CheckIRAPlan, "exact"},
-		{CheckIRAScale, fmt.Sprintf("shares exact; scale abs <= %g", WeightTolerance)},
+		{CheckIRAScale, fmt.Sprintf("shares exact; scale abs <= %g, a D7-F scale exact (a D7-F scaled-away buy's shares are its quantity times the record's exact ratio)", WeightTolerance)},
 		{CheckIRAOrders, "exact"},
 		{CheckIRASequence, "sells filled before the buys, none working at a buy; the sessions waited counted by the calendar: the delay, then the sessions a sell worked, then any for a price"},
 	} {
@@ -270,6 +273,7 @@ func CompareIRA(run string, planned []string, months []IRAMonth, orders []Order,
 		order = append(order, r.checks[c.name])
 	}
 	plannedMonths(r.checks[CheckIRAMonths], planned, monthsOf(months, func(m IRAMonth) string { return m.Month }))
+	oneSizing(r.checks[CheckIRAExport], months)
 	var outside []Order
 	r.aside = map[int]string{}
 	for _, o := range orders {
@@ -746,7 +750,14 @@ func (r *iraRun) scale(m *IRAMonth, plan orderplan.IRAPlan) map[string]int64 {
 	kept, scaledAway, scale := orderplan.ScaleBuys(buys, m.Budget, m.MaxFees)
 	s := r.checks[CheckIRAScale]
 	d := math.Abs(scale - m.Scale)
-	s.compare(d <= WeightTolerance, d, fmt.Sprintf("%s: Go scale %v, QuantConnect %v", m.Month, scale, m.Scale))
+	// A D7-F scale is the float of an exact ratio both sides derive the
+	// same way, so it must be Go's to the bit (ADR 0026, D7-F, point 2
+	// "Scaling").
+	ok := d <= WeightTolerance
+	if m.ShareQuantity == "fractional" {
+		ok = scale == m.Scale
+	}
+	s.compare(ok, d, fmt.Sprintf("%s: Go scale %v, QuantConnect %v", m.Month, scale, m.Scale))
 	goKept := map[string]int64{}
 	for _, k := range kept {
 		goKept[k.InstrumentID] = k.Quantity / m.unit()
@@ -1106,12 +1117,52 @@ func iraInput(m *IRAMonth) (orderplan.IRAInput, error) {
 	return in, nil
 }
 
-// d7fSizing reads a D7-F record's sizing: all four fields or none, and only
-// fractional quantities at increment "1", the one increment the QuantConnect
-// export sizes exactly (ADR 0026); anything else fails closed.
+// oneSizing fails the export when a run's months are not all sized one
+// way: one share quantity, increment, rounding slack and buffer fraction.
+// A month of other sizing would be planned by the other planner, or
+// against other reserves, and could pass unnoticed (ADR 0026, D7-F).
+func oneSizing(c *Check, months []IRAMonth) {
+	for _, m := range months[min(1, len(months)):] {
+		f := months[0]
+		same := m.ShareQuantity == f.ShareQuantity && m.FractionalIncrement == f.FractionalIncrement &&
+			m.RoundingSlack == f.RoundingSlack && m.CashBufferFraction == f.CashBufferFraction
+		if same {
+			continue // counted once by the month's own export check
+		}
+		c.compare(false, 0, fmt.Sprintf("%s: sized %q at %q, slack %v, buffer fraction %v; %s: %q at %q, slack %v, buffer fraction %v",
+			m.Month, m.ShareQuantity, m.FractionalIncrement, m.RoundingSlack, m.CashBufferFraction,
+			f.Month, f.ShareQuantity, f.FractionalIncrement, f.RoundingSlack, f.CashBufferFraction))
+	}
+}
+
+// CheckIRASizing refuses a run whose months are not sized as its name says:
+// a run named D7F (build_variants.py's IRA_D7F_PARITY and
+// OOS_IRA_D7F_PARITY, sized as trad-ira.config trades, ADR 0026, D7-F)
+// must hold only D7-F records, and any other run only whole-share ones, so
+// a D7-F run whose records lost their sizing is never compared as
+// whole-share.
+func CheckIRASizing(run string, months []IRAMonth) error {
+	want := strings.Contains(run, "D7F")
+	for _, m := range months {
+		if (m.ShareQuantity == "fractional") != want {
+			return fmt.Errorf("parity: %s: %s has share quantity %q; a run named D7F holds only D7-F records, any other run none", run, m.Month, m.ShareQuantity)
+		}
+	}
+	return nil
+}
+
+// d7fSizing reads a D7-F record's sizing: all seven fields or none, and
+// only fractional quantities at increment "1", the one increment the
+// QuantConnect export sizes exactly (ADR 0026); a buffer fraction finite in
+// [0, 0.05], the buffer that fraction of the NLV (orderplan.CashBuffer) and
+// the budget max(0, cash - buffer), each to the bit (ADR 0026, owner
+// decision 2026-10-31); a rounding slack within event.ValidRoundingSlack's
+// bounds; and a scale ratio exact in [0, 1] whose float is the scale.
+// Anything else fails closed.
 func d7fSizing(m *IRAMonth, p iraPayload) error {
 	set := 0
-	for _, present := range []bool{p.CashBuffer != nil, p.RoundingSlack != nil, p.ShareQuantity != nil, p.Increment != nil, p.ScaleRatio != nil} {
+	for _, present := range []bool{p.CashBuffer != nil, p.CashBufferFraction != nil, p.Cash != nil, p.RoundingSlack != nil,
+		p.ShareQuantity != nil, p.Increment != nil, p.ScaleRatio != nil} {
 		if present {
 			set++
 		}
@@ -1119,21 +1170,28 @@ func d7fSizing(m *IRAMonth, p iraPayload) error {
 	switch {
 	case set == 0:
 		return nil
-	case set != 5:
-		return fmt.Errorf("parity: %s: cash_buffer, rounding_slack, share_quantity, fractional_increment and scale_ratio must all be set or none", m.Month)
+	case set != 7:
+		return fmt.Errorf("parity: %s: cash, cash_buffer_fraction, cash_buffer, rounding_slack, share_quantity, fractional_increment and scale_ratio must all be set or none", m.Month)
 	case *p.ShareQuantity != "fractional":
 		return fmt.Errorf("parity: %s: share_quantity %q with D7-F sizing, want \"fractional\"", m.Month, *p.ShareQuantity)
 	case *p.Increment != "1":
 		return fmt.Errorf("parity: %s: fractional_increment %q, only \"1\" is compared", m.Month, *p.Increment)
-	case !(*p.CashBuffer >= 0) || math.IsInf(*p.CashBuffer, 0):
-		return fmt.Errorf("parity: %s: cash_buffer %v", m.Month, *p.CashBuffer)
-	case !(*p.RoundingSlack >= 0) || math.IsInf(*p.RoundingSlack, 0):
-		return fmt.Errorf("parity: %s: rounding_slack %v", m.Month, *p.RoundingSlack)
+	case !(*p.CashBufferFraction >= 0 && *p.CashBufferFraction <= 0.05):
+		return fmt.Errorf("parity: %s: cash_buffer_fraction %v, want 0 to 0.05", m.Month, *p.CashBufferFraction)
+	case math.IsNaN(*p.Cash) || math.IsInf(*p.Cash, 0):
+		return fmt.Errorf("parity: %s: cash %v", m.Month, *p.Cash)
+	case *p.CashBuffer != orderplan.CashBuffer(*p.NLV, *p.CashBufferFraction):
+		return fmt.Errorf("parity: %s: cash_buffer %v is not %v x net liquidation %v", m.Month, *p.CashBuffer, *p.CashBufferFraction, *p.NLV)
+	case *p.Budget != max(0, *p.Cash-*p.CashBuffer):
+		return fmt.Errorf("parity: %s: budget %v is not max(0, cash %v - cash_buffer %v)", m.Month, *p.Budget, *p.Cash, *p.CashBuffer)
+	case !event.ValidRoundingSlack(*p.RoundingSlack):
+		return fmt.Errorf("parity: %s: rounding_slack %v, want 0.01 to 1.00", m.Month, *p.RoundingSlack)
 	case !ratioIsScale(*p.ScaleRatio, *p.Scale):
 		return fmt.Errorf("parity: %s: scale_ratio %q is not a ratio in [0, 1] whose float is the scale %v", m.Month, *p.ScaleRatio, *p.Scale)
 	}
 	m.ShareQuantity, m.FractionalIncrement = *p.ShareQuantity, *p.Increment
 	m.CashBuffer, m.RoundingSlack, m.ScaleRatio = *p.CashBuffer, *p.RoundingSlack, *p.ScaleRatio
+	m.CashBufferFraction, m.Cash = *p.CashBufferFraction, *p.Cash
 	return nil
 }
 
@@ -1154,41 +1212,43 @@ func ratioIsScale(ratio string, scale float64) bool {
 }
 
 type iraPayload struct {
-	V             *int                `json:"v"`
-	Month         *string             `json:"month"`
-	Decision      *string             `json:"decision"`
-	NLV           *float64            `json:"nlv"`
-	Targets       map[string]*float64 `json:"targets"`
-	Held          map[string]*int64   `json:"held"`
-	Prices        map[string]*float64 `json:"prices"`
-	Working       map[string]*int64   `json:"working"`
-	Unpriced      []string            `json:"unpriced"`
-	Sells         [][]json.RawMessage `json:"sells"`
-	Buys          [][]json.RawMessage `json:"buys"`
-	Skipped       [][]json.RawMessage `json:"skipped"`
-	Waited        *int                `json:"waited"`
-	BuySession    *string             `json:"buy_session"`
-	Delay         *int                `json:"delay"`
-	Band          *float64            `json:"band"`
-	PriceBand     *float64            `json:"price_band"`
-	MaxFees       *float64            `json:"max_fees"`
-	Budget        *float64            `json:"budget"`
-	Scale         *float64            `json:"scale"`
-	Kept          [][]json.RawMessage `json:"kept"`
-	ScaledSkipped [][]json.RawMessage `json:"scaled_skipped"`
-	ForSells      *int                `json:"for_sells"`
-	ForPrice      *int                `json:"for_price"`
-	Unplaced      []string            `json:"unplaced"`
-	Placed        [][]json.RawMessage `json:"placed"`
-	Refused       [][]json.RawMessage `json:"refused"`
-	Unfinished    *bool               `json:"unfinished"`
-	Pending       []string            `json:"pending"`
-	PendingIDs    map[string]string   `json:"pending_ids"`
-	CashBuffer    *float64            `json:"cash_buffer"`
-	RoundingSlack *float64            `json:"rounding_slack"`
-	ShareQuantity *string             `json:"share_quantity"`
-	Increment     *string             `json:"fractional_increment"`
-	ScaleRatio    *string             `json:"scale_ratio"`
+	V                  *int                `json:"v"`
+	Month              *string             `json:"month"`
+	Decision           *string             `json:"decision"`
+	NLV                *float64            `json:"nlv"`
+	Targets            map[string]*float64 `json:"targets"`
+	Held               map[string]*int64   `json:"held"`
+	Prices             map[string]*float64 `json:"prices"`
+	Working            map[string]*int64   `json:"working"`
+	Unpriced           []string            `json:"unpriced"`
+	Sells              [][]json.RawMessage `json:"sells"`
+	Buys               [][]json.RawMessage `json:"buys"`
+	Skipped            [][]json.RawMessage `json:"skipped"`
+	Waited             *int                `json:"waited"`
+	BuySession         *string             `json:"buy_session"`
+	Delay              *int                `json:"delay"`
+	Band               *float64            `json:"band"`
+	PriceBand          *float64            `json:"price_band"`
+	MaxFees            *float64            `json:"max_fees"`
+	Budget             *float64            `json:"budget"`
+	Scale              *float64            `json:"scale"`
+	Kept               [][]json.RawMessage `json:"kept"`
+	ScaledSkipped      [][]json.RawMessage `json:"scaled_skipped"`
+	ForSells           *int                `json:"for_sells"`
+	ForPrice           *int                `json:"for_price"`
+	Unplaced           []string            `json:"unplaced"`
+	Placed             [][]json.RawMessage `json:"placed"`
+	Refused            [][]json.RawMessage `json:"refused"`
+	Unfinished         *bool               `json:"unfinished"`
+	Pending            []string            `json:"pending"`
+	PendingIDs         map[string]string   `json:"pending_ids"`
+	CashBuffer         *float64            `json:"cash_buffer"`
+	CashBufferFraction *float64            `json:"cash_buffer_fraction"`
+	Cash               *float64            `json:"cash"`
+	RoundingSlack      *float64            `json:"rounding_slack"`
+	ShareQuantity      *string             `json:"share_quantity"`
+	Increment          *string             `json:"fractional_increment"`
+	ScaleRatio         *string             `json:"scale_ratio"`
 }
 
 // IRAVersion is the export version the IRA template writes. Version 1, the

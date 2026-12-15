@@ -336,6 +336,7 @@ func TestTheCommandRefusesWhatItCannotCompareOfTheNewKinds(t *testing.T) {
 	good := writeOrders(t, []order{{ID: 1, Tag: glideTag}})
 	bad := writeOrders(t, []order{{ID: 1, Tag: glidePrefix + "{"}, {ID: 2, Tag: lotPrefix + "{"}, {ID: 3, Tag: iraPrefix + "{"}})
 	notOrders := writeOrders(t, []order{{ID: 1, Tag: iraTag}})
+	whole := writeOrders(t, []order{{ID: 1, Tag: iraTag}})
 	if err := os.WriteFile(notOrders, []byte(`[{"id":1,"quantity":"x","tag":"`+strings.ReplaceAll(iraTag, `"`, `\"`)+`"}]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -355,6 +356,7 @@ func TestTheCommandRefusesWhatItCannotCompareOfTheNewKinds(t *testing.T) {
 		"no tagged lot month":     {[]string{"-lot", "A=" + good, "-lot-months", "A=2002-08"}, "no tagged order"},
 		"ira orders unreadable":   {[]string{"-ira", "A=" + notOrders, "-ira-months", "A=2002-08"}, "A: orders"},
 		"a bad glide flag":        {[]string{"-glide", "nope"}, "NAME=VALUE"},
+		"a d7f run of whole":      {[]string{"-ira", "IRA_D7F_PARITY=" + whole, "-ira-months", "IRA_D7F_PARITY=2002-08"}, "D7-F"},
 		"a missing ira file":      {[]string{"-ira", "A=/nonexistent/o.json", "-ira-months", "A=2002-08"}, "no such file"},
 		"a missing calendar":      {[]string{"-ira", "A=" + good, "-ira-months", "A=2002-08", "-ira-calendar", "/nonexistent/c.json"}, "ira calendar"},
 		"a calendar not a list":   {[]string{"-ira", "A=" + good, "-ira-months", "A=2002-08", "-ira-calendar", calendar(t, `{}`)}, "ira calendar"},

@@ -437,32 +437,53 @@ planned (issue #892): it is the rerun ADR 0026 point 2 asks of buffered buy
 scaling. Its template and comparator are built; its runs are pending, and
 the IRA has traded on paper since 2026-11-30 without it.
 
-- **The template.** `momentum/ira_parity_log.py` gains four switches, off by
-  default so the October IRA runs are unchanged: `SHARE_QUANTITY`
-  (`"fractional"` for D7-F), `FRACTIONAL_INCREMENT` (only `"1"`; any other
-  stops the run before a plan is made), `CASH_BUFFER_FRACTION` and
-  `ROUNDING_SLACK`. The new runs, IRA_D7F_PARITY and OOS_IRA_D7F_PARITY,
-  are the IRA runs at `trad-ira.config`'s sizing: fractional, increment
-  `1`, a 1% buffer of the decision's net liquidation, $0.10 slack per buy.
-  Each D7-F record adds `cash_buffer`, `rounding_slack`, `share_quantity`,
-  `fractional_increment` and `scale_ratio`, the buy scale as an exact
-  fraction; `budget` is the cash after the buffer.
+- **The template.** `momentum/ira_parity_log.py` gains four settings. Only
+  `SHARE_QUANTITY` is a switch, `"whole"` by default so the October IRA runs
+  are unchanged, `"fractional"` for D7-F; `FRACTIONAL_INCREMENT` (default
+  `"1"`), `CASH_BUFFER_FRACTION` (default 0) and `ROUNDING_SLACK` (default
+  $0.10) size a D7-F run. Before any plan, the template stops the run on an
+  unknown `SHARE_QUANTITY`, an increment other than `"1"`, a buffer fraction
+  outside 0 to 0.05, a slack outside $0.01 to $1.00, or a nonzero buffer on a
+  whole-share run (the buffer is ported for D7-F only). The new runs,
+  IRA_D7F_PARITY and OOS_IRA_D7F_PARITY, are the IRA runs at
+  `trad-ira.config`'s sizing: fractional, increment `1`, a 1% buffer of the
+  decision's net liquidation, $0.10 slack per buy. Each D7-F record adds
+  `cash` (the cash when the buys started), `cash_buffer_fraction`,
+  `cash_buffer`, `rounding_slack`, `share_quantity`, `fractional_increment`
+  and `scale_ratio`, the buy scale as an exact fraction; `budget` is the
+  cash after the buffer. An unfinished D7-F month carries them too, with no
+  cash and ratio 0, so it is planned as D7-F. A month with no buy records
+  scale 1, as Go's scaling does.
 - **The comparator.** `-ira` reads a D7-F record through the D7-F planner
-  and scaling, in exact shares; a record with only some of the five fields,
-  another increment, or a `scale_ratio` whose float is not its `scale` is
-  refused. A buy scaled away is compared at its shares times that exact
-  ratio, and Go's `below-increment` and `scaled-below-increment` are the
-  record's `below-one-share` and scaled-away list. Records without the
-  fields are compared as before. Tests: in `internal/parity`, the
-  `TestAD7F...` tests (`TestAD7FScaledAwayBuyIsItsQuantityTimesTheExactRatio`,
-  `TestAD7FMonthWithAWorkingSellNetsItInTicks` among them); in
-  `research/edge-search/test_parity_remaining.py`,
-  `test_d7f_buys_withhold_the_cash_buffer_and_each_order_rounding_slack`,
-  `test_a_d7f_run_at_another_increment_is_refused` and
-  `ScaleFractionalBuysPortTest`.
+  and scaling, in exact shares. It refuses a record with only some of the
+  seven fields, another increment, a buffer fraction outside 0 to 0.05, a
+  `cash_buffer` that is not that fraction of the net liquidation
+  (`orderplan.CashBuffer`), a `budget` that is not max(0, `cash` −
+  `cash_buffer`), each to the bit (ADR 0026, owner decision 2026-10-31), a
+  slack outside $0.01 to $1.00, or a `scale_ratio` whose float is not its
+  `scale`. A D7-F scale must be Go's exactly. A buy scaled away is compared
+  at its shares times the record's exact ratio, and Go's `below-increment`
+  and `scaled-below-increment` are the record's `below-one-share` and
+  scaled-away list. Every month of a run must be sized one way (one share
+  quantity, increment, slack and buffer fraction), or `ira-export` fails;
+  and a run whose name contains `D7F` must hold only D7-F records, any other
+  run only whole-share ones, or the command stops. Whole-share records are
+  compared as before. Tests: in `internal/parity`, the `TestAD7F...` tests,
+  `TestARunOfMixedSizingFailsTheExport`, `TestARunNamedD7FMustBeD7F`, and
+  two that carry what the template writes into Go:
+  `TestTheD7FScalePortsCasesAreWhatScaleBuysReturns` (one case per branch
+  of the fractional scaling, `testdata/d7f_scale_cases.json`) and
+  `TestAPortWrittenD7FMonthWithNoBuyPasses`
+  (`testdata/d7f_no_buy_month.json`); in
+  `research/edge-search/test_parity_remaining.py`, the `test_d7f_...` and
+  `test_a_d7f_...` tests, `ScaleFractionalBuysPortTest` (which checks the
+  port writes those same fixtures) and
+  `test_unknown_or_out_of_bounds_sizing_is_refused_before_any_plan`.
 - **The runs.** Each pairs with a whole-share run on the same day (the
   2026-10-16 data-revision rule): IRA_PARITY with IRA_D7F_PARITY, the two
-  held-out runs on another day, compared under the thresholds above. Until it has passed, the path the IRA trades on paper is
+  held-out runs on another day, compared under the thresholds above.
+
+Until it has passed, the path the IRA trades on paper is
 not described as parity-checked. If it fails, what that means for the running
 IRA is the owner's decision. Until he decides, the default in "A later re-run
 fails after the PASS" below applies to any new dry or paper start: do not start

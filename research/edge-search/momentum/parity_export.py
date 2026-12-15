@@ -280,17 +280,15 @@ def ira_plan(targets, held, prices, nlv, band, price_band, working):
 
 
 def ira_plan_fractional(targets, held, prices, nlv, band, price_band, working):
-    """orderplan.planFractionalIRA at fractional_increment "1" (ADR 0026,
-    D7-F), as ira_plan: the band test in floats, then target x NLV less the
-    held value, over the price, in exact decimals, floored to whole units; a
-    sell never beyond the holding net of working sells. Each skip records the
-    exact shares requested, as a float."""
+    """orderplan.planFractionalIRA at increment "1" (ADR 0026, D7-F): the
+    band on the exact held value (event.QuantityValue), orders in exact
+    decimals floored to whole units; skips record exact shares."""
     sells, buys, skipped = [], [], []
     for inst in sorted(set(targets) | set(held)):
         price, h, t = prices[inst], held.get(inst, 0), targets.get(inst, 0.0)
         if t == 0 and h == 0:
             continue
-        if t > 0 and h > 0 and not abs(h * price / nlv - t) > band * t:
+        if t > 0 and h > 0 and not abs(float(h * _money(price)) / nlv - t) > band * t:
             continue
         value = _money(t) * _money(nlv) - h * _money(price)
         side = "buy"
@@ -376,13 +374,12 @@ def _running_fits(kept, budget, fees, slack):
 
 
 def scale_buys_fractional(buys, budget, fees, slack):
-    """orderplan.scaleFractionalBuys at fractional_increment "1" (ADR 0026,
-    D7-F, point 2 "Scaling", "Per-execution rounding reserve"): exact ratios,
-    sizing on the budget less every buy's slack, the fee correction, then a
-    bounded search when the cent ceilings or the gate's running cash do not
-    fit. (kept, skipped, scale, ratio): scale_buys's three and the exact
-    ratio, which the record carries so that the comparator derives each
-    scaled-away buy's shares exactly."""
+    """orderplan.scaleFractionalBuys at increment "1" (ADR 0026, D7-F,
+    "Scaling", "Per-execution rounding reserve"): exact ratios on the budget
+    less each buy's slack, the fee correction, then a bounded search. Returns
+    scale_buys's three and the exact ratio. No buys: scale 1, as ScaleBuys."""
+    if not buys:
+        return [], [], 1.0, Fraction(1)
     at_limit = sum((_reservation(q, limit, fees, slack) - _money(fees) - _money(slack)
                     for _, q, limit in buys), Fraction(0))
     total = at_limit + len(buys) * _money(fees)
@@ -472,6 +469,25 @@ def _holding_sells(algo):
     return [t for t in _open_sells(algo) if ages.get(t.OrderId, 0) < PRICE_WAIT]
 
 
+def ira_sizing(algo):
+    """True for D7-F, else False; ValueError on other sizing: D7-F at
+    increment "1", buffer fraction in [0, 0.05] (ADR 0026, 2026-10-31),
+    slack in [0.01, 1] (event.ValidRoundingSlack); no buffer whole-share."""
+    g = lambda k, d=None: getattr(algo, k, d)
+    d7f, f, s = g("SHARE_QUANTITY", "whole") == "fractional", g("CASH_BUFFER_FRACTION", 0.0), g("ROUNDING_SLACK")
+    if (g("SHARE_QUANTITY", "whole") not in ("whole", "fractional") or not 0 <= f <= (0.05 if d7f else 0)
+            or d7f and (g("FRACTIONAL_INCREMENT") != "1" or not isinstance(s, (int, float)) or not 0.01 <= s <= 1)):
+        raise ValueError(f"IRA sizing {g('SHARE_QUANTITY')!r} {g('FRACTIONAL_INCREMENT')!r} buffer {f!r} slack {s!r}")
+    return d7f
+
+
+def _d7f_fields(algo, cash, buffer, ratio):
+    """A D7-F record's sizing (ADR 0026, D7-F)."""
+    return {"cash": cash, "cash_buffer_fraction": algo.CASH_BUFFER_FRACTION, "cash_buffer": buffer,
+            "rounding_slack": algo.ROUNDING_SLACK, "share_quantity": "fractional",
+            "fractional_increment": algo.FRACTIONAL_INCREMENT, "scale_ratio": str(ratio)}
+
+
 def ira_rebalance(algo, targets, closes):
     """Trade the month's book as the IRA planner does: plan from the account
     now (as of the previous close), send the sells, and plan the buys at
@@ -481,12 +497,7 @@ def ira_rebalance(algo, targets, closes):
     a holding with none is sold by an order tagged as the month's unpriced
     sale. A month whose buys were never sent is recorded as unfinished
     first, its sells left working, which this month's plan nets."""
-    fractional = getattr(algo, "SHARE_QUANTITY", "whole") == "fractional"
-    if fractional and getattr(algo, "FRACTIONAL_INCREMENT", None) != "1":
-        # ADR 0026, D7-F: only fractional_increment "1" is ported, the
-        # increment QuantConnect's whole-share orders size exactly; any other
-        # fails closed before a plan is made.
-        raise ValueError(f"D7-F fractional_increment {getattr(algo, 'FRACTIONAL_INCREMENT', None)!r}: only \"1\" is ported")
+    fractional = ira_sizing(algo)
     _age_sells(algo)
     ira_unfinished(algo)
     month = _month(algo)
@@ -627,24 +638,24 @@ def ira_unfinished(algo):
     record = _record(algo, q)
     record.update({"budget": 0.0, "scale": 0.0, "kept": [], "scaled_skipped": [], "unplaced": [],
                    "unfinished": True})
+    if ira_sizing(algo):
+        # No buy phase: cash and ratio 0; sized to be planned as D7-F.
+        record.update(_d7f_fields(algo, 0.0, float(algo.CASH_BUFFER_FRACTION * q["nlv"]), Fraction(0)))
     q["done"] = True
     ira_export(algo, record)
 
 
 def _ira_buys(algo):
     q = algo.ira
-    budget = float(algo.Portfolio.Cash)
-    d7f = getattr(algo, "SHARE_QUANTITY", "whole") == "fractional"
-    buffer = slack = 0.0
-    ratio = None
+    cash = budget = float(algo.Portfolio.Cash)
+    d7f = ira_sizing(algo)
     if d7f:
-        # ADR 0026, owner decision 2026-10-31: the reserve is the fraction of
-        # the decision's net liquidation, withheld when the buys start
-        # (orderplan.CashBuffer); each buy carries the rounding slack.
+        # ADR 0026, 2026-10-31: max(0, cash - fraction x decision NLV)
+        # (orderplan.CashBuffer); each buy carries the slack.
         buffer = float(algo.CASH_BUFFER_FRACTION * q["nlv"])
         budget = max(budget - buffer, 0.0)
-        slack = algo.ROUNDING_SLACK
-        kept, scaled_skipped, scale, ratio = scale_buys_fractional(q["buys"], budget, algo.MAX_FEES, slack)
+        kept, scaled_skipped, scale, ratio = scale_buys_fractional(q["buys"], budget, algo.MAX_FEES,
+                                                                    algo.ROUNDING_SLACK)
     else:
         kept, scaled_skipped, scale = scale_buys(q["buys"], budget, algo.MAX_FEES)
     unplaced = []
@@ -658,7 +669,6 @@ def _ira_buys(algo):
     record.update({"budget": budget, "scale": scale, "kept": [[i, n] for i, n, _ in kept],
                    "scaled_skipped": scaled_skipped, "unplaced": unplaced, "unfinished": False})
     if d7f:
-        record.update({"cash_buffer": buffer, "rounding_slack": slack, "share_quantity": "fractional",
-                       "fractional_increment": algo.FRACTIONAL_INCREMENT, "scale_ratio": str(ratio)})
+        record.update(_d7f_fields(algo, cash, buffer, ratio))
     q["done"] = True
     ira_export(algo, record)
