@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_connection import Harness
+from thread_guard import fail_on_thread_exceptions
 import connection
 
 # Synthetic short windows for docs/manual/ibkr-adapter.md's interruption cases;
@@ -135,6 +136,9 @@ class ScheduleTests(unittest.TestCase):
 
 
 class InterruptionTests(unittest.TestCase):
+    def setUp(self):
+        fail_on_thread_exceptions(self)
+
     def harness(self, inside):
         from maintenance import MaintenanceSchedule
         h = Harness(restore_timeout=300, max_connect_attempts=2)

@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -249,6 +251,10 @@ func TestDeclarationsAreReadStrictlyAndMatched(t *testing.T) {
 		if _, err := ReadDeclarations(strings.NewReader(bad)); err == nil {
 			t.Errorf("%s: a malformed declaration file was read", name)
 		}
+	}
+	fault := errors.New("disk fault")
+	if _, err := ReadDeclarations(io.MultiReader(strings.NewReader(good), iotest.ErrReader(fault))); !errors.Is(err, fault) {
+		t.Errorf("a file with a read fault after its declarations: error = %v, want the fault", err)
 	}
 }
 

@@ -74,6 +74,13 @@
 // for every group it recovered (ADR 0027, amendment "re-delivery on
 // request"). A different input under a committed ID is refused.
 //
+// # Wire contract: only the configured adapter is served
+//
+// In dry-run, paper and live, every envelope names as its source the adapter
+// the configuration names, or "marketdata", the data job whose envelopes that
+// adapter forwards. Any other is refused without being recorded, and the run
+// stops (ADR 0025, point 3; adapter_identity.go).
+//
 // The reducer's decisions are received over that socket and written to a
 // journal; that is the whole of this command's job. Four design decisions
 // this composition had to make, and why, are recorded beside the code that
@@ -455,7 +462,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 
 	serveCtx, stopServing := context.WithCancelCause(ctx)
 	defer stopServing(nil)
-	guard := &wireGuard{stop: stopServing, ledger: ledger}
+	guard := &wireGuard{stop: stopServing, ledger: ledger, identity: servingIdentity(comp)}
 	server, err := transport.Listen(opts.socketPath, newDecider(guard, wireEngine, recorder, strategyVersion, configurationHash, inbox), transport.ServerConfig{
 		MaxFrameBytes:   opts.maxFrameBytes,
 		DecisionTimeout: opts.decisionTimeout,
