@@ -2021,6 +2021,8 @@ stop, not after two sessions of silence.
 
 Every download is fixed in `deploy/versions.env` by version and SHA-256, and provisioning stops on a mismatch.
 
+Each download `provision.sh` makes (the Gateway installer, IBC, the TWS API, protobuf, Tailscale and ntfy) has a 20-second connect timeout, an hour per attempt and a 2 GiB cap, as `ti-release`'s downloads have their own limits (five minutes per attempt, ten minutes in all). An attempt that moves under 1 KiB a second for a minute counts as stalled and ends then, and no retry starts after the first hour, so the worst case is about two hours for one download (a stalled one ends in a few minutes) before "could not download ..." is printed instead of hanging `provision.sh gateway`.
+
 The one exception is the container rehearsal (`deploy/rehearse.sh`): IBKR replaces the Gateway's and the TWS API's installers at their links, so the rehearsal checks the files served today against the checksum it computes, through `TI_REHEARSAL_INSTALLER_SHA256_GATEWAY` and `TI_REHEARSAL_INSTALLER_SHA256_TWSAPI`, and logs both the pin and the value it used. A TWS API file that installs another `ibapi` version than the pin fails the rehearsal, naming both versions; one that reports the pinned version is logged as not the pinned file, since the install record then names the pinned version with the rehearsal's checksum. On the server either setting stops `provision.sh` with a message; the pins here never change that way (`docs/runbooks/lightsail-deployment.md`, "Bumping a pinned version").
 
 | Pin | What it is | Installed by |

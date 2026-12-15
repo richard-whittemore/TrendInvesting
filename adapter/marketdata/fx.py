@@ -13,7 +13,6 @@ import lzma
 import math
 import re
 import os
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,7 +20,7 @@ import zipfile
 import zlib
 
 from . import kinds, record
-from .massive import MarketDataError
+from .massive import HostOnlyRedirect, MarketDataError, https_on, read_bounded
 from .steps import MissingData
 
 KIND = kinds.FX
@@ -171,44 +170,21 @@ def usd(cash, currency, day, rates):
     return cash * fixing['USD'] / (1.0 if currency == 'EUR' else fixing[currency])
 
 
-def _source(url):
-    parts = urllib.parse.urlsplit(url)
-    return parts.scheme == 'https' and parts.netloc == 'www.ecb.europa.eu'
+_source = https_on('www.ecb.europa.eu')
 
 
-class ECBOnlyRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _source(urllib.parse.urljoin(req.full_url, newurl)):
-            raise urllib.error.HTTPError(req.full_url, code, 'redirect off ECB refused', headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-OPENER = urllib.request.build_opener(ECBOnlyRedirect())
+OPENER = urllib.request.build_opener(HostOnlyRedirect(_source, 'redirect off ECB refused'))
 
 
 def http_get(url, opener=OPENER.open):
     if not _source(url):
         raise MarketDataError('refusing a URL outside HTTPS on ECB')
-    deadline = time.monotonic() + DOWNLOAD_SECONDS
     try:
         with opener(urllib.request.Request(url, headers={'User-Agent': 'TrendInvesting market-data'}), timeout=60) as resp:
             actual = resp.geturl()
             if not _source(actual):
                 raise MarketDataError('refusing a response outside HTTPS on ECB')
-            chunks, size = [], 0
-            while True:
-                if time.monotonic() >= deadline:
-                    raise MarketDataError('ECB download exceeded overall deadline')
-                chunk = resp.read1(65536)
-                if time.monotonic() >= deadline:
-                    raise MarketDataError('ECB download exceeded overall deadline')
-                size += len(chunk)
-                if size > MAX_DOWNLOAD_BYTES:
-                    raise MarketDataError('ECB download exceeded byte limit')
-                if not chunk:
-                    break
-                chunks.append(chunk)
-            return b''.join(chunks), actual
+            return read_bounded(resp, 'ECB', MAX_DOWNLOAD_BYTES, DOWNLOAD_SECONDS), actual
     except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         raise MarketDataError('ECB request failed: {}'.format(type(e).__name__)) from None
 

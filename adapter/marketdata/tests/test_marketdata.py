@@ -23,8 +23,9 @@ class FakeResponse:
     def __init__(self, body):
         self.body = json.dumps(body).encode()
 
-    def read(self):
-        return self.body
+    def read1(self, n):
+        chunk, self.body = self.body[:n], self.body[n:]
+        return chunk
 
     def __enter__(self):
         return self
@@ -164,9 +165,13 @@ class ClientTest(unittest.TestCase):
             client.tickers(DAY, "CS")
         self.assertEqual(len(opener.requests), 2)
 
+    @staticmethod
+    def hop():
+        return massive.HostOnlyRedirect(massive._is_massive, "redirect off Massive refused")
+
     def redirect(self, newurl):
         req = urllib.request.Request("https://api.massive.com/v3/x", headers={"Authorization": "Bearer " + KEY})
-        return massive.MassiveOnlyRedirect().redirect_request(req, io.BytesIO(b""), 302, "Found", {}, newurl)
+        return self.hop().redirect_request(req, io.BytesIO(b""), 302, "Found", {}, newurl)
 
     def test_a_redirect_off_massive_is_refused_so_the_key_is_not_forwarded(self):
         for url in ("https://evil.example/x", "http://api.massive.com/x", "https://api.massive.com.evil.example/x"):
@@ -180,8 +185,7 @@ class ClientTest(unittest.TestCase):
         calls = []
         req = urllib.request.Request("https://api.massive.com/v3/x", headers={"Authorization": "Bearer " + KEY})
         req.massive_pace = lambda: calls.append(1)
-        new = massive.MassiveOnlyRedirect().redirect_request(req, io.BytesIO(b""), 302, "Found", {},
-                                                             "https://api.massive.com/v3/y")
+        new = self.hop().redirect_request(req, io.BytesIO(b""), 302, "Found", {}, "https://api.massive.com/v3/y")
         self.assertEqual(calls, [1])
         self.assertIs(new.massive_pace, req.massive_pace)   # a second hop is paced too
 
@@ -194,7 +198,7 @@ class ClientTest(unittest.TestCase):
 
     def test_the_default_opener_uses_the_massive_only_redirect(self):
         handlers = massive.OPENER.handlers
-        self.assertTrue(any(isinstance(h, massive.MassiveOnlyRedirect) for h in handlers))
+        self.assertTrue(any(isinstance(h, massive.HostOnlyRedirect) for h in handlers))
         self.assertFalse(any(type(h) is urllib.request.HTTPRedirectHandler for h in handlers))
         self.assertEqual(massive.Client(KEY)._opener, massive.OPENER.open)
 
