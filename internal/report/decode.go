@@ -107,7 +107,7 @@ var (
 	// A fresh run's approval, for the incident it carries in force: version
 	// 1, which could not state a cash scope, each later one, and the current
 	// version.
-	approvalVersions = []uint32{1, 2, 3, 4, 5, event.OperatorRunApprovedSchemaVersion}
+	approvalVersions = []uint32{1, 2, 3, 4, 5, 6, event.OperatorRunApprovedSchemaVersion}
 )
 
 // readSnapshot reads the account's own snapshot shape (ADR 0015; ADR 0026

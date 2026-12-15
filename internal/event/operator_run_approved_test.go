@@ -239,7 +239,7 @@ func TestAnApprovalCarriesTheIncidentsCashScope(t *testing.T) {
 	if _, err := event.DecodeRecordedOperatorRunApproved([]byte(cashOnly), 2); err != nil {
 		t.Errorf("a version 2 approval: %v", err)
 	}
-	if _, err := event.DecodeRecordedOperatorRunApproved([]byte(cashOnly), 7); err == nil || !strings.Contains(err.Error(), "schema version 7") {
+	if _, err := event.DecodeRecordedOperatorRunApproved([]byte(cashOnly), 8); err == nil || !strings.Contains(err.Error(), "schema version 8") {
 		t.Errorf("an approval at an unknown schema version: %v", err)
 	}
 }
@@ -266,7 +266,7 @@ func TestOperatorRunApprovedValidateSchema(t *testing.T) {
 	if err := withCash.ValidateSchema(1); err == nil || !strings.Contains(err.Error(), "cash") {
 		t.Errorf("version 1 naming a cash scope: %v", err)
 	}
-	for _, v := range []uint32{0, 7} {
+	for _, v := range []uint32{0, event.OperatorRunApprovedSchemaVersion + 1} {
 		if err := plain.ValidateSchema(v); err == nil || !strings.Contains(err.Error(), "schema version") {
 			t.Errorf("version %d: %v", v, err)
 		}
@@ -516,5 +516,57 @@ func TestAnApprovalCarriesTheAdaptersSettlementsOfNeverSentSales(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "sale_settlements") {
 		t.Errorf("no settlement is left out: %s", raw)
+	}
+}
+
+// TestAnApprovalCarriesTheIncidentsOrderScope: a Degraded scope can name
+// orders as well as instruments and cash ("named cash components and/or
+// named instruments or orders"), and a fresh run resumes "in that same state
+// and scope" (ADR 0019, amended 2026-09-24), so from schema version 7 the
+// incident in force states the orders its scope names, ascending, left out
+// when none. An approval recorded at an earlier version could not state
+// them: it is still read, with no order scope, and may not name one (ADR
+// 0015).
+func TestAnApprovalCarriesTheIncidentsOrderScope(t *testing.T) {
+	if event.OperatorRunApprovedSchemaVersion < 7 {
+		t.Fatalf("OperatorRunApprovedSchemaVersion = %d, want at least 7 once an approval states the incident's order scope", event.OperatorRunApprovedSchemaVersion)
+	}
+	p := validOperatorRunApprovedInIncident()
+	p.IncidentInForce.State = event.EngineStateDegraded
+	p.IncidentInForce.ScopeOrderIDs = []string{"tw-1", "tw-2"}
+	if err := p.ValidateSchema(7); err != nil {
+		t.Errorf("version 7 stating an order scope alone: %v", err)
+	}
+	for _, v := range []uint32{2, 6} {
+		if err := p.ValidateSchema(v); err == nil || !strings.Contains(err.Error(), "scope_order_ids") {
+			t.Errorf("version %d stating an order scope: %v", v, err)
+		}
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := event.DecodeRecordedOperatorRunApproved(raw, 7); err != nil || !slices.Equal(r.IncidentInForce.ScopeOrderIDs, []string{"tw-1", "tw-2"}) {
+		t.Errorf("a version 7 approval naming orders: %+v, %v", r.IncidentInForce, err)
+	}
+	if _, err := event.DecodeRecordedOperatorRunApproved(raw, 6); err == nil {
+		t.Error("a version 6 approval naming an order scope was read")
+	}
+	p.IncidentInForce.ScopeOrderIDs = []string{"tw-2", "tw-1"}
+	if err := p.Validate(); err == nil || !strings.Contains(err.Error(), "scope order id") {
+		t.Errorf("an order scope out of order: %v", err)
+	}
+
+	older := validOperatorRunApprovedInIncident()
+	older.IncidentInForce.State, older.IncidentInForce.ScopeInstrumentIDs = event.EngineStateDegraded, []string{"SPY"}
+	raw, err = json.Marshal(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "scope_order_ids") {
+		t.Errorf("no order scope is left out: %s", raw)
+	}
+	if r, err := event.DecodeRecordedOperatorRunApproved(raw, 6); err != nil || r.IncidentInForce.ScopeOrderIDs != nil {
+		t.Errorf("a version 6 approval is read with no order scope: %+v, %v", r.IncidentInForce, err)
 	}
 }

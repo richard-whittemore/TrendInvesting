@@ -59,12 +59,12 @@ are what this build runs):
 
 | What | Version |
 | --- | --- |
-| Target-weight rules (Boost and momentum), `RulesVersion` | 1.28.0 |
+| Target-weight rules (Boost and momentum), `RulesVersion` | 1.35.0 (an incident's order scope survives a restart, freezing every instrument while an order is named) |
 | IBKR broker snapshot (`account.broker.snapshot`) and mark (`market.mark.recorded`) the adapter writes | 2 (an IRA's marks: 3, with their IBKR contract) |
 | Account snapshot (`account.snapshot`) the adapter writes | 3 for Boost; 4 for an IRA (with settled and total cash) |
 | Target-weight configuration schema | 7 |
 | Decision record (`strategy.targets.decided`) | 6 |
-| Fresh-run approval (`operator.run.approved`); version 3 states the starting book, version 4 the incident's retired sale attempts, version 5 the adapter's settlements of its never-sent sales | 5 |
+| Fresh-run approval (`operator.run.approved`); version 3 states the starting book, version 4 the incident's retired sale attempts, version 5 the adapter's settlements of its never-sent sales, version 6 an IRA's momentum state, version 7 the orders the incident's Degraded scope names | 7 |
 | Cash movement (`account.cash-movement`) the Flex reader writes; version 2 carries IBKR's transaction ID | 2 |
 | IB Gateway, pinned | 10.50.1f |
 | IBKR TWS API (`ibapi`), pinned | 10.51.01 |

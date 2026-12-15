@@ -240,7 +240,7 @@ ACCOUNT_SNAPSHOT = ("account.snapshot", 3)      # internal/event AccountSnapshot
 # D7-F changes position units; version 7 omits settled cash. Neither changes
 # the equity or currency this reader uses (ADR 0015; ADR 0026).
 ACCOUNT_SNAPSHOT_VERSIONS = (3, 4, 6, 7)
-FIRST_RUN_APPROVAL_VERSIONS = (3, 4, 5, 6)      # the operator.run.approved versions that state the starting book
+FIRST_RUN_APPROVAL_VERSIONS = (3, 4, 5, 6, 7)   # the operator.run.approved versions that state the starting book
 # internal/event EquityBeforeNextSnapshotLessAmount and EquityBeforeSameDaySnapshotLessAmount.
 NEXT_SNAPSHOT_LESS_AMOUNT = "next-snapshot-less-amount"
 SAME_DAY_SNAPSHOT_LESS_AMOUNT = "same-day-snapshot-less-amount"
