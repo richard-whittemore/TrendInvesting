@@ -2,10 +2,11 @@ name: Shadow replay nightly
 
 # Every night, main's own Linux x86_64 engine, built the way the release
 # builds it, re-decides the committed synthetic logs
-# (docs/manual/shadow-replay.md, "In the release and nightly on main"), so
-# a change that decides the past differently shows up before a release is
-# built from it. It reads and builds only: nothing is tagged, published or
-# deployed.
+# (docs/manual/shadow-replay.md, "In the release and nightly on main"). A
+# tagged merge's own release replays first; this run covers main after
+# merges that get no tag, and changes in the runner or the toolchain. It
+# reads and builds only: nothing is tagged, published or deployed, and a
+# difference fails only this run.
 on:
   schedule:
     # Once a night, 06:30 UTC.
@@ -42,6 +43,9 @@ jobs:
         run: deploy/build-engine.sh --out "$RUNNER_TEMP/build"
 
       - name: Shadow-replay main's engine
+        # The replay of every committed log takes well under a minute; a hang
+        # ends here, not at GitHub's six-hour default.
+        timeout-minutes: 10
         # An undeclared difference, or a log it cannot replay, fails this
         # run (fail closed, AGENTS.md rule 5).
         run: |

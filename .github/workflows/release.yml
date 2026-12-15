@@ -86,6 +86,9 @@ jobs:
           xargs sha256sum <"$RUNNER_TEMP/programs" >checksums.txt
 
       - name: Shadow-replay the engine it built
+        # The replay of every committed log takes well under a minute; a hang
+        # ends here, not at GitHub's six-hour default.
+        timeout-minutes: 10
         # The program the server would install re-decides the committed
         # synthetic logs before it is attested or published
         # (docs/manual/shadow-replay.md, "In the release and nightly on

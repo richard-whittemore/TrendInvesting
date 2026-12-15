@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -61,42 +63,158 @@ func currentRulesOf(t *testing.T, id string) string {
 func TestEveryLiveStrategyHasACommittedLogUnderItsCurrentRules(t *testing.T) {
 	for _, s := range liveStrategies {
 		rules := currentRulesOf(t, s.id)
-		path := filepath.Join(shadowLogsDir, s.id+"-"+rules+".log")
-		_, err := os.Stat(path)
-		if errors.Is(err, fs.ErrNotExist) && *addShadowLogs {
-			record, ok := shadowRecorders[s.id]
-			if !ok {
-				t.Fatalf("the registry entry %q has no synthetic run to record", s.id)
-			}
-			raw, readErr := os.ReadFile(record(t))
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
-			if mkErr := os.MkdirAll(shadowLogsDir, 0o755); mkErr != nil {
-				t.Fatal(mkErr)
-			}
-			// O_EXCL: a committed log is evidence and is never rewritten.
-			file, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-			if openErr != nil {
-				t.Fatal(openErr)
-			}
-			if _, writeErr := file.Write(raw); writeErr != nil {
-				t.Fatal(writeErr)
-			}
-			if closeErr := file.Close(); closeErr != nil {
-				t.Fatal(closeErr)
-			}
-			_, err = os.Stat(path)
+		names := []string{s.id + "-" + rules + ".log"}
+		if _, ok := longShadowRecorders[s.id]; ok {
+			names = append(names, s.id+"-"+rules+longShadowLogSuffix)
 		}
-		if err != nil {
-			t.Errorf("%s: no committed log under the current rules %s (record it with go test ./cmd/engine -run %s -add-shadow-logs): %v",
-				s.id, rules, t.Name(), err)
+		for _, name := range names {
+			path := filepath.Join(shadowLogsDir, name)
+			_, err := os.Stat(path)
+			if errors.Is(err, fs.ErrNotExist) && *addShadowLogs {
+				recorders := shadowRecorders
+				if strings.HasSuffix(name, longShadowLogSuffix) {
+					recorders = longShadowRecorders
+				}
+				record, ok := recorders[s.id]
+				if !ok {
+					t.Fatalf("the registry entry %q has no synthetic run to record", s.id)
+				}
+				addCommittedLog(t, path, record(t))
+				_, err = os.Stat(path)
+			}
+			if err != nil {
+				t.Errorf("%s: no committed log %s under the current rules %s (record it with go test ./cmd/engine -run %s -add-shadow-logs): %v",
+					s.id, name, rules, t.Name(), err)
+				continue
+			}
+			header := recoverFile(t, path).Header
+			if id, recorded, _, err := event.DecomposeStrategyVersion(header.StrategyVersion); err != nil || id != s.id || recorded != rules {
+				t.Errorf("%s records %q, want %s under rules %s", path, header.StrategyVersion, s.id, rules)
+			}
+		}
+	}
+}
+
+// longShadowLogSuffix names a strategy's second committed log under a
+// rules version: a run long enough to reach the rules the short run never
+// does (docs/manual/shadow-replay.md, "In the release and nightly on
+// main").
+const longShadowLogSuffix = "-long.log"
+
+// longShadowRecorders records, for a strategy whose short synthetic run
+// never readies its rules, a longer synthetic run that does.
+var longShadowRecorders = map[string]func(*testing.T) string{
+	event.TargetWeightStrategyBoost: boostLongDryRunLog,
+}
+
+// boostLongDryRunLog records a synthetic Boost dry run of 260 sessions with
+// the real engine: longer than the configuration's 200-session trend, so
+// its decisions take the boost, the latch and the exit (ADR 0026; boost.md).
+func boostLongDryRunLog(t *testing.T) string {
+	t.Helper()
+	opts := boostOptions(t, t.TempDir())
+	stop := startEngine(t, opts)
+	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
+	feed.sessions(0, 260)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("stop the engine: %v", err)
+	}
+	return opts.logPath
+}
+
+// shadowLogsSums pins every committed log's SHA-256, so a log cut short,
+// torn or edited fails make check rather than replaying fewer sessions and
+// still passing (AGENTS.md rule 6: a committed log is evidence and is never
+// rewritten).
+const shadowLogsSums = shadowLogsDir + "/SHA256SUMS"
+
+// addCommittedLog writes a new committed log from the recorded file at
+// from: to a temporary file first, linked into place only when whole, so a
+// failed write leaves no partial log and an existing log is never
+// rewritten (AGENTS.md rule 6); its SHA-256 is added to shadowLogsSums.
+func addCommittedLog(t *testing.T, path, from string) {
+	t.Helper()
+	raw, err := os.ReadFile(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".adding-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := tmp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(tmp.Name(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// os.Link refuses an existing path: the log is never rewritten.
+	if err := os.Link(tmp.Name(), path); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	sums, err := os.OpenFile(shadowLogsSums, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(sums, "%s  %s\n", hex.EncodeToString(sum[:]), filepath.Base(path)); err != nil {
+		t.Fatal(err)
+	}
+	if err := sums.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestEveryCommittedLogIsWholeAsRecorded: every committed log is listed in
+// shadowLogsSums and has the SHA-256 recorded when it was added, and the
+// list names no log that is missing; a log cut short, torn or edited fails
+// here (AGENTS.md rule 6).
+func TestEveryCommittedLogIsWholeAsRecorded(t *testing.T) {
+	raw, err := os.ReadFile(shadowLogsSums)
+	if err != nil {
+		t.Fatalf("%s: %v", shadowLogsSums, err)
+	}
+	pinned := map[string]string{}
+	for i, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		sum, name, ok := strings.Cut(line, "  ")
+		if !ok || len(sum) != 64 || name == "" {
+			t.Fatalf("%s line %d is not \"<sha256>  <name>\": %q", shadowLogsSums, i+1, line)
+		}
+		pinned[name] = sum
+	}
+	logs, err := filepath.Glob(filepath.Join(shadowLogsDir, "*.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range logs {
+		name := filepath.Base(path)
+		want, ok := pinned[name]
+		if !ok {
+			t.Errorf("%s is not pinned in %s", name, shadowLogsSums)
 			continue
 		}
-		header := recoverFile(t, path).Header
-		if id, recorded, _, err := event.DecomposeStrategyVersion(header.StrategyVersion); err != nil || id != s.id || recorded != rules {
-			t.Errorf("%s records %q, want %s under rules %s", path, header.StrategyVersion, s.id, rules)
+		delete(pinned, name)
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
 		}
+		if got := sha256.Sum256(content); hex.EncodeToString(got[:]) != want {
+			t.Errorf("%s has SHA-256 %x, want %s as recorded: a committed log is never rewritten or cut", name, got, want)
+		}
+	}
+	for name := range pinned {
+		t.Errorf("%s pins %s, which is not committed", shadowLogsSums, name)
 	}
 }
 
@@ -121,6 +239,23 @@ func TestTheCommittedShadowLogsPassOnThisBuild(t *testing.T) {
 	}
 	if !strings.Contains(report, "PASS") {
 		t.Errorf("the report does not pass:\n%s", report)
+	}
+}
+
+// TestTheCommittedLogsReachBoostsRules: the gated Boost logs hold decisions
+// with the trend ready, the boost latched and the exit, so a change to the
+// boost sizing, the latch or the exit below the short mean decides a
+// committed log differently (ADR 0026; docs/manual/boost.md).
+func TestTheCommittedLogsReachBoostsRules(t *testing.T) {
+	rules := currentRulesOf(t, event.TargetWeightStrategyBoost)
+	raw, err := os.ReadFile(filepath.Join(shadowLogsDir, event.TargetWeightStrategyBoost+"-"+rules+longShadowLogSuffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"trend_mean_ready":true`, `"latched_after":true`, `"latched_before":true,"latched_after":false`, `"weight":1.47`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("no gated Boost decision holds %s", want)
+		}
 	}
 }
 

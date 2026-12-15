@@ -11,7 +11,8 @@
 # - the release workflow replays the program it built, before it attests or
 #   publishes it, and the nightly workflow replays main's own Linux build;
 #   in both, the script's result is the step's and the job's: nothing after
-#   it, no `|| true`, no continue-on-error and no if: on the step or the job.
+#   it, no `|| true`, no continue-on-error and no if: on the step, on any
+#   step after it or on the job, and the step has a timeout.
 # The workflows and the stand-in hold literal $ expressions, matched as text.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -113,8 +114,9 @@ fi
 # replay_step_decides WORKFLOW COMMAND: the step that runs COMMAND ends with
 # it, so its exit status is the step's (the run block's shell is bash -e),
 # with nothing after it on its line (no `|| true`, no `|| status=$?`), and
-# neither the step nor any job carries continue-on-error or an if:, so a
-# FAIL always fails the job.
+# neither the step, any step after it nor any job carries
+# continue-on-error or an if:, so a FAIL always fails the job and nothing
+# after it runs; the step has its own timeout-minutes.
 replay_step_decides() {
   local wf=$1 cmd=$2 step
   step=$(awk -v cmd="$cmd" '
@@ -124,6 +126,18 @@ replay_step_decides() {
     END { if (found) printf "%s", block }' "$wf")
   test -n "$step" || { fail "$wf has no step that runs $cmd"; return; }
   if printf '%s\n' "$step" | grep -Eq '^\s+(continue-on-error|if):'; then fail "$wf: the replay step has continue-on-error or an if:"; fi
+  # A step after the replay with an if: (always(), !cancelled(), failure())
+  # or continue-on-error could still run, or let the job go on, after a
+  # FAIL, so an attestation or a release would follow a failed replay.
+  local after
+  after=$(awk -v cmd="$cmd" '
+    index($0, cmd) { found = 1; next }
+    found && /^      - name:/ { past = 1 }
+    past { print }' "$wf")
+  if printf '%s\n' "$after" | grep -Eq '^\s+(continue-on-error|if):'; then fail "$wf: a step after the replay has continue-on-error or an if:"; fi
+  # The replay runs a build not yet trusted: a hang must end the step, not
+  # hold the run for GitHub's six-hour default.
+  printf '%s\n' "$step" | grep -Eq '^        timeout-minutes: [0-9]+$' || fail "$wf: the replay step has no timeout-minutes"
   if grep -Eq '^    (continue-on-error|if):' "$wf"; then fail "$wf: a job has continue-on-error or an if:"; fi
   local last
   last=$(printf '%s\n' "$step" | grep -v '^\s*$' | tail -1 | sed 's/^ *//')
@@ -156,6 +170,9 @@ mutant 'the replay only echoed, behind a literal backslash-n' 's{^(\s+)(scripts/
 mutant 'continue-on-error on the step' 's{^(      - name: Shadow-replay.*)$}{$1\n        continue-on-error: true}'
 mutant 'an if: on the step' 's{^(      - name: Shadow-replay.*)$}{$1\n        if: false}'
 mutant 'continue-on-error on the job' 's{^(    runs-on:.*)$}{$1\n    continue-on-error: true}'
+mutant 'if: always() on the attest step' 's{^(      - name: Attest the build)$}{$1\n        if: always()}'
+mutant 'continue-on-error on the publish step' 's{^(      - name: Publish the release)$}{$1\n        continue-on-error: true}'
+mutant 'no timeout on the replay step' 's{^\s+timeout-minutes:.*\n}{}'
 
 # The nightly run on main: scheduled, on main only, builds main's Linux
 # program the release's way and replays it; read-only.

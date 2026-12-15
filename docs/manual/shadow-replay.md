@@ -98,7 +98,9 @@ can install it:
 - **In the release.** The release workflow (`release.yml`) builds the
   programs, then runs the engine it just built with
   `scripts/shadow-replay/replay-committed-logs.sh`, before it attests or
-  publishes anything. A FAIL stops the release: no release is published for
+  publishes anything; the step stops after 10 minutes (the replay takes
+  under a second), and no step after it runs on a failure. A FAIL stops
+  the release: no release is published for
   that tag, so `ti-release` has nothing to install, the engine or the other
   programs. A retry, by hand or by the next merge's tag run (server,
   "Tagging a release"), replays the same tag's tree, so a FAIL stays a
@@ -109,8 +111,11 @@ can install it:
   tag needed.
 - **Every night on main** (`shadow-replay-nightly.yml`, 06:30 UTC, or
   started by hand), main's own Linux program is built the same way and
-  replayed the same way, so a change that decides the past differently
-  shows up before a release is built from it. It reads and builds only.
+  replayed the same way. A merge that changes a release program is tagged
+  and its release replays first, straight after the merge, so the nightly
+  adds the merges that get no tag (a change to `deploy/build-engine.sh` or
+  the `Makefile`, say) and any change in GitHub's runner or the toolchain.
+  It reads and builds only, and a difference fails only its own run.
 - **In every pull request**, `make check` replays the same logs with the
   build under test (`TestTheCommittedShadowLogsPassOnThisBuild`), so the
   change that breaks them fails in its own pull request first.
@@ -120,9 +125,28 @@ The report is in each run's log and its summary page.
 **The logs it replays are synthetic, not the server's.** The server's logs
 name the real accounts and hold real prices, which never go into the
 repository. So CI replays logs the real engine recorded from invented
-inputs: a Boost dry run of 30 sessions and the Momentum month of the
-engine's own tests, for accounts named `joint` and `trad-ira`, committed in
-`cmd/engine/testdata/shadow-replay/` as `<strategy>-<rules version>.log`.
+inputs, for accounts named `joint` and `trad-ira`, committed in
+`cmd/engine/testdata/shadow-replay/` as `<strategy>-<rules version>.log`,
+with Boost's long run as `boost-<rules version>-long.log`:
+
+- **Boost, 30 sessions** (dry run): the 200-session trend is never ready,
+  so every decision is the 98% weight; one buy planned and released with
+  send false.
+- **Boost, 260 sessions** (dry run): the trend is ready from session 200,
+  so it holds the boost to 147%, the latch and the exit below the 5-day
+  mean.
+- **Momentum, one month** (dry run): one rebalance decision from an empty
+  book, with two buys.
+
+All are dry runs, so no order is sent and none fills: the logs hold no
+fill, no held position, no sale or sell sizing, no risk-off month or
+glide share, no risk-gate refusal and no Degraded or Halted state. A
+change to those decides no committed log differently; the engine's own
+tests are what cover them. Each log's SHA-256 is pinned in
+`cmd/engine/testdata/shadow-replay/SHA256SUMS`, and `make check` fails
+when a log is cut short, edited or missing from that list, so a torn log
+cannot pass by replaying fewer sessions.
+
 They prove the released program decides as the engine that recorded them;
 they do not prove it decides the server's sessions as production did. That
 is still the replay of the copied logs on the Mac mini, above, before a
@@ -131,8 +155,9 @@ fresh-run approval.
 - **A rules version change** adds a log for each strategy under the new
   rules: `go test ./cmd/engine -run
   TestEveryLiveStrategyHasACommittedLogUnderItsCurrentRules
-  -add-shadow-logs`, which records only the logs missing and never rewrites
-  one. Without it that test fails. The older logs stay and are reported,
+  -add-shadow-logs`, which records only the logs missing, writes each to a
+  temporary file linked into place when whole, adds its SHA-256 to
+  `SHA256SUMS` and never rewrites one. Without it that test fails. The older logs stay and are reported,
   not gated (below).
 - **A change that decides a committed log differently** under the same
   rules version declares it, as below, in
