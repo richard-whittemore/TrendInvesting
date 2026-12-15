@@ -49,14 +49,18 @@ an episode ends only when IBKR finishes a whole reading after the close,
 delivered or held by the adapter for a reason of its own, or the adapter
 stops for a person; a complete reconcile, start-up or reconnect, never ends
 it (reconciled), nor does a wait in which no reading is taken, which shows
-nothing of IBKR's answers. In an adapter that takes no reading after the
-close nothing else could end it, so there a complete reconcile does. An incomplete reconnect read during it belongs
-to the same episode, with its own back-off from 1 minute. A cut-off names no
-delivery waiting, so it pages at 60 minutes and not at once: one on its own
-passes with the next reading. The record is only the hand-off for a page, so
-one that cannot be written or removed for such a reading, or at a stop, is
-logged as an error and decides nothing else: the reading goes on, and the
-stop keeps its own reason.
+nothing of IBKR's answers: the reason then names the wait (no_reading), so
+the page says what the adapter waits for. In an adapter that takes no
+reading after the close nothing else could end it, so there a complete
+reconcile does. An incomplete reconnect read during it belongs to the same
+episode, with its own back-off from 1 minute. A cut-off names no delivery
+waiting, so it pages at 60 minutes and not at once: one on its own passes
+with the next reading (ADR 0025, clarification of 2026-12-15, proposed).
+
+A cut-off or a wait that cannot be recorded stops the adapter, whose exit
+pages: no reading is lost, and without the record nobody would be told. A
+record that cannot be removed is logged as an error and decides nothing
+else: a finished reading goes on, and a stop keeps its own reason.
 
 Invariant: nothing here sends anything to the engine or IBKR; a wait only
 postpones a read (ADR 0019: an unavailable balance is not zero).
@@ -86,6 +90,8 @@ EPISODE_SUFFIX = ".incomplete-read"
 # and what joins to it the reason of an incomplete reconnect read since.
 AFTER_CLOSE = "the reading after the close "
 _SINCE = "; since then, at a start or reconnect: "
+# What joins to it the wait in which no reading is taken.
+_NO_READING = "; no reading is taken now: "
 
 
 # The record's format version (above); a reader refuses any other.
@@ -147,6 +153,11 @@ def _after_close(record):
     return record["reason"].startswith(AFTER_CLOSE)
 
 
+def _cut_off_reason(record):
+    """The reason of an after-close record without what has joined it since: how the reading was cut off."""
+    return record["reason"].split(_SINCE)[0].split(_NO_READING)[0]
+
+
 class IncompleteReadWait:
     """One adapter's wait behind incomplete reads: when to read again, and the episode record for the reporter.
 
@@ -197,16 +208,31 @@ class IncompleteReadWait:
         """Record one reading after the close that was cut off: what says how, naming what IBKR did not finish.
 
         It starts an episode or goes on with the one open, and postpones
-        nothing: the caller's next reading follows the next reconcile. A
-        record that cannot be written is logged and kept in memory, its start
-        with it, so the next cut-off writes it whole.
+        nothing: the caller's next reading follows the next reconcile. An
+        OSError means it is not recorded: the caller must stop, so the exit
+        pages.
+        """
+        self._put(self._resume(), AFTER_CLOSE + what, (), "")
+        self._uncounted = self._record["attempts"]
+
+    def no_reading(self, why):
+        """Name in the reason of an open after-close episode the wait, why, in which no reading is taken.
+
+        No read is counted and the start is kept, so the page comes when it
+        would have; the next cut-off or reconnect read replaces the wait. It
+        is written once per wait. Without such an episode, or with a record
+        that cannot be read, nothing is written. An OSError is the caller's
+        to stop on, as for cut_off.
         """
         try:
-            self._put(self._resume(), AFTER_CLOSE + what, (), "")
-        except OSError as err:
-            log.error("ibkr incomplete-read record %s could not be written (%s), so the reporter may not page for the "
-                      "reading after the close %s", self._path, type(err).__name__, what)
-        self._uncounted = self._record["attempts"]
+            record = self._record if self._record is not None else read_episode(self._path)
+        except EpisodeInvalid:
+            return  # the reporter says it cannot be read
+        if record is None or not _after_close(record):
+            return
+        reason = _cut_off_reason(record) + _NO_READING + why
+        if reason != record["reason"]:
+            self._write(dict(record, reason=reason))
 
     def record(self, reason, deliveries, order_due):
         """Write the episode record for one incomplete start-up or reconnect read, durably, and return it.
@@ -218,7 +244,7 @@ class IncompleteReadWait:
         if earlier is not None and _after_close(earlier):
             if self._record is None:
                 self._uncounted = earlier["attempts"]  # resumed: the back-off starts afresh
-            reason = earlier["reason"].split(_SINCE)[0] + _SINCE + reason
+            reason = _cut_off_reason(earlier) + _SINCE + reason
         return self._put(earlier, reason, deliveries, order_due)
 
     def _put(self, record, reason, deliveries, order_due):

@@ -468,3 +468,36 @@ be built"; it now is (`cmd/engine/adapter_identity.go`):
   accept time (`MaxConnections` 1, set in `cmd/engine/engine.go` and enforced
   in `transport/server.go`;
   `TestMaxConnectionsRefusesASecondConnectionWhoseCallsDoNotOverlap`).
+
+## Clarification (2026-12-15): an episode also covers a reading after the close that IBKR does not finish
+
+**Status: PROPOSED, awaiting the owner's ratification.** To clarification 3
+("Episode") of the 2026-12-14 amendment above, which names start-up and
+reconnect reads only. The earlier text is not edited, so the evidence stays.
+
+**Why.** When IBKR does not finish the reading taken after the close for the
+day's stream, or the link goes during it, the adapter makes the link again,
+reconciles it and takes the reading again, with no limit. Every reconcile can
+succeed while every such reading is cut off: the session is never delivered
+and nobody is told.
+
+**The clarification.**
+
+- An episode also covers a post-close reading that IBKR does not finish. It
+  starts at the first such reading cut off, or goes on with the episode
+  already open, under the same record and the same 60-minute page.
+- A good reconcile does not end such an episode, after a restart either. Only
+  a finished post-close reading, or a stop of the adapter for a person, does.
+  An adapter that takes no post-close readings cannot have one finish, so
+  there a good reconcile ends any episode, as before.
+- The episode goes on through a wait in which no reading is taken (the next
+  session's closes file, the executions proof, or a commission), since such a
+  wait does not show that IBKR answers in full. The record's reason names the
+  wait while it lasts. It sends no second page.
+- A post-close reading cut off, or such a wait, that cannot be recorded stops
+  the adapter, so its exit pages. A failure to remove the record never
+  discards a finished reading and never replaces a stop's own reason.
+
+**What does not change.** It adds a page. It changes no order, sale or
+reconciliation rule: nothing reaches the engine from a reading that is not
+complete, and an unavailable balance is not zero (ADR 0019).

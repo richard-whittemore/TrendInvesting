@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 ibkr_dir = Path(__file__).resolve().parent.parent
 if str(ibkr_dir) not in sys.path:
@@ -190,6 +191,35 @@ class EpisodeRecordTests(unittest.TestCase):
         restarted = self.wait()
         restarted.incomplete("cash unread")
         self.assertEqual(restarted.remaining(), 60.0)
+
+    def test_a_wait_is_named_once_and_replaced_by_the_next_thing_that_happens(self):
+        wait = self.wait()
+        wait.cut_off("at C was cut off")
+        wait.no_reading("the batch is held")
+        cut = "the reading after the close at C was cut off"
+        self.assertEqual(read_episode(self.path)["reason"], cut + "; no reading is taken now: the batch is held")
+        with mock.patch("incomplete_read._write_whole", side_effect=AssertionError("written again")):
+            wait.no_reading("the batch is held")
+        wait.incomplete("cash unread")
+        joined = cut + "; since then, at a start or reconnect: cash unread"
+        self.assertEqual(read_episode(self.path)["reason"], joined)
+        wait.reconciled()
+        wait.no_reading("an execution awaits its commission")
+        self.assertEqual(read_episode(self.path)["reason"],
+                         cut + "; no reading is taken now: an execution awaits its commission")
+        self.assertEqual(read_episode(self.path)["attempts"], 2, "no wait is counted")
+
+    def test_a_wait_leaves_every_other_record_alone(self):
+        self.wait().no_reading("the batch is held")
+        self.assertFalse(os.path.exists(self.path), "no episode, so nothing to page for")
+        Path(self.path).write_text("{part")
+        self.wait().no_reading("the batch is held")
+        self.assertEqual(Path(self.path).read_text(), "{part", "the reporter says it cannot be read")
+        os.remove(self.path)
+        wait = self.wait()
+        wait.incomplete("cash unread")
+        wait.no_reading("the batch is held")
+        self.assertEqual(read_episode(self.path)["reason"], "cash unread")
 
     def test_a_reconcile_keeps_an_unreadable_record(self):
         Path(self.path).write_text("{part")

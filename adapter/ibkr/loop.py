@@ -696,6 +696,8 @@ class AdapterLoop:
         self._last_wait = ""
         # How the reading after the close now being taken was cut off, "" while it was not (_batch_reading).
         self._cut_off = ""
+        # The wait for which that reading was not taken, "" when it was (_batch_reading).
+        self._no_reading = ""
         # Whether IBKR finished its positions, open orders and account values in an attempt of that reading.
         self._answered = False
         self.delivery = None if streams is None else Deliverer(
@@ -1590,10 +1592,12 @@ class AdapterLoop:
         and so does a reading IBKR finished, whether it is delivered or the
         adapter holds it. That is judged once the reading is over: one cut
         off after an attempt IBKR finished is still cut off. A wait in which
-        no reading is taken neither counts nor ends it.
+        no reading is taken neither counts nor ends it; its reason names the
+        wait. A cut-off or wait that cannot be recorded stops the adapter,
+        whose exit pages (OSError): no finished reading is lost by it.
         """
         said = []
-        self._cut_off, self._answered = "", False
+        self._cut_off, self._no_reading, self._answered = "", "", False
 
         class Last(logging.Handler):
             def emit(self, record):
@@ -1616,11 +1620,21 @@ class AdapterLoop:
             raise
         finally:
             log.removeHandler(handler)
-        if self._cut_off:
-            if not self.conn.in_nightly_restart():
-                self._incomplete.cut_off("at {} was cut off: {}".format(_stamp(close), self._cut_off))
-        elif self._answered:
-            self._incomplete.finished()
+        try:
+            if self._cut_off:
+                if not self.conn.in_nightly_restart():
+                    self._incomplete.cut_off("at {} was cut off: {}".format(_stamp(close), self._cut_off))
+            elif self._answered:
+                self._incomplete.finished()
+            elif self._no_reading:
+                self._incomplete.no_reading(self._no_reading)
+        except OSError:
+            # A stop ends the episode, so a later start never resumes one that
+            # has paged (ADR 0025, amended 2026-12-14, clarification 4).
+            log.error("ibkr the incomplete-read record could not be written, so the adapter stops: without it nobody "
+                      "would be told that the reading after the close is not finished")
+            self._incomplete.stopped()
+            raise
         # A reading that waits again without a new word (the proof wait is
         # said once per close) keeps the last reason it gave, so the batch's
         # waiting line names it, never a generic one.
@@ -1733,9 +1747,12 @@ class AdapterLoop:
         Callers must not deliver anything when it raises SnapshotRefused.
         """
         if self._held_for_later_close(close):
+            self._no_reading = "the batch is held for session {}'s closes file".format(self._held_for.isoformat())
             return None
         self._check_gateway_clock()
         if self._awaits_proof(close):
+            self._no_reading = "the batch waits for the Flex reader's executions proof until {} New York".format(
+                PROOF_WAIT_UNTIL.strftime("%H:%M"))
             return None
         unread = None
         summary = ""
@@ -1754,6 +1771,7 @@ class AdapterLoop:
                 log.info("ibkr link went during the broker snapshot; the stream waits until it is reconciled")
                 return None
             if self.reports.awaiting_commission():
+                self._no_reading = "an execution awaits its commission, so its fill is not recorded yet"
                 log.info("ibkr broker snapshot waits: an execution awaits its commission, so its fill is not "
                          "recorded yet")
                 return None

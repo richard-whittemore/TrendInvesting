@@ -776,18 +776,35 @@ class PostCloseTests(unittest.TestCase):
                 self.steps(loop, 3)
         self.assertIsNone(self.episode(), "the exit pages; a later start never resumes the episode")
 
-    def test_a_record_that_cannot_be_written_is_logged_and_the_reading_is_taken_again(self):
-        loop, cut = self.started()
+    def test_a_cut_off_that_cannot_be_recorded_stops_the_adapter(self):
+        # Nothing is lost, the reading was cut off anyway, and the exit
+        # pages where a record that is not there cannot.
+        loop, _ = self.started()
         with mock.patch("incomplete_read._write_whole", side_effect=OSError(28, "no space")):
-            with self.assertLogs("ibkr", "ERROR") as logs:
-                self.steps(loop, 2, minutes=10)
-        self.assertIn("could not be written", "\n".join(logs.output))
-        first = self.wall - timedelta(minutes=20)
-        self.steps(loop, 1)
-        self.assertEqual(datetime.fromisoformat(self.episode()["started"]), first, "the start is kept meanwhile")
-        cut.clear()
-        self.steps(loop, 3)
-        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "the session is delivered")
+            with self.assertRaises(OSError):
+                self.steps(loop, 2)
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+
+    def test_a_later_cut_off_that_cannot_be_recorded_stops_and_ends_the_episode(self):
+        # ADR 0025, amended 2026-12-14, clarification 4: a start after a
+        # stop never resumes an episode that may have paged already.
+        loop, _ = self.started()
+        self.steps(loop, 2)
+        self.assertIsNotNone(self.episode())
+        with mock.patch("incomplete_read._write_whole", side_effect=OSError(28, "no space")):
+            with self.assertRaises(OSError):
+                self.steps(loop, 2)
+        self.assertIsNone(self.episode())
+
+    def test_the_stop_for_an_unrecorded_cut_off_keeps_its_reason_when_the_record_cannot_be_removed(self):
+        loop, _ = self.started()
+        self.steps(loop, 2)
+        with mock.patch("incomplete_read._write_whole", side_effect=OSError(28, "no space")), \
+                mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")):
+            with self.assertLogs("ibkr", "ERROR") as logs, self.assertRaises(OSError) as caught:
+                self.steps(loop, 2)
+        self.assertEqual(caught.exception.errno, 28)
+        self.assertIn("could not be removed", "\n".join(logs.output))
 
     def test_a_record_that_cannot_be_removed_is_logged_and_never_discards_a_finished_reading(self):
         loop, cut = self.started()
@@ -877,7 +894,7 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual(self.episode()["started"], started)
         self.assertEqual(self.episode()["attempts"], 3)
 
-    def test_a_wait_with_no_reading_taken_neither_counts_nor_ends_the_episode(self):
+    def test_a_wait_with_no_reading_taken_neither_counts_nor_ends_the_episode_and_the_reason_names_it(self):
         # Nothing shows IBKR answers in full: after each reconnect an
         # execution it replays can await its commission for a turn.
         loop, _ = self.started()
@@ -885,12 +902,58 @@ class PostCloseTests(unittest.TestCase):
         before = self.episode()
         loop.conn.maintain()
         loop.reconcile()
-        for wait in (mock.patch.object(loop.reports, "awaiting_commission", return_value=True),
-                     mock.patch.object(loop, "_held_for_later_close", return_value=True),
-                     mock.patch.object(loop, "_awaits_proof", return_value=True)):
-            with wait:
+        loop._held_for = date(2027, 1, 19)
+        for wait, named in (
+                (mock.patch.object(loop.reports, "awaiting_commission", return_value=True),
+                 "an execution awaits its commission"),
+                (mock.patch.object(loop, "_held_for_later_close", return_value=True),
+                 "the batch is held for session 2027-01-19's closes file"),
+                (mock.patch.object(loop, "_awaits_proof", return_value=True),
+                 "the batch waits for the Flex reader's executions proof until ")):
+            with wait, self.subTest(named=named):
                 self.assertIsNone(loop._batch_reading(*self.batch()))
-            self.assertEqual(self.episode(), before)
+                after = self.episode()
+                self.assertTrue(after["reason"].startswith(before["reason"] + "; no reading is taken now: " + named),
+                                after["reason"])
+                self.assertEqual(dict(after, reason=""), dict(before, reason=""), "no read counted, the start kept")
+        loop._batch_reading(*self.batch())
+        self.assertEqual(self.episode()["reason"], before["reason"], "a reading is taken again, and cut off")
+
+    def test_a_batch_held_for_the_next_session_after_a_cut_off_pages_once_naming_the_hold(self):
+        loop, cut = self.started()
+        self.steps(loop, 2)
+        started = self.episode()["started"]
+        self.wall = datetime(2027, 1, 15, 21, 30, tzinfo=timezone.utc)  # after the next session's close
+        self.steps(loop, 5)
+        record = self.episode()
+        self.assertEqual(record["started"], started)
+        self.assertIn("no reading is taken now: the batch is held for session 2027-01-15's closes file",
+                      record["reason"])
+        self.assertTrue(self.pages_at_60_minutes())
+        loop.close()
+        again = self.loop()
+        self.cut_off_after_the_close(again)
+        again.start()
+        self.steps(again, 2)
+        self.assertEqual(self.episode(), record, "a restart into the same hold changes nothing")
+
+    def test_a_wait_with_no_episode_writes_no_record(self):
+        loop, cut = self.started()
+        cut.clear()
+        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True):
+            self.steps(loop, 2)
+        self.assertIsNone(self.episode())
+
+    def test_a_wait_that_cannot_be_recorded_stops_the_adapter(self):
+        loop, _ = self.started()
+        self.steps(loop, 2)
+        loop.conn.maintain()
+        loop.reconcile()
+        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True), \
+                mock.patch("incomplete_read._write_whole", side_effect=OSError(28, "no space")):
+            with self.assertRaises(OSError):
+                loop._batch_reading(*self.batch())
+        self.assertIsNone(self.episode(), "no reading is lost, and the exit pages")
 
     def test_a_cut_off_inside_the_nightly_restart_window_is_not_counted(self):
         loop, _ = self.started()
