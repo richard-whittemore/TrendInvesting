@@ -405,6 +405,28 @@ class ReadingTests(unittest.TestCase):
                     self.at(loop, 9, 40)
                     self.assertEqual(len(self.sent()), 1, "stale by both")
 
+    def test_a_snapshot_the_adapter_cannot_judge_holds_the_reading_back_and_never_stops_the_loop(self):
+        """A reading is absent, never a stop (ADR 0026): a position that does not say whether it has a mark is found
+        before the read, in a snapshot stale by this clock and fresh at the reading's own time."""
+        loop = self.started()
+        self.snapshot(loop, read_at=ny(WEDNESDAY, 9, 4, 50), mark=None)
+        loop.step()
+        real = margin_reading.read_engine_log
+
+        def unsaid(path):
+            found = real(path)
+            for record in found.inputs:
+                if record.event_type == margin_reading.BROKER_SNAPSHOT_TYPE:
+                    for position in record.payload["positions"]:
+                        del position["mark_set"]
+            return found
+        self.fake.server_clock = lambda: self.wall - timedelta(seconds=40)
+        asked = self.asked()
+        with mock.patch("margin_reading.read_engine_log", unsaid), self.assertLogs("ibkr", "WARNING") as said:
+            self.at(loop, 9, 35)
+        self.assertEqual((self.sent(), self.asked()), ([], asked))
+        self.assertIn("the engine's log could not be judged", said.output[-1])
+
     # -- times -------------------------------------------------------------
     def test_a_future_dated_reading_is_never_sent(self):
         loop = self.started()

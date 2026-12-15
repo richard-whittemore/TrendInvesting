@@ -139,14 +139,18 @@ def _spends_the_sale(snapshot, max_age_minutes, at):
     clock before there is one. As internal/orderplan PlanSale judges: a
     component unread first, then staleness, which spends nothing, and only
     then a holding with no mark. A maximum age not stated counts the
-    snapshot as fresh.
+    snapshot as fresh, and so does one taken after at, which the engine calls
+    stale: that holds back a reading and never spends the attempt. Every
+    position is read whatever the age, so a snapshot that cannot be judged
+    fails at the first call, inside _held_by_log.
     """
     unread = sorted(SALE_COMPONENTS & set(snapshot["unreadable"]))
     if unread:
         return "the latest full snapshot could not read {}; no reading until a full snapshot that can be read".format(
             ", ".join(unread))
+    unmarked = any(not p["mark_set"] for p in snapshot["positions"])
     stale = max_age_minutes is not None and at - _time(snapshot["as_of"]) > timedelta(minutes=max_age_minutes)
-    if not stale and any(not p["mark_set"] for p in snapshot["positions"]):
+    if not stale and unmarked:
         return ("the latest full snapshot has a holding with no mark; no reading until that snapshot is stale or a "
                 "later one has the mark")
     return ""

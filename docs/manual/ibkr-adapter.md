@@ -628,9 +628,10 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
 - **Never one that would waste the automatic sale.** None goes before the
   run's first full snapshot, nor while the latest one could not read the
   positions, the open orders or the net liquidation, nor while it is still
-  fresh but has a holding with no price (judged on the server's clock before
-  the read and again at the reading's own time). An urgent reading would then use up
-  the one sale attempt with nothing sold (ADR 0019, "Unreadable").
+  fresh but has a holding with no price (judged on the adapter's own clock
+  before the read, and again at the reading's time, which is IBKR's). An
+  urgent reading would then use up the one sale attempt with nothing sold
+  (ADR 0019, "Unreadable").
 - **Which engine.** Only Boost's, on rules version 1.36.0 or later, with the
   Excess Liquidity thresholds in its configuration. The adapter reads this from
   the run's log. An IRA's engine gets none.
