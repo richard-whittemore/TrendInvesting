@@ -39,6 +39,7 @@ from loop import (UNCHECKED, OUTBOX_SUFFIX, RECONCILE_CUTOFFS, AdapterLoop, Outb
                   ReportRecordInvalid, SOURCE)
 from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInput, ResolveRefused, main as relay_main,
                    read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
+import loop as loop_module
 import relay as relay_module
 from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
 from orders import NEW_YORK
@@ -492,6 +493,62 @@ class LoopTests(unittest.TestCase):
         with self.assertRaises(ReconcileIncomplete) as caught:
             self.settle(loop, steps=200)
         self.assertIn("tw-paper-1", str(caught.exception))
+
+    def filled_with_no_lifecycle_record(self):
+        """IBKR reports the order Filled at once (no lifecycle record: orders.STATUS_LIFECYCLE) and fills all of
+        it; the link then drops and every later read leaves positions unread."""
+        fake, loop = self.incomplete_loop(withheld=None)
+
+        def on_place(order_id, contract_, order_):
+            fake.accept(order_id, contract_, order_, status="Filled")
+            whole = str(order_.totalQuantity)
+            fake.fill(order_id, shares=whole, price=401.25, exec_id="0001f4e8.paper.01.01", cum_qty=whole)
+        fake.on_place = on_place
+        loop.start()
+        self.session_closed(loop)
+        self.settle(loop)
+        recorded = [e["type"] for e in self.engine.inputs()]
+        self.assertIn(FILL_TYPE, recorded, "the whole fill is recorded")
+        self.assertNotIn(LIFECYCLE_TYPE, recorded, "no lifecycle report is recorded")
+        fake.withheld = 10 ** 6
+        fake.drop()
+        return fake, loop
+
+    def test_an_order_sent_whose_whole_fill_is_recorded_with_no_lifecycle_report_is_not_an_order_due(self):
+        # ADR 0025, amended 2026-12-14, clarification 1: an order whose fills
+        # of its whole quantity are recorded has ended. Its quantity is the
+        # one its committed release names, as relay.run_logs judges filled.
+        fake, loop = self.filled_with_no_lifecycle_record()
+        self.settle(loop, steps=200)
+        self.assertFalse(loop.ready())
+        self.assertEqual(self.episode()["order_due"], "", "the read waits")
+        self.assertEqual(len(fake.placed), 1)
+
+    def test_an_order_whose_release_quantity_cannot_be_read_is_never_taken_as_filled(self):
+        fake, loop = self.filled_with_no_lifecycle_record()
+        clean = SimpleNamespace(unread=frozenset(), open_orders=[])
+        none_open = SimpleNamespace(open_orders=[], executions=[])
+        self.assertEqual(loop._order_due(clean, none_open), "", "read as committed: filled, not due")
+        real = loop_module.read_engine_log
+
+        def unreadable_quantity(path):
+            log = real(path)
+            released = tuple(r._replace(payload=dict(r.payload, quantity="three")) for r in log.released)
+            return log._replace(released=released)
+        with mock.patch.object(loop_module, "read_engine_log", unreadable_quantity):
+            self.assertIn("tw-paper-1", loop._order_due(clean, none_open), "unreadable: never filled (fail closed)")
+
+    def test_a_sent_or_at_broker_mark_with_no_terminal_record_is_an_order_due(self):
+        # The hand-over record's SENT and AT_BROKER marks name sent orders the
+        # chain's logs may not (ADR 0025, amended 2026-12-14, clarification 1).
+        fake, loop = self.incomplete_loop(withheld=0)
+        loop.start()
+        clean = SimpleNamespace(unread=frozenset(), open_orders=[])
+        none_open = SimpleNamespace(open_orders=[], executions=[])
+        self.assertEqual(loop._order_due(clean, none_open), "")
+        for cid, mark in (("tw-synthetic-7", relay_module.SENT), ("tw-synthetic-8", relay_module.AT_BROKER)):
+            PendingInput(self.pending).mark(cid, mark)
+            self.assertIn(cid, loop._order_due(clean, none_open))
 
     def test_a_sent_mark_left_from_an_earlier_session_with_its_terminal_recorded_is_not_an_order_due(self):
         # A stop between clearing an input and its hand-over record leaves

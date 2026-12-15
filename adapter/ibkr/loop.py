@@ -198,7 +198,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
 from incomplete_read import EPISODE_SUFFIX, WAIT_SLICE, IncompleteReadWait
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   released_orders, run_logs)
+                   released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal
 from quantities import quantity_scale, shares
 from sender import NotReconciled, make_sender, release_to_request
@@ -1006,8 +1006,10 @@ class AdapterLoop:
         settled lists whose cumulative quantity is the order's whole
         quantity. An acknowledgement alone does not account for an order:
         acknowledged and no longer shown by IBKR, its end cannot be told.
-        The order's quantity is read from its recorded lifecycle reports;
-        with none recorded, fills cannot show it ended. A terminal report
+        The order's quantity is the one its committed release in the chain's
+        logs names (relay.released_quantity, as relay.run_logs judges an
+        order filled); with no release there, or one whose quantity cannot be
+        read, fills cannot show it ended. A terminal report
         the journal holds for its executions' commissions is not yet a
         record, so it does not count. Reads raise; the caller counts that
         as an order due (fail closed).
@@ -1019,12 +1021,20 @@ class AdapterLoop:
             sent |= released_client_order_ids(path)
         sent -= settled.ended
         chain = [(run_identity(path), read_engine_log(path)) for path in logs]
-        ended, quantity, fills = set(), {}, {}
+        quantity = {}
+        for _, log in chain:
+            for release in log.released:
+                payload = release.payload
+                if isinstance(payload, dict) and payload.get("send") is True:
+                    cid = payload.get("client_order_id")
+                    whole = released_quantity(payload)
+                    # Two releases of one order that disagree: never filled (fail closed).
+                    quantity[cid] = whole if quantity.get(cid, whole) == whole else None
+        ended, fills = set(), {}
         for record in self._journalled(chain):
             payload = record.payload
             cid = payload.get("client_order_id")
             if record.event_type == LIFECYCLE_TYPE:
-                quantity[cid] = shares(payload.get("quantity"), payload.get("quantity_scale", 0))
                 if payload.get("status") in TERMINAL:
                     ended.add(cid)
             elif record.event_type == FILL_TYPE:
@@ -1032,9 +1042,9 @@ class AdapterLoop:
         filled = {}
         for cid, amount in fills.values():
             filled[cid] = filled.get(cid, 0) + amount
-        ended |= {cid for cid, amount in filled.items() if cid in quantity and amount >= quantity[cid]}
+        ended |= {cid for cid, amount in filled.items() if quantity.get(cid) is not None and amount >= quantity[cid]}
         ended |= {r.client_order_id for r in broker.executions
-                  if r.client_id == self.config.client_id and r.client_order_id in quantity
+                  if r.client_id == self.config.client_id and quantity.get(r.client_order_id) is not None
                   and r.cum_qty >= quantity[r.client_order_id]}
         return sorted(sent - ended)
 
