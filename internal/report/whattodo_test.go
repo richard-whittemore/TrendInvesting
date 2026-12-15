@@ -62,17 +62,30 @@ func TestTheMarginCushionPageGivesItsLevelsOwnInstruction(t *testing.T) {
 	}
 }
 
-// TestTheUrgentMarginPageSaysTheSaleWaits: a phone shows only this clause,
-// so it says itself that while the market is open the automatic sale waits
-// for a fresh account reading (ADR 0026, point 6, note of 2026-12-15), and
-// puts the guard before the hand sale (states-and-kill-switch.md, "Selling
-// by hand safely", step 1), since the program can still sell.
-func TestTheUrgentMarginPageSaysTheSaleWaits(t *testing.T) {
+// TestTheUrgentMarginPageIsTrueWhateverTheSaleDid: the clause is chosen by
+// the title alone, so it cannot know whether the sale back to 98% went at
+// once, waits for a fresh account reading or is spent and left to the owner
+// (ADR 0019, amendment of 2026-10-17, reading 1). It names all three, states
+// none as fact, sends the owner to the texts that say which, and puts the
+// guard before the hand sale (states-and-kill-switch.md, "Selling by hand
+// safely", step 1).
+func TestTheUrgentMarginPageIsTrueWhateverTheSaleDid(t *testing.T) {
 	got := WhatToDo("joint: margin cushion urgent")
-	waits := strings.Index(got, "the automatic sale waits for a fresh account reading; if it matters now")
-	guard, sell := strings.Index(got, "first stop the adapter, then the engine"), strings.Index(got, "by hand yourself")
-	if waits < 0 || guard < waits || sell < guard {
-		t.Errorf("urgent: %q", got)
+	for _, want := range []string{
+		"the automatic sale may go at once, wait for a fresh account reading, or be left to you",
+		"read this alert's full text and the sale's own alerts",
+		"if they say it waits and it matters now, or that you must sell",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("urgent lacks %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "the automatic sale waits") {
+		t.Errorf("urgent states as fact that the sale waits: %q", got)
+	}
+	guard, sell := strings.Index(got, "first stop the adapter, then the engine"), strings.Index(got, "sell back to 98%")
+	if guard < 0 || sell < guard {
+		t.Errorf("urgent does not put the guard before the hand sale: %q", got)
 	}
 }
 
@@ -93,7 +106,7 @@ func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 		// It tells the owner to look in IBKR before placing anything, not to place or sell.
 		"%s: order %s not acknowledged": "a look before any hand order",
 		// The urgent level's clause carries the guard itself, under its capitalised level.
-		"%s: margin cushion %s": "TestTheUrgentMarginPageSaysTheSaleWaits holds its guard",
+		"%s: margin cushion %s": "TestTheUrgentMarginPageIsTrueWhateverTheSaleDid holds its guard",
 	}
 	// citation is the manual section a guarded page cites, whose name says "by hand".
 	const citation = "\"Selling by hand safely\""

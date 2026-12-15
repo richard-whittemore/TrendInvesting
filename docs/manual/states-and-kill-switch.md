@@ -512,7 +512,9 @@ What a margin reading does, once it is sent (ADR 0026, note of 2026-12-15):
 - **A reading that clears the alarm** lapses the waiting sale.
 - **Later evidence wins, by when it was read.** A reading no later than the
   last one is refused. A full snapshot read before the latest margin reading
-  becomes the latest snapshot but does not move the alarm back.
+  becomes the latest snapshot but does not move the alarm back. As the
+  latest snapshot it still decides a waiting sale again, so that sale can go
+  from a snapshot read before the reading that raised the alarm.
 - **A reading that could not be taken leaves no record.** Silence never sells.
 - An IRA's engine refuses the record: it has no margin alarm.
 
@@ -725,4 +727,4 @@ account's name; an IRA's alerts carry its own.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `<account>: margin cushion <level>`: `warning` and `clear` routine, `urgent` urgent; one alert per change of level (a run starts at clear, so a healthy cushion sends nothing) | Records the level (`risk.margin.alarm`). Turning urgent fires the one sale back to 98% for that alarm, which is withheld as stale, its attempt unspent, when the latest full IBKR snapshot is too old to size it; the body says the reading or that there was none, and whether the sale waits | Warning: check the account at IBKR the same day. Urgent: while the market is open the automatic sale waits for a fresh account reading; if it matters now, first stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), and only then sell back to 98% by hand yourself; otherwise watch for the alerts of the sale back to 98%. Clear: nothing (`docs/runbooks/margin-warning.md`) |
+| `<account>: margin cushion <level>`: `warning` and `clear` routine, `urgent` urgent; one alert per change of level (a run starts at clear, so a healthy cushion sends nothing) | Records the level (`risk.margin.alarm`). Turning urgent fires the one sale back to 98% for that alarm, which is withheld as stale, its attempt unspent, when the latest full IBKR snapshot is too old to size it; the body says the reading or that there was none, and whether the sale waits | Warning: check the account at IBKR the same day. Urgent: the automatic sale may go at once, wait for a fresh account reading, or be left to you, so read this alert's full text and the sale's own alerts; if they say it waits and it matters now, or that you must sell, first stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), and only then sell back to 98% by hand. Clear: nothing (`docs/runbooks/margin-warning.md`) |

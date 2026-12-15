@@ -2178,6 +2178,11 @@ they are.
   last reading, whichever record gave that one, is refused. A broker snapshot
   read (`read_at`, or `as_of` where it states none) before the latest margin
   reading still becomes the latest snapshot, and leaves the alarm's level.
+  While that level is urgent it also decides a withheld sale again: ADR 0019's
+  reading 1 orders snapshots by journal sequence, not broker timestamp, and
+  gives the retry to the next readable, fresh and positive one, with no
+  condition on when the alarm's own evidence was read. This note does not
+  change that.
 - **An urgent reading during a session pages at once; the sale normally
   waits.** The latest full snapshot is then usually the last close's, older
   than `MaxSnapshotAge`, so the sale is withheld as `stale-broker-snapshot`
