@@ -15,8 +15,12 @@ switch are explained in the [glossary](glossary.md).
 The rule, the planner and the limits are built and tested in Go
 (`internal/targetweight/momentum`, `internal/targetweight/momentum_run.go`,
 `internal/orderplan`, `internal/risklimit`), and parity with the backtest
-was checked for the rule itself ([parity](parity.md); the glide path, the
-minimum lot and the IRA buy timing are not yet compared). **The
+was checked for the rule itself, the glide path, the minimum lot (D7-L), the
+IRA buy delay and buy scaling without a cash buffer ([parity](parity.md)).
+Those checks pass on the rules as they stood on 2026-10-19. The Traditional
+IRA now trades D7-F at a one-share increment with a 1% cash buffer and
+per-order rounding slack, and none of those has a parity result yet (not
+built: issue #892), so the live IRA path is not parity-checked. **The
 Traditional IRA's engine starts on the server in dry-run** (since
 2026-10-28): the engine program composes a momentum configuration
 (`cmd/engine/compose.go`), `deploy/etc/engines/trad-ira.config` is its

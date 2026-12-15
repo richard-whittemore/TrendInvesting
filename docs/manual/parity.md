@@ -370,10 +370,26 @@ What the PASS does not show, as the research note says: that the logging
 versions of the strategies trade exactly as the recorded ones (no same-day
 control pair was run), the order within a tie, the gap rule for gapped
 stocks the export does not carry, and the held-stock path (covered by tests
-instead). The glide-path runs, a repeat with each D7 option, the IRA buy delay
-and the new buy scaling were not run through it. Live labels come from IWV
+instead). Live labels come from IWV
 and Nasdaq, not Morningstar, so which stocks lack a label differs live;
 dry-run and paper trading measure that.
+
+**The later comparisons, 2026-10-18 and 2026-10-19.** The glide path (six
+runs), the minimum lot D7-L (two runs), the IRA buy delay and buy scaling
+(two runs, the final one named IRA_PARITY_R5 and its held-out twin) all
+pass every check. They are recorded in `docs/research/parity-2026-10.md`
+("Remaining scope: result" for the glide path and D7-L; "Comparison,
+round-4 tool" for the IRA planner, buy delay and buy scaling). The held-out
+IRA pass is the fifth reading of that window, as the note says, and the
+IRA buy scaling it covers has no cash buffer.
+
+**What no parity run covers.** The Traditional IRA does not run D7-L any
+more: it trades D7-F at a one-share increment (ADR 0026, amendment of
+2026-11-29), with a 1% cash buffer (amendment of 2026-10-31) and a
+per-order rounding slack (amendment of 2026-10-30). D7-F was dropped from
+the parity scope while the owner had chosen D7-L, and the buffer and the
+slack came after the buy scaling was compared. So the live IRA path is not
+described as parity-checked. Comparing it is not built yet: issue #892.
 
 ## What can go wrong, and what the program does then
 
