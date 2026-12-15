@@ -293,23 +293,21 @@ wait_free left
 test ! -e "$(derived "$work/t/left")/live" || fail "the next run did not empty the folder"
 
 # A wrapper killed just after it took the lock, before it did anything
-# else, leaves nothing that blocks the next run. The stand-ins pause after
-# the real program when it was given the lock's name.
+# else, leaves nothing that blocks the next run. The stand-in perl pauses
+# after the real one when it was given the lock's name.
 standin_tree early
 goes+=("$work/early.go")
 mkdir "$work/pausebin"
-for tool in mkdir perl; do
-  cat >"$work/pausebin/$tool" <<EOF
+cat >"$work/pausebin/perl" <<EOF
 #!/bin/sh
-"$(command -v "$tool")" "\$@"
+"$(command -v perl)" "\$@"
 status=\$?
 case "\$*" in
   *.lock*) echo paused >"$work/early"; while test ! -e "$work/early.go"; do sleep 0.1; done ;;
 esac
 exit "\$status"
 EOF
-  chmod +x "$work/pausebin/$tool"
-done
+chmod +x "$work/pausebin/perl"
 PATH="$work/pausebin:$PATH" start_in early true
 wait_for "$work/early"
 crash_wrapper
