@@ -661,9 +661,11 @@ service journal remains the record of how the process ended.
   dashboard, journal-query, shadow replay) recover every committed group and
   report a torn tail. The Python reader that the IBKR adapter and the data
   job share never reads an unfinished last line, so it needs no change.
-- **What an older reader gets wrong** is only the wording: it calls the
+- **What an older reader gets wrong** is wording and naming: it calls the
   marker a torn tail, and an older `journal-query reconcile` refuses the log
-  as cut short. Install the readers no later than the engine.
+  as cut short. In the A and B case above, an older dashboard or reporter
+  also names A, not B, as the current run; the records shown are the same.
+  Install the readers no later than the engine.
 - **Rolling the engine back is safe.** The older build finds the latest run
   and checks an approval as before. It cannot resume the newer build's log,
   since no run resumes across builds. It does not know the abandoned-attempt
