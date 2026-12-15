@@ -11,9 +11,10 @@
 # The candidate tree is this checkout, so each declaration's ADR or manual
 # section is looked up in it; the committed declarations file is passed
 # only when it exists, since the engine refuses an empty one. The engine's
-# report is printed and its result is this script's: any undeclared
-# difference, or a log it cannot replay, fails (fail closed, AGENTS.md
-# rule 5).
+# report is printed, and in a GitHub Actions run also written to the run's
+# summary page; the engine's exit status is this script's, so any
+# undeclared difference, or a log it cannot replay, fails the step that
+# runs it (fail closed, AGENTS.md rule 5).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -24,4 +25,17 @@ test -x "$engine" && test -f "$engine" || { echo "replay-committed-logs: $engine
 
 args=(shadow-replay -repo "$root")
 if test -f "$logs/expected.json"; then args+=(-expected "$logs/expected.json"); fi
-exec "$engine" "${args[@]}" "$logs"
+report=$(mktemp)
+trap 'rm -f "$report"' EXIT
+status=0
+"$engine" "${args[@]}" "$logs" >"$report" 2>&1 || status=$?
+cat "$report"
+if test -n "${GITHUB_STEP_SUMMARY:-}"; then
+  {
+    echo '### Shadow replay of the committed synthetic logs'
+    echo '```text'
+    cat "$report"
+    echo '```'
+  } >>"$GITHUB_STEP_SUMMARY"
+fi
+exit "$status"

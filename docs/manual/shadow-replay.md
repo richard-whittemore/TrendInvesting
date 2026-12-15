@@ -100,8 +100,13 @@ can install it:
   `scripts/shadow-replay/replay-committed-logs.sh`, before it attests or
   publishes anything. A FAIL stops the release: no release is published for
   that tag, so `ti-release` has nothing to install, the engine or the other
-  programs. The next merge's tag run starts it again (server, "Tagging a
-  release"); a FAIL stays a FAIL until the change is fixed or declared.
+  programs. A retry, by hand or by the next merge's tag run (server,
+  "Tagging a release"), replays the same tag's tree, so a FAIL stays a
+  FAIL for that tag. The fix, or the declaration, is merged as a new
+  change: a merge that changes the committed logs, their declarations or
+  `scripts/shadow-replay/replay-committed-logs.sh` is tagged like a
+  program change, so it gets a new tag and its own release, with no hand
+  tag needed.
 - **Every night on main** (`shadow-replay-nightly.yml`, 06:30 UTC, or
   started by hand), main's own Linux program is built the same way and
   replayed the same way, so a change that decides the past differently
@@ -133,6 +138,18 @@ fresh-run approval.
   rules version declares it, as below, in
   `cmd/engine/testdata/shadow-replay/expected.json`, which the release, the
   nightly run and `make check` all pass with `-expected` when it exists.
+  A declaration there must name its `session` and one exact `record_id`
+  (no `*` prefix): the committed logs are never rewritten, so a broader
+  declaration would exempt every later change of that kind in that log for
+  as long as its rules version is current. `make check` refuses a broader
+  one (`TestTheCommittedDeclarationsAreNarrow`).
+- **When an entry is removed.** An entry stays while the log it covers is
+  under the current rules: that log still differs, and always will, so
+  removing the entry fails the replay. Remove an entry in the pull request
+  that adds the logs of a new rules version for its strategy (the old log
+  is then reported, not gated, so the entry no longer decides anything),
+  and remove any entry the report lists as "declared but not seen". Remove
+  the file when it holds no entry, since the engine refuses an empty one.
 
 ## Reading the result
 
@@ -319,9 +336,15 @@ rules classification.
 with the build under test, and fails when a live strategy has no committed
 log under its current rules version. `scripts/shadow-replay/test-replay-committed-logs.sh`
 (`make shadow-replay-test`) checks that the script runs the named engine on
-those logs, passes the declarations only when they exist, and fails when
-the engine fails, and that the release workflow replays the engine it
-built before attesting it and the nightly workflow replays main's build.
+those logs, passes the declarations only when they exist, prints the report
+and writes it to the run's summary page, and exits with the engine's
+status; that the release workflow replays the engine it built before
+attesting it and the nightly workflow replays main's build; and that in
+both the replay is the step's last command, with no `|| true`, no
+continue-on-error and no `if:` on the step or the job, checked against
+copies of the release workflow broken each of those ways. The same file's
+`TestTheCommittedDeclarationsAreNarrow` refuses a committed declaration
+that does not name its session and record.
 
 ## What can go wrong
 
@@ -343,4 +366,4 @@ built before attesting it and the nightly workflow replays main's build.
 | `declared but not seen` | Lists the declaration; does not fail the replay | Check the change does what its declaration says |
 | `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |
 | `declaration 1 cites section "…" of …, which has no heading with that anchor` | Stops before reading any log | Cite the heading's anchor as GitHub links it (lower case, punctuation dropped, spaces as `-`) |
-| The release run fails at `Shadow-replay the engine it built`, or the nightly run fails | No release is published for the tag (the release); nothing is published either way | Read the report in the run's summary. A defect: fix it in a pull request. An intended change: declare it in `cmd/engine/testdata/shadow-replay/expected.json`, or, for a new rules version, add its logs with `-add-shadow-logs`. The next merge starts the release again |
+| The release run fails at `Shadow-replay the engine it built`, or the nightly run fails | No release is published for the tag (the release); nothing is published either way | Read the report in the run's summary. A defect: fix it in a pull request. An intended change: declare it in `cmd/engine/testdata/shadow-replay/expected.json`, naming its session and record, or, for a new rules version, add its logs with `-add-shadow-logs`. That merge gets a new tag and its own release; re-running the failed release replays the same tag and fails again |

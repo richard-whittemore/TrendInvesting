@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/shadow"
 )
 
 var addShadowLogs = flag.Bool("add-shadow-logs", false,
@@ -120,4 +122,68 @@ func TestTheCommittedShadowLogsPassOnThisBuild(t *testing.T) {
 	if !strings.Contains(report, "PASS") {
 		t.Errorf("the report does not pass:\n%s", report)
 	}
+}
+
+// TestACommittedDeclarationMustNameItsSessionAndRecord: a declaration for
+// the committed logs names the one session and the one record it covers.
+// The logs are never rewritten, so a broader one (a whole record type, or
+// a record ID prefix) would exempt every later change of that kind in that
+// log from the release's replay for as long as its rules version is
+// current (docs/manual/shadow-replay.md, "In the release and nightly on
+// main").
+func TestACommittedDeclarationMustNameItsSessionAndRecord(t *testing.T) {
+	narrow := shadow.Declaration{Strategy: "boost", RecordType: "strategy.order.planned", Kind: "changed",
+		Session: "2024-01-03", RecordID: "order-1"}
+	if err := narrowCommittedDeclarations([]shadow.Declaration{narrow}); err != nil {
+		t.Errorf("a declaration naming its session and record was refused: %v", err)
+	}
+	noSession, noRecord, prefix := narrow, narrow, narrow
+	noSession.Session = ""
+	noRecord.RecordID = ""
+	prefix.RecordID = "order-*"
+	for name, d := range map[string]shadow.Declaration{"no session": noSession, "no record": noRecord, "a record prefix": prefix} {
+		err := narrowCommittedDeclarations([]shadow.Declaration{narrow, d})
+		if err == nil || !strings.Contains(err.Error(), "declaration 2") {
+			t.Errorf("a declaration with %s = %v, want it refused, naming declaration 2", name, err)
+		}
+	}
+}
+
+// TestTheCommittedDeclarationsAreNarrow: the committed declarations file,
+// when there is one, holds only declarations naming their session and
+// record.
+func TestTheCommittedDeclarationsAreNarrow(t *testing.T) {
+	file, err := os.Open(shadowLogsExpected)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	declarations, err := shadow.ReadDeclarations(file)
+	if err != nil {
+		t.Fatalf("%s: %v", shadowLogsExpected, err)
+	}
+	if err := narrowCommittedDeclarations(declarations); err != nil {
+		t.Errorf("%s: %v", shadowLogsExpected, err)
+	}
+}
+
+// narrowCommittedDeclarations refuses, naming it, the first declaration
+// that does not name both a session and one exact record ID (no "*"
+// prefix): the committed logs take only those (docs/manual/shadow-replay.md,
+// "In the release and nightly on main").
+func narrowCommittedDeclarations(declarations []shadow.Declaration) error {
+	for i, d := range declarations {
+		switch {
+		case d.Session == "":
+			return fmt.Errorf("declaration %d names no session; a declaration for the committed logs names the session it covers", i+1)
+		case d.RecordID == "":
+			return fmt.Errorf("declaration %d names no record_id; a declaration for the committed logs names the record it covers", i+1)
+		case strings.HasSuffix(d.RecordID, "*"):
+			return fmt.Errorf("declaration %d covers the record ID prefix %q; a declaration for the committed logs names one record", i+1, d.RecordID)
+		}
+	}
+	return nil
 }
