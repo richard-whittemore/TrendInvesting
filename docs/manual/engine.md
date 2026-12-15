@@ -361,12 +361,14 @@ it sells again, sized from the 14 shares held.
   unexplained cash. The
   ones at every start, reconnect and delivery are built
   ([reconciliation](reconciliation.md), "What is not built yet").
-- The IRAs' daily stream, adapter and reporter: the engine composes a
-  momentum configuration and the Traditional IRA's engine starts on the
-  server in dry-run from `trad-ira.config`, decided so far on a synthetic
-  month only; no daily job writes the IRAs' stream, no adapter feeds an IRA
-  engine, and the Roth IRA has no configuration ([momentum](momentum.md),
-  "Where this stands").
+- The Roth IRA: it has no configuration and nothing runs for it (owner
+  decision of 2026-11-03). The Traditional IRA's engine runs in paper on
+  the server from `trad-ira.config`, fed by its own daily stream and
+  adapter, and its first month-end rebalance filled on 2026-12-01
+  ([momentum](momentum.md), "Where this stands"). Still open for it:
+  fractional orders (IBKR's API refuses them, so orders are whole shares)
+  and the owner's decision on buys from unsettled proceeds in the real
+  IRA, a cash account, before it goes live.
 
 Re-delivery of released orders after a restart is built: see
 [re-delivery](redelivery.md). The README's

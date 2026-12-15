@@ -306,7 +306,8 @@ never printed.
 The order reaches IBKR only when all of these hold: the configuration is
 paper with `"paper_sending_enabled": true`, the engine runs in paper, and
 IB Gateway's **Read-Only API is off**. Turn Read-Only off just before the
-first order and back on afterwards, as the runbook says. To stop sending
+first order and leave it off while paper runs (owner decision of
+2026-11-24), as the runbook says. To stop sending
 without stopping the engine: stop the adapter, set
 `"paper_sending_enabled": false`, and start it again. An order released
 while sending is off is refused before "about to send" is written ("does
@@ -501,7 +502,9 @@ order. Still to come, and not needed for it:
 
 - the after-fill, pre-order and scheduled reconciliations (ADR 0019): only
   the start, reconnect and daily-delivery ones are sent;
-- the IRA accounts' inputs: only Boost's stream is delivered.
+- the Roth IRA's inputs: it has no configuration and nothing runs for it.
+  Boost's and the Traditional IRA's streams are both delivered, each to
+  its own adapter.
 
 ## What never sends
 

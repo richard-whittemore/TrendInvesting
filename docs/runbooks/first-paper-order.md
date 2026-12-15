@@ -138,7 +138,7 @@ know they are right):
 | --- | --- | --- |
 | Socket port | **4002** | IB Gateway's paper-trading port (4001 is the live one; the adapter's paper configuration must use 4002) |
 | Enable ActiveX and Socket Clients | on | Without it the adapter's connection is refused |
-| Read-Only API | **on (leave it on) for now** | A read-only API refuses every order, which is what you want until the moment of the first order. On the server this is `TWS_READONLY_API=yes` in `ibkr-login-joint.env`, the shipped value. You turn it off in B4, immediately before the first order, and back on afterwards (C) |
+| Read-Only API | **on (leave it on) for now** | A read-only API refuses every order, which is what you want until the moment of the first order. On the server this is `TWS_READONLY_API=yes` in `ibkr-login-joint.env`, the shipped value. You turn it off in B4, immediately before the first order, and leave it off while paper runs (owner decision of 2026-11-24; C) |
 | Trusted IPs | `127.0.0.1` only | The adapter runs on the same machine as the Gateway. Do not add another address, and do not open the port in any firewall: the server's firewall already allows inbound traffic on the Tailscale interface only |
 | Allow connections from localhost only | on for the Mac | On the server the Gateway listens on every interface; check the nftables guard below and IBC's reject setting |
 | Master API client ID | **11** (Boost's client ID) | IBKR shows an API client the executions of other clients, of TWS and of IBKR's own app only when its client ID is the Master API client ID. The adapter asks for every client's executions to check that nothing executed since the close (`docs/manual/paper-trading.md`, "A paper day"); with this set, its list has them all. On the server, set it once in Gateway's own settings as for the others (IBC does not set it); the adapter's check of the holdings and cash since the previous close does not depend on it |
@@ -498,10 +498,13 @@ Check in this order, and compare the three: they must agree.
    account in Degraded or Halted; follow `docs/runbooks/reconciliation.md`.
 
 When the order is filled, reconciled and the reconnect proof (B7) passed, the
-first paper order is done. Then turn the Read-Only API back on: on the server
-set `TWS_READONLY_API=yes` in `ibkr-login-joint.env` and `sudo systemctl restart
-ti-gateway`; on the Mac tick Read-Only API in Gateway's settings. Do this even
-if you plan to run again soon, so a stray start cannot send. Record the
+first paper order is done. Leave the Read-Only API off while paper trading
+runs (owner decision of 2026-11-24): turning it back on would refuse every
+later paper order. Turn it back on only if you stop paper sending for good: on
+the server set `TWS_READONLY_API=yes` in `ibkr-login-joint.env` and `sudo
+systemctl restart ti-gateway`; on the Mac tick Read-Only API in Gateway's
+settings. While it stays off, the IBC `reject` setting and the Tailscale
+rules from B4 are the guards. Record the
 result: which machine, which Gateway and API builds, the date, and what you
 saw. Phase 4 continues from here with the
 daily checks (plan section 9).
