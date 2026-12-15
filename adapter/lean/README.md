@@ -29,7 +29,7 @@ bar it receives (`internal/strategy/reducer.go`), so withholding LEAN's
 warm-up bars would starve those figures rather than suppress a decision, and
 which bars a strategy gets to see is itself a methodology choice this adapter
 does not make. `client.py` is the transport, reused from the measured ADR
-0014 spike (`spike/`); `publisher.py` maps LEAN's raw bar and its
+0014 spike (kept at the `turtle-final` tag); `publisher.py` maps LEAN's raw bar and its
 split-adjusted counterpart to the wire payload and reports LEAN's portfolio
 without any methodology.
 

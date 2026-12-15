@@ -107,9 +107,8 @@ the original sources also participate in test-cache invalidation. Test expectati
 need the same rounding barriers as production calculations: otherwise both can
 fuse and agree locally while concealing cross-architecture differences.
 
-The scope includes `cmd/`, `transport/` and `transport/spike`, without a benchmark
-exception. The spike generates benchmark traffic rather than journalled trading
-decisions, but explicit rounding also serves its repeatable-payload invariant.
+The scope includes `cmd/` and `transport/`, including packages nested under
+`transport/`, without a benchmark exception.
 An audit of `cmd/backtest` found no floating-point decision arithmetic: it copies
 fixture/configuration inputs and delegates calculations to `internal/strategy`
 and `internal/fills`. Ordinary transport code frames and validates envelopes
