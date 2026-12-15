@@ -81,7 +81,11 @@ has no configuration. In **dry-run**, which the demo uses, the engine marks ever
    from the daily data job's file, behind one account reading after the
    close: the account snapshot and the broker snapshot (IBKR's view of the
    account, which the sale back to 98% and the margin alarm read), and the
-   recorded mark. When the reading cannot be stamped as of the close, the
+   recorded mark. Boost's engine also accepts a **margin reading**
+   (`account.margin.reading`) at any time of the day, which moves only the
+   margin alarm ([states-and-kill-switch](states-and-kill-switch.md#the-margin-cushion-alarm));
+   the adapter does not send them yet, and an engine older than rules version
+   1.36.0 refuses them, so the engine is installed first. When the reading cannot be stamped as of the close, the
    session is withheld (see "What can go wrong"). On the
    close the engine decides Boost's target (98% invested, or 147% when the
    boost is on), plans the one order that moves the account there, and

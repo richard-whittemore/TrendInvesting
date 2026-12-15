@@ -8,6 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 tests_dir = str(Path(__file__).resolve().parent)
 adapter_dir = str(Path(__file__).resolve().parents[1])
@@ -15,7 +16,8 @@ for p in (tests_dir, adapter_dir):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from engine_client import EngineClient, EngineRejected, connector
+import engine_client
+from engine_client import EngineClient, EngineRejected, InputTooLarge, connector
 from relay import EngineUnavailable
 from thread_guard import fail_on_thread_exceptions
 
@@ -149,6 +151,37 @@ class EngineClientTests(unittest.TestCase):
                 self.serve(answer)
                 with self.assertRaises(EngineUnavailable):
                     EngineClient(self.path, timeout=2).decide(INPUT)
+
+    def test_an_input_over_the_frame_limit_is_never_sent_and_leaves_the_connection_usable(self):
+        # The limit counts the newline, as transport's writeFrame does.
+        size = len(json.dumps(INPUT, separators=(",", ":"))) + 1
+        self.serve(reply_line)
+        client = EngineClient(self.path, timeout=2)
+        self.addCleanup(client.close)
+        with mock.patch.object(engine_client, "MAX_FRAME_BYTES", size - 1):
+            with self.assertRaises(InputTooLarge) as caught:
+                client.decide(INPUT)
+        self.assertNotIsInstance(caught.exception, (EngineUnavailable, EngineRejected, ValueError, OSError))
+        self.assertIn("input ibkr:1 is {} bytes, above the {}-byte frame limit".format(size, size - 1),
+                      str(caught.exception))
+        self.assertIn("not sent", str(caught.exception))
+        self.assertEqual(client.decide(INPUT)["causation_id"], "ibkr:1", "the same connection still works")
+        self.assertEqual(self.received, [INPUT], "no part of the oversized frame reached the engine")
+
+    def test_a_reply_over_the_frame_limit_is_unavailable_and_the_connection_is_abandoned(self):
+        # The rest of the reply is still on the wire, so the connection is
+        # never read again (ADR 0014: nothing pairs a reply with its request
+        # beyond order).
+        payload = json.dumps({"decisions": [], "pad": "x" * engine_client.MAX_FRAME_BYTES}).encode()
+        self.serve(lambda req: reply_line(req, payload), reply_line)
+        client = EngineClient(self.path, timeout=2)
+        with self.assertRaises(EngineUnavailable) as caught:
+            client.decide(INPUT)
+        self.assertIn("exceeds the frame limit", str(caught.exception))
+        with self.assertRaises(EngineUnavailable) as caught:
+            client.decide(INPUT)
+        self.assertIn("abandoned", str(caught.exception))
+        self.assertEqual(self.received, [INPUT])
 
 
 if __name__ == "__main__":

@@ -14,18 +14,21 @@ import (
 // ErrUnavailable reports that the decision engine could not be reached, or
 // stopped answering part-way through an exchange.
 //
-// This is the error the adapter must treat as "enter safe mode and submit no
-// new orders" (docs/architecture.md). It is deliberately distinct from a
-// [ProtocolError], which means the engine is alive and rejected one bar.
+// A caller of this client must stop sending on it: with no engine, no new
+// orders (docs/architecture.md). It is deliberately distinct from a
+// [ProtocolError], which means the engine is alive and refused one input. The
+// IBKR adapter does not use this client: its own
+// (adapter/ibkr/engine_client.py) raises relay.EngineUnavailable for the same
+// case, and the adapter reconnects and asks once more, then stops.
 var ErrUnavailable = errors.New("transport: decision engine unavailable")
 
 // ErrOutOfOrder reports a reply that does not answer the request just sent.
 //
 // Nothing on the wire pairs a request with a reply beyond ordering, so a
 // client that abandons a request and reuses the connection would read the
-// abandoned reply as the answer to the next bar. Checking causation makes that
-// desynchronisation loud instead of silent, and it is why the client closes
-// the connection whenever an exchange does not complete.
+// abandoned reply as the answer to the next input. Checking causation makes
+// that desynchronisation loud instead of silent, and it is why the client
+// closes the connection whenever an exchange does not complete.
 var ErrOutOfOrder = errors.New("transport: reply does not answer the request")
 
 // ClientConfig configures a Client. The zero value is usable.
@@ -43,8 +46,8 @@ func (c ClientConfig) maxFrameBytes() int {
 }
 
 // Client is a sequential request/response client. It is not safe for
-// concurrent use: a connection carries one exchange at a time, matching the
-// single-threaded QCAlgorithm it exists to serve.
+// concurrent use: a connection carries one exchange at a time, as it does for
+// the IBKR adapter's own client (adapter/ibkr/engine_client.py).
 type Client struct {
 	conn   net.Conn
 	reader *frameReader
@@ -55,8 +58,9 @@ type Client struct {
 // Dial connects to a decision engine listening at path.
 //
 // A dial failure is the "Go side absent at startup" case and is reported as
-// [ErrUnavailable]; the adapter's correct response is to refuse to trade, not
-// to retry silently.
+// [ErrUnavailable]; the caller's correct response is to stop, not to retry
+// silently. The IBKR adapter's own client raises relay.EngineUnavailable for
+// it, and the adapter stops.
 func Dial(path string) (*Client, error) {
 	return DialConfig(path, ClientConfig{})
 }
@@ -83,21 +87,21 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// Decide sends one completed-bar envelope and returns the decision envelope.
+// Decide sends one input envelope and returns the decision envelope.
 //
 // A deadline on ctx bounds the whole exchange. If the exchange does not
 // complete — deadline, dead peer, desynchronised reply — the connection is
 // marked broken and every later call fails fast, because a half-finished
 // exchange leaves an unread reply that would be misread as the answer to the
-// next bar.
-func (c *Client) Decide(ctx context.Context, bar event.Envelope) (event.Envelope, error) {
+// next input.
+func (c *Client) Decide(ctx context.Context, input event.Envelope) (event.Envelope, error) {
 	if c.broken {
 		return event.Envelope{}, fmt.Errorf("%w: connection abandoned by an earlier failure", ErrUnavailable)
 	}
 	if err := c.applyDeadline(ctx); err != nil {
 		return event.Envelope{}, err
 	}
-	decision, err := c.exchange(bar)
+	decision, err := c.exchange(input)
 	if err != nil {
 		if recoverable(err) {
 			return event.Envelope{}, err
@@ -135,8 +139,8 @@ func (c *Client) applyDeadline(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) exchange(bar event.Envelope) (event.Envelope, error) {
-	if err := writeFrame(c.conn, bar, c.max); err != nil {
+func (c *Client) exchange(input event.Envelope) (event.Envelope, error) {
+	if err := writeFrame(c.conn, input, c.max); err != nil {
 		if errors.Is(err, ErrFrameTooLarge) {
 			// A request too large to send never reaches the engine, so the
 			// engine's own oversize handling is not involved.
@@ -153,9 +157,9 @@ func (c *Client) exchange(bar event.Envelope) (event.Envelope, error) {
 		return event.Envelope{}, fmt.Errorf("%w: decode reply: %w", ErrUnavailable, err)
 	}
 	if reply.Error != nil {
-		if reply.Error.CausationID != "" && reply.Error.CausationID != bar.ID {
+		if reply.Error.CausationID != "" && reply.Error.CausationID != input.ID {
 			return event.Envelope{}, fmt.Errorf("%w: error names %q, sent %q",
-				ErrOutOfOrder, reply.Error.CausationID, bar.ID)
+				ErrOutOfOrder, reply.Error.CausationID, input.ID)
 		}
 		if reply.Error.Code == CodeUnavailable {
 			return event.Envelope{}, fmt.Errorf("%w: %w", ErrUnavailable, reply.Error)
@@ -165,9 +169,9 @@ func (c *Client) exchange(bar event.Envelope) (event.Envelope, error) {
 	if reply.Envelope == nil {
 		return event.Envelope{}, fmt.Errorf("%w: reply carries neither a decision nor an error", ErrUnavailable)
 	}
-	if reply.Envelope.CausationID != bar.ID {
+	if reply.Envelope.CausationID != input.ID {
 		return event.Envelope{}, fmt.Errorf("%w: decision cites %q, sent %q",
-			ErrOutOfOrder, reply.Envelope.CausationID, bar.ID)
+			ErrOutOfOrder, reply.Envelope.CausationID, input.ID)
 	}
 	return *reply.Envelope, nil
 }

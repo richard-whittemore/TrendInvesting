@@ -477,18 +477,19 @@ const (
 // configured thresholds, so the journal alone can check it.
 type MarginAlarmPayload struct {
 	AccountID string `json:"account_id"`
-	// SnapshotID is the account.broker.snapshot envelope evaluated.
+	// SnapshotID is the envelope evaluated: an account.broker.snapshot or an
+	// account.margin.reading.
 	SnapshotID string    `json:"snapshot_id"`
 	AsOf       time.Time `json:"as_of"`
 	Level      string    `json:"level"`
 	Cause      string    `json:"cause"`
-	// The reading, when the snapshot had one; Ratio is ExcessLiquidity over
+	// The reading, when the record evaluated had one; Ratio is ExcessLiquidity over
 	// NetLiquidation, and zero for a net liquidation that is not positive.
 	ExcessLiquidity float64 `json:"excess_liquidity"`
 	NetLiquidation  float64 `json:"net_liquidation"`
 	Ratio           float64 `json:"ratio"`
 	ReadingSet      bool    `json:"reading_set"`
-	// LastReadingAt is the last snapshot with a reading, unset when the run
+	// LastReadingAt is the time of the last reading, unset when the run
 	// has had none.
 	LastReadingAt  time.Time `json:"last_reading_at"`
 	LastReadingSet bool      `json:"last_reading_set"`

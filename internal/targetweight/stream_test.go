@@ -232,6 +232,9 @@ type options struct {
 	// the earlier run's broker snapshots are fed instead.
 	brokers      bool
 	brokerMutate map[int]func(*event.BrokerSnapshotPayload)
+	// readings feeds session i's intraday margin readings, in order, before
+	// anything else of that session.
+	readings map[int][]event.MarginReadingPayload
 	// kill engages (true) or releases (false) the kill switch at the start
 	// of session i.
 	kill map[int]bool
@@ -511,6 +514,9 @@ func simulate(t *testing.T, opts options) run {
 				_, err := rec.Apply(context.Background(), s.envelope(t, typ, version, id, when, payload))
 				return err
 			})
+		}
+		for k, p := range opts.readings[i] {
+			acct.take(t, apply(s.marginReading(t, fmt.Sprintf("margin:%d:%d", i, k), p)))
 		}
 		acct.pending = append(acct.pending, opts.working[i]...)
 		if opts.reports != nil {
