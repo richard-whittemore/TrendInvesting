@@ -17,7 +17,14 @@ run="$here/run.sh"
 # folder, which this script must never remove.
 outer_tmp=${TMPDIR:-}
 work=$(mktemp -d)
-trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
+# The folder and symlink the removal guard's own checks make in /tmp, set
+# only once this script has made them and cleared once it has removed them,
+# so the EXIT trap removes exactly those paths when a check fails first.
+made=
+link=
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"
+  if test -n "$link" && test -L "$link"; then rm -f -- "$link"; fi
+  if test -n "$made"; then rm -rf -- "$made"; fi' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -34,17 +41,31 @@ wait_for() {
 # True while the process with this pid runs; asks ps, sends no signal.
 running() { ps -p "$1" >/dev/null 2>&1; }
 
+# The /tmp/ti.XXXXXX paths that existed before a run.sh run whose folder
+# this script may remove, one per line; snapshot_run_dirs records them just
+# before that run starts.
+existing=
+snapshot_run_dirs() {
+  local d
+  existing=
+  for d in /tmp/ti.??????; do
+    if test -e "$d" || test -L "$d"; then existing+="$d"$'\n'; fi
+  done
+}
+
 # True when "$1" is one run.sh folder this script may remove: exactly
 # /tmp/ti. and six letters or digits, as mktemp's XXXXXX gives (no slash,
 # dot or other character, so no ".." or deeper path), an existing directory
-# that is not a symlink, and neither the TMPDIR this script inherited nor
-# a parent of it, compared both as written and with symlinks resolved. A
-# run.sh that reused its caller's folder would otherwise have this script
-# remove the outer make check's folder.
+# that is not a symlink, not one that existed before the run started (the
+# snapshot above), and neither the TMPDIR this script inherited nor a
+# parent of it, compared both as written and with symlinks resolved. A
+# run.sh that reused its caller's folder or another run's would otherwise
+# have this script remove the outer make check's folder or that run's.
 removable_run_dir() {
   local dir=$1 outer real_dir real_outer
   [[ "$dir" =~ ^/tmp/ti\.[A-Za-z0-9]{6}$ ]] || return 1
   test -d "$dir" && test ! -L "$dir" || return 1
+  case $'\n'"$existing" in *$'\n'"$dir"$'\n'*) return 1 ;; esac
   outer=$outer_tmp
   while test "${outer%/}" != "$outer"; do outer=${outer%/}; done
   if test -n "$outer"; then
@@ -96,13 +117,17 @@ test ! -e "$(cat "$work/failed")" || fail "a failed run's TMPDIR was left behind
 # A folder that cannot be removed does not replace the command's status:
 # the wrapper still exits with it and says on stderr what it left. The
 # command leaves a file in a read-only subfolder, which rm cannot remove.
+# This script then removes that folder, only while removable_run_dir
+# accepts it.
 for want in 0 3; do
+  snapshot_run_dirs
   set +e
   "$run" sh -c 'echo "$TMPDIR" >"$0"; mkdir "$TMPDIR/ro"; touch "$TMPDIR/ro/f"; chmod 555 "$TMPDIR/ro"; exit "$1"' \
     "$work/stuck$want" "$want" 2>"$work/stuck$want.err"
   status=$?
   set -e
   stuck=$(cat "$work/stuck$want")
+  removable_run_dir "$stuck" || fail "the run reported a TMPDIR this test may not remove: $stuck"
   chmod -R u+w "$stuck" && rm -rf -- "$stuck"
   test "$status" -eq "$want" || fail "a failed removal turned the command's status $want into $status"
   grep -q "could not remove" "$work/stuck$want.err" || fail "a failed removal printed no warning"
@@ -199,14 +224,16 @@ STANDIN_READY="$work/ready-kept" STANDIN_GO="$work/go-kept" standin_make uses-tm
 
 # The removal guard refuses every path but a run.sh-shaped folder of its
 # own: a path that only looks like one, a missing folder, a symlink, and
-# the inherited TMPDIR or a parent of it. The folders checked here are
-# made, and removed, by this script.
+# a folder that existed before the run, and the inherited TMPDIR or a
+# parent of it, as written or through a symlink. The folders checked here
+# are made, and removed, by this script.
 for bad in '/tmp/ti.a/../x' '/tmp/ti./../..' '/tmp/ti.ab/cde' '/tmp/ti.abc$de' '/tmp/ti.abcdefg' '/tmp/ti.abcde' '/tmp' ''; do
   if removable_run_dir "$bad"; then fail "the removal guard accepted $bad"; fi
 done
 made=$(mktemp -d /tmp/ti.XXXXXX)
-link=$(mktemp -u /tmp/ti.XXXXXX)
-ln -s "$made" "$link"
+candidate=$(mktemp -u /tmp/ti.XXXXXX)
+ln -s "$made" "$candidate"
+link=$candidate
 saved_outer=$outer_tmp
 outer_tmp=
 removable_run_dir "$made" || fail "the removal guard refused a fresh run folder $made"
@@ -218,16 +245,24 @@ if removable_run_dir "$made"; then fail "the removal guard accepted the inherite
 mkdir "$made/inner"
 outer_tmp=$made/inner
 if removable_run_dir "$made"; then fail "the removal guard accepted a parent of the inherited TMPDIR"; fi
-outer_tmp=/private$made/inner
-if test -d "$outer_tmp" && removable_run_dir "$made"; then
+ln -s "$made" "$work/alias"
+outer_tmp=$work/alias/inner
+if removable_run_dir "$made"; then
   fail "the removal guard accepted a parent of the inherited TMPDIR reached through a symlink"
 fi
+outer_tmp=
+existing="$made"$'\n'
+if removable_run_dir "$made"; then fail "the removal guard accepted a folder that existed before the run"; fi
+existing=
 outer_tmp=$saved_outer
 rm -f -- "$link"
+link=
 rm -rf -- "$made"
+made=
 
 # Removed mid-run, it fails, and so does the run. Only the folder this run
 # reports is removed, and only while removable_run_dir accepts it.
+snapshot_run_dirs
 STANDIN_READY="$work/ready-gone" STANDIN_GO="$work/go-gone" standin_make uses-tmp >"$work/gone.out" 2>&1 &
 gone=$!
 wait_for "$work/ready-gone"

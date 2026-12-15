@@ -226,11 +226,16 @@ Nothing in this repository removes another run's `/tmp/ti.XXXXXX`: `run.sh`
 removes only the folder it made, and every other test or script that removes
 a temporary folder removes one it made itself (`mktemp -d`, `mkdtemp`,
 `TemporaryDirectory`, `t.TempDir`), never the temporary root or a sibling.
-The one exception is that test of the wrapper, which removes the folder of a
-`run.sh` run it started itself, mid-run, and only while that folder is
-exactly `/tmp/ti.` and six letters or digits, an existing directory that is
-not a symlink, and neither the test's own inherited `TMPDIR` nor a parent of
-it. A run's folder that vanishes mid-run was therefore removed by nothing in
+The exceptions are in that test of the wrapper, which removes the folder of
+a `run.sh` run it started itself in two cases: one `run.sh` could not
+remove, after the run, and one removed mid-run. Each is removed only while
+that folder is exactly `/tmp/ti.` and six letters or digits, an existing
+directory that is not a symlink, not one of the `/tmp/ti.XXXXXX` paths that
+existed just before that run started, and neither the test's own inherited
+`TMPDIR` nor a parent of it, compared as written and with symlinks resolved.
+The test refuses, and fails, removing nothing, for any other folder a run
+reports. The folder and symlink it makes in `/tmp` to check that guard are
+removed when it exits, a failed check included. A run's folder that vanishes mid-run was therefore removed by nothing in
 this repository's checks, for example by hand or by another program. Record `make check`'s own exit status, never that of a
 pipe it feeds: after `make check | tee log`, `$?` is `tee`'s.
 
