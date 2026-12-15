@@ -197,10 +197,15 @@ mutation-test:
 isolated-tmp-test:
 	./scripts/isolated-tmp/test-isolated-tmp.sh
 
-# make check runs its checks (check-run) under a temporary folder of its own,
-# /tmp/ti.XXXXXX, removed when they end (scripts/isolated-tmp/run.sh), so
-# make check runs started at once in several worktrees share no temporary
-# file or lock (docs/development.md, "Local checks").
+# make check runs its checks (check-run) under its worktree's own temporary
+# folder, /tmp/ti. and eight hex digits derived from the worktree's path,
+# emptied when a run starts and when it ends and left in place
+# (scripts/isolated-tmp/run.sh), so make check runs started at once in
+# several worktrees share no temporary file or lock, a second run at once
+# in one worktree is refused (a lock the kernel drops when the last process
+# of the first has ended), and a later run there keeps go test's cached
+# results (docs/development.md, "Local checks", which also lists the inputs
+# that cache does not see).
 .PHONY: check-run
 check:
 	./scripts/isolated-tmp/run.sh $(MAKE) check-run

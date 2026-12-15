@@ -17,6 +17,7 @@ for p in (tests_dir, adapter_dir):
 
 from engine_client import EngineClient, EngineRejected, connector
 from relay import EngineUnavailable
+from thread_guard import fail_on_thread_exceptions
 
 INPUT = {"id": "ibkr:1", "type": "execution.fill", "envelope_version": 1, "schema_version": 5, "sequence": 4,
          "event_time": "2026-10-17T13:30:01Z", "recorded_at": "2026-10-17T13:30:02Z", "source": "ibkr",
@@ -38,6 +39,7 @@ def reply_line(req, payload=b'{"decisions":[]}', drop=(), **overrides):
 
 class EngineClientTests(unittest.TestCase):
     def setUp(self):
+        fail_on_thread_exceptions(self)
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
         self.path = os.path.join(self.tmpdir.name, "e.sock")
