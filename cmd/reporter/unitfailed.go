@@ -884,24 +884,15 @@ func clearUnit(path, unit, current string, senders []sender, setAside []channelF
 	})
 }
 
-// resolveKey closes a failure episode's incident on each working PagerDuty
-// channel that took it, since PagerDuty folds a trigger into an open incident
-// under its key, then forgets it on every channel; a PagerDuty channel set
-// aside, or whose resolve failed, keeps its record until a run in which it
-// works (as clockStep does), marked over (recoveredKey) so the next failed
+// resolveKey closes a failure episode's incident on each working channel that
+// took it and can close it, then forgets it on every channel; such a channel
+// set aside, or whose resolve failed, keeps its record until a run in which it
+// works (resolveAndForget), marked over (recoveredKey) so the next failed
 // run begins a new episode. Forgetting drops the episode's own bookkeeping
 // too (its runs, reminders and over marker), so an ended episode leaves
 // only the one marker, set afresh, while a channel keeps its record.
 func resolveKey(u *unitState, key string, senders []sender, setAside []channelFault, at time.Time) error {
-	failedNames, resolveErr := resolveAll(senders, key, u.seen, at)
-	keep := map[string]bool{}
-	for _, f := range setAside {
-		keep[f.channel] = f.channel == "pagerduty"
-	}
-	for _, name := range failedNames {
-		keep[name] = true
-	}
-	forgetAlert(key, keep, u.seen, u.sent, u.repeats)
+	resolveErr := resolveAndForget(key, senders, setAside, u.seen, u.sent, u.repeats, at)
 	if deliveredAnywhere(u.seen, key) {
 		u.repeats[recoveredKey(key)] = 1
 	}

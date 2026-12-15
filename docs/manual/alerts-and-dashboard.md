@@ -586,10 +586,10 @@ The delivery rules:
   only the public relay), the run is not an error; when your server's channel
   is set aside for a bad secret, the run still ends with an error naming that
   channel, as for any channel set aside. Once your server takes the summary,
-  the notice is forgotten (a PagerDuty incident, if that channel is named, is
-  resolved first, and if PagerDuty is set aside then, or its resolve fails,
-  its record is kept and the resolve retried at a later firing). It tells you again only if your
-  server is later left out or set aside.
+  the notice is forgotten (its GitHub issue, or its PagerDuty incident if that
+  channel is named, is closed first; if that channel is set aside then, or its
+  close fails, its record is kept and the close retried at a later firing). It
+  tells you again only if your server is later left out or set aside.
 - ntfy takes a message of at most 4096 bytes. A longer one (an alert naming
   many instruments, or a long summary) is sent as numbered parts, each titled
   with the alert's title and "(1/3)", "(2/3)" and so on; read them in order.
@@ -892,8 +892,14 @@ the alert resolves:
   records your acknowledgement (`operator acknowledge`); it is not opened
   again;
 - a page the reporter resolves for the other channels, such as a failed unit
-  that recovers or a clock check that passes again, closes its issue in the
-  same firing;
+  that recovers, a Gateway that logs in again or a clock check that passes
+  again, closes its issue in the same firing. If the `github-issues` channel
+  is set aside then (its token is missing, say), the reporter keeps its record
+  of the issue in its state file, across restarts, and closes the issue in the
+  first firing in which the channel works. If the same fault is back by then,
+  the issue stays open until that fault is over too, except a failed unit's:
+  each failure has its own issue, so the earlier one is closed and the new
+  failure opens another;
 - a broken history that is whole again, or a restored-log alert whose folder
   no longer holds a newer log, closes its issue at the end of the firing that
   finds it so, so the same fault arising again opens a new issue that

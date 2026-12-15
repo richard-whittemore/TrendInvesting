@@ -124,10 +124,11 @@ func loadHostClock(path string) (hostClock, error) {
 // back, which is itself a failed check: it is counted, a new check is made
 // for the evidence, and the two are one failure. A failure pages once
 // clockPagesAfter checks in a row have failed; a passing check resolves the
-// incident on each working PagerDuty channel that took it and forgets it for
-// every channel, so the next failure pages anew; the one exception is a
-// PagerDuty channel set aside this run or whose resolve failed, whose record
-// is kept until a run in which it works. It returns the check the summary shows, if any.
+// incident on each working channel that took it and can close it, and forgets
+// it for every channel, so the next failure pages anew; the one exception is
+// such a channel set aside this run or whose resolve failed, whose record is
+// kept until a run in which it works (resolveAndForget). It returns the check
+// the summary shows, if any.
 func clockStep(path, command, host string, senders []sender, setAside []channelFault, clock func() time.Time, every time.Duration) (*report.ClockCheck, error) {
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -200,22 +201,7 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 	key := report.ClockDriftKey(host)
 	switch {
 	case h.Last.Passed && deliveredAnywhere(seen, key):
-		failed, resolveErr := resolveAll(senders, key, seen, now)
-		// Each channel's record is cleared on its own (ADR 0019, "Alerting"):
-		// a working channel, or one no longer configured, forgets the
-		// incident at once so a new fault pages it again. Two kinds of record
-		// are kept: a set-aside PagerDuty, which can close the incident and
-		// sends its resolve in the first run in which it works, and any
-		// channel whose resolve failed, which keeps its record to retry. The
-		// rest forget at once and are not held back by them.
-		keep := map[string]bool{}
-		for _, f := range setAside {
-			keep[f.channel] = f.channel == "pagerduty"
-		}
-		for _, name := range failed {
-			keep[name] = true
-		}
-		forgetAlert(key, keep, seen, sent, repeats)
+		resolveErr := resolveAndForget(key, senders, setAside, seen, sent, repeats, now)
 		if err := record(); err != nil {
 			return h.Last, errors.Join(resolveErr, err)
 		}
@@ -243,10 +229,56 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// resolver is a channel that can close an incident it opened: PagerDuty.
-// ntfy posts are messages, with nothing to close.
+// resolver is a channel that can close an incident it opened: an alert's
+// GitHub issue (issuesSender) or its PagerDuty incident (pagerDutySender).
+// ntfy posts are messages, with nothing to close, and a Pushover emergency is
+// cancelled by its receipt (receipter).
 type resolver interface {
 	resolve(key string) error
+}
+
+// canResolve reports whether the channel named is of a kind that can close
+// what it opened (resolver). It is asked by name because a channel set aside
+// has no sender; the answer is still the sender type's.
+func canResolve(channel string) bool {
+	for _, kind := range []sender{ntfySender{}, pagerDutySender{}, &pushoverSender{}, &issuesSender{}} {
+		if kind.name() == channel {
+			_, ok := kind.(resolver)
+			return ok
+		}
+	}
+	return false
+}
+
+// awaitingResolve names the channels set aside that can close what they
+// opened: each keeps its record of a recovered alert, in the state file, so
+// that its resolve is sent in the first run in which it works.
+func awaitingResolve(setAside []channelFault) map[string]bool {
+	keep := map[string]bool{}
+	for _, f := range setAside {
+		if canResolve(f.channel) {
+			keep[f.channel] = true
+		}
+	}
+	return keep
+}
+
+// resolveAndForget ends the incident keyed key: it is closed on every working
+// channel that took it and can close it, and each channel's record of it is
+// cleared on its own (ADR 0019, "Alerting"). A working channel, or one no
+// longer configured, forgets the incident at once, so a new fault pages it
+// again. Two kinds of record are kept, and hold no other channel back: that
+// of a channel set aside that can close the incident (awaitingResolve), and
+// that of a channel whose resolve failed, to retry. The caller saves the
+// state, and calls this only for an alert that is over.
+func resolveAndForget(key string, senders []sender, setAside []channelFault, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time) error {
+	failed, err := resolveAll(senders, key, seen, now)
+	keep := awaitingResolve(setAside)
+	for _, name := range failed {
+		keep[name] = true
+	}
+	forgetAlert(key, keep, seen, sent, repeats)
+	return err
 }
 
 // resolveAll closes the incident keyed key on every channel that took it and
