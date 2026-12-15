@@ -42,7 +42,7 @@ from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInpu
 import loop as loop_module
 import relay as relay_module
 from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
-from orders import NEW_YORK
+from orders import NEW_YORK, ExecutionReport
 
 TESTDATA = tests_dir / "testdata"
 SESSION = date(2026, 10, 16)
@@ -517,7 +517,7 @@ class LoopTests(unittest.TestCase):
     def test_an_order_sent_whose_whole_fill_is_recorded_with_no_lifecycle_report_is_not_an_order_due(self):
         # ADR 0025, amended 2026-12-14, clarification 1: an order whose fills
         # of its whole quantity are recorded has ended. Its quantity is the
-        # one its committed release names, as relay.run_logs judges filled.
+        # one its committed release names (relay.released_quantity).
         fake, loop = self.filled_with_no_lifecycle_record()
         self.settle(loop, steps=200)
         self.assertFalse(loop.ready())
@@ -537,6 +537,57 @@ class LoopTests(unittest.TestCase):
             return log._replace(released=released)
         with mock.patch.object(loop_module, "read_engine_log", unreadable_quantity):
             self.assertIn("tw-paper-1", loop._order_due(clean, none_open), "unreadable: never filled (fail closed)")
+
+    def test_two_releases_of_one_order_that_disagree_on_its_quantity_are_never_taken_as_filled(self):
+        # ADR 0025, amended 2026-12-14, clarification 1: anything the adapter
+        # cannot tell counts as due. Two committed releases of one order that
+        # name different quantities leave its whole quantity unknown, so the
+        # whole fill of either never accounts for it, whichever comes last.
+        fake, loop = self.filled_with_no_lifecycle_record()
+        clean = SimpleNamespace(unread=frozenset(), open_orders=[])
+        none_open = SimpleNamespace(open_orders=[], executions=[])
+        self.assertEqual(loop._order_due(clean, none_open), "", "one release, its whole fill recorded: not due")
+        real = loop_module.read_engine_log
+
+        def disagreeing(other_first):
+            def read(path):
+                log = real(path)
+                other = tuple(r._replace(payload=dict(r.payload, quantity=r.payload["quantity"] * 2))
+                              for r in log.released)
+                return log._replace(released=other + log.released if other_first else log.released + other)
+            return read
+        for other_first in (True, False):
+            with self.subTest(other_first=other_first), \
+                    mock.patch.object(loop_module, "read_engine_log", disagreeing(other_first)):
+                self.assertIn("tw-paper-1", loop._order_due(clean, none_open),
+                              "disagreeing releases: never filled, the order stays due (fail closed)")
+
+    def ibkr_execution(self, loop, cum_qty):
+        """An execution of the sent order under this client in IBKR's settled lists, cumulative quantity cum_qty."""
+        return ExecutionReport(
+            account_id=ACCOUNT, exec_id="0001f4e8.paper.01.01", client_id=loop.config.client_id, broker_order_id=1,
+            perm_id=4343, client_order_id="tw-paper-1", con_id=756733, symbol="SPY", side="BOT", shares=cum_qty,
+            price=Decimal("401.25"), cum_qty=cum_qty, avg_price=Decimal("401.25"), time="20261016 15:59:00 US/Eastern",
+            occurred_at=datetime(2026, 10, 16, 19, 59, tzinfo=timezone.utc))
+
+    def test_an_order_whose_whole_quantity_ibkr_reports_executed_is_not_due_and_a_part_execution_is(self):
+        # ADR 0025, amended 2026-12-14, clarification 1: an execution under
+        # this client in IBKR's settled lists accounts for a sent order only
+        # when its cumulative quantity is the whole quantity its release names.
+        fake, loop = self.sent_then_reconnected_incomplete(on_place="accept")
+        recorded = [e["type"] for e in self.engine.inputs()]
+        self.assertNotIn(FILL_TYPE, recorded, "no fill is recorded: only IBKR's executions can show it ended")
+        whole = Decimal(str(fake.placed[0][2].totalQuantity))
+        clean = SimpleNamespace(unread=frozenset(), open_orders=[])
+        due = loop._order_due(clean, SimpleNamespace(open_orders=[], executions=[]))
+        self.assertIn("tw-paper-1", due, "no execution, no terminal report: due")
+        executed = SimpleNamespace(open_orders=[], executions=[self.ibkr_execution(loop, whole)])
+        self.assertEqual(loop._order_due(clean, executed), "", "IBKR executed its whole quantity: not due")
+        part = SimpleNamespace(open_orders=[], executions=[self.ibkr_execution(loop, whole - 1)])
+        self.assertIn("tw-paper-1", loop._order_due(clean, part), "IBKR executed part of it: due")
+        other = SimpleNamespace(open_orders=[], executions=[
+            self.ibkr_execution(loop, whole)._replace(client_id=loop.config.client_id + 1)])
+        self.assertIn("tw-paper-1", loop._order_due(clean, other), "another client's execution: due")
 
     def test_a_sent_or_at_broker_mark_with_no_terminal_record_is_an_order_due(self):
         # The hand-over record's SENT and AT_BROKER marks name sent orders the

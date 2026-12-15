@@ -1006,10 +1006,15 @@ class AdapterLoop:
         settled lists whose cumulative quantity is the order's whole
         quantity. An acknowledgement alone does not account for an order:
         acknowledged and no longer shown by IBKR, its end cannot be told.
-        The order's quantity is the one its committed release in the chain's
-        logs names (relay.released_quantity, as relay.run_logs judges an
-        order filled); with no release there, or one whose quantity cannot be
-        read, fills cannot show it ended. A terminal report
+        The order's whole quantity is the one its committed releases in the
+        chain's logs name, each read by relay.released_quantity (the reading
+        relay._open_orders also uses). Two releases of one order that name
+        different quantities leave it unknown, so the order is never taken as
+        filled and stays due (fail closed: anything the adapter cannot tell
+        counts as due, ADR 0025 clarification 1; docs/manual/ibkr-adapter.md,
+        "What can go wrong"); relay._open_orders judges each release alone
+        and has no such rule. With no release there, or one whose quantity
+        cannot be read, fills cannot show it ended. A terminal report
         the journal holds for its executions' commissions is not yet a
         record, so it does not count. Reads raise; the caller counts that
         as an order due (fail closed).
