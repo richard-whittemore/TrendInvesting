@@ -1919,6 +1919,27 @@ an order a report released needs the run's durable log (`--journal`) to
 date it the same way, and is refused without it. Nothing in the engine
 changes, and the target-weight rules version does not move.
 
+### Note (2026-12-15, release dating): the recording rule counts to the next NYSE session
+
+To the note above, which leaves every input but an order report on "the
+recording rule" without stating it. The rule's purpose is unchanged: an
+order is for the next session after the close that decided it. The adapter
+approximated that session by the first weekday (Monday to Friday) after the
+input's event, so a close first recorded on the first session after a
+weekday holiday (Friday 2027-01-15's, recorded Tuesday 2027-01-19 before the
+open) was dated by its own, finished session and its orders were retired as
+session over, although their session had not opened. The recorded New York
+date now counts up to and including the next NYSE session after the event's
+New York date, from the shared NYSE calendar (`adapter/ibkr/relay.py`,
+`_order_session`); recorded later than that, the input keeps its event's
+date and its orders are retired as before. An event or recorded date outside
+the calendar's years, or a next session the calendar cannot place, gives no
+session, and nothing is sent (fail closed). A close recorded on the holiday
+itself is still dated by the holiday and works the next session. Releases
+dated by an order report are judged as the note above says. This corrects
+the adapter to the existing rule; nothing in the engine changes, and the
+target-weight rules version does not move.
+
 ### Amendment (2026-12-10, owner decision): a 5-minute pre-close send margin
 
 To "The residual" above. The owner chose on 2026-12-10 a **pre-close send
