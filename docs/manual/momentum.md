@@ -15,10 +15,20 @@ switch are explained in the [glossary](glossary.md).
 The rule, the planner and the limits are built and tested in Go
 (`internal/targetweight/momentum`, `internal/targetweight/momentum_run.go`,
 `internal/orderplan`, `internal/risklimit`), and parity with the backtest
-was checked for the rule itself ([parity](parity.md); the glide path, the
-minimum lot and the IRA buy timing are not yet compared). **The
-Traditional IRA's engine starts on the server in dry-run** (since
-2026-10-28): the engine program composes a momentum configuration
+was checked for the rule itself, the glide path, the minimum lot (D7-L), the
+IRA buy delay and buy scaling without a cash buffer ([parity](parity.md)).
+Those checks pass on the rules as they stood on 2026-10-19. The Traditional
+IRA's engine now runs D7-F at a one-share increment with a 1% cash buffer and
+per-order rounding slack. D7-F at increment 1 has its own tests (ADR 0026,
+"Amendment (2026-10-18, owner decision): the remaining parity scope"). The
+buffered buy scaling falls under ADR 0026 point 2's parity rerun: it has its
+own tests, named in [parity](parity.md), but no parity PASS since the buffer.
+That parity run is planned (issue #892); until it has passed, the path the
+IRA trades on paper is not described as parity-checked. If it fails, what that means for the running IRA
+is the owner's decision.
+**The Traditional IRA's engine began on the server in dry-run** (2026-10-28)
+and has run on IBKR paper trading since 2026-11-30, with no real account
+(see the README): the engine program composes a momentum configuration
 (`cmd/engine/compose.go`), `deploy/etc/engines/trad-ira.config` is its
 dry-run configuration (placeholders for the account and your birth month,
 which you name on the server), and a fresh IRA run is approved with the
@@ -29,17 +39,19 @@ writes the Traditional IRA's compact stream each weekday morning
 and **its own adapter, `ti-adapter@trad-ira`, delivers it** with IBKR's
 account snapshot and a mark and contract for every name the engine can
 decide ([IBKR adapter](ibkr-adapter.md), "The IRAs' adapter"), so the engine
-decides a real month-end in dry-run (`docs/runbooks/first-dry-run-day.md`,
-"The Traditional IRA"). **The IRAs cannot trade yet**: no IRA order is sent
-before the paper gate. The reporter and dashboard read the IRA's decimal
+had about a week of clean dry-run deliveries (owner decision 2026-11-04) and a
+rehearsed month replayed with `-as-of`; its first real month-end, 2026-11-30,
+was decided in paper (`docs/runbooks/first-dry-run-day.md`,
+"The Traditional IRA"; the config file ships in `dry-run` mode). **The Traditional IRA sends orders to IBKR paper
+trading only; no real IRA account trades**, and the Roth IRA is on hold. The reporter and dashboard read the IRA's decimal
 holdings and fills. The configuration's hard limits (`max_orders_per_decision`
 40, `max_order_fraction` 0.6) and its cash rule and share quantity
 (`total-cash`, `fractional`: decisions D5 and D7) are recorded in the
 configuration. The owner selected fractional shares (D7-F) on 2026-10-29;
 the Traditional IRA's shipped and server configurations use an increment of
 `1` share (owner decision 2026-11-29; ADR 0026, amendment of 2026-11-29),
-because IBKR refuses fractional stock orders over the API (below). So the "one IRA month" walk-through
-below stops at sending.
+because IBKR refuses fractional stock orders over the API (below). The "one IRA month" walk-through
+below gives the dry-run and the paper path side by side in step 5.
 
 ## What it is and why
 
@@ -434,7 +446,7 @@ for configuration and the same-day probe.
 | 2 | the morning after the last session of the month | The same job writes the compact stream, exactly as `encode --ranker`: bars for the named instruments, the universe snapshot, and the 500 ranked stocks' price histories ([momentum universe](momentum-universe.md)). | Built |
 | 3 | the same morning | The IRA's own adapter, `ti-adapter@trad-ira` (client ID 12), reads the account once and delivers that stream behind it: the account snapshot the engine reads (version 6 for D7-F, or 7 when settled cash is unavailable: exact scaled positions, net liquidation and total cash from the same reading), and, before the session's close, a mark for every name the engine can decide, each ranked stock at its universe close and SPY, IEF, SHY and the holdings at their bars, each with the IBKR contract the adapter resolved for it by name; a name IBKR cannot resolve to one US-dollar stock gets no mark ([IBKR adapter](ibkr-adapter.md), "The IRAs' adapter" and "Contracts and marks for an IRA"). The morning reading stands for the close only with the IRA's own Flex executions proof (`ti-flex@trad-ira`, 05:45, 06:45, 07:45). | Built; the order to start the engine, its warm-up, the adapter and the same-day probe is `docs/runbooks/first-dry-run-day.md`, "The Traditional IRA" |
 | 4 | at the close | The engine decides the month and plans the sells, checked against the limits; a buy for a name without a mark as of the close is refused (`missing-mark`) and recorded as a withheld pick. Its allocation stays in cash for the month; the account stays Normal and the other buys proceed subject to the other limits. | Built and tested on recorded inputs, and against the real IRA adapter with the scripted Gateway |
-| 5 | next session | In dry-run (now): nothing is sent; the engine records a synthetic cancel for each order it releases, so the buys are planned at the same close from the snapshot's total cash. In paper (later): the adapter sends the sells; when every sell has finished, the engine plans and releases the buys under `execution.cash_rule`. With the selected `total-cash` choice, these sells' realised proceeds net of commission fund the buys (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). When the last sell ends by IBKR's end-of-day cancel, its report reaches the engine after the close, so the buys it releases are retired as session over, never sent late: the buys are dated by the sell's own session (the next session, for sells released on a holiday morning such as New Year's Day), however late the adapter receives the cancel (after midnight, at a weekend, on a holiday), and they are retired before the adapter's hard-limit check, so the adapter goes on and you get only the routine "retired (session over)" message; the next decision plans afresh ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept"; ADR 0026, amended 2026-12-05, release-dating note of 2026-12-11). Sending ends 5 minutes before the close (3:55 p.m. New York, 12:55 p.m. on an early close): buys released when the last sell finishes within those 5 minutes are retired as session over the same way, never sent (your decision of 2026-12-10; ADR 0026, amended 2026-12-10). | Dry-run built and rehearsed: the IRA adapter runs and the engine decides a dry-run month. The sender takes a configured `con_ids` contract, or the latest version-3 mark contract for that stock before the release in the engine's durable log. Conflicting IDs, invalid recorded contracts and no contract are refused ([IBKR adapter](ibkr-adapter.md), "Contracts and marks for an IRA"). **Stops here today**: no IRA order is sent before the paper gate (AGENTS.md rule 5) |
+| 5 | next session | In dry-run: nothing is sent; the engine records a synthetic cancel for each order it releases, so the buys are planned at the same close from the snapshot's total cash. In paper (the IRA's mode since 2026-11-30): the adapter sends the sells; when every sell has finished, the engine plans and releases the buys under `execution.cash_rule`. With the selected `total-cash` choice, these sells' realised proceeds net of commission fund the buys (owner decision 2026-11-02, plan decision D5; ADR 0026, point 2). When the last sell ends by IBKR's end-of-day cancel, its report reaches the engine after the close, so the buys it releases are retired as session over, never sent late: the buys are dated by the sell's own session (the next session, for sells released on a holiday morning such as New Year's Day), however late the adapter receives the cancel (after midnight, at a weekend, on a holiday), and they are retired before the adapter's hard-limit check, so the adapter goes on and you get only the routine "retired (session over)" message; the next decision plans afresh ([order lifecycle](order-lifecycle.md), "An order IBKR can never accept"; ADR 0026, amended 2026-12-05, release-dating note of 2026-12-11). Sending ends 5 minutes before the close (3:55 p.m. New York, 12:55 p.m. on an early close): buys released when the last sell finishes within those 5 minutes are retired as session over the same way, never sent (your decision of 2026-12-10; ADR 0026, amended 2026-12-10). | Built: dry-run rehearsed, and the IRA on IBKR paper trading since 2026-11-30 (its first month-end rebalance was sent and filled on 2026-12-01, per the README). The sender takes a configured `con_ids` contract, or the latest version-3 mark contract for that stock before the release in the engine's durable log. Conflicting IDs, invalid recorded contracts and no contract are refused ([IBKR adapter](ibkr-adapter.md), "Contracts and marks for an IRA"). No real IRA order is sent before the limited-live gate (AGENTS.md rule 5) |
 | 6 | after | Fills come back; the reporter and the dashboard show the month. | As for Boost ([boost](boost.md#one-boost-day-from-the-data-to-ibkr-and-back)) |
 
 A missing mark is a per-pick exception, under ADR 0026's amendment of
@@ -466,8 +478,7 @@ it does not buy the pick. See [alerts and dashboard](alerts-and-dashboard.md),
 Every one of these refuses or withholds rather than guess. Alerts come from
 the reporter ([alerts and dashboard](alerts-and-dashboard.md)); `<account>`
 is the account the IRA's configuration names. An **urgent** alert pages
-you; a **routine** one only informs. A wholly withheld month pages once per month and reason, repeating until acknowledged; its text says held positions and orders are unchanged. A withheld pick has its own page as described above. The IRA's reporter is not running yet, so none of these alerts reaches you
-for the IRA until it is; until then the same-day probe (`docs/runbooks/first-dry-run-day.md`, I-8) names the
+you; a **routine** one only informs. A wholly withheld month pages once per month and reason, repeating until acknowledged; its text says held positions and orders are unchanged. A withheld pick has its own page as described above. The IRA has its own reporter instance (`ti-reporter@trad-ira`, timer enabled; [server](server.md)), so these alerts reach you for the IRA; the same-day probe (`docs/runbooks/first-dry-run-day.md`, I-8) names the
 latest decision and any `missing-mark` refusal.
 
 | What you see | What the program does | What you do |
@@ -547,7 +558,26 @@ The same steps are rehearsed in a container by `deploy/rehearse.sh`, and in
 - Plan sections 2 ("Momentum, combination"; "Bond sleeve and glide path"),
   4 (universe and sectors), 5 ("IRA execution", hard limits) and 10
   (decisions D1, D2, D5, D7, D8); ADR 0026, points 1 to 5 and 8, and its
-  amendments of 2026-10-17 and 2026-10-18.
+  amendments of 2026-10-17 and 2026-10-18, and those of 2026-10-30
+  ("D7-F engine implementation reading for the owner", with "Per-execution
+  rounding reserve"), 2026-10-31 ("owner decision — momentum IRA cash
+  buffer") and 2026-11-29 ("owner decision — the Traditional IRA's D7-F
+  increment is one share").
+- D7-F at increment 1, the 1% cash buffer and the rounding slack, which no
+  parity run covers ([parity](parity.md), "What no parity run covers"):
+  in `internal/orderplan`
+  `TestFractionalIRAWholeShareIncrementPlansWholeShares`,
+  `TestFractionalIRAPlansExactTicks`, `TestCashBufferBudget`,
+  `TestFractionalScalingCashBelowRoundingSlack`,
+  `TestRoundingSlackCoversFourPartialExecutions` and
+  `TestRoundingSlackBasketCoversEverySplitUpToCap`; in `internal/targetweight`
+  `TestCashBufferBuyPhase`, `TestCashBufferDecisionAndSells`,
+  `TestCashBufferZeroAndHistoricalReplay` and
+  `TestRoundingSlackHeldUntilLastExecution`; in `internal/event`
+  `TestDefaultCashBufferAppliesOnlyToAMomentumConfigurationWithoutOne`; in
+  `internal/report` `TestShippedIRAUsesFractionalShares`; in `cmd/engine`
+  `TestFractionalEngineMonth`. No test reads the buffer out of the shipped
+  `trad-ira.config`, and none runs increment 1, buffer and slack together.
 - The rule, in `internal/targetweight/momentum`:
   `TestRankUniverseKeepsCommonStockAtOrAboveTheFloorByDollarVolume`,
   `TestScoreNeeds253ClosesNot252`,
