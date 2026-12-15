@@ -170,17 +170,22 @@ the detection described below ("Second review fixes, 2026-10-18").
 The buys wait for every sell of the run still working, of any month or
 tag, not only the rebalance's own; the delay applies when a sell is placed
 or still working at the rebalance. That is how the tool and the template
-apply ADR 0026 point 2 (ADR 0026, amendment of 2026-10-18). What should
-happen when a sell can never complete, as in the held-out IRA run, is an
-owner decision still open.
+apply ADR 0026 point 2 ("Amendment (2026-10-18, owner decision): the remaining parity scope"). A sell that can never
+complete, as in the held-out IRA run, is decided there (owner, 2026-10-18):
+it is set aside as `unfinished` and does not block that rebalance's buys;
+the buys are scaled to the cash actually available, never counting the
+stuck sell's proceeds; the stuck holding is reported, and live trading
+pages the owner.
 
 **Fractional shares (D7-F) were out of the scope of these runs.** They
 were not built then: the owner chose whole shares for the IRAs on
 2026-10-16, and on 2026-10-18 dropped D7-F from what parity must show (ADR
-0026, amendment of 2026-10-18). D7-F has been built since (ADR 0026,
-amendment of 2026-10-30), and it is what the Traditional IRA runs (amendment
-of 2026-11-29); its own tests cover it and no parity run does. See "What
-no parity run covers" below.
+0026, "Amendment (2026-10-18, owner decision): the remaining parity scope"). D7-F has been built since (ADR 0026,
+"Amendment (2026-10-30): D7-F engine implementation reading for the owner"),
+and it is what the Traditional IRA runs ("Amendment (2026-11-29): owner
+decision — the Traditional IRA's D7-F increment is one share"); Go tests
+cover it and no parity run does. See "What no parity run covers" below,
+which names them.
 
 **A stock delisted or acquired at the rebalance.** The backtest's
 universe still ranks such a stock from the session before, so the IRA
@@ -391,15 +396,40 @@ IRA buy scaling it covers has no cash buffer.
 
 **What no parity run covers.** The Traditional IRA does not run D7-L any
 more: it trades D7-F at a one-share increment (ADR 0026, amendment of
-2026-11-29), with a 1% cash buffer (amendment of 2026-10-31) and a
-per-order rounding slack (amendment of 2026-10-30). D7-F was dropped from
+2026-11-29), with a 1% cash buffer ("Amendment (2026-10-31): owner
+decision — momentum IRA cash buffer") and a per-order rounding slack
+("Per-execution rounding reserve", in the amendment of 2026-10-30). D7-F was dropped from
 the parity scope while the owner had chosen D7-L, and the buffer and the
 slack came after the buy scaling was compared. The owner's decision of
-2026-10-18 makes D7-F's own tests the requirement (ADR 0026, amendment of
-2026-10-18: "if D7-F is ever built, it enters with its own tests"), and
-they exist. An extra parity run of the path the IRA actually trades is
+2026-10-18 makes D7-F's own tests the requirement (ADR 0026, "Amendment (2026-10-18, owner decision): the remaining parity scope":
+"if D7-F is ever built, it enters with its own tests"). The tests that
+exist are these.
+
+- The increment of one share, and the skip of a pick worth less than one
+  share (`below-increment`), in `internal/orderplan`:
+  `TestFractionalIRAWholeShareIncrementPlansWholeShares` (whole-share buys
+  and sells, the sub-share pick skipped, scaled buys still whole) and
+  `TestFractionalIRAPlansExactTicks`. The shipped `trad-ira.config` carries
+  increment `1`, asserted in `internal/report` by
+  `TestShippedIRAUsesFractionalShares`.
+- The 1% cash buffer in buy scaling: `TestCashBufferBudget` in
+  `internal/orderplan`, `TestCashBufferBuyPhase`,
+  `TestCashBufferDecisionAndSells` and
+  `TestCashBufferZeroAndHistoricalReplay` in `internal/targetweight`, and
+  the default of 0.01, `TestDefaultCashBufferAppliesOnlyToAMomentumConfigurationWithoutOne`
+  in `internal/event`. No test reads `cash_buffer_fraction` out of the
+  shipped `trad-ira.config`; the shipped file relies on that default.
+- The per-order rounding slack: `TestFractionalScalingCashBelowRoundingSlack`,
+  `TestRoundingSlackCoversFourPartialExecutions` and
+  `TestRoundingSlackBasketCoversEverySplitUpToCap` in `internal/orderplan`,
+  and `TestRoundingSlackHeldUntilLastExecution` in `internal/targetweight`.
+
+No single test runs increment 1, the buffer and the slack together through
+the engine; each is tested on its own, and the whole engine path is
+exercised with fractional increments by `TestFractionalEngineMonth` in
+`cmd/engine`. An extra parity run of the path the IRA actually trades is
 planned (issue #892). It adds assurance and is not a gate; until it has
-run, the live IRA path is not described as parity-checked, and a failing
+run, the path the IRA trades on paper is not described as parity-checked, and a failing
 result would be a finding for you, not a stop.
 
 ## What can go wrong, and what the program does then

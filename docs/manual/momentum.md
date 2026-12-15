@@ -18,13 +18,15 @@ The rule, the planner and the limits are built and tested in Go
 was checked for the rule itself, the glide path, the minimum lot (D7-L), the
 IRA buy delay and buy scaling without a cash buffer ([parity](parity.md)).
 Those checks pass on the rules as they stood on 2026-10-19. The Traditional
-IRA now trades D7-F at a one-share increment with a 1% cash buffer and
+IRA's engine now runs D7-F at a one-share increment with a 1% cash buffer and
 per-order rounding slack. Those are covered by D7-F's own tests (ADR 0026,
-amendment of 2026-10-18), not by a parity result; an extra parity run of
-that path is planned (issue #892) and is not a gate, so the live IRA path
-is not described as parity-checked. **The
-Traditional IRA's engine starts on the server in dry-run** (since
-2026-10-28): the engine program composes a momentum configuration
+"Amendment (2026-10-18, owner decision): the remaining parity scope"; the
+tests are named under "What backs this"), not by a parity result; an extra
+parity run of that path is planned (issue #892) and is not a gate, so the
+path the IRA trades on paper is not described as parity-checked.
+**The Traditional IRA's engine began on the server in dry-run** (2026-10-28)
+and has run on IBKR paper trading since 2026-11-30, with no real account
+(see the README): the engine program composes a momentum configuration
 (`cmd/engine/compose.go`), `deploy/etc/engines/trad-ira.config` is its
 dry-run configuration (placeholders for the account and your birth month,
 which you name on the server), and a fresh IRA run is approved with the
@@ -35,17 +37,17 @@ writes the Traditional IRA's compact stream each weekday morning
 and **its own adapter, `ti-adapter@trad-ira`, delivers it** with IBKR's
 account snapshot and a mark and contract for every name the engine can
 decide ([IBKR adapter](ibkr-adapter.md), "The IRAs' adapter"), so the engine
-decides a real month-end in dry-run (`docs/runbooks/first-dry-run-day.md`,
-"The Traditional IRA"). **The IRAs cannot trade yet**: no IRA order is sent
-before the paper gate. The reporter and dashboard read the IRA's decimal
+decided a real month-end in dry-run before paper (`docs/runbooks/first-dry-run-day.md`,
+"The Traditional IRA"; the config file ships in `dry-run` mode). **The Traditional IRA sends orders to IBKR paper
+trading only; no real IRA account trades**, and the Roth IRA is on hold. The reporter and dashboard read the IRA's decimal
 holdings and fills. The configuration's hard limits (`max_orders_per_decision`
 40, `max_order_fraction` 0.6) and its cash rule and share quantity
 (`total-cash`, `fractional`: decisions D5 and D7) are recorded in the
 configuration. The owner selected fractional shares (D7-F) on 2026-10-29;
 the Traditional IRA's shipped and server configurations use an increment of
 `1` share (owner decision 2026-11-29; ADR 0026, amendment of 2026-11-29),
-because IBKR refuses fractional stock orders over the API (below). So the "one IRA month" walk-through
-below stops at sending.
+because IBKR refuses fractional stock orders over the API (below). The "one IRA month" walk-through
+below gives the dry-run and the paper path side by side in step 5.
 
 ## What it is and why
 
@@ -553,7 +555,26 @@ The same steps are rehearsed in a container by `deploy/rehearse.sh`, and in
 - Plan sections 2 ("Momentum, combination"; "Bond sleeve and glide path"),
   4 (universe and sectors), 5 ("IRA execution", hard limits) and 10
   (decisions D1, D2, D5, D7, D8); ADR 0026, points 1 to 5 and 8, and its
-  amendments of 2026-10-17 and 2026-10-18.
+  amendments of 2026-10-17 and 2026-10-18, and those of 2026-10-30
+  ("D7-F engine implementation reading for the owner", with "Per-execution
+  rounding reserve"), 2026-10-31 ("owner decision — momentum IRA cash
+  buffer") and 2026-11-29 ("owner decision — the Traditional IRA's D7-F
+  increment is one share").
+- D7-F at increment 1, the 1% cash buffer and the rounding slack, which no
+  parity run covers ([parity](parity.md), "What no parity run covers"):
+  in `internal/orderplan`
+  `TestFractionalIRAWholeShareIncrementPlansWholeShares`,
+  `TestFractionalIRAPlansExactTicks`, `TestCashBufferBudget`,
+  `TestFractionalScalingCashBelowRoundingSlack`,
+  `TestRoundingSlackCoversFourPartialExecutions` and
+  `TestRoundingSlackBasketCoversEverySplitUpToCap`; in `internal/targetweight`
+  `TestCashBufferBuyPhase`, `TestCashBufferDecisionAndSells`,
+  `TestCashBufferZeroAndHistoricalReplay` and
+  `TestRoundingSlackHeldUntilLastExecution`; in `internal/event`
+  `TestDefaultCashBufferAppliesOnlyToAMomentumConfigurationWithoutOne`; in
+  `internal/report` `TestShippedIRAUsesFractionalShares`; in `cmd/engine`
+  `TestFractionalEngineMonth`. No test reads the buffer out of the shipped
+  `trad-ira.config`, and none runs increment 1, buffer and slack together.
 - The rule, in `internal/targetweight/momentum`:
   `TestRankUniverseKeepsCommonStockAtOrAboveTheFloorByDollarVolume`,
   `TestScoreNeeds253ClosesNot252`,
