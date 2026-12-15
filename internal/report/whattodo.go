@@ -77,7 +77,7 @@ var whatToDo = []struct {
 		"Let the bounded reset wait finish.", nil},
 	{"%s: margin cushion %s", "", map[string]string{
 		"warning": "Warning: check the account at IBKR the same day.",
-		"urgent":  "Urgent: watch for the alerts of the sale back to 98%, and act by hand only if it is withheld, following that alert's own steps.",
+		"urgent":  "Urgent: while the market is open the automatic sale waits for a fresh account reading; if it matters now, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand yourself; otherwise watch for the alerts of the sale back to 98%.",
 		"clear":   "Clear: nothing (docs/runbooks/margin-warning.md).",
 	}},
 	{"%s: sale back to 98%% sent (%s)",

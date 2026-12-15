@@ -370,3 +370,68 @@ func TestAVenueReportThatDoesNotReadRaisesNoSaleAlert(t *testing.T) {
 		t.Errorf("an unread report raised %+v", failed)
 	}
 }
+
+// TestAnUrgentAlarmWhoseSaleWaitsSaysSo: an urgent alarm whose sale back to
+// 98% was withheld as stale, as an intraday margin reading's normally is, is
+// not told as a sale on its way: the page says the automatic sale waits for
+// a fresh account reading and to sell by hand if it matters now, with the
+// hand-sale steps, since the attempt is unspent (ADR 0026, point 6, note of
+// 2026-12-15). It names the margin reading as one.
+func TestAnUrgentAlarmWhoseSaleWaitsSaysSo(t *testing.T) {
+	const waits = "The automatic sale waits for a fresh account reading; sell by hand if it matters now"
+	s := newStream(t)
+	s.add(event.MarginReadingEventType, event.MarginReadingSchemaVersion, "broker:u", day(0),
+		event.MarginReadingPayload{AccountID: "joint", AsOf: day(0), Currency: "USD", NetLiquidation: 4000, ExcessLiquidity: 400})
+	s.marginAlarm(0, "u", event.MarginAlarmUrgent)
+	s.caused("broker:u")
+	s.saleWithheld(0, "sale-1", event.SaleWithheldStaleBrokerSnapshot)
+	s.caused("broker:u")
+	got := ofKind(alertsOf(t, s), report.KindMarginAlarm)
+	if len(got) != 1 || got[0].Severity != report.Urgent {
+		t.Fatalf("alerts = %+v, want one urgent page", got)
+	}
+	for _, want := range []string{waits, "margin reading broker:u", "its one attempt is not spent", "ti-adapter-boost"} {
+		if !contains(got[0].Body, want) {
+			t.Errorf("the page does not say %q: %q", want, got[0].Body)
+		}
+	}
+	if contains(got[0].Body, "The program sells back to 98%") || contains(got[0].Body, "broker snapshot broker:u") {
+		t.Errorf("the page promises a sale or calls the reading a snapshot: %q", got[0].Body)
+	}
+
+	// Another input's stale sale, another trigger's or another reason's is
+	// not this alarm's, so the page keeps its ordinary words.
+	for name, add := range map[string]func(*stream){
+		"another input's": func(s *stream) {
+			s.saleWithheld(0, "sale-1", event.SaleWithheldStaleBrokerSnapshot)
+			s.caused("broker:v")
+		},
+		"another reason's": func(s *stream) {
+			s.saleWithheld(0, "sale-1", event.SaleWithheldNothingToSell)
+			s.caused("broker:u")
+		},
+		"another trigger's": func(s *stream) {
+			s.staleSaleWithheld(0, "sale-1", true)
+			s.caused("broker:u")
+		},
+		"one with no cause": func(s *stream) { s.saleWithheld(0, "sale-1", event.SaleWithheldStaleBrokerSnapshot) },
+	} {
+		s := newStream(t)
+		s.marginAlarm(0, "u", event.MarginAlarmUrgent)
+		s.caused("broker:u")
+		add(s)
+		got := ofKind(alertsOf(t, s), report.KindMarginAlarm)
+		if len(got) != 1 || contains(got[0].Body, waits) || !contains(got[0].Body, "broker snapshot broker:u") {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+
+	// A withheld sale this build cannot read is a build mismatch still.
+	s = newStream(t)
+	s.saleWithheld(0, "sale-1", event.SaleWithheldStaleBrokerSnapshot)
+	s.caused("broker:u")
+	s.out[len(s.out)-1].Payload = []byte(`{`)
+	if _, err := report.Alerts(s.out, "boost"); err == nil {
+		t.Error("Alerts accepted a corrupt withheld sale")
+	}
+}

@@ -477,14 +477,44 @@ sale.
 
 ## The margin-cushion alarm
 
-Each broker snapshot (`account.broker.snapshot`) is checked for the margin
-account's Excess Liquidity as a share of net liquidation:
+Each full broker snapshot (`account.broker.snapshot`) is checked for the margin
+account's Excess Liquidity as a share of net liquidation, and so is each
+**margin reading** (`account.margin.reading`), a small record of those two
+figures alone meant for while the market is open:
 
 | Level | When |
 | --- | --- |
 | clear | 40% or more |
 | warning | below 40% |
-| urgent | below 20%, or no reading for 30 minutes while the market is open |
+| urgent | below 20%, or no reading for 30 minutes while the market is open (judged when a full snapshot arrives, so a total silence is not seen here) |
+
+**The adapter does not send margin readings yet.** The engine can read them
+(rules version 1.36.0), but until the adapter's part is installed the only
+Excess Liquidity figures are the full snapshots', normally one after each
+close, so a cushion that falls during the day is first seen after the close.
+
+What a margin reading does, once it is sent (ADR 0026, note of 2026-12-15):
+
+- **It moves this alarm and nothing else.** It carries no holdings, orders or
+  prices, so no sale is sized from it, and it never replaces the latest full
+  snapshot, ends a stale episode or makes a withheld sale go.
+- **An urgent reading pages you at once, but the automatic sale usually
+  waits.** The sale is sized only from the latest full snapshot, which during
+  the day is normally the last close's and too old. It is withheld as
+  `stale-broker-snapshot`, its attempt unspent, and decided again at the next
+  full snapshot, normally after the close, if the alarm is still urgent. The
+  page says so: *the automatic sale waits for a fresh account reading; sell
+  by hand if it matters now*. If you do, stop the adapter, then the engine,
+  first ("Selling by hand safely").
+- **If the latest full snapshot could not be read**, or the run has none yet,
+  the sale is withheld as `broker-values-unreadable` and counts as attempted,
+  as it always has: you sell by hand.
+- **A reading that clears the alarm** lapses the waiting sale.
+- **Later evidence wins, by when it was read.** A reading no later than the
+  last one is refused. A full snapshot read before the latest margin reading
+  becomes the latest snapshot but does not move the alarm back.
+- **A reading that could not be taken leaves no record.** Silence never sells.
+- An IRA's engine refuses the record: it has no margin alarm.
 
 With no reading yet in a run, the 30 minutes run from the run's first IBKR
 snapshot, so a run started mid-session is not urgent at once. A net
@@ -695,4 +725,4 @@ account's name; an IRA's alerts carry its own.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `<account>: margin cushion <level>`: `warning` and `clear` routine, `urgent` urgent; one alert per change of level (a run starts at clear, so a healthy cushion sends nothing) | Records the level (`risk.margin.alarm`). Turning urgent fires the one sale back to 98% for that alarm; the body says the reading or that there was none | Warning: check the account at IBKR the same day. Urgent: watch for the alerts of the sale back to 98%, and act by hand only if it is withheld, following that alert's own steps. Clear: nothing (`docs/runbooks/margin-warning.md`) |
+| `<account>: margin cushion <level>`: `warning` and `clear` routine, `urgent` urgent; one alert per change of level (a run starts at clear, so a healthy cushion sends nothing) | Records the level (`risk.margin.alarm`). Turning urgent fires the one sale back to 98% for that alarm, which is withheld as stale, its attempt unspent, when the latest full IBKR snapshot is too old to size it; the body says the reading or that there was none, and whether the sale waits | Warning: check the account at IBKR the same day. Urgent: while the market is open the automatic sale waits for a fresh account reading; if it matters now, first stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), and only then sell back to 98% by hand yourself; otherwise watch for the alerts of the sale back to 98%. Clear: nothing (`docs/runbooks/margin-warning.md`) |

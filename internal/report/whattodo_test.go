@@ -62,6 +62,20 @@ func TestTheMarginCushionPageGivesItsLevelsOwnInstruction(t *testing.T) {
 	}
 }
 
+// TestTheUrgentMarginPageSaysTheSaleWaits: a phone shows only this clause,
+// so it says itself that while the market is open the automatic sale waits
+// for a fresh account reading (ADR 0026, point 6, note of 2026-12-15), and
+// puts the guard before the hand sale (states-and-kill-switch.md, "Selling
+// by hand safely", step 1), since the program can still sell.
+func TestTheUrgentMarginPageSaysTheSaleWaits(t *testing.T) {
+	got := WhatToDo("joint: margin cushion urgent")
+	waits := strings.Index(got, "the automatic sale waits for a fresh account reading; if it matters now")
+	guard, sell := strings.Index(got, "first stop the adapter, then the engine"), strings.Index(got, "by hand yourself")
+	if waits < 0 || guard < waits || sell < guard {
+		t.Errorf("urgent: %q", got)
+	}
+}
+
 // TestEverySellByHandPageCarriesTheGuardSteps: every page of the table that
 // tells the owner to sell by hand says, before any hand sale, to stop the
 // adapter, then the engine (states-and-kill-switch.md, "Selling by hand
@@ -78,8 +92,8 @@ func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 		"%s: the server's clock failed its check": "the clock check run by hand",
 		// It tells the owner to look in IBKR before placing anything, not to place or sell.
 		"%s: order %s not acknowledged": "a look before any hand order",
-		// The urgent level defers to the sale back to 98%'s own alerts, whose pages carry the guard.
-		"%s: margin cushion %s": "defers to the sale back to 98%'s own alert steps",
+		// The urgent level's clause carries the guard itself, under its capitalised level.
+		"%s: margin cushion %s": "TestTheUrgentMarginPageSaysTheSaleWaits holds its guard",
 	}
 	// citation is the manual section a guarded page cites, whose name says "by hand".
 	const citation = "\"Selling by hand safely\""
