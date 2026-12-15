@@ -338,12 +338,18 @@ that day's bars, one request a day.
   again.
 - Anything else (an error, or an answer that "does not confirm" the day) is
   no confirmation, and no file is written. A 403 for the latest day waits for
-  the next firing until 08:00, then fails and pages, as for any session. Start
-  the job again once, in case the error has passed. If it still refuses a day
-  you know the exchange closed, no setting overrides the check: `ti-data` needs
-  a code change to accept that answer, and until then Boost gets no new file
-  and decides nothing new. Keep the job's message, which states what Massive
-  answered, and leave the retraction in place.
+  the next firing until 08:00, then fails and pages, as for any session. Until
+  a firing confirms the day, Boost gets no new file and decides nothing new.
+  Leave the retraction in place if you know the exchange closed, and go by the
+  job's message:
+  - "does not confirm that the day had no trading": Massive answered, but not
+    in the form the job accepts. Start the job again once. If it says the same,
+    no setting overrides the check: `ti-data` needs a code change. Keep the
+    message, but it gives only the status and count Massive sent, so the fix
+    also needs Massive's whole answer for that day.
+  - Any other error is usually the network, Massive, the plan or the key. Fix
+    that, then start the job again. An "unusable response" that keeps coming
+    back for that day is a form the job doesn't accept, as above.
 
 Until the closure is recorded, the day is a missing session and Boost's job
 refuses every firing that reaches it ("no bars for trading day ..."): the NYSE
