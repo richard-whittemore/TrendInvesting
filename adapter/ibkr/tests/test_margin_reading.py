@@ -20,6 +20,7 @@ if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
 from engine_double import LoggedEngine, run_approval
+from engine_client import EngineRejected
 from fake_tws import ACCOUNT, FakeTWS, contract
 from test_connection import Clock, config
 from test_delivery import RUN, SPY_CON_ID, session_envelopes, write_stream
@@ -416,6 +417,19 @@ class ReadingTests(unittest.TestCase):
             return values
         with mock.patch.object(loop.margin, "_read", reported):
             self.at(loop, 9, 35, steps=1)
+        self.assertEqual(self.sent(), [])
+
+    def test_a_refused_reading_stops_the_adapter_and_keeps_the_input(self):
+        loop = self.started()
+        decide = self.engine.decide
+
+        def refuse(envelope):
+            if envelope["type"] == MARGIN_READING_TYPE:
+                raise EngineRejected("invalid", "synthetic refusal")
+            return decide(envelope)
+        with mock.patch.object(self.engine, "decide", refuse), self.assertRaises(EngineRejected):
+            self.at(loop, 9, 35, steps=1)
+        self.assertEqual(loop.pending.load()["type"], MARGIN_READING_TYPE)
         self.assertEqual(self.sent(), [])
 
     def test_a_reading_left_queued_is_dropped_never_sent_late(self):
