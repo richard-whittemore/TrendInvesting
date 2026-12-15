@@ -34,6 +34,7 @@ from sender import (ClockUnchecked, OrderRequest, PaperSender, SendRefused, Sess
                     release_to_request)
 from test_connection import Harness
 from test_sender import clock_checked, wall_clock_at
+from thread_guard import fail_on_thread_exceptions
 
 TESTDATA = Path(__file__).resolve().parent / "testdata"
 
@@ -264,6 +265,7 @@ def envelope(i):
 
 class RelayTests(unittest.TestCase):
     def setUp(self):
+        fail_on_thread_exceptions(self)
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.pending = PendingInput(str(Path(self.dir.name) / "pending.json"))
@@ -1220,8 +1222,31 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "the lock was released, so tw-2 waits")
         self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"}, "and the closed relay edits nothing")
 
+    def test_a_relay_closed_once_the_sender_has_checked_an_order_neither_marks_nor_sends_it(self):
+        # The sender's check is the last thing before the hand-over's own step.
+        holder = []
+        sender = Sending(self.sent.append, check=lambda request: holder[0].close())
+        holder.append(self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=sender))
+        with self.assertRaises(PendingInUse):
+            holder[0].exchange(envelope(0))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pending.handovers(), {}, "no mark is left for an order never handed over")
+        self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its settlement")
+
+    def _exchanging(self, relay):
+        """A thread exchanging envelope(0) on relay, and the list its PendingInUse is put in if it is refused."""
+        refused = []
+
+        def exchange():
+            try:
+                relay.exchange(envelope(0))
+            except PendingInUse as err:
+                refused.append(err)
+
+        return threading.Thread(target=exchange), refused
+
     def test_close_from_another_thread_waits_for_an_order_being_sent_and_leaves_it_marked_sent(self):
-        decisions = {"session:0": [released("tw-1")]}
+        decisions = {"session:0": [released("tw-1"), released("tw-2")]}
         in_send, let_send_return = threading.Event(), threading.Event()
         close_returned = threading.Event()
 
@@ -1230,12 +1255,15 @@ class RelayTests(unittest.TestCase):
             in_send.set()
             let_send_return.wait(timeout=5)
 
-        # Stubbed only so the record can be read after the settlement, which
-        # would otherwise clear it; the real save and clear paths are covered
-        # by the tests that pause inside them.
-        self.pending.clear = lambda: None
-        relay = self.relay(Restarts({}, decisions), send=blocking_send)
-        settling = threading.Thread(target=relay.exchange, args=(envelope(0),))
+        def to_request_once_closed(order, session=None):
+            # tw-2 is held here, outside any step, until close has returned,
+            # or 5 seconds; its hand-over is never reached.
+            if order["client_order_id"] == "tw-2":
+                close_returned.wait(timeout=5)
+            return to_request(order, session)
+
+        relay = self.relay(Restarts({}, decisions), send=blocking_send, mapper=to_request_once_closed)
+        settling, settling_refused = self._exchanging(relay)
         closing = threading.Thread(target=lambda: (relay.close(), close_returned.set()))
         settling.start()
         self.assertTrue(in_send.wait(timeout=5))
@@ -1245,17 +1273,25 @@ class RelayTests(unittest.TestCase):
         settling.join(timeout=5)
         closing.join(timeout=5)
         self.assertTrue(close_returned.is_set())
+        self.assertFalse(settling.is_alive())
+        self.assertEqual(len(settling_refused), 1, "the closed relay refuses the exchange's next step")
+        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "tw-2 is never sent once the lock is released")
+        self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its settlement")
         self.assertEqual(self.pending.handovers(), {"tw-1": "sent"})
         with self.assertRaises(ResolveRefused) as refused:
             resolve(PendingInput(self.pending.path), "tw-1", "sent", "already sent", today=date(2026, 10, 16))
         self.assertNotIn("stop it first", str(refused.exception), "the lock was released once the send was marked")
 
-    def _close_waits_inside(self, method, decisions, check):
+    def _close_waits_inside(self, method, decisions, check, steps_left):
         """Close from another thread while the real PendingInput.<method> is running must wait for it.
 
         The real method runs after a pause (it is wrapped, not replaced), so
         what is covered is the file edit itself; check sees the record once
-        close has returned.
+        close has returned. steps_left says whether the exchange has a step
+        left after method, which the closed relay must refuse. This test then
+        holds the connection to the engine until close has returned, only to
+        fix the order of the two threads: connecting after close is no
+        behaviour the relay promises.
         """
         inside, let_go = threading.Event(), threading.Event()
         close_returned = threading.Event()
@@ -1266,9 +1302,16 @@ class RelayTests(unittest.TestCase):
             let_go.wait(timeout=5)
             return real(*args)
 
+        restarts = Restarts({}, decisions)
+
+        def connect():
+            if steps_left:
+                close_returned.wait(timeout=5)
+            return restarts()
+
         setattr(self.pending, method, paused)
-        relay = self.relay(Restarts({}, decisions))
-        settling = threading.Thread(target=relay.exchange, args=(envelope(0),))
+        relay = self.relay(connect)
+        settling, settling_refused = self._exchanging(relay)
         closing = threading.Thread(target=lambda: (relay.close(), close_returned.set()))
         settling.start()
         self.assertTrue(inside.wait(timeout=5))
@@ -1278,24 +1321,25 @@ class RelayTests(unittest.TestCase):
         settling.join(timeout=5)
         closing.join(timeout=5)
         self.assertTrue(close_returned.is_set())
+        self.assertFalse(settling.is_alive())
+        self.assertEqual(len(settling_refused), 1 if steps_left else 0)
         check()
 
     def test_close_from_another_thread_waits_for_the_input_being_saved(self):
         def saved():
-            # The save finished whole before close released the lock; the
-            # settlement then either finished too or stopped at its next
-            # step, the relay being closed. Never a torn record.
-            self.assertIn(self.pending.load(), (envelope(0), None))
+            # The save finished whole before close released the lock, and the
+            # closed relay clears nothing. Never a torn record.
+            self.assertEqual(self.pending.load(), envelope(0))
             self.assertEqual(self.pending.handovers(), {})
 
-        self._close_waits_inside("save", {"session:0": []}, saved)
+        self._close_waits_inside("save", {"session:0": []}, saved, steps_left=True)
 
     def test_close_from_another_thread_waits_for_the_record_being_cleared(self):
         def cleared():
             self.assertIsNone(self.pending.load())
             self.assertEqual(self.pending.handovers(), {}, "both files are removed, never half")
 
-        self._close_waits_inside("clear", {"session:0": [released("tw-1")]}, cleared)
+        self._close_waits_inside("clear", {"session:0": [released("tw-1")]}, cleared, steps_left=False)
 
     def test_close_waits_for_the_resend_expired_mark(self):
         self.pending.save(envelope(0))
@@ -1340,7 +1384,7 @@ class RelayTests(unittest.TestCase):
             let_send_return.wait(timeout=5)
 
         relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=blocking_send, close_timeout=60)
-        settling = threading.Thread(target=relay.exchange, args=(envelope(0),))
+        settling, settling_refused = self._exchanging(relay)
         settling.start()
         self.assertTrue(in_send.wait(timeout=5))
         with self.assertRaises(RelayCloseTimeout):
@@ -1350,6 +1394,8 @@ class RelayTests(unittest.TestCase):
         self.assertIn("stop it first", str(refused.exception), "a timed-out close leaves the lock held")
         let_send_return.set()
         settling.join(timeout=5)
+        self.assertFalse(settling.is_alive())
+        self.assertEqual(settling_refused, [], "the relay stayed open, so the exchange finished")
         relay.close()
 
     def test_a_close_timeout_that_is_not_a_finite_positive_number_is_refused_at_construction(self):
@@ -1388,13 +1434,15 @@ class RelayTests(unittest.TestCase):
             let_send_return.wait(timeout=5)
 
         relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=blocking_send, close_timeout=0.2)
-        settling = threading.Thread(target=relay.exchange, args=(envelope(0),))
+        settling, settling_refused = self._exchanging(relay)
         settling.start()
         self.assertTrue(in_send.wait(timeout=5))
         with self.assertRaises(RelayCloseTimeout):
             relay.close()
         let_send_return.set()
         settling.join(timeout=5)
+        self.assertFalse(settling.is_alive())
+        self.assertEqual(settling_refused, [], "the relay stayed open, so the exchange finished")
 
     def test_resolve_is_refused_while_an_adapter_holds_the_pending_file(self):
         inp = dict(envelope(0), event_time="2026-10-16T20:00:00Z", recorded_at="2026-10-16T20:00:00Z")

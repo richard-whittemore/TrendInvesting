@@ -28,6 +28,7 @@ import ibapi_pin
 from test_ibapi_pin import PINS, SHA, record
 from test_engine_config import BOOST as BOOST_ENGINE_CONFIG, BOOST_HASH as BOOST_ENGINE_HASH
 from test_loop import SUMMARY
+from thread_guard import fail_on_thread_exceptions
 
 CONFIG = dict(host="127.0.0.1", port=4002, client_id=11, mode="paper", paper_sending_enabled=True,
               connect_timeout=0.05, request_timeout=0.05, heartbeat_interval=30.0, heartbeat_timeout=10.0,
@@ -54,6 +55,7 @@ class Steps:
 
 class CommandTests(unittest.TestCase):
     def setUp(self):
+        fail_on_thread_exceptions(self)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
