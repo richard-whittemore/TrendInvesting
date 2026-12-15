@@ -4,13 +4,13 @@
 
 Use the exact Go version declared in `.go-version` and `go.mod`. The build sets `GOTOOLCHAIN=local` so Go does not silently download or select a different toolchain.
 
-Run the complete local quality gate before opening a pull request:
+Before pushing, run the tests for what you changed and:
 
 ```sh
-make check
+make lint
 ```
 
-That command verifies module integrity, formatting, `go vet`, Staticcheck, golangci-lint, the source-comment standard (no ticket or PR numbers in comments), race-enabled tests, the coverage threshold, known vulnerabilities, compilation, ruff over the adapters' Python, shellcheck over every tracked shell script, and the Python suites. The same command runs in GitHub Actions. The first run downloads the pinned ruff into `~/.cache/trendinvesting/` (`docs/development.md`, "Python lint").
+CI runs the complete gate, `make check`, on every push to a pull request, and nothing merges until it is green (`AGENTS.md`, rule 2). You can run it locally too. It verifies module integrity, formatting, `go vet`, Staticcheck, golangci-lint, the source-comment standard (no ticket or PR numbers in comments), race-enabled tests, the coverage threshold, known vulnerabilities, compilation, ruff over the adapters' Python, shellcheck over every tracked shell script, and the Python suites. The first run downloads the pinned ruff into `~/.cache/trendinvesting/` (`docs/development.md`, "Python lint").
 
 ## Changes
 

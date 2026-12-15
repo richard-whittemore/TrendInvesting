@@ -11,8 +11,12 @@ import (
 // (plan.md section 5, "A margin-cushion alarm"; ADR 0026, point 6): a warning
 // the owner checks the same day, an urgent level on which the program sells
 // back to 98% once, and the clear. The engine records the alarm only when its
-// level changes, so each record is one alert, keyed by the record.
-func marginAlarmAlert(account string, e event.Envelope, p event.MarginAlarmPayload) Alert {
+// level changes, so each record is one alert, keyed by the record. fromReading
+// says the alarm was evaluated from an intraday margin reading, not a broker
+// snapshot; waits says its sale was withheld as stale (waitingSales), so the
+// page promises no sale and gives the hand-sale steps, the attempt being
+// unspent (ADR 0026, point 6, note of 2026-12-15).
+func marginAlarmAlert(account, instance string, e event.Envelope, p event.MarginAlarmPayload, fromReading, waits bool) Alert {
 	severity := Routine
 	var reading string
 	switch p.Cause {
@@ -33,14 +37,21 @@ func marginAlarmAlert(account string, e event.Envelope, p event.MarginAlarmPaylo
 	case event.MarginAlarmUrgent:
 		severity = Urgent
 		action = "The program sells back to 98% of net liquidation once for this alarm; watch for the sale's alerts, and act by hand if it is withheld: docs/runbooks/margin-warning.md, \"An urgent alarm\"."
+		if waits {
+			action = "The automatic sale waits for a fresh account reading; sell by hand if it matters now. The latest full IBKR snapshot is too old to size the sale back to 98% of net liquidation, so it was withheld and its one attempt is not spent: the program decides it again from the next full snapshot, normally the one after the close, while the alarm is still urgent (docs/runbooks/margin-warning.md, \"An urgent alarm\"). " + handSaleSteps(account, instance)
+		}
 	case event.MarginAlarmClear:
 		action = "The alarm has cleared; nothing to do."
+	}
+	source := "broker snapshot"
+	if fromReading {
+		source = "margin reading"
 	}
 	return Alert{
 		Key: "margin-alarm:" + e.ID + "@" + account, Kind: KindMarginAlarm, Severity: severity, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: margin cushion %s", account, p.Level),
-		Body: fmt.Sprintf("The margin-cushion alarm is %s since %s: %s (%s; broker snapshot %s). %s %s",
-			p.Level, p.AsOf.UTC().Format(time.RFC3339), reading, thresholds, p.SnapshotID, p.Detail, action),
+		Body: fmt.Sprintf("The margin-cushion alarm is %s since %s: %s (%s; %s %s). %s %s",
+			p.Level, p.AsOf.UTC().Format(time.RFC3339), reading, thresholds, source, p.SnapshotID, p.Detail, action),
 	}
 }
 

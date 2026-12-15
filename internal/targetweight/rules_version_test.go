@@ -477,3 +477,18 @@ func TestRulesVersionDeclaresTheOrderScope(t *testing.T) {
 		}
 	}
 }
+
+// TestRulesVersionDeclaresTheMarginReading pins ADR 0016's same-rules-version
+// replay guarantee for the intraday margin reading (ADR 0026, point 6, note
+// of 2026-12-15): this build reads account.margin.reading version 1, which
+// 1.35.0 refused, so a journal holding one cannot replay under 1.35.0 and
+// the build must not claim it.
+func TestRulesVersionDeclaresTheMarginReading(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.34.0", "1.35.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.36.0 or later once the margin alarm reads intraday readings", targetweight.RulesVersion)
+		}
+	}
+}

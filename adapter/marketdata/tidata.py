@@ -67,6 +67,19 @@ run reuses them. The key and an unsettled session are checked before
 anything is written. The key is never printed: main replaces it in every
 message it prints.
 
+A session the exchange cancelled (encode.record_retraction) is no session to
+the job: it is not recorded nor counted, the next file steps over it, and
+when it is the latest settled one the firing's session is the last real close
+before it (_last_real_session). Nothing about it reaches the stream, since
+Boost reads no calendar (encode.py), so the engine could not notice a
+retraction of a day that traded: each firing that steps over a cancelled day
+first asks Massive for it (_confirm_cancelled). Only a clean empty answer
+confirms it, said on stderr; bars, an error or an unusable answer write no
+file, and a 403 waits as the latest session's does. A trading day with no bars and no
+retraction is refused as before. A retraction of a day a written file already
+holds stops the job for a person: its bars are recorded, so the two disagree,
+or, with the bars taken away, the file no longer re-encodes (step 4).
+
 Idempotent: when a stream already holds the session, the run fetches
 nothing, re-verifies every stream as in step 4, and returns that stream.
 
@@ -822,6 +835,54 @@ def _actions_reach(data, start):
     return min(reach)
 
 
+def _last_real_session(data, session, retracted):
+    """The last session on or before ``session`` that the exchange did not cancel, so a file is never named after a
+    cancelled day. Refuses a cancelled day that has bars recorded, as encode.py does, before stepping over it."""
+    while session in retracted:
+        for kind in ("grouped", "universe"):
+            if os.path.exists(os.path.join(data, "{}_{}.json".format(kind, session.isoformat()))):
+                raise Refused("{} is retracted, but its {} bars are recorded; this stops the job for a person "
+                              "(docs/manual/market-data.md, \"A session the exchange cancels\")".format(session, kind))
+        session = _session_before(session)
+    return session
+
+
+def _not_served(session, now, error):
+    """The exception for a 403 (``error``) on the latest settled ``session``: a wait until quiet_until, then a refusal."""
+    if now() >= quiet_until(session):
+        return Refused("Massive still refuses session {} at or after {} New York on the next trading day, when "
+                       "the plan should serve it ({}); check the plan and the key".format(
+                           session, QUIET_BEFORE.strftime("%H:%M"), error))
+    return NotAvailableYet("session {} is not available yet on this plan ({}); the next firing asks again"
+                           .format(session, error))
+
+
+def _confirm_cancelled(client, days, latest, now):
+    """Asks Massive once for each retracted day of ``days`` and returns only if every one is confirmed cancelled: the
+    vendor's no-data answer (status OK, a count of 0, no bars). Bars contradict the retraction, and any other answer
+    confirms nothing; both refuse, and a 403 for ``latest``, the latest settled session, waits (_not_served). Boost
+    reads no retraction, so nothing after this would notice a real session skipped. Nothing is recorded: a firing that
+    writes a file past the day asks again, so an empty answer on the day's own evening is never the last word."""
+    client = _LatestSession(client, latest)
+    for day in days:
+        try:
+            answer = client.grouped(day)
+        except NotAvailableYet as e:
+            raise _not_served(day, now, e) from None
+        answer = answer if isinstance(answer, dict) else {}
+        bars, count = answer.get("results", []), answer.get("resultsCount")
+        if bars and isinstance(bars, list):
+            raise Refused("{} is retracted, but Massive has bars for it ({}): a retraction contradicts bars that exist; "
+                          "this stops the job for a person (docs/manual/market-data.md, \"A session the exchange "
+                          "cancels\")".format(day, len(bars)))
+        if answer.get("status") != "OK" or type(count) is not int or count != 0 or bars != []:
+            raise Refused("Massive's answer for {}, which is retracted, does not confirm that the day had no trading "
+                          "(status {!r}, count {!r}); no file is written past it".format(
+                              day, answer.get("status"), count))
+        print("ti-data: {} is recorded as cancelled and Massive has no bars for it: stepped over".format(day),
+              file=sys.stderr)
+
+
 def run(data, streams, config, engine_log, key, now, settle, session=None, backfill_from=None,
         client_factory=massive.Client):
     """Runs the job once (see above) and returns the stream's path."""
@@ -833,6 +894,11 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
         session = settled_session(now(), settle)
     else:
         steps.require_settled(session, now, settle)
+    retracted = encode.load_retractions(data)
+    if cfg.warm_up_start in retracted:
+        raise Refused("warm_up_start {} is retracted: the exchange cancelled that session, so no close can seed the "
+                      "indicators from it".format(cfg.warm_up_start))
+    requested, session = session, _last_real_session(data, session, retracted)
     if session < cfg.warm_up_start:
         raise Refused("session {} precedes the warm-up start {}".format(session, cfg.warm_up_start))
     log = read_engine_log(engine_log)
@@ -844,31 +910,33 @@ def run(data, streams, config, engine_log, key, now, settle, session=None, backf
     identity = encode.Identity(log.configuration_hash, log.strategy_version, run_id)
     directory = os.path.join(streams, ENGINE, run_id)
     existing = _streams(directory)
+    previous = existing[-1][0] if existing else None
+    first = cfg.warm_up_start if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
+    # The cancelled days this firing steps over: those after the last file, up to the session asked for.
+    cancelled = [d for d in sorted(retracted) if first <= d <= requested]
+    settled = settled_session(now(), settle)
     for last, path in existing:
         if session <= last:
             _verify(existing, data, cfg, identity, engine_log)
+            if cancelled:
+                _confirm_cancelled(client_factory(key), cancelled, settled, now)
             return path
-    previous = existing[-1][0] if existing else None
     if previous is None and backfill_from is None:
         raise Refused("run {} has no stream yet: run the warm-up once first, ti-data --backfill-from {}".format(
             run_id, cfg.warm_up_start))
-    first = cfg.warm_up_start if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
-    span = nyse_calendar.sessions(first, session)
+    span = [d for d in nyse_calendar.sessions(first, session) if d not in retracted]
     if previous is None and len(span) < cfg.min_sessions:
         raise Refused("the history {}..{} holds {} sessions; the indicators need {}".format(
             first, session, len(span), cfg.min_sessions))
-    latest = settled_session(now(), settle)
+    latest = _last_real_session(data, settled, retracted)
+    vendor = client_factory(key)   # one client, so its pacing spaces every request of the firing
+    _confirm_cancelled(vendor, cancelled, settled, now)
     # Only the latest settled session is awaited quietly (None matches no day).
-    client = _LatestSession(client_factory(key), session if session == latest else None)
+    client = _LatestSession(vendor, session if session == latest else None)
     try:
-        history.backfill(client, data, session, len(span), now=now, settle=settle)
+        history.backfill(client, data, session, len(span), now=now, settle=settle, retracted=retracted)
     except NotAvailableYet as e:
-        if now() >= quiet_until(session):
-            raise Refused("Massive still refuses session {} at or after {} New York on the next trading day, when "
-                          "the plan should serve it ({}); check the plan and the key".format(
-                              session, QUIET_BEFORE.strftime("%H:%M"), e)) from None
-        raise NotAvailableYet("session {} is not available yet on this plan ({}); the next firing asks again"
-                              .format(session, e)) from None
+        raise _not_served(session, now, e) from None
     start = cfg.warm_up_start + dt.timedelta(days=1)
     window = min(_actions_reach(data, start) + dt.timedelta(days=1), session - ACTION_OVERLAP)
     try:
@@ -1006,7 +1074,7 @@ def _check_chain(spans, retracted):
 def _session_before(day):
     """The NYSE session before ``day`` by the committed rules calendar (nyse_calendar.py, plan.md section 4).
     It does not know recorded retractions: a caller stepping off a cancelled day skips those itself
-    (_run_momentum's session, encode.py's retraction rule)."""
+    (_last_real_session, encode.py's retraction rule)."""
     day -= dt.timedelta(days=1)
     while not nyse_calendar.is_trading_day(day):
         day -= dt.timedelta(days=1)
@@ -1452,16 +1520,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
     if session < base:
         raise Refused("session {} precedes the run's base {}".format(session, base))
     retracted = encode.load_retractions(data)
-    # A file is never named after a session the exchange cancelled: the job's session, and the latest, are
-    # the last real closes on or before them (encode.py treats a retracted day as no session).
-    while session in retracted:
-        # The cancelled day was recorded with no bars (encode.py refuses a retracted day with bars, and so
-        # does this job before it steps over it).
-        for kind in ("grouped", "universe"):
-            if os.path.exists(os.path.join(data, "{}_{}.json".format(kind, session.isoformat()))):
-                raise Refused("{} is retracted, but its {} bars are recorded; this stops the job for a person "
-                              "(docs/manual/market-data.md, \"A session the exchange cancels\")".format(session, kind))
-        session = _session_before(session)
+    # The job's session, and the latest, are the last real closes on or before them.
+    session = _last_real_session(data, session, retracted)
     if session < base:
         raise Refused("session {} precedes the run's base {}".format(session, base))
     latest = settled_session(now(), settle)

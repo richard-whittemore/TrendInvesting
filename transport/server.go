@@ -22,17 +22,17 @@ import (
 // The limit is the platform's, not ours: sockaddr_un.sun_path is 104 bytes on
 // Darwin and 108 on Linux, both including the terminating NUL. The smaller of
 // the two is used unconditionally so that a path which binds on a developer's
-// Mac also binds inside the LEAN container, and so that the failure is a
+// Mac also binds on the Linux server, and so that the failure is a
 // legible error here rather than a bare "invalid argument" from bind(2).
 const MaxSocketPathBytes = 103
 
-// Decider turns a completed-bar envelope into a decision envelope. It is the
+// Decider turns an input envelope into a decision envelope. It is the
 // whole of the Go side's contract with the adapter.
 //
 // A Decider must honour ctx: the server abandons a decision whose deadline
 // passes, and a Decider that ignores cancellation keeps a goroutine alive
 // until it returns on its own.
-type Decider func(ctx context.Context, bar event.Envelope) (event.Envelope, error)
+type Decider func(ctx context.Context, input event.Envelope) (event.Envelope, error)
 
 // ServerConfig configures a Server. The zero value is usable.
 type ServerConfig struct {
@@ -53,7 +53,7 @@ type ServerConfig struct {
 	// already has over one that arrived too late to be admitted. This is
 	// the seam a Decider itself cannot provide, because a Decider is called
 	// per REQUEST with no connection identity of its own (Decider's own doc
-	// comment: it "turns a completed-bar envelope into a decision
+	// comment: it "turns an input envelope into a decision
 	// envelope", nothing more); admission is a fact about a CONNECTION, and
 	// only Server ever sees one of those.
 	MaxConnections int
@@ -83,7 +83,7 @@ func (c ServerConfig) maxConnections() int {
 	return c.MaxConnections
 }
 
-// Server answers bar envelopes with decision envelopes over a Unix-domain
+// Server answers input envelopes with decision envelopes over a Unix-domain
 // socket.
 type Server struct {
 	listener net.Listener
@@ -378,16 +378,16 @@ func (s *Server) handle(conn net.Conn) {
 }
 
 func (s *Server) respond(frame []byte) Response {
-	var bar event.Envelope
-	if err := json.Unmarshal(frame, &bar); err != nil {
+	var input event.Envelope
+	if err := json.Unmarshal(frame, &input); err != nil {
 		return errorResponse(CodeInvalidFrame, err.Error(), "")
 	}
-	if err := bar.Validate(); err != nil {
-		return errorResponse(CodeInvalidEnvelope, err.Error(), bar.ID)
+	if err := input.Validate(); err != nil {
+		return errorResponse(CodeInvalidEnvelope, err.Error(), input.ID)
 	}
-	decision, err := s.decideWithTimeout(bar)
+	decision, err := s.decideWithTimeout(input)
 	if err != nil {
-		response := errorResponse(decisionErrorCode(err), err.Error(), bar.ID)
+		response := errorResponse(decisionErrorCode(err), err.Error(), input.ID)
 		if sequenced := (*SequencedError)(nil); errors.As(err, &sequenced) {
 			response.Error.Sequence = sequenced.Sequence
 		}
@@ -413,7 +413,7 @@ type decisionResult struct {
 	err      error
 }
 
-func (s *Server) decideWithTimeout(bar event.Envelope) (event.Envelope, error) {
+func (s *Server) decideWithTimeout(input event.Envelope) (event.Envelope, error) {
 	ctx := s.lifetime
 	if s.cfg.DecisionTimeout > 0 {
 		var cancel context.CancelFunc
@@ -424,7 +424,7 @@ func (s *Server) decideWithTimeout(bar event.Envelope) (event.Envelope, error) {
 	// deadline can still finish and be collected instead of blocking for ever.
 	results := make(chan decisionResult, 1)
 	go func() {
-		decision, err := s.decide(ctx, bar)
+		decision, err := s.decide(ctx, input)
 		results <- decisionResult{decision: decision, err: err}
 	}()
 	select {

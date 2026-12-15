@@ -4,7 +4,7 @@ Describe the completed outcome. The PR title begins with the issue identifier (`
 
 ## Evidence
 
-- [ ] `make check` passes locally.
+- [ ] The tests for what changed and `make lint` pass locally; CI's checks are green before the merge (AGENTS.md rule 2).
 - [ ] New or changed behavior has focused tests.
 - [ ] Replay and audit implications are documented.
 - [ ] Schema or configuration version changes are explicit.
