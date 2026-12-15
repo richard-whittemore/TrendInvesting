@@ -1,0 +1,303 @@
+"""The margin account's intraday reading of Excess Liquidity, account.margin.reading version 1.
+
+ADR 0026, point 6, note of 2026-12-15, and plan.md section 5: while the NYSE
+is open the adapter reads IBKR's Excess Liquidity and net liquidation every
+five minutes and sends them to the engine, whose margin-cushion alarm alone
+reads them. The record carries no holding, order or price, so nothing is
+sized or valued from it.
+
+When: at each tick, 9:30 New York and every READING_EVERY after it, up to
+and not including that day's close (an early close included). A tick is
+judged once, at the loop's first turn after it and within TICK_GRACE. One
+that cannot be used, for any reason, is missed: it is never read again and
+never made up.
+
+A tick is used only when nothing waits: the link up and reconciled, no
+reconciliation owed, no delivery part sent, the outbox empty and no input
+awaiting its reply. So no full broker snapshot read before a reading is ever
+sent after it.
+
+Who and from when, judged from the run's own log (_held_by_log):
+
+- the engine reads the type: its strategy version names Boost's rules at
+  FIRST_RULES or later. An older engine would refuse the input, and a
+  refusal stops the adapter (engine_client.EngineRejected), so it gets none;
+- the run's configuration sets the Excess Liquidity thresholds, for this
+  account: the joint margin account. An IRA has none;
+- the run holds a full broker snapshot, and an urgent alarm's sale would not
+  be withheld from the latest one as unreadable, which would spend the
+  alarm's one attempt (ADR 0019, amendment of 2026-10-17, reading 1,
+  "Unreadable"). That rule is the engine's and stands; the adapter only
+  gives it nothing to judge.
+
+A reading is sent only with both values read as US dollars from one ended
+download, stamped with IBKR's server time after it, inside the session, not
+ahead of the adapter's clock and later than every reading the log holds (the
+engine refuses one that is not, and whole seconds are compared, so two never
+share one, a restart between them included). Otherwise there is no record:
+an unavailable balance is not zero (ADR 0019). A failed reading raises
+nothing, asks for no reconciliation and is no incomplete account read
+(incomplete_read).
+
+A download IBKR never ends stops the readings until the link is made again,
+which the next full account read does (Connection.settle_account_values).
+Its rows and end carry no request ID, so a reading asked for behind it could
+take its late figures, and its end, as its own and stamp them as new, and
+then leave its own end to complete the next full read (ADR 0025 point 5: a
+late answer must not complete a later read). However old it is, nothing
+tells them apart on that link, and a margin reading never drops the link.
+
+A reading is sent in the turn that takes it. One still in the outbox at a
+later turn, or at a later start, is dropped (drop_unsent): a late one would
+page on an old figure, and a later run may hold no full snapshot.
+"""
+import json
+import logging
+from datetime import datetime, timedelta, timezone
+
+from account import (EXCESS_LIQUIDITY, NET_LIQUIDATION, SnapshotIncomplete, _server_time, ask_account_values,
+                     end_account_values)
+from connection import NotConnected
+from delivery import QUEUING, SESSION_OPEN, _remaining, market_open, nyse_calendar
+from relay import read_engine_log
+from reports import UNSET_FIGURE
+from snapshot import BROKER_SNAPSHOT_TYPE, NET, OPEN_ORDERS, POSITIONS
+
+log = logging.getLogger("ibkr")
+
+# internal/event MarginReadingEventType, MarginReadingSchemaVersion and MarginReadingCurrency.
+MARGIN_READING_TYPE = "account.margin.reading"
+MARGIN_READING_VERSION = 1
+CURRENCY = "USD"
+# The strategy whose engine reads the type, and the first rules version that
+# does (internal/targetweight RulesVersion).
+STRATEGY = "boost"
+FIRST_RULES = (1, 36, 0)
+READING_EVERY = timedelta(minutes=5)
+TICK_GRACE = timedelta(minutes=1)
+CONFIGURATION_TYPE = "strategy.target-weight.configuration"
+THRESHOLDS = ("excess_liquidity_warning", "excess_liquidity_urgent", "excess_liquidity_stale_minutes")
+# The components without which the engine withholds a sale as unreadable (internal/orderplan PlanSale).
+SALE_COMPONENTS = frozenset({NET, OPEN_ORDERS, POSITIONS})
+
+
+def tick_at(at):
+    """The reading tick at, an aware datetime, falls on: the latest one, if at is within TICK_GRACE of it, else None."""
+    try:
+        if not market_open(at):
+            return None
+    except nyse_calendar.OutOfRange:
+        return None
+    local = at.astimezone(nyse_calendar.NEW_YORK)
+    opens = datetime.combine(local.date(), SESSION_OPEN, nyse_calendar.NEW_YORK)
+    late = (local - opens) % READING_EVERY
+    return at - late if late < TICK_GRACE else None
+
+
+def reads_margin(strategy_version):
+    """Whether the engine stamping strategy_version ("<strategy>/<rules>+<build>", ADR 0016) reads margin readings."""
+    strategy, _, rest = str(strategy_version).partition("/")
+    rules, built, _ = rest.partition("+")
+    parts = rules.split(".")
+    if strategy != STRATEGY or not built or len(parts) != 3 or not all(p.isascii() and p.isdigit() for p in parts):
+        return False
+    return tuple(int(p) for p in parts) >= FIRST_RULES
+
+
+def delivery_part_sent(delivery):
+    """Whether delivery's latest batch (delivery.Deliverer) is recorded and not yet wholly in the outbox."""
+    batches = delivery.record.load()
+    return bool(batches) and (batches[-1]["state"] == QUEUING or _remaining(batches[-1]) > 0)
+
+
+def _header_version(path):
+    """The strategy version the engine log's first line states, without reading the rest of it."""
+    with open(path, encoding="utf-8") as f:
+        return json.loads(f.readline())["strategy_version"]
+
+
+def _time(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _read_at(entry):
+    """When the Excess Liquidity reading in a committed input was read, as the engine judges it; None for no reading."""
+    if entry.event_type == MARGIN_READING_TYPE:
+        return _time(entry.payload["as_of"])
+    if entry.event_type == BROKER_SNAPSHOT_TYPE:
+        return _time(entry.payload.get("read_at") or entry.payload["as_of"])
+    return None
+
+
+def _spends_the_sale(snapshot, max_age_minutes, now):
+    """Why an urgent alarm's sale would be withheld from snapshot as unreadable, its attempt spent; "" if it would not.
+
+    As internal/orderplan PlanSale judges: a component unread first, then
+    staleness, which spends nothing, and only then a holding with no mark.
+    A maximum age not stated counts the snapshot as fresh.
+    """
+    unread = sorted(SALE_COMPONENTS & set(snapshot["unreadable"]))
+    if unread:
+        return "the latest full snapshot could not read {}; no reading until a full snapshot that can be read".format(
+            ", ".join(unread))
+    stale = max_age_minutes is not None and now - _time(snapshot["as_of"]) > timedelta(minutes=max_age_minutes)
+    if not stale and any(not p["mark_set"] for p in snapshot["positions"]):
+        return ("the latest full snapshot has a holding with no mark; no reading until that snapshot is stale or a "
+                "later one has the mark")
+    return ""
+
+
+class MarginReadings:
+    """Takes and records the intraday margin readings of one adapter run (see the module).
+
+    submit records an input in the outbox (loop.AdapterLoop.submit); now is
+    the adapter's wall clock. Only the loop's own thread calls it.
+    """
+
+    def __init__(self, engine_log_path, outbox, pending, now, submit):
+        self._engine_log_path = engine_log_path
+        self._outbox = outbox
+        self._pending = pending
+        self._now = now
+        self._submit = submit
+        self._tick = None  # the latest tick judged
+        self._said_none = False  # whether the log says why this run reads none
+
+    def drop_unsent(self):
+        """Strike every reading an earlier turn or start left in the outbox, but the one awaiting the engine's reply.
+
+        That one was sent, so it is asked for again byte for byte as any
+        input is (ADR 0027 section 4).
+        """
+        left = [e["id"] for e in self._outbox.load() if e["event_type"] == MARGIN_READING_TYPE]
+        if not left:
+            return
+        waiting = self._pending.load()
+        left = [i for i in left if waiting is None or waiting.get("id") != i]
+        if left:
+            self._outbox.strike_all(left)
+            log.info("ibkr margin reading dropped unsent: %s was not sent when it was read", ", ".join(left))
+
+    def step(self, conn, held):
+        """Take and record the reading of a tick not yet judged; True once one is in the outbox, for the caller to send.
+
+        held() says why nothing may be read now, "" when it may; it is asked
+        again after the read, since the read applies IBKR's callbacks.
+        """
+        now = self._now()
+        tick = tick_at(now)
+        if tick is None or tick == self._tick:
+            return False
+        self._tick = tick
+        last, why = None, held() or self._held_by_queue()
+        if not why:
+            last, why = self._held_by_log(conn.config.account_id, now)
+            if why is None:
+                if not self._said_none:
+                    self._said_none = True
+                    log.info("ibkr margin readings are not sent in this run: its engine or its configuration reads "
+                             "none (Boost from rules %s, with the Excess Liquidity thresholds set)",
+                             ".".join(map(str, FIRST_RULES)))
+                return False
+        if not why:
+            payload, why = self._payload(conn, last)
+            why = why or held() or self._held_by_queue()
+        if not why:
+            try:
+                self._submit(MARGIN_READING_TYPE, MARGIN_READING_VERSION, payload, payload["as_of"])
+                return True
+            except OSError as err:
+                why = "it could not be recorded ({})".format(type(err).__name__)
+        # A reason that outlasts a tick says itself what ends it ("; no reading until ...").
+        log.warning("ibkr margin reading of %s missed: %s%s", tick.strftime("%H:%M UTC"), why,
+                    "" if "; no reading " in why else "; the next tick tries again")
+        return False
+
+    def _held_by_queue(self):
+        if self._pending.load() is not None:
+            return "an input awaits the engine's reply"
+        return "an input waits to be sent" if self._outbox.load() else ""
+
+    def _held_by_log(self, account, now):
+        """(the latest reading's time, why none may be sent now) from the run's log; (None, None) when the run reads none.
+
+        A log that cannot be read is a reason here and nothing more: the
+        loop's own reads of it, before each input, are what stop the adapter.
+        """
+        try:
+            if not reads_margin(_header_version(self._engine_log_path)):
+                return None, None
+            inputs = read_engine_log(self._engine_log_path).inputs
+            settings = next((i.payload for i in inputs if i.event_type == CONFIGURATION_TYPE), {})
+            limits = settings.get("limits") or {}
+            if not all(limits.get(t) for t in THRESHOLDS):
+                return None, None
+            if settings.get("account_id") != account:
+                return None, "the engine's configuration is for another account; no reading in this run"
+            snapshot = next((i.payload for i in reversed(inputs) if i.event_type == BROKER_SNAPSHOT_TYPE), None)
+            if snapshot is None:
+                return None, "no full account snapshot yet; no reading until the run's first full account snapshot"
+            why = _spends_the_sale(snapshot, (settings.get("execution") or {}).get("max_snapshot_age_minutes"), now)
+            return max(at for at in map(_read_at, inputs) if at is not None), why
+        except Exception as err:  # noqa: BLE001 - reads files only; a reading is absent, never a stop (ADR 0026)
+            return None, "the engine's log could not be judged ({})".format(type(err).__name__)
+
+    def _payload(self, conn, last):
+        """(the record's payload, why there is none), one of them empty, from one read of IBKR."""
+        read, why = self._read(conn)
+        if why:
+            return None, why
+        net, excess, as_of = read
+        if as_of > self._now():
+            return None, "IBKR's time {} is ahead of this server's".format(as_of.strftime("%H:%M:%S"))
+        if not market_open(as_of):
+            return None, "it was read outside the session"
+        if as_of <= last:
+            return None, "it is not later than the last reading"
+        return {"account_id": conn.config.account_id, "as_of": as_of.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "currency": CURRENCY, "net_liquidation": net, "excess_liquidity": excess}, ""
+
+    def _read(self, conn):
+        """((net liquidation, Excess Liquidity, IBKR's time after the download), ""), or (None, why) when any was not read.
+
+        IBKR's marker for a figure it left unset (reports.UNSET_FIGURE) is no
+        value, of either sign.
+
+        The account values alone: no positions and no open orders are asked
+        for, and the link is neither waited level nor dropped
+        (Connection.account_values_level). Every wait is bounded by
+        request_timeout, with IBKR's callbacks applied meanwhile. What those
+        callbacks' own handlers raise is theirs and is not caught.
+        """
+        if not conn.account_values_level():
+            if conn.account_values_unended():
+                return None, ("an earlier account-values download never ended; no reading until the connection is made "
+                              "again, as the next full account read does")
+            return None, "the link was down or still bringing an earlier account read's values"
+        failed = None, "IBKR did not give both values in full, in US dollars"
+        account, changes, values = conn.config.account_id, conn.link_changes, None
+        try:
+            values = ask_account_values(conn, account)
+            for event in conn.events(conn.config.request_timeout):
+                if not conn.connected:
+                    break
+                values.take(event)
+                if values.answered:
+                    break
+        except NotConnected:
+            return failed
+        finally:
+            end_account_values(conn, account, values)
+        if not values.ended or values.error is not None:
+            return failed
+        balances = values.balances()[0]
+        amounts = [balances.get(tag) for tag in (NET_LIQUIDATION, EXCESS_LIQUIDITY)]
+        if any(a is None or a.currency != CURRENCY or abs(a.amount) >= UNSET_FIGURE for a in amounts):
+            return failed
+        try:
+            at = _server_time(conn, conn.config.request_timeout)
+        except SnapshotIncomplete:
+            return None, "IBKR did not answer with its time"
+        if conn.link_changes != changes:
+            return None, "the link changed during the read"
+        return (float(amounts[0].amount), float(amounts[1].amount), datetime.fromtimestamp(at, timezone.utc)), ""

@@ -229,9 +229,9 @@ func TestReconciliationActionFollowsClassification(t *testing.T) {
 }
 
 // TestTheIBKRAdapterPayloadsDecodeAndValidate is the contract with the IBKR
-// adapter (adapter/ibkr/snapshot.py): its test produces exactly these files,
-// and the engine decodes and validates them, so a field one side renames or
-// leaves unstated fails here.
+// adapter (adapter/ibkr/snapshot.py and margin_reading.py): its tests produce
+// exactly these files, and the engine decodes and validates them, so a field
+// one side renames or leaves unstated fails here.
 func TestTheIBKRAdapterPayloadsDecodeAndValidate(t *testing.T) {
 	read := func(name string, version uint32, into interface{ Validate() error }) {
 		t.Helper()
@@ -257,6 +257,11 @@ func TestTheIBKRAdapterPayloadsDecodeAndValidate(t *testing.T) {
 	read("broker_snapshot.json", event.BrokerSnapshotReadAtVersion, &snapshot)
 	if !snapshot.MarketOpen || len(snapshot.OpenOrders) != 2 || snapshot.Positions[0].Quantity != 147 || snapshot.AsOfClose || snapshot.NotAsOfClose == "" {
 		t.Errorf("broker snapshot %+v", snapshot)
+	}
+	var margin event.MarginReadingPayload
+	read("margin_reading.json", event.MarginReadingSchemaVersion, &margin)
+	if margin.AccountID == "" || margin.NetLiquidation != 100000 || margin.ExcessLiquidity != 100000 {
+		t.Errorf("margin reading %+v", margin)
 	}
 	var atClose event.BrokerSnapshotPayload
 	read("broker_snapshot_close.json", event.BrokerSnapshotReadAtVersion, &atClose)
