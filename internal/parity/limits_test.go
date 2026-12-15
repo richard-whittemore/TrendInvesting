@@ -1,6 +1,7 @@
 package parity_test
 
 import (
+	"fmt"
 	"maps"
 	"math"
 	"os"
@@ -422,6 +423,11 @@ func TestAMonthTheGateCannotCheckIsNotEvaluated(t *testing.T) {
 			if r.Pass() || len(r.Refused) != 0 || r.Released != c.released || r.NoSubmissionPrice != c.noSubmission || !maps.Equal(got, c.want) {
 				t.Errorf("pass %v, refused %+v, released %d, untested at submission %d, not evaluated %v; want %d, %d, %v",
 					r.Pass(), r.Refused, r.Released, r.NoSubmissionPrice, got, c.released, c.noSubmission, c.want)
+			}
+			// Orders that have a price at submission are not said to have none.
+			said := fmt.Sprintf("; %d could not be tested so (no price at submission, or a plan the gate could not read).", c.noSubmission)
+			if md := r.Markdown(); !strings.Contains(md, said) {
+				t.Errorf("report does not say %q:\n%s", said, md)
 			}
 		})
 	}

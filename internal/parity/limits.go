@@ -106,7 +106,7 @@ func (r LimitReport) Markdown() string {
 	if r.Released+len(r.Refused) > 0 {
 		fmt.Fprintf(&b, "\nThe price band compares each order's official close with itself here, so it refuses nothing and this run is no evidence about it. "+
 			"For information only, neither passed nor failed: against QuantConnect's price at submission instead of the plan's official close, "+
-			"the gate would have refused %d of the %d orders it checked by price band, not counting those it would refuse as engine-degraded after one; %d could not be tested so (no price at submission).\n",
+			"the gate would have refused %d of the %d orders it checked by price band, not counting those it would refuse as engine-degraded after one; %d could not be tested so (no price at submission, or a plan the gate could not read).\n",
 			len(r.SubmissionBand), r.Released+len(r.Refused), r.NoSubmissionPrice)
 		if len(r.SubmissionBand) > 0 {
 			b.WriteString("\n")
