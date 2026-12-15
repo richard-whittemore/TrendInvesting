@@ -168,6 +168,63 @@ func TestAFreshIRARunResumesTheIncidentItsApprovalCarries(t *testing.T) {
 	}
 }
 
+// TestAFreshIRARunRestoresTheIncidentsOrderScope: from approval schema
+// version 7 the incident in force states the orders its scope names, and a
+// fresh IRA run restores them as orders (ADR 0019, amended 2026-09-24, "The
+// state survives a restart": the same state and scope). The IRA holds HHH,
+// which January's rebalance sells, sized from a broker snapshot at the close
+// as a Degraded account's sells are (ADR 0026, point 2.5). Degraded on an
+// order alone, every
+// instrument is frozen while the order is named (risklimit.Gate.frozen; fail
+// closed, AGENTS.md), so that sell is refused engine-degraded and nothing is
+// released; Degraded on the cash alone, the same sell is released, since a
+// cash-only scope refuses only buys (ADR 0019, amended 2026-09-24, "A
+// cash-only discrepancy names no instrument").
+func TestAFreshIRARunRestoresTheIncidentsOrderScope(t *testing.T) {
+	const held = "HHH"
+	run := func(orders, cash []string) momentumResult {
+		approval := iraApproval(nil)
+		approval.IncidentInForce = &event.IncidentInForce{IncidentID: "engine-state:" + iraAccount + ":1", State: event.EngineStateDegraded,
+			ScopeInstrumentIDs: []string{}, ScopeOrderIDs: orders, ScopeCashComponents: cash, SaleAttempted: new(false)}
+		broker := func(s *stream, day string) []event.Envelope {
+			if day != "2025-01-31" {
+				return nil
+			}
+			snap := event.BrokerSnapshotPayload{AccountID: iraAccount, AsOf: closeOf(day), MarketOpen: false, NetLiquidation: 10000, ExcessLiquidity: 10000,
+				Positions: []event.BrokerPosition{{InstrumentID: held, Quantity: 10, Mark: 1, MarkSet: true}}, OpenOrders: []event.BrokerOrder{}}
+			return []event.Envelope{s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker:"+day, closeOf(day), snap)}
+		}
+		return simulateMomentum(t, momentumOptions{approval: approval, held: map[string]int64{held: 10}, beforeClose: broker, stopAfter: "2025-01-31"})
+	}
+	sellOf := func(side, instrument string) bool { return side == event.OrderSideSell && instrument == held }
+
+	cashOnly := run([]string{}, []string{event.ReconciliationComponentCash})
+	soldHeld := false
+	for _, o := range released(t, cashOnly.decisions) {
+		soldHeld = soldHeld || sellOf(o.Side, o.InstrumentID)
+	}
+	if !soldHeld {
+		t.Errorf("an IRA Degraded on the cash alone released no sell of %s: the cash scope was not restored as cash", held)
+	}
+
+	r := run([]string{"tw-earlier"}, []string{})
+	if n := len(released(t, r.decisions)); n != 0 {
+		t.Errorf("an IRA Degraded on an order released %d orders", n)
+	}
+	refusedHeld := false
+	for _, e := range ofType(r.decisions, event.OrderRefusedEventType) {
+		var p event.OrderRefusedPayload
+		decode(t, e, &p)
+		if p.Reason != event.RefusedEngineDegraded {
+			t.Errorf("refusal: %+v", p)
+		}
+		refusedHeld = refusedHeld || sellOf(p.Side, p.InstrumentID)
+	}
+	if !refusedHeld {
+		t.Errorf("an IRA Degraded on an order did not refuse the sell of %s: the order scope was not restored as orders", held)
+	}
+}
+
 // TestTheHandlerReadsAnApprovalByTheDecodersRule: the handler reads an
 // approval as the approval's own decoder does (DecodeRecordedOperatorRunApproved),
 // so a momentum state that does not state its rebalance key, `{}`, is

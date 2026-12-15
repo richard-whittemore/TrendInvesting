@@ -40,6 +40,10 @@ type EndState struct {
 	// reconciliation's unexplained cash, ADR 0019, amended 2026-09-24),
 	// strictly ascending; empty otherwise.
 	ScopeCash []string
+	// ScopeOrders is, Degraded, the orders the incident's scope names, each
+	// freezing its instrument (ADR 0019, amended 2026-09-24), strictly
+	// ascending; empty otherwise.
+	ScopeOrders []string
 	// SaleAttempted is whether that incident's one sale back to 98% was
 	// attempted, and SaleClientOrderID the attempt's order when it was sent
 	// (ADR 0019, amended 2026-10-15; saleAttemptAtEnd).
@@ -103,11 +107,13 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 	} else if end.Latched, _, _, err = latchAtEnd(entries, logName); err != nil {
 		return EndState{}, err
 	}
-	if end.IncidentID, end.State, end.Scope, end.ScopeCash, err = incidentAtEnd(entries, logName); err != nil {
+	var scope incidentScope
+	if end.IncidentID, end.State, scope, err = incidentAtEnd(entries, logName); err != nil {
 		return EndState{}, err
 	}
-	end.Scope = slices.Sorted(slices.Values(end.Scope))
-	end.ScopeCash = slices.Sorted(slices.Values(end.ScopeCash))
+	end.Scope = slices.Sorted(slices.Values(scope.instruments))
+	end.ScopeCash = slices.Sorted(slices.Values(scope.cash))
+	end.ScopeOrders = slices.Sorted(slices.Values(scope.orders))
 	var own []event.NeverSentSettlement
 	for _, s := range settlements {
 		if s.Log == logName {
@@ -510,7 +516,7 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 		p.IncidentID = req.ClearIncident
 	case end.IncidentID != "":
 		p.IncidentInForce = &event.IncidentInForce{
-			IncidentID: end.IncidentID, State: end.State, ScopeInstrumentIDs: end.Scope, ScopeCashComponents: end.ScopeCash,
+			IncidentID: end.IncidentID, State: end.State, ScopeInstrumentIDs: end.Scope, ScopeCashComponents: end.ScopeCash, ScopeOrderIDs: end.ScopeOrders,
 			SaleAttempted: new(end.SaleAttempted || req.SaleAttempted), SaleClientOrderID: end.SaleClientOrderID,
 			SaleRetiredAttempts: end.SaleRetiredAttempts, SaleSettlements: end.SaleSettlements,
 		}

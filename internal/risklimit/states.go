@@ -289,9 +289,9 @@ func (g *Gate) fires(s event.BrokerSnapshotPayload, level string, changed, retry
 
 // refusesExit reports whether the account still refuses Boost's exit on
 // instrumentID, the condition that fires the sale back to 98%: Halted,
-// Degraded on it, or the kill switch engaged.
+// Degraded on it (frozen), or the kill switch engaged.
 func (g *Gate) refusesExit(instrumentID string) bool {
-	return g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID) || g.killEngaged
+	return g.state == StateHalted || g.state == StateDegraded && g.frozen(instrumentID) || g.killEngaged
 }
 
 // sizable reports whether broker snapshot s can size a sale of
@@ -562,7 +562,7 @@ func (g *Gate) SaleTag(trigger, instrumentID string) string {
 // saleTag is the tag and kind Sale plans a sale under (SaleTag).
 func (g *Gate) saleTag(trigger, instrumentID string) (tag, kind string) {
 	switch {
-	case g.state == StateHalted || g.state == StateDegraded && slices.Contains(g.scope, instrumentID):
+	case g.state == StateHalted || g.state == StateDegraded && g.frozen(instrumentID):
 		return g.incident, event.SaleKindIncident
 	case g.killEngaged:
 		return g.killID, event.SaleKindIncident

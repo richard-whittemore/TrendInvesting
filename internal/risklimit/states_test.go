@@ -801,7 +801,7 @@ func TestARestoredIncidentsEarlierAttemptIsNotRepeated(t *testing.T) {
 		if err := r.RestoreSaleAttempt(halted.StateID, attempted, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.RestoreIncidentState(halted.StateID, event.EngineStateHalted, nil, nil); err != nil {
+		if err := r.RestoreIncidentState(halted.StateID, event.EngineStateHalted, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		observe(t, r, "broker:1", boosted())
@@ -1628,7 +1628,7 @@ func TestARestoredRetiredSaleGivesTheNextAttemptAnIDOfItsOwn(t *testing.T) {
 			g := gate(t, limits(), event.TradingModeDryRun)
 			const incident = "engine-state:joint:1"
 			restore(t, g, incident)
-			if err := g.RestoreIncidentState(incident, event.EngineStateHalted, nil, nil); err != nil {
+			if err := g.RestoreIncidentState(incident, event.EngineStateHalted, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			observe(t, g, "broker:0", boosted())
@@ -1703,7 +1703,7 @@ func TestARunsOwnLiveSaleIsHeldAsItsOwnAfterARestart(t *testing.T) {
 		if err := r.RestoreSaleAttempt(incident, attempted, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.RestoreIncidentState(incident, event.EngineStateHalted, nil, nil); err != nil {
+		if err := r.RestoreIncidentState(incident, event.EngineStateHalted, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		return r
@@ -1800,7 +1800,7 @@ func TestARunsOwnLiveSaleAVenueNamedIsRestoredWithItsExecutions(t *testing.T) {
 		if err := r.RestoreSaleAttempt(incident, false, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.RestoreIncidentState(incident, event.EngineStateHalted, nil, nil); err != nil {
+		if err := r.RestoreIncidentState(incident, event.EngineStateHalted, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 		return r
@@ -1888,7 +1888,7 @@ func TestARunsOwnEndedSaleIsRestoredAndReadsALateFill(t *testing.T) {
 		t.Fatalf("the canceled sale is reported as %+v %v, want it canceled at %s under venue order ib-1 with its one execution", ended, ok, at.Add(3*time.Minute))
 	}
 	r := gate(t, limits(), event.TradingModeDryRun)
-	if err := r.RestoreIncidentState(incident, event.EngineStateHalted, nil, nil); err != nil {
+	if err := r.RestoreIncidentState(incident, event.EngineStateHalted, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	o := event.OrderReleasedPayload{AccountID: "joint", Tag: incident, ClientOrderID: sale.ClientOrderID, InstrumentID: "SPY",

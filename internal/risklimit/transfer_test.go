@@ -597,6 +597,26 @@ func TestThePendingDetailStatesTheAccountsActualState(t *testing.T) {
 	}
 }
 
+// TestThePendingDetailLabelsTheScopesParts: the state a pending cash read
+// leaves in force names its instruments and its orders apart, and that an
+// order freezes every instrument while it is named (risklimit.Gate.frozen;
+// ADR 0019, amended 2026-09-24), so an order ID is never read as an
+// instrument.
+func TestThePendingDetailLabelsTheScopesParts(t *testing.T) {
+	g := booked(t)
+	if err := g.RestoreIncidentState("engine-state:joint:1", event.EngineStateDegraded, []string{"SPY"}, []string{event.ReconciliationComponentCash}, []string{"tw-1"}); err != nil {
+		t.Fatal(err)
+	}
+	flexRead(t, g, "20250305", at.Add(12*time.Hour))
+	r := reconcileWith(t, g, "reconciliation:2", day(1, 1800))
+	if r.Result.Classification != event.ReconciliationPendingCashRead {
+		t.Fatalf("got %s", r.Result.Classification)
+	}
+	if want := "the account stays Degraded on instruments [SPY], orders [tw-1] (every instrument frozen while one is named) and cash"; !strings.Contains(r.Result.Detail, want) {
+		t.Errorf("detail %q, want it to contain %q", r.Result.Detail, want)
+	}
+}
+
 func TestAPendingDifferenceIsNotExplainedByATransferInAnotherCurrency(t *testing.T) {
 	g := booked(t)
 	flexRead(t, g, "20250304", at.Add(-12*time.Hour))

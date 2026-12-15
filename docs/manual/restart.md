@@ -53,8 +53,16 @@ runbook has the template). `operator` is installed on the server: run it as
   previous run ended. The new run starts from that, rather than working it
   out again from prices;
 - the incident still in force, if the previous run ended in one (otherwise
-  `null`): whether it holds the account Degraded (and on which instruments)
-  or Halted, so the new run starts under the same restrictions, and whether
+  `null`): whether it holds the account Degraded (and on which instruments,
+  orders and cash) or Halted, so the new run starts under the same
+  restrictions. An order in a Degraded scope freezes its instrument (ADR
+  0019), but neither the approval nor the engine's state record says which
+  instrument an order is on, so while the incident names any order the new
+  run freezes **every** instrument: buys stay refused and so does every
+  sell except the one sale back to 98%. That is deliberately tighter than
+  the rule; clearing the incident is how you end it. Approvals written
+  before this field existed (schema version 6 and earlier) are still read,
+  with no orders; and whether
   its one sale back to 98% was already attempted, with
   that sale's client order ID if it was sent. The rule is one attempt per
   incident (ADR 0019), so a new run told "attempted" never tries it again;
@@ -110,6 +118,47 @@ Every item must be written, even when it is "none" (`null`): the engine
 refuses an approval that leaves one out rather than guess, so a forgotten
 latch can never quietly switch the boost off.
 
+## Before upgrading to the build that records an incident's orders
+
+Check this by hand before you upgrade the engine to the build that writes
+approval schema version 7. An approval at schema version 6 or earlier does
+not record which orders a Degraded incident named. An incident such an
+approval carries in force into a run reaches the new build with the orders
+older logs recorded unknown: the next approval holds only the orders the
+approved log itself recorded, and may hold none. The engine restores the
+instruments and cash components the approval names, but it loses the
+every-instrument freeze an order's scope gives. Nothing warns you of it.
+
+An incident that opened in the log being approved is not affected: the
+approval folds in that log's own records, orders included. Only an incident
+carried in force by an approval at version 6 or earlier is.
+
+For each account and each instance (the joint account and every IRA), find
+the log you are about to approve and read its opening approval:
+`journal-query operator <log>` shows it as a `run-approved` row
+([operator](operator.md), "Seeing what was recorded"). If that row reads
+`incident <id> in force, degraded` and names no `orders`, the incident
+reaches the upgrade with its older orders unknown. Treat any such row as
+affected, since the table does not show the schema version it was recorded
+at. If the row clears an incident, carries none, or the account has no
+earlier run, nothing more is needed for that account.
+
+For an affected account, either:
+
+- clear the incident: `operator approve -clear-incident <id>` after the
+  recovery in `docs/runbooks/reconciliation.md`; or
+- at or after the upgrade, write the orders into the version 7 approval
+  yourself. `operator approve` has no flag for it, so edit the approval file
+  by hand: set `incident_in_force.scope_order_ids` to a JSON array of the
+  incident's order IDs, strictly ascending (sorted, no repeats). The IDs are
+  the `scope_order_ids` of the incident's `strategy.engine.state` records from
+  the one whose ID is the incident's onward, read from the run log where the
+  incident opened and every later run's log. A build below version 7 refuses
+  the field, so this cannot be done before the upgrade. The engine accepts a
+  list that is a superset of the log's scope but refuses one that leaves out
+  an order the approved log records, or one not strictly ascending, before it
+  opens its socket.
+
 ## What can go wrong, and what the engine does then
 
 Every check below is made before the engine opens its socket, so a refused
@@ -137,7 +186,7 @@ runbook"); the section is named where there is one.
 | `... is not a momentum run's log: its configuration names strategy "...", so it is not this IRA's run` | Refuses: the latest log in the IRA's folder reads, but its configuration names another strategy (a Boost log, say), so it is not this IRA's run. A log whose configuration does not read is refused as `cannot be read back` instead. | If the log does not belong in this folder, move it, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log") and approve the IRA's own latest run. |
 | `...'s last decision, ..., has latched_after X, but the approval states latched Y`, or `... decided nothing, and the approval it started from, ..., states latched X` | Refuses, naming the latch the log ended with: the latch is restored, never changed by a restart. | State that latch. |
 | `... ended degraded (or halted), but the approval neither clears that incident (incident_id) nor carries it in force (incident_in_force)` | Refuses: leaving Degraded or Halted is never automatic (ADR 0019). An incident the previous run was itself approved to continue counts, even when that run recorded no new state. | Clear it with `operator approve -clear-incident <id>` after the recovery in `docs/runbooks/reconciliation.md`, or carry it in force (leave `-clear-incident` out). |
-| `... ended halted, but the approval carries its incident in force as degraded: a restart never loosens Halted`, or `... a restart never narrows a Degraded scope` | Refuses: a restart never loosens the state. | Carry it at least as tightly as the log ended. |
+| `... ended halted, but the approval carries its incident in force as degraded: a restart never loosens Halted`, or `... a restart never narrows a Degraded scope` (also `... does not name the order <id>`, when the approval leaves out an order the incident's scope names) | Refuses: a restart never loosens the state. | Carry it at least as tightly as the log ended: `operator approve` copies the orders into `scope_order_ids`. |
 | `the approval clears incident "...", but ... ended ... in incident ...: an approval clears only that incident, by its ID`, or `the approval carries incident "..." in force, but ... the incident in force is that one, under its ID` | Refuses, naming the log's incident: the continued incident's ID, or else the ID of the first `strategy.engine.state` record out of Normal. | Use that ID. |
 | `the approval clears incident "...", but ... records no incident: it ended normal`, or `the approval carries incident "..." in force, but ... records no incident: it ended normal` | Refuses: there is nothing to clear or continue. | Write `"incident_id": ""` and `"incident_in_force": null`. |
 | `... records an attempt of incident ...'s one sale back to 98% ..., but the approval states it not attempted` | Refuses: the new run would try the sale again, and the rule is one attempt per incident (ADR 0019, amended 2026-10-15). Saying attempted is always accepted. | Write the approval again with `operator approve`, without hand edits and without `-sale-attempted`: the tool takes the recorded attempt from the log and carries it attempted (it refuses the flag here, since the log already records the attempt) ([operator](operator.md), "An approval"). |

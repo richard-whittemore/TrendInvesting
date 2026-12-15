@@ -360,7 +360,7 @@ func TestAnApprovedCashIncidentStillRefusesBuys(t *testing.T) {
 	cash := []string{event.ReconciliationComponentCash}
 	for name, instruments := range map[string][]string{"cash alone": nil, "instrument and cash": {"SPY"}} {
 		g := gate(t, limits(), event.TradingModeDryRun)
-		if err := g.RestoreIncidentState("engine-state:joint:1", event.EngineStateDegraded, instruments, cash); err != nil {
+		if err := g.RestoreIncidentState("engine-state:joint:1", event.EngineStateDegraded, instruments, cash, nil); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		if g.State() != risklimit.StateDegraded {
@@ -369,13 +369,13 @@ func TestAnApprovedCashIncidentStillRefusesBuys(t *testing.T) {
 		refusedFor(t, check(t, g, order(event.OrderSideBuy, 1, 0))[0], event.RefusedEngineDegraded)
 	}
 	sells := gate(t, limits(), event.TradingModeDryRun)
-	if err := sells.RestoreIncidentState("engine-state:joint:1", event.EngineStateDegraded, nil, cash); err != nil {
+	if err := sells.RestoreIncidentState("engine-state:joint:1", event.EngineStateDegraded, nil, cash, nil); err != nil {
 		t.Fatal(err)
 	}
 	observe(t, sells, "broker:1", broker(10))
 	released(t, check(t, sells, order(event.OrderSideSell, 1, 10))[0])
 	halted := gate(t, limits(), event.TradingModeDryRun)
-	if err := halted.RestoreIncidentState("engine-state:joint:1", event.EngineStateHalted, nil, cash); err == nil {
+	if err := halted.RestoreIncidentState("engine-state:joint:1", event.EngineStateHalted, nil, cash, nil); err == nil {
 		t.Error("a Halted incident naming a cash scope was restored")
 	}
 }

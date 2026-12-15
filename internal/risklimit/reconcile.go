@@ -488,17 +488,30 @@ func (g *Gate) pend(id string, o reconcile.Outcome, p event.ReconciliationPayloa
 
 // stateClause states the account's engine state as a pending cash read
 // leaves it: a pending cash read is no state, so it is the state already in
-// force, a Degraded one with its scope.
+// force, a Degraded one with its scope, each part labelled.
 func (g *Gate) stateClause() string {
 	switch g.state {
 	case StateHalted:
 		return "the account stays Halted"
 	case StateDegraded:
-		scope := slices.Clone(g.scope)
-		if len(g.cashScope) > 0 {
-			scope = append(scope, "cash")
+		// The parts are labelled, so an order ID is never read as an
+		// instrument, and an order freezes every instrument while it is
+		// named (frozen).
+		var parts []string
+		if len(g.scope) > 0 {
+			parts = append(parts, "instruments ["+strings.Join(g.scope, ", ")+"]")
 		}
-		return "the account stays Degraded on " + strings.Join(scope, ", ")
+		if len(g.orderScope) > 0 {
+			parts = append(parts, "orders ["+strings.Join(g.orderScope, ", ")+"] (every instrument frozen while one is named)")
+		}
+		if len(g.cashScope) > 0 {
+			parts = append(parts, "cash")
+		}
+		last := len(parts) - 1
+		if last > 0 {
+			parts = append(parts[:last-1], parts[last-1]+" and "+parts[last])
+		}
+		return "the account stays Degraded on " + strings.Join(parts, ", ")
 	}
 	return "the account stays Normal"
 }
@@ -722,7 +735,7 @@ func (g *Gate) consequence(id string, r event.ReconciliationResultPayload) Recon
 	switch {
 	case r.Action == event.ReconciliationActionHalt && g.state != StateHalted:
 		state = &event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonReconciliationUnverifiable, Detail: "reconciliation " + r.ReconciliationID + " " + r.Detail}
-		g.scope, g.cashScope = nil, nil
+		g.scope, g.orderScope, g.cashScope = nil, nil, nil
 		out.StateID = g.move(StateHalted, id)
 	case r.Action == event.ReconciliationActionDegrade && g.state != StateHalted:
 		scope, cash := union(g.scope, r.ScopeInstrumentIDs), union(g.cashScope, r.ScopeCashComponents)
@@ -733,7 +746,7 @@ func (g *Gate) consequence(id string, r event.ReconciliationResultPayload) Recon
 		state = &event.EngineStatePayload{
 			State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained,
 			Detail:             "reconciliation " + r.ReconciliationID + " " + r.Detail,
-			ScopeInstrumentIDs: slices.Clone(scope), ScopeCashComponents: slices.Clone(cash),
+			ScopeInstrumentIDs: slices.Clone(scope), ScopeOrderIDs: slices.Clone(g.orderScope), ScopeCashComponents: slices.Clone(cash),
 		}
 		out.StateID = g.move(StateDegraded, id)
 	}

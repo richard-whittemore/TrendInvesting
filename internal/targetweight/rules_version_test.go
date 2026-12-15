@@ -460,3 +460,20 @@ func TestRulesVersionDeclaresDayOnlyCostPlacement(t *testing.T) {
 		}
 	}
 }
+
+// TestRulesVersionDeclaresTheOrderScope pins ADR 0016's same-rules-version
+// replay guarantee for an incident's order scope (ADR 0019, amended
+// 2026-09-24, "An affected order freezes its instrument"): this build reads
+// operator.run.approved version 7 and a recorded strategy.engine.state
+// naming orders, both of which 1.34.0 refused, and freezes every instrument
+// while an order is named, so a journal holding either decides differently
+// and the build must not claim 1.34.0 or earlier.
+func TestRulesVersionDeclaresTheOrderScope(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.33.0", "1.34.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.35.0 or later once an incident's order scope survives a restart", targetweight.RulesVersion)
+		}
+	}
+}
