@@ -115,7 +115,8 @@ type wireGuard struct {
 	// stop, when set, ends the run with its cause; stopped is that cause,
 	// under stopMu. An operator record that could not be delivered stops
 	// the run, since its log has failed (operatorInbox), as does an input
-	// whose sequence was spent but not recorded (answer). The cause is
+	// whose sequence was spent but not recorded (answer), and an envelope
+	// the identity check refuses, which spends none (identity). The cause is
 	// recorded when it happens and the run is stopped once the reply
 	// stating it has been written (afterReply), so the adapter receives the
 	// refusal, and the sequence it states, before the socket closes; when
@@ -160,6 +161,9 @@ type wireGuard struct {
 // When records were delivered first, the error states the last sequence
 // recorded, the last record's (transport.SequencedError). Resumed, the log
 // ends there, and the adapter's next input continues from it.
+//
+// An envelope the identity check refuses (adapterIdentity; ADR 0025, point 3)
+// also stops the run, with nothing recorded and no sequence spent.
 func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (committed journal.Committed, sent, ok bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

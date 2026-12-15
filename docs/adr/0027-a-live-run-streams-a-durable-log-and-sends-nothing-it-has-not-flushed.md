@@ -234,7 +234,7 @@ accepted them together with this ADR on 2026-10-17.*
   including the LEAN adapter's end-to-end test (which passes `-mode backtest`),
   keeps `-log` optional. The mode is a
   declaration by the person starting the engine; the live engine's
-  configuration naming its adapter (ADR 0025 point 3, built 2026-12-15: its status note) is
+  configuration naming its adapter (ADR 0025 point 3, still to be built) is
   what will later bind a live adapter to a live mode.
 - **A build upgrade starts a fresh run; it never resumes (#337).** This
   settles the question Consequences leaves open. An upgrade stops the run at
@@ -510,3 +510,9 @@ durable log stands for every live strategy. Moot: "a Turtle configuration,
 which declares none, runs only as a backtest", and the LEAN adapter's
 end-to-end test as a user of `-mode backtest`. Whether `-mode backtest`
 stays, and for what, is decided in the change that removes them.
+
+## Status note (2026-12-15): the engine checks its adapter's identity
+
+The decision is unchanged. The 2026-10-17 text above calls the live engine's
+configuration naming its adapter "still to be built". It is now built: see ADR
+0025's status note of the same date.

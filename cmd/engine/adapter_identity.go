@@ -23,9 +23,10 @@ type adapterIdentity struct {
 
 // servingIdentity returns the identity check a run of c serves its socket
 // under: in dry-run, paper and live, the modes that serve a live adapter. A
-// backtest has none. Nor have a resume and the shadow replay, which re-decide
-// recorded inputs: their sources are recorded evidence and are not judged
-// again (AGENTS.md rule 6).
+// backtest has none. A resumed run serves under the check too, but the records
+// a resume recovers and a shadow replay re-decides never pass the wire guard:
+// their sources are recorded evidence and are not judged again (AGENTS.md
+// rule 6).
 func servingIdentity(c composition) *adapterIdentity {
 	switch c.mode {
 	case modeDryRun, modePaper, modeLive:

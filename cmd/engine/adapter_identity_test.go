@@ -222,7 +222,7 @@ func TestTheIdentityCheckIsComposedInEveryServingMode(t *testing.T) {
 // TestARunStoppedByAForeignEnvelopeResumes: the log a refusal leaves resumes
 // as after a crash (ADR 0026, point 5; ADR 0027). The same foreign envelope is
 // refused again, and once its sender is gone the configured adapter continues
-// at the sequence the foreign one claimed, which the refusal did not spend.
+// at the sequence it would have used: the refusal spends none.
 func TestARunStoppedByAForeignEnvelopeResumes(t *testing.T) {
 	dir := t.TempDir()
 	opts, cfg, first := identityOptions(t, modeDryRun, dir)
