@@ -646,6 +646,7 @@ adapter/ibkr/relay.py ...`.
 | IBKR error 326 | At startup, or after the 30-second grace following its own session close, another program holds this engine's client ID; the adapter stops and never picks another | Stop the other program. A transient 326 after its own close is retried as described under "Scheduled interruptions" |
 | Started in live mode | Refused until the limited-live gate | Use paper |
 | "no order the engine released explains" or "IBKR shows N unexplained open order(s) or execution(s)" | At start or after a reconnect IBKR shows an open order or a trade of today that no run of this engine released: one placed by hand or by another program, or by an earlier run no longer read. The link is not treated as matched; nothing is sent | Look at each in IBKR (the message lists them by order reference, client ID and order number). Cancel each unexplained open order that should not be there; reconcile each unexplained execution, which cannot be cancelled ([reconciliation](../runbooks/reconciliation.md), "Find the cause"). Reconcile before starting again ([paper trading](paper-trading.md), "What can go wrong") |
+| "an order is due (order(s) ... were sent and no terminal report of theirs is recorded nor does IBKR show them ended" | The adapter sent the order, IBKR no longer lists it, and how it ended was never recorded, so every incomplete reading stops after three tries | Find the order in IBKR's own record. Cancelled or expired: `resolve-ended` ([below](#an-order-that-ended-at-ibkr-with-no-report)). Filled: start the adapter the same day, else [reconciliation](../runbooks/reconciliation.md) |
 | "could not be read in full" | IBKR did not answer every part of the account read at start or after a reconnect, and either an order is due (then after three reads in a row, the message saying "an order is due" and why) or what is missing is not positions or cash. With no order due, missing positions or cash make the adapter wait instead of stopping (see "A reading of positions or cash that stays incomplete" below) | Check IB Gateway is logged in, then start the adapter again |
 | "the reconciliation owed after the start or reconnect could not be read in 3 attempts", or "the account could not be read in full for the broker snapshot in 4 attempts over N seconds" | IBKR gave neither the positions and cash for the reconciliation three times running, nor the whole account for the day's snapshot in four reads with waits of 5, 15 and 30 seconds between them; no stream input is sent. N is the time the four reads actually took: the 50 seconds of waits plus each request's own time, up to its timeout. The message ends with what became of the last download of the account values ("the last account values errored: IBKR code 2100: ...", "did not end within 10s", "ended; ExcessLiquidity missing") | See "The balances could not be read" under "What can go wrong" below, then start the adapter again; the file is delivered then ([market data](market-data.md), "What happens to the file") |
 | "awaits its reply from an earlier engine run" | The adapter stopped while it waited for the engine's answer to an input, and the engine now running is a fresh run, not that run resumed | Resume the crashed run, or cancel at IBKR what the message names and any order the earlier run sent that is still open, confirm each cancelled, then with the adapter stopped settle with `resolve --run-ended ... --journal ENGINE_LOG --reason "..."` ([paper trading](paper-trading.md), "What can go wrong") |
@@ -665,8 +666,10 @@ adapter/ibkr/relay.py ...`.
 | `retire PENDING_FILE CLIENT_ORDER_ID --by NAME --reason "..."` | The order the adapter stopped at because IBKR can never accept it as it stands: journalled for the engine as a refusal with your name and reason, and the adapter goes on. Owner only, as `ti-trader` | For any other stop (refused) |
 | `acknowledge-correction` | IBKR's correction of a trade already recorded: passed over, never a second fill. A dry-run engine's own synthetic reports in `ENGINE_LOG` are skipped, here and by `acknowledge-late-fill`: they are never IBKR's | When the original was never recorded as a fill (refused) |
 | `acknowledge-late-fill` | A trade on an order already recorded as ended: passed over, left to reconciliation | For a trade the log holds as a fill (refused) |
+| `resolve-ended` (`python3 -m adapter.ibkr`, not `relay.py`: it reads IBKR) | An order IBKR acknowledged, no longer lists, and cancelled or let expire with no report reaching the adapter: the engine is told it ended ([below](#an-order-that-ended-at-ibkr-with-no-report)) | For an order IBKR filled, or filled further than the recorded fills (refused) |
 
-Each command keeps your decision and reason in a file beside the pending
+Each command but `resolve-ended`, whose evidence travels in the report
+itself, keeps your decision and reason in a file beside the pending
 file: `.handover.decisions`, `.corrections` or `.late-fills`. The adapter's
 other files there are `.lock` (never delete it), `.handover` (the
 hand-over marks) and `.refused` (what the sender refused and why). The
@@ -674,6 +677,78 @@ held-reports file (`.held`), the delivery record (`.delivered`), the staged
 batch it names (`.delivered.staged`: the inputs of the market-data batch being
 put in the outbox a part at a time) and the kept
 previous-close books (`.basis`) sit beside the pending file too.
+
+### An order that ended at IBKR with no report
+
+An order can end while the adapter is down: IBKR then no longer lists it,
+and never says again how it ended. Until that is recorded the order counts as
+due, and an incomplete start-up or reconnect reading stops the adapter after
+three tries. `resolve-ended` records the end from IBKR's own record.
+
+1. Find the order in IBKR's own record: TWS, Client Portal's order history
+   or the Flex statement. Note its final state, how many shares it filled,
+   and IBKR's ID for it (the order's, or its last execution's). **Do not
+   guess.** If an order that filled is recorded as cancelled, the engine
+   takes the shares as never traded and may order them again at its next
+   decision.
+2. Stop the adapter. Leave IB Gateway running: the command reads it.
+3. Run the command as `ti-trader`, from the installed code. `--filled` is
+   IBKR's filled quantity, `0` for none; `--source` is `tws`,
+   `client-portal` or `flex`; `--engine-log` is the log of the engine now
+   running. For Boost (an IRA uses `ti-adapter@<instance>` and its own files
+   and account key):
+
+```sh
+sudo systemctl stop ti-adapter-boost
+sudo systemd-run --unit=ti-resolve-ended-boost --wait --pipe --collect \
+  --property=User=ti-trader \
+  --property=WorkingDirectory=/opt/trend-investing/adapter \
+  --property=LoadCredential=account:/run/trend-investing/secrets/accounts/boost.env \
+  /bin/sh -c 'exec /opt/trend-investing/adapter-venv/bin/python3 -m adapter.ibkr resolve-ended CLIENT_ORDER_ID \
+  --config /etc/trend-investing/adapters/boost.json \
+  --secrets "$CREDENTIALS_DIRECTORY/account" --account-key IBKR_ACCOUNT_BOOST \
+  --pending /var/lib/trend-investing/adapters/boost/pending.json \
+  --engine-log /var/lib/trend-investing/engines/boost/TI_RUN.log \
+  --state cancelled --filled 0 --ibkr-id IBKR_ID --source client-portal \
+  --by YOUR_NAME --reason "what the record shows"'
+```
+
+4. Start the adapter. It sends the report to the engine before any market
+   data, and the order is no longer due.
+
+**What it checks first.** With the adapter's lock held, it reads IBKR's open
+orders (twice, until two readings agree) and the day's trades, under the
+adapter's own client ID. It places, changes and cancels nothing. It refuses,
+and records nothing, when:
+
+- IBKR still lists the order in any state, or shows a trade of it that is not
+  recorded: start the adapter, which records what IBKR says;
+- any part of that reading is missing, incomplete, refused or unreadable, or
+  the login does not manage the account;
+- the fills recorded for the order do not come to exactly `--filled`;
+- the run never released the order to be sent, IBKR never acknowledged it, it
+  has already ended, you already cleared it with `operator
+  rebalance-cleared`, or its records disagree;
+- the log named is not the newest of its run, or a later run follows it.
+
+**What it records.** The same report IBKR's cancellation would have made
+(`execution.order.lifecycle`, `canceled`, which covers an expired order too:
+[ADR 0022](../adr/0022-order-lifecycle-is-recorded-evidence.md)), describing the order as IBKR acknowledged it. Its `message`
+says it was recorded by a person and not reported by IBKR's API, and holds
+your name, the state, the filled quantity, IBKR's ID, the source and your
+reason. The report goes to the adapter's outbox in one write and from there
+into the engine's durable log, where it stays. Its time is when you ran the
+command. There is no undo. Running it again records nothing more.
+
+**If IBKR speaks later.** Its own report of the cancellation is passed over.
+A trade on the order is never counted: the adapter stops, as for any trade
+after an order ended (`acknowledge-late-fill`, above). IBKR showing the order
+working again stops it too.
+
+**What it does not settle.** An order that filled without the engine being
+told (`--state filled` only explains what to do), and an order of an earlier,
+ended run: the engine now running never released it and would refuse the
+report, so that order stays due.
 
 ### The engine side after `--never-sent`
 

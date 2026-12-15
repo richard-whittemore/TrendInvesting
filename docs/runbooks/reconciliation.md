@@ -105,7 +105,10 @@ Two things the morning check never sees, so check them yourself:
 
 ## Recover
 
-**No command records a missed event today.** There is no way to tell the
+**No command records a missed event today**, with one exception: the end of
+an order IBKR cancelled or let expire
+([ibkr-adapter](../manual/ibkr-adapter.md), "An order that ended at IBKR with
+no report"). There is no way to tell the
 program "this dividend, fee, interest charge, fill or corporate action
 happened": the `operator` tool has four commands (the kill switch, an
 approval, a rebalance clearance and an acknowledgement), and none of them

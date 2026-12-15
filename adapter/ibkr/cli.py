@@ -207,6 +207,36 @@ def _parser():
                       help="the install record provision.sh twsapi writes (default %(default)s)")
     keys.add_argument("--versions", default="/opt/trend-investing/adapter/versions.env", metavar="FILE",
                       help="the pin file installed with the adapter's code (default %(default)s)")
+    ended = commands.add_parser(
+        "resolve-ended", help="record that an order IBKR acknowledged and no longer lists was cancelled or expired",
+        description="For an order the adapter sent and IBKR acknowledged whose end was never recorded, with the "
+                    "adapter stopped: records the end a person read in IBKR's own record as the terminal report the "
+                    "engine is sent at the next start. Reads IBKR's open orders and the day's trades first and "
+                    "refuses while IBKR shows the order, or when they cannot be read in full. Never places, changes "
+                    "or cancels an order, and never records a fill (docs/manual/ibkr-adapter.md, \"An order that "
+                    "ended at IBKR with no report\").")
+    ended.add_argument("client_order_id", metavar="CLIENT_ORDER_ID", help="the order the adapter's stop names")
+    ended.add_argument("--config", required=True, metavar="FILE", help="the adapter's JSON configuration")
+    ended.add_argument("--pending", required=True, metavar="FILE", help="the adapter's pending-input file")
+    ended.add_argument("--engine-log", required=True, metavar="FILE",
+                       help="the durable log of the engine now running, which released the order")
+    ended.add_argument("--state", required=True, choices=("cancelled", "expired", "filled"),
+                       help="the order's final state in IBKR's record; filled is always refused, saying what to do")
+    ended.add_argument("--filled", required=True, metavar="SHARES",
+                       help="the shares IBKR's record says were filled, 0 for none; refused unless the recorded "
+                            "fills come to the same")
+    ended.add_argument("--ibkr-id", required=True, metavar="ID",
+                       help="IBKR's own ID in that record: the order's, or its last execution's")
+    ended.add_argument("--source", required=True, choices=("tws", "client-portal", "flex"),
+                       help="where IBKR's record was read")
+    ended.add_argument("--by", required=True, help="your name; journalled with the order's end")
+    ended.add_argument("--reason", required=True, help="what IBKR's record shows; journalled with the order's end")
+    ended.add_argument("--secrets", metavar="FILE", help="the account's KEY=VALUE file, if absent from config")
+    ended.add_argument("--account-key", metavar="NAME", help="the account's line in --secrets")
+    ended.add_argument("--ibapi-record", default="/opt/trend-investing/twsapi/INSTALLED", metavar="FILE",
+                       help="the install record provision.sh twsapi writes (default %(default)s)")
+    ended.add_argument("--versions", default="/opt/trend-investing/adapter/versions.env", metavar="FILE",
+                       help="the pin file installed with the adapter's code (default %(default)s)")
     return parser
 
 
@@ -338,6 +368,18 @@ def main(argv=None, api_factory=None, engine_connect=None, should_stop=None, err
                 print("refused: {}".format(refusal), file=err)
                 return 1
         return account_keys.command(args, api_factory or _real_api, out or sys.stdout, err)
+    if args.command == "resolve-ended":
+        import ended_order
+        try:
+            cfg = load_config(args)
+            if api_factory is None:
+                check_installed(args.ibapi_record, args.versions,
+                                **({"installed_version": ibapi_version} if ibapi_version else {}),
+                                **({"installed_protobuf": protobuf_version} if protobuf_version else {}))
+        except (Refused, IbapiNotPinned) as refusal:
+            print("refused: {}".format(refusal), file=err)
+            return 1
+        return ended_order.command(args, cfg, api_factory or _real_api, out or sys.stdout, err, now)
     if args.command == "probe":
         import probe
         lines, status = probe.run(args.journal, args.engine_log, args.client_id, args.snapshot_version, args.mode,
