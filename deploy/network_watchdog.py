@@ -4,11 +4,12 @@
 Each run takes one reading. The interface is down when systemd-networkd calls
 it failed or it has no global IPv4 address. Two down readings in a row restart
 systemd-networkd, never the machine, and repeats back off to one an hour. A
-reading that cannot be made is logged and acted on by nothing.
+reading that cannot be made is logged and changes nothing on the host.
 
 Exit 1 is the page, through OnFailure= (ADR 0019, "Alerting"): the network is
 back after a restart, or a restart did not clear the failure while a route
-still carries a page. Offline with no route, a run exits 0: no page could leave.
+still carries a page, or no reading has worked for UNKNOWN_READINGS runs in a
+row. Offline with no route, a run exits 0: no page could leave.
 """
 import argparse
 import json
@@ -22,6 +23,8 @@ import time
 # The network is given this long to come up after a boot before any reading.
 BOOT_GRACE_SECONDS = 180
 DOWN_READINGS = 2
+# So many unknown readings in a row mean that the network is not being watched.
+UNKNOWN_READINGS = 30
 BACKOFF_SECONDS = (300, 600, 1200, 2400, 3600)
 SETTLED_SECONDS = 3600
 BACK_WAIT_SECONDS = 60
@@ -29,7 +32,8 @@ BACK_POLL_SECONDS = 5
 # A page sent as the network settles can be lost. The failed-unit record pages
 # each channel once per episode, so repeats only fill in a missed channel.
 PAGE_RUNS = 3
-FRESH = dict(interface=None, down=0, since=None, restarted=0, backoff=0, last_restart=None, page_runs=0, message="")
+FRESH = dict(interface=None, down=0, since=None, restarted=0, backoff=0, last_restart=None, page_runs=0, message="",
+             unknown=0)
 
 
 class Unknown(Exception):
@@ -128,7 +132,7 @@ def well_formed(state):
     return (isinstance(state, dict) and set(state) == set(FRESH)
             and (state["interface"] is None or isinstance(state["interface"], str))
             and isinstance(state["message"], str)
-            and all(count(state[key]) for key in ("down", "restarted", "backoff", "page_runs"))
+            and all(count(state[key]) for key in ("down", "restarted", "backoff", "page_runs", "unknown"))
             and all(state[key] is None or moment(state[key]) for key in ("since", "last_restart"))
             and (state["last_restart"] is not None or not state["backoff"])
             and (state["since"] is not None or not (state["down"] or state["restarted"])))
@@ -165,12 +169,18 @@ def watch(path, *, run=run_command, now=boot_seconds, sleep=time.sleep, say=prin
         name, up, routed = read(run, state["interface"])
     except Unknown as err:
         say(f"network-watchdog: unknown reading, nothing done: {err}")
+        state["unknown"] += 1
+        save(path, state)
+        if state["unknown"] >= UNKNOWN_READINGS:
+            say(f"network-watchdog: no reading has worked for {state['unknown']} runs in a row, "
+                f"so the network is not being watched: {err}")
+            return 1
         if state["page_runs"]:
             # A success here would end the page's episode before its repeats.
             say(state["message"])
             return 1
         return 0
-    state["interface"] = name
+    state.update(interface=name, unknown=0)
     if up:
         return healthy(path, state, routed, now(), say)
 

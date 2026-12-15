@@ -154,10 +154,10 @@ class NetworkWatchdogTests(unittest.TestCase):
             with self.subTest(broken=broken):
                 self.host = Host()
                 self.fire()
-                before = self.state.read_text()
+                before = json.loads(self.state.read_text())
                 self.host.broken = broken
                 self.assertEqual([self.fire() for _ in range(5)], [0] * 5)
-                self.assertEqual((self.host.restarts, self.state.read_text()), (0, before))
+                self.assertEqual((self.host.restarts, json.loads(self.state.read_text())), (0, dict(before, unknown=5)))
                 self.assertIn("unknown", self.host.said[-1])
 
     def test_the_interface_is_found_after_a_boot_with_no_route(self):
@@ -203,6 +203,7 @@ class NetworkWatchdogTests(unittest.TestCase):
     def test_a_wrongly_typed_state_waits_out_a_backoff_before_a_restart(self):
         fresh = dict(load().FRESH)
         for bad in (dict(down="x"), dict(down=True), dict(restarted=-1), dict(backoff=1.5), dict(page_runs=None),
+                    dict(unknown=-1), dict(unknown="x"),
                     dict(since="x"), dict(since=float("nan")), dict(since=-1), dict(last_restart=True),
                     dict(last_restart=float("inf")), dict(backoff=1, last_restart=None),
                     dict(restarted=1, since=None), dict(down=1, since=None), dict(interface=7), dict(message=None)):
@@ -232,13 +233,90 @@ class NetworkWatchdogTests(unittest.TestCase):
         self.host.lose()
         self.fire()
         self.assertEqual(self.fire(), 1)
-        before = self.state.read_text()
+        before = json.loads(self.state.read_text())
         self.host.broken = {"addr"}
         self.assertEqual([self.fire(), self.fire()], [1, 1])
-        self.assertEqual(self.state.read_text(), before)
+        self.assertEqual(json.loads(self.state.read_text()), dict(before, unknown=2))
         self.assertIn("is back", self.host.said[-1])
         self.host.broken = set()
         self.assertEqual([self.fire() for _ in range(3)], [1, 1, 0])
+
+    def test_readings_that_never_work_fail_the_unit_until_one_does(self):
+        self.fire()
+        self.host.broken = {"networkctl"}
+        self.assertEqual([self.fire() for _ in range(29)], [0] * 29)
+        self.assertEqual([self.fire() for _ in range(3)], [1] * 3, "one episode, kept open")
+        self.assertIn("no reading has worked for 32 runs", self.host.said[-1])
+        self.assertIn("networkctl", self.host.said[-1])
+        self.host.broken = set()
+        self.assertEqual(self.fire(), 0)
+        self.host.broken = {"addr"}
+        self.assertEqual([self.fire() for _ in range(30)], [0] * 29 + [1], "the count starts again")
+        self.assertEqual(self.host.restarts, 0)
+
+    def test_an_hour_with_the_network_up_starts_the_waits_over(self):
+        self.fire()
+        self.host.lose()
+        self.host.heals = False
+        self.fire()
+        self.fire()
+        self.host.setup, self.host.address, self.host.route = "configured", True, True
+        for _ in range(61):
+            self.fire()
+        self.host.lose()
+        self.fire()
+        self.fire()
+        self.assertEqual(self.host.restarts, 2)
+        for _ in range(5):
+            self.fire()
+        self.assertEqual(self.host.restarts, 3, "five minutes after the restart, not ten")
+
+    def test_a_network_that_returns_soon_after_the_restart_pages_in_that_run(self):
+        self.fire()
+        self.host.lose()
+        self.host.heals, polls = False, []
+
+        def sleep(seconds):
+            self.host.clock += seconds
+            polls.append(seconds)
+            if len(polls) == 2:
+                self.host.setup, self.host.address, self.host.route = "configured", True, True
+        self.host.sleep = sleep
+        self.fire()
+        self.assertEqual(self.fire(), 1)
+        self.assertEqual(len(polls), 2)
+        self.assertIn("is back", self.host.said[-1])
+
+    def test_an_address_without_a_route_after_the_restart_is_not_back(self):
+        self.fire()
+        self.host.lose()
+        self.host.heals = False
+
+        def sleep(seconds):
+            self.host.clock += seconds
+            self.host.setup, self.host.address = "configured", True
+        self.host.sleep = sleep
+        self.fire()
+        self.assertEqual(self.fire(), 0)
+        self.assertEqual(self.host.restarts, 1)
+        self.assertIn("is not back", self.host.said[-1])
+
+    def test_equal_default_routes_on_two_interfaces_are_unknown(self):
+        def run(*args, timeout=20):
+            if args[:4] == ("ip", "-j", "-4", "route"):
+                return json.dumps([dict(dst="default", dev=dev, metric=100) for dev in ("net7", "net8")])
+            return Host.run(self.host, *args, timeout=timeout)
+        self.host.run, self.host.setup = run, "failed"
+        self.assertEqual([self.fire() for _ in range(3)], [0] * 3)
+        self.assertEqual(self.host.restarts, 0)
+        self.assertIn("tie", self.host.said[-1])
+
+    def test_a_remembered_interface_that_is_gone_is_not_used(self):
+        self.fire()
+        self.host.links = self.host.links.replace("net7", "net9")
+        self.host.lose()
+        self.fire()
+        self.assertEqual(json.loads(self.state.read_text())["interface"], "net9")
 
     def test_the_unit_is_confined_and_pages_through_the_existing_hook(self):
         unit = (SYSTEMD / "ti-network-watchdog.service").read_text()

@@ -977,12 +977,18 @@ no route it is the only Ethernet interface that `systemd-networkd` manages.
 - **Unknown** means a command did not answer, or more than one interface
   could be the primary one. It is logged, and nothing is done. While a
   page is being repeated (below), it keeps the page open and uses up no
-  repeat.
+  repeat. From the 30th unknown reading in a row (about half an hour) the
+  unit fails, which pages you once, with the line "no reading has worked for
+  30 runs in a row, so the network is not being watched". It stays failed
+  until a reading works.
 - **The page** comes once the network is back: the unit fails with the line
   "... was restarted 1 time(s) and the network is back". It fails for three
   runs, so that a page lost while the network settles is sent again; each
   channel still gets one. The next good run ends the incident. If a restart
-  does not clear the failure but the network still works, you are paged then.
+  does not clear the failure but the network still works, you are paged then
+  ("still failed"). The unit goes on failing until the interface recovers, so
+  the recovery is part of the same incident and is not paged again: the
+  incident ending is the news, and the journal has the "network is back" line.
 - **While the server is offline nothing can be sent from it.** The outside
   heartbeat tells you ([The outside heartbeat](#the-outside-heartbeat)).
 
@@ -993,9 +999,15 @@ first ("Upgrading the programs"), then run `sudo deploy/provision.sh
 services`. An older reporter refuses the new name in its unit file and would
 fail at every firing, so `services` installs nothing beside one and says
 "does not know". For the same reason `sudo ti-release --rollback` refuses a
-previous build whose reporter does not know the name: roll forward instead.
-Installing an older tag by name (`sudo ti-release vX.Y.Z`) is not checked, so
-do not do that once the unit is installed. To turn it off: `sudo systemctl disable --now
+previous build whose reporter does not know the name, and `sudo ti-release
+vX.Y.Z` refuses such a tag: roll forward instead.
+
+Then check that it can read the network. Once the server has been up for
+three minutes, run `sudo systemctl start ti-network-watchdog.service` and
+`journalctl -u ti-network-watchdog -n 5`. The last reading must say "... is
+up", not "unknown reading".
+
+To turn it off: `sudo systemctl disable --now
 ti-network-watchdog.timer`; the next
 `provision.sh services` enables it again. The Mac mini's container installs
 the units and does not enable the timer.
@@ -2043,7 +2055,7 @@ stop, not after two sessions of silence.
 | The journal of `ti-data` or `ti-reporter@boost` says "waiting for the account's first run" (the unit is not failed) | No engine run has been started, so there is nothing to record or report. The data job writes nothing; the reporter sends no alert and, if nothing else is wrong, pings the heartbeat. Nothing is paged ("The reporter before the first run", below) | Start the Boost engine once (`docs/runbooks/durable-log.md`, "Restarting an engine") |
 | A unit failed because its program is missing from `/opt/trend-investing/bin/` (`provision.sh services` printed "no .../dist/...: ... is not installed") | Nothing of that program runs | Build it on the Mac (`deploy/build-engine.sh`, `deploy/build-data.sh`), copy `dist/` beside `deploy/`, run `sudo deploy/provision.sh services` again |
 | `ti-engine@<instance>`, `ti-adapter-boost` or `ti-adapter@<instance>` was skipped, not failed (`systemctl status` says its start condition was not met) | It did not start: the engine has no binary, `.env` or `.config` for that account; the adapter's `ibapi`, code or configuration is not installed | Install what is missing (`provision.sh twsapi`, `provision.sh adapter`, `provision.sh services`) before starting it |
-| The network failed and was restarted (you are paged: "ti-network-watchdog.service failed") | The primary interface had failed or lost its address, and the watchdog restarted networking; `journalctl -u ti-network-watchdog` says for how long. If its last line says "still failed", the restart did not help | Check that the Gateways and adapters reconnected (the dashboard). If it is "still failed", read `networkctl status` and `journalctl -u systemd-networkd`; a reboot is your decision ("After a reboot") |
+| The network failed and was restarted (you are paged: "ti-network-watchdog.service failed") | The primary interface had failed or lost its address, and the watchdog restarted networking; `journalctl -u ti-network-watchdog` says for how long. If its last line says "still failed", the restart did not help. If it says "no reading has worked", nothing had failed that it could see: it cannot read the network, and is not watching it | Check that the Gateways and adapters reconnected (the dashboard). If it is "still failed", read `networkctl status` and `journalctl -u systemd-networkd`; a reboot is your decision ("After a reboot"). If it is "no reading has worked", the same line names the command that did not answer, or why its answer was no use |
 | The memory sample fails (you are paged: "ti-memory.service failed") | Nothing complete is appended: a fault before the write adds no row, and a half-written last row is refused by the report, which names it; `journalctl -u ti-memory.service` says why | Check `memory.env`, memory accounting and the record directory permissions, then `sudo systemctl start ti-memory.service`. Its timer retries every five minutes; one page covers the episode, the reporter pages if the hook could not, and a good run resolves it. Keep any measurement gaps visible |
 | The data job fails (you are paged: "ti-data.service failed") | The unit shows failed; `journalctl -u ti-data` says why (a 403 that is still there at 08:05 reads "Massive still refuses session ..."); no file is written for the session | Fix the cause and `sudo systemctl start ti-data` ([market data](market-data.md)); you are paged once, not reminded, and the incident ends when a run ends well, so wait for that run to finish ("A failed unit") |
 | The end-to-end test (step 5 of "Your own ntfy server") shows nothing on the phone | The phone is not on the tailnet (Tailscale off, or not set to stay on), the app is subscribed on another server, or the server cannot reach ntfy.sh to wake an iPhone (`journalctl -u ti-ntfy` names the upstream) | Turn Tailscale on and set it to stay on (step 3); check the subscription's server URL is exactly `TI_NTFY_SERVER`; check the server reaches the internet (`curl -sI https://ntfy.sh`) |

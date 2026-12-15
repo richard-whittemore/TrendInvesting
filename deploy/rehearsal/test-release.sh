@@ -1552,10 +1552,10 @@ watch_units='ti-network-watchdog.service'
 mkdir -p "$work/units"
 export TI_UNIT_DIR=$work/units
 for known in none ti-network-watchdog; do
+  rm -f "$work/units/ti-reporter@.service"
   fresh_server
   expect "a first release" 0 "$(run --engine v1.0.0)"
   expect "a second release" 0 "$(run --engine v1.1.0)"
-  rm -f "$work/units/ti-reporter@.service"
   kept=$TI_PREFIX/releases/v1.0.0
   fake_program "$kept/ti-reporter" "echo ti-reporter v1.0.0 $known"
   { grep -v ' ti-reporter$' "$kept/checksums.txt"; printf '%s  ti-reporter\n' "$(sha "$kept/ti-reporter")"; } >"$work/sums"
@@ -1568,7 +1568,31 @@ for known in none ti-network-watchdog; do
   expect "a rollback to a reporter that does not know the network watchdog" 1 "$(run --rollback)"
   grep -q 'its ti-reporter does not know' "$work/out" || fail "the network-watchdog refusal does not say why: $(cat "$work/out")"
   expect "the refused rollback changed nothing" "echo ti-reporter v1.1.0" "$(installed ti-reporter)"
+  # With no current build recorded, the refusal names no tag to go back to.
+  rm "$TI_PREFIX/releases/current"
+  expect "a rollback with no current build" 1 "$(run --rollback)"
+  grep -q "current build's folder is missing" "$work/out" || fail "the refusal with no current build does not say so: $(cat "$work/out")"
 done
+# Installing a tag by name has the same check, made before anything changes: an
+# older tag is refused, also as a server's first release, and a newer one that
+# knows the names installs.
+printf '[Service]\nExecStart=/x/ti-reporter -resolve-units ti-memory.service,%s\n' "$watch_units" >"$work/units/ti-reporter@.service"
+make_release v1.5.0
+fake_program "$work/rel/v1.5.0/ti-reporter" "echo ti-reporter v1.5.0 ti-network-watchdog"
+reseal v1.5.0
+fresh_server
+expect "a first release that does not know the network watchdog" 1 "$(run v1.0.0)"
+grep -q 'its ti-reporter does not know' "$work/out" || fail "the first release's refusal does not say why: $(cat "$work/out")"
+expect "the refused first release recorded nothing" none "$(state current)"
+all_are "the refused first release" hand
+expect "a newer tag that knows the network watchdog" 0 "$(run v1.5.0)"
+expect "the newer tag's reporter" "echo ti-reporter v1.5.0 ti-network-watchdog" "$(installed ti-reporter)"
+: >"$work/ctl.log"
+expect "an older tag that does not know the network watchdog" 1 "$(run v1.0.0)"
+grep -q 'its ti-reporter does not know' "$work/out" || fail "the older tag's refusal does not say why: $(cat "$work/out")"
+expect "the refused older tag changed nothing" "echo ti-reporter v1.5.0 ti-network-watchdog" "$(installed ti-reporter)"
+expect "the refused older tag is not recorded" v1.5.0 "$(state current)"
+if grep -qE '^(restart|MAINT start)' "$work/ctl.log"; then fail "the refused older tag opened a window or restarted the dashboard"; fi
 # A server whose reporter unit does not name it rolls back as before.
 printf '[Service]\nExecStart=/x/ti-reporter -resolve-units ti-memory.service\n' >"$work/units/ti-reporter@.service"
 fresh_server

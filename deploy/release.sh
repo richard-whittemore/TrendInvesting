@@ -923,6 +923,17 @@ keep_engine() {
   : >"$releases/.engine-before/pending" || die "could not mark the engine copy; nothing installed"
 }
 
+# unknown_unit DIR: the network watchdog's unit name when the installed
+# reporter unit names it and the ti-reporter in DIR does not know it, else
+# nothing. Such a reporter fails every firing (docs/manual/server.md, "The
+# network watchdog"). Its names are compiled in.
+unknown_unit() {
+  local watch=ti-network-watchdog
+  if grep -qsF -- "$watch.service" "$unit_dir/ti-reporter@.service" && ! LC_ALL=C grep -aqF -- "$watch" "$1/ti-reporter"; then
+    printf '%s\n' "$watch"
+  fi
+}
+
 before=$(hashes)
 
 if test "$mode" = release; then
@@ -975,6 +986,9 @@ if test "$mode" = release; then
     log "WARNING: --unverified: the build attestation is NOT checked; the checksums come from the same release and catch a damaged download only. Never use this on the trading server."
     log "attestation not verified; checksums verified"
   fi
+
+  unknown=$(unknown_unit "$stage")
+  test -z "$unknown" || die "installing $tag is refused: its ti-reporter does not know $unknown, which the installed reporter unit names, and would fail every firing. Install a newer tag instead; nothing installed"
 
   if test -z "$cur"; then snapshot_installed; cur=initial; fi
   test -d "$releases/$cur" || die "the current build's folder $releases/$cur is missing; nothing installed"
@@ -1045,17 +1059,12 @@ cur=$(read_state current)
 prev=$(read_state previous)
 test -n "$prev" && test -d "$releases/$prev" || die "no previous build to roll back to"
 check_dir "$releases/$prev" || die "the previous build ($prev) is damaged; nothing changed"
+test -n "$cur" && test -d "$releases/$cur" || die "the current build's folder is missing, so it could not be put back; nothing changed"
 if ! lists "$releases/$prev" ti-gateway-start; then
   die "rolling back to $prev is refused: it holds no ti-gateway-start (it was saved, or installed by hand, before the starter joined the release), so its ti-reporter predates the flags the installed reporter unit passes and would fail every firing. Roll forward instead: sudo ti-release $(read_state current) or a newer tag; nothing changed"
 fi
-# The same for the network watchdog: a reporter that does not know a name its
-# installed unit passes fails every firing (docs/manual/server.md, "The
-# network watchdog"). Its names are compiled in.
-watch=ti-network-watchdog
-if grep -qsF -- "$watch.service" "$unit_dir/ti-reporter@.service" && ! LC_ALL=C grep -aqF -- "$watch" "$releases/$prev/ti-reporter"; then
-  die "rolling back to $prev is refused: its ti-reporter does not know $watch, which the installed reporter unit names, and would fail every firing. Roll forward instead: sudo ti-release $cur or a newer tag; nothing changed"
-fi
-test -n "$cur" && test -d "$releases/$cur" || die "the current build's folder is missing, so it could not be put back; nothing changed"
+unknown=$(unknown_unit "$releases/$prev")
+test -z "$unknown" || die "rolling back to $prev is refused: its ti-reporter does not know $unknown, which the installed reporter unit names, and would fail every firing. Roll forward instead: sudo ti-release $cur or a newer tag; nothing changed"
 check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) failed its checksums, so it could not be put back; nothing changed"
 drop_legacy_starter "$cur"
 check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing changed. Remove that copy and its .sha256 by hand only once the program installed now is known good"

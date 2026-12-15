@@ -8,10 +8,6 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 
-# The network watchdog's suite runs wherever this one does: make deploy-test and
-# the systemd rehearsal (docs/manual/server.md, "The network watchdog").
-from test_network_watchdog import NetworkWatchdogTests  # noqa: F401
-
 SCRIPT = Path(__file__).resolve().parents[1] / "memory.py"
 START = datetime(2026, 10, 19, tzinfo=timezone.utc)
 
