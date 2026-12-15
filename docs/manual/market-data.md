@@ -316,6 +316,62 @@ a stream encoded from the next session on does not carry, and withholds the
 decision as `histories-missing` if the next session closes first (see
 [momentum-universe](momentum-universe.md)).
 
+**Boost.** The same recording serves Boost. Its stream carries no calendar,
+so nothing is written for the cancelled day, not even the retraction: the
+day is simply not there, and Boost's next decision follows the session before
+it ([boost](boost.md#a-day-the-exchange-cancels)). A firing for the cancelled
+day itself returns the last real session's file unchanged, and the next
+session's file follows on from that one. A split or dividend dated on the
+cancelled day counts from the next session.
+
+Boost could never notice a retraction of a day that really traded, so its job
+checks: each firing that steps over a cancelled day first asks Massive for
+that day's bars, one request a day.
+
+- Massive answers cleanly that it has none: the day is confirmed and skipped,
+  and the job prints `ti-data: <day> is recorded as cancelled and Massive has
+  no bars for it: stepped over`. Nothing is recorded for the day, and it is
+  not asked for again once a later session's file is written.
+- Massive has bars: refused, "<day> is retracted, but Massive has bars for
+  it". The retraction is probably wrong (a mistyped date). Check, then move a
+  wrong one to `/var/lib/trend-investing/data/quarantine/` and start the job
+  again.
+- Anything else (an error, or an answer that "does not confirm" the day) is
+  no confirmation, and no file is written. A 403 for the latest day waits for
+  the next firing until 08:00, then fails and pages, as for any session. Until
+  a firing confirms the day, Boost gets no new file and decides nothing new.
+  Leave the retraction in place if you know the exchange closed, and go by the
+  job's message:
+  - "does not confirm that the day had no trading": Massive answered, but not
+    in the form the job accepts. Start the job again once. If it says the same,
+    no setting overrides the check: `ti-data` needs a code change. Keep the
+    message, but it gives only the status and count Massive sent, so the fix
+    also needs Massive's whole answer for that day.
+  - Any other error is usually the network, Massive, the plan or the key. Fix
+    that, then start the job again. An "unusable response" that keeps coming
+    back for that day is a form the job doesn't accept, as above.
+
+Until the closure is recorded, the day is a missing session and Boost's job
+refuses every firing that reaches it ("no bars for trading day ..."): the NYSE
+rules are what tells the job a session is missing, and only a recorded
+retraction excuses one. On the server, record it in the job's own data folder,
+before the next morning's firing if you can. The installed `ti-data` file holds
+the command; run it as the job's own user, since only the user who wrote the
+record can read it:
+
+```
+sudo -u ti-trader env PYTHONPATH=/opt/trend-investing/bin/ti-data \
+  python3 -m marketdata retract --out /var/lib/trend-investing/data \
+  --session 2026-11-25 --reason "NYSE closed: national day of mourning"
+```
+
+Record only a day that never traded. If the cancelled day has price
+recordings, both jobs stop for a person, because the two records disagree. If
+a written file already holds the day, the job never rewrites it, since the
+engine may have read it: it stops on every firing, even when the price
+recording is taken away ("A file already written differs", below). A
+cancelled `warm_up_start` is refused too: a run needs a real first close.
+
 A stock written only because it is a universe member is left out of some
 sessions, instead of refusing the stream, when its data is bad. No bar is
 written for those sessions and the session close does not name it.
@@ -475,7 +531,9 @@ open either way.
 
 **What it does, in order.**
 
-1. Picks the latest settled session.
+1. Picks the latest settled session, stepping back over one recorded as
+   cancelled once Massive confirms it has no bars for it ("A session the
+   exchange cancels", above).
 2. Reads the Boost engine's durable log (the `-log` file of the run named by
    `TI_RUN` in the engine's `run.env`) for the run's configuration hash and
    strategy version, and uses the run's name (the log's file name without `.log`; the
@@ -487,8 +545,8 @@ open either way.
    would then carry the run's hash over a history built for another
    configuration.
 3. Fetches from Massive, once, the whole-market bars of each session since
-   the last stream it wrote (one request a session, about 13 seconds each at
-   the free plan's 5 a minute) and the splits and dividends of the last two
+   the last stream it wrote, confirmed cancelled ones left out (one request a session,
+   about 13 seconds each at the free plan's 5 a minute) and the splits and dividends of the last two
    weeks, and records them.
 4. Checks every file it has already written for the run: each must still come
    out byte for byte the same from the recordings. If one does not, it stops
@@ -790,7 +848,9 @@ carries on from them.
   edited after the engine started. Put the file back as the engine started
   with it; an edited configuration is a new run.
 - **Massive returns nothing for a trading day**, or a recording from an
-  earlier day is missing: the run names the day. A missing earlier day means
+  earlier day is missing: the run names the day. If the exchange was closed
+  that day, record the closure ("A session the exchange cancels", above) and
+  start the job again. A missing earlier day means
   a recording was removed; restore it from the backup (today that means a
   Lightsail snapshot, if snapshots are on: [server](server.md), "Backups").
 - **A history shorter than the indicators need** at the warm-up.
@@ -1804,6 +1864,11 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - `adapter/marketdata/tests/testdata/envelope_contract.go` decodes the encoded
   stream with the Go engine's own validators, refusing unknown fields, so a
   stream the engines would refuse fails the Python tests first.
+- Boost and a cancelled session: `BoostRetractionTest` in `test_encode.py`
+  (the day skipped beside a holiday, a half-day and a weekend, first and last
+  in the stream, every refusal) and in `test_tidata.py` (the daily firings
+  over it, the day confirmed with Massive or refused, a late retraction
+  stopping the job with no file changed).
 - The compact stream and retractions: `test_compact.py` (the stream's shape,
   a count per session showing no input is written per listed stock, each
   history against the closes the full stream's bars carry, bad data, every
