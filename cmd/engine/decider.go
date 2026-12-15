@@ -115,7 +115,8 @@ type wireGuard struct {
 	// stop, when set, ends the run with its cause; stopped is that cause,
 	// under stopMu. An operator record that could not be delivered stops
 	// the run, since its log has failed (operatorInbox), as does an input
-	// whose sequence was spent but not recorded (answer). The cause is
+	// whose sequence was spent but not recorded (answer), and an envelope
+	// the identity check refuses, which spends none (identity). The cause is
 	// recorded when it happens and the run is stopped once the reply
 	// stating it has been written (afterReply), so the adapter receives the
 	// refusal, and the sequence it states, before the socket closes; when
@@ -129,6 +130,9 @@ type wireGuard struct {
 	// ledger, when set, is the Flex ledger whose records and status are
 	// delivered after the operator inbox's, in the same hold (flexLedger).
 	ledger *flexLedger
+	// identity, when set, is the check that what arrives over the socket is
+	// from the configured adapter (adapterIdentity; ADR 0025, point 3).
+	identity *adapterIdentity
 }
 
 // answer returns the committed group for input, applying input through
@@ -157,11 +161,23 @@ type wireGuard struct {
 // When records were delivered first, the error states the last sequence
 // recorded, the last record's (transport.SequencedError). Resumed, the log
 // ends there, and the adapter's next input continues from it.
+//
+// An envelope the identity check refuses (adapterIdentity; ADR 0025, point 3)
+// also stops the run, with nothing recorded and no sequence spent.
 func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (committed journal.Committed, sent, ok bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.poisoned != nil {
 		return journal.Committed{}, false, false, g.poisoned
+	}
+	// Before the committed lookup, the operator inbox and the engine: an
+	// envelope the configured adapter did not send gets no committed reply,
+	// delivers no pending record and is never recorded, so the log holds only
+	// what the engine applied. The run stops (ADR 0025, point 3).
+	if g.identity != nil {
+		if refusal := g.identity.check(input); refusal != nil {
+			return journal.Committed{}, false, false, g.stopWith(refusal)
+		}
 	}
 	if committed, ok = recorder.Committed(input.ID); ok {
 		return committed, sentWith(recorder, committed, input.Sequence), true, nil

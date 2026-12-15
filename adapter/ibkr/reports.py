@@ -81,7 +81,13 @@ earlier run journalled can come back on a later day's order: a different
 client order ID under an order ID whose order ended (its last journalled
 status terminal, or its journalled fills its whole quantity) is a new
 order, and what was kept for the old one is dropped; under one whose order
-has not ended it raises UnreportableOrder.
+has not ended it raises UnreportableOrder. The sender never places under
+an order ID of this client that a journalled lifecycle report, a held
+report or a report here names (highest_order_id; each rise is passed to
+raise_floor, the sender's Connection.order_id_floor). A fill carries no
+order ID, so an order journalled by fills alone has none on record. Such a
+reuse can come from an order this adapter did not number, one in a run not
+read at start, or one journalled by fills alone.
 """
 import json
 import math
@@ -222,7 +228,7 @@ class OrderReportJournal:
     """
 
     def __init__(self, account_id, client_id, sink, now, commission_wait, held_path, owns_lock, ready,
-                 journalled=(), acknowledged=None, late_fills=None, quantity_scale=0):
+                 journalled=(), acknowledged=None, late_fills=None, quantity_scale=0, raise_floor=None):
         if (isinstance(commission_wait, bool) or not isinstance(commission_wait, (int, float))
                 or not math.isfinite(commission_wait) or commission_wait <= 0):
             raise ValueError("commission_wait must be a positive number of seconds, not {!r}".format(
@@ -268,6 +274,12 @@ class OrderReportJournal:
         # a held report waits for IBKR's replay of its executions no longer
         # than commission_wait from then.
         self._started = None
+        # The highest IBKR order ID journalled in a lifecycle report, held,
+        # reported or sent under this client ID; raise_floor, when given, is
+        # called with one above it on each rise (the sender's floor,
+        # Connection.order_id_floor).
+        self._highest = 0
+        self._raise_floor = raise_floor
         for record in journalled:
             self._seed(record)
         self._require_lock()
@@ -310,6 +322,7 @@ class OrderReportJournal:
         if record.event_type == LIFECYCLE_TYPE:
             key = _order_key(payload.get("order_id"))
             if key is not None:
+                self._note_order_id(*key)
                 try:
                     quantity = shares(payload.get("quantity"), payload.get("quantity_scale", 0))
                 except ValueError as err:
@@ -355,6 +368,8 @@ class OrderReportJournal:
                                         "against IBKR before starting (docs/manual/paper-trading.md)".format(
                                             self._held_path, n, "" if key is None else " (a second for its order)"))
             keys.add(key)
+            # A held terminal report may be its order's only durable record.
+            self._note_order_id(*key)
             record = Record(LIFECYCLE_TYPE, entry["record"]["schema_version"], entry["record"]["payload"])
             if self._status.get(key) != entry["status"]:
                 self._held[key] = (record, entry["status"], frozenset(entry["awaits"]))
@@ -464,6 +479,26 @@ class OrderReportJournal:
         """Remember the request an order was sent as, for a refusal IBKR reports before any openOrder."""
         self._take_order_id((record.client_id, record.broker_order_id), record.request.client_order_id)
         self._requests[(record.client_id, record.broker_order_id)] = record.request
+        self._note_order_id(record.client_id, record.broker_order_id)
+
+    def _note_order_id(self, client_id, order_id):
+        """Count an order ID of this client ID toward the sender's floor, passing each rise to raise_floor."""
+        if client_id == self.client_id and order_id > self._highest:
+            self._highest = order_id
+            if self._raise_floor is not None:
+                self._raise_floor(order_id + 1)
+
+    def highest_order_id(self):
+        """The highest IBKR order ID of this client ID named by a journalled lifecycle report, a held report, a report from IBKR or a send (0 for none).
+
+        A fill carries no order ID, so an order journalled by fills alone is not counted.
+
+        IBKR's API order IDs restart low, so the sender places above this
+        (Connection.order_id_floor) and an order ID an earlier run journalled
+        in a lifecycle report never reaches IBKR again
+        (docs/manual/paper-trading.md, "What can go wrong").
+        """
+        return self._highest
 
     def awaiting_commission(self):
         """Whether an execution of this adapter's orders awaits its commission, so its fill is not yet recorded."""
@@ -479,6 +514,11 @@ class OrderReportJournal:
             self._release_held()
             self.check_overdue()
             return
+        if isinstance(record, (OpenOrderRecord, OrderStatusReport, ExecutionReport)):
+            # IBKR's replay after a connect can name an order of this client
+            # that no run read at start journalled: its ID is in the floor
+            # before anything else is judged (docs/manual/paper-trading.md).
+            self._note_order_id(record.client_id, record.broker_order_id)
         self._release_held()
         self.check_overdue()
         if isinstance(record, OpenOrderRecord):

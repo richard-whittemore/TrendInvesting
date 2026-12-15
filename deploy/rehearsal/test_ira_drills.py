@@ -208,6 +208,8 @@ class ReconnectedReportsTest(unittest.TestCase):
         venue.cancel_reports([order], '2025-01-31T22:00:30Z', expected_refusal='which this run never released')
         sent = json.loads(venue.conn.sendall.call_args.args[0])
         self.assertEqual(sent['type'], 'execution.order.lifecycle')
+        # ADR 0025, point 3: a paper engine accepts only the adapter its configuration names.
+        self.assertEqual(sent['source'], 'ibkr')
         self.assertEqual(sent['payload']['status'], 'canceled')
         self.assertEqual(sent['payload']['client_order_id'], 'january-sell')
         self.assertEqual(venue.sequence, 18)

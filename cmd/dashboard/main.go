@@ -763,6 +763,11 @@ func view(history report.History, ledger report.CashLedger, costs report.CostLed
 	alerts = append(alerts, report.SellEndedAlerts(instance, entries, summary.StrategyID)...)
 	a := account{Summary: summary}
 	for _, al := range alerts {
+		// A superseded alert is no longer current, so it is not listed
+		// (docs/manual/alerts-and-dashboard.md, the sell-ended row).
+		if al.History {
+			continue
+		}
 		a.Alerts = append(a.Alerts, alertView{Kind: al.Kind, Severity: al.Severity, At: al.At, Title: al.Title, Body: al.Body})
 	}
 	return a, nil
