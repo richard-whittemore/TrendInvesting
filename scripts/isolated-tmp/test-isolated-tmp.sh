@@ -103,6 +103,87 @@ for sig in TERM HUP; do
   test "$status" -gt 128 || fail "a SIG$sig run exited $status, not a signal's status"
 done
 
+# make check fails when a suite under it fails (docs/development.md, "Local
+# checks"): run.sh around a make whose stand-in target runs a Python
+# unittest exits non-zero when that unittest fails, and when the run's own
+# TMPDIR is removed while a test is using it. A stand-in whose unittest
+# passes exits 0, so neither failure is the stand-in's own doing. The inner
+# make is cleared of the outer make's MAKEFLAGS, as above.
+standin="$work/standin"
+mkdir "$standin"
+cat >"$standin/test_standin.py" <<'EOF'
+import os
+import tempfile
+import time
+import unittest
+
+
+class Passes(unittest.TestCase):
+    def test_passes(self):
+        self.assertEqual(1, 1)
+
+
+class Fails(unittest.TestCase):
+    def test_fails(self):
+        self.assertEqual(1, 2)
+
+
+class UsesTemporaryFolder(unittest.TestCase):
+    # Fixes the temporary folder (as any test's first tempfile call does),
+    # reports it, waits for the go-ahead, then makes a file in it.
+    def test_makes_a_file(self):
+        folder = tempfile.gettempdir()
+        ready = os.environ["STANDIN_READY"]
+        with open(ready + ".part", "w") as out:
+            out.write(folder)
+        os.rename(ready + ".part", ready)
+        for _ in range(100):
+            if os.path.exists(os.environ["STANDIN_GO"]):
+                break
+            time.sleep(0.1)
+        else:
+            self.fail("no go-ahead")
+        with tempfile.NamedTemporaryFile():
+            pass
+EOF
+printf 'passes:\n\tpython3 -m unittest test_standin.Passes\nfails:\n\tpython3 -m unittest test_standin.Fails\n\ttouch reached\nuses-tmp:\n\tpython3 -m unittest test_standin.UsesTemporaryFolder\n' \
+  >"$standin/Makefile"
+standin_make() { env -u MAKEFLAGS -u MAKELEVEL "$run" make -C "$standin" "$@"; }
+
+standin_make passes >"$work/passes.out" 2>&1 \
+  || { cat "$work/passes.out" >&2; fail "run.sh failed a make whose unittest passed"; }
+
+if standin_make fails >"$work/fails.out" 2>&1; then
+  cat "$work/fails.out" >&2
+  fail "run.sh passed a make whose unittest failed"
+fi
+grep -q "FAILED" "$work/fails.out" || fail "the failing stand-in's unittest did not fail"
+test ! -e "$standin/reached" || fail "make went on past a failing unittest"
+
+# With its folder left in place the temporary-folder stand-in passes.
+touch "$work/go-kept"
+STANDIN_READY="$work/ready-kept" STANDIN_GO="$work/go-kept" standin_make uses-tmp >"$work/kept.out" 2>&1 \
+  || { cat "$work/kept.out" >&2; fail "run.sh failed a make whose unittest's folder was left in place"; }
+
+# Removed mid-run, it fails, and so does the run. Only the folder this run
+# reports is removed, and only while it has run.sh's /tmp/ti.XXXXXX shape.
+STANDIN_READY="$work/ready-gone" STANDIN_GO="$work/go-gone" standin_make uses-tmp >"$work/gone.out" 2>&1 &
+gone=$!
+wait_for "$work/ready-gone"
+gone_dir=$(cat "$work/ready-gone")
+case "$gone_dir" in
+  /tmp/ti.??????) ;;
+  *) touch "$work/go-gone"; wait "$gone" || true; fail "the run reported an unexpected TMPDIR $gone_dir" ;;
+esac
+rm -rf -- "$gone_dir"
+touch "$work/go-gone"
+set +e
+wait "$gone"
+status=$?
+set -e
+test "$status" -ne 0 || { cat "$work/gone.out" >&2; fail "run.sh passed a make whose TMPDIR was removed mid-run"; }
+grep -q "FileNotFoundError" "$work/gone.out" || { cat "$work/gone.out" >&2; fail "the removed-folder run did not fail on its missing folder"; }
+
 # With no command it refuses and makes no folder: a stand-in mktemp, first
 # on the PATH, records any call.
 mkdir "$work/bin"

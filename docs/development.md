@@ -213,6 +213,18 @@ from an earlier `make check` for a package whose tests read the temporary
 folder (`t.TempDir`, `os.TempDir`): those packages' tests run again every
 time.
 
+A failing suite fails `make check`: `make isolated-tmp-test` runs the wrapper
+around a stand-in `make` target whose Python unittest fails, and around one
+whose `TMPDIR` is removed while its test is using it, and requires a non-zero
+exit from both (the removed folder shows as `FileNotFoundError` in the log).
+Nothing in this repository removes another run's `/tmp/ti.XXXXXX`: `run.sh`
+removes only the folder it made, and every test or script that removes a
+temporary folder removes one it made itself (`mktemp -d`, `mkdtemp`,
+`TemporaryDirectory`, `t.TempDir`), never the temporary root or a sibling. A
+run's folder that vanishes mid-run was removed from outside the repository,
+for example by hand. Record `make check`'s own exit status, never that of a
+pipe it feeds: after `make check | tee log`, `$?` is `tee`'s.
+
 To run a Turtle backtest and verify the journal it writes, see `docs/running-a-backtest.md` (retired with Turtle, ADR 0029).
 
 Three separate journal checks answer different questions:
