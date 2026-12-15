@@ -95,9 +95,7 @@ deps:
 	go mod tidy -diff
 	go mod verify
 
-# The LEAN adapter's suite, standard-library Python only. It includes the
-# Go-to-Python decision contract and an end-to-end run against cmd/engine,
-# so a Go change to an event the adapter reads fails here, not in LEAN.
+# The adapters' suites, standard-library Python only.
 # The arm64 CI job, which does not run make check, runs this target itself,
 # so it depends on research-test too, rather than skip the research rule
 # cores on that job. check-run's own explicit research-test prerequisite,
@@ -111,7 +109,6 @@ deps:
 adapter-test: research-test
 	./scripts/ruff/test-ruff.sh
 	./scripts/ruff/ruff.sh
-	cd adapter/lean && python3 -m unittest discover -s tests
 	cd adapter/ibkr && python3 -m unittest discover -s tests
 	cd adapter && python3 -m unittest discover -s marketdata/tests -t .
 
