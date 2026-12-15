@@ -50,7 +50,7 @@ func parseAndRunWithBuild(ctx context.Context, args []string, out io.Writer, bui
 	configPath := flags.String("config", "", "path to the JSON strategy configuration this run decides under")
 	outPath := flags.String("out", "", "path to write the run's journal to when this process stops")
 	logPath := flags.String("log", "", "path to stream this process's durable log to, each input flushed before its decisions are returned (ADR 0027); must not exist")
-	resumePath := flags.String("resume", "", "path of a previous process's durable log to rebuild state from before listening; requires -log")
+	resumePath := flags.String("resume", "", "path of a previous process's durable log to rebuild state from before listening, after a crash; requires -log; refused for a run that was stopped cleanly")
 	approvalPath := flags.String("approval", "", "path of the owner's operator.run.approved file: required for a fresh run when the -log directory already holds an earlier run's durable log; never with -resume")
 	cashLedger := flags.String("cash-ledger", "", "path of the instance's Flex ledger of deposits and withdrawals (/var/lib/trend-investing/flex/<instance>/cash-movements.jsonl), whose records, the costs ledger's beside it (costs.jsonl) and the status the engine journals as inputs; never with -mode backtest")
 	operatorDir := flags.String("operator", "", "path of the operator inbox, where the operator tool records the owner's kill switch and rebalance clearances; never with -mode backtest")

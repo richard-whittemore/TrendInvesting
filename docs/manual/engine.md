@@ -103,6 +103,8 @@ has no configuration. In **dry-run**, which the demo uses, the engine marks ever
 7. **When stopped** (SIGTERM, which `systemctl stop` sends, and which a
    normal shutdown of the server sends too), it also writes a journal of the
    whole run (ADR 0017) and prints `wrote <journal>: N record(s) over ...`.
+   Last, it marks the end of its durable log as stopped, so that log is never
+   resumed ([restart](restart.md), "What the engine cannot tell").
 
 ### What dry-run simulates, and what it does not
 
@@ -282,9 +284,10 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | `this decision's deadline passed while it was still running ...; no further decisions will be made` | A decision took longer than `-decision-timeout` (5 seconds). The engine can no longer vouch for its state, so it decides nothing more. | Stop the engine and start a fresh run you approve ([restart](restart.md)). Open an issue: no decision should take that long. |
 | `the journal was not written; this run's decisions are not on disk` when it stops | The end-of-run journal could not be written (often a full disk). The durable log still holds every decision. | Free space. The journal is missing, so treat it as a crash: resume from the log ([restart](restart.md)). |
 | `the journal was written, but its name is not yet durable` when it stops | The end-of-run journal is installed and readable at `-out`, but flushing its folder to disk failed, so its name might not survive a power cut. The process exits with an error; starting again with the same `-out` is refused because the journal exists. | Keep the journal: check it reads (`journal-query`) and commit or copy it, which is what makes it durable. Find why the folder could not be flushed (its permissions, or the disk). The run is over and its journal is whole, so do not resume it: the next start is a fresh run you approve, with a new `-out` ([restart](restart.md)). |
+| `the journal was written, but the durable log ... may not be marked as stopped cleanly` when it stops | The run ended and its journal and log are whole; only the mark that says it was stopped, the last thing written, failed. The process exits with an error, and the log may read as a crashed run's. | Find why the disk failed. Do not resume it: the next start is a fresh run you approve ([restart](restart.md)). |
 | The engine's unit failed, and you were paged: a page from the server (title ending `failed`, naming `ti-engine@boost.service`) with the failed run's last journal line as the reason | systemd shows the unit failed and never restarts it. `ti-unit-failed@` paged you within a minute through PagerDuty and your own ntfy server, once for this failure (a restart that fails again before the engine is seen well is the same failure, with a reminder at most once an hour); the reporter's every firing pages it too if that page did not go, and resolves it once the engine is no longer failed. Orders already at IBKR are unaffected | Read the reason on the page and `journalctl -u ti-engine@boost`. A crash is resumed from its log; any other stop is a fresh run you approve ([restart](restart.md); `docs/runbooks/durable-log.md`, "Restarting an engine"). The page's server-side detail is in [alerts and dashboard](alerts-and-dashboard.md), "The reporter itself", the row `<host>: <unit> failed`, and [server](server.md), "A failed unit" |
 | The process crashes | Stays stopped; nothing restarts it. | Resume it from its log ([restart](restart.md)). |
-| The server reboots | A normal shutdown sends SIGTERM, so the engine stops cleanly and writes its journal; it is not started at boot. A power cut or hard reset is a crash instead: no journal is written. | After a normal reboot, a fresh run you approve. After a power cut (`systemctl status` shows it was killed, no journal), resume ([restart](restart.md)). |
+| The server reboots | A normal shutdown sends SIGTERM, so the engine stops cleanly, writes its journal and marks its log as stopped; it is not started at boot. A power cut or hard reset is a crash instead: no journal is written. | After a normal reboot, a fresh run you approve. After a power cut (`systemctl status` shows it was killed, no journal), resume ([restart](restart.md)). |
 | The configuration file is changed while it runs | Nothing changes for the running run: it decides under the configuration it recorded first. The next resume is refused (`the durable log was recorded by run ... not this run`, or `... opens with a different configuration input ...`). The data job refuses too (`the Boost configuration ... is not the one the engine's durable log ... holds`) when the instrument, `warm_up_start` or an indicator length changed. Note that `provision.sh` overwrites the configuration with the repository's. | Change a configuration only in the repository, as a new run: stop at the end of a session, provision, approve a fresh run ([restart](restart.md)). |
 | You recorded a kill switch, acknowledgement or clearance and nothing changed | The engine reads the inbox only before its next input from the adapter, so nothing is read while it is stopped or the adapter sends nothing. | Look for the record's `.delivered` marker in the engine's notes folder ([operator](operator.md), "What can go wrong"). To stop the program ordering now, stop the adapter and the engine and cancel anything at IBKR in IBKR's app, as "Your instructions while it runs" says; then settle any order the engine had released as [server](server.md) says. |
 
@@ -296,8 +299,9 @@ The reporter's own alerts about a silent engine are in
 `make demo-boost-dry-run` builds a stamped engine, plays the adapter with an
 invented SPY series (never market data), prints one line per session (the
 target, any order, "released (send false)" and the engine's "canceled
-(synthetic, never sent)" after it), then restarts a second engine from the
-first one's log and checks the two logs are identical byte for byte. Its
+(synthetic, never sent)" after it), then restarts a second engine from a
+copy of the first one's log without its "stopped" mark, as a crash would have
+left it, and checks the two runs' logs are identical byte for byte. Its
 simulated account starts holding 14 SPY bought on margin ($4,000 of net
 liquidation, 140% invested) and, since a dry-run sends nothing, nothing
 ever fills: the first session sells down to 98%, and every Boost exit after

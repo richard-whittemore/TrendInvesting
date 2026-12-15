@@ -42,7 +42,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   (`docs/development.md`, "Adding a strategy").
 - Every consequential input and output is an ordered, versioned event. Each
   engine streams its inputs to a hash-chained durable log before answering,
-  and a crash resumes from that log (ADR 0027). Projections are rebuilt
+  and a crash resumes from that log; a run that was stopped is never
+  resumed, only followed by a fresh run the owner approves (ADR 0027).
+  Projections are rebuilt
   from it; there is no database.
 - One **engine** per account decides; a separate **adapter** carries orders
   to IBKR and answers back; a **reporter** and a **dashboard** say what

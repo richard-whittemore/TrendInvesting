@@ -330,14 +330,14 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 			return err
 		}
 	}
+	var log *journal.LogWriter
 	if opts.logPath != "" {
 		logFile, err := createLogFile(opts.logPath)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = logFile.Close() }()
-		log, err := journal.CreateLog(durableLogSink(logFile), logHeader)
-		if err != nil {
+		if log, err = journal.CreateLog(durableLogSink(logFile), logHeader); err != nil {
 			return fmt.Errorf("engine: %w", err)
 		}
 		recorder = journal.NewDurableRecorder(reducer, log, durableRecordLimit)
@@ -548,6 +548,9 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// while a decision it does not know has finished is still writing to
 	// it.
 	guard.awaitIdle()
+	// A decision that had not reached the guard by now is refused, so what
+	// is journalled and marked below is everything the run records.
+	guard.close()
 	if failure := guard.failure(); failure != nil {
 		serveErr = errors.Join(serveErr, failure)
 	}
@@ -578,7 +581,17 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		header.SpanStart.UTC().Format(time.RFC3339), header.SpanEnd.UTC().Format(time.RFC3339)); err != nil {
 		return errors.Join(serveErr, fmt.Errorf("engine: report the run: %w", err))
 	}
-	return serveErr
+	// The last thing a clean stop does is mark its log, so the log is never
+	// resumed (ADR 0027, amended 2026-12-15). Only a run asked to stop, and
+	// ending with no error, is marked; one holding nothing past its
+	// configuration decided nothing and is restarted as a start cut short.
+	if serveErr != nil || ctx.Err() == nil || log == nil || len(entries) <= 1 {
+		return serveErr
+	}
+	if err := log.MarkStopped(); err != nil {
+		return fmt.Errorf("engine: the journal was written, but the durable log %s may not be marked as stopped cleanly, so it may read as a crashed run's; it is complete either way, and the next start is still a fresh run with -approval (ADR 0027, amended 2026-12-15): %w", opts.logPath, err)
+	}
+	return nil
 }
 
 // readConfiguration loads and validates the declared configuration, exactly

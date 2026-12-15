@@ -324,6 +324,22 @@ func (g *wireGuard) awaitIdle() {
 	g.wg.Wait()
 }
 
+// errRunEnded refuses a decision that reaches the guard after close.
+var errRunEnded = errors.New("engine: the run has ended, so this input is not applied")
+
+// close refuses every later call to answer, once the one in progress, if
+// any, has finished. Transport abandons a decision at shutdown without
+// waiting for it (awaitIdle), so one could otherwise reach the recorder
+// after the journal is composed, and after the durable log is marked as
+// stopped, which nothing may follow (ADR 0027, amended 2026-12-15).
+func (g *wireGuard) close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.poisoned == nil {
+		g.poisoned = errRunEnded
+	}
+}
+
 // failure is the cause the run stops with (stopWith), or nil. It takes
 // stopMu, not mu, so a reply written while a decision still holds mu is not
 // held up behind it.
