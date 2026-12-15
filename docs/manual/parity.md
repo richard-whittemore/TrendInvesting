@@ -422,8 +422,10 @@ exist are these.
   `TestCashBufferDecisionAndSells` and
   `TestCashBufferZeroAndHistoricalReplay` in `internal/targetweight`, and
   the default of 0.01, `TestDefaultCashBufferAppliesOnlyToAMomentumConfigurationWithoutOne`
-  in `internal/event`. No test reads `cash_buffer_fraction` out of the
-  shipped `trad-ira.config`; the shipped file relies on that default.
+  in `internal/event`. The shipped `trad-ira.config` sets 0.01 itself;
+  `TestTheD7FSizingCheckIsTheShippedTradIRAConfig` in `internal/parity`
+  reads its buffer fraction, increment and rounding slack and fails if the
+  parity sizing check below no longer matches them.
 - The per-order rounding slack: `TestFractionalScalingCashBelowRoundingSlack`,
   `TestRoundingSlackCoversFourPartialExecutions` and
   `TestRoundingSlackBasketCoversEverySplitUpToCap` in `internal/orderplan`,
@@ -471,18 +473,27 @@ the IRA has traded on paper since 2026-11-30 without it.
   `trad-ira.config`'s sizing (increment `"1"`, buffer fraction 0.01, slack
   $0.10), any other run only whole-share ones, or the command stops. A Go
   D7-F quantity that is not whole shares fails its check rather than being
-  rounded to the record's shares, and a held or working count too large to
-  convert to ticks fails `ira-export`. Whole-share records are
+  rounded to the record's shares, failing `ira-plan` once per order, and a
+  held or working count too large to convert to ticks fails `ira-export`,
+  naming the first such held name in order, then the first working one.
+  Whole-share records are
   compared as before. Tests: in `internal/parity`, the `TestAD7F...` tests,
-  `TestARunOfMixedSizingFailsTheExport`, `TestARunNamedD7FMustBeD7F`, and
-  two that carry what the template writes into Go:
+  `TestARunOfMixedSizingFailsTheExport`, `TestARunNamedD7FMustBeD7F`,
+  `TestTheD7FSizingCheckIsTheShippedTradIRAConfig`,
+  `TestAnOffUnitGoQuantityFailsThePlanOnce`,
+  `TestAnOverflowRefusalNamesTheSameHoldingEveryRun`, and three that carry
+  what the template writes into Go:
   `TestTheD7FScalePortsCasesAreWhatScaleBuysReturns` (one case per branch
-  of the fractional scaling, `testdata/d7f_scale_cases.json`) and
+  of the fractional scaling, `testdata/d7f_scale_cases.json`),
   `TestAPortWrittenD7FMonthWithNoBuyPasses`
-  (`testdata/d7f_no_buy_month.json`); in
-  `research/edge-search/test_parity_remaining.py`, the `test_d7f_...` and
-  `test_a_d7f_...` tests, `ScaleFractionalBuysPortTest` (which checks the
-  port writes those same fixtures) and
+  (`testdata/d7f_no_buy_month.json`) and
+  `TestAPortWrittenD7FMonthWithTradesPasses`
+  (`testdata/d7f_trading_month.json`: a buy, a holding on its band's edge,
+  a sell net of a working sell, a below-one-share skip, buys scaled below
+  1); in `research/edge-search/test_parity_remaining.py`, the
+  `test_d7f_...` and `test_a_d7f_...` tests, `ScaleFractionalBuysPortTest`
+  (which checks the port writes the scale cases), `IRATemplateTest` (which
+  checks the template writes the two month fixtures) and
   `test_unknown_or_out_of_bounds_sizing_is_refused_before_any_plan`.
 - **The runs.** Each pairs with a whole-share run on the same day (the
   2026-10-16 data-revision rule): IRA_PARITY with IRA_D7F_PARITY, the two

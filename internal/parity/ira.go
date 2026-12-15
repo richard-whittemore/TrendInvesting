@@ -578,8 +578,11 @@ func (r *iraRun) month(m *IRAMonth) {
 		return
 	}
 	c := r.checks[CheckIRAPlan]
-	compareOrders(c, m.Month+" sell", planned(c, m.Month+" sell", plan.Sells, m.unit()), m.Sells)
-	compareOrders(c, m.Month+" buy", planned(c, m.Month+" buy", plan.Buys, m.unit()), m.Buys)
+	// Each Go quantity is converted to shares, and failed if off the share
+	// unit, once here; the orders check reads these shares.
+	plannedSells, plannedBuys := planned(c, m.Month+" sell", plan.Sells, m.unit()), planned(c, m.Month+" buy", plan.Buys, m.unit())
+	compareOrders(c, m.Month+" sell", plannedSells, m.Sells)
+	compareOrders(c, m.Month+" buy", plannedBuys, m.Buys)
 	goSkips := map[string]IRASkip{}
 	for _, s := range plan.Skipped {
 		goSkips[s.InstrumentID+" "+s.Side] = recordSkip(s)
@@ -597,8 +600,8 @@ func (r *iraRun) month(m *IRAMonth) {
 	goBuys := map[string]int64{}
 	if m.Unfinished {
 		// Never scaled: the buys Go planned are what was never placed.
-		for _, b := range plan.Buys {
-			goBuys[b.InstrumentID] = wholeShares(c, m.Month+" unfinished buy "+b.InstrumentID, b.Quantity, m.unit())
+		for n, b := range plannedBuys {
+			goBuys[n] = b.Shares
 		}
 	} else {
 		goBuys = r.scale(m, plan)
@@ -613,8 +616,8 @@ func (r *iraRun) month(m *IRAMonth) {
 	}
 	placed := r.orders[m.Month]
 	goSells := map[string]int64{}
-	for _, o := range plan.Sells {
-		goSells[o.InstrumentID] = -wholeShares(c, m.Month+" sell "+o.InstrumentID, o.Quantity, m.unit())
+	for n, o := range plannedSells {
+		goSells[n] = -o.Shares
 	}
 	o := r.checks[CheckIRAOrders]
 	goBy := map[string]map[string]int64{PhaseSell: goSells, PhaseBuy: goBuys}
@@ -1103,11 +1106,12 @@ func iraInput(m *IRAMonth) (orderplan.IRAInput, error) {
 	}
 	sort.Strings(held)
 	// A D7-F share count is upcast to ticks with overflow checked (ADR 0026,
-	// amendment 2026-10-30).
+	// amendment 2026-10-30), held then working names in order, so the same
+	// record is refused with the same name (AGENTS.md rule 6).
 	limit := math.MaxInt64 / m.unit()
 	for _, q := range []map[string]int64{m.Held, m.Working} {
-		for s, n := range q {
-			if n > limit || n < -limit {
+		for _, s := range unionKeys(q, nil) {
+			if n := q[s]; n > limit || n < -limit {
 				return orderplan.IRAInput{}, fmt.Errorf("%s: %d shares overflow %d ticks a share", s, n, m.unit())
 			}
 		}

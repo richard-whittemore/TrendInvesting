@@ -1763,3 +1763,75 @@ func TestAPortWrittenD7FMonthWithTradesPasses(t *testing.T) {
 		}
 	}
 }
+
+// TestAnOffUnitGoQuantityFailsThePlanOnce: a Go quantity that is not whole
+// shares of ticks (ADR 0026, amendment 2026-11-29) fails ira-plan once per
+// order, whether a sell or an unfinished month's buy, however many checks
+// read that order's shares afterwards.
+func TestAnOffUnitGoQuantityFailsThePlanOnce(t *testing.T) {
+	sell, orders := d7fMonth()
+	// At increment 0.0001 Go plans 1899.6666 shares to sell, off the
+	// export's share unit; the record holds Go's order in whole shares, so
+	// the unit is ira-plan's only failure.
+	sell.FractionalIncrement = "0.0001"
+	sell.Held = map[string]int64{"AAA": 3800}
+	sell.Targets = map[string]float64{"AAA": 0.5701}
+	sell.Sells = []parity.IRAOrder{{Ticker: "AAA", Shares: 1899, Limit: 2.85}}
+	sell.Buys, sell.Skipped = nil, nil
+	buy := sell
+	buy.Held, buy.Sells = map[string]int64{}, nil
+	buy.Buys = []parity.IRAOrder{{Ticker: "AAA", Shares: 1900, Limit: 3.15}}
+	buy.Unfinished, buy.Kept, buy.Budget, buy.Scale = true, nil, 0, 0
+	for name, m := range map[string]parity.IRAMonth{"sell": sell, "unfinished buy": buy} {
+		r := parity.CompareIRA("I", []string{m.Month}, []parity.IRAMonth{m}, orders, iraSessions)
+		c := checkNamed(r, parity.CheckIRAPlan)
+		if c.Failures != 1 || !strings.Contains(c.First, "not whole shares") {
+			t.Errorf("%s: ira-plan %d failures of %d compared, first %q; want the off-unit order failed once", name, c.Failures, c.Compared, c.First)
+		}
+	}
+}
+
+// TestAnOverflowRefusalNamesTheSameHoldingEveryRun: with several share
+// counts too large for ticks, the export's refusal names the first held
+// name in order, then the first working one, so the same inputs record the
+// same failure (AGENTS.md rule 6; ADR 0026, amendment 2026-10-30).
+func TestAnOverflowRefusalNamesTheSameHoldingEveryRun(t *testing.T) {
+	limit := math.MaxInt64 / event.FractionalQuantityScale
+	for range 50 {
+		m, orders := d7fMonth()
+		for _, s := range []string{"MMM", "BBB", "ZZZ", "AAA", "QQQ"} {
+			m.Held[s] = limit + 1
+		}
+		m.Working["CCC"] = limit + 1
+		r := parity.CompareIRA("I", []string{"2020-05"}, []parity.IRAMonth{m}, orders, iraSessions)
+		if c := checkNamed(r, parity.CheckIRAExport); !strings.HasPrefix(c.First, "2020-05: AAA:") {
+			t.Fatalf("ira-export first %q; want the refusal of AAA, the first held name", c.First)
+		}
+	}
+}
+
+// TestTheD7FSizingCheckIsTheShippedTradIRAConfig: CheckIRASizing accepts a
+// D7F run sized exactly as deploy/etc/engines/trad-ira.config trades (its
+// increment, its cash buffer fraction, and its rounding slack, the default
+// when the config sets none; ADR 0026, owner decision 2026-10-31 and
+// "Per-execution rounding reserve"), so a change to the config fails here
+// until the check follows it.
+func TestTheD7FSizingCheckIsTheShippedTradIRAConfig(t *testing.T) {
+	raw, err := os.ReadFile("../../deploy/etc/engines/trad-ira.config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg event.TargetWeightConfigurationPayload
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	e := cfg.Execution
+	if e.ShareQuantity != event.ShareQuantityFractional || e.CashBufferFraction == nil {
+		t.Fatalf("trad-ira.config execution %+v: want D7-F with a cash buffer fraction", e)
+	}
+	m, _ := d7fMonth()
+	m.FractionalIncrement, m.CashBufferFraction, m.RoundingSlack = e.FractionalIncrement, *e.CashBufferFraction, e.RoundingSlack()
+	if err := parity.CheckIRASizing("IRA_D7F_PARITY", []parity.IRAMonth{m}); err != nil {
+		t.Fatalf("a run sized as trad-ira.config trades is refused: %v", err)
+	}
+}
