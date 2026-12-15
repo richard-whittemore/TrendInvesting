@@ -160,7 +160,12 @@ fresh-run approval.
   -add-shadow-logs`, which records only the logs missing, writes each to a
   temporary file linked into place when whole, adds its SHA-256 to
   `SHA256SUMS` and never rewrites one. Without it that test fails. The older logs stay and are reported,
-  not gated (below).
+  not gated (below). If that run stops after a log is linked into place
+  but before its SHA-256 is added, the new log is left unlisted: `make
+  check` reports it as not pinned, and a second `-add-shadow-logs` run
+  does not pin it, because the log already exists. That log was never
+  committed, so delete it (`git status` shows it as the one untracked
+  file in `cmd/engine/testdata/shadow-replay/`) and run the command again.
 - **A change that decides a committed log differently** under the same
   rules version declares it, as below, in
   `cmd/engine/testdata/shadow-replay/expected.json`, which the release, the
