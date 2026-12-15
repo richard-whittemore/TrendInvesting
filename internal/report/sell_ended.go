@@ -29,8 +29,14 @@ const KindSellEnded Kind = "sell-ended"
 // this one follows. A retired sell is paged here, urgent, though its
 // retirement notice is routine (ADR 0026, amendments of 2026-10-22, "an
 // order the adapter can never send is retired", and 2026-12-05, "a Momentum
-// sell that ends unfilled pages once"). entries are the log's committed records in recording
-// order. The caller supplies the deployment instance, never the journal's
+// sell that ends unfilled pages once"). An ended sell is current only until
+// the account's next decided month-end rebalance is recorded: the page says
+// "the next month-end decides afresh from IBKR's holdings"
+// (docs/manual/alerts-and-dashboard.md, the sell-ended row; ADR 0026, point
+// 5, amended 2026-10-22), so after it the sell is history, neither listed on
+// the dashboard nor paged again by a reporter that lost its state. A withheld
+// decision and a clearance supersede nothing: the shares may still be held.
+// entries are the log's committed records in recording order. The caller supplies the deployment instance, never the journal's
 // broker account ID; empty or invalid means unknown and omits unit commands
 // (ADR 0019, "Alerting"; docs/live-trading/lessons-2026-10.md L8).
 func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string) []Alert {
@@ -44,7 +50,7 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 	var out []Alert
 	for _, id := range log.order {
 		end, ok := log.ended[id]
-		if !ok {
+		if !ok || log.history[id] {
 			continue
 		}
 		o, _ := log.reports.Order(id)

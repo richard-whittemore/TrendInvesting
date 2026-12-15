@@ -498,3 +498,51 @@ func TestBuysRetiredForMixedReasonsAreNamedAsNeverSent(t *testing.T) {
 		t.Fatalf("pages = %+v, want the plain never-sent wording", got)
 	}
 }
+
+// momentumDecision records a momentum month-end decision with the given
+// outcome under id, as the engine journals it.
+func (r *logRun) momentumDecision(id string, m int, outcome string) {
+	p := iraDecision(m)
+	if outcome == event.TargetsOutcomeWithheld {
+		p.Outcome, p.Targets, p.WithheldReason, p.Detail = outcome, nil, event.WithheldRebalanceInProgress, "a rebalance is in progress"
+	}
+	r.add(journal.KindDecision, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, id, monthEnd(m), p)
+}
+
+// TestAnEndedSellIsCurrentOnlyUntilTheNextDecidedRebalance: the page and the
+// dashboard card for a sell that ended unsold say "the next month-end decides
+// afresh from IBKR's holdings" (docs/manual/alerts-and-dashboard.md, the
+// sell-ended row), so once a later month-end decision of the account is
+// recorded the ended sell is history: it is listed no more, and a reporter
+// that lost its state does not page it again. A withheld decision decides
+// nothing, so the ended sell stays current through it; its own rebalance's
+// decision, recorded before it, does not end it.
+func TestAnEndedSellIsCurrentOnlyUntilTheNextDecidedRebalance(t *testing.T) {
+	run := &logRun{t: t}
+	sell := iraSell("tw-sell-a")
+	run.momentumDecision(sell.Tag, 1, event.TargetsOutcomeDecided)
+	run.session(0)
+	run.release(0, sell)
+	run.sellCancel(day(1).Add(-2*time.Hour), sell, event.OrderLifecycleStatusCanceled)
+	if got := sellEnded(t, run); len(got) != 1 {
+		t.Fatalf("pages = %+v, want the ended sell", got)
+	}
+	run.momentumDecision("targets:withheld", 2, event.TargetsOutcomeWithheld)
+	if got := sellEnded(t, run); len(got) != 1 {
+		t.Fatalf("after a withheld decision pages = %+v, want the ended sell still current", got)
+	}
+	run.momentumDecision("targets:next", 3, event.TargetsOutcomeDecided)
+	if got := sellEnded(t, run); len(got) != 0 {
+		t.Fatalf("after the next decided rebalance pages = %+v, want none: the ended sell is history", got)
+	}
+
+	// The next rebalance's own ended sell is current, and only it.
+	next := iraSell("tw-sell-b")
+	next.Tag = "targets:next"
+	run.release(3, next)
+	run.sellRetire(day(4), next)
+	got := sellEnded(t, run)
+	if len(got) != 1 || got[0].Key != "sell-ended:tw-sell-b@"+next.AccountID {
+		t.Fatalf("pages = %+v, want only the next rebalance's ended sell", got)
+	}
+}

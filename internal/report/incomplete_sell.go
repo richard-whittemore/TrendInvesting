@@ -59,6 +59,15 @@ type sellLog struct {
 	// with shares unsold, by client order ID. A fill completing a sell, the
 	// owner's clearance and a dry-run's synthetic cancel are not recorded.
 	ended map[string]sellEnd
+	// history holds each ended sell that a later decided month-end
+	// rebalance of the account has superseded, by client order ID: the page
+	// says "the next month-end decides afresh from IBKR's holdings"
+	// (docs/manual/alerts-and-dashboard.md, the sell-ended row; ADR 0026,
+	// point 5, amended 2026-10-22, "once the rebalance's orders are all
+	// terminal the next decision decides afresh"), so from then on it is no
+	// longer current. A withheld decision decides nothing and supersedes
+	// none.
+	history map[string]bool
 	// retiredTags are the rebalances (released orders' Tag) with a sell
 	// retired as never sent: their buy phase is never started (ADR 0026,
 	// point 5, amended 2026-10-22).
@@ -92,7 +101,7 @@ type sellEnd struct {
 }
 
 func readSells(entries []journal.Entry) sellLog {
-	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
+	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, history: map[string]bool{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
 		buys: event.NewOrderReports(), buyReleased: map[string]bool{}, buysSent: map[string]bool{}, buysRetired: map[string]int{}, buysRetiredLate: map[string]int{}}
 	for _, entry := range entries {
 		e := entry.Envelope
@@ -154,6 +163,13 @@ func readSells(entries []journal.Entry) sellLog {
 				} else if o, err := log.reports.Retire(p); err == nil {
 					log.ended[p.ClientOrderID] = sellEnd{at: e}
 					log.retiredTags[o.Released.Tag] = true
+				}
+			}
+		case event.TargetsDecidedEventType:
+			var p event.TargetsDecidedPayload
+			if read(e, decidedVersions, &p) == nil && isMomentum(p.StrategyID) && p.Outcome == event.TargetsOutcomeDecided {
+				for id := range log.ended {
+					log.history[id] = true
 				}
 			}
 		case event.RebalanceClearedEventType:
