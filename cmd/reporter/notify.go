@@ -623,9 +623,11 @@ var journalKinds = map[report.Kind]bool{
 }
 
 // pushoverFullTextLine says where the alert's full text is: the reporter's
-// other channels, and the dashboard only for an alert it lists.
+// other channels, and the dashboard only for an alert it lists: a history
+// alert, superseded before its first delivery, it lists no more
+// (report.Alert.History).
 func pushoverFullTextLine(a report.Alert) string {
-	if journalKinds[a.Kind] {
+	if journalKinds[a.Kind] && !a.History {
 		return "Full text: the reporter's other channels and the dashboard"
 	}
 	return "Full text: the reporter's other channels"
