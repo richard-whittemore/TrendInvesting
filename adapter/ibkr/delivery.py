@@ -830,6 +830,29 @@ class Deliverer:
         self.record.begin(batch)
         self._queue_first(batch, entries)
 
+    def waiting(self):
+        """Names of the stream's deliveries waiting for the engine, read only: nothing is queued, read from IBKR
+        or logged (ADR 0025, amended 2026-12-14, clarification 2: market data waiting for the engine).
+
+        The run's last batch while it is being sent (QUEUING, parts left to
+        queue, or entries in the outbox), then each file of the run's folder
+        not yet in a batch, oldest session first. DeliveryRecordInvalid or
+        OSError when they cannot be read.
+        """
+        batches = self.record.load()
+        names = []
+        last = batches[-1] if batches else None
+        sending = any("envelope" in e for e in self._outbox.load())
+        if last is not None and last["state"] != DROPPED and (last["state"] == QUEUING or sending
+                                                              or _remaining(last)):
+            names.append("stream batch {} ({})".format(last["snapshot"], ",".join(f["name"] for f in last["files"])))
+        elif sending:
+            names.append("stream entries in the outbox")
+        delivered = {f["name"] for b in batches if b["run"] == self.run and b["state"] != DROPPED for f in b["files"]}
+        names += ["stream file " + n for _, n in sorted((_session_of(n), n) for n in os.listdir(self.folder)
+                                                        if STREAM_FILE.fullmatch(n) and n not in delivered)]
+        return names
+
     def _queue_first(self, batch, entries):
         """Put a batch's first part in the outbox and mark it QUEUED; its rest waits in the staged file."""
         first = entries[:max(CHUNK_ENTRIES, _head(entries))]

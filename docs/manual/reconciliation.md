@@ -39,7 +39,13 @@ just read (an order placed by hand that filled at once) has everything read
 again. After three
 disagreements in a row, or four account reads that never agree, the adapter
 stops (`ReconcileIncomplete`) and nothing is sent; start it again once
-nothing is being placed, filled or cancelled at IBKR. The engine compares them with its own book and decides one of four
+nothing is being placed, filled or cancelled at IBKR. An account read at a start or reconnect that IBKR answers without the positions or the cash
+is different when no order is due: the adapter keeps its link, sends
+nothing, and reads again after 1, 5 and 15 minutes, then every 30, and the
+reporter pages once after 60 minutes, or at once for a delivery waiting
+behind it (ADR 0019 and ADR 0025, amended 2026-12-14; [IBKR
+adapter](ibkr-adapter.md), "A reading of positions or cash that stays
+incomplete"). With an order due it is still three reads, then a stop. The engine compares them with its own book and decides one of four
 things:
 
 | Result | What it means | What happens |

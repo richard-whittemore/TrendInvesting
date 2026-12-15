@@ -195,11 +195,12 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
-from relay import (LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
+from incomplete_read import EPISODE_SUFFIX, WAIT_SLICE, IncompleteReadWait
+from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
-                   released_orders, run_logs)
-from reports import FILL_TYPE, LIFECYCLE_TYPE, OrderReportJournal
-from quantities import quantity_scale
+                   released_orders, released_quantity, run_logs)
+from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal
+from quantities import quantity_scale, shares
 from sender import NotReconciled, make_sender, release_to_request
 from engine_config import load_limits
 from limits import LimitCheck
@@ -207,7 +208,7 @@ from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH
 from book_basis import cash_change, fills_since, holdings_after, previous_close
 from book_basis import cents as _cents
 import flex
-from snapshot import (ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, CASH, NET, POSITIONS, RECONCILIATION_TYPE, Record,
+from snapshot import (ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, CASH, NET, OPEN_ORDERS, POSITIONS, RECONCILIATION_TYPE, Record,
                       account_snapshot_record, broker_snapshot_record, close_valuation, mark_record,
                       mark_unavailable_record, read_account, read_marks, reconciliation_record, resolve_contracts)
 
@@ -391,6 +392,15 @@ def gateway_clock_problem(text, connected_at, now=None, what="IB Gateway's conne
 
 class ReconcileIncomplete(Exception):
     """IBKR's account could not be read in full, so the link is not reconciled and nothing is sent."""
+
+
+class AccountReadIncomplete(ReconcileIncomplete):
+    """A reconcile's account read left positions or cash unread: reading is the read, broker the open orders before it."""
+
+    def __init__(self, message, reading, broker):
+        super().__init__(message)
+        self.reading = reading
+        self.broker = broker
 
 
 class ReconcileMismatch(Exception):
@@ -593,6 +603,13 @@ class AdapterLoop:
                  sleep=time.sleep, monotonic=time.monotonic, poll=1.0, new_id=_new_id, streams=None, cash_ledger=None,
                  maintenance=None, stop_event=None, *, engine_config):
         self.config = config
+        # The wait behind an incomplete read and its episode record, which the
+        # reporter pages from (incomplete_read; ADR 0019, "Alerting").
+        self._incomplete = IncompleteReadWait(pending_path + EPISODE_SUFFIX, now, monotonic)
+        # Incomplete account reads in a row while an order is due (ADR 0025, amended 2026-10-18 and 2026-12-14).
+        self._incomplete_due_reads = 0
+        # IBKR's open orders from the last reconcile completed on any link, None before one (_order_due).
+        self._last_broker = None
         self._engine_config = engine_config
         self._maintenance = maintenance
         self._stop_event = stop_event
@@ -749,6 +766,10 @@ class AdapterLoop:
         # reconciled, as step() does, before any input is settled
         # (Connection.drop; ADR 0025 point 5).
         while not self.ready():
+            if self._incomplete.waiting():
+                # No order is due: the wait goes on in step, the link kept and nothing sent (ADR 0025,
+                # amended 2026-12-14).
+                break
             self.conn.maintain()
             if self.conn.connected and self.conn.needs_reconciliation:
                 self.reconcile()
@@ -882,11 +903,205 @@ class AdapterLoop:
         self._reconciliation_unread = 0
 
     def reconcile(self):
-        """Reconcile the link, deferring incomplete reads through the nightly restart window."""
+        """Reconcile the link, deferring incomplete reads through the nightly restart window.
+
+        An account read missing positions or cash outside that window is
+        judged by _account_read_incomplete; while its back-off runs, nothing
+        is read: IBKR's callbacks are taken and the loop sleeps at most
+        WAIT_SLICE (ADR 0025, amended 2026-12-14).
+        """
+        if self._wait_behind_incomplete_read():
+            return
         try:
-            self._reconcile_link()
-        except (ReconcileIncomplete, BrokerOrdersIncomplete) as err:
-            self._wait_for_nightly_reconcile(err)
+            try:
+                self._reconcile_link()
+            except AccountReadIncomplete as err:
+                if self.conn.in_nightly_restart():
+                    self._wait_for_nightly_reconcile(err)
+                    return
+                self._account_read_incomplete(str(err), err.reading, err.broker)
+                return
+            except (ReconcileIncomplete, BrokerOrdersIncomplete) as err:
+                self._wait_for_nightly_reconcile(err)
+                return
+        except (ReconcileIncomplete, ReconcileMismatch, BrokerOrdersIncomplete):
+            # Every stop for a person ends the episode, so a later start never
+            # resumes one that has paged (ADR 0025, amended 2026-12-14,
+            # clarification 4).
+            self._incomplete.stopped()
+            raise
+        if self.ready():
+            self._incomplete_due_reads = 0
+            if not self._reconciliation_due:
+                self._incomplete.complete()
+
+    def _wait_behind_incomplete_read(self):
+        """While an incomplete read's back-off runs: take IBKR's callbacks, sleep a slice, and say so (True)."""
+        if not self._incomplete.waiting():
+            return False
+        self._pump_all()
+        self._incomplete.tick(self._waiting_deliveries())
+        self._sleep(min(WAIT_SLICE, self._incomplete.remaining()) or WAIT_SLICE)
+        return True
+
+    def _order_due(self, reading, broker):
+        """Why an order is due now ("" when none is), judged afresh at every read (ADR 0019 and ADR 0025,
+        amended 2026-12-14, clarification 1).
+
+        An order is due when an input awaits the engine's reply (its reply
+        may release an order), an order is being handed over or allowed to be
+        sent again, IBKR shows a working or pending order in the account
+        read or the last open-order list, or an order the adapter sent is not
+        known to have ended (_sent_unaccounted). Anything that cannot be read counts
+        as an order due. Positions or cash missing do not by themselves make
+        an order due.
+        """
+        try:
+            if self.pending.load() is not None:
+                return "an input awaits the engine's reply, which may release an order"
+        except Exception as err:  # unreadable counts as due (fail closed)
+            return "the input awaiting its reply could not be read ({})".format(type(err).__name__)
+        try:
+            marks = self.pending.handovers()
+        except Exception as err:  # unreadable counts as due (fail closed)
+            return "the hand-over record could not be read ({})".format(type(err).__name__)
+        for cid, mark in sorted(marks.items()):
+            if mark == HANDING_OVER:
+                return "order {} is being handed over and not yet acknowledged".format(cid)
+            if mark.startswith(RESEND):
+                return "order {} is allowed to be sent again".format(cid)
+        if reading is None or OPEN_ORDERS in reading.unread:
+            return "IBKR's open orders in the account read were not read"
+        if reading.open_orders:
+            return "IBKR shows {} working or pending order(s) in the account read".format(len(reading.open_orders))
+        if broker is None:
+            return "no open-order list of IBKR's has been completed"
+        if broker.open_orders:
+            return "IBKR's last open-order list shows {} working or pending order(s)".format(len(broker.open_orders))
+        try:
+            unaccounted = self._sent_unaccounted(marks, broker)
+        except Exception as err:  # unreadable counts as due (fail closed)
+            return "the adapter's sent orders and their reports could not be read ({})".format(type(err).__name__)
+        if unaccounted:
+            return "order(s) {} were sent and no terminal report of theirs is recorded nor does IBKR show them ended".format(
+                ", ".join(unaccounted))
+        return ""
+
+    def _sent_unaccounted(self, marks, broker):
+        """The orders the adapter sent whose end it cannot tell, sorted (ADR 0025 and ADR 0019, amended 2026-12-14,
+        clarification 1: an order sent "that is not yet acknowledged or terminal" is due, and anything the adapter
+        cannot tell counts as due).
+
+        Sent: each order the run chain's durable logs released to be sent
+        (relay.run_logs; the hand-over record is cleared with its input, so
+        the logs are the lasting record), and each the hand-over record
+        marks SENT or AT_BROKER, less those the adapter's own records settle
+        as never sent or ended (PendingInput.settled_orders: an order a
+        person settled with relay.py resolve or retire among them).
+        Accounted for only when it is known to have ended: a terminal
+        lifecycle report (reports.TERMINAL) or fills of its whole quantity
+        recorded where the report journal is seeded from (_journalled: the
+        chain's logs, the run-ended settlements, the input awaiting its
+        reply and the outbox), or an execution under this client in IBKR's
+        settled lists whose cumulative quantity is the order's whole
+        quantity. An acknowledgement alone does not account for an order:
+        acknowledged and no longer shown by IBKR, its end cannot be told.
+        The order's whole quantity is the one its committed releases in the
+        chain's logs name, each read by relay.released_quantity (the reading
+        relay._open_orders also uses). Two releases of one order that name
+        different quantities leave it unknown, so the order is never taken as
+        filled and stays due (fail closed: anything the adapter cannot tell
+        counts as due, ADR 0025 clarification 1; docs/manual/ibkr-adapter.md,
+        "What can go wrong"); relay._open_orders judges each release alone
+        and has no such rule. With no release there, or one whose quantity
+        cannot be read, fills cannot show it ended. A terminal report
+        the journal holds for its executions' commissions is not yet a
+        record, so it does not count. Reads raise; the caller counts that
+        as an order due (fail closed).
+        """
+        settled = self.pending.settled_orders()
+        logs = run_logs(self._engine_log_path, self._session(), settled=settled)
+        sent = {cid for cid, mark in marks.items() if mark in (SENT, AT_BROKER)}
+        for path in logs:
+            sent |= released_client_order_ids(path)
+        sent -= settled.ended
+        chain = [(run_identity(path), read_engine_log(path)) for path in logs]
+        quantity = {}
+        for _, log in chain:
+            for release in log.released:
+                payload = release.payload
+                if isinstance(payload, dict) and payload.get("send") is True:
+                    cid = payload.get("client_order_id")
+                    whole = released_quantity(payload)
+                    # Two releases of one order that disagree: never filled (fail closed).
+                    quantity[cid] = whole if quantity.get(cid, whole) == whole else None
+        ended, fills = set(), {}
+        for record in self._journalled(chain):
+            payload = record.payload
+            cid = payload.get("client_order_id")
+            if record.event_type == LIFECYCLE_TYPE:
+                if payload.get("status") in TERMINAL:
+                    ended.add(cid)
+            elif record.event_type == FILL_TYPE:
+                fills[payload.get("fill_id")] = (cid, shares(payload.get("quantity"), payload.get("quantity_scale", 0)))
+        filled = {}
+        for cid, amount in fills.values():
+            filled[cid] = filled.get(cid, 0) + amount
+        ended |= {cid for cid, amount in filled.items() if quantity.get(cid) is not None and amount >= quantity[cid]}
+        ended |= {r.client_order_id for r in broker.executions
+                  if r.client_id == self.config.client_id and quantity.get(r.client_order_id) is not None
+                  and r.cum_qty >= quantity[r.client_order_id]}
+        return sorted(sent - ended)
+
+    def _waiting_deliveries(self):
+        """The deliveries waiting behind the read (a waiting delivery; not an order due; ADR 0025, amended
+        2026-12-14, clarifications 2 and 3), read only: nothing is queued or read from IBKR.
+
+        The stream's batches and files are named by the Deliverer. An
+        adapter input in the outbox is named by its ID only while it is held:
+        with the link ready (a reconciliation owed), it is sent at once.
+        Anything unreadable is named as waiting (fail toward a page).
+        """
+        names = []
+        if self.delivery is not None:
+            try:
+                names += self.delivery.waiting()
+            except Exception as err:  # unreadable: page (fail toward a page)
+                names.append("the stream delivery (unreadable: {})".format(type(err).__name__))
+        try:
+            entries = self.outbox.load()
+        except Exception:  # an unreadable outbox is a delivery waiting: page (fail toward a page)
+            return names + ["the outbox (unreadable)"]
+        held = not self.ready()
+        names += [e["id"] for e in entries if (held and "envelope" not in e) or (self.delivery is None and "envelope" in e)]
+        return names
+
+    def _account_read_incomplete(self, reason, reading, broker):
+        """After a start-up or reconnect read left positions or cash unread: wait, or three tries and stop.
+
+        Either way the episode record is written for the reporter. With an
+        order due the 2026-10-18 rule applies: SNAPSHOT_ATTEMPTS reads in a
+        row, then ReconcileIncomplete for a person, the record cleared (the
+        exit pages). With none, the link is kept, nothing is sent, and the
+        read waits its back-off (incomplete_read; ADR 0019 and ADR 0025,
+        amended 2026-12-14).
+        """
+        due = self._order_due(reading, broker)
+        if due:
+            self._incomplete_due_reads += 1
+            self._incomplete.record(reason, self._waiting_deliveries(), due)
+            log.info("ibkr incomplete read with an order due (attempt %d of %d): %s; %s",
+                     self._incomplete_due_reads, SNAPSHOT_ATTEMPTS, due, reason)
+            if self._incomplete_due_reads >= SNAPSHOT_ATTEMPTS:
+                self._incomplete.stopped()
+                raise ReconcileIncomplete(
+                    "{}; an order is due ({}), so the read was tried {} times in a row and the adapter stops for a "
+                    "person (ADR 0025, amended 2026-10-18 and 2026-12-14). Check IB Gateway's link and the "
+                    "account, then start the adapter again (docs/manual/ibkr-adapter.md)".format(
+                        reason, due, SNAPSHOT_ATTEMPTS)) from None
+            return
+        self._incomplete_due_reads = 0
+        self._incomplete.incomplete(reason, self._waiting_deliveries())
 
     def _reconcile_link(self):
         """Read IBKR's account in full, match its open orders and executions to the journal, then mark the link reconciled.
@@ -1001,6 +1216,11 @@ class AdapterLoop:
                 # must not complete a later read).
                 self._unended(reading)
             self._link_unchanged(changes)
+            if reading.unread & {POSITIONS, CASH}:
+                raise AccountReadIncomplete("IBKR's account could not be read in full ({} unread; the account values "
+                                            "{}); nothing is sent until a read is complete (ADR 0019: an unavailable "
+                                            "balance is not zero)".format(", ".join(sorted(reading.unread)),
+                                                                          reading.summary), reading, broker)
             if reading.unread:
                 raise ReconcileIncomplete("IBKR's account could not be read in full ({} unread; the account values "
                                           "{}); nothing is sent until a read is complete (ADR 0019: an unavailable "
@@ -1036,6 +1256,7 @@ class AdapterLoop:
                 "client, or one no run of this engine released) and reconcile the account before starting again "
                 "(docs/manual/paper-trading.md)".format(len(unexplained), "; ".join(unexplained)))
         self.conn.mark_reconciled()
+        self._last_broker = broker
         # The relay's reads for an order due still cut off stay counted: the
         # order due is unread until one of them completes (_order_due_read).
         self._reconcile_cutoffs = self._order_due_cutoffs
@@ -1068,11 +1289,17 @@ class AdapterLoop:
 
     def _send_reconciliation(self):
         """Record an owed reconciliation, deferring incomplete reads through the nightly restart window."""
-        try:
-            return self._read_reconciliation()
-        except ReconcileIncomplete as err:
-            self._wait_for_nightly_reconcile(err)
+        if self._wait_behind_incomplete_read():
             return False
+        try:
+            try:
+                return self._read_reconciliation()
+            except ReconcileIncomplete as err:
+                self._wait_for_nightly_reconcile(err)
+                return False
+        except ReconcileIncomplete:
+            self._incomplete.stopped()  # a stop for a person ends the episode (clarification 4)
+            raise
 
     def _read_reconciliation(self):
         """Record the reconciliation a reconcile owes the engine, from a fresh read with nothing awaiting its commission.
@@ -1103,6 +1330,13 @@ class AdapterLoop:
             log.info("ibkr reconciliation read again next step: an order report or execution arrived during its "
                      "read")
             return False
+        if unread and not self.conn.in_nightly_restart():
+            # Judged as the reconcile's read is: wait with no order due, else
+            # three tries and stop (ADR 0019 and ADR 0025, amended 2026-12-14).
+            self._account_read_incomplete(
+                "the reconciliation owed after the start or reconnect could not be read ({} could not be read; the "
+                "account values {})".format(", ".join(unread), reading.summary), reading, self._last_broker)
+            return False
         if unread:
             # Read again at most SNAPSHOT_ATTEMPTS times in a row
             # (snapshot.read_account): a component IBKR never gives
@@ -1129,6 +1363,8 @@ class AdapterLoop:
         self.submit(record.event_type, record.schema_version, record.payload, record.payload["as_of"],
                     input_id=input_id)
         self._reconciliation_due = False
+        self._incomplete_due_reads = 0
+        self._incomplete.complete()
         log.info("ibkr reconciliation recorded for the engine id=%s as_of=%s", input_id, record.payload["as_of"])
         return True
 

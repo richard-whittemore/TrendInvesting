@@ -51,6 +51,7 @@ from test_connection import Clock, config
 from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, session_envelopes, write_stream
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
 from delivery import nyse_calendar
+from incomplete_read import read_episode
 import loop as loop_module
 from loop import UNCHECKED, AdapterLoop, ReconcileIncomplete
 from relay import RELEASED
@@ -539,12 +540,9 @@ class PostCloseTests(unittest.TestCase):
         self.withheld(self.deliver, "'CAD'", "USD")
 
     # -- the start and reconnect reconciliation stops for a person ----------
-    def test_a_reconciliation_whose_cash_is_never_read_stops_for_a_person(self):
+    def cash_lost_after_the_reconnect(self):
         # The reconnect's own read is complete, so the link is reconciled;
-        # every later read leaves IBKR's total cash unread. The
-        # reconciliation owed is read again at most SNAPSHOT_ATTEMPTS times,
-        # as the batch's reading is, then the adapter stops for a person
-        # instead of holding the stream behind it in silence.
+        # every later read leaves IBKR's total cash unread.
         class CashLostAfterTheReconnect(FakeTWS):
             armed = False
 
@@ -563,10 +561,28 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual(len(self.sent(RECONCILIATION)), 1, "setup: the engine holds a book")
         fake.armed = True
         fake.drop()
-        with self.assertRaises(ReconcileIncomplete) as caught:
-            for _ in range(40):
-                loop.step()
-        self.assertIn("3 attempts", str(caught.exception))
+        return loop
+
+    def test_a_reconciliation_whose_cash_is_never_read_waits_when_no_order_is_due(self):
+        # ADR 0019 and ADR 0025, amended 2026-12-14: with no order due the
+        # reconciliation owed waits and is read again; nothing is sent and
+        # the episode record names what is unread, for the reporter's page.
+        loop = self.cash_lost_after_the_reconnect()
+        for _ in range(40):
+            loop.step()
+        record = read_episode(self.pending + ".incomplete-read")
+        self.assertIn("total-cash", record["reason"])
+        self.assertEqual(record["order_due"], "")
+        self.assertEqual(len(self.sent(RECONCILIATION)), 1)
+
+    def test_a_reconciliation_whose_cash_is_never_read_with_an_order_due_stops_for_a_person(self):
+        # With an order due the 2026-10-18 rule holds: three tries, then a stop.
+        loop = self.cash_lost_after_the_reconnect()
+        with mock.patch.object(loop, "_order_due", return_value="an input awaits the engine's reply"):
+            with self.assertRaises(ReconcileIncomplete) as caught:
+                for _ in range(40):
+                    loop.step()
+        self.assertIn("order is due", str(caught.exception))
         self.assertIn("total-cash", str(caught.exception))
         self.assertEqual(len(self.sent(RECONCILIATION)), 1)
 

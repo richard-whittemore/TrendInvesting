@@ -213,6 +213,9 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)` | Class: capital-safety |
 | `<account>: state at reporter start: <state>` | Class: capital-safety |
 | `<host>: <unit> failed` | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session |
+| `<account>: waiting for a complete IBKR reading since <time>` | Class: capital-safety |
+| `<account>: delivery <name> waits for a complete IBKR reading`, or `<account>: <n> deliveries wait for a complete IBKR reading` | Class: capital-safety |
+| `<account>: the reporter cannot read the adapter's incomplete-read record` | Class: operational |
 | `<host>: <unit> still failing` | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session |
 
 ## What they read
@@ -261,6 +264,16 @@ account.
   ledger (`-cash-ledger`, below; [reconciliation](reconciliation.md),
   "Deposits and withdrawals, read from IBKR"), not from the engine's log, so
   a transfer is counted once however it is also recorded.
+- The reporter (not the dashboard) also reads the account adapter's
+  incomplete-read record (`-incomplete-read`, below): the adapter writes it
+  while a start-up or reconnect read stays without positions or cash, and
+  the reporter pages from it once after 60 minutes, and at once for each
+  delivery waiting behind the read, each once per episode, keeping what it
+  has paged in its own state file. No record is no episode. A record that is
+  there but cannot be read is said once ([IBKR adapter](ibkr-adapter.md),
+  "What can go wrong"; ADR 0025, amended 2026-12-14). The adapter's folder
+  belongs to `ti-trader`, the reporter's user, and the reporter unit's
+  `ProtectSystem=strict` keeps it read-only, so no access was added for it.
 
 ## What triggers an alert
 
@@ -939,7 +952,7 @@ the editor and save:
 ```
 [Service]
 ExecStart=
-ExecStart=/opt/trend-investing/bin/ti-reporter -run-env /var/lib/trend-investing/engines/%i/run.env -journal ${TI_STATE_DIR}/${TI_RUN}.log -state ${TI_REPORTS_DIR}/%i.reporter.json -secrets-file %d/secrets -channel ntfy,pushover -summary -account %i -clock-check /usr/local/libexec/trend-investing/clock-check.sh -clock-state ${TI_REPORTS_DIR}/host-clock.json -gateway-owner boost -gateway-adapters ti-adapter-boost.service -gateway-instance-env /etc/trend-investing/gateway-%i.env -gateway-state ${TI_REPORTS_DIR}/host-gateway.json -cash-ledger /var/lib/trend-investing/flex/%i/cash-movements.jsonl -units ti-engine@boost.service,ti-engine@trad-ira.service,ti-engine@roth-ira.service,ti-adapter-boost.service,ti-adapter@trad-ira.service,ti-adapter@roth-ira.service,ti-gateway.service,ti-gateway@trad-ira.service -resolve-units ti-data.service,ti-data@trad-ira.service,ti-data@roth-ira.service,ti-flex@boost.service,ti-flex@trad-ira.service,ti-flex@roth-ira.service,ti-memory.service,ti-gateway-guard.service -self-unit ti-reporter@%i.service
+ExecStart=/opt/trend-investing/bin/ti-reporter -run-env /var/lib/trend-investing/engines/%i/run.env -journal ${TI_STATE_DIR}/${TI_RUN}.log -state ${TI_REPORTS_DIR}/%i.reporter.json -secrets-file %d/secrets -channel ntfy,pushover -summary -account %i -clock-check /usr/local/libexec/trend-investing/clock-check.sh -clock-state ${TI_REPORTS_DIR}/host-clock.json -gateway-owner boost -gateway-adapters ti-adapter-boost.service -gateway-instance-env /etc/trend-investing/gateway-%i.env -gateway-state ${TI_REPORTS_DIR}/host-gateway.json -cash-ledger /var/lib/trend-investing/flex/%i/cash-movements.jsonl -incomplete-read /var/lib/trend-investing/adapters/%i/pending.json.incomplete-read -units ti-engine@boost.service,ti-engine@trad-ira.service,ti-engine@roth-ira.service,ti-adapter-boost.service,ti-adapter@trad-ira.service,ti-adapter@roth-ira.service,ti-gateway.service,ti-gateway@trad-ira.service -resolve-units ti-data.service,ti-data@trad-ira.service,ti-data@roth-ira.service,ti-flex@boost.service,ti-flex@trad-ira.service,ti-flex@roth-ira.service,ti-memory.service,ti-gateway-guard.service -self-unit ti-reporter@%i.service
 ```
 
 then run `sudo systemctl edit --drop-in=no-github-issues.conf ti-unit-failed@.service`
@@ -1387,7 +1400,10 @@ the same file the reader writes; without it, or until the reader has written
 it, the summary says the comparison assumes no transfer. It is accepted only
 from the account's own folder, `flex/<instance>`, where `<instance>` is the
 name of the engine folder the `-journal` is in; any other is not read, and
-the summary says "ledger not accepted: it belongs to <x>, not <y>").
+the summary says "ledger not accepted: it belongs to <x>, not <y>");
+`-incomplete-read` (the account adapter's incomplete-read record,
+`/var/lib/trend-investing/adapters/<instance>/pending.json.incomplete-read`,
+read only; "What they read", above).
 
 If it exits with an error, read it: it names the channel that failed or the
 file it refused. Nothing is lost; the next run tries again.
@@ -2125,6 +2141,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<host>: IB Gateway is logged out` (the server's name) | Class: operational. urgent, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible | [server](server.md), "The Gateway is logged out" |
 | `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible. Names the accounts whose adapters show unresolved loss | Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then `sudo systemctl restart ti-gateway`, approve any phone prompt and start the affected adapters (server.md, “Gateway healer”) |
 | `<host>: <unit> failed` (the server's name and the failed unit's, such as `ti-adapter-boost.service`) | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent | this chapter, below, and [server](server.md), "A failed unit"; the engine's and adapter's chapters have a row for their own unit |
+| `<account>: waiting for a complete IBKR reading since <time>`, `<account>: delivery <name> waits for a complete IBKR reading` (or `<n> deliveries wait`) and `<account>: the reporter cannot read the adapter's incomplete-read record` | Class: capital-safety for the first two, operational for the third. urgent, once per episode (the waiting deliveries in one page, again only when another starts waiting) | [IBKR adapter](ibkr-adapter.md), "What can go wrong" |
 | `<account>: daily summary <date>` | routine | this chapter, "What the summary shows, and its limits" |
 
 **Why an order was refused.** The reason in `order refused (<reason>)`:
