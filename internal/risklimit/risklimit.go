@@ -21,12 +21,14 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 )
 
-// The gate's states (ADR 0019, amended 2026-09-24; ADR 0026, point 4).
+// The gate's states (ADR 0019, amended 2026-09-24; ADR 0026, point 4), the
+// engine-state names of internal/event under shorter names, so a gate state
+// and a journalled engine state can never spell the same state differently.
 // Leaving Degraded or Halted is never automatic.
 const (
-	StateNormal   = "normal"
-	StateDegraded = "degraded"
-	StateHalted   = "halted"
+	StateNormal   = event.EngineStateNormal
+	StateDegraded = event.EngineStateDegraded
+	StateHalted   = event.EngineStateHalted
 )
 
 // Order is one planned order with the ID of the envelope that carried it and

@@ -12,7 +12,7 @@ import (
 
 // Engine states a summary reports.
 const (
-	StateNormal   = "normal"
+	StateNormal   = event.EngineStateNormal
 	StateDegraded = event.EngineStateDegraded
 	StateHalted   = event.EngineStateHalted
 )
