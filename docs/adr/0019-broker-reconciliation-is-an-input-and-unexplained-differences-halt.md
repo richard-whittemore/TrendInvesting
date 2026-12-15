@@ -1798,11 +1798,12 @@ explain the ratified text above; they do not change it.
 **Status: accepted by the owner on 2026-12-15; not built yet.** Nothing
 changes until it is built and installed.
 
-To condition 4 of the amendment of 2026-10-27 ("Flex"): "The reading is
-before the next session's open". The same-dated amendment of
+To condition 4 of the amendment of 2026-10-27 ("Flex"), "The reading is
+before the next session's open", and to the amendment of 2026-10-18, where it
+says the reading is taken "before the next open". The same-dated amendment of
 [ADR 0026](0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md)
 decides that, for every account, a reading taken after that open still
 stands for the close when all five conditions it lists hold. The rule is
-stated there once, and that text governs. It supersedes condition 4 above
+stated there once, and that text governs. It supersedes those two statements
 for that case only; every other condition of this ADR stays, and the
 earlier text is not edited.

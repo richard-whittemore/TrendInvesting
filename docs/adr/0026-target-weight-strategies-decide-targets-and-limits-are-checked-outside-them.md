@@ -2248,6 +2248,13 @@ every holding, and the decision does not say whether one missing price among
 them fails the whole reading. This must be settled before the rule is built
 for the IRAs.
 
+**Not decided: how old IBKR's last price may be (condition 5).** The adapter
+takes any positive last price and does not check when it was traded. For an
+instrument that has not traded since the open, or is halted, it can be the
+previous session's price, which says nothing about a move since the close.
+This applies to every account, Boost's included, and must be settled before
+the rule is built.
+
 **What this supersedes.** Only the "before the next session's open"
 condition, and only for a reading that meets all five conditions above. A
 reading that fails any of them is stamped at its read time and withholds the
