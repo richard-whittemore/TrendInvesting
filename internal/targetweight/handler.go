@@ -983,14 +983,14 @@ func (h *Handler) applyApproval(in event.Envelope) error {
 // decodeApproval reads the owner's approval, refusing one that does not
 // come once, straight after the configuration, or that is for another
 // configuration or account, before either strategy reads its state in
-// force. Versions 2 to 7 are read (ADR 0015), by
-// event.DecodeRecordedOperatorRunApproved; version 1 could not state an
-// incident's cash scope.
+// force. The versions read are event.OperatorRunApprovedVersions (ADR
+// 0015), by event.DecodeRecordedOperatorRunApproved; version 1 could not
+// state an incident's cash scope.
 func (h *Handler) decodeApproval(in event.Envelope) (event.OperatorRunApprovedPayload, error) {
 	if h.approved || h.prelude {
 		return event.OperatorRunApprovedPayload{}, errors.New("targetweight: an approval comes once, straight after the configuration and before any other input")
 	}
-	versions := []uint32{2, 3, 4, 5, 6, event.OperatorRunApprovedSchemaVersion}
+	versions := event.OperatorRunApprovedVersions()
 	if !slices.Contains(versions, in.SchemaVersion) {
 		return event.OperatorRunApprovedPayload{}, fmt.Errorf("targetweight: %s schema version %d is not one of the versions %v this build reads (ADR 0015)", in.Type, in.SchemaVersion, versions)
 	}

@@ -23,7 +23,7 @@ const FillSchemaVersion = 4
 const FillTargetWeightFractionalVersion = 6
 const OrderSkippedEventType = "strategy.order.skipped"
 const OrderSkippedSchemaVersion = 1
-const OrderSkippedFractionalSchemaVersion = 2
+const OrderSkippedFractionalVersion = 2
 `)
 	if err != nil {
 		t.Fatal(err)

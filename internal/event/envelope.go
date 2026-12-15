@@ -1,5 +1,17 @@
 // Package event defines the transport-neutral contract shared by the Go
 // application, the LEAN adapter, persistence, and deterministic replay.
+//
+// Schema version names. Each payload type's versions are named constants
+// whose values are fixed by the journals that recorded them (ADR 0015), so a
+// name is never renumbered. <Type>SchemaVersion is the version a writer
+// gives an ordinary whole-share payload of that type, one that records none
+// of the fields a later named version added; it is not, in general, the
+// newest version nor the oldest. A later version is named for what it adds
+// (<Type><Change>Version), a version with exact fractional quantities is
+// <Type>FractionalVersion (ADR 0026, D7-F), and a version read only from
+// older journals is named for what it recorded. The versions a reader
+// accepts are whatever that reader's check names: the type's <Type>Versions
+// list, its ValidateSchema bounds, or a single named constant.
 package event
 
 import (
