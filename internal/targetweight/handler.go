@@ -340,15 +340,21 @@ import (
 //     closed, AGENTS.md); a pending cash read's detail labels the
 //     instruments and orders of the state it leaves in force. A journal
 //     holding either input decides differently under 1.34.0.
-//   - 1.36.0 reads operator.run.approved version 8 and strategy.engine.state
+//   - 1.36.0 reads account.margin.reading version 1, an Excess Liquidity
+//     reading taken while the market is open, which only the margin-cushion
+//     alarm reads, by the thresholds and the one sale it already had; the
+//     latest broker snapshot, which sizes that sale, is never one (ADR 0026,
+//     point 6, note of 2026-12-15). 1.35.0 refuses the input, so a journal
+//     holding one cannot replay under it. A momentum run refuses it still.
+//   - 1.37.0 reads operator.run.approved version 8 and strategy.engine.state
 //     version 3, which state the instrument of each order a Degraded scope
-//     names, or that its orders are unknown, both of which 1.35.0 refused:
+//     names, or that its orders are unknown, both of which 1.36.0 refused:
 //     an order freezes its own instrument alone, and one on no known
 //     instrument, or unknown orders, every instrument (ADR 0019, amended
 //     2026-09-24, "An affected order freezes its instrument"; fail closed,
 //     AGENTS.md). A state naming an order is written at version 3, so a
-//     journal holding either input decides differently under 1.35.0.
-const RulesVersion = "1.36.0"
+//     journal holding either input decides differently under 1.36.0.
+const RulesVersion = "1.37.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -618,6 +624,8 @@ func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope,
 		return nil, h.applyKillSwitch(in)
 	case event.BrokerSnapshotEventType:
 		return h.applyBrokerSnapshot(in)
+	case event.MarginReadingEventType:
+		return h.applyMarginReading(in)
 	case event.CompletedBarEventType:
 		return nil, h.applyBar(in)
 	case event.AccountSnapshotEventType:
@@ -1458,7 +1466,7 @@ func (h *Handler) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, erro
 	if err := h.refuseSharedVenue(in, p.OpenOrders); err != nil {
 		return nil, err
 	}
-	if err := h.refuseUnstatedSale(in, p); err != nil {
+	if err := h.refuseUnstatedSale(in, func() (bool, bool, error) { return h.gate.BrokerFires(in.ID, p) }); err != nil {
 		return nil, err
 	}
 	obs, err := h.gate.ObserveBroker(in.ID, p)
@@ -1466,7 +1474,38 @@ func (h *Handler) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, erro
 		return nil, fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
 	h.learnListings(p.OpenOrders)
-	b := &emissions{h: h, in: in, at: p.AsOf}
+	return h.observed(in, p.AsOf, obs)
+}
+
+// applyMarginReading moves the margin alarm from an intraday reading
+// (risklimit.Gate.ObserveMarginReading) and journals a change of level; one
+// turning urgent fires the sale back to 98%, sized from the latest broker
+// snapshot, never from the reading (ADR 0026, point 6, note of 2026-12-15).
+// Its emissions are timed at the reading. One that would fire a recorded
+// incident's sale before its attempts are stated is refused, as a broker
+// snapshot is (refuseUnstatedSale).
+func (h *Handler) applyMarginReading(in event.Envelope) ([]event.Envelope, error) {
+	p, err := decodeInput[event.MarginReadingPayload](in, event.MarginReadingSchemaVersion)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.refuseUnstatedSale(in, func() (bool, bool, error) {
+		urgent, err := h.gate.MarginReadingFires(in.ID, p)
+		return urgent, false, err
+	}); err != nil {
+		return nil, err
+	}
+	obs, err := h.gate.ObserveMarginReading(in.ID, p)
+	if err != nil {
+		return nil, fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
+	}
+	return h.observed(in, p.AsOf, obs)
+}
+
+// observed journals, at at, what input in changed at the gate: the margin
+// alarm's new level, each lapsed sale, and the sale back to 98% it fires.
+func (h *Handler) observed(in event.Envelope, at time.Time, obs risklimit.Observation) ([]event.Envelope, error) {
+	b := &emissions{h: h, in: in, at: at}
 	if obs.Alarm != nil {
 		b.add(obs.AlarmID, event.MarginAlarmEventType, event.MarginAlarmSchemaVersion, *obs.Alarm)
 	}
@@ -1485,26 +1524,27 @@ func (h *Handler) applyBrokerSnapshot(in event.Envelope) ([]event.Envelope, erro
 	return b.result()
 }
 
-// refuseUnstatedSale refuses a broker snapshot read before the recovered
-// decision or the owner's approval states the attempts of the incident an
-// earlier run's recorded engine state restored, and before the run began,
-// that would fire that incident's sale back to 98%: the incident's attempts,
-// attempted or retired, are the earlier run's, which only the approval, or a
-// recovered decision that restored that incident's attempt, states, so the
-// sale is never planned without them under an attempt's client order ID
-// that may be working at IBKR (ADR 0019, amended 2026-10-15: one attempt
-// per incident; ADR 0026, point 5: recovered, never recomputed; fail closed,
-// AGENTS.md). It is decided before the snapshot is observed, on what the
-// gate would fire from it (risklimit.Gate.BrokerFires), so a refused
-// snapshot leaves the alarm and every withheld sale's retry as they were,
-// and a later snapshot fires what this one would have (ADR 0027, section 6:
-// replay goes on past a refused input).
-func (h *Handler) refuseUnstatedSale(in event.Envelope, p event.BrokerSnapshotPayload) error {
+// refuseUnstatedSale refuses a broker snapshot or margin reading read before
+// the recovered decision or the owner's approval states the attempts of the
+// incident an earlier run's recorded engine state restored, and before the
+// run began, that would fire that incident's sale back to 98%: the
+// incident's attempts, attempted or retired, are the earlier run's, which
+// only the approval, or a recovered decision that restored that incident's
+// attempt, states, so the sale is never planned without them under an
+// attempt's client order ID that may be working at IBKR (ADR 0019, amended
+// 2026-10-15: one attempt per incident; ADR 0026, point 5: recovered, never
+// recomputed; fail closed, AGENTS.md). It is decided before the record is
+// observed, on what fires says the gate would fire from it
+// (risklimit.Gate.BrokerFires or MarginReadingFires), so a refused record
+// leaves the alarm and every withheld sale's retry as they were, and a later
+// one fires what this one would have (ADR 0027, section 6: replay goes on
+// past a refused input).
+func (h *Handler) refuseUnstatedSale(in event.Envelope, fires func() (urgent, retryExit bool, err error)) error {
 	stated := h.approved || h.recovered && h.gate.RestoredIncident() == h.recordedIncident
 	if h.recordedIncident == "" || stated || h.started {
 		return nil
 	}
-	urgent, retryExit, err := h.gate.BrokerFires(in.ID, p)
+	urgent, retryExit, err := fires()
 	if err != nil {
 		// The observation's own refusal, worded as applyBrokerSnapshot words it.
 		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
@@ -1514,7 +1554,7 @@ func (h *Handler) refuseUnstatedSale(in event.Envelope, p event.BrokerSnapshotPa
 		name  string
 	}{{urgent, event.SaleTriggerMarginUrgent}, {retryExit, event.SaleTriggerExit}} {
 		if trigger.fired && h.gate.SaleTag(trigger.name, h.cfg.Boost.InstrumentID) == h.recordedIncident {
-			return fmt.Errorf("targetweight: %s %s would fire recorded incident %s's sale before the recovered decision states its attempts; the recovered decision comes before such a snapshot", in.Type, in.ID, h.recordedIncident)
+			return fmt.Errorf("targetweight: %s %s would fire recorded incident %s's sale before the recovered decision states its attempts; the recovered decision comes before such a record", in.Type, in.ID, h.recordedIncident)
 		}
 	}
 	return nil

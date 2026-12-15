@@ -8,9 +8,11 @@ import (
 	"io"
 )
 
-// DefaultMaxFrameBytes bounds a single request or reply. One completed daily
-// bar for a 1,000-symbol universe is a few hundred kilobytes of JSON, so a
+// DefaultMaxFrameBytes bounds a single request or reply. ADR 0014 measured an
+// envelope for a 1,000-instrument universe at about 91 KB of JSON, so a
 // mebibyte leaves headroom without letting a runaway producer exhaust memory.
+// The IBKR adapter holds the same limit (MAX_FRAME_BYTES in
+// adapter/ibkr/engine_client.py) and never sends an input above it.
 const DefaultMaxFrameBytes = 1 << 20
 
 // maxDrainRatio bounds how much of an oversized line the reader will discard

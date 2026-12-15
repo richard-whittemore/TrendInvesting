@@ -245,6 +245,13 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	if err != nil {
 		return nil, err
 	}
+	waiting, err := waitingSales(envelopes)
+	if err != nil {
+		return nil, err
+	}
+	// marginReadings holds the margin readings' IDs, so an alarm names the
+	// record it was evaluated from for what it is.
+	marginReadings := map[string]bool{}
 	var inForce *gateState
 	// ordersUnknown holds for the rest of a run whose approval, recorded
 	// before event.OperatorRunApprovedOrderScopeVersion, carried a Degraded
@@ -289,6 +296,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if read(e, reconciliationInputVersions, &p) == nil {
 				readAt[e.ID] = p.AsOf
 			}
+		case event.MarginReadingEventType:
+			marginReadings[e.ID] = true
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
 			if read(e, brokerSnapshotVersions, &p) != nil {
@@ -388,7 +397,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if err := read(e, marginAlarmVersions, &p); err != nil {
 				return nil, err
 			}
-			out = append(out, marginAlarmAlert(account, e, p))
+			out = append(out, marginAlarmAlert(account, instance, e, p, marginReadings[p.SnapshotID], waiting[e.CausationID]))
 		case event.OrderPlannedEventType:
 			// A plan is a decision, and the one that names a sale back to
 			// 98%: one that does not read would silence that sale's sent,
@@ -580,6 +589,28 @@ func causedStates(envelopes []event.Envelope) (map[string]gateState, error) {
 			return nil, err
 		}
 		out[e.CausationID] = recordedState(p)
+	}
+	return out, nil
+}
+
+// waitingSales is the inputs, by envelope ID, whose urgent margin alarm's
+// sale back to 98% was withheld because the latest broker snapshot was too
+// old to size it: the attempt is unspent and the sale waits for the next
+// fresh one (ADR 0019, amendment of 2026-10-17, reading 1). The engine
+// stamps the alarm and the withheld sale with the one input that caused both.
+func waitingSales(envelopes []event.Envelope) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, e := range envelopes {
+		if e.Type != event.SaleWithheldEventType || e.CausationID == "" {
+			continue
+		}
+		var p event.SaleWithheldPayload
+		if err := read(e, saleWithheldVersions, &p); err != nil {
+			return nil, err
+		}
+		if p.Reason == event.SaleWithheldStaleBrokerSnapshot && p.Trigger == event.SaleTriggerMarginUrgent {
+			out[e.CausationID] = true
+		}
 	}
 	return out, nil
 }

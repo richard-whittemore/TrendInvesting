@@ -478,19 +478,34 @@ func TestRulesVersionDeclaresTheOrderScope(t *testing.T) {
 	}
 }
 
-// TestRulesVersionDeclaresTheOrdersInstruments pins ADR 0016's
-// same-rules-version replay guarantee for the instruments of an incident's
-// orders (ADR 0019, amended 2026-09-24, "An affected order freezes its
-// instrument"): this build reads operator.run.approved version 8 and
-// strategy.engine.state version 3, both of which 1.35.0 refused, and freezes
-// only a named order's own instrument, so it must not claim 1.35.0 or
-// earlier.
-func TestRulesVersionDeclaresTheOrdersInstruments(t *testing.T) {
+// TestRulesVersionDeclaresTheMarginReading pins ADR 0016's same-rules-version
+// replay guarantee for the intraday margin reading (ADR 0026, point 6, note
+// of 2026-12-15): this build reads account.margin.reading version 1, which
+// 1.35.0 refused, so a journal holding one cannot replay under 1.35.0 and
+// the build must not claim it.
+func TestRulesVersionDeclaresTheMarginReading(t *testing.T) {
 	t.Parallel()
 
 	for _, earlier := range []string{"1.34.0", "1.35.0"} {
 		if targetweight.RulesVersion == earlier {
-			t.Fatalf("targetweight.RulesVersion = %q, want 1.36.0 or later once an order freezes only its instrument", targetweight.RulesVersion)
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.36.0 or later once the margin alarm reads intraday readings", targetweight.RulesVersion)
+		}
+	}
+}
+
+// TestRulesVersionDeclaresTheOrdersInstruments pins ADR 0016's
+// same-rules-version replay guarantee for the instruments of an incident's
+// orders (ADR 0019, amended 2026-09-24, "An affected order freezes its
+// instrument"): this build reads operator.run.approved version 8 and
+// strategy.engine.state version 3, both of which 1.36.0 refused, and freezes
+// only a named order's own instrument, so it must not claim 1.36.0 or
+// earlier.
+func TestRulesVersionDeclaresTheOrdersInstruments(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.35.0", "1.36.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.37.0 or later once an order freezes only its instrument", targetweight.RulesVersion)
 		}
 	}
 }

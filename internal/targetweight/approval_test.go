@@ -274,6 +274,11 @@ func TestAFreshRunRestoresTheIncidentsOrderScope(t *testing.T) {
 			version = event.OperatorRunApprovedSchemaVersion
 		}
 		mustApply(t, h, s.envelope(t, event.OperatorRunApprovedEventType, version, "approval", at, p))
+		// An intraday margin reading, urgent here, moves only the alarm
+		// (ADR 0026, point 6, note of 2026-12-15), never the freeze.
+		if alarms := ofType(mustApply(t, h, s.marginReading(t, "r", marginReading(at.Add(-time.Hour), 0.1))), event.MarginAlarmEventType); len(alarms) != 1 {
+			t.Fatalf("%s: %d margin alarms, want the urgent one", name, len(alarms))
+		}
 		mustApply(t, h, s.envelope(t, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "b", at, bar(100, at)))
 		held := &account{cash: -2000, held: 60}
 		mustApply(t, h, s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "k", at, held.broker(at, 100)))

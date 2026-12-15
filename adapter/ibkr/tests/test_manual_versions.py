@@ -74,7 +74,7 @@ def table():
 
 # The first words of every row the tests below compare; a row matching none is unchecked.
 CHECKED_ROWS = (
-    "Target-weight rules", "IBKR broker snapshot", "Account snapshot",
+    "Target-weight rules", "Margin reading", "IBKR broker snapshot", "Account snapshot",
     "Target-weight configuration schema", "Decision record", "Fresh-run approval",
     "Cash movement", "IB Gateway", "IBKR TWS API", "IBC", "Go",
 )
@@ -107,6 +107,10 @@ class ManualVersionsTable(unittest.TestCase):
         self.assertEqual(go_const("internal/event/target_weight_safety.go", "BrokerSnapshotReadAtVersion"), cell.split()[0])
         self.assertEqual(go_const("internal/event/target_weight_inputs.go", "MarkRecordedEvidenceVersion"), cell.split()[0])
         self.assertEqual(go_const("internal/event/target_weight_inputs.go", "MarkRecordedContractVersion"), marks_version(cell))
+
+    def test_margin_reading(self):
+        self.assertEqual(go_const("internal/event/margin_reading.go", "MarginReadingSchemaVersion"),
+                         row(self.rows, "Margin reading"))
 
     def test_account_snapshot(self):
         cell = row(self.rows, "Account snapshot")

@@ -252,3 +252,55 @@ func TestAnOrderThisRunReleasedIsPlacedByItsRelease(t *testing.T) {
 		t.Errorf("a Degraded incident with no scope was restored: %v, %s", err, normal.State())
 	}
 }
+
+// TestAMarginReadingLeavesTheOrderFreeze: an intraday margin reading moves
+// the margin-cushion alarm alone (ADR 0026, point 6, note of 2026-12-15), so
+// whatever level it sets, the account stays Degraded on the same orders: each
+// freezes its instrument, or every one when its own is not stated or the
+// orders are unknown (ADR 0019, amended 2026-09-24), and the next state
+// record states the same scope.
+func TestAMarginReadingLeavesTheOrderFreeze(t *testing.T) {
+	spy := []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "SPY"}}
+	for name, c := range map[string]struct {
+		in        event.IncidentInForce
+		iefFrozen bool
+	}{
+		"stated":     {event.IncidentInForce{ScopeOrderIDs: []string{"tw-1"}, ScopeOrderInstruments: spy}, false},
+		"not stated": {event.IncidentInForce{ScopeOrderIDs: []string{"tw-1"}}, true},
+		"unknown":    {event.IncidentInForce{ScopeCashComponents: []string{event.ReconciliationComponentCash}, OrdersUnknown: true}, true},
+	} {
+		for level, excess := range map[string]float64{event.MarginAlarmClear: 5000, event.MarginAlarmWarning: 3000, event.MarginAlarmUrgent: 1000} {
+			t.Run(name+"/"+level, func(t *testing.T) {
+				g := gate(t, limits(), event.TradingModeDryRun)
+				c.in.IncidentID, c.in.State = "engine-state:joint:1", event.EngineStateDegraded
+				if err := g.RestoreIncident(c.in); err != nil {
+					t.Fatal(err)
+				}
+				snap := broker(10)
+				snap.Positions = append([]event.BrokerPosition{{InstrumentID: "IEF", Quantity: 10, Mark: 1, MarkSet: true}}, snap.Positions...)
+				observe(t, g, "broker:1", snap)
+				obs := observeReading(t, g, "margin:1", reading(1, excess))
+				if moved := level != event.MarginAlarmClear; moved != (obs.Alarm != nil) || moved && obs.Alarm.Level != level {
+					t.Fatalf("setup: alarm %+v, want %s", obs.Alarm, level)
+				}
+				if g.State() != risklimit.StateDegraded || g.Incident() != c.in.IncidentID {
+					t.Fatalf("the reading left the gate %s in %q", g.State(), g.Incident())
+				}
+				refusedFor(t, check(t, g, sellOf("SPY"))[0], event.RefusedEngineDegraded)
+				refusedFor(t, check(t, g, order(event.OrderSideBuy, 1, 10))[0], event.RefusedEngineDegraded)
+				ief := check(t, g, sellOf("IEF"))[0]
+				if c.iefFrozen {
+					refusedFor(t, ief, event.RefusedEngineDegraded)
+				} else {
+					released(t, ief)
+				}
+				r := g.Consequence("r", event.ReconciliationResultPayload{ReconciliationID: "r", Detail: "x",
+					Action: event.ReconciliationActionDegrade, ScopeInstrumentIDs: []string{"TLT"}})
+				if r.State == nil || !slices.Equal(r.State.ScopeOrderIDs, c.in.ScopeOrderIDs) ||
+					!slices.Equal(r.State.ScopeOrderInstruments, c.in.ScopeOrderInstruments) || r.State.OrdersUnknown != c.in.OrdersUnknown {
+					t.Errorf("state %+v, want the orders of %+v", r.State, c.in)
+				}
+			})
+		}
+	}
+}
