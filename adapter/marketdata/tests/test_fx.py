@@ -216,6 +216,7 @@ class ImmutableFixingTest(unittest.TestCase):
                 response = mock.MagicMock()
                 response.__enter__.return_value = response
                 response.geturl.return_value = fx.URL
+                response.length = 0  # http.client's count of bytes still to come
                 response.read1.side_effect = [b'123', b'456', b'']
                 response.read.side_effect = AssertionError('use a single bounded network read')
                 ticks = [0, 0, 121] if mode == 'deadline' else [0] * 20

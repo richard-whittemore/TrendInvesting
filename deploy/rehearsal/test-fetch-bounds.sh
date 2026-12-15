@@ -36,12 +36,17 @@ args=$(cat "$work/curl.args")
 case $args in *"--connect-timeout 20"*) ;; *) fail "no --connect-timeout 20: $args" ;; esac
 case $args in *"--max-time 3600"*) ;; *) fail "no --max-time 3600: $args" ;; esac
 case $args in *"--max-filesize 2147483648"*) ;; *) fail "no --max-filesize 2147483648: $args" ;; esac
+# A stalled transfer (under 1 KiB/s for a minute) ends its attempt, and the
+# retries stop once the limit has passed, so all attempts together end within
+# twice the limit, not four times it.
+case $args in *"--speed-limit 1024 --speed-time 60"*) ;; *) fail "no stall bound (--speed-limit 1024 --speed-time 60): $args" ;; esac
+case $args in *"--retry-max-time 3600"*) ;; *) fail "no --retry-max-time 3600: $args" ;; esac
 case $args in *"-o $work/out"*"https://example.invalid/f") ;; *) fail "output or URL not passed: $args" ;; esac
 
 # provision.sh's fetch downloads through it, and no raw curl download is left.
 fetch_body=$(sed -n '/^fetch() {/,/^}/p' "$repo/deploy/provision.sh")
-case $fetch_body in *'bounded_fetch "$url" "$dest.part"'*) ;; *) fail "provision.sh fetch does not use bounded_fetch" ;; esac
-if grep -n 'curl -fsSL' "$repo/deploy/provision.sh" | grep -v 'curl -fsSL --retry 3 --connect-timeout 20 --max-time "\$3"'; then
+case $fetch_body in *"bounded_fetch \"\$url\" \"\$dest.part\""*) ;; *) fail "provision.sh fetch does not use bounded_fetch" ;; esac
+if grep -n 'curl -fsSL' "$repo/deploy/provision.sh" | grep -v "curl -fsSL --retry 3 --retry-max-time \"\\\$3\" --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time \"\\\$3\""; then
   fail "provision.sh still has an unbounded curl download"
 fi
 

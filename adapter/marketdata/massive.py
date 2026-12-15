@@ -98,7 +98,13 @@ def read_bounded(resp, label, max_bytes, seconds):
     """The whole body of ``resp``, read in chunks under a byte cap and an
     overall deadline. A socket timeout alone restarts on every byte, so a
     response dripped slowly, or one far larger than expected, would be read
-    without limit; this refuses it by name (``label`` names the source)."""
+    without limit; this refuses it by name (``label`` names the source).
+
+    A body that ends before its stated Content-Length is refused too:
+    ``read1`` returns ``b""`` on an early close (and on a TLS ragged EOF)
+    where ``read`` raised ``IncompleteRead``, and a cut file can still parse
+    (a holdings CSV needs only one row), so the length left to read is the
+    only sign it is not whole."""
     deadline = time.monotonic() + seconds
     chunks, size = [], 0
     while True:
@@ -113,6 +119,8 @@ def read_bounded(resp, label, max_bytes, seconds):
         if not chunk:
             break
         chunks.append(chunk)
+    if getattr(resp, "length", None):
+        raise MarketDataError("{} download ended before its stated length".format(label))
     return b"".join(chunks)
 
 

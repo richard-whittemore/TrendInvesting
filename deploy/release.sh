@@ -578,17 +578,20 @@ require_native_programs() {
 
 # bounded_fetch URL OUT MAX_SECONDS MAX_BYTES: one download with a connect
 # timeout, a time limit per attempt and a size cap, so a stalled or oversized
-# transfer ends with an error instead of hanging. deploy/provision.sh carries the
-# same function, word for word (ti-release is installed as one file and cannot
-# source anything beside it); deploy/rehearsal/test-fetch-bounds.sh keeps the
-# two identical.
+# transfer ends with an error instead of hanging. An attempt that moves under
+# 1 KiB/s for a minute is a stall and ends then; no retry starts once
+# MAX_SECONDS have passed, so every attempt together ends within twice
+# MAX_SECONDS (curl lets a retry begun inside the limit run its own).
+# deploy/provision.sh carries the same function, word for word (ti-release is
+# installed as one file and cannot source anything beside it);
+# deploy/rehearsal/test-fetch-bounds.sh keeps the two identical.
 bounded_fetch() {
-  curl -fsSL --retry 3 --connect-timeout 20 --max-time "$3" --max-filesize "$4" -o "$2" "$1"
+  curl -fsSL --retry 3 --retry-max-time "$3" --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time "$3" --max-filesize "$4" -o "$2" "$1"
 }
 
-# fetch URL OUT: a download of five minutes per attempt (up to four attempts
-# with the retries) and the size cap, so a stalled or oversized transfer cannot
-# hold the lock for long.
+# fetch URL OUT: a download of five minutes per attempt, ten minutes in all
+# with the retries, a stall ending an attempt after a minute, and the size cap,
+# so a stalled or oversized transfer cannot hold the lock for long.
 fetch() {
   bounded_fetch "$1" "$2" "$max_time" "$max_bytes"
 }
