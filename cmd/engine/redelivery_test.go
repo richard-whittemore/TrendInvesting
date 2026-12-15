@@ -230,7 +230,7 @@ func TestABoostEngineRecordsTheAcknowledgementOfAnOrderItReleased(t *testing.T) 
 	raw, _ := json.Marshal(lifecycle(unknown, event.OrderLifecycleStatusSubmitted, at))
 	in := event.Envelope{
 		ID: "ack:unknown", Type: event.OrderLifecycleEventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: event.OrderLifecycleLimitVersion,
-		EventTime: at, RecordedAt: at, Sequence: feed.sequence, Source: "test-adapter",
+		EventTime: at, RecordedAt: at, Sequence: feed.sequence, Source: event.AdapterIBKR,
 		StrategyVersion: feed.version, ConfigurationHash: feed.hash, PayloadHash: event.HashPayload(raw), Payload: raw,
 	}
 	if _, err := feed.client.Decide(context.Background(), in); err == nil || !strings.Contains(err.Error(), "not-released-here") {
