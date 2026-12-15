@@ -193,21 +193,39 @@ make check
 temporary folder, `/tmp/ti.` and eight hex digits (the CRC of the physical
 path of the folder `make check` is started in), set as `TMPDIR`
 (`scripts/isolated-tmp/run.sh`). The wrapper empties that folder when a run
-starts and leaves it in place when the run ends, pass or fail, so an
-unchanged second `make check` in the same worktree sees the same `TMPDIR`
-and `go test` shows `(cached)` for packages whose tests read the temporary
-folder (`t.TempDir`, `os.TempDir`): `go test` reuses a cached result only
-while the environment its tests read is unchanged. Before emptying, the
-wrapper refuses, and runs nothing, unless the path is exactly that shape, is
-a real folder (not a symlink) owned by the user, and is not the `TMPDIR` it
-inherited (a run nested in its own worktree's run). Emptying never follows a
-symlink out of the folder. Runs in different worktrees on one machine get
-different folders and so share no temporary file or lock file: a test's
-Flex ledger, for one, takes the token lock on its folder's parent, which a
-ledger straight inside a shared temporary folder would make that shared
-folder. **Two `make check` runs at once in the same worktree are not
-supported**: the second empties the first's folder under it. Use a
+starts and again when it ends, pass or fail, and leaves the empty folder in
+place, so an unchanged second `make check` in the same worktree sees the
+same `TMPDIR` and `go test` shows `(cached)` for packages whose tests read
+the temporary folder (`t.TempDir`, `os.TempDir`): `go test` reuses a cached
+result only while the environment its tests read is unchanged. Before
+emptying, the wrapper refuses, and runs nothing, unless the checksum is all
+digits, the path is exactly that shape, is a real folder (not a symlink)
+owned by the user (decided in one `find` that follows no symlink; a missing
+folder is made first, then checked), and is neither the `TMPDIR` it
+inherited nor a parent of it (a run nested in its own worktree's run).
+Emptying never follows a symlink out of the folder, and grants the owner
+read, write and search on any leftover subfolder that lacks them, so a
+folder a killed test left unreadable does not block the next run. Runs in
+different worktrees on one machine get different folders and so share no
+temporary file or lock file: a test's Flex ledger, for one, takes the token
+lock on its folder's parent, which a ledger straight inside a shared
+temporary folder would make that shared folder. **A second `make check` in
+the same worktree while one is live is refused**: the wrapper first takes
+the folder's lock, the sibling folder `/tmp/ti.<digits>.lock` holding its
+pid (made with an atomic `mkdir`), refuses while that pid is alive, takes
+over a lock whose pid no longer runs, and releases it on exit. A lock
+holding no pid is refused too; remove it by hand once no run is live. Use a
 worktree per concurrent run.
+
+What `go test`'s cache does not see: a cached result is reused when the
+test binary, its flags, the environment variables the test reads and the
+files inside the module it opens are unchanged. It does not track the date
+or time, files read by a process the test starts (a Python adapter or a
+shell script), or files outside the module. A Go package whose tests start
+such a process, or depend on today's date, can show `(cached)` in a local
+`make check` after that script or the date has changed. Run
+`go test -count=1 ./...` to rerun every Go test when one of those inputs
+has changed.
 
 A TERM, HUP or INT sent to the wrapper is passed on to the command it
 started, the inner `make`, by that pid only (INT as TERM, since a command
@@ -215,11 +233,11 @@ the wrapper starts in the background ignores INT; a signal that arrives
 before that command has started is held and passed on once it has). What
 the inner `make` does with its own children on that signal is up to `make`:
 a test process below it that outlives it can be left running in the folder,
-which the next run in that worktree empties. The folder's name stays short
-because `cmd/triage` makes a Unix socket inside it and a socket's path is
-bounded (104 bytes on macOS); a folder under the worktree is too long. A
-test keeps its own files and locks inside its own temporary folder, and
-starts no listener on a fixed port.
+which the wrapper's exit and the next run in that worktree empty. The
+folder's name stays short because `cmd/triage` makes a Unix socket inside it
+and a socket's path is bounded (104 bytes on macOS); a folder under the
+worktree is too long. A test keeps its own files and locks inside its own
+temporary folder, and starts no listener on a fixed port.
 
 A failing suite fails `make check`. `make isolated-tmp-test` proves the
 wrapper's part of that on a stand-in Makefile, not the real `check-run`: the
@@ -230,25 +248,29 @@ later recipe line after the failing one. The real `check-run`'s
 prerequisites (the `check-run:` line in the `Makefile`) stop at the first
 failure by `make`'s default stop-on-error alone: nothing there passes `-k`,
 sets `.IGNORE` or prefixes a recipe line with `-`.
-Nothing in this repository removes or empties another worktree's
-`/tmp/ti.` folder: `run.sh` empties only the one derived from the folder it
-is started in, and every other test or script that removes a temporary
-folder removes one it made itself (`mktemp -d`, `mkdtemp`,
-`TemporaryDirectory`, `t.TempDir`), never the temporary root or a sibling.
-The wrapper's own test starts every `run.sh` run in a stand-in folder of its
-own (never the worktree, whose folder is the outer `make check`'s), first
-checks that the `/tmp/ti.` folder derived from that stand-in does not exist
-yet, and removes on exit only those folders. Its one mid-run removal, of a
-`run.sh` run it started itself, happens only while that folder is exactly
-`/tmp/ti.` and eight hex digits, an existing directory that is not a
+Nothing in this repository removes or empties another worktree's `/tmp/ti.`
+folder: `run.sh` empties only the one derived from the folder it is started
+in, and every other test or script that removes a temporary folder removes
+one it made itself (`mktemp -d`, `mkdtemp`, `TemporaryDirectory`,
+`t.TempDir`), never the temporary root or a sibling. The wrapper's own test
+starts every `run.sh` run in a stand-in folder of its own (never the
+worktree, whose folder is the outer `make check`'s), first checks that the
+`/tmp/ti.` folder derived from that stand-in does not exist yet, and removes
+on exit only those folders and their lock folders. Its one mid-run removal,
+of a `run.sh` run it started itself, happens only while that folder is
+exactly `/tmp/ti.` and eight hex digits, an existing directory that is not a
 symlink, derived from one of its own stand-ins, and neither the test's own
-inherited `TMPDIR` nor a parent of it, compared as written and with
-symlinks resolved. The test refuses, and fails, removing nothing, for any
-other folder a run reports. The test also shows, on a tiny module of its
-own with its own build cache, that a second unchanged run shows `go test`'s
-`(cached)` for a `t.TempDir` test. A run's folder that vanishes mid-run was therefore removed by nothing in
-this repository's checks, for example by hand or by another program. Record `make check`'s own exit status, never that of a
-pipe it feeds: after `make check | tee log`, `$?` is `tee`'s.
+inherited `TMPDIR` nor a parent of it, compared as written and with symlinks
+resolved. The test refuses, and fails, removing nothing, for any other
+folder a run reports. The test also shows, on a tiny module of its own with
+its own build cache and the `Makefile`'s own `go test` flags, that a second
+unchanged run shows `go test`'s `(cached)` for a `t.TempDir` test (it prints
+a `SKIP:` line when `go` is not installed). A run's folder that vanishes
+mid-run was therefore removed by nothing in this repository's checks, for
+example by hand or by another program.
+
+Record `make check`'s own exit status, never that of a pipe it feeds: after
+`make check | tee log`, `$?` is `tee`'s.
 
 To run a Turtle backtest and verify the journal it writes, see `docs/running-a-backtest.md` (retired with Turtle, ADR 0029).
 

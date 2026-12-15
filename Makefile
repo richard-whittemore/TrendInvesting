@@ -198,11 +198,12 @@ isolated-tmp-test:
 
 # make check runs its checks (check-run) under its worktree's own temporary
 # folder, /tmp/ti. and eight hex digits derived from the worktree's path,
-# emptied when a run starts and left in place when it ends
+# emptied when a run starts and when it ends and left in place
 # (scripts/isolated-tmp/run.sh), so make check runs started at once in
-# several worktrees share no temporary file or lock, and a second run in
-# one worktree keeps go test's cached results (docs/development.md, "Local
-# checks").
+# several worktrees share no temporary file or lock, a second run at once
+# in one worktree is refused, and a later run there keeps go test's cached
+# results (docs/development.md, "Local checks", which also lists the inputs
+# that cache does not see).
 .PHONY: check-run
 check:
 	./scripts/isolated-tmp/run.sh $(MAKE) check-run

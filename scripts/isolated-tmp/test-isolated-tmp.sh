@@ -11,8 +11,9 @@
 # Every run.sh run here is started in a stand-in folder under this
 # script's own fresh folder, never in the worktree: there run.sh would
 # empty the outer make check's own TMPDIR. This script removes only the
-# /tmp/ti. folders derived from those stand-in folders, each one only if
-# it did not exist before this script made its stand-in.
+# /tmp/ti. folders derived from those stand-in folders, and their sibling
+# lock folders, each one only if it did not exist before this script made
+# its stand-in.
 #
 # The signalled-run case signals one process only: the wrapper this script
 # started, by its exact pid (docs/development.md, "Ending processes"). Every
@@ -42,6 +43,7 @@ cleanup_test() {
           chmod -R u+w "$d" 2>/dev/null || true
           rm -rf -- "$d"
         fi
+        if test -d "$d.lock" && test ! -L "$d.lock"; then rm -rf -- "$d.lock"; fi
         ;;
     esac
   done <<<"$made"
@@ -66,7 +68,9 @@ standin_tree() {
   local tree=$work/t/$1 dir
   mkdir -p "$tree"
   dir=$(derived "$tree")
-  if test -e "$dir" || test -L "$dir"; then fail "$dir already exists; not this test's to use"; fi
+  if test -e "$dir" || test -L "$dir" || test -e "$dir.lock" || test -L "$dir.lock"; then
+    fail "$dir or its lock already exists; not this test's to use"
+  fi
   made+="$dir"$'\n'
 }
 
@@ -126,19 +130,24 @@ test "$seen" = "$(derived "$work/t/a")" || fail "the command's TMPDIR $seen is n
 test "$seen" != "$work" || fail "the command kept the caller's TMPDIR"
 test "${#seen}" -le 20 || fail "the command's TMPDIR $seen is longer than 20 bytes"
 
-# It is left in place once the command ends, what the command made in it
-# included.
+# It is left in place once the command ends, emptied, and its lock is
+# released.
 test -d "$seen" || fail "the command's TMPDIR $seen was removed at the end of the run"
-test -e "$seen/kept" || fail "the command's file in $seen was removed at the end of the run"
+test ! -e "$seen/kept" || fail "the command's file in $seen was left behind at the end of the run"
+test ! -e "$seen.lock" || fail "the run's lock $seen.lock was left behind at the end of the run"
 
 # A second run in the same worktree gets the same folder, emptied first:
-# the first run's file, a hidden file, a read-only subfolder and a symlink
-# out of the folder are gone, and what the symlink pointed at is untouched.
+# a crashed run's file, a hidden file, a read-only subfolder, a nested
+# subfolder with no permissions at all and a symlink out of the folder are
+# gone, and what the symlink pointed at is untouched.
 mkdir "$work/outside"
 touch "$work/outside/precious"
 mkdir "$seen/ro"
 touch "$seen/ro/f" "$seen/.hidden"
 chmod 555 "$seen/ro"
+mkdir -p "$seen/deep/none/inner"
+touch "$seen/deep/none/inner/f"
+chmod 000 "$seen/deep/none"
 ln -s "$work/outside" "$seen/link"
 run_in a sh -c 'echo "$TMPDIR" >"$0"; ls -A "$TMPDIR" >"$0.ls"' "$work/again" \
   || fail "run.sh failed a second run in the same worktree"
@@ -180,6 +189,58 @@ set -e
 test "$status" -ne 0 || fail "a run nested in its own worktree's run succeeded"
 test ! -e "$work/nested-ran" || fail "a run nested in its own worktree's run started its command"
 grep -q "already" "$work/nested.err" || fail "a refused nested run printed no reason"
+# So does one whose inherited TMPDIR is a folder below it.
+mkdir "$seen/sub"
+set +e
+TMPDIR="$seen/sub" run_in a sh -c 'touch "$0"' "$work/below-ran" 2>"$work/below.err"
+status=$?
+set -e
+rmdir "$seen/sub"
+test "$status" -ne 0 || fail "a run whose inherited TMPDIR is below its own folder succeeded"
+test ! -e "$work/below-ran" || fail "a run whose inherited TMPDIR is below its own folder started its command"
+
+# A second run in the same worktree while the first is live refuses to
+# start and leaves the live run's folder alone; once the first has ended,
+# the next run starts.
+standin_tree busy
+run_in busy sh -c 'echo "$TMPDIR" >"$0"; touch "$TMPDIR/live"; while test ! -e "$0.go"; do sleep 0.1; done; test -e "$TMPDIR/live"' "$work/busy" &
+busy=$!
+wait_for "$work/busy"
+set +e
+run_in busy sh -c 'touch "$0"' "$work/busy2-ran" 2>"$work/busy2.err"
+status=$?
+set -e
+touch "$work/busy.go"
+wait "$busy" || fail "a live run's folder was emptied by a second run in its worktree"
+test "$status" -ne 0 || fail "a second run while one is live in the same worktree succeeded"
+test ! -e "$work/busy2-ran" || fail "a second run while one is live in the same worktree started its command"
+grep -q "in use" "$work/busy2.err" || fail "a refused second run printed no reason"
+run_in busy true || fail "a run after the live one ended was refused"
+
+# A lock left by a run that no longer runs is taken over, and released.
+standin_tree stale
+stale_dir=$(derived "$work/t/stale")
+sh -c 'exit 0' &
+dead=$!
+wait "$dead"
+if running "$dead"; then fail "the stand-in dead pid $dead still runs"; fi
+mkdir -m 700 "$stale_dir.lock"
+echo "$dead" >"$stale_dir.lock/pid"
+run_in stale true 2>"$work/stale.err" || { cat "$work/stale.err" >&2; fail "a stale lock was not taken over"; }
+test ! -e "$stale_dir.lock" || fail "a taken-over lock was not released"
+
+# A checksum that is not all digits is refused, and the command never runs:
+# every worktree would otherwise share one folder.
+standin_tree sum
+mkdir "$work/fakebin"
+printf '#!/bin/sh\nexit 0\n' >"$work/fakebin/cksum"
+chmod +x "$work/fakebin/cksum"
+set +e
+(cd "$work/t/sum" && PATH="$work/fakebin:$PATH" exec "$run" sh -c 'touch "$0"' "$work/sum-ran") 2>"$work/sum.err"
+status=$?
+set -e
+test "$status" -ne 0 || fail "run.sh accepted an empty checksum"
+test ! -e "$work/sum-ran" || fail "run.sh started its command with an empty checksum"
 
 # A derived path that is a symlink or not a folder is refused, the command
 # never runs, and nothing behind the path is touched.
@@ -204,21 +265,30 @@ test "$status" -ne 0 || fail "run.sh used a derived path that was a file"
 test ! -e "$work/file-ran" || fail "run.sh started its command when its folder was a file"
 
 # The command's exit status is the wrapper's, and a failed run's folder is
-# left in place too.
+# left in place, emptied, too.
 standin_tree failed
 set +e
 run_in failed sh -c 'echo "$TMPDIR" >"$0"; touch "$TMPDIR/left"; exit 3' "$work/failed"
 status=$?
 set -e
 test "$status" -eq 3 || fail "run.sh exited $status, not the command's 3"
-test -e "$(cat "$work/failed")/left" || fail "a failed run's TMPDIR was not left in place"
+test -d "$(cat "$work/failed")" || fail "a failed run's TMPDIR was not left in place"
+test ! -e "$(cat "$work/failed")/left" || fail "a failed run's TMPDIR was not emptied"
 
 # go test reuses its cached result on a second unchanged run in the same
 # worktree, for a test that uses t.TempDir (docs/development.md, "Local
 # checks"). A tiny module of this script's own, with its own build cache so
-# no other run's cache answers for it; GOFLAGS is cleared so a -count from
-# outside cannot defeat the cache.
-if command -v go >/dev/null 2>&1; then
+# no other run's cache answers for it, tested with the flags of the
+# Makefile's own go test line (the profile written under this script's
+# folder), so a flag there that defeats the cache fails this; GOFLAGS is
+# cleared so a -count from outside cannot defeat the cache.
+gotest_flags=$(sed -n 's/^	go test \(.*\) \.\/\.\.\.$/\1/p' "$here/../../Makefile")
+test -n "$gotest_flags" || fail "found no go test line in the Makefile"
+gotest_flags=${gotest_flags//'$(COVERAGE_PROFILE)'/$work/coverage.out}
+case "$gotest_flags" in *'$('*) fail "the Makefile's go test flags hold a make variable: $gotest_flags" ;; esac
+if ! command -v go >/dev/null 2>&1; then
+  echo "SKIP: go not found; the go test cache check did not run"
+else
   standin_tree gomod
   cat >"$work/t/gomod/go.mod" <<'EOF'
 module standin
@@ -236,7 +306,9 @@ func TestTempDir(t *testing.T) {
 	}
 }
 EOF
-  go_standin() { (cd "$work/t/gomod" && env -u GOFLAGS GOCACHE="$work/gocache" GOTOOLCHAIN=local "$run" go test ./...); }
+  # The flags are split into words on purpose.
+  # shellcheck disable=SC2086
+  go_standin() { (cd "$work/t/gomod" && env -u GOFLAGS GOCACHE="$work/gocache" GOTOOLCHAIN=local "$run" go test $gotest_flags ./...); }
   go_standin >"$work/go1.out" 2>&1 || { cat "$work/go1.out" >&2; fail "the go stand-in failed"; }
   go_standin >"$work/go2.out" 2>&1 || { cat "$work/go2.out" >&2; fail "the go stand-in failed on its second run"; }
   grep -q "(cached)" "$work/go2.out" || { cat "$work/go2.out" >&2; fail "go test reran a t.TempDir test on a second unchanged run"; }
