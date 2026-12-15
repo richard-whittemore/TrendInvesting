@@ -1940,9 +1940,9 @@ class DeploymentTests(unittest.TestCase):
         # Both from the copies ti-unlock decrypts into a root-only tmpfs after
         # each boot, each asserted, so a locked server refuses the reading
         # and names the file (ADR 0028).
-        for source in ("/run/trend-investing/secrets/secrets.env", "/run/trend-investing/secrets/accounts/%i.env"):
+        for source in ("/run/trend-investing/secrets/units/flex.env", "/run/trend-investing/secrets/accounts/%i.env"):
             self.assertRegex(self.service, r"(?m)^AssertPathExists={}$".format(re.escape(source)))
-        self.assertIn("LoadCredential=secrets:/run/trend-investing/secrets/secrets.env", self.service)
+        self.assertIn("LoadCredential=secrets:/run/trend-investing/secrets/units/flex.env", self.service)
         self.assertIn("LoadCredential=account:/run/trend-investing/secrets/accounts/%i.env", self.service)
         self.assertRegex(self.service, r"(?m)^ExecStart=.* -m adapter\.ibkr flex --secrets %d/secrets "
                                        r"--account-secrets %d/account --instance %i ")

@@ -6,6 +6,9 @@ OnFailure=ti-unit-failed@%n.service
 # "The server's own guard on the Gateway's ports"). Stopping keeps the rules.
 
 [Service]
+# Files it writes are closed to every other user (docs/manual/server.md,
+# "Who can read what a unit writes").
+UMask=0077
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/nft -f /etc/nftables/ti-gateway-guard.nft

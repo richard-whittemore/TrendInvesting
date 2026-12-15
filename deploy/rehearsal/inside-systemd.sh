@@ -128,11 +128,11 @@ refused ti-engine@boost.service secrets.env
 refused ti-adapter-boost.service accounts/boost.env
 # A template's unit file names its instance's file by %i, as systemctl cat shows it.
 refused ti-adapter@trad-ira.service 'accounts/%i.env'
-refused ti-data.service secrets.env
-refused ti-data@trad-ira.service secrets.env
-refused ti-reporter@boost.service secrets.env
-refused ti-flex@trad-ira.service secrets.env
-refused ti-unit-failed@ti-engine@boost.service.service secrets.env
+refused ti-data.service units/data.env
+refused ti-data@trad-ira.service units/data.env
+refused ti-reporter@boost.service units/reporter.env
+refused ti-flex@trad-ira.service units/flex.env
+refused ti-unit-failed@ti-engine@boost.service.service units/reporter.env
 pass "with the secrets locked, systemd refuses to start the Gateway, the engine, the adapters (Boost's and the IRA's template instance), the data job and its IRA instance, the reporter, the Flex reader and the failed-unit page, each on its assertion of the decrypted file it loads"
 
 # A timer whose firing is refused keeps firing: the reporter's timer fires
