@@ -754,12 +754,8 @@ class AdapterLoop:
             cfg.account_id, cfg.client_id, self._record, now=self._now, commission_wait=cfg.commission_wait,
             held_path=self._pending_path + HELD_SUFFIX, owns_lock=self.relay.holds, ready=self.ready,
             journalled=self._journalled(chain), acknowledged=self.pending.acknowledged_corrections(),
-            late_fills=self.pending.acknowledged_late_fills(), quantity_scale=quantity_scale(cfg))
-        # Every order goes out above the highest order ID journalled for this
-        # client in the runs just read: IBKR's API order IDs restart low, and
-        # one an earlier run journalled is never sent again
-        # (docs/manual/paper-trading.md, "What can go wrong").
-        self.conn.order_id_floor = max(self.conn.order_id_floor, self.reports.highest_order_id() + 1)
+            late_fills=self.pending.acknowledged_late_fills(), quantity_scale=quantity_scale(cfg),
+            raise_floor=self._raise_order_id_floor)
         self.tracker = OrderTracker(cfg.account_id, cfg.client_id, self.reports.on_record,
                                     unverified_receipt=lambda: unverified_receipt(self.conn))
         self.conn.subscribe(self._cross_check_gateway_clock)
@@ -1495,6 +1491,16 @@ class AdapterLoop:
                     record.payload[EVENT_TIME_FIELD[record.event_type]], input_id=input_id)
         self._reports_recorded += 1
         self._last_report = input_id
+
+    def _raise_order_id_floor(self, floor):
+        """Keep the sender's floor above every order ID the report journal knows for this client.
+
+        IBKR's API order IDs restart low, so an order ID an earlier run
+        journalled, a held report names, or IBKR's replay after a connect
+        reports is never sent again; the floor is never lowered
+        (docs/manual/paper-trading.md, "What can go wrong").
+        """
+        self.conn.order_id_floor = max(self.conn.order_id_floor, floor)
 
     def _sent(self, record):
         log.info("ibkr sent client_order_id=%s client_id=%d order_id=%d", record.request.client_order_id,

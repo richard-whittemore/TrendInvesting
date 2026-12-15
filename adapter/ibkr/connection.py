@@ -209,8 +209,8 @@ class Connection:
         self.link_changes = 0
         self.next_order_id = None
         # The lowest order ID the sender may place under, whatever IBKR's
-        # nextValidId says: above every order ID journalled for this client
-        # in the runs read at start and every one sent on this connection.
+        # nextValidId says: above every order ID of this client journalled
+        # in the runs read at start, held, reported by IBKR since, or sent.
         # IBKR's API order IDs restart low and have come back on later days,
         # so a connect never lowers it (docs/manual/paper-trading.md, "What
         # can go wrong").

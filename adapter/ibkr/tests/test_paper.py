@@ -623,11 +623,11 @@ class OrderReportJournalTests(unittest.TestCase):
         self.held_path = str(Path(self.dir.name) / "journal.held")
 
     def journal(self, now=lambda: RECEIVED, journalled=(), sink=None, owns_lock=lambda: True, ready=lambda: True,
-                late_fills=None):
+                late_fills=None, raise_floor=None):
         inputs = []
         j = OrderReportJournal(ACCOUNT, 11, sink or inputs.append, now=now, commission_wait=COMMISSION_WAIT,
                                held_path=self.held_path, owns_lock=owns_lock, ready=ready, journalled=journalled,
-                               late_fills=late_fills)
+                               late_fills=late_fills, raise_floor=raise_floor)
         return j, inputs
 
     def held_cancellation(self, sink=None):
@@ -1271,6 +1271,35 @@ class OrderReportJournalTests(unittest.TestCase):
         self.sent(j, order_id=30, client_order_id="tw-30")
         self.assertEqual(j.highest_order_id(), 30)
 
+    def test_an_order_id_ibkr_reports_for_this_client_after_the_start_raises_the_floor(self):
+        # An order an earlier run sent and stopped before any report on it
+        # was journalled is first known from IBKR's replay after the
+        # connect: its order ID raises the sender's floor at once, through
+        # raise_floor (docs/manual/paper-trading.md, "What can go wrong").
+        pushed = []
+        j, _ = self.journal(raise_floor=pushed.append)
+        j.on_record(self.status(None, order_id=15))
+        self.assertEqual((j.highest_order_id(), pushed), (15, [16]))
+        j.on_record(open_order_record(20, contract(), order(order_ref="tw-20", action="SELL",
+                                                            total_quantity=Decimal("3"), order_type="LMT",
+                                                            lmt_price=401.5, client_id=11), None))
+        self.assertEqual((j.highest_order_id(), pushed), (20, [16, 21]))
+        j.on_record(execution_report(contract(), execution(order_id=25, order_ref="tw-25", shares="1",
+                                                           cum_qty="1", price=401.5)))
+        self.assertEqual((j.highest_order_id(), pushed), (25, [16, 21, 26]))
+        # Another client ID's order, and a lower ID of this client's, change nothing.
+        j.on_record(self.status(None, order_id=90, client_id=12))
+        j.on_record(self.status(None, order_id=3))
+        self.assertEqual((j.highest_order_id(), pushed), (25, [16, 21, 26]))
+
+    def test_an_order_whose_only_record_is_a_held_report_counts_toward_the_floor(self):
+        # A terminal report held for a commission may be the order's only
+        # durable record: its order ID is in the floor at the next start.
+        self.held_cancellation()
+        pushed = []
+        j, _ = self.journal(raise_floor=pushed.append)
+        self.assertEqual((j.highest_order_id(), pushed), (7, [8]))
+
     def test_reports_for_two_orders_under_one_order_id_never_mix_in_either_order_or_across_a_restart(self):
         # An order ID IBKR gave again: each order's reports are its own,
         # named by client order ID (ADR 0026 point 2, "Order identity").
@@ -1287,7 +1316,6 @@ class OrderReportJournalTests(unittest.TestCase):
                     j.on_record(self.new_order_7())
                     j.on_record(self.status("submitted", client_order_id="tw-2"))
                     self.assertEqual(more, [], "a restart records nothing twice")
-                    inputs = more
                 # A late repeat of the old order's report under the same ID
                 # is never taken as the new order's, nor journalled for it.
                 with self.assertRaises(UnreportableOrder):
@@ -1295,7 +1323,8 @@ class OrderReportJournalTests(unittest.TestCase):
                                                                        total_quantity=Decimal("3"),
                                                                        order_type="LMT", lmt_price=401.5,
                                                                        client_id=11), None))
-                self.assertTrue(all(r.payload["client_order_id"] == "tw-2" for r in inputs))
+                self.assertEqual([(r.payload["client_order_id"], r.payload["status"]) for r in inputs],
+                                 [("tw-2", "submitted")])
 
     def test_a_status_of_a_new_order_under_a_reused_id_is_not_taken_for_the_old_orders(self):
         # A status naming another client order ID than the one journalled
