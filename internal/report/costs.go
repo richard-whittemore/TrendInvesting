@@ -196,15 +196,11 @@ func ParseCostLedger(raw []byte) CostLedger {
 // account.cost from the Flex reader that validates.
 func readCostLine(line []byte) (c CostPosting, id, note string, ok bool) {
 	var r ledgerRecord
-	dec := json.NewDecoder(bytes.NewReader(line))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&r) != nil || r.Type != event.CostEventType || r.SchemaVersion != event.CostSchemaVersion || r.Source != flexSource {
+	if event.DecodeStrict(line, &r) != nil || r.Type != event.CostEventType || r.SchemaVersion != event.CostSchemaVersion || r.Source != flexSource {
 		return CostPosting{}, "", "", false
 	}
 	var p event.CostPayload
-	pd := json.NewDecoder(bytes.NewReader(r.Payload))
-	pd.DisallowUnknownFields()
-	if pd.Decode(&p) != nil {
+	if event.DecodeStrict(r.Payload, &p) != nil {
 		return CostPosting{}, "", "", false
 	}
 	// Nothing is a valid amount only on a restatement line (ParseCostLedger decides which this is).
@@ -316,9 +312,7 @@ func earlierFillOf(e event.Envelope) event.Envelope {
 func readFillCost(e event.Envelope) (fillCost, error) {
 	if e.Type == earlierFillType {
 		var p earlierFill
-		dec := json.NewDecoder(bytes.NewReader(e.Payload))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&p); err != nil {
+		if err := event.DecodeStrict(e.Payload, &p); err != nil {
 			return fillCost{}, err
 		}
 		if p.FillID == "" || p.FilledAt.IsZero() {

@@ -58,9 +58,7 @@ func readSettlement(line []byte) (event.NeverSentSettlement, error) {
 		return event.NeverSentSettlement{}, err
 	}
 	var s event.NeverSentSettlement
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&s); err != nil {
+	if err := event.DecodeStrict(line, &s); err != nil {
 		return event.NeverSentSettlement{}, err
 	}
 	return s, nil

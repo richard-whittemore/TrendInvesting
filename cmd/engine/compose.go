@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -178,12 +177,11 @@ func composeRecordedTargetWeight(path string, payload []byte, build string, asOf
 }
 
 // decodeTargetWeight decodes a target-weight configuration strictly: a
-// field this build does not know is refused, never ignored.
+// field this build does not know, or anything after the configuration, is
+// refused, never ignored.
 func decodeTargetWeight(path string, raw []byte) (event.TargetWeightConfigurationPayload, error) {
 	var cfg event.TargetWeightConfigurationPayload
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
+	if err := event.DecodeStrict(raw, &cfg); err != nil {
 		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("engine: decode the target-weight configuration in %s: %w", path, err)
 	}
 	return cfg, nil

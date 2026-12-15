@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"strconv"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
 // The logging templates' payload formats
@@ -212,16 +213,10 @@ func boostSession(row []json.RawMessage) (BoostSession, error) {
 	return s, nil
 }
 
-// strictDecode decodes one JSON value, refusing unknown fields and
-// trailing data.
+// strictDecode is event.DecodeStrict under this package's error prefix.
 func strictDecode(raw []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
+	if err := event.DecodeStrict(raw, v); err != nil {
 		return fmt.Errorf("parity: %w", err)
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("parity: trailing data after the payload")
 	}
 	return nil
 }
