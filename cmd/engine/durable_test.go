@@ -459,7 +459,7 @@ func TestCreateLogFileFlushesTheDirectoryThatHoldsTheLog(t *testing.T) {
 	sep := string(filepath.Separator)
 	path := link + sep + ".." + sep + "run.log"
 
-	file, err := createLogFile(path)
+	file, err := createLogFile(path, modeDryRun)
 	if err != nil {
 		t.Fatalf("createLogFile(%s) = %v, want the log created and its own directory flushed", path, err)
 	}

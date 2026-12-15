@@ -405,5 +405,6 @@ There is nothing to do. A cleanly stopped log also ends without a newline, in
 `{"stopped":{"sequence":M,"record_hash":"sha256:..."}}`: that mark is not a
 torn tail, though a program older than it reports it as one. Any other partial
 line at the end is a torn tail, so a crash while the mark was being written
-reads as a crash. A partial line anywhere but the end is not a
+reads as a crash; bytes after the whole mark are damage, since the engine
+writes none. A partial line anywhere but the end is not a
 torn tail: it is damage, refused as in "An unrecoverable log".

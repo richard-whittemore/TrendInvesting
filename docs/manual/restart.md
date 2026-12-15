@@ -258,6 +258,10 @@ to the end of its log, and the engine refuses to resume a log with that mark
 stopped before anything new happened is marked too, and is then the latest
 run.
 
+If anything is added after the mark, the engine treats the log as damaged and
+refuses every start until you set it aside (durable log runbook, "An
+unrecoverable log"), rather than take it for a crash.
+
 The other way round it cannot tell. A log with no mark is usually a crash,
 but these leave none either:
 
@@ -299,6 +303,8 @@ Degraded and Halted; one sale back to 98% per incident). Tests:
 `TestAMarkThatCannotBeWrittenFailsTheStop`,
 `TestAStopDuringAnInputMarksTheLogAfterItsGroup`,
 `TestAStopBeforeTheStartIsCompleteLeavesNoMark`,
+`TestAStopDuringAnInputTheRecorderRefusesIsNoCleanStop`,
+`TestAnExistingStoppedLogIsRefusedWithTheStepItsModeTakes`,
 `TestAResumeOfACleanlyStoppedLogIsRefused`,
 `TestAResumedRunStoppedBeforeAnyNewInputIsTheLatestRun`,
 `TestNoRefusalSuggestsResumingACleanlyStoppedRun`,

@@ -354,8 +354,8 @@ func (r Recovery) JournalHeader() (Header, error) {
 // recovered. Anything else returns a *LogDamageError.
 //
 // One final fragment is no torn tail: exactly the mark of a clean stop for
-// the last commit, with no record after that commit, is reported as Stopped
-// (ADR 0027, amended 2026-12-15).
+// the last commit, with no record after that commit, is reported as Stopped,
+// and bytes after that mark are damage (ADR 0027, amended 2026-12-15).
 func RecoverLog(r io.Reader) (Recovery, error) {
 	return recoverLog(r, -1)
 }
@@ -407,7 +407,10 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 			break
 		}
 		if !next.complete {
-			stopped = scan.stoppedBy(next)
+			var reason string
+			if stopped, reason = scan.stoppedBy(next); reason != "" {
+				return Recovery{}, &LogDamageError{Line: line, Offset: scan.offset, Reason: reason}
+			}
 			scan.offset += next.n
 			break
 		}
@@ -443,10 +446,21 @@ type logScan struct {
 
 // stoppedBy reports whether fragment, the log's final bytes with no newline,
 // is exactly the mark of a clean stop for the last commit, with no record
-// after that commit (ADR 0027, amended 2026-12-15, "How it is read").
-func (s *logScan) stoppedBy(fragment logLineRead) bool {
-	return len(s.committed) > 0 && len(s.pending) == 0 && !fragment.tooLong &&
-		bytes.Equal(fragment.bytes, stoppedMark(s.sequence, s.committedHash))
+// after that commit. Bytes after the whole mark are damage, and it returns
+// why: the engine writes none, and the run did not crash, so its log must
+// not read as a torn one (ADR 0027, amended 2026-12-15, "How it is read").
+func (s *logScan) stoppedBy(fragment logLineRead) (stopped bool, damage string) {
+	if len(s.committed) == 0 || len(s.pending) != 0 {
+		return false, ""
+	}
+	after, marked := bytes.CutPrefix(fragment.bytes, stoppedMark(s.sequence, s.committedHash))
+	switch {
+	case !marked:
+		return false, ""
+	case len(after) != 0 || fragment.tooLong:
+		return false, "bytes follow the mark of a clean stop, which is the last thing the engine writes"
+	}
+	return true, ""
 }
 
 // accept checks one complete line, ending at byte end, against everything

@@ -75,7 +75,8 @@ func TestAMarkCutShortReadsAsACrash(t *testing.T) {
 }
 
 // TestOnlyTheExactMarkOfTheLastCommitIsACleanStop: any other final fragment
-// is a torn tail, and a complete line after the mark's bytes is damage.
+// is a torn tail, and any byte after the whole mark, a newline included, is
+// damage: the run was stopped cleanly, so its log never reads as a crash's.
 func TestOnlyTheExactMarkOfTheLastCommitIsACleanStop(t *testing.T) {
 	_, log, committed := markedLog(t)
 	hash := log.FinalRecordHash()
@@ -87,7 +88,6 @@ func TestOnlyTheExactMarkOfTheLastCommitIsACleanStop(t *testing.T) {
 		"another sequence":       string(committed) + stoppedMark(2, hash),
 		"another hash":           string(committed) + stoppedMark(3, "sha256:"+strings.Repeat("0", 64)),
 		"other spacing":          string(committed) + strings.Replace(mark, ":{", ": {", 1),
-		"a byte after it":        string(committed) + mark + " ",
 		"an uncommitted group":   uncommitted + mark,
 		"a log with no commit":   header + stoppedMark(0, ""),
 		"a mark of the first of": string(bytes.Join(lines[:3], nil)) + mark,
@@ -97,9 +97,9 @@ func TestOnlyTheExactMarkOfTheLastCommitIsACleanStop(t *testing.T) {
 		}
 	}
 	var damage *journal.LogDamageError
-	for _, after := range []string{"\n", "\n" + mark} {
+	for _, after := range []string{"\n", "\n" + mark, " ", "x", "\x00", mark, strings.Repeat("x", 2<<20)} {
 		if _, err := journal.RecoverLog(strings.NewReader(string(committed) + mark + after)); !errors.As(err, &damage) {
-			t.Errorf("%q after the mark: err = %v, want damage", after, err)
+			t.Errorf("%.20q (%d bytes) after the mark: err = %v, want damage", after, len(after), err)
 		}
 	}
 }

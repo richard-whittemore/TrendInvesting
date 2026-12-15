@@ -422,3 +422,87 @@ func TestACleanlyStoppedLogIsShadowReplayedWhole(t *testing.T) {
 		t.Fatalf("Failure = %q, Torn = %+v, Abandoned = %t, want the whole log replayed", report.Failure, report.Torn, report.Abandoned)
 	}
 }
+
+// TestAnExistingStoppedLogIsRefusedWithTheStepItsModeTakes: a -log whose run
+// was stopped cleanly is never resumed, and a backtest, which takes no
+// approval, is not told to pass one.
+func TestAnExistingStoppedLogIsRefusedWithTheStepItsModeTakes(t *testing.T) {
+	dir := t.TempDir()
+	first, _ := firstBoostRun(t, dir)
+	again := nextRun(t, dir, "1")
+	again.mode, again.configPath, again.outPath = modeBacktest, testConfigPath, filepath.Join(dir, "run-2.journal")
+	got := refusal(t, again)
+	for _, want := range []string{first.logPath, "already exists", "stopped cleanly", "a new -log", "a new -as-of"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("a backtest is refused with %q, want it to say %q", got, want)
+		}
+	}
+	for _, wrong := range []string{"-approval", "-resume"} {
+		if strings.Contains(got, wrong) {
+			t.Errorf("a backtest is refused with %q, want no %s", got, wrong)
+		}
+	}
+}
+
+// TestAStopDuringAnInputTheRecorderRefusesIsNoCleanStop: an input the
+// recorder refuses of its own (its record bound or its emission ceiling, ADR
+// 0017) stops the run with that error, and it does so too when the stop, or
+// the decision's deadline, cancels the decision while it is applied, so the
+// run ends with the error and no mark (ADR 0027, amended 2026-12-15, "What
+// counts as a clean stop"). One the recorder took, or the engine had not
+// begun applying, leaves the stop a clean one.
+func TestAStopDuringAnInputTheRecorderRefusesIsNoCleanStop(t *testing.T) {
+	const hash = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	var bound *journal.RecordLimitError
+	var ceiling *journal.EmissionLimitError
+	for name, tc := range map[string]struct {
+		handler     replay.Handler
+		maxRecords  int
+		cancelFirst bool
+		refused     any
+	}{
+		"the record bound":       {burstHandler("none"), 1, false, &bound},
+		"the emission ceiling":   {burstHandler("adapter:2"), journal.DefaultMaxRecords, false, &ceiling},
+		"an input it took":       {burstHandler("none"), journal.DefaultMaxRecords, false, nil},
+		"an input not yet begun": {burstHandler("none"), journal.DefaultMaxRecords, true, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log, err := journal.CreateLog(&memoryLog{}, journal.NewLogHeader(hash, "test"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := journal.NewDurableRecorder(tc.handler, log, tc.maxRecords)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			// The stop lands once the engine has begun applying adapter:2.
+			engine, err := replay.New(replay.HandlerFunc(func(c context.Context, in event.Envelope) ([]event.Envelope, error) {
+				if in.ID == "adapter:2" {
+					cancel()
+				}
+				return recorder.Apply(c, in)
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			guard := &wireGuard{}
+			decide := newDecider(guard, engine, recorder, "test", hash, nil)
+			if _, err := decide(ctx, adapterInput(t, "adapter:1", 1, hash)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.cancelFirst {
+				cancel()
+			}
+			if _, err := decide(ctx, adapterInput(t, "adapter:2", 2, hash)); err == nil {
+				t.Error("the cancelled decision was answered")
+			}
+			guard.awaitIdle()
+			guard.close()
+			switch cause := guard.failure(); {
+			case tc.refused == nil && cause != nil:
+				t.Errorf("the run ends with %v, want a clean stop", cause)
+			case tc.refused != nil && (cause == nil || !errors.As(cause, tc.refused)):
+				t.Errorf("the run ends with %v, want the recorder's refusal", cause)
+			}
+		})
+	}
+}

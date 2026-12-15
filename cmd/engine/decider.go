@@ -184,7 +184,7 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 	}
 	before, _ := engine.Next()
 	at, err := g.applyLocked(ctx, engine, input, inbox)
-	if g.poisoned != nil {
+	if g.poisoned != nil && !g.refusedByRecorder(engine, recorder, input.ID, before, at) {
 		return journal.Committed{}, false, false, err
 	}
 	if committed, ok = recorder.Committed(input.ID); ok {
@@ -205,6 +205,23 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 		}
 	}
 	return journal.Committed{}, false, false, err
+}
+
+// refusedByRecorder reports, for a call that left g poisoned with no cause
+// to stop the run, whether the recorder refused the input inputID of its
+// own, after the engine had begun applying it at sequence at: the sequence
+// was spent and nothing recorded. The call's context was cancelled meanwhile,
+// by the decision's deadline or by the run being stopped, and that must not
+// hide the refusal, which stops the run with an error as it does without it
+// (ADR 0027, amended 2026-12-15, "What counts as a clean stop"). An input the
+// engine had not begun applying spends nothing, so it is not one.
+func (g *wireGuard) refusedByRecorder(engine *replay.Engine, recorder *journal.Recorder, inputID string, before, at uint64) bool {
+	if g.failure() != nil {
+		return false
+	}
+	_, recorded := recorder.Committed(inputID)
+	next, _ := engine.Next()
+	return !recorded && next > before && next > at
 }
 
 // defaultStopGrace is how long a recorded cause waits for the reply
@@ -310,6 +327,9 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, inpu
 	_, err := engine.Apply(ctx, input)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		g.poisoned = fmt.Errorf("engine: this decision's deadline passed while it was still running against the reducer, so the wire had already abandoned it; this engine's state can no longer be vouched for, and no further decisions will be made: %w", ctxErr)
+		if err != nil {
+			return input.Sequence, fmt.Errorf("%w; applying it returned: %w", g.poisoned, err)
+		}
 		return input.Sequence, g.poisoned
 	}
 	return input.Sequence, err

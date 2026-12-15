@@ -21,12 +21,16 @@ import (
 // with the header CreateLog flushes into it (ADR 0027). The directory is
 // taken as spelled, not cleaned: a ".." after a symbolic link climbs from the
 // link's target, so cleaning would name, and flush, another directory.
-func createLogFile(path string) (*os.File, error) {
+func createLogFile(path, mode string) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
 			if existing, readErr := recoverLogFile(path); readErr == nil && existing.Stopped {
-				return nil, fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); its run was stopped cleanly, so it is not resumed: start a fresh run with a new -log, a new -as-of and -approval naming the latest run", path)
+				step := "start a fresh run with a new -log, a new -as-of and -approval naming the latest run"
+				if mode == modeBacktest { // a backtest takes no approval
+					step = "start a fresh run with a new -log and a new -as-of"
+				}
+				return nil, fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); its run was stopped cleanly, so it is not resumed: %s", path, step)
 			}
 			return nil, fmt.Errorf("engine: %s already exists: a durable log is recorded evidence and is never appended to or overwritten (ADR 0018); to continue its run, pass it to -resume and name a new -log", path)
 		}

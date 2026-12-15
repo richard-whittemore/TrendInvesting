@@ -332,7 +332,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	}
 	var log *journal.LogWriter
 	if opts.logPath != "" {
-		logFile, err := createLogFile(opts.logPath)
+		logFile, err := createLogFile(opts.logPath, opts.mode)
 		if err != nil {
 			return err
 		}
