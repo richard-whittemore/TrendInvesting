@@ -3,6 +3,7 @@ package parity
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -37,5 +38,23 @@ func TestAD7FRecordWithANonFiniteCashIsRefused(t *testing.T) {
 		if want := fmt.Sprintf("parity: 2001-01: cash %v", cash); err == nil || err.Error() != want {
 			t.Errorf("cash %v: got %v, want %q", cash, err, want)
 		}
+	}
+}
+
+// TestAD7FQuantityOffTheShareUnitFailsTheCheck: at increment "1" every
+// D7-F quantity is whole shares of ticks (ADR 0026, amendment 2026-11-29);
+// a quantity with a remainder fails the check instead of being truncated
+// to the export's whole shares.
+func TestAD7FQuantityOffTheShareUnitFailsTheCheck(t *testing.T) {
+	c := &Check{}
+	if got := wholeShares(c, "2020-05 buy AAA", 19_000_000, event.FractionalQuantityScale); got != 1900 || c.Failures != 0 {
+		t.Errorf("exact: %d shares, %d failures", got, c.Failures)
+	}
+	wholeShares(c, "2020-05 buy AAA", 19_003_333, event.FractionalQuantityScale)
+	if c.Failures != 1 || !strings.Contains(c.First, "not whole shares") {
+		t.Errorf("remainder: %d failures, first %q", c.Failures, c.First)
+	}
+	if got := wholeShares(c, "x", -40, 1); got != -40 || c.Failures != 1 {
+		t.Errorf("whole-share unit: %d, %d failures", got, c.Failures)
 	}
 }

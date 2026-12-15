@@ -32,6 +32,7 @@ def _export_module():
 #: Cases shared with the Go comparator's tests (synthetic values).
 _SCALE_CASES = os.path.join(HERE, "..", "..", "internal", "parity", "testdata", "d7f_scale_cases.json")
 _NO_BUY_RECORD = os.path.join(HERE, "..", "..", "internal", "parity", "testdata", "d7f_no_buy_month.json")
+_TRADING_RECORD = os.path.join(HERE, "..", "..", "internal", "parity", "testdata", "d7f_trading_month.json")
 
 
 def _decode(tag, prefix):
@@ -511,6 +512,29 @@ class IRATemplateTest(unittest.TestCase):
         rec = _decode(algo.limits[0]["tag"], "IRAPARITY1 ")
         self.assertEqual((rec["buys"], rec["scale"], rec["scale_ratio"]), ([], 1.0, "1"))
         with open(_NO_BUY_RECORD) as f:
+            self.assertEqual(rec, json.load(f))
+
+    def test_a_d7f_month_that_trades_is_the_shared_fixture(self):
+        # AAA and IEF are bought; DDD (125 x 25 of 10,000, 0.3125 against
+        # 0.25) sits on its band's edge and holds; CCC is sold net of the 6
+        # shares of a sell still working; BBB's 0.0001 x 10,000 / 30 is below
+        # one share; the buys, 5,145 at their limits, are scaled to the
+        # budget of 3,900. internal/parity's
+        # TestAPortWrittenD7FMonthWithTradesPasses compares this very record.
+        t = _Ticket(4)
+        t.Symbol, t.Quantity, t.QuantityFilled, t.Tag = "CCC", -10, -4, ""
+        algo = self._d7f(self._algo({"CCC": 40, "DDD": 125}, cash=6075.0, open_tickets=[t]))   # V = 10,000
+        self.module.ira_rebalance(algo, {"AAA": 0.25, "BBB": 0.0001, "DDD": 0.25, "IEF": 0.24}, self.closes())
+        algo.Transactions.tickets = []                                    # the working sell has filled
+        algo.Time = _dt.datetime(2020, 4, 2, 8)
+        algo.Portfolio.Cash = 4000.0
+        self.module.ira_buy_phase(algo)
+        rec = _decode(algo.limits[0]["tag"], "IRAPARITY1 ")
+        self.assertEqual((rec["sells"], rec["working"]), ([["CCC", 34, 19.0]], {"CCC": 6}))
+        self.assertEqual(rec["buys"], [["AAA", 50, 52.5], ["IEF", 24, 105.0]])
+        self.assertEqual([s[:3] for s in rec["skipped"]], [["BBB", "buy", "below-one-share"]])
+        self.assertLess(rec["scale"], 1.0)
+        with open(_TRADING_RECORD) as f:
             self.assertEqual(rec, json.load(f))
 
     def test_an_unfinished_d7f_month_records_its_sizing(self):

@@ -578,8 +578,8 @@ func (r *iraRun) month(m *IRAMonth) {
 		return
 	}
 	c := r.checks[CheckIRAPlan]
-	compareOrders(c, m.Month+" sell", planned(plan.Sells, m.unit()), m.Sells)
-	compareOrders(c, m.Month+" buy", planned(plan.Buys, m.unit()), m.Buys)
+	compareOrders(c, m.Month+" sell", planned(c, m.Month+" sell", plan.Sells, m.unit()), m.Sells)
+	compareOrders(c, m.Month+" buy", planned(c, m.Month+" buy", plan.Buys, m.unit()), m.Buys)
 	goSkips := map[string]IRASkip{}
 	for _, s := range plan.Skipped {
 		goSkips[s.InstrumentID+" "+s.Side] = recordSkip(s)
@@ -598,7 +598,7 @@ func (r *iraRun) month(m *IRAMonth) {
 	if m.Unfinished {
 		// Never scaled: the buys Go planned are what was never placed.
 		for _, b := range plan.Buys {
-			goBuys[b.InstrumentID] = b.Quantity / m.unit()
+			goBuys[b.InstrumentID] = wholeShares(c, m.Month+" unfinished buy "+b.InstrumentID, b.Quantity, m.unit())
 		}
 	} else {
 		goBuys = r.scale(m, plan)
@@ -614,7 +614,7 @@ func (r *iraRun) month(m *IRAMonth) {
 	placed := r.orders[m.Month]
 	goSells := map[string]int64{}
 	for _, o := range plan.Sells {
-		goSells[o.InstrumentID] = -o.Quantity / m.unit()
+		goSells[o.InstrumentID] = -wholeShares(c, m.Month+" sell "+o.InstrumentID, o.Quantity, m.unit())
 	}
 	o := r.checks[CheckIRAOrders]
 	goBy := map[string]map[string]int64{PhaseSell: goSells, PhaseBuy: goBuys}
@@ -760,7 +760,7 @@ func (r *iraRun) scale(m *IRAMonth, plan orderplan.IRAPlan) map[string]int64 {
 	s.compare(ok, d, fmt.Sprintf("%s: Go scale %v, QuantConnect %v", m.Month, scale, m.Scale))
 	goKept := map[string]int64{}
 	for _, k := range kept {
-		goKept[k.InstrumentID] = k.Quantity / m.unit()
+		goKept[k.InstrumentID] = wholeShares(s, m.Month+" kept "+k.InstrumentID, k.Quantity, m.unit())
 	}
 	qcKept := map[string]int64{}
 	for _, k := range m.Kept {
@@ -911,12 +911,25 @@ func (r *iraRun) between(after, through string) ([]string, error) {
 	return r.sessions(after, through)
 }
 
-func planned(orders []event.OrderPlannedPayload, unit int64) map[string]IRAOrder {
+func planned(c *Check, where string, orders []event.OrderPlannedPayload, unit int64) map[string]IRAOrder {
 	out := map[string]IRAOrder{}
 	for _, o := range orders {
-		out[o.InstrumentID] = IRAOrder{Ticker: o.InstrumentID, Shares: o.Quantity / unit, Limit: o.LimitPrice}
+		shares := wholeShares(c, where+" "+o.InstrumentID, o.Quantity, unit)
+		out[o.InstrumentID] = IRAOrder{Ticker: o.InstrumentID, Shares: shares, Limit: o.LimitPrice}
 	}
 	return out
+}
+
+// wholeShares is a planner quantity in the export's whole shares. At
+// increment "1" every D7-F quantity must be whole shares of ticks (ADR
+// 0026, amendment 2026-11-29: IBKR refuses fractional orders); a quantity
+// with a remainder fails c rather than being truncated to a whole share
+// that would match the export's.
+func wholeShares(c *Check, where string, q, unit int64) int64 {
+	if q%unit != 0 {
+		c.fail(fmt.Sprintf("%s: Go quantity %d ticks is not whole shares of %d", where, q, unit))
+	}
+	return q / unit
 }
 
 func compareOrders(c *Check, where string, goOrders map[string]IRAOrder, qc []IRAOrder) {
@@ -1029,8 +1042,8 @@ func unionKeys[V any](a, b map[string]V) []string {
 
 // unit is the planner's quantity per share: event.FractionalQuantityScale
 // ticks for a D7-F month, one share otherwise. At fractional_increment "1",
-// the only one DecodeIRA accepts, every D7-F quantity is whole shares of
-// ticks, so dividing by it is exact (ADR 0026).
+// the only one DecodeIRA accepts, every D7-F quantity should be whole
+// shares of ticks; wholeShares fails a check on any that is not (ADR 0026).
 func (m *IRAMonth) unit() int64 {
 	if m.ShareQuantity == "fractional" {
 		return event.FractionalQuantityScale
@@ -1089,6 +1102,16 @@ func iraInput(m *IRAMonth) (orderplan.IRAInput, error) {
 		held = append(held, s)
 	}
 	sort.Strings(held)
+	// A D7-F share count is upcast to ticks with overflow checked (ADR 0026,
+	// amendment 2026-10-30).
+	limit := math.MaxInt64 / m.unit()
+	for _, q := range []map[string]int64{m.Held, m.Working} {
+		for s, n := range q {
+			if n > limit || n < -limit {
+				return orderplan.IRAInput{}, fmt.Errorf("%s: %d shares overflow %d ticks a share", s, n, m.unit())
+			}
+		}
+	}
 	positions := make([]event.AccountPosition, 0, len(held))
 	for _, s := range held {
 		positions = append(positions, event.AccountPosition{InstrumentID: s, Quantity: m.Held[s] * m.unit()})
@@ -1135,17 +1158,29 @@ func oneSizing(c *Check, months []IRAMonth) {
 	}
 }
 
+// tradIRACashBufferFraction is the cash buffer fraction
+// deploy/etc/engines/trad-ira.config sets (ADR 0026, owner decision
+// 2026-10-31); that config sets no rounding slack, so the IRA's is
+// event.DefaultRoundingSlack.
+const tradIRACashBufferFraction = 0.01
+
 // CheckIRASizing refuses a run whose months are not sized as its name says:
 // a run named D7F (build_variants.py's IRA_D7F_PARITY and
 // OOS_IRA_D7F_PARITY, sized as trad-ira.config trades, ADR 0026, D7-F)
-// must hold only D7-F records, and any other run only whole-share ones, so
-// a D7-F run whose records lost their sizing is never compared as
-// whole-share.
+// must hold only D7-F records of that config's sizing (increment "1",
+// buffer fraction 0.01, the default rounding slack), and any other run
+// only whole-share ones, so a D7-F run whose records lost their sizing is
+// never compared as whole-share, nor a PASS read as covering a buffer or
+// slack the run never used.
 func CheckIRASizing(run string, months []IRAMonth) error {
 	want := strings.Contains(run, "D7F")
 	for _, m := range months {
 		if (m.ShareQuantity == "fractional") != want {
 			return fmt.Errorf("parity: %s: %s has share quantity %q; a run named D7F holds only D7-F records, any other run none", run, m.Month, m.ShareQuantity)
+		}
+		if want && (m.FractionalIncrement != "1" || m.CashBufferFraction != tradIRACashBufferFraction || m.RoundingSlack != event.DefaultRoundingSlack) {
+			return fmt.Errorf("parity: %s: %s sized at increment %q, buffer fraction %v, slack %v; trad-ira.config trades at \"1\", %v, %v",
+				run, m.Month, m.FractionalIncrement, m.CashBufferFraction, m.RoundingSlack, tradIRACashBufferFraction, event.DefaultRoundingSlack)
 		}
 	}
 	return nil

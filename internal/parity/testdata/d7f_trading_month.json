@@ -1,0 +1,104 @@
+{
+ "band": 0.25,
+ "budget": 3900.0,
+ "buy_session": "2020-04-02",
+ "buys": [
+  [
+   "AAA",
+   50,
+   52.5
+  ],
+  [
+   "IEF",
+   24,
+   105.0
+  ]
+ ],
+ "cash": 4000.0,
+ "cash_buffer": 100.0,
+ "cash_buffer_fraction": 0.01,
+ "decision": "2020-04-01",
+ "delay": 1,
+ "for_price": 0,
+ "for_sells": 0,
+ "fractional_increment": "1",
+ "held": {
+  "CCC": 40,
+  "DDD": 125
+ },
+ "kept": [
+  [
+   "AAA",
+   37
+  ],
+  [
+   "IEF",
+   18
+  ]
+ ],
+ "max_fees": 2.0,
+ "month": "2020-04",
+ "nlv": 10000.0,
+ "pending": [],
+ "pending_ids": {},
+ "placed": [
+  [
+   "CCC",
+   "sell",
+   101
+  ],
+  [
+   "AAA",
+   "buy",
+   102
+  ],
+  [
+   "IEF",
+   "buy",
+   103
+  ]
+ ],
+ "price_band": 0.05,
+ "prices": {
+  "AAA": 50.0,
+  "BBB": 30.0,
+  "CCC": 20.0,
+  "DDD": 25.0,
+  "IEF": 100.0
+ },
+ "refused": [],
+ "rounding_slack": 0.1,
+ "scale": 0.75738978442416,
+ "scale_ratio": "19499/25745",
+ "scaled_skipped": [],
+ "sells": [
+  [
+   "CCC",
+   34,
+   19.0
+  ]
+ ],
+ "share_quantity": "fractional",
+ "skipped": [
+  [
+   "BBB",
+   "buy",
+   "below-one-share",
+   0.03333333333333333
+  ]
+ ],
+ "targets": {
+  "AAA": 0.25,
+  "BBB": 0.0001,
+  "DDD": 0.25,
+  "IEF": 0.24
+ },
+ "unfinished": false,
+ "unplaced": [],
+ "unpriced": [],
+ "v": 4,
+ "waited": 1,
+ "working": {
+  "CCC": 6
+ }
+}

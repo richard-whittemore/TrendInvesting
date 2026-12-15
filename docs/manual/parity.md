@@ -441,10 +441,11 @@ the IRA has traded on paper since 2026-11-30 without it.
   `SHARE_QUANTITY` is a switch, `"whole"` by default so the October IRA runs
   are unchanged, `"fractional"` for D7-F; `FRACTIONAL_INCREMENT` (default
   `"1"`), `CASH_BUFFER_FRACTION` (default 0) and `ROUNDING_SLACK` (default
-  $0.10) size a D7-F run. Before any plan, the template stops the run on an
-  unknown `SHARE_QUANTITY`, an increment other than `"1"`, a buffer fraction
-  outside 0 to 0.05, a slack outside $0.01 to $1.00, or a nonzero buffer on a
-  whole-share run (the buffer is ported for D7-F only). The new runs,
+  $0.10) size a D7-F run. Before any plan, the template stops any run on an
+  unknown `SHARE_QUANTITY` or a nonzero buffer on a whole-share run (the
+  buffer is ported for D7-F only), and a D7-F run on an increment other than
+  `"1"`, a buffer fraction outside 0 to 0.05 or a slack outside $0.01 to
+  $1.00; a whole-share run ignores the increment and the slack. The new runs,
   IRA_D7F_PARITY and OOS_IRA_D7F_PARITY, are the IRA runs at
   `trad-ira.config`'s sizing: fractional, increment `1`, a 1% buffer of the
   decision's net liquidation, $0.10 slack per buy. Each D7-F record adds
@@ -466,8 +467,12 @@ the IRA has traded on paper since 2026-11-30 without it.
   and `scaled-below-increment` are the record's `below-one-share` and
   scaled-away list. Every month of a run must be sized one way (one share
   quantity, increment, slack and buffer fraction), or `ira-export` fails;
-  and a run whose name contains `D7F` must hold only D7-F records, any other
-  run only whole-share ones, or the command stops. Whole-share records are
+  and a run whose name contains `D7F` must hold only D7-F records at
+  `trad-ira.config`'s sizing (increment `"1"`, buffer fraction 0.01, slack
+  $0.10), any other run only whole-share ones, or the command stops. A Go
+  D7-F quantity that is not whole shares fails its check rather than being
+  rounded to the record's shares, and a held or working count too large to
+  convert to ticks fails `ira-export`. Whole-share records are
   compared as before. Tests: in `internal/parity`, the `TestAD7F...` tests,
   `TestARunOfMixedSizingFailsTheExport`, `TestARunNamedD7FMustBeD7F`, and
   two that carry what the template writes into Go:

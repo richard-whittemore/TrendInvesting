@@ -1402,6 +1402,7 @@ func d7fMonth() (parity.IRAMonth, []parity.Order) {
 		Skipped:       []parity.IRASkip{{Ticker: "ZZZ", Side: "buy", Reason: "below-one-share", Shares: 1.0 / 7}},
 		Kept:          []parity.IRAKept{{Ticker: "AAA", Shares: 1900}},
 		ShareQuantity: "fractional", FractionalIncrement: "1", CashBuffer: 100, RoundingSlack: 0.1,
+		CashBufferFraction: 0.01,
 	}
 	orders := []parity.Order{
 		{ID: 8, Ticker: "AAA", Quantity: 1900, Status: parity.OrderFilled, Time: "2020-05-01T13:00:00Z", LastFillTime: "2020-05-01T20:00:00Z", Tag: "IRAORD1 2020-05 buy"},
@@ -1579,21 +1580,29 @@ func TestARunOfMixedSizingFailsTheExport(t *testing.T) {
 }
 
 // TestARunNamedD7FMustBeD7F: a run named D7F (build_variants.py's D7-F
-// runs) is sized as trad-ira.config trades; any other run is whole-share.
+// runs) is sized as trad-ira.config trades, its buffer fraction 0.01, the
+// default rounding slack and increment "1"; any other run is whole-share.
 func TestARunNamedD7FMustBeD7F(t *testing.T) {
 	m, _ := d7fMonth()
 	whole := m
 	whole.ShareQuantity = ""
+	unbuffered, slack, increment := m, m, m
+	unbuffered.CashBufferFraction, unbuffered.CashBuffer, unbuffered.Budget = 0, 0, 10000
+	slack.RoundingSlack = 0.2
+	increment.FractionalIncrement = "0.0001"
 	for name, c := range map[string]struct {
 		run  string
 		ms   []parity.IRAMonth
 		fail bool
 	}{
-		"d7f run of d7f":   {"IRA_D7F_PARITY", []parity.IRAMonth{m}, false},
-		"d7f run of whole": {"IRA_D7F_PARITY", []parity.IRAMonth{whole}, true},
-		"whole run of d7f": {"IRA_PARITY", []parity.IRAMonth{m}, true},
-		"whole run":        {"IRA_PARITY", []parity.IRAMonth{whole}, false},
-		"d7f run of none":  {"IRA_D7F_PARITY", nil, false},
+		"d7f run of d7f":             {"IRA_D7F_PARITY", []parity.IRAMonth{m}, false},
+		"d7f run of whole":           {"IRA_D7F_PARITY", []parity.IRAMonth{whole}, true},
+		"whole run of d7f":           {"IRA_PARITY", []parity.IRAMonth{m}, true},
+		"whole run":                  {"IRA_PARITY", []parity.IRAMonth{whole}, false},
+		"d7f run of none":            {"IRA_D7F_PARITY", nil, false},
+		"d7f run unbuffered":         {"IRA_D7F_PARITY", []parity.IRAMonth{unbuffered}, true},
+		"d7f run of other slack":     {"IRA_D7F_PARITY", []parity.IRAMonth{slack}, true},
+		"d7f run of other increment": {"IRA_D7F_PARITY", []parity.IRAMonth{increment}, true},
 	} {
 		if err := parity.CheckIRASizing(c.run, c.ms); (err != nil) != c.fail {
 			t.Errorf("%s: err %v", name, err)
@@ -1701,6 +1710,55 @@ func TestAPortWrittenD7FMonthWithNoBuyPasses(t *testing.T) {
 	r := parity.CompareIRA("IRA_D7F_PARITY", []string{m.Month}, []parity.IRAMonth{m}, nil, iraSessions)
 	for _, name := range []string{parity.CheckIRAScale, parity.CheckIRAExport, parity.CheckIRASequence, parity.CheckIRAMonths} {
 		if c := checkNamed(r, name); !c.Pass() || (name == parity.CheckIRAScale && c.Compared != 1) {
+			t.Errorf("%s: pass=%v compared %d: %s", name, c.Pass(), c.Compared, c.First)
+		}
+	}
+}
+
+// TestAD7FHoldingTooLargeForTicksIsRefused: a held or working share count
+// whose ticks would overflow int64 fails the export before it is
+// multiplied (ADR 0026, amendment 2026-10-30: upcast with overflow
+// checked).
+func TestAD7FHoldingTooLargeForTicksIsRefused(t *testing.T) {
+	limit := math.MaxInt64 / event.FractionalQuantityScale
+	for name, set := range map[string]func(*parity.IRAMonth){
+		"held":          func(m *parity.IRAMonth) { m.Held["AAA"] = limit + 1 },
+		"held negative": func(m *parity.IRAMonth) { m.Held["AAA"] = -limit - 1 },
+		"working":       func(m *parity.IRAMonth) { m.Working["AAA"] = limit + 1 },
+	} {
+		m, orders := d7fMonth()
+		set(&m)
+		r := parity.CompareIRA("I", []string{"2020-05"}, []parity.IRAMonth{m}, orders, iraSessions)
+		if c := checkNamed(r, parity.CheckIRAExport); c.Pass() || !strings.Contains(c.First, "overflow") {
+			t.Errorf("%s: ira-export pass=%v, first %q; want an overflow refusal", name, c.Pass(), c.First)
+		}
+	}
+}
+
+// TestAPortWrittenD7FMonthWithTradesPasses: the template's own record of a
+// D7-F month with a buy, a holding on its band's edge, a sell net of a
+// working sell, a buy below one share and its buys scaled below 1
+// (testdata/d7f_trading_month.json, which the research test checks the
+// template writes) is planned and scaled as Go plans and scales it
+// (ADR 0026, D7-F).
+func TestAPortWrittenD7FMonthWithTradesPasses(t *testing.T) {
+	raw, err := os.ReadFile("testdata/d7f_trading_month.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := parity.DecodeIRA(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parity.CheckIRASizing("IRA_D7F_PARITY", []parity.IRAMonth{m}); err != nil {
+		t.Fatal(err)
+	}
+	if m.Scale >= 1 || len(m.Sells) == 0 || len(m.Skipped) == 0 || len(m.Working) == 0 {
+		t.Fatalf("fixture is not the month described: %+v", m)
+	}
+	r := parity.CompareIRA("IRA_D7F_PARITY", []string{m.Month}, []parity.IRAMonth{m}, nil, iraSessions)
+	for _, name := range []string{parity.CheckIRAPlan, parity.CheckIRAScale} {
+		if c := checkNamed(r, name); !c.Pass() || c.Compared == 0 {
 			t.Errorf("%s: pass=%v compared %d: %s", name, c.Pass(), c.Compared, c.First)
 		}
 	}
