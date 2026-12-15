@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -302,11 +303,33 @@ func episodeOpen(u *unitState, unit string) bool {
 // that it pages afresh and no close of the old episode ends the new one. Every
 // channel forgets it but one set aside that can close what it opened: its
 // incident is still open there and stands for the run failed again
-// (awaitingResolve). The observation just made is the new failure's.
+// (awaitingResolve). Its delivery time goes, so no reminder dates the new
+// episode from the old one, and the channel is reminded of the new one in the
+// first firing in which it works (remindRun). The reminder counts stay
+// (reminderCounts). The observation just made is the new failure's.
 func reopenRun(u *unitState, key string, setAside []channelFault) {
 	keep := awaitingResolve(setAside)
+	for channel := range keep {
+		delete(u.sent, channelKey(channel, key))
+	}
 	keep["observed"], keep["escalation"] = true, true
+	counts := reminderCounts(u, key)
 	forgetAlert(key, keep, u.seen, u.sent, u.repeats)
+	maps.Copy(u.repeats, counts)
+}
+
+// reminderCounts are the records of how many reminders each channel took of
+// the episode keyed key (remindedKey). They must outlive the episode while its
+// issue is open: a reminder's comment is named by its ordinal, and one given
+// an ordinal the issue already holds is taken as written and never posted.
+func reminderCounts(u *unitState, key string) map[string]int {
+	counts := map[string]int{}
+	for k, n := range u.repeats {
+		if strings.HasPrefix(k, "reminded:") && strings.HasSuffix(k, channelKey("", key)) {
+			counts[k] = n
+		}
+	}
+	return counts
 }
 
 // closeOver closes the incidents of the episodes over, each begun by the run
@@ -462,10 +485,12 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 			continue
 		}
 		took := u.sent[channelKey(s.name(), key)]
-		if !u.seen[channelKey(s.name(), key)] || took.IsZero() {
+		if !u.seen[channelKey(s.name(), key)] {
 			continue
 		}
-		if since.IsZero() || took.Before(since) {
+		// No time means an incident kept from an earlier episode (reopenRun):
+		// the channel has not been told of this one, so it is due now.
+		if !took.IsZero() && (since.IsZero() || took.Before(since)) {
 			since = took
 		}
 		last := u.sent[remindedKey(s.name(), key)]
@@ -475,6 +500,9 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 		if at.Sub(last) >= interval {
 			due = append(due, s)
 		}
+	}
+	if since.IsZero() {
+		since = at
 	}
 	errs := []error{policyErr}
 	if len(due) > 0 {
@@ -952,9 +980,16 @@ func clearUnit(path, unit, current string, senders []sender, setAside []channelF
 // works (resolveAndForget), marked over (recoveredKey) so the next failed
 // run begins a new episode. Forgetting drops the episode's own bookkeeping
 // too (its runs, reminders and over marker), so an ended episode leaves
-// only the one marker, set afresh, while a channel keeps its record.
+// only the one marker, set afresh, and the channel's reminder count
+// (reminderCounts), while a channel keeps its record.
 func resolveKey(u *unitState, key string, senders []sender, setAside []channelFault, at time.Time) error {
+	counts := reminderCounts(u, key)
 	resolveErr := resolveAndForget(key, senders, setAside, u.seen, u.sent, u.repeats, at)
+	for k, n := range counts {
+		if u.seen[strings.TrimPrefix(k, "reminded:")] {
+			u.repeats[k] = n
+		}
+	}
 	if deliveredAnywhere(u.seen, key) {
 		u.repeats[recoveredKey(key)] = 1
 	}

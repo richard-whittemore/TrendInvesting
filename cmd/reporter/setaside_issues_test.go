@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -303,6 +304,80 @@ func TestAUnitRecoveryWhileIssuesAreSetAsideClosesTheIssueWhenTheyWork(t *testin
 	b.want(t, "the second recovery", unitIssue, false, false)
 	if keeps(t, state, report.UnitFailedKeyPrefix(unit)) {
 		t.Error("a record outlived its resolve")
+	}
+}
+
+// The same failed run is delivered again after its recovery, with the channel
+// still set aside: its open issue stands for the new episode. Every reminder
+// then names the new episode's start, and the issue's next reminder is
+// written under its own ordinal, not taken for one the first episode wrote
+// (ADR 0019, "Alerting": a fault that persists is not left silent).
+func TestAReopenedRunRemindsItsKeptIssueOfTheNewEpisode(t *testing.T) {
+	const unit = "ti-reporter@boost.service"
+	const unitIssue = unit + " failed"
+	b, systemd, dir := newAsideBench(t), newStandInSystemd(t), t.TempDir()
+	state := filepath.Join(dir, "unit-failures.json")
+	at := func(minutes int) time.Time { return t0.Add(time.Hour + time.Duration(minutes)*time.Minute) }
+	fails := func(aside bool, run string, minutes int) {
+		t.Helper()
+		settings := b.settings(aside)
+		settings["MONITOR_UNIT"], settings["MONITOR_INVOCATION_ID"] = unit, run
+		ranAs(t, aside, notifyAt(t, b, dir, systemd, env(settings), at(minutes), unit, "-channel", "ntfy,github-issues"))
+	}
+	well := func(aside bool, minutes int) {
+		t.Helper()
+		senders, setAside, err := buildSenders("ntfy,github-issues", env(b.settings(aside)), &http.Client{Transport: b}, &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := clearUnit(state, unit, "", senders, setAside, at(minutes)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := func(minutes int) string { return "still failing since " + at(minutes).UTC().Format(time.RFC3339) }
+	reminders := func(when string, first, second int) {
+		t.Helper()
+		comments := b.issues(unitIssue)[0].comments
+		if got := count(comments, since(0)); got != first {
+			t.Errorf("%s: %d reminders on the issue name the first episode's start, want %d", when, got, first)
+		}
+		if got := count(comments, since(180)); got != second {
+			t.Errorf("%s: %d reminders on the issue name the new episode's start, want %d", when, got, second)
+		}
+	}
+	fails(false, firstRun, 0)
+	fails(false, secondRun, 65)
+	reminders("in the first episode", 1, 0)
+	well(true, 70)
+	b.want(t, "recovered while set aside", unitIssue, true)
+
+	fails(true, firstRun, 180)
+	fails(false, fmt.Sprintf("%032x", 3), 185)
+	b.want(t, "the channel back during the new episode", unitIssue, true)
+	reminders("the channel back", 1, 1)
+	fails(false, fmt.Sprintf("%032x", 4), 190)
+	reminders("within the hour", 1, 1)
+	fails(false, fmt.Sprintf("%032x", 5), 246)
+	reminders("an hour on", 1, 2)
+	ntfy := b.relay.to("ntfy.private.test")
+	if first, second := count(ntfy, since(0)), count(ntfy, since(180)); first != 1 || second != 1 {
+		t.Errorf("ntfy took %d reminders naming the first episode's start and %d the new one's, want 1 of each", first, second)
+	}
+
+	well(false, 250)
+	b.want(t, "the second recovery", unitIssue, false)
+	seen, sent, repeats, _, err := loadState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := len(seen) + len(sent)
+	for k := range repeats {
+		if strings.Contains(k, report.UnitFailedKeyPrefix(unit)) {
+			left++
+		}
+	}
+	if left != 0 {
+		t.Errorf("the ended episode left a record: %v %v %v", seen, sent, repeats)
 	}
 }
 
