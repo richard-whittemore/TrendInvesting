@@ -67,6 +67,13 @@ comment-refs:
 release-tag-test:
 	cd scripts/release-tag && python3 -m unittest test_next_tag
 
+# The shadow replay the release and the nightly run on main make of the
+# committed synthetic logs, and those workflows' replay steps
+# (docs/manual/shadow-replay.md, "In the release and nightly on main").
+.PHONY: shadow-replay-test
+shadow-replay-test:
+	./scripts/shadow-replay/test-replay-committed-logs.sh
+
 # shellcheck, pinned and run as CI's shell lint runs it (scripts/shellcheck).
 .PHONY: shellcheck shellcheck-test
 shellcheck:
@@ -205,4 +212,4 @@ check:
 # traced by tracemalloc, so their time grows with every other run sharing the
 # machine's cores.
 check-run: export TI_MOMENTUM_MEMORY_FULL = 1
-check-run: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test release-tag-test isolated-tmp-test
+check-run: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test release-tag-test shadow-replay-test isolated-tmp-test

@@ -56,7 +56,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
   the current rules version gate it (`ti-engine shadow-replay`,
   `docs/manual/shadow-replay.md`); any undeclared difference in a log
   recorded under the current rules blocks the install, and logs recorded
-  under older rules versions are reported without blocking it.
+  under older rules versions are reported without blocking it. Every
+  release, and a nightly run on `main`, replays the release's own Linux
+  program against committed synthetic logs first; a difference there fails
+  the release.
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,

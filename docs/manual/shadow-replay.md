@@ -89,6 +89,51 @@ re-decides the committed records before it, exactly what a resume trusts
 log damaged in any other way (cut inside its header, a broken record hash
 chain) fails.
 
+## In the release and nightly on main
+
+The server installs the release's Linux x86_64 program, not the Mac mini's
+build, so that program is replayed too, in GitHub's runners, before anyone
+can install it:
+
+- **In the release.** The release workflow (`release.yml`) builds the
+  programs, then runs the engine it just built with
+  `scripts/shadow-replay/replay-committed-logs.sh`, before it attests or
+  publishes anything. A FAIL stops the release: no release is published for
+  that tag, so `ti-release` has nothing to install, the engine or the other
+  programs. The next merge's tag run starts it again (server, "Tagging a
+  release"); a FAIL stays a FAIL until the change is fixed or declared.
+- **Every night on main** (`shadow-replay-nightly.yml`, 06:30 UTC, or
+  started by hand), main's own Linux program is built the same way and
+  replayed the same way, so a change that decides the past differently
+  shows up before a release is built from it. It reads and builds only.
+- **In every pull request**, `make check` replays the same logs with the
+  build under test (`TestTheCommittedShadowLogsPassOnThisBuild`), so the
+  change that breaks them fails in its own pull request first.
+
+The report is in each run's log and its summary page.
+
+**The logs it replays are synthetic, not the server's.** The server's logs
+name the real accounts and hold real prices, which never go into the
+repository. So CI replays logs the real engine recorded from invented
+inputs: a Boost dry run of 30 sessions and the Momentum month of the
+engine's own tests, for accounts named `joint` and `trad-ira`, committed in
+`cmd/engine/testdata/shadow-replay/` as `<strategy>-<rules version>.log`.
+They prove the released program decides as the engine that recorded them;
+they do not prove it decides the server's sessions as production did. That
+is still the replay of the copied logs on the Mac mini, above, before a
+fresh-run approval.
+
+- **A rules version change** adds a log for each strategy under the new
+  rules: `go test ./cmd/engine -run
+  TestEveryLiveStrategyHasACommittedLogUnderItsCurrentRules
+  -add-shadow-logs`, which records only the logs missing and never rewrites
+  one. Without it that test fails. The older logs stay and are reported,
+  not gated (below).
+- **A change that decides a committed log differently** under the same
+  rules version declares it, as below, in
+  `cmd/engine/testdata/shadow-replay/expected.json`, which the release, the
+  nightly run and `make check` all pass with `-expected` when it exists.
+
 ## Reading the result
 
 The report has one paragraph per log: the strategy, the account (masked),
@@ -270,6 +315,14 @@ covers the pairing of records, an input recorded twice, the declarations
 file, the masking (masked whole before a long value is shortened) and the
 rules classification.
 
+`cmd/engine/shadow_fixtures_test.go` replays the committed synthetic logs
+with the build under test, and fails when a live strategy has no committed
+log under its current rules version. `scripts/shadow-replay/test-replay-committed-logs.sh`
+(`make shadow-replay-test`) checks that the script runs the named engine on
+those logs, passes the declarations only when they exist, and fails when
+the engine fails, and that the release workflow replays the engine it
+built before attesting it and the nightly workflow replays main's build.
+
 ## What can go wrong
 
 | What you see | What the program does | What you do |
@@ -290,3 +343,4 @@ rules classification.
 | `declared but not seen` | Lists the declaration; does not fail the replay | Check the change does what its declaration says |
 | `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |
 | `declaration 1 cites section "…" of …, which has no heading with that anchor` | Stops before reading any log | Cite the heading's anchor as GitHub links it (lower case, punctuation dropped, spaces as `-`) |
+| The release run fails at `Shadow-replay the engine it built`, or the nightly run fails | No release is published for the tag (the release); nothing is published either way | Read the report in the run's summary. A defect: fix it in a pull request. An intended change: declare it in `cmd/engine/testdata/shadow-replay/expected.json`, or, for a new rules version, add its logs with `-add-shadow-logs`. The next merge starts the release again |
