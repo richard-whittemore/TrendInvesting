@@ -12,12 +12,13 @@
 # script's own fresh folder, never in the worktree: there run.sh would
 # empty the outer make check's own TMPDIR. This script removes only the
 # /tmp/ti. folders derived from those stand-in folders, and their sibling
-# lock folders, each one only if it did not exist before this script made
+# lock files, each one only if it did not exist before this script made
 # its stand-in.
 #
-# The signalled-run case signals one process only: the wrapper this script
-# started, by its exact pid (docs/development.md, "Ending processes"). Every
-# other check asks ps whether a process still runs and signals nothing.
+# A check that signals signals one process only: a wrapper this script
+# started, by its exact pid (docs/development.md, "Ending processes"). A
+# command left running by a killed wrapper is ended by a go-ahead file it
+# waits for, which the EXIT trap gives too, never by a signal.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -31,8 +32,14 @@ work=$(mktemp -d)
 # own check makes in /tmp.
 made=
 link=
+# The go-ahead files that commands outliving their wrapper wait for.
+goes=()
 cleanup_test() {
   local d
+  if test "${#goes[@]}" -gt 0; then
+    touch "${goes[@]}" 2>/dev/null || true
+    sleep 0.5
+  fi
   chmod -R u+w "$work" 2>/dev/null || true
   rm -rf "$work"
   if test -n "$link" && test -L "$link"; then rm -f -- "$link"; fi
@@ -43,7 +50,7 @@ cleanup_test() {
           chmod -R u+w "$d" 2>/dev/null || true
           rm -rf -- "$d"
         fi
-        if test -d "$d.lock" && test ! -L "$d.lock"; then rm -rf -- "$d.lock"; fi
+        rm -rf -- "$d.lock"
         ;;
     esac
   done <<<"$made"
@@ -87,12 +94,54 @@ wait_for() {
 # True while the process with this pid runs; asks ps, sends no signal.
 running() { ps -p "$1" >/dev/null 2>&1; }
 
+# The inode number of a file, which a file made anew under its name changes.
+inode() { perl -e 'print((lstat shift)[1])' "$1"; }
+
 # Runs run.sh in the stand-in folder "$work/t/$1" with the rest as its
 # command.
 run_in() {
   local tree=$work/t/$1
   shift
   (cd "$tree" && exec "$run" "$@")
+}
+
+# Runs run.sh in the stand-in folder "$work/t/$1" and fails unless it
+# refuses: a non-zero status, the command never started, and a reason
+# matching "$2" printed.
+refused() {
+  local ran=$work/$1.refused
+  if run_in "$1" sh -c 'touch "$0"' "$ran.ran" 2>"$ran.err"; then fail "$1: a run that must be refused succeeded"; fi
+  test ! -e "$ran.ran" || fail "$1: a refused run started its command"
+  grep -q -- "$2" "$ran.err" || { cat "$ran.err" >&2; fail "$1: a refused run did not say: $2"; }
+}
+
+# Starts run.sh in the stand-in folder "$work/t/$1" with the rest as its
+# command and sets wrapper to its pid. Not run_in in the background: that
+# would run in a subshell of its own, whose pid $! would be.
+start_in() {
+  local tree=$work/t/$1
+  shift
+  (cd "$tree" && exec "$run" "$@") &
+  wrapper=$!
+}
+
+# Ends the wrapper start_in started, by its exact pid, without letting it
+# run any trap: a crash.
+crash_wrapper() {
+  test "$wrapper" -gt 1 || fail "refusing to signal pid $wrapper"
+  kill -KILL "$wrapper"
+  wait "$wrapper" 2>/dev/null || true
+}
+
+# Waits up to ten seconds until no process holds the lock of "$1": a run
+# there starts.
+wait_free() {
+  local n=0
+  until run_in "$1" true 2>"$work/free.err"; do
+    n=$((n + 1))
+    test "$n" -le 100 || { cat "$work/free.err" >&2; fail "$1: runs are still refused with no run live"; }
+    sleep 0.1
+  done
 }
 
 # True when "$1" is one run.sh folder this script may remove: exactly
@@ -130,11 +179,13 @@ test "$seen" = "$(derived "$work/t/a")" || fail "the command's TMPDIR $seen is n
 test "$seen" != "$work" || fail "the command kept the caller's TMPDIR"
 test "${#seen}" -le 20 || fail "the command's TMPDIR $seen is longer than 20 bytes"
 
-# It is left in place once the command ends, emptied, and its lock is
-# released.
+# It is left in place once the command ends, emptied. Its lock file is left
+# too, the same file for the next run: removing it would let two runs lock
+# two different files of one name.
 test -d "$seen" || fail "the command's TMPDIR $seen was removed at the end of the run"
 test ! -e "$seen/kept" || fail "the command's file in $seen was left behind at the end of the run"
-test ! -e "$seen.lock" || fail "the run's lock $seen.lock was left behind at the end of the run"
+test -f "$seen.lock" || fail "the run's lock file $seen.lock was not left in place"
+lock_inode=$(inode "$seen.lock")
 
 # A second run in the same worktree gets the same folder, emptied first:
 # a crashed run's file, a hidden file, a read-only subfolder, a nested
@@ -154,6 +205,7 @@ run_in a sh -c 'echo "$TMPDIR" >"$0"; ls -A "$TMPDIR" >"$0.ls"' "$work/again" \
 test "$(cat "$work/again")" = "$seen" || fail "a second run in the same worktree got $(cat "$work/again"), not $seen"
 test ! -s "$work/again.ls" || fail "the folder was not emptied at the start of a run: $(tr '\n' ' ' <"$work/again.ls")"
 test -e "$work/outside/precious" || fail "emptying the folder followed a symlink out of it"
+test "$(inode "$seen.lock")" = "$lock_inode" || fail "a second run replaced the lock file"
 
 # Two different worktrees get two different folders, also when they run at
 # once: each records its folder and waits for the go-ahead, so both are
@@ -203,31 +255,126 @@ test ! -e "$work/below-ran" || fail "a run whose inherited TMPDIR is below its o
 # start and leaves the live run's folder alone; once the first has ended,
 # the next run starts.
 standin_tree busy
+goes+=("$work/busy.go")
 run_in busy sh -c 'echo "$TMPDIR" >"$0"; touch "$TMPDIR/live"; while test ! -e "$0.go"; do sleep 0.1; done; test -e "$TMPDIR/live"' "$work/busy" &
 busy=$!
 wait_for "$work/busy"
-set +e
-run_in busy sh -c 'touch "$0"' "$work/busy2-ran" 2>"$work/busy2.err"
-status=$?
-set -e
+# The refusal names the program that shows which process holds the lock.
+refused busy "in use.*lsof $(derived "$work/t/busy").lock"
 touch "$work/busy.go"
 wait "$busy" || fail "a live run's folder was emptied by a second run in its worktree"
-test "$status" -ne 0 || fail "a second run while one is live in the same worktree succeeded"
-test ! -e "$work/busy2-ran" || fail "a second run while one is live in the same worktree started its command"
-grep -q "in use" "$work/busy2.err" || fail "a refused second run printed no reason"
 run_in busy true || fail "a run after the live one ended was refused"
 
-# A lock left by a run that no longer runs is taken over, and released.
-standin_tree stale
-stale_dir=$(derived "$work/t/stale")
-sh -c 'exit 0' &
-dead=$!
-wait "$dead"
-if running "$dead"; then fail "the stand-in dead pid $dead still runs"; fi
-mkdir -m 700 "$stale_dir.lock"
-echo "$dead" >"$stale_dir.lock/pid"
-run_in stale true 2>"$work/stale.err" || { cat "$work/stale.err" >&2; fail "a stale lock was not taken over"; }
-test ! -e "$stale_dir.lock" || fail "a taken-over lock was not released"
+# The command holds the lock itself: after its wrapper is killed, a run is
+# refused and the folder left alone until the command has ended too, and
+# then nothing is left to clear by hand.
+standin_tree orphan
+goes+=("$work/orphan.go")
+start_in orphan sh -c 'touch "$TMPDIR/live"; echo "$TMPDIR" >"$0"; while test ! -e "$0.go"; do sleep 0.1; done' "$work/orphan"
+wait_for "$work/orphan"
+crash_wrapper
+refused orphan "in use"
+test -e "$(cat "$work/orphan")/live" || fail "an orphaned command's folder was emptied under it"
+touch "$work/orphan.go"
+wait_free orphan
+
+# So does a process the command left running, here below a make: the
+# wrapper's exit and the next run both leave the folder to it.
+standin_tree left
+goes+=("$work/left.go")
+printf 'left:\n\t@touch "$$TMPDIR/live"; (while test ! -e "$(GO)"; do sleep 0.1; done) >/dev/null 2>&1 &\n' >"$work/t/left/Makefile"
+(cd "$work/t/left" && exec env -u MAKEFLAGS -u MAKELEVEL "$run" make GO="$work/left.go") 2>"$work/left.err" \
+  || { cat "$work/left.err" >&2; fail "a make that left a process running failed"; }
+test -e "$(derived "$work/t/left")/live" || fail "the folder was emptied under a process the command left running"
+grep -q "not emptied" "$work/left.err" || fail "a run that left its folder unemptied did not say so"
+refused left "in use"
+touch "$work/left.go"
+wait_free left
+test ! -e "$(derived "$work/t/left")/live" || fail "the next run did not empty the folder"
+
+# A wrapper killed just after it took the lock, before it did anything
+# else, leaves nothing that blocks the next run. The stand-ins pause after
+# the real program when it was given the lock's name.
+standin_tree early
+goes+=("$work/early.go")
+mkdir "$work/pausebin"
+for tool in mkdir perl; do
+  cat >"$work/pausebin/$tool" <<EOF
+#!/bin/sh
+"$(command -v "$tool")" "\$@"
+status=\$?
+case "\$*" in
+  *.lock*) echo paused >"$work/early"; while test ! -e "$work/early.go"; do sleep 0.1; done ;;
+esac
+exit "\$status"
+EOF
+  chmod +x "$work/pausebin/$tool"
+done
+PATH="$work/pausebin:$PATH" start_in early true
+wait_for "$work/early"
+crash_wrapper
+touch "$work/early.go"
+wait_free early
+
+# Runs started close together after a crash never overlap. The stand-in rm
+# is slow, so a lock that was taken over by removing it would be removed
+# again under the run that had just taken it.
+standin_tree race
+goes+=("$work/race-crash.go")
+start_in race sh -c 'echo "$TMPDIR" >"$0"; while test ! -e "$0.go"; do sleep 0.1; done; echo ended >"$0.end"' "$work/race-crash"
+wait_for "$work/race-crash"
+crash_wrapper
+touch "$work/race-crash.go"
+wait_for "$work/race-crash.end"
+sleep 0.5
+mkdir "$work/slowbin"
+printf '#!/bin/sh\nsleep 0.5\nexec "%s" "$@"\n' "$(command -v rm)" >"$work/slowbin/rm"
+chmod +x "$work/slowbin/rm"
+racers=()
+for _ in 1 2 3; do
+  PATH="$work/slowbin:$PATH" start_in race sh -c 'mkdir "$0.in" 2>/dev/null || { touch "$0.overlap"; exit 1; }; sleep 1.5; rmdir "$0.in"' "$work/race" 2>/dev/null
+  racers+=("$wrapper")
+  sleep 0.2
+done
+won=0
+for racer in "${racers[@]}"; do
+  if wait "$racer"; then won=$((won + 1)); fi
+done
+test ! -e "$work/race.overlap" || fail "two runs in one worktree ran at once after a crash"
+test "$won" -ge 1 || fail "no run started after a crash"
+
+# What the lock file holds decides nothing: one naming a live pid, as any
+# reused pid would be, does not block a run.
+standin_tree pid
+echo "$$" >"$(derived "$work/t/pid").lock"
+run_in pid true || fail "a lock file no process holds blocked a run"
+
+# A lock that is not a regular file is refused and left as it was: a
+# folder, a symlink to a file, and a symlink to nothing, whose target is
+# not made.
+standin_tree lockdir
+mkdir "$(derived "$work/t/lockdir").lock"
+refused lockdir "not a regular file"
+test -d "$(derived "$work/t/lockdir").lock" || fail "a refused lock folder was removed"
+for target in precious missing; do
+  standin_tree "lock-$target"
+  ln -s "$work/outside/$target" "$(derived "$work/t/lock-$target").lock"
+  refused "lock-$target" "not a regular file"
+  test -L "$(derived "$work/t/lock-$target").lock" || fail "a refused lock symlink was removed"
+done
+test ! -e "$work/outside/missing" || fail "the lock was made through a symlink"
+
+# A lock that cannot be decided is refused: the program that takes it
+# fails, or the file was replaced between its opening and its locking.
+standin_tree undecided
+mkdir "$work/noperl" "$work/swapperl"
+printf '#!/bin/sh\nexit 1\n' >"$work/noperl/perl"
+swapped=$(derived "$work/t/undecided").lock
+printf '#!/bin/sh\nrm -f -- "%s"\n: >"%s"\nexec "%s" "$@"\n' "$swapped" "$swapped" "$(command -v perl)" >"$work/swapperl/perl"
+chmod +x "$work/noperl/perl" "$work/swapperl/perl"
+PATH="$work/noperl:$PATH" refused undecided "cannot lock"
+rm -f -- "$work/undecided.refused.err"
+PATH="$work/swapperl:$PATH" refused undecided "cannot lock"
 
 # A checksum that is not all digits is refused, and the command never runs:
 # every worktree would otherwise share one folder.
@@ -321,11 +468,7 @@ fi
 # (exec keeps its pid the one written to the file).
 for sig in TERM HUP; do
   standin_tree "sig$sig"
-  # Not run_in: a backgrounded function runs in a subshell of its own, so
-  # $! would be that subshell's pid, not the wrapper's. exec makes the
-  # wrapper's pid the one $! gives.
-  (cd "$work/t/sig$sig" && exec "$run" sh -c 'echo "$TMPDIR" >"$0"; echo $$ >"$0.pid"; exec sleep 30' "$work/sig$sig") &
-  wrapper=$!
+  start_in "sig$sig" sh -c 'echo "$TMPDIR" >"$0"; touch "$TMPDIR/left"; echo $$ >"$0.pid"; exec sleep 30' "$work/sig$sig"
   wait_for "$work/sig$sig.pid"
   child=$(cat "$work/sig$sig.pid")
   test "$wrapper" -gt 1 || fail "refusing to signal pid $wrapper"
@@ -336,7 +479,9 @@ for sig in TERM HUP; do
   set -e
   if running "$child"; then fail "the command $child kept running after SIG$sig to the wrapper"; fi
   test -d "$(cat "$work/sig$sig")" || fail "a SIG$sig run's TMPDIR was not left in place"
+  test ! -e "$(cat "$work/sig$sig")/left" || fail "a SIG$sig run's TMPDIR was not emptied"
   test "$status" -gt 128 || fail "a SIG$sig run exited $status, not a signal's status"
+  run_in "sig$sig" true || fail "a run after a SIG$sig run was refused"
 done
 
 # run.sh passes on a make's failure (docs/development.md, "Local checks"):

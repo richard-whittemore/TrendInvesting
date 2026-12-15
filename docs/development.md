@@ -193,7 +193,8 @@ make check
 temporary folder, `/tmp/ti.` and eight hex digits (the CRC of the physical
 path of the folder `make check` is started in), set as `TMPDIR`
 (`scripts/isolated-tmp/run.sh`). The wrapper empties that folder when a run
-starts and again when it ends, pass or fail, and leaves the empty folder in
+starts and again when it ends, pass or fail (unless a process the run left
+behind still holds the lock, below), and leaves the empty folder in
 place, so an unchanged second `make check` in the same worktree sees the
 same `TMPDIR` and `go test` shows `(cached)` for packages whose tests read
 the temporary folder (`t.TempDir`, `os.TempDir`): `go test` reuses a cached
@@ -210,12 +211,23 @@ different worktrees on one machine get different folders and so share no
 temporary file or lock file: a test's Flex ledger, for one, takes the token
 lock on its folder's parent, which a ledger straight inside a shared
 temporary folder would make that shared folder. **A second `make check` in
-the same worktree while one is live is refused**: the wrapper first takes
-the folder's lock, the sibling folder `/tmp/ti.<digits>.lock` holding its
-pid (made with an atomic `mkdir`), refuses while that pid is alive, takes
-over a lock whose pid no longer runs, and releases it on exit. A lock
-holding no pid is refused too; remove it by hand once no run is live. Use a
-worktree per concurrent run.
+the same worktree while one is live is refused**: before emptying, the
+wrapper takes the kernel's lock (`flock`, through `perl`, since macOS has no
+`flock` command) on the sibling file `/tmp/ti.<digits>.lock`, and every
+process the run starts inherits it. The kernel drops the lock when the last
+of them ends, however it ends, so a crashed run leaves no stale lock, and a
+command that outlives a killed wrapper still holds it. A refused run prints
+`lsof /tmp/ti.<digits>.lock`, which lists the processes holding the lock:
+wait for them, or end them by hand once you have seen they are left over.
+**Never remove the lock file**: the empty file stays in place between runs,
+and removing it while a run is live would let a second run lock a new file
+of the same name. The wrapper refuses, and runs nothing, when the lock
+cannot be decided: the path is not a regular file owned by the user (a
+symlink or a folder, say), the file was replaced while it was being locked,
+or `perl` fails. A process started with its inherited descriptors closed
+(Python's `subprocess` closes them by default) does not hold the lock, so
+one that outlives every other process of its run is not seen. Use a worktree
+per concurrent run.
 
 What `go test`'s cache does not see: a cached result is reused when the
 test binary, its flags, the environment variables the test reads and the
@@ -232,8 +244,9 @@ started, the inner `make`, by that pid only (INT as TERM, since a command
 the wrapper starts in the background ignores INT; a signal that arrives
 before that command has started is held and passed on once it has). What
 the inner `make` does with its own children on that signal is up to `make`:
-a test process below it that outlives it can be left running in the folder,
-which the wrapper's exit and the next run in that worktree empty. The
+a test process below it that outlives it can be left running in the folder.
+While such a process holds the lock, the wrapper's exit leaves the folder
+unemptied and says so, and the next run in that worktree is refused. The
 folder's name stays short because `cmd/triage` makes a Unix socket inside it
 and a socket's path is bounded (104 bytes on macOS); a folder under the
 worktree is too long. A test keeps its own files and locks inside its own
@@ -256,7 +269,7 @@ one it made itself (`mktemp -d`, `mkdtemp`, `TemporaryDirectory`,
 starts every `run.sh` run in a stand-in folder of its own (never the
 worktree, whose folder is the outer `make check`'s), first checks that the
 `/tmp/ti.` folder derived from that stand-in does not exist yet, and removes
-on exit only those folders and their lock folders. Its one mid-run removal,
+on exit only those folders and their lock files. Its one mid-run removal,
 of a `run.sh` run it started itself, happens only while that folder is
 exactly `/tmp/ti.` and eight hex digits, an existing directory that is not a
 symlink, derived from one of its own stand-ins, and neither the test's own
@@ -427,9 +440,10 @@ session):
   the few steps between the reap and the clearing of its record of the pid,
   not to that pid once the command has been reaped, when the pid may belong
   to another process (the window is narrowed, not closed; the exit status
-  survives it, since `wait` returns the remembered status). Its test signals only the wrapper it started itself,
-  by its exact pid, with a `sleep` as the command, and asks `ps` whether
-  that `sleep` still runs.
+  survives it, since `wait` returns the remembered status). Its test signals only a wrapper it started itself,
+  by its exact pid: TERM or HUP with a `sleep` as the command, asking `ps`
+  whether that `sleep` still runs, and KILL to stand for a crash, where the
+  command left running ends on a go-ahead file, never on a signal.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
   passes `-1` beside one.
 - A test never reaches either for real, and, apart from that one wrapper

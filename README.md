@@ -160,9 +160,10 @@ deploy/rehearse.sh  # the server's first day and an IRA month, in a container
 `docs/development.md` holds the engineering rules, including the
 source-comment standard and strict test-first development.
 `make check` runs under one temporary folder per worktree, `/tmp/ti.` and a
-short hash of the worktree's path, emptied at the start of each run and kept
-after it, so a second run keeps `go test`'s cached results; run one
-`make check` at a time per worktree (`docs/development.md`, "Local checks").
+short hash of the worktree's path, emptied at the start and the end of each
+run; the empty folder is kept, so a later run keeps `go test`'s cached
+results. A second `make check` in the same worktree while one is live is
+refused (`docs/development.md`, "Local checks").
 `CONTRIBUTING.md` covers the toolchain. CI runs `make check` on every pull
 request, and `make mutation` once a week
 ([mutation testing](docs/manual/mutation-testing.md)).

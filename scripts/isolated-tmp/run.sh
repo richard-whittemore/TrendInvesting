@@ -11,8 +11,9 @@
 # the Flex token lock is an flock on a ledger folder's parent, which a
 # test's ledger in a shared temporary folder would make the shared folder
 # itself. A second run in the same worktree while one is live is refused:
-# the folder's lock, the sibling folder /tmp/ti.<digits>.lock holding the
-# wrapper's pid, is taken before the folder is emptied and released on exit
+# the kernel's lock (flock) on the sibling file /tmp/ti.<digits>.lock is
+# taken before the folder is emptied, and the command inherits it, so it is
+# held until the wrapper and every process that inherited it have ended
 # (docs/development.md, "Local checks"). The folder stays short
 # because a Unix socket's path is bounded (104 bytes on macOS) and
 # cmd/triage's session socket is made inside it.
@@ -40,13 +41,13 @@ esac
 dir=$(printf '/tmp/ti.%08x' "$sum")
 lock=$dir.lock
 
-# Uses only the folder derived above and its lock, and only while the name
-# is that shape and each is a real folder (not a symlink) owned by this
-# user, decided in one find without -L, which never follows a symlink: a
-# real folder of this user's in sticky /tmp cannot be swapped by another
-# user afterwards. A missing one is made first, then checked the same way.
-# rm -rf removes a symlink itself, never what it points at, so nothing
-# outside the folder is touched.
+# Uses only the folder derived above, and only while the name is that shape
+# and it is a real folder (not a symlink) owned by this user, decided in
+# one find without -L, which never follows a symlink: a real folder of this
+# user's in sticky /tmp cannot be swapped by another user afterwards. A
+# missing one is made first, then checked the same way. rm -rf removes a
+# symlink itself, never what it points at, so nothing outside the folder is
+# touched.
 case "$dir" in
   /tmp/ti.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
   *) echo "$0: refusing unexpected folder '$dir'" >&2; exit 1 ;;
@@ -74,27 +75,45 @@ if test -n "${TMPDIR:-}" && test -d "$TMPDIR"; then
   esac
 fi
 
-# Takes the lock: an atomic mkdir, then the wrapper's pid in it. A lock
-# whose pid is alive (kill -0 to that one pid, which signals nothing) or
-# not yet written is refused; one whose pid no longer runs was left by a
-# run that died and is taken over.
-in_use() {
-  echo "$0: refusing $dir: it is in use by another run in this worktree ($1)" >&2
-  exit 1
+# Opens the lock file on descriptor 9 and locks it without waiting. Returns
+# 0 when it is locked, 75 when another process holds it, and anything else
+# when that could not be decided, which the caller must treat as held. The
+# file is made if missing (noclobber opens it exclusively, so never through
+# a symlink) and used only while it is a regular file of this user's, which
+# no other user can swap in sticky /tmp. It is never written or removed:
+# removing it would let two runs lock two different files of one name, and
+# perl refuses one that was replaced before it was locked. macOS has no
+# flock(1). The lock belongs to the open descriptor, not to perl, so it
+# stays when perl exits and goes when the last process holding descriptor 9
+# ends, however it ends: there is no stale lock to take over.
+take() {
+  if test ! -e "$lock" && test ! -L "$lock"; then
+    (umask 077; set -C; : >"$lock") 2>/dev/null || true
+  fi
+  if test -z "$(find "$lock" -maxdepth 0 -type f -user "$uid" 2>/dev/null)" || test ! -r "$lock"; then
+    echo "$0: $lock is not a regular file this user can read" >&2
+    return 1
+  fi
+  exec 9<"$lock"
+  perl -e '
+    use Fcntl qw(:flock);
+    open(my $f, "<&=", 9) or die "descriptor 9: $!\n";
+    flock($f, LOCK_EX | LOCK_NB) or exit($!{EWOULDBLOCK} ? 75 : die "flock: $!\n");
+    my @open = stat($f);
+    my @named = lstat($ARGV[0]);
+    @open && @named && "@open[0, 1]" eq "@named[0, 1]" or die "$ARGV[0] was replaced\n";
+  ' "$lock"
 }
-locked=
-if ! mkdir -m 700 "$lock" 2>/dev/null; then
-  owned "$lock" || in_use "$lock is not a real folder of this user's"
-  old=$(cat "$lock/pid" 2>/dev/null || true)
-  case "$old" in
-    '' | *[!0-9]*) in_use "$lock holds no pid; remove it if no run is live" ;;
-  esac
-  if test "$old" -gt 1 && kill -0 "$old" 2>/dev/null; then in_use "pid $old"; fi
-  rm -rf -- "$lock"
-  mkdir -m 700 "$lock" 2>/dev/null || in_use "$lock was taken meanwhile"
-fi
-locked=1
-echo "$$" >"$lock/pid"
+taken=0
+take || taken=$?
+case "$taken" in
+  0) ;;
+  75)
+    echo "$0: refusing $dir: it is in use by another run in this worktree, or by a process one left running; to see which: lsof $lock" >&2
+    exit 1
+    ;;
+  *) echo "$0: refusing $dir: cannot lock $lock" >&2; exit 1 ;;
+esac
 
 # Empties the folder. A leftover subfolder may lack any of the owner's
 # read, write and search permissions, and find cannot descend into one
@@ -109,13 +128,17 @@ empty() {
   done
   find "$dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
 }
-# On exit the folder is emptied (and left in place) and the lock released,
-# only by the run that holds it. Called by the EXIT trap below.
+# On exit the folder is emptied (and left in place) unless a process the
+# command left running still holds the lock: the wrapper gives up its own
+# hold and takes the lock afresh, which fails while any other process has
+# it, the next run included. Called by the EXIT trap below.
 # shellcheck disable=SC2329
 release() {
-  if test -n "$locked"; then
-    if owned "$dir"; then empty || echo "$0: could not empty $dir" >&2; fi
-    rm -rf -- "$lock"
+  exec 9<&-
+  if ! take; then
+    echo "$0: $dir not emptied: a process may still be using it; to see which: lsof $lock" >&2
+  elif owned "$dir"; then
+    empty || echo "$0: could not empty $dir" >&2
   fi
 }
 trap release EXIT
