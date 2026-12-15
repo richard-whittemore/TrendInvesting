@@ -187,6 +187,9 @@ func TestTheServiceFileRunsTheReporterOnTheEnginesLog(t *testing.T) {
 		"-clock-state":  reports + "/host-clock.json",
 		"-cash-ledger":  "/var/lib/trend-investing/flex/boost/cash-movements.jsonl",
 		"-run-env":      "/var/lib/trend-investing/engines/boost/run.env",
+		// Read only: the adapter's own state folder is ti-trader's, the
+		// reporter's user, and ProtectSystem=strict keeps it read-only here.
+		"-incomplete-read": "/var/lib/trend-investing/adapters/boost/pending.json.incomplete-read",
 	} {
 		if i := indexOf(args, flag); i < 0 || i+1 >= len(args) || args[i+1] != value {
 			t.Errorf("ExecStart %v does not pass %s %s", args, flag, value)

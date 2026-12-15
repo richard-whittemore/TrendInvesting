@@ -122,6 +122,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	systemctl := flags.String("systemctl", "systemctl", "the systemctl that answers -units")
 	runEnv := flags.String("run-env", "", "the engine's run.env (/var/lib/trend-investing/engines/<instance>/run.env): while it is missing or empty and nothing shows a run (no *.log in its folder, no <account>.ran marker beside -state; -account is required with it) the firing logs that it is waiting for the account's first run and skips only the journal step; every other check still runs, and the firing pings the outside heartbeat only when nothing else is wrong. With any sign of a run it is an urgent alert and a failed firing")
 	journalctl := flags.String("journalctl", "journalctl", "the journal reader that gives a failed unit's last line")
+	incompleteRead := flags.String("incomplete-read", "", "the account adapter's incomplete-read episode record (/var/lib/trend-investing/adapters/<instance>/pending.json.incomplete-read), read only: one urgent page once a start-up or reconnect read has stayed incomplete for 60 minutes and one at once for each delivery waiting behind it, each once per episode; no record is no episode, and one that cannot be read is said once (ADR 0025, amended 2026-12-14)")
 	maintenanceFile := flags.String("maintenance", "", "the host's maintenance window marker (default: /run/ti-maintenance/maintenance.json, written by ti-maintenance): while a window is open, failed units and a logged-out Gateway are recorded and not paged, the heartbeat is still pinged, and the first firing after the window closes pages what is still wrong; capital-safety alerts are never held")
 	err := flags.Parse(args)
 	if err != nil {
@@ -366,6 +367,21 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	alerts = append(alerts, heartbeat...)
 	for _, f := range setAside {
 		alerts = append(alerts, report.ChannelRefusedAlert(label, f.channel, f.err, now()))
+	}
+	// The adapter's episode record is read whatever became of the journal: a
+	// refused journal must not also silence the adapter's wait (ADR 0019,
+	// "Alerting").
+	if *incompleteRead != "" {
+		instance := *accountName
+		if instance == "" {
+			instance = label
+		}
+		paged, ended := incompleteReadAlerts(*incompleteRead, instance, now())
+		alerts = append(alerts, paged...)
+		for _, prefix := range ended {
+			forget(prefix, seen, sent, repeats)
+		}
+		forgotten = append(forgotten, ended...)
 	}
 	// Each delivery is saved as soon as a channel takes it, so a run stopped
 	// before it ends (systemd stops one at its TimeoutStartSec) makes the
