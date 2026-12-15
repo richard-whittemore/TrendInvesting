@@ -3,6 +3,7 @@
 - Status: Accepted (2026-10-17, by the owner)
 - Accepted together with the owner's decisions of 2026-10-16 recorded as an amendment (PR #348): the durable log is mandatory outside backtests, and no run resumes across builds.
 - Date: 2026-10-16
+- Proposed, awaiting the owner's ratification: the amendment of 2026-12-15, "a clean stop marks its log" (the last section). Nothing in it is in force or built.
 - Relates to: ADR 0014, ADR 0016, ADR 0017, ADR 0018, ADR 0019 (amended 2026-09-24), ADR 0022, ADR 0026 (§3, §5, Consequences)
 
 ## In plain English
@@ -320,6 +321,8 @@ which records how `cmd/engine` implements it, on 2026-10-17.*
 - **Not decided here:** the engine cannot tell a crashed log from one a clean
   stop ended, so choosing `-resume` is the owner's judgement, guided by the
   runbook (`docs/runbooks/durable-log.md`, "Restarting an engine").
+  (An answer is proposed in the amendment of 2026-12-15 below. This bullet
+  stands until the owner ratifies that amendment and it is built.)
 
 ## Amendment (2026-10-17, later the same day: abandoned resume attempts)
 
@@ -516,3 +519,154 @@ stays, and for what, is decided in the change that removes them.
 The decision is unchanged. The 2026-10-17 text above calls the live engine's
 configuration naming its adapter "still to be built". It is now built: see ADR
 0025's status note of the same date.
+
+## Amendment (2026-12-15, PROPOSED, awaiting the owner's ratification: a clean stop marks its log)
+
+*Proposed, not in force and not built. If ratified, it supersedes the "Not
+decided here" bullet of the 2026-10-17 amendment, whose text is kept. It
+adds one case to §5 and one refusal to §6, and changes no owner decision: it
+makes the engine enforce "a crash resumes; every other restart is a fresh
+run", which today rests on the owner picking the right flag.*
+
+**The gap.** SIGTERM leaves a log that looks like a crashed one, so
+`-resume` of it is accepted and the owner's approval of a fresh run is never
+asked for.
+
+### The marker
+
+- **What.** The last bytes of a cleanly stopped log are one fragment, with
+  **no newline after it**, naming the log's last commit:
+
+  ```
+  {"stopped":{"sequence":M,"record_hash":"sha256:..."}}
+  ```
+
+  `M` and the hash are the last commit's own, so the bytes are fully
+  determined by the log before them. The fragment states no time and no
+  reason.
+- **When.** It is the last thing the engine does: the socket is closed, any
+  decision still running has finished and its group is flushed, the journal
+  is installed and its directory flushed, and the run is reported. Then the
+  log's own writer appends the marker in one write and one fsync, under §3's
+  rule: a log that has already failed takes no marker, and a failed marker
+  is never retried.
+- **What counts as a clean stop.** The process was asked to stop (SIGTERM or
+  SIGINT; a normal server shutdown is a SIGTERM) and everything above
+  succeeded.
+
+  | How the run ended | Marker |
+  | --- | --- |
+  | SIGTERM while idle | Yes |
+  | SIGTERM during an input | Yes, once that input's group is flushed, or if the engine never took it. The adapter may hold no reply; the fresh run's procedure settles that, as today |
+| SIGTERM that interrupts the delivery of an operator or Flex record ahead of an input | No: the engine already ends such a run with an error |
+| SIGTERM while a resume is still copying the old log | No: the copy stops with an error and stays an abandoned attempt |
+  | SIGTERM of a run that is Halted, Degraded, or deciding nothing more after a decision passed its deadline | Yes: these states do not end the process, and the stop is deliberate |
+  | The engine stops itself with an error (a failed log write, the record bound, an adapter it was not configured for) | No |
+  | The journal could not be written, or its directory not flushed | No; the engine exits with an error |
+  | SIGKILL, including systemd's after its stop timeout, out of memory, a panic, a power cut | No |
+  | The log holds nothing past its configuration | No: it decided nothing, and the existing cut-short rules already say how it restarts |
+
+- **If writing the marker fails**, the engine exits with an error that says
+  the journal was written and the log may not be marked. The log then reads
+  by what reached the disk, below.
+
+### How it is read
+
+- §5's torn tail gains one exception: when no record follows the last commit
+  and the final fragment is **exactly** the marker's bytes for that commit,
+  the log is cleanly stopped and has no torn tail. `RecoverLog` reports that
+  as a fact of its own beside the committed groups.
+- Any other final fragment is a torn tail, as today, so a crash part way
+  through the marker leaves a log that reads as crashed, with every
+  committed group intact. Bytes after the marker, a newline included, are
+  damage, as today: the engine writes none.
+- The two possible mistakes are not equal. A marker lost to a crash gives
+  today's behaviour. A marker that survives a failed flush costs the owner
+  an approval and loses nothing, since everything was committed before it.
+- `RecoverLogStart` stops before the end of a log, so it never states
+  whether the log was cleanly stopped; the latest-run rule reads logs whole
+  where that matters.
+
+### Why it is not a record
+
+It is not an input (no adapter or owner sent it, and it would spend a
+sequence number the adapter counts) and not a decision (no strategy rule
+produced it). It has no sequence of its own, is not chained, and is in
+neither the journal nor the recovered entries. So `journal.Resume`, the
+final record hash an approval names, the journal's bytes and shadow replay,
+all computed from committed records alone, are unchanged. It is not proof
+against editing: it can be removed without breaking the chain, which gives
+today's behaviour.
+
+### Resume, abandoned attempts and approvals
+
+- **`-resume` of a log ending in the marker is refused**, in every mode,
+  before a new log is created. The message names the log, says its run was
+  stopped cleanly and did not crash, and gives the step: start a fresh run
+  with a new `-log`, a new `-as-of` and `-approval` naming this log
+  (`operator approve -log <log>`; runbook, "Start a fresh run after an
+  earlier one"). Nothing overrides it.
+- **A log ending in the marker is never an abandoned resume attempt.** The
+  rule above calls a newer log whose records are a prefix of an older one's
+  an attempt, and an equal log is such a prefix. So if A crashed, B resumed
+  it, and B was stopped cleanly before any new input, B is set aside today
+  and the engine offers A for resuming, which would bypass the refusal. The
+  marker proves B finished its copy and ran, so B is a run, and here the
+  latest. The prefix comparison itself is unchanged: it compares committed
+  records, and the marker is not one.
+- **Approvals are unchanged.** They name a log by file name and final record
+  hash, and the marker alters neither. A fresh run after a crashed log is
+  still allowed. The fresh-run refusal stops suggesting `-resume` when the
+  latest log is marked.
+
+### Other readers, older builds and older logs
+
+- **Older logs** have no marker and keep today's behaviour exactly,
+  including that a clean stop made by an older build can still be resumed by
+  that build. The runbook's judgement still applies to them.
+- **Older readers accept a marked log**, because §5 already allows a final
+  fragment with no newline. Go programs (engine, operator, reporter,
+  dashboard, journal-query, shadow replay) recover every committed group and
+  report a torn tail. The Python reader that the IBKR adapter and the data
+  job share never reads an unfinished last line, so it needs no change.
+- **What an older reader gets wrong** is only the wording: it calls the
+  marker a torn tail, and an older `journal-query reconcile` refuses the log
+  as cut short. Install the readers no later than the engine.
+- **Rolling the engine back is safe.** The older build finds the latest run
+  and checks an approval as before. It cannot resume the newer build's log,
+  since no run resumes across builds. It does not know the abandoned-attempt
+  exception, so in the A and B case above it wants the approval to name A,
+  whose committed records are the same.
+
+### systemd
+
+`ti-engine@.service` has `Restart=no`, and no engine starts at boot, so
+nothing restarts an engine after a clean stop. The owner's next start passes
+whatever `TI_RESTART_ARGS` holds in `run.env`. A `-resume` chosen by mistake,
+or left from an earlier crash, is what the refusal catches. No unit changes.
+
+### Alternatives rejected
+
+- **A complete line, with its newline.** Every existing reader refuses an
+  unknown line as damage. After a rollback the older engine would refuse
+  every start and send the owner to quarantine a good log, and an older
+  adapter could not read the run it has to settle.
+- **A new log version.** Refused by every older reader for the whole run,
+  not only after a stop.
+- **An ordinary committed record.** Older readers accept it, but it spends a
+  sequence, changes the final record hash, and puts an input no one sent
+  before the strategy, the journal and shadow replay.
+- **A marker file beside the log.** Older readers ignore it, but it can be
+  parted from its log by a copy, a restore or the move to quarantine.
+- **Infer it from the journal at `-out`.** The log does not name that path,
+  and the journal can be installed by a run that then exits with an error.
+- **Ask systemd how the unit ended.** That is not in the evidence, does not
+  survive a move to another machine, and the engine also runs without it.
+
+### What stays undecided
+
+- A log with no marker does not prove a crash: an older build, a failed
+  marker or a stop that overran systemd's timeout leaves none. `-resume`
+  still accepts it, guided by the runbook.
+- Whether the dashboard or reporter should show that a run ended cleanly.
+- Whether the stop should record who asked for it, or when.
