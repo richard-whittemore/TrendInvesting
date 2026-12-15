@@ -274,9 +274,10 @@ class OrderReportJournal:
         # a held report waits for IBKR's replay of its executions no longer
         # than commission_wait from then.
         self._started = None
-        # The highest IBKR order ID journalled, held, reported or sent under
-        # this client ID; raise_floor, when given, is called with one above
-        # it on each rise (the sender's floor, Connection.order_id_floor).
+        # The highest IBKR order ID journalled in a lifecycle report, held,
+        # reported or sent under this client ID; raise_floor, when given, is
+        # called with one above it on each rise (the sender's floor,
+        # Connection.order_id_floor).
         self._highest = 0
         self._raise_floor = raise_floor
         for record in journalled:
@@ -494,8 +495,8 @@ class OrderReportJournal:
 
         IBKR's API order IDs restart low, so the sender places above this
         (Connection.order_id_floor) and an order ID an earlier run journalled
-        never reaches IBKR again (docs/manual/paper-trading.md, "What can go
-        wrong").
+        in a lifecycle report never reaches IBKR again
+        (docs/manual/paper-trading.md, "What can go wrong").
         """
         return self._highest
 

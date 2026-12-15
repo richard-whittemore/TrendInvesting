@@ -426,8 +426,9 @@ class PaperSender:
             from relay import HandoverStalled  # relay imports this module
             raise HandoverStalled(request.client_order_id, "at the hand-over " + problem)
         # Above both IBKR's next valid ID and the connection's floor, so an
-        # order ID an earlier run journalled, or this connection sent, is
-        # never sent again (docs/manual/paper-trading.md, "What can go wrong").
+        # order ID an earlier run journalled in a lifecycle report, or this
+        # connection sent, is never sent again
+        # (docs/manual/paper-trading.md, "What can go wrong").
         order_id = max(self._conn.next_order_id, self._conn.order_id_floor)
         self._conn.next_order_id = order_id + 1
         self._conn.order_id_floor = order_id + 1

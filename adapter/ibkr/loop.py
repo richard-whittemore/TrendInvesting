@@ -1496,8 +1496,9 @@ class AdapterLoop:
         """Keep the sender's floor above every order ID the report journal knows for this client.
 
         IBKR's API order IDs restart low, so an order ID an earlier run
-        journalled, a held report names, or IBKR's replay after a connect
-        reports is never sent again; the floor is never lowered
+        journalled in a lifecycle report, a held report names, or IBKR's
+        replay after a connect reports is never sent again; the floor is
+        never lowered
         (docs/manual/paper-trading.md, "What can go wrong").
         """
         self.conn.order_id_floor = max(self.conn.order_id_floor, floor)

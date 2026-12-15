@@ -1253,8 +1253,8 @@ class OrderReportJournalTests(unittest.TestCase):
 
     def test_the_highest_order_id_journalled_for_this_client_is_the_senders_floor(self):
         # The sender places above every order ID journalled for this client
-        # in the runs read at start, so an ID an earlier run journalled never
-        # reaches IBKR again (docs/manual/paper-trading.md).
+        # in a lifecycle report in the runs read at start, so such an ID
+        # never reaches IBKR again (docs/manual/paper-trading.md).
         j, _ = self.journal()
         self.assertEqual(j.highest_order_id(), 0)
         written = self.filled_order_7()
