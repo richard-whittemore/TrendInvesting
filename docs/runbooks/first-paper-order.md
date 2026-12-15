@@ -770,6 +770,17 @@ commands below are on `main` now **[NOW]**.
   usual. Keep the adapter running, and the Flex reader's Trade Confirmation
   query set up, so the next morning's reading has its executions proof
   (`docs/manual/reconciliation.md`, "The executions proof").
+- **A start or reconnect read that stays incomplete no longer stops the
+  adapter when no order is due.** If IBKR gives no positions or cash at a
+  start or reconnect, the adapter now waits and reads again (1, 5 and 15
+  minutes, then every 30) instead of stopping after three tries, so no
+  restart is needed for it, and so no restart in the window above. The
+  reporter pages once after 60 minutes (`<account>: waiting for a complete
+  IBKR reading since <time>`), and at once in one page naming the deliveries
+  waiting behind the read. The delivery goes once a read is complete and matched; a
+  session whose file is not delivered by the next open is still withheld
+  as above ([IBKR adapter](../manual/ibkr-adapter.md), "A reading of
+  positions or cash that stays incomplete"; ADR 0025, amended 2026-12-14).
 - **A restart after a later close no longer withholds that later session
   too.** An adapter or a fresh run started once a session has closed, with
   the previous session's file still undelivered, holds that batch until the

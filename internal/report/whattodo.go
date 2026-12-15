@@ -104,6 +104,14 @@ var whatToDo = []struct {
 		"Read the unit's row in its chapter (the engine's or the adapter's; for the data job, server, \"The data job fails\"), journalctl -u <unit> for the whole reason, then start the engine or the adapter as that row says.", nil},
 	{"%s: %s still failing",
 		"Act on the first page's manual row; for the reporter, the row of its error (journalctl -u ti-reporter@boost), such as starting the engine once or fixing a channel.", nil},
+	{"%s: waiting for a complete IBKR reading since %s",
+		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the adapter reads again on its own every 30 minutes and sends nothing until a reading is complete.", nil},
+	{"%s: delivery %s waits for a complete IBKR reading",
+		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the delivery goes to the engine on its own once a reading is complete.", nil},
+	{"%s: %d deliveries wait for a complete IBKR reading",
+		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the delivery goes to the engine on its own once a reading is complete.", nil},
+	{"%s: the reporter cannot read the adapter's incomplete-read record",
+		"Read the adapter's journal for \"waiting for a complete IBKR reading\" and check IB Gateway yourself until the record reads again; never edit or remove the record.", nil},
 	// The titles cmd/reporter sets itself: the account boundary, the summary
 	// with no channel, and the Gateway's session and reachability.
 	{"%s: account changed",
