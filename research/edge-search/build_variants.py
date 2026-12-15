@@ -262,6 +262,20 @@ VARIANTS = {
                                                           RISK_OFF_FRACTION=0.5, FRESH_SELECTION=True,
                                                           CASH=30_000, IRA_EXEC=True, EXEC_DELAY=1,
                                                           PRICE_BAND=0.05, MAX_FEES=2.0)),
+    # The IRA runs sized as trad-ira.config trades (ADR 0026, D7-F at
+    # increment 1, the 1% cash buffer, the default per-buy rounding slack).
+    "IRA_D7F_PARITY": ("momentum/ira_parity_log.py", {"MODE": "mom_trend", "TOP_N": 25, "SECTOR_CAP": 3,
+                                                      "INV_VOL": True, "RISK_OFF_FRACTION": 0.5,
+                                                      "FRESH_SELECTION": True, "CASH": 30_000, "IRA_EXEC": True,
+                                                      "EXEC_DELAY": 1, "PRICE_BAND": 0.05, "MAX_FEES": 2.0,
+                                                      "SHARE_QUANTITY": "fractional", "FRACTIONAL_INCREMENT": "1",
+                                                      "CASH_BUFFER_FRACTION": 0.01, "ROUNDING_SLACK": 0.10}),
+    "OOS_IRA_D7F_PARITY": ("momentum/ira_parity_log.py", dict(_OOS, MODE="mom_trend", SECTOR_CAP=3, INV_VOL=True,
+                                                              RISK_OFF_FRACTION=0.5, FRESH_SELECTION=True,
+                                                              CASH=30_000, IRA_EXEC=True, EXEC_DELAY=1,
+                                                              PRICE_BAND=0.05, MAX_FEES=2.0,
+                                                              SHARE_QUANTITY="fractional", FRACTIONAL_INCREMENT="1",
+                                                              CASH_BUFFER_FRACTION=0.01, ROUNDING_SLACK=0.10)),
     # combination books of F_HALF / F_COMBO and their held-out runs, traded
     # 1 or 3 sessions after the month's book is computed.
     "XF_HALF_D3": ("momentum/execution.py", dict(_HALF, EXEC_DELAY=3)),

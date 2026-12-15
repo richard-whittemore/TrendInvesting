@@ -348,6 +348,9 @@ func compareIRA(name string, raw []byte, plan []string, tags []tag, sessions par
 	if err != nil {
 		return parity.Report{}, 0, err
 	}
+	if err := parity.CheckIRASizing(name, ms); err != nil {
+		return parity.Report{}, 0, err
+	}
 	orders, err := parity.DecodeOrders(raw)
 	if err != nil {
 		return parity.Report{}, 0, fmt.Errorf("orders: %w", err)
