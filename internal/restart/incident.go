@@ -152,7 +152,10 @@ func (s *incidentScope) placeFromOrders(entries []journal.Entry, logName string)
 // CheckIncidentInForce describes: its ID, its state and its scope of
 // instruments, orders and cash components, or nothing when the log ended
 // Normal. Each order's instrument is the one the folded records and the log's
-// own order records state (placeFromOrders). An incident that an approval
+// own order records state (placeFromOrders); an order the log's own approval,
+// or a strategy.engine.state record of version 3, leaves without one stays
+// without one, through every later fresh run, until the owner clears the
+// incident. An incident that an approval
 // before event.OperatorRunApprovedOrderScopeVersion carried Degraded has its
 // orders unknown, since that approval could not state them, and so has one a
 // record says so of (scope is never inferred from absence, ADR 0019, amended
@@ -166,7 +169,9 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 		}
 		return to
 	}
-	fold := func(id, next string, ids, orderIDs, cashIDs []string, placed []event.OrderInstrument, unknown bool) {
+	// final reports that an order the record leaves without an instrument
+	// stays so: the gate that restores or writes the record does not know it.
+	fold := func(id, next string, ids, orderIDs, cashIDs []string, placed []event.OrderInstrument, unknown, final bool) {
 		if incident == "" {
 			incident = id
 		}
@@ -179,6 +184,11 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 		scope.unknown = scope.unknown || unknown
 		for _, o := range placed {
 			scope.place(o.OrderID, o.InstrumentID)
+		}
+		for _, order := range orderIDs {
+			if final && !slices.ContainsFunc(placed, func(o event.OrderInstrument) bool { return o.OrderID == order }) {
+				scope.place(order, "")
+			}
 		}
 	}
 	for _, entry := range entries {
@@ -195,14 +205,15 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 			}
 			if in := inherited.IncidentInForce; in != nil {
 				fold(in.IncidentID, in.State, in.ScopeInstrumentIDs, in.ScopeOrderIDs, in.ScopeCashComponents, in.ScopeOrderInstruments,
-					in.OrdersUnknown || env.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion)
+					in.OrdersUnknown || env.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion, true)
 			}
 		case entry.Kind == journal.KindDecision && env.Type == event.EngineStateEventType:
 			p, err := readEngineState(env, logName)
 			if err != nil {
 				return "", "", incidentScope{}, err
 			}
-			fold(env.ID, p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents, p.ScopeOrderInstruments, p.OrdersUnknown)
+			fold(env.ID, p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents, p.ScopeOrderInstruments, p.OrdersUnknown,
+				env.SchemaVersion >= event.EngineStateOrderInstrumentsVersion)
 		}
 	}
 	if err := scope.placeFromOrders(entries, logName); err != nil {
@@ -213,7 +224,8 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 
 // readEngineState decodes a strategy.engine.state decision, refusing one at
 // a schema version this build does not read (ADR 0015): a later version may
-// state a scope this build would drop.
+// state a scope this build would drop, and one stating what its version
+// cannot is no record an engine wrote.
 func readEngineState(env event.Envelope, logName string) (event.EngineStatePayload, error) {
 	var p event.EngineStatePayload
 	if !slices.Contains(event.EngineStateVersions(), env.SchemaVersion) {
@@ -221,6 +233,9 @@ func readEngineState(env event.Envelope, logName string) (event.EngineStatePaylo
 	}
 	if err := json.Unmarshal(env.Payload, &p); err != nil {
 		return p, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+	}
+	if err := p.ValidateSchema(env.SchemaVersion); err != nil {
+		return p, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
 	}
 	return p, nil
 }

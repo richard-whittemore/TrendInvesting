@@ -446,3 +446,47 @@ func TestAnApprovalMayNotPlaceAnOrderElsewhere(t *testing.T) {
 		}
 	}
 }
+
+// TestAnOrderLeftUnplacedStaysUnplacedThroughFreshRuns: an order the
+// approval left without an instrument, its records disagreeing, stays
+// without one through every later fresh run, whatever one log's own order
+// or state records then say: it freezes every instrument until the owner
+// clears the incident (ADR 0019, amended 2026-09-24, "The state survives a
+// restart"; fail closed, AGENTS.md).
+func TestAnOrderLeftUnplacedStaysUnplacedThroughFreshRuns(t *testing.T) {
+	scope := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x", ScopeOrderIDs: []string{"tw-1"}})
+	in := proposed(t, []journal.Entry{orderEntry(t, true, "tw-1", "SPY"), orderEntry(t, false, "tw-1", "IEF"), scope})
+	stated := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x",
+		ScopeOrderIDs: []string{"tw-1"}, ScopeOrderInstruments: []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "SPY"}}})
+	stated.Envelope.SchemaVersion = event.EngineStateOrderInstrumentsVersion
+	for run := 1; run <= 3; run++ {
+		if in == nil || !slices.Equal(in.ScopeOrderIDs, []string{"tw-1"}) || len(in.ScopeOrderInstruments) != 0 {
+			t.Fatalf("after run %d: %+v, want tw-1 on no instrument", run, in)
+		}
+		approved := approvalEntry(t, event.OperatorRunApprovedPayload{AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+			ApprovedBy: "owner", ApprovedAt: time.Date(2026, time.October, 17, 13, 0, 0, 0, time.UTC), Boost: event.BoostStateInForce{Latched: new(false)}, IncidentInForce: in})
+		in = proposed(t, []journal.Entry{approved, orderEntry(t, false, "tw-1", "SPY"), stated})
+	}
+
+	// A version 3 record that leaves one out says the gate did not know it.
+	unplaced := scope
+	unplaced.Envelope.SchemaVersion = event.EngineStateOrderInstrumentsVersion
+	if in := proposed(t, []journal.Entry{unplaced, orderEntry(t, false, "tw-1", "SPY")}); len(in.ScopeOrderInstruments) != 0 {
+		t.Errorf("a version 3 record's unplaced order was placed: %+v", in)
+	}
+}
+
+// TestAStateRecordIsReadUnderItsVersionsRules: a strategy.engine.state
+// record stating what its schema version cannot is refused, never read as
+// if it stated it (ADR 0015).
+func TestAStateRecordIsReadUnderItsVersionsRules(t *testing.T) {
+	for name, p := range map[string]event.EngineStatePayload{
+		"scope_order_instruments": {ScopeOrderIDs: []string{"tw-1"}, ScopeOrderInstruments: []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "SPY"}}},
+		"orders_unknown":          {ScopeInstrumentIDs: []string{"SPY"}, OrdersUnknown: true},
+	} {
+		p.State, p.Reason, p.Detail = event.EngineStateDegraded, event.EngineStateReasonReconciliationUnexplained, "x"
+		if _, err := restart.ReadEndState([]journal.Entry{engineStateEntry(t, p)}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("a version 2 record stating %s: %v", name, err)
+		}
+	}
+}

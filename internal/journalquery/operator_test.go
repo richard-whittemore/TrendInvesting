@@ -28,7 +28,7 @@ func operatorJournal(t *testing.T) []byte {
 		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, normal},
 		rec{journal.KindInput, event.KillSwitchEventType, event.KillSwitchSchemaVersion, d.Add(time.Hour),
 			event.KillSwitchPayload{AccountID: "A", AsOf: d.Add(time.Hour), Engaged: true, Operator: "owner", Detail: "news"}},
-		dec(event.EngineStateEventType, event.EngineStateSchemaVersion, d.Add(time.Hour),
+		dec(event.EngineStateEventType, event.EngineStateScopedVersion, d.Add(time.Hour),
 			event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "not an operator input"}),
 		rec{journal.KindInput, event.KillSwitchEventType, event.KillSwitchSchemaVersion, at(time.March, 3),
 			event.KillSwitchPayload{AccountID: "A", AsOf: at(time.March, 3), Engaged: false, Operator: "owner", Detail: "clear"}},
@@ -211,5 +211,18 @@ func TestAnIRAApprovalListsItsRebalanceInProgress(t *testing.T) {
 		if len(table.Rows) != 2 || cell(table, i, "action") != want {
 			t.Errorf("rows %v, want row %d: %s", table.Rows, i, want)
 		}
+	}
+}
+
+// TestAnEngineStateIsReadUnderItsVersionsRules: journal-query refuses a
+// strategy.engine.state record stating what its schema version cannot, as
+// the engine does (ADR 0015).
+func TestAnEngineStateIsReadUnderItsVersionsRules(t *testing.T) {
+	d := at(time.March, 2)
+	p := event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x",
+		ScopeOrderIDs: []string{"tw-1"}, ScopeOrderInstruments: []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "SPY"}}}
+	_, err := journalquery.Operator([]journalquery.Journal{load(t, "run.journal", build(t, snap(d), dec(event.EngineStateEventType, 2, d, p), snap(at(time.March, 3))))}, journalquery.Filter{})
+	if err == nil || !strings.Contains(err.Error(), "scope_order_instruments") {
+		t.Errorf("a version 2 record stating an order's instrument: %v", err)
 	}
 }

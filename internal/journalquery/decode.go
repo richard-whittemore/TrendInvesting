@@ -286,9 +286,10 @@ func namedAccounts(items []item) map[string]bool {
 	return seen
 }
 
-// versioned is a payload whose fields depend on its schema version.
+// versioned is a payload whose rules depend on its schema version. It asks for
+// ValidateSchema alone, as the engine's own decoding does, so a payload is
+// refused here wherever the engine refuses it (ADR 0015).
 type versioned interface {
-	SchemaVersion() uint32
 	ValidateSchema(schemaVersion uint32) error
 }
 

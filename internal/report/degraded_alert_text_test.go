@@ -572,3 +572,15 @@ func TestThePageSaysWhatAnIncidentsOrdersFreeze(t *testing.T) {
 		}
 	}
 }
+
+// TestTheReporterReadsAStateUnderItsVersionsRules: a strategy.engine.state
+// record stating what its schema version cannot is refused, as the engine
+// refuses it (ADR 0015).
+func TestTheReporterReadsAStateUnderItsVersionsRules(t *testing.T) {
+	s := newStream(t)
+	s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "state:0", day(0), event.EngineStatePayload{State: event.EngineStateDegraded,
+		Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x", ScopeInstrumentIDs: []string{"SPY"}, OrdersUnknown: true})
+	if _, err := report.Alerts(s.out, "boost"); err == nil || !strings.Contains(err.Error(), "orders_unknown") {
+		t.Errorf("a version 2 record stating its orders unknown: %v", err)
+	}
+}

@@ -227,24 +227,71 @@ func TestAStateRecordNamesItsOrdersInstruments(t *testing.T) {
 	}
 }
 
-// TestAnOrderThisRunReleasedIsPlacedByItsRelease: when no restored record
-// states an order's instrument, the one this run released it on does ("an
-// affected order freezes its instrument", ADR 0019, amended 2026-09-24).
-func TestAnOrderThisRunReleasedIsPlacedByItsRelease(t *testing.T) {
-	g := gate(t, limits(), event.TradingModeDryRun)
-	snap := broker(10)
-	snap.Positions = append([]event.BrokerPosition{{InstrumentID: "IEF", Quantity: 10, Mark: 1, MarkSet: true}}, snap.Positions...)
-	observe(t, g, "broker:1", snap)
-	released(t, check(t, g, sellOf("SPY"))[0])
-	if err := g.RestoreIncident(event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded, ScopeOrderIDs: []string{"tw-sell-SPY"}}); err != nil {
-		t.Fatal(err)
+// TestARestoredOrderWithNoInstrumentIsNeverPlaced: an order a restored
+// incident or state names without an instrument is on none the gate may
+// know, since records disagreed or none stated it, so it freezes every
+// instrument until the owner clears the incident (fail closed, AGENTS.md;
+// ADR 0019, amended 2026-09-24, "The state survives a restart"): not the one
+// an order of the same ID restored from an earlier run is on, whichever is
+// restored first, nor the one another record states later. Its record leaves
+// it without one too, so a gate restored from that stays as frozen.
+func TestARestoredOrderWithNoInstrumentIsNeverPlaced(t *testing.T) {
+	recovered := func(t *testing.T, g *risklimit.Gate) {
+		t.Helper()
+		if err := g.RestoreReleased(event.OrderReleasedPayload{AccountID: "joint", PlanID: "order-planned:old", Tag: "d0", ClientOrderID: "tw-old", InstrumentID: "SPY",
+			Side: event.OrderSideSell, Quantity: 1, LimitPrice: 1, Mode: event.TradingModeDryRun,
+			Figures: event.RiskFigures{NetLiquidation: 10000, ReferencePrice: 1, OrdersInDecision: 1}}, nil, time.Time{}, ""); err != nil {
+			t.Fatal(err)
+		}
 	}
-	r := g.Consequence("r", event.ReconciliationResultPayload{ReconciliationID: "r", Detail: "x",
-		Action: event.ReconciliationActionDegrade, ScopeCashComponents: []string{event.ReconciliationComponentCash}})
-	if want := []event.OrderInstrument{{OrderID: "tw-sell-SPY", InstrumentID: "SPY"}}; r.State == nil || !slices.Equal(r.State.ScopeOrderInstruments, want) {
-		t.Errorf("state %+v, want the order on %v", r.State, want)
+	incident := event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded, ScopeOrderIDs: []string{"tw-old"}}
+	approved := func(t *testing.T, g *risklimit.Gate) {
+		t.Helper()
+		if err := g.RestoreIncident(incident); err != nil {
+			t.Fatal(err)
+		}
 	}
-	released(t, check(t, g, sellOf("IEF"))[0])
+	recorded := func(named []event.OrderInstrument) func(*testing.T, *risklimit.Gate) {
+		return func(t *testing.T, g *risklimit.Gate) {
+			t.Helper()
+			if err := g.RestoreState("engine-state:joint:1", event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained,
+				Detail: "x", ScopeOrderIDs: []string{"tw-old"}, ScopeOrderInstruments: named}, event.EngineStateOrderInstrumentsVersion); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	spy := []event.OrderInstrument{{OrderID: "tw-old", InstrumentID: "SPY"}}
+	for name, restore := range map[string][]func(*testing.T, *risklimit.Gate){
+		"recovery, then the incident":  {recovered, approved},
+		"the incident, then recovery":  {approved, recovered},
+		"recovery, then the state":     {recovered, recorded(nil)},
+		"a later record states one":    {approved, recorded(spy)},
+		"an earlier record stated one": {recorded(spy), approved},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			for _, r := range restore {
+				r(t, g)
+			}
+			// Twice: the second gate is restored from the first's record.
+			for run := 1; run <= 2; run++ {
+				snap := broker(10)
+				snap.Positions = append([]event.BrokerPosition{{InstrumentID: "IEF", Quantity: 10, Mark: 1, MarkSet: true}}, snap.Positions...)
+				observe(t, g, "broker:1", snap)
+				refusedFor(t, check(t, g, sellOf("IEF"))[0], event.RefusedEngineDegraded)
+				r := g.Consequence("r", event.ReconciliationResultPayload{ReconciliationID: "r", Detail: "x",
+					Action: event.ReconciliationActionDegrade, ScopeInstrumentIDs: []string{fmt.Sprintf("TLT%d", run)}})
+				if r.State == nil || !slices.Equal(r.State.ScopeOrderIDs, []string{"tw-old"}) || len(r.State.ScopeOrderInstruments) != 0 {
+					t.Fatalf("run %d: state %+v, want tw-old on no instrument", run, r.State)
+				}
+				g = gate(t, limits(), event.TradingModeDryRun)
+				recovered(t, g)
+				if err := g.RestoreState("engine-state:joint:1", *r.State, r.StateSchemaVersion); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
 
 	// An incident the gate cannot restore leaves it as it was.
 	normal := gate(t, limits(), event.TradingModeDryRun)

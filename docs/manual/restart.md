@@ -63,7 +63,8 @@ runbook has the template). `operator` is installed on the server: run it as
   nothing says, or two records disagree, the order is listed without an
   instrument, and the new run freezes **every** instrument: buys stay
   refused and so does every sell except the one sale back to 98%, until you
-  clear the incident. Older approvals are still read: version 7 names orders
+  clear the incident. Once listed without an instrument it stays so through
+  every later fresh run, whatever later records say. Older approvals are still read: version 7 names orders
   without instruments, so each freezes every instrument, and versions 6 and
   earlier name none (see "An incident whose orders are unknown" below); and
   whether

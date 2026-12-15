@@ -99,8 +99,8 @@ type Gate struct {
 	// freezes nothing (ADR 0019, amended 2026-09-24).
 	cashScope []string
 	// orderScope names the orders a Degraded account's scope holds, and
-	// orderInstruments the instrument each is stated to be on, "" when two
-	// records state different ones: "an affected order freezes its
+	// orderInstruments the instrument each is stated to be on, "" when a
+	// record states none or two state different ones: "an affected order freezes its
 	// instrument" (ADR 0019, amended 2026-09-24). ordersUnknown is set when
 	// the incident may name orders no record states. An order on no known
 	// instrument, and unknown orders, freeze every instrument (frozen; fail
@@ -446,7 +446,7 @@ func (g *Gate) RestoreState(id string, p event.EngineStatePayload, schemaVersion
 	if err := g.tighten(id, p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents); err != nil {
 		return err
 	}
-	g.placeOrders(p.ScopeOrderInstruments, p.OrdersUnknown)
+	g.placeOrders(p.ScopeOrderIDs, p.ScopeOrderInstruments, p.OrdersUnknown)
 	return nil
 }
 
@@ -481,40 +481,40 @@ func (g *Gate) RestoreIncident(in event.IncidentInForce) error {
 	if err := g.RestoreIncidentState(in.IncidentID, in.State, in.ScopeInstrumentIDs, in.ScopeCashComponents, in.ScopeOrderIDs); err != nil {
 		return err
 	}
-	g.placeOrders(in.ScopeOrderInstruments, in.OrdersUnknown)
+	g.placeOrders(in.ScopeOrderIDs, in.ScopeOrderInstruments, in.OrdersUnknown)
 	return nil
 }
 
-// placeOrders records the instruments a restored Degraded scope states for
-// its orders, and that its orders are unknown. It never loosens: unknown
-// stays unknown, and an order two records place on different instruments is on
-// none the gate knows.
-func (g *Gate) placeOrders(named []event.OrderInstrument, unknown bool) {
-	g.ordersUnknown = g.state == StateDegraded && (g.ordersUnknown || unknown)
-	for _, o := range named {
-		if g.orderInstruments == nil {
-			g.orderInstruments = map[string]string{}
+// placeOrders records the instrument a restored Degraded scope states for
+// each of its orders ids, and that its orders are unknown. It never loosens:
+// unknown stays unknown, and an order a record names without an instrument,
+// or that two records place on different ones, is on none the gate knows,
+// whatever another record or an order restored from an earlier run says,
+// until the owner clears the incident (ADR 0019, amended 2026-09-24, "The
+// state survives a restart"; fail closed, AGENTS.md).
+func (g *Gate) placeOrders(ids []string, named []event.OrderInstrument, unknown bool) {
+	if g.state != StateDegraded {
+		return
+	}
+	g.ordersUnknown = g.ordersUnknown || unknown
+	if g.orderInstruments == nil {
+		g.orderInstruments = map[string]string{}
+	}
+	for _, id := range ids {
+		instrument := ""
+		if i := slices.IndexFunc(named, func(o event.OrderInstrument) bool { return o.OrderID == id }); i >= 0 {
+			instrument = named[i].InstrumentID
 		}
-		instrument := o.InstrumentID
-		if known, ok := g.orderInstruments[o.OrderID]; ok && known != instrument {
+		if known, ok := g.orderInstruments[id]; ok && known != instrument {
 			instrument = ""
 		}
-		g.orderInstruments[o.OrderID] = instrument
+		g.orderInstruments[id] = instrument
 	}
 }
 
-// orderInstrument is the instrument the scope's order id is on, "" when the
-// gate does not know it: the one the restored records state, or, when they
-// state none, the one this run planned and released it on.
-func (g *Gate) orderInstrument(id string) string {
-	if instrument, ok := g.orderInstruments[id]; ok {
-		return instrument
-	}
-	if o := g.orders[id]; o != nil {
-		return o.planned.InstrumentID
-	}
-	return ""
-}
+// orderInstrument is the instrument the restored records place the scope's
+// order id on, "" when they do not place it (placeOrders).
+func (g *Gate) orderInstrument(id string) string { return g.orderInstruments[id] }
 
 // clearScope empties the scope: Halted covers the whole account and names
 // none.
