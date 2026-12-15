@@ -127,10 +127,9 @@ cash.
 2. **If one you placed by hand is open**, let it fill or cancel it. It stops
    being counted once IBKR's snapshot no longer lists it, and the next
    month-end decides afresh.
-3. **If none is open**, the count is a cleared sell. Only a fresh run releases
-   it: recording `operator rebalance-cleared` again does not, an IBKR report
-   after the clearance is refused, and resuming the stopped run keeps the
-   count. Stop the account's adapter, then its engine, as the page says.
+3. **If none is open and the sell ended**, start a fresh run to release the
+   count: resuming the stopped run keeps it. Stop the account's adapter,
+   then its engine, as the page says.
 4. **To sell the shares now**, with both stopped and no order open, sell them
    by hand and wait until that order has filled or been cancelled. Otherwise
    the next month-end decides afresh.

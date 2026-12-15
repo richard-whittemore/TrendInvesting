@@ -40,8 +40,7 @@ func heldBack(t *testing.T, s *stream) []report.Alert {
 // TestASellHeldBackByWorkingSellsPages: an IRA exit or reduction skipped or
 // cut because its shares are counted as already being sold pages, naming the
 // holding, the shares counted, what to check at IBKR and what releases the
-// count: a fresh run does, the owner's clearance does not (ADR 0026, point
-// 2.5, clarified 2026-12-15).
+// count: a fresh run (ADR 0026, point 2.5, clarified 2026-12-15).
 func TestASellHeldBackByWorkingSellsPages(t *testing.T) {
 	for name, c := range map[string]struct {
 		journal func(s *stream)
@@ -65,10 +64,13 @@ func TestASellHeldBackByWorkingSellsPages(t *testing.T) {
 				t.Errorf("page = %+v, want an urgent capital-safety page that repeats until acknowledged", a)
 			}
 			text := a.Title + "\n" + a.Body
-			for _, want := range append(c.want, "HHH", "Check IBKR", "fresh run", "rebalance-cleared does not", "buys go ahead", "ti-adapter@"+iraInstance, a.Key) {
+			for _, want := range append(c.want, "HHH", "Check IBKR", "if the sell ended, start a fresh run to release it", "buys go ahead", "ti-adapter@"+iraInstance, a.Key) {
 				if !strings.Contains(text, want) {
 					t.Errorf("the page does not say %q:\n%s", want, text)
 				}
+			}
+			if strings.Contains(text, "rebalance-cleared does not") || strings.Contains(a.Body+report.WhatToDo(a.Title), "another rebalance-cleared") {
+				t.Errorf("the remedy names a clearance:\n%s", text)
 			}
 			if strings.Contains(strings.ToLower(text), "boost") {
 				t.Errorf("the page names Boost:\n%s", text)
