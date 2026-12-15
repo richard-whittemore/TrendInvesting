@@ -894,10 +894,12 @@ func TestAnEngineStateIsReadOnlyWhereTheEngineReadsIt(t *testing.T) {
 		"version 2 halted, the first reason": {event.EngineStateScopedVersion, stopless, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			js := []journalquery.Journal{load(t, "j", build(t, snap(d), dec(event.EngineStateEventType, tt.version, d, tt.payload)))}
+			// The second snapshot gives Reconcile a comparison to make.
+			js := []journalquery.Journal{load(t, "j", build(t, snap(d), dec(event.EngineStateEventType, tt.version, d, tt.payload), snap(at(time.March, 3))))}
 			for report, fn := range map[string]func([]journalquery.Journal, journalquery.Filter) (journalquery.Table, error){
 				"orders": journalquery.Orders, "fills": journalquery.Fills, "totals": journalquery.Totals,
 				"refusals": journalquery.Refusals, "positions": journalquery.Positions, "operator": journalquery.Operator,
+				"reconcile": journalquery.Reconcile,
 			} {
 				_, err := fn(js, journalquery.Filter{})
 				switch {
