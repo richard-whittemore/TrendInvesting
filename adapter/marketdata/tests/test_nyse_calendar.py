@@ -58,3 +58,33 @@ class CalendarTest(unittest.TestCase):
         self.assertEqual(calendar.sessions(D(2026, 4, 1), D(2026, 4, 7)),
                          [D(2026, 4, 1), D(2026, 4, 2), D(2026, 4, 6), D(2026, 4, 7)])
         self.assertEqual(calendar.sessions_after(D(2026, 4, 2), 2), [D(2026, 4, 6), D(2026, 4, 7)])
+
+
+class EasterTest(unittest.TestCase):
+    @staticmethod
+    def computus(year):
+        """The Anonymous Gregorian algorithm in Meeus's arrangement, an independent form of the calendar's."""
+        a = year % 19
+        b, c = divmod(year, 100)
+        d, e = divmod(b, 4)
+        f = (b + 8) // 25
+        g = (b - f + 1) // 3
+        h = (19 * a + b - d - g + 15) % 30
+        i, k = divmod(c, 4)
+        l = (32 + 2 * e + 2 * i - h - k) % 7
+        m = (a + 11 * h + 22 * l) // 451
+        month, day = divmod(h + l - 7 * m + 114, 31)
+        return D(year, month, day + 1)
+
+    def test_easter_agrees_with_the_independent_arrangement_for_1900_to_2199(self):
+        for year in range(1900, 2200):
+            self.assertEqual(calendar.easter(year), self.computus(year), year)
+
+    def test_published_easter_dates(self):
+        for year, day in [(2025, "2025-04-20"), (2026, "2026-04-05"), (2027, "2027-03-28")]:
+            self.assertEqual(calendar.easter(year), D.fromisoformat(day))
+
+    def test_on_or_before_steps_back_over_a_weekend_and_a_holiday(self):
+        self.assertEqual(calendar.on_or_before(D(2026, 4, 3)), D(2026, 4, 2))   # Good Friday
+        self.assertEqual(calendar.on_or_before(D(2026, 4, 5)), D(2026, 4, 2))   # Easter Sunday
+        self.assertEqual(calendar.on_or_before(D(2026, 4, 2)), D(2026, 4, 2))

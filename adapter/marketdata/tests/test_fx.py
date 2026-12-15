@@ -9,7 +9,7 @@ from pathlib import Path
 
 from unittest import mock
 
-from marketdata import fx, massive, record, steps
+from marketdata import fx, massive, nyse_calendar, record, steps
 
 
 def synthetic_history(text):
@@ -484,7 +484,7 @@ class FetchIntegrityTest(unittest.TestCase):
     def test_western_easter_and_target_closures(self):
         for year, easter in [(2025, '2025-04-20'), (2026, '2026-04-05'), (2027, '2027-03-28')]:
             day = dt.date.fromisoformat(easter)
-            self.assertEqual(fx.easter(year), day)
+            self.assertEqual(nyse_calendar.easter(year), day)
             for closed in [day - dt.timedelta(days=2), day + dt.timedelta(days=1),
                            dt.date(year, 1, 1), dt.date(year, 5, 1),
                            dt.date(year, 12, 25), dt.date(year, 12, 26)]:

@@ -217,11 +217,6 @@ CONFIGURATION_TYPE = "strategy.target-weight.configuration"
 # The owner's Run approval, which a fresh run after an earlier one records
 # (cmd/engine; ADR 0027, the restart model).
 RUN_APPROVED = engine_log.RUN_APPROVED
-# The engine's durable log (internal/journal durable_log.go, ADR 0027), read
-# by the one reader the data job shares with adapter/ibkr (engine_log.py).
-LOG_VERSION = engine_log.LOG_VERSION
-LOG_CHAIN_ALGORITHM = engine_log.LOG_CHAIN_ALGORITHM
-LOG_HEADER_FIELDS = engine_log.LOG_HEADER_FIELDS
 # Stands in for the key in every message main prints.
 KEY_MASK = "[" + KEY_NAME + "]"
 
@@ -720,19 +715,6 @@ def _momentum(cfg):
         raise Refused("its universe_input is {!r}: the data job writes the compact stream (encode --ranker) "
                       "only, so the configuration must say \"compact\"".format(momentum.get("universe_input")))
     return Momentum(tuple(sorted(required)), trend_closes, settings)
-
-
-def read_momentum_config(path):
-    """The Momentum fields of the momentum configuration file at path."""
-    try:
-        with open(path) as f:
-            cfg = json.load(f)
-    except (OSError, ValueError) as e:
-        raise Refused("cannot read the momentum configuration {}: {}".format(path, e)) from None
-    try:
-        return _momentum(cfg)
-    except Refused as e:
-        raise Refused("{}: {}".format(path, e)) from None
 
 
 def read_config(path):

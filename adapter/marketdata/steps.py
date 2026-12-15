@@ -36,8 +36,13 @@ class NotSettled(MissingData):
     """The session has not closed plus the settle delay; nothing is fetched."""
 
 
+def utc_stamp(moment):
+    """``moment`` (a timezone-aware datetime) as whole-second UTC text, as every recording's fetch time is written."""
+    return moment.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _stamp(now):
-    return now().astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc_stamp(now())
 
 
 def _now():
@@ -66,17 +71,12 @@ def find_session(client, asof, now=_now, settle=SETTLE):
     ``asof``. Holidays come from the calendar; an empty response on a trading
     day (data not yet published, or a transient fault) is MissingData, and a
     day before its close plus ``settle`` is NotSettled, with no request."""
-    day = asof
-    while not nyse_calendar.is_trading_day(day):
-        day -= dt.timedelta(days=1)
+    day = nyse_calendar.on_or_before(asof)
     require_settled(day, now, settle)
     body = client.grouped(day)
     if not body.get("results"):
         raise MissingData("no bars for trading day {}".format(day))
     return day, body
-
-
-last_session = find_session
 
 
 def fetch_universe(client, session, now=_now, grouped_body=None):

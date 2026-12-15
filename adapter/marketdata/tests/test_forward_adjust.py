@@ -5,6 +5,7 @@ import math
 import unittest
 
 from marketdata import adjust
+from marketdata.tests import backward_adjust
 from marketdata.tests.test_marketdata import bar
 
 D = dt.date
@@ -45,7 +46,7 @@ class ForwardFactorsTest(unittest.TestCase):
         divs = [div("2026-03-04", 1.0), div("2026-03-04", 2.0)]
         got = factors(closes, dividends=divs)
         self.assertAlmostEqual(got[DAYS[2]][1], 100.0 / 97.0, places=12)
-        backward = [c for _, c in adjust.adjusted_closes([(d, [bar("A", c)]) for d, c in zip(DAYS, closes)],
+        backward = [c for _, c in backward_adjust.adjusted_closes([(d, [bar("A", c)]) for d, c in zip(DAYS, closes)],
                                                         "A", [], divs)]
         forward = [c * got[d][1] for d, c in zip(DAYS, closes)]
         for i in range(1, 5):
@@ -60,7 +61,7 @@ class ForwardFactorsTest(unittest.TestCase):
         splits_, divs = [split("2026-03-03", 1, 2)], [div("2026-03-05", 10.0)]
         got = factors(closes, splits_, divs)
         forward = [c * got[d][1] for d, c in zip(DAYS, closes)]
-        backward = [c for _, c in adjust.adjusted_closes([(d, [bar("A", c)]) for d, c in zip(DAYS, closes)],
+        backward = [c for _, c in backward_adjust.adjusted_closes([(d, [bar("A", c)]) for d, c in zip(DAYS, closes)],
                                                         "A", splits_, divs)]
         for i in range(1, 5):
             self.assertAlmostEqual(forward[i] / forward[i - 1], backward[i] / backward[i - 1], places=12)
@@ -80,7 +81,7 @@ class ForwardFactorsTest(unittest.TestCase):
         got = factors(closes, splits_, divs, base=sessions[0], sessions=sessions)
         forward = [c * got[d][1] for d, c in zip(sessions, closes)]
         self.assertAlmostEqual(forward[2] / forward[1], 1.0, places=12)
-        backward = [c for _, c in adjust.adjusted_closes([(d, [bar("A", c)]) for d, c in zip(sessions, closes)],
+        backward = [c for _, c in backward_adjust.adjusted_closes([(d, [bar("A", c)]) for d, c in zip(sessions, closes)],
                                                         "A", splits_, divs)]
         for i in range(1, 4):
             self.assertAlmostEqual(forward[i] / forward[i - 1], backward[i] / backward[i - 1], places=12)
