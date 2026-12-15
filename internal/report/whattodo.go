@@ -98,6 +98,8 @@ var whatToDo = []struct {
 		}},
 	{"%s: sell of %s ended %s, %s shares still held",
 		"Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil},
+	{"%s: sell of %s ended %s, %s shares unsold at its end; a later rebalance has since been decided",
+		"Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil},
 	{"%s: state at reporter start: %s",
 		"Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with operator acknowledge and the key it gives (operator, \"Acknowledging an alert\").", nil},
 	{"%s: %s failed",

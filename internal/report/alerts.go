@@ -122,6 +122,12 @@ type Alert struct {
 	Standing     bool
 	Repeat       bool
 	Acknowledged bool
+	// History marks an alert no longer current: the dashboard lists it no
+	// more, but a channel that has not taken it is still sent it once, so a
+	// page superseded before any delivery is not lost. The channel baseline
+	// alone holds it back from a channel whose state is new (ADR 0019,
+	// "Alerting").
+	History bool
 }
 
 // Due reports whether a is to be sent to a channel now: never delivered to
