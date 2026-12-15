@@ -807,7 +807,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 25))])
         self.assertEqual(self.pending.decisions(), [])
 
-    def test_a_close_first_recorded_after_the_next_weekday_is_retired(self):
+    def test_a_close_first_recorded_after_the_next_session_is_retired(self):
         close = dict(envelope(0), event_time="2026-11-20T21:00:00Z", recorded_at="2026-11-24T11:07:53Z")
         connect = Restarts({}, {"session:0": [released("tw-1")]})
         relay = self.recorded_session_relay(connect, date(2026, 11, 24))
@@ -819,7 +819,83 @@ class RelayTests(unittest.TestCase):
         self.assertIn("session of 2026-11-20", decision["reason"])
         self.assertIsNone(self.pending.load())
 
-    def test_orders_recorded_by_the_next_weekday_send_in_the_recorded_session(self):
+    # Friday 2027-01-15's close, first recorded Tuesday 01-19 06:05 New York,
+    # before the first session after Martin Luther King Jr. Day.
+    AFTER_HOLIDAY = {"event_time": "2027-01-15T21:00:00Z", "recorded_at": "2027-01-19T11:05:00Z"}
+
+    def test_a_close_first_recorded_on_the_first_session_after_a_weekday_holiday_is_sent_that_session(self):
+        # ADR 0026, release-dating note of 2026-12-15
+        # (docs/manual/paper-trading.md, "A paper day").
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2027, 1, 19),
+                                            now=datetime(2027, 1, 19, 11, 5, 1, tzinfo=timezone.utc))
+        relay.exchange(dict(envelope(0), **self.AFTER_HOLIDAY))
+        self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2027, 1, 19))])
+        self.assertEqual(self.pending.decisions(), [])
+
+    def test_an_after_holiday_order_already_retired_is_never_sent_on_a_restart(self):
+        # A relay that dated the order by its close retired it; asked again
+        # that Tuesday, the order's date is today, but the retirement stands,
+        # whether or not a stop came before the never-sent mark.
+        for marked in (True, False):
+            with self.subTest(marked=marked):
+                self.sent.clear()
+                self.pending = PendingInput(str(Path(self.dir.name) / "pending-{}.json".format(marked)))
+                waiting = dict(envelope(0), **self.AFTER_HOLIDAY)
+                self.pending.save(waiting)
+                at = datetime(2027, 1, 19, 11, 5, 1, tzinfo=timezone.utc)
+                with mock.patch.object(self.pending, "mark", wraps=self.pending.mark if marked else None):
+                    relay_module.retire_order(self.pending, released("tw-1")["payload"],
+                                              relay_module.RETIRED_SESSION_OVER, "its session is over",
+                                              relay_module.RETIRED_BY_ADAPTER, at, date(2027, 1, 19), waiting["id"])
+                self.assertEqual(self.pending.handovers(), {"tw-1": "never-sent"} if marked else {})
+                relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}),
+                                                    date(2027, 1, 19), now=at + timedelta(minutes=1))
+                relay.exchange(waiting)
+                relay.close()
+                self.assertEqual(self.sent, [])
+                self.assertEqual([d["retired"] for d in self.pending.decisions()], ["session over"])
+
+    def test_a_retirement_stopped_before_the_second_after_holiday_order_leaves_only_that_one_sendable(self):
+        # A relay that dated both orders by their close retired the first and
+        # stopped before the second: after the restart the first stays
+        # retired and the second is sent on its own session (ADR 0026,
+        # release-dating note of 2026-12-15).
+        waiting = dict(envelope(0), **self.AFTER_HOLIDAY)
+        self.pending.save(waiting)
+        at = datetime(2027, 1, 19, 11, 5, 1, tzinfo=timezone.utc)
+        relay_module.retire_order(self.pending, released("tw-1")["payload"], relay_module.RETIRED_SESSION_OVER,
+                                  "its session is over", relay_module.RETIRED_BY_ADAPTER, at, date(2027, 1, 19),
+                                  waiting["id"])
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1"), released("tw-2")]}),
+                                            date(2027, 1, 19), now=at + timedelta(minutes=1))
+        relay.exchange(waiting)
+        self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-2", date(2027, 1, 19))])
+        self.assertEqual([d["client_order_id"] for d in self.pending.decisions()], ["tw-1"])
+
+    def test_an_after_holiday_order_stopped_before_place_order_can_only_be_resent_that_session(self):
+        def socket_closed(request):
+            raise NotHandedOver(request.client_order_id)
+        first = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=socket_closed,
+                           today=date(2027, 1, 19))
+        with self.assertRaises(NotHandedOver):
+            first.exchange(dict(envelope(0), **self.AFTER_HOLIDAY))
+        first.close()
+        with self.assertRaisesRegex(ResolveRefused, "was not committed in today's session"):
+            resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2027, 1, 20))
+        self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"})
+        resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2027, 1, 19))
+        self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2027-01-19"})
+
+    def test_an_after_holiday_order_first_asked_for_on_a_later_day_is_retired(self):
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2027, 1, 20),
+                                            now=datetime(2027, 1, 20, 11, 5, tzinfo=timezone.utc))
+        relay.exchange(dict(envelope(0), **self.AFTER_HOLIDAY))
+        self.assertEqual(self.sent, [])
+        [decision] = self.pending.decisions()
+        self.assertEqual(decision["retired"], "session over")
+        self.assertIn("session of 2027-01-19", decision["reason"])
+
+    def test_orders_recorded_by_the_next_session_send_in_the_recorded_session(self):
         for event_at, recorded_at, today in (
                 ("2026-11-20T21:00:00Z", "2026-11-21T11:00:00Z", date(2026, 11, 21)),
                 ("2026-11-20T21:00:00Z", "2026-11-22T11:00:00Z", date(2026, 11, 22)),
@@ -970,7 +1046,7 @@ class RelayTests(unittest.TestCase):
 
     def test_each_request_is_built_with_the_session_of_the_input_that_released_it(self):
         # docs/manual/paper-trading.md, "A paper day": the request carries
-        # the input's recorded New York date within the next-weekday bound,
+        # the input's recorded New York date within the next-session bound,
         # or none without both readable times; the sender refuses another session.
         log = {}
         decisions = {"session:0": [released("tw-1")], "session:1": [released("tw-2")]}
@@ -3302,7 +3378,7 @@ class SessionDateTests(unittest.TestCase):
                 os.environ["TZ"] = saved
             time.tzset()
 
-    def test_a_send_is_dated_by_its_recording_only_up_to_the_next_weekday(self):
+    def test_a_send_is_dated_by_its_recording_only_up_to_the_next_session(self):
         # Released Monday 2026-10-12: recorded Tuesday it is Tuesday's order; recorded Wednesday it is stale and keeps
         # Monday's date, so the sender refuses it. An event on Saturday 10-17 is good up to Monday 10-19 only.
         def envelope(event, recorded):
@@ -3311,6 +3387,45 @@ class SessionDateTests(unittest.TestCase):
         self.assertEqual(relay_module._order_session(envelope("2026-10-12", "2026-10-14")), date(2026, 10, 12))
         self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-19")), date(2026, 10, 19))
         self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-20")), date(2026, 10, 17))
+
+    def test_a_sends_next_session_is_the_nyse_calendars(self):
+        # ADR 0026, release-dating note of 2026-12-15: a weekday
+        # holiday does not end the days a recording counts for
+        # (docs/manual/paper-trading.md, "A paper day").
+        for why, event, recorded, session in (
+                ("first session after Martin Luther King Jr. Day", "2027-01-15", "2027-01-19", "2027-01-19"),
+                ("the holiday itself", "2027-01-15", "2027-01-18", "2027-01-18"),
+                ("after that session: stale", "2027-01-15", "2027-01-20", "2027-01-15"),
+                ("early close, Friday Christmas, weekend", "2026-12-24", "2026-12-28", "2026-12-28"),
+                ("the Saturday after a Friday holiday", "2026-12-24", "2026-12-26", "2026-12-26"),
+                ("the Sunday after a Friday holiday", "2026-12-24", "2026-12-27", "2026-12-27"),
+                ("after that session: stale", "2026-12-24", "2026-12-29", "2026-12-24"),
+                ("Thanksgiving itself", "2026-11-25", "2026-11-26", "2026-11-26"),
+                ("the Friday after Thanksgiving", "2026-11-25", "2026-11-27", "2026-11-27"),
+                ("the Saturday after that session: stale", "2026-11-25", "2026-11-28", "2026-11-25"),
+                ("an ordinary weekend", "2026-11-20", "2026-11-23", "2026-11-23"),
+                ("after an ordinary weekend's Monday: stale", "2026-11-20", "2026-11-24", "2026-11-20"),
+                ("into the next year", "2026-12-31", "2027-01-04", "2027-01-04")):
+            with self.subTest(why, event=event, recorded=recorded):
+                self.assertEqual(relay_module._order_session({"event_time": event + "T18:00:00Z",
+                                                              "recorded_at": recorded + "T11:05:00Z"}),
+                                 date.fromisoformat(session))
+
+    def test_a_send_dated_outside_the_calendars_years_has_no_session(self):
+        # Fail closed (AGENTS.md): never guessed from weekdays.
+        for event, recorded in (("2031-01-02", "2031-01-03"), ("2021-06-01", "2021-06-02"),
+                                ("2030-12-31", "2030-12-31"), ("2021-12-31", "2022-01-03"),
+                                ("2030-12-30", "2031-01-02")):
+            with self.subTest(event=event, recorded=recorded):
+                self.assertIsNone(relay_module._order_session({"event_time": event + "T18:00:00Z",
+                                                               "recorded_at": recorded + "T18:05:00Z"}))
+
+    def test_a_committed_release_after_a_holiday_is_dated_as_the_relay_dates_it(self):
+        close = {"id": "c", "type": "market.session.closed", "schema_version": 1, "payload": {},
+                 "event_time": "2027-01-15T21:00:00Z", "recorded_at": "2027-01-19T11:05:00Z"}
+        release = {"type": "risk.order.released", "payload": {"send": True, "client_order_id": "tw-1"}}
+        groups = [[(1, relay_module.LOG_INPUT, close), (2, relay_module.LOG_DECISION, release)]]
+        self.assertEqual(relay_module._released_sessions(groups), {"tw-1": date(2027, 1, 19)})
 
     def test_an_order_reports_send_is_dated_by_the_session_of_the_order_it_ends(self):
         # ADR 0026, amended 2026-12-05 (release-dating note of 2026-12-11): a fill or a
