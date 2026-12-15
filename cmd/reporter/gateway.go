@@ -375,15 +375,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 			h.Resolving = false
 			return errors.Join(retErr, record())
 		}
-		failed, resolveErr := resolveAll(senders, key, seen, now)
-		keep := map[string]bool{}
-		for _, f := range setAside {
-			keep[f.channel] = f.channel == "pagerduty"
-		}
-		for _, name := range failed {
-			keep[name] = true
-		}
-		forgetAlert(key, keep, seen, sent, repeats)
+		resolveErr := resolveAndForget(key, senders, setAside, seen, sent, repeats, now)
 		h.Resolving = deliveredAnywhere(seen, key)
 		return errors.Join(retErr, resolveErr, record())
 	}
@@ -452,8 +444,17 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		// is still pending: the channel that never took that resolution holds a
 		// delivery record for the old incident and would stay silent. Reset that
 		// suppression; pending receipt cancellations remain scoped to the old page.
-		// Until here a recovery still retries the pending resolution.
-		forgetAlert(key, map[string]bool{"observed": true, "escalation": true}, seen, sent, repeats)
+		// Until here a recovery still retries the pending resolution. A channel
+		// set aside that can close what it opened keeps its record, the only
+		// trace of the incident still open there, which now stands for this
+		// outage and is closed after it; its delivery time goes, so the channel
+		// is told of this outage in the first firing in which it works.
+		keep := awaitingResolve(setAside)
+		for channel := range keep {
+			delete(sent, channelKey(channel, key))
+		}
+		keep["observed"], keep["escalation"] = true, true
+		forgetAlert(key, keep, seen, sent, repeats)
 		h.Resolving = false
 	}
 	err = deliver(senders, a, seen, sent, repeats, now, gatewayRemindEvery, record, policies...)
