@@ -43,7 +43,10 @@ var reasonPrefixes = []string{"Refused", "Withheld", "SaleWithheld", "OrderSkipp
 // the set's event type or one of its schema versions, not one of its reasons
 // (OrderSkippedEventType is "strategy.order.skipped"). Every version is
 // named <Type>...Version (internal/event's package comment), so the suffix
-// Version covers <Type>SchemaVersion and <Type>FractionalVersion alike.
+// Version covers <Type>SchemaVersion and <Type>FractionalVersion alike. The
+// name alone skips nothing: a constant with one of these suffixes whose value
+// reads as a reason (RefusedUnsupportedVersion = "unsupported-version") is a
+// reason, so a reason's name cannot hide it from the manual.
 var notAReasonSuffixes = []string{"EventType", "Version"}
 
 // notOwnerFacing are the constants under those prefixes that no account this
@@ -213,11 +216,15 @@ func reasonsIn(src source) (reasons map[string][]string, problems []string) {
 	sort.Strings(names)
 	reasons = map[string][]string{}
 	for _, name := range names {
-		if !hasReasonPrefix(name) || notOwnerFacing[name] || hasNotAReasonSuffix(name) {
+		if !hasReasonPrefix(name) || notOwnerFacing[name] {
 			continue
 		}
 		v, ok := constString(consts.values[name], consts, 0)
-		if !ok || !reasonValue.MatchString(v) {
+		isReason := ok && reasonValue.MatchString(v)
+		if !isReason && hasNotAReasonSuffix(name) {
+			continue
+		}
+		if !isReason {
 			problems = append(problems, fmt.Sprintf("constant %s is under a reason prefix but is not a reason value this audit can read (lower-case words joined by hyphens): name it as a set's event type or schema version, list it in notOwnerFacing, or teach constString its form", name))
 			continue
 		}
@@ -1045,6 +1052,8 @@ const reasonSource = "package event\n" +
 	"\tRefusedWrapped = Reason(\"wrapped-reason\")\n" +
 	"\tRefusedParens = (\"parens-reason\")\n" +
 	"\tRefusedAlias = RefusedPlain\n" +
+	"\tRefusedSomethingVersion = \"something-version\"\n" +
+	"\tRefusedSomethingEventType = \"something-event-type\"\n" +
 	")\n"
 
 func TestOwnerReasonsReadsEverySpellingAndWrapper(t *testing.T) {
@@ -1058,6 +1067,10 @@ func TestOwnerReasonsReadsEverySpellingAndWrapper(t *testing.T) {
 		"typed-reason":   {"RefusedTyped"},
 		"wrapped-reason": {"RefusedWrapped"},
 		"parens-reason":  {"RefusedParens"},
+		// A reason's name may end in a suffix a set's event type or schema
+		// version uses; its reason-shaped value still makes it a reason.
+		"something-version":    {"RefusedSomethingVersion"},
+		"something-event-type": {"RefusedSomethingEventType"},
 	}
 	for v := range reasons {
 		sort.Strings(reasons[v])
