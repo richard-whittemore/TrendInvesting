@@ -82,10 +82,12 @@ client order ID under an order ID whose order ended (its last journalled
 status terminal, or its journalled fills its whole quantity) is a new
 order, and what was kept for the old one is dropped; under one whose order
 has not ended it raises UnreportableOrder. The sender never places under
-an order ID of this client journalled, held or reported here
-(highest_order_id; each rise is passed to raise_floor, the sender's
-Connection.order_id_floor), so such a reuse can come only from an order
-this adapter did not number, or one in a run not read at start.
+an order ID of this client that a journalled lifecycle report, a held
+report or a report here names (highest_order_id; each rise is passed to
+raise_floor, the sender's Connection.order_id_floor). A fill carries no
+order ID, so an order journalled by fills alone has none on record. Such a
+reuse can come from an order this adapter did not number, one in a run not
+read at start, or one journalled by fills alone.
 """
 import json
 import math
@@ -486,7 +488,9 @@ class OrderReportJournal:
                 self._raise_floor(order_id + 1)
 
     def highest_order_id(self):
-        """The highest IBKR order ID journalled, held, reported or sent for this client ID (0 for none).
+        """The highest IBKR order ID of this client ID named by a journalled lifecycle report, a held report, a report from IBKR or a send (0 for none).
+
+        A fill carries no order ID, so an order journalled by fills alone is not counted.
 
         IBKR's API order IDs restart low, so the sender places above this
         (Connection.order_id_floor) and an order ID an earlier run journalled

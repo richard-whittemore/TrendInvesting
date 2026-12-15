@@ -1323,8 +1323,11 @@ class OrderReportJournalTests(unittest.TestCase):
                                                                        total_quantity=Decimal("3"),
                                                                        order_type="LMT", lmt_price=401.5,
                                                                        client_id=11), None))
-                self.assertEqual([(r.payload["client_order_id"], r.payload["status"]) for r in inputs],
-                                 [("tw-2", "submitted")])
+                if restart:
+                    self.assertEqual(more, [], "a restarted journal writes nothing for the late repeat")
+                else:
+                    self.assertEqual([(r.payload["client_order_id"], r.payload["status"]) for r in inputs],
+                                     [("tw-2", "submitted")])
 
     def test_a_status_of_a_new_order_under_a_reused_id_is_not_taken_for_the_old_orders(self):
         # A status naming another client order ID than the one journalled

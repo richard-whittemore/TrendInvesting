@@ -290,7 +290,8 @@ class PaperSender:
     can place orders, as a DAY limit order released in today's session
     (ADR 0026 point 2). Its released quantity scale must match the
     configured quantity scale: whole shares or four-place fractional
-    shares (ADR 0026 D7-F). It uses the next IBKR order ID, which is used
+    shares (ADR 0026 D7-F). It places under the higher of IBKR's next valid
+    ID and the connection's order_id_floor, and that ID is used
     once whatever place_order does: a call that raised may still have
     reached IBKR. journal receives the SentRecord only after place_order
     returns; the write-ahead record of the hand-over is the relay's
