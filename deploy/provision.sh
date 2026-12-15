@@ -132,8 +132,20 @@ installer_sha() {
   fi
 }
 
+# bounded_fetch URL OUT MAX_SECONDS MAX_BYTES: one download with a connect
+# timeout, a time limit per attempt and a size cap, so a stalled or oversized
+# transfer ends with an error instead of hanging. deploy/release.sh carries the
+# same function, word for word (ti-release is installed as one file and cannot
+# source anything beside it); deploy/rehearsal/test-fetch-bounds.sh keeps the
+# two identical.
+bounded_fetch() {
+  curl -fsSL --retry 3 --connect-timeout 20 --max-time "$3" --max-filesize "$4" -o "$2" "$1"
+}
+
 # fetch URL SHA256 DEST: download to a cache, verify, then place. A cached
-# file that fails its checksum is deleted and fetched again once.
+# file that fails its checksum is deleted and fetched again once. Each attempt
+# has an hour (the Gateway installer is hundreds of megabytes) and the
+# transfer a 2 GiB cap; the checksum is the integrity check.
 fetch() {
   local url=$1 sha=$2 dest=$3
   mkdir -p "$dl_cache"
@@ -141,7 +153,7 @@ fetch() {
     return 0
   fi
   rm -f "$dest"
-  curl -fsSL --retry 3 --output "$dest.part" "$url"
+  bounded_fetch "$url" "$dest.part" 3600 2147483648 || die "could not download $url within an hour and 2 GiB; nothing installed"
   if ! echo "$sha  $dest.part" | sha256sum -c --status -; then
     rm -f "$dest.part"
     die "checksum mismatch for $url (expected $sha); not installing. See the runbook, 'Bumping a pinned version'."

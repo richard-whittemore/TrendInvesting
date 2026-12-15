@@ -576,11 +576,21 @@ require_native_programs() {
   done
 }
 
-# fetch URL OUT: a download with a connect timeout, a time limit of five
-# minutes per attempt (up to four attempts with the retries) and a size cap,
-# so a stalled or oversized transfer cannot hold the lock for long.
+# bounded_fetch URL OUT MAX_SECONDS MAX_BYTES: one download with a connect
+# timeout, a time limit per attempt and a size cap, so a stalled or oversized
+# transfer ends with an error instead of hanging. deploy/provision.sh carries the
+# same function, word for word (ti-release is installed as one file and cannot
+# source anything beside it); deploy/rehearsal/test-fetch-bounds.sh keeps the
+# two identical.
+bounded_fetch() {
+  curl -fsSL --retry 3 --connect-timeout 20 --max-time "$3" --max-filesize "$4" -o "$2" "$1"
+}
+
+# fetch URL OUT: a download of five minutes per attempt (up to four attempts
+# with the retries) and the size cap, so a stalled or oversized transfer cannot
+# hold the lock for long.
 fetch() {
-  curl -fsSL --retry 3 --connect-timeout 20 --max-time "$max_time" --max-filesize "$max_bytes" -o "$2" "$1"
+  bounded_fetch "$1" "$2" "$max_time" "$max_bytes"
 }
 
 # tag_commit: the commit the tag names, from the GitHub API, following an

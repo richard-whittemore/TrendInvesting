@@ -232,7 +232,8 @@ class RecordTest(unittest.TestCase):
 
     def redirect(self, newurl):
         req = urllib.request.Request(sectors.IWV_URL)
-        return sectors.SourceOnlyRedirect().redirect_request(req, io.BytesIO(b""), 302, "Found", {}, newurl)
+        hop = sectors.HostOnlyRedirect(sectors._is_source, "redirect off the sector sources refused")
+        return hop.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, newurl)
 
     def test_a_redirect_off_the_two_sources_or_off_https_is_refused(self):
         for url in ("https://evil.example/x", "http://www.ishares.com/x", "https://www.ishares.com.evil.example/x",
@@ -244,7 +245,7 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(self.redirect("https://www.ishares.com/y.csv").full_url, "https://www.ishares.com/y.csv")
 
     def test_the_default_opener_checks_every_redirect_hop(self):
-        self.assertTrue(any(isinstance(h, sectors.SourceOnlyRedirect) for h in sectors.OPENER.handlers))
+        self.assertTrue(any(isinstance(h, sectors.HostOnlyRedirect) for h in sectors.OPENER.handlers))
         self.assertFalse(any(type(h) is urllib.request.HTTPRedirectHandler for h in sectors.OPENER.handlers))
         self.assertEqual(sectors.http_get.__defaults__, (sectors.OPENER.open,))
 

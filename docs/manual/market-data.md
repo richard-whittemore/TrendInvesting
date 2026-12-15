@@ -1722,6 +1722,12 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - **Massive refuses for rate (HTTP 429) repeatedly, repeats a page, or
   redirects somewhere other than Massive.** Refused. A redirect elsewhere
   would carry the key, so it is never followed.
+- **A Massive, ECB or sector-source response is too large or too slow.** All
+  three clients read a body in chunks under a byte cap and an overall deadline
+  (Massive 64 MB and 300 seconds; the two sector sources 32 MB and 180 seconds;
+  the ECB's as above), so a response dripped slowly or far larger than
+  expected is refused by name ("download exceeded overall deadline" or
+  "download exceeded byte limit"), not left to hang the unit.
 - **A recording is missing for a trading day** (a gap), or holds no bars.
   The backfill, history reader and encoder all refuse rather than skip it.
 - **A required instrument has no bar.** Refused, naming it and the sessions.

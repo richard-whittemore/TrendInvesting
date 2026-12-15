@@ -9,7 +9,7 @@ from pathlib import Path
 
 from unittest import mock
 
-from marketdata import fx, record, steps
+from marketdata import fx, massive, record, steps
 
 
 def synthetic_history(text):
@@ -219,7 +219,7 @@ class ImmutableFixingTest(unittest.TestCase):
                 response.read1.side_effect = [b'123', b'456', b'']
                 response.read.side_effect = AssertionError('use a single bounded network read')
                 ticks = [0, 0, 121] if mode == 'deadline' else [0] * 20
-                with mock.patch.object(fx.time, 'monotonic', side_effect=ticks), mock.patch.object(fx, 'MAX_DOWNLOAD_BYTES', 5 if mode == 'bytes' else 20):
+                with mock.patch.object(massive.time, 'monotonic', side_effect=ticks), mock.patch.object(fx, 'MAX_DOWNLOAD_BYTES', 5 if mode == 'bytes' else 20):
                     if mode == 'success':
                         self.assertEqual(fx.http_get(fx.URL, opener=lambda *a, **k: response), (b'123456', fx.URL))
                     else:
