@@ -275,6 +275,10 @@ private credential file (`LoadCredential`), never the whole file:
 A line goes into a view unchanged when its key is one of the view's;
 comments, blank lines and every other key are left out, so a line that is
 not `KEY=VALUE` no longer reaches the reporter's check of the file. The
+reporter removes the values it holds from what it sends, so it can no longer
+recognise another unit's key (the Massive key, the Flex token) by its value:
+those programs never print theirs, and addresses and account numbers are
+still taken out of a page by their shape. The
 views are made at `sudo ti-unlock`, again at every `sudo ti-secrets edit
 secrets.env`, and by `sudo ti-secrets migrate` (which `provision.sh services`
 runs) from an already unlocked copy, asking for nothing; `sudo ti-secrets
@@ -717,13 +721,13 @@ repeats it, so IRA logs stay on the server and are never committed.
 ## Who can read what a unit writes
 
 Every `ti-*` service sets `UMask=`, so what it writes is never readable by
-other users of the server. The `ti-trader` units (the engines, the adapters,
+other users of the server (or of the Mac mini's container). The `ti-trader` units (the engines, the adapters,
 the data jobs, the Flex readers, the reporter, the failed-unit page, the
 dashboard and the memory sampler) and the Gateways use `0027`: a file they
 make is the owner's to write and its group's to read (the units that read
 each other's logs share `ti-trader`, and `ti-operator` is in that group),
-and no one else's. `ti-ntfy`, the port guard and the Gateway healer use
-`0077`: no one else reads what they write. Files made before this setting
+and no one else's. `ti-ntfy`, the port guard, the Gateway healer and
+the Mac mini's clock check use `0077`: no one else reads what they write. Files made before this setting
 keep their modes; it applies to files made from the next start on. To read
 a record by hand, use `sudo` (for example `sudo -u ti-trader`).
 

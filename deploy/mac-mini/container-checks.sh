@@ -103,7 +103,7 @@ trap 'echo terminated >"$TI_STATE_DIR/term-marker"; exit 0' TERM
 {
   echo "user=$(id -un)"
   echo "runtime_mode=$(stat -c %a "$RUNTIME_DIRECTORY")"
-  echo "credential=$(test -r "$CREDENTIALS_DIRECTORY/secrets" && echo readable || echo missing)"
+  echo "credential=$(test -e "${CREDENTIALS_DIRECTORY:-/nonexistent}/secrets" && echo given || echo none)"
   if touch /usr/standin-probe 2>/dev/null; then echo "usr=writable"; else echo "usr=read-only"; fi
   echo "args=$*"
 } >"$TI_STATE_DIR/standin-proof"
@@ -271,20 +271,21 @@ UNIT
     systemctl reset-failed ti-data.service
     pass "ti-data runs under its unit and refuses the missing key, naming it"
 
-    # The engine (a stand-in): started by hand, it is handed its credential
-    # and a private runtime folder 0700, and cannot write /usr.
+    # The engine (a stand-in): started by hand, it is handed no secret
+    # (docs/manual/server.md, "Where the secrets live") and a private runtime
+    # folder 0700, and cannot write /usr.
     rm -f "$boost/standin-proof"
     systemctl start ti-engine@boost.service
     for _ in $(seq 20); do test -s "$boost/standin-proof" && break; sleep 0.5; done
     proof=$(cat "$boost/standin-proof" 2>/dev/null || true)
     case $proof in *"user=ti-trader"*) ;; *) fail "the engine stand-in did not run as ti-trader: $proof" ;; esac
     case $proof in *"runtime_mode=700"*) ;; *) fail "the engine's runtime folder is not 0700: $proof" ;; esac
-    case $proof in *"credential=readable"*) ;; *) fail "the engine was not handed its secrets: $proof" ;; esac
+    case $proof in *"credential=none"*) ;; *) fail "the engine was handed secrets, which it does not read: $proof" ;; esac
     case $proof in *"usr=read-only"*) ;; *) fail "the engine could write /usr: $proof" ;; esac
     case $proof in *"-socket /run/ti-engine-boost/engine.sock"*) ;; *) fail "the engine's socket is not in its runtime folder: $proof" ;; esac
     systemctl is-active --quiet ti-engine@boost.service || fail "the engine stand-in is not running"
     rm -f "$boost/standin-proof"
-    pass "ti-engine@boost (stand-in) runs as ti-trader with its credential, /run/ti-engine-boost 0700 and / read-only"
+    pass "ti-engine@boost (stand-in) runs as ti-trader with no secret, /run/ti-engine-boost 0700 and / read-only"
     ;;
 
   # Stopping a unit that runs as another user: systemd (root) must be able to

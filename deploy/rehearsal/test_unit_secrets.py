@@ -14,6 +14,7 @@ import test_roth
 
 ROOT = Path(__file__).resolve().parents[2]
 UNITS = ROOT / "deploy/systemd"
+MAC_UNITS = ROOT / "deploy/mac-mini/systemd"
 UNLOCKED = "/run/trend-investing/secrets"
 
 # The view each unit loads as its "secrets" credential; None: it loads none.
@@ -32,6 +33,7 @@ VIEW_OF_UNIT = {
 UMASK_OF_UNIT = {
     "ti-adapter-boost.service": "0027",
     "ti-adapter@.service": "0027",
+    "ti-clock-check.service": "0077",
     "ti-dashboard.service": "0027",
     "ti-data.service": "0027",
     "ti-data@.service": "0027",
@@ -65,15 +67,15 @@ def literal_keys(folder, pattern):
 class UnitFileTests(unittest.TestCase):
 
     def test_every_service_sets_its_umask(self):
-        services = sorted(p.name for p in UNITS.glob("ti-*.service"))
-        self.assertEqual(services, sorted(UMASK_OF_UNIT), "a new unit needs its UMask= decided here")
+        services = {p.name: p for folder in (UNITS, MAC_UNITS) for p in folder.glob("ti-*.service")}
+        self.assertEqual(sorted(services), sorted(UMASK_OF_UNIT), "a new unit needs its UMask= decided here")
         for name, umask in UMASK_OF_UNIT.items():
             with self.subTest(unit=name):
-                found = [d for d in directives(UNITS / name) if d.startswith("UMask=")]
+                found = [d for d in directives(services[name]) if d.startswith("UMask=")]
                 self.assertEqual(found, ["UMask=" + umask])
 
     def test_no_unit_loads_the_whole_secrets_file(self):
-        for path in UNITS.rglob("*"):
+        for path in [*UNITS.rglob("*"), *MAC_UNITS.rglob("*")]:
             if path.is_file():
                 for d in directives(path):
                     with self.subTest(unit=path.name, directive=d):
