@@ -19,11 +19,13 @@ was checked for the rule itself, the glide path, the minimum lot (D7-L), the
 IRA buy delay and buy scaling without a cash buffer ([parity](parity.md)).
 Those checks pass on the rules as they stood on 2026-10-19. The Traditional
 IRA's engine now runs D7-F at a one-share increment with a 1% cash buffer and
-per-order rounding slack. Those are covered by D7-F's own tests (ADR 0026,
-"Amendment (2026-10-18, owner decision): the remaining parity scope"; the
-tests are named under "What backs this"), not by a parity result; an extra
-parity run of that path is planned (issue #892) and is not a gate, so the
-path the IRA trades on paper is not described as parity-checked.
+per-order rounding slack. D7-F at increment 1 has its own tests (ADR 0026,
+"Amendment (2026-10-18, owner decision): the remaining parity scope"). The
+buffered buy scaling falls under ADR 0026 point 2's parity rerun: it has its
+own tests, named in [parity](parity.md), but no parity PASS since the buffer.
+Issue #892 runs that parity, so the path the IRA trades on paper is not
+described as parity-checked. If it fails, what that means for the running IRA
+is the owner's decision.
 **The Traditional IRA's engine began on the server in dry-run** (2026-10-28)
 and has run on IBKR paper trading since 2026-11-30, with no real account
 (see the README): the engine program composes a momentum configuration

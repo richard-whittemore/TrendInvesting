@@ -399,10 +399,14 @@ more: it trades D7-F at a one-share increment (ADR 0026, amendment of
 2026-11-29), with a 1% cash buffer ("Amendment (2026-10-31): owner
 decision — momentum IRA cash buffer") and a per-order rounding slack
 ("Per-execution rounding reserve", in the amendment of 2026-10-30). D7-F was dropped from
-the parity scope while the owner had chosen D7-L, and the buffer and the
-slack came after the buy scaling was compared. The owner's decision of
-2026-10-18 makes D7-F's own tests the requirement (ADR 0026, "Amendment (2026-10-18, owner decision): the remaining parity scope":
-"if D7-F is ever built, it enters with its own tests"). The tests that
+the parity scope while the owner had chosen D7-L. The owner's decision of
+2026-10-18 covers D7-F at increment 1 only: if it is ever built it enters
+with its own tests (ADR 0026, "Amendment (2026-10-18, owner decision): the
+remaining parity scope"). The 1% buffer and the per-order slack came after
+the buy scaling was compared, so buffered buy scaling falls under ADR 0026
+point 2's parity rerun ("Repeat with each D7 option and with the IRA buy
+delay"). Each has its own tests, named below, but no parity PASS covers the
+buffer since it was added. The tests that
 exist are these.
 
 - The increment of one share, and the skip of a pick worth less than one
@@ -428,9 +432,12 @@ No single test runs increment 1, the buffer and the slack together through
 the engine; each is tested on its own, and the whole engine path is
 exercised with fractional increments by `TestFractionalEngineMonth` in
 `cmd/engine`. An extra parity run of the path the IRA actually trades is
-planned (issue #892). It adds assurance and is not a gate; until it has
-run, the path the IRA trades on paper is not described as parity-checked, and a failing
-result would be a finding for you, not a stop.
+planned (issue #892): it is the parity rerun that ADR 0026 point 2 asks of
+buffered buy scaling. Until it has passed, the path the IRA trades on paper is
+not described as parity-checked. If it fails, what that means for the running
+IRA is the owner's decision. Until he decides, the default in "A later re-run
+fails after the PASS" below applies to any new dry or paper start: do not start
+one on code that fails parity.
 
 ## What can go wrong, and what the program does then
 
