@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
 // Operator lists every operator input the journals record, in record
@@ -57,11 +59,11 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 					if scope := slices.Concat(in.ScopeInstrumentIDs, in.ScopeCashComponents); len(scope) > 0 {
 						action += " on " + strings.Join(scope, ";")
 					}
-					// An order freezes every instrument while it is named,
-					// since the gate cannot tell its instrument
-					// (risklimit.Gate.frozen; ADR 0019, amended 2026-09-24).
-					if len(in.ScopeOrderIDs) > 0 {
-						action += ", orders " + strings.Join(in.ScopeOrderIDs, ";") + " (every instrument frozen while one is named)"
+					// An order freezes its instrument, or every one when
+					// that is not stated (risklimit.Gate.frozen; ADR 0019,
+					// amended 2026-09-24).
+					if orders := event.DescribeOrderScope(in.ScopeOrderIDs, in.ScopeOrderInstruments, in.OrdersUnknown, ";"); orders != "" {
+						action += ", " + orders
 					}
 					action += fmt.Sprintf(", sale attempted %t", *in.SaleAttempted)
 				default:

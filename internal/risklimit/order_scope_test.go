@@ -1,6 +1,8 @@
 package risklimit_test
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,9 +14,8 @@ import (
 // freezes its instrument", and a restart resumes "in that same state and
 // scope" (ADR 0019, amended 2026-09-24), whether a fresh run's approval
 // carries the incident in force or the run's own strategy.engine.state
-// record is read back. Neither names the instrument an order is on, so the
-// gate cannot narrow the freeze to it: it fails closed, and a scope naming an
-// order freezes every instrument. A sell that a scope of cash alone lets go
+// record is read back. Neither here states the instrument the order is on, so
+// the gate fails closed: such an order freezes every instrument. A sell that a scope of cash alone lets go
 // is refused.
 func TestAnIncidentNamingOrdersKeepsTheirInstrumentsFrozen(t *testing.T) {
 	cash := []string{event.ReconciliationComponentCash}
@@ -110,5 +111,144 @@ func TestAnOrderScopeKeepsTheSaleBackTo98(t *testing.T) {
 		if obs := observe(t, g, "broker:2", fresh); !obs.RetryExit {
 			t.Errorf("%s: the exit's withheld sale is not retried while an order scope refuses the exit", name)
 		}
+	}
+}
+
+// sellOf is a sell of 1 of 10 held of id, sized from broker(10)'s
+// shape on that instrument.
+func sellOf(id string) risklimit.Order {
+	o := order(event.OrderSideSell, 1, 10)
+	o.Planned.InstrumentID, o.Planned.ClientOrderID, o.PlanID = id, "tw-sell-"+id, "order-planned:"+id
+	return o
+}
+
+// TestANamedOrderFreezesOnlyItsInstrument: "an affected order freezes its
+// instrument", and risk-reducing sells of the instruments the incident does
+// not name continue (ADR 0019, amended 2026-09-24; ADR 0026, point 4),
+// whether the approval or the run's own record states the order's
+// instrument. An order whose instrument is not stated, beside one that is
+// or alone, and orders stated unknown, freeze every instrument (fail
+// closed, AGENTS.md). Every buy stays refused.
+func TestANamedOrderFreezesOnlyItsInstrument(t *testing.T) {
+	spy := []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "SPY"}}
+	for name, c := range map[string]struct {
+		orders      []string
+		instruments []event.OrderInstrument
+		unknown     bool
+		iefFrozen   bool
+	}{
+		"stated":             {[]string{"tw-1"}, spy, false, false},
+		"not stated":         {[]string{"tw-1"}, nil, false, true},
+		"one of two stated":  {[]string{"tw-1", "tw-2"}, spy, false, true},
+		"stated but unknown": {[]string{"tw-1"}, spy, true, true},
+	} {
+		for how, restore := range map[string]func(*risklimit.Gate) error{
+			"approved": func(g *risklimit.Gate) error {
+				return g.RestoreIncident(event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded,
+					ScopeOrderIDs: c.orders, ScopeOrderInstruments: c.instruments, OrdersUnknown: c.unknown})
+			},
+			"recorded": func(g *risklimit.Gate) error {
+				return g.RestoreState("engine-state:joint:1", event.EngineStatePayload{State: event.EngineStateDegraded,
+					Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x",
+					ScopeOrderIDs: c.orders, ScopeOrderInstruments: c.instruments, OrdersUnknown: c.unknown}, 3)
+			},
+		} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				g := gate(t, limits(), event.TradingModeDryRun)
+				if err := restore(g); err != nil {
+					t.Fatal(err)
+				}
+				snap := broker(10)
+				snap.Positions = append([]event.BrokerPosition{{InstrumentID: "IEF", Quantity: 10, Mark: 1, MarkSet: true}}, snap.Positions...)
+				observe(t, g, "broker:1", snap)
+				refusedFor(t, check(t, g, sellOf("SPY"))[0], event.RefusedEngineDegraded)
+				refusedFor(t, check(t, g, order(event.OrderSideBuy, 1, 10))[0], event.RefusedEngineDegraded)
+				ief := check(t, g, sellOf("IEF"))[0]
+				if c.iefFrozen {
+					refusedFor(t, ief, event.RefusedEngineDegraded)
+				} else {
+					released(t, ief)
+				}
+			})
+		}
+	}
+}
+
+// TestTwoInstrumentsForOneOrderFreezeEverything: records that state
+// different instruments for one order leave its instrument unknown, so every
+// instrument stays frozen whatever a later record says (fail closed,
+// AGENTS.md), and the gate states none for it.
+func TestTwoInstrumentsForOneOrderFreezeEverything(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	for i, id := range []string{"SPY", "IEF", "SPY"} {
+		if err := g.RestoreState(fmt.Sprintf("engine-state:joint:%d", i), event.EngineStatePayload{State: event.EngineStateDegraded,
+			Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "x", ScopeOrderIDs: []string{"tw-1"},
+			ScopeOrderInstruments: []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: id}}}, 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe(t, g, "broker:1", broker(10))
+	refusedFor(t, check(t, g, sellOf("TLT"))[0], event.RefusedEngineDegraded)
+}
+
+// TestAStateRecordNamesItsOrdersInstruments: the record of a widened
+// Degraded scope states the whole scope, each order's instrument and unknown
+// orders included, at schema version 3, and a gate restored from it freezes
+// the same instruments ("The state survives a restart", ADR 0019, amended
+// 2026-09-24). Without an order it stays the version 2 record.
+func TestAStateRecordNamesItsOrdersInstruments(t *testing.T) {
+	spy := []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "SPY"}}
+	for name, c := range map[string]struct {
+		in      event.IncidentInForce
+		version uint32
+	}{
+		"stated":   {event.IncidentInForce{ScopeOrderIDs: []string{"tw-1", "tw-2"}, ScopeOrderInstruments: spy}, 3},
+		"no order": {event.IncidentInForce{ScopeInstrumentIDs: []string{"SPY"}}, 2},
+		"unknown":  {event.IncidentInForce{ScopeInstrumentIDs: []string{"SPY"}, OrdersUnknown: true}, 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			c.in.IncidentID, c.in.State = "engine-state:joint:1", event.EngineStateDegraded
+			if err := g.RestoreIncident(c.in); err != nil {
+				t.Fatal(err)
+			}
+			r := g.Consequence("r", event.ReconciliationResultPayload{ReconciliationID: "r", Detail: "x",
+				Action: event.ReconciliationActionDegrade, ScopeCashComponents: []string{event.ReconciliationComponentCash}})
+			if r.State == nil || r.StateSchemaVersion != c.version {
+				t.Fatalf("state %+v at version %d, want version %d", r.State, r.StateSchemaVersion, c.version)
+			}
+			if err := r.State.ValidateSchema(r.StateSchemaVersion); err != nil {
+				t.Error(err)
+			}
+			if !slices.Equal(r.State.ScopeOrderInstruments, c.in.ScopeOrderInstruments) || r.State.OrdersUnknown != c.in.OrdersUnknown {
+				t.Errorf("state %+v, want the orders' instruments %v, unknown %v", r.State, c.in.ScopeOrderInstruments, c.in.OrdersUnknown)
+			}
+		})
+	}
+}
+
+// TestAnOrderThisRunReleasedIsPlacedByItsRelease: when no restored record
+// states an order's instrument, the one this run released it on does ("an
+// affected order freezes its instrument", ADR 0019, amended 2026-09-24).
+func TestAnOrderThisRunReleasedIsPlacedByItsRelease(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	snap := broker(10)
+	snap.Positions = append([]event.BrokerPosition{{InstrumentID: "IEF", Quantity: 10, Mark: 1, MarkSet: true}}, snap.Positions...)
+	observe(t, g, "broker:1", snap)
+	released(t, check(t, g, sellOf("SPY"))[0])
+	if err := g.RestoreIncident(event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded, ScopeOrderIDs: []string{"tw-sell-SPY"}}); err != nil {
+		t.Fatal(err)
+	}
+	r := g.Consequence("r", event.ReconciliationResultPayload{ReconciliationID: "r", Detail: "x",
+		Action: event.ReconciliationActionDegrade, ScopeCashComponents: []string{event.ReconciliationComponentCash}})
+	if want := []event.OrderInstrument{{OrderID: "tw-sell-SPY", InstrumentID: "SPY"}}; r.State == nil || !slices.Equal(r.State.ScopeOrderInstruments, want) {
+		t.Errorf("state %+v, want the order on %v", r.State, want)
+	}
+	released(t, check(t, g, sellOf("IEF"))[0])
+
+	// An incident the gate cannot restore leaves it as it was.
+	normal := gate(t, limits(), event.TradingModeDryRun)
+	if err := normal.RestoreIncident(event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded, OrdersUnknown: true}); err == nil || normal.State() != risklimit.StateNormal {
+		t.Errorf("a Degraded incident with no scope was restored: %v, %s", err, normal.State())
 	}
 }

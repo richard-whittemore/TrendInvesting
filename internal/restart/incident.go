@@ -18,7 +18,10 @@ import (
 // owner's recovery step (ADR 0019); otherwise the incident in force must be
 // that incident, under its ID, Halted, or Degraded over at least the same
 // instruments, orders and cash components ("an affected order freezes its
-// instrument", ADR 0019, amended 2026-09-24). The incident's ID is the inherited incident's, or else the
+// instrument", ADR 0019, amended 2026-09-24); it says the orders are unknown
+// when the log leaves them so, and names no instrument for an order but the
+// one the log states, since another would leave the order's own free. The
+// incident's ID is the inherited incident's, or else the
 // ID of the first strategy.engine.state record out of Normal
 // (event.IncidentInForce); a log that ended Normal has none to clear and
 // none to carry in force. logName names the approved log in a refusal.
@@ -59,6 +62,14 @@ func CheckIncidentInForce(entries []journal.Entry, approval event.OperatorRunApp
 			return fmt.Errorf("engine: %s ended degraded on %s, but the approval's incident in force does not name the cash component %s: a restart never narrows a Degraded scope (ADR 0019, amended 2026-09-24, \"The state survives a restart\")", logName, strings.Join(slices.Concat(scope, orders, cash), ", "), c)
 		}
 	}
+	if at.unknown && !in.OrdersUnknown {
+		return fmt.Errorf("engine: %s ended degraded on orders an earlier approval could not state, but the approval's incident in force does not say so (orders_unknown): every instrument stays frozen until the incident is cleared (ADR 0019, amended 2026-09-24, \"The state survives a restart\")", logName)
+	}
+	for _, named := range in.ScopeOrderInstruments {
+		if instrument := at.placed[named.OrderID]; instrument != named.InstrumentID {
+			return fmt.Errorf("engine: the approval's incident in force places the order %s on %s, but %s does not (it states %q): an affected order freezes its own instrument, and one not known is left out of scope_order_instruments, which freezes every instrument (ADR 0019, amended 2026-09-24)", named.OrderID, named.InstrumentID, logName, instrument)
+		}
+	}
 	for _, o := range orders {
 		if !slices.Contains(in.ScopeOrderIDs, o) {
 			return fmt.Errorf("engine: %s ended degraded on the orders %s, but the approval's incident in force does not name the order %s: a restart never narrows a Degraded scope, and an affected order freezes its instrument (ADR 0019, amended 2026-09-24, \"The state survives a restart\")", logName, strings.Join(orders, ", "), o)
@@ -68,15 +79,84 @@ func CheckIncidentInForce(entries []journal.Entry, approval event.OperatorRunApp
 }
 
 // incidentScope is a Degraded incident's scope as incidentAtEnd folds it:
-// the instruments, orders and cash components it names.
+// the instruments, orders and cash components it names. placed is the
+// instrument of each order, "" when records disagree, and unknown reports
+// that an approval which could not state the incident's orders carried it.
 type incidentScope struct {
 	instruments, orders, cash []string
+	placed                    map[string]string
+	unknown                   bool
+}
+
+// place records that a record puts order on instrument; records that
+// disagree leave the order on none, whatever a later one says.
+func (s *incidentScope) place(order, instrument string) {
+	if s.placed == nil {
+		s.placed = map[string]string{}
+	}
+	if known, ok := s.placed[order]; ok && known != instrument {
+		instrument = ""
+	}
+	s.placed[order] = instrument
+}
+
+// orderInstruments is the instrument of each order the scope names that the
+// log places on one, strictly ascending by order.
+func (s incidentScope) orderInstruments() []event.OrderInstrument {
+	var out []event.OrderInstrument
+	for _, id := range slices.Sorted(slices.Values(s.orders)) {
+		if instrument := s.placed[id]; instrument != "" {
+			out = append(out, event.OrderInstrument{OrderID: id, InstrumentID: instrument})
+		}
+	}
+	return out
+}
+
+// placeFromOrders places the scope's orders from the log's own order
+// records: every strategy.order.planned and risk.order.released decision
+// naming one. A record that cannot be read refuses, since it may be the one
+// that places the order elsewhere.
+func (s *incidentScope) placeFromOrders(entries []journal.Entry, logName string) error {
+	if len(s.orders) == 0 {
+		return nil
+	}
+	for _, entry := range entries {
+		if entry.Kind != journal.KindDecision {
+			continue
+		}
+		var order, instrument string
+		switch env := entry.Envelope; env.Type {
+		case event.OrderPlannedEventType:
+			p, err := readRecord[event.OrderPlannedPayload](env, event.OrderPlannedVersions(), logName)
+			if err != nil {
+				return err
+			}
+			order, instrument = p.ClientOrderID, p.InstrumentID
+		case event.OrderReleasedEventType:
+			p, err := readRecord[event.OrderReleasedPayload](env, event.OrderReleasedVersions(), logName)
+			if err != nil {
+				return err
+			}
+			order, instrument = p.ClientOrderID, p.InstrumentID
+		default:
+			continue
+		}
+		if slices.Contains(s.orders, order) {
+			s.place(order, instrument)
+		}
+	}
+	return nil
 }
 
 // incidentAtEnd folds the incident the approved log ends in, as
 // CheckIncidentInForce describes: its ID, its state and its scope of
 // instruments, orders and cash components, or nothing when the log ended
-// Normal.
+// Normal. Each order's instrument is the one the folded records and the log's
+// own order records state (placeFromOrders). An incident that an approval
+// before event.OperatorRunApprovedOrderScopeVersion carried Degraded has its
+// orders unknown, since that approval could not state them, and so has one a
+// record says so of (scope is never inferred from absence, ADR 0019, amended
+// 2026-09-24).
 func incidentAtEnd(entries []journal.Entry, logName string) (incident, state string, scope incidentScope, err error) {
 	widen := func(to, ids []string) []string {
 		for _, id := range ids {
@@ -86,7 +166,7 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 		}
 		return to
 	}
-	fold := func(id, next string, ids, orderIDs, cashIDs []string) {
+	fold := func(id, next string, ids, orderIDs, cashIDs []string, placed []event.OrderInstrument, unknown bool) {
 		if incident == "" {
 			incident = id
 		}
@@ -95,7 +175,11 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 			return
 		}
 		state = event.EngineStateDegraded
-		scope = incidentScope{widen(scope.instruments, ids), widen(scope.orders, orderIDs), widen(scope.cash, cashIDs)}
+		scope.instruments, scope.orders, scope.cash = widen(scope.instruments, ids), widen(scope.orders, orderIDs), widen(scope.cash, cashIDs)
+		scope.unknown = scope.unknown || unknown
+		for _, o := range placed {
+			scope.place(o.OrderID, o.InstrumentID)
+		}
 	}
 	for _, entry := range entries {
 		env := entry.Envelope
@@ -110,15 +194,33 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 				return "", "", incidentScope{}, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
 			}
 			if in := inherited.IncidentInForce; in != nil {
-				fold(in.IncidentID, in.State, in.ScopeInstrumentIDs, in.ScopeOrderIDs, in.ScopeCashComponents)
+				fold(in.IncidentID, in.State, in.ScopeInstrumentIDs, in.ScopeOrderIDs, in.ScopeCashComponents, in.ScopeOrderInstruments,
+					in.OrdersUnknown || env.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion)
 			}
 		case entry.Kind == journal.KindDecision && env.Type == event.EngineStateEventType:
-			var p event.EngineStatePayload
-			if err := json.Unmarshal(env.Payload, &p); err != nil {
-				return "", "", incidentScope{}, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+			p, err := readEngineState(env, logName)
+			if err != nil {
+				return "", "", incidentScope{}, err
 			}
-			fold(env.ID, p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents)
+			fold(env.ID, p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents, p.ScopeOrderInstruments, p.OrdersUnknown)
 		}
 	}
+	if err := scope.placeFromOrders(entries, logName); err != nil {
+		return "", "", incidentScope{}, err
+	}
 	return incident, state, scope, nil
+}
+
+// readEngineState decodes a strategy.engine.state decision, refusing one at
+// a schema version this build does not read (ADR 0015): a later version may
+// state a scope this build would drop.
+func readEngineState(env event.Envelope, logName string) (event.EngineStatePayload, error) {
+	var p event.EngineStatePayload
+	if !slices.Contains(event.EngineStateVersions(), env.SchemaVersion) {
+		return p, fmt.Errorf("engine: %s in %s is at schema version %d, not one of %v this build reads (ADR 0015)", env.ID, logName, env.SchemaVersion, event.EngineStateVersions())
+	}
+	if err := json.Unmarshal(env.Payload, &p); err != nil {
+		return p, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+	}
+	return p, nil
 }

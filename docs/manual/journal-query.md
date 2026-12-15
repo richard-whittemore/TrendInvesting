@@ -303,7 +303,7 @@ refusals of versions 1 through 5 (version 3 adds the broker figures, refusal 4
 adds the pending-cash-decrease reason, and release 4 and refusal 5 use fractional units),
 withheld sales back to 98% (`risk.sale.withheld`, listed by `refusals` with
 their reason, `lapsed` included), skipped trades of versions 1 and 2
-(`strategy.order.skipped`, whole-share and fractional, listed by `orders`), engine-state changes,
+(`strategy.order.skipped`, whole-share and fractional, listed by `orders`), engine-state changes of versions 1 to 3,
 kill switches, rebalance clearances, approvals, symbol changes, split
 corporate actions (`market.corporate-action` versions 1 to 3, read through the
 engine's own upcaster; delistings, dividends and symbol-change actions are

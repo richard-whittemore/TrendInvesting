@@ -242,19 +242,38 @@ func TestAFirstRunsApprovalAndAnEarlierVersionApply(t *testing.T) {
 // 7 the incident in force states the orders its scope names, and a fresh
 // run restores them with it (ADR 0019, amended 2026-09-24, "The state
 // survives a restart": the same state and scope). An order freezes its
-// instrument, and the gate cannot tell which, so it freezes every
-// instrument: Degraded on another instrument and an order, the first
-// session's sell of SPY is refused engine-degraded, and only the sale back
-// to 98% goes, under the incident's tag (ADR 0019, amended 2026-10-16); on
-// the other instrument alone the sell is released.
+// instrument, every one when the approval does not state it (version 7) or
+// says the orders are unknown (version 8): Degraded on another instrument
+// and such an order, or one on SPY, the first session's sell of SPY is
+// refused engine-degraded, and only the sale back to 98% goes, under the
+// incident's tag (ADR 0019, amended 2026-10-16); with no order, or one on
+// another instrument, the sell is released.
 func TestAFreshRunRestoresTheIncidentsOrderScope(t *testing.T) {
 	at := sessionEnd(0)
-	for name, orders := range map[string][]string{"with the order": {"tw-earlier"}, "without it": nil} {
+	for name, c := range map[string]struct {
+		orders  []string
+		on      string
+		unknown bool
+		frozen  bool
+	}{
+		"with the order": {[]string{"tw-earlier"}, "", false, true}, "without it": {},
+		"with the order on another instrument": {[]string{"tw-earlier"}, "IEF", false, false},
+		"with the order on SPY":                {[]string{"tw-earlier"}, "SPY", false, true},
+		"with orders unknown":                  {nil, "", true, true},
+	} {
 		h, s := configured(t)
+		orders := c.orders
 		p := approval(false)
 		p.IncidentInForce = &event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded,
-			ScopeInstrumentIDs: []string{"QQQ"}, ScopeOrderIDs: orders, SaleAttempted: new(false)}
-		mustApply(t, h, s.envelope(t, event.OperatorRunApprovedEventType, event.OperatorRunApprovedOrderScopeVersion, "approval", at, p))
+			ScopeInstrumentIDs: []string{"QQQ"}, ScopeOrderIDs: orders, SaleAttempted: new(false), OrdersUnknown: c.unknown}
+		version := event.OperatorRunApprovedOrderScopeVersion
+		if c.on != "" {
+			p.IncidentInForce.ScopeOrderInstruments = []event.OrderInstrument{{OrderID: "tw-earlier", InstrumentID: c.on}}
+		}
+		if c.on != "" || c.unknown {
+			version = event.OperatorRunApprovedSchemaVersion
+		}
+		mustApply(t, h, s.envelope(t, event.OperatorRunApprovedEventType, version, "approval", at, p))
 		mustApply(t, h, s.envelope(t, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "b", at, bar(100, at)))
 		held := &account{cash: -2000, held: 60}
 		mustApply(t, h, s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "k", at, held.broker(at, 100)))
@@ -262,7 +281,7 @@ func TestAFreshRunRestoresTheIncidentsOrderScope(t *testing.T) {
 		mustApply(t, h, s.envelope(t, event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, "m", at, event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: at, Price: 100, Source: event.AdapterIBKR}))
 		out := mustApply(t, h, s.envelope(t, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "s", at, event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"SPY"}}))
 		released, refused := ofType(out, event.OrderReleasedEventType), ofType(out, event.OrderRefusedEventType)
-		if orders != nil {
+		if c.frozen {
 			if len(refused) != 1 || !strings.Contains(string(refused[0].Payload), event.RefusedEngineDegraded) {
 				t.Errorf("%s: refused %d; want the sell refused engine-degraded", name, len(refused))
 			}
