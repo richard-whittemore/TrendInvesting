@@ -155,6 +155,50 @@ class EpisodeRecordTests(unittest.TestCase):
         self.assertFalse(record["start_known"])
         self.assertEqual(record["last_read"], "2026-10-16T14:21:00Z", "last_read never goes back")
 
+    # -- an episode a reading after the close began (incomplete_read, AFTER_CLOSE) --
+    def test_a_reconcile_never_ends_an_episode_a_reading_after_the_close_began(self):
+        self.wait().cut_off("at 2026-10-16T20:00:00Z was cut off: IBKR did not finish its positions")
+        before = read_episode(self.path)
+        restarted = self.wait()
+        restarted.reconciled()
+        self.assertEqual(read_episode(self.path), before)
+        restarted.complete()
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_reconcile_ends_an_episode_a_reconnect_read_began(self):
+        wait = self.wait()
+        wait.incomplete("positions unread")
+        wait.reconciled()
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_reconnect_read_in_such_an_episode_backs_off_from_one_minute_and_keeps_its_reason(self):
+        wait = self.wait()
+        for _ in range(9):
+            wait.cut_off("at C was cut off")
+            self.assertFalse(wait.waiting(), "a cut-off postpones nothing")
+        for seconds in (60.0, 300.0):
+            wait.incomplete("cash unread", ["ibkr:wait:1"])
+            self.assertEqual(wait.remaining(), seconds)
+        self.assertEqual(read_episode(self.path)["reason"],
+                         "the reading after the close at C was cut off; since then, at a start or reconnect: "
+                         "cash unread", "joined once, however many reads")
+        self.assertEqual(read_episode(self.path)["attempts"], 11)
+        wait.reconciled()
+        self.assertFalse(wait.waiting())
+        wait.incomplete("cash unread")
+        self.assertEqual(wait.remaining(), 60.0)
+        restarted = self.wait()
+        restarted.incomplete("cash unread")
+        self.assertEqual(restarted.remaining(), 60.0)
+
+    def test_a_reconcile_keeps_an_unreadable_record(self):
+        Path(self.path).write_text("{part")
+        self.wait().reconciled()
+        self.assertTrue(os.path.exists(self.path), "it may be an episode a reading after the close began")
+        wait = self.wait()
+        wait.cut_off("at C was cut off")
+        self.assertFalse(read_episode(self.path)["start_known"], "the reporter pages at once")
+
     def test_the_reader_is_strict(self):
         good = {"version": 1, "started": "2026-10-16T14:00:00Z", "start_known": True, "attempts": 1,
                 "last_read": "2026-10-16T14:00:00Z", "reason": "r", "deliveries_waiting": [], "order_due": ""}

@@ -25,7 +25,9 @@ The record (EPISODE_VERSION 1) is one JSON object with exactly these keys:
   attempts           incomplete reads in the episode, 1 or more
   last_read          the latest incomplete read, UTC, "...Z"; never before
                      started or an earlier last_read
-  reason             what the latest read left unread
+  reason             what the latest read left unread; it begins with
+                     AFTER_CLOSE while a reading after the close is owed
+                     (below)
   deliveries_waiting names of the deliveries waiting behind the read, each
                      non-empty; rewritten at once, between reads, when one
                      starts waiting (clarification 3)
@@ -35,6 +37,20 @@ reader fails closed on it. A restart resumes the record: its start and count
 are kept, so the 60 minutes run on and no read is counted twice. The record
 is removed when a read completes and is reconciled, and when the adapter
 stops for a person (its exit pages through the unit-failure alert).
+
+The same record bounds the reading after the close (ADR 0019's snapshot
+rule; AdapterLoop._post_close_reading) when it is cut off: IBKR did not
+finish an answer, or the link went. The link is then made again and
+reconciled and the reading taken again at once, with no back-off and no
+limit, so without a record the session would stay undelivered with no one
+told (fail closed and tell a person, AGENTS.md). Its reason begins with
+AFTER_CLOSE, which is how a restart knows the episode too. Invariant: such
+an episode ends only when a reading after the close is complete, or the
+adapter stops for a person; a complete reconcile, start-up or reconnect,
+never ends it (reconciled). An incomplete reconnect read during it belongs
+to the same episode, with its own back-off from 1 minute. A cut-off names no
+delivery waiting, so it pages at 60 minutes and not at once: one on its own
+passes with the next reading.
 
 Invariant: nothing here sends anything to the engine or IBKR; a wait only
 postpones a read (ADR 0019: an unavailable balance is not zero).
@@ -60,6 +76,10 @@ WAIT_SLICE = 1.0
 PAGE_AFTER = 3600.0
 # The episode record's file beside the pending file.
 EPISODE_SUFFIX = ".incomplete-read"
+# How the reason of an episode that a reading after the close began starts,
+# and what joins to it the reason of an incomplete reconnect read since.
+AFTER_CLOSE = "the reading after the close "
+_SINCE = "; since then, at a start or reconnect: "
 
 
 # The record's format version (above); a reader refuses any other.
@@ -116,6 +136,10 @@ def read_episode(path):
     return record
 
 
+def _after_close(record):
+    """Whether record's episode waits for a reading after the close, which no reconcile completes."""
+    return record["reason"].startswith(AFTER_CLOSE)
+
 
 class IncompleteReadWait:
     """One adapter's wait behind incomplete reads: when to read again, and the episode record for the reporter.
@@ -134,6 +158,9 @@ class IncompleteReadWait:
         # own first read, or for a resumed record the wall time already
         # waited (clarification 4: the wall clock or the measured time).
         self._measured_start = None
+        # The reads of the episode the back-off does not count: those up to
+        # the last cut-off or reconcile of one a reading after the close began.
+        self._uncounted = 0
 
     def waiting(self):
         """Whether a read is postponed now: an incomplete read was taken and its back-off has not passed."""
@@ -152,19 +179,39 @@ class IncompleteReadWait:
         reporter pages each at once (clarification 3).
         """
         record = self.record(reason, deliveries, "")
-        wait = READ_AGAIN_AFTER[min(record["attempts"] - 1, len(READ_AGAIN_AFTER) - 1)]
+        wait = READ_AGAIN_AFTER[min(record["attempts"] - self._uncounted, len(READ_AGAIN_AFTER)) - 1]
         self._next_read = self._monotonic() + wait
         log.info("ibkr incomplete read %d of an episode since %s: %s; read again in %gs", record["attempts"],
                  record["started"], reason, wait)
 
+    def cut_off(self, what):
+        """Record one reading after the close that was cut off: what says how, naming what IBKR did not finish.
+
+        It starts an episode or goes on with the one open, and postpones
+        nothing: the caller's next reading follows the next reconcile.
+        """
+        self._uncounted = self._put(self._resume(), AFTER_CLOSE + what, (), "")["attempts"]
+
     def record(self, reason, deliveries, order_due):
-        """Write the episode record for one incomplete read, durably, and return it.
+        """Write the episode record for one incomplete start-up or reconnect read, durably, and return it.
+
+        In an episode a reading after the close began, the reason keeps
+        naming that reading, so this read's completing does not end it.
+        """
+        earlier = self._resume()
+        if earlier is not None and _after_close(earlier):
+            if self._record is None:
+                self._uncounted = earlier["attempts"]  # resumed: the back-off starts afresh
+            reason = earlier["reason"].split(_SINCE)[0] + _SINCE + reason
+        return self._put(earlier, reason, deliveries, order_due)
+
+    def _put(self, record, reason, deliveries, order_due):
+        """Count one incomplete read in the episode record (None before the first) and write it.
 
         The first read of an episode starts it; a record left by an earlier
         run is resumed, keeping its start and count; one that cannot be read
         starts a new episode whose start is unknown (start_known false).
         """
-        record = self._resume()
         now = _stamp(self._now())
         if record is None:
             record = {"version": EPISODE_VERSION, "started": now, "start_known": True, "attempts": 0}
@@ -214,8 +261,23 @@ class IncompleteReadWait:
         self._record = record
         return record
 
+    def reconciled(self):
+        """A start-up or reconnect read completed and was reconciled: end the episode, unless it waits for a reading
+        after the close. A record that cannot be read may be such a one, so it stays too (fail closed, AGENTS.md):
+        the reporter says it cannot be read, and the next incomplete read or complete reading replaces or ends it."""
+        try:
+            record = self._record if self._record is not None else read_episode(self._path)
+        except EpisodeInvalid as err:
+            log.error("ibkr incomplete-read record %s is unreadable (%s); it is kept until a reading after the close "
+                      "is complete", self._path, err)
+            return
+        if record is None or not _after_close(record):
+            self.complete()
+            return
+        self._uncounted, self._next_read = record["attempts"], None
+
     def complete(self):
-        """End the episode: a read completed and was reconciled."""
+        """End the episode: the read it waits for is complete (and, at a start or reconnect, reconciled)."""
         if self._next_read is not None or os.path.exists(self._path):
             log.info("ibkr complete IBKR reading after waiting; the episode is closed")
         self._clear()
@@ -233,10 +295,10 @@ class IncompleteReadWait:
             log.error("ibkr incomplete-read record %s is unreadable (%s); a new episode starts whose start is "
                       "unknown, so the reporter pages at once", self._path, err)
             return {"version": EPISODE_VERSION, "started": _stamp(self._now()), "start_known": False,
-                    "attempts": 0}
+                    "attempts": 0, "reason": ""}
 
     def _clear(self):
-        self._record, self._next_read, self._measured_start = None, None, None
+        self._record, self._next_read, self._measured_start, self._uncounted = None, None, None, 0
         try:
             os.remove(self._path)
         except FileNotFoundError:

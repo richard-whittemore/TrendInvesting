@@ -267,7 +267,8 @@ account.
   a transfer is counted once however it is also recorded.
 - The reporter also reads the account adapter's
   incomplete-read record (`-incomplete-read`, below): the adapter writes it
-  while a start-up or reconnect read stays without positions or cash, and
+  while a start-up or reconnect read stays without positions or cash, or a
+  reading after the close keeps being cut off, and
   the reporter pages from it once after 60 minutes, and at once for each
   delivery waiting behind the read, each once per episode, keeping what it
   has paged in its own state file. No record is no episode. A record that is
