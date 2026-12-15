@@ -513,6 +513,10 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   spends the one attempt this way, the adapter sends none in those cases. The
   price is that the alarm then sees nothing new until the next full snapshot
   that can be read: watch Excess Liquidity in IBKR's own app meanwhile.
+  If what could not be read was the positions, the reconciliation sent with
+  that snapshot is unverifiable, so the account goes Halted and you get an
+  urgent alert ([reconciliation](reconciliation.md)). Nothing pages you about
+  the missing readings themselves yet.
 - **A reading that clears the alarm** lapses the waiting sale.
 - **Later evidence wins, by when it was read.** A reading no later than the
   last one is refused. A full snapshot read before the latest margin reading
