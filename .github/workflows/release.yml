@@ -35,28 +35,11 @@ jobs:
           persist-credentials: false
 
       - name: Refuse a tag that is not an annotated tag on main
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          # A started run must be on a version tag, never a branch: the
-          # release is the tag (fail closed, AGENTS.md rule 5).
-          case $GITHUB_REF in
-            refs/tags/v*) ;;
-            *) echo "$GITHUB_REF is not a v* tag: start a release only on a version tag" >&2; exit 1 ;;
-          esac
-          # The stamp is `git describe --always --dirty` (ADR 0016), which
-          # names only annotated tags, so a lightweight tag would be stamped
-          # with a commit hash and could not be told apart from the tag.
-          test "$(git cat-file -t "refs/tags/$TAG")" = tag || {
-            echo "$TAG is a lightweight tag: create release tags with git tag -a" >&2
-            exit 1
-          }
-          git fetch --no-tags origin main
-          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || {
-            echo "$TAG is not on main: only a commit that passed review is released" >&2
-            exit 1
-          }
+        # The checkout above replaces the local tag with the bare commit, so
+        # the script reads the tag from origin again before it is checked
+        # and before the build is stamped with it (docs/manual/server.md,
+        # "Tagging a release").
+        run: scripts/release-tag/check-release-tag.sh
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
