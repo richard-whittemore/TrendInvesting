@@ -4,8 +4,11 @@ Boost borrows to hold 147% of the joint account in SPY while its boost is
 on (its target, 98% x 1.5); the separate hard limit no buy may exceed is
 150% ([boost](../manual/boost.md)). The
 margin-cushion alarm watches IBKR's Excess Liquidity as a share of net
-liquidation from every broker snapshot (plan.md section 5; ADR 0026,
-point 6). Its thresholds are in the account's hashed configuration
+liquidation from every full broker snapshot and every intraday margin
+reading (plan.md section 5; ADR 0026, point 6 and the note of 2026-12-15).
+**The adapter does not send margin readings yet**, so for now the alarm sees
+the cushion only at a full snapshot, normally after the close: during a fast
+fall, look at Excess Liquidity in IBKR's own app. Its thresholds are in the account's hashed configuration
 (`excess_liquidity_warning`, `excess_liquidity_urgent`,
 `excess_liquidity_stale_minutes`). Each change of level is recorded as a
 `risk.margin.alarm` decision and alerted: "margin cushion warning" and
@@ -43,8 +46,16 @@ reporter checks every 5 minutes, around the clock, seven days a week).
 
 ## An urgent alarm
 
-1. **The program sells back to 98%** from the latest IBKR snapshot, once for
-   this alarm. Watch for the alert that it was sent ("sale back to 98%
+1. **Read whether the sale waits.** If the page says *the automatic sale
+   waits for a fresh account reading; sell by hand if it matters now*, nothing
+   has been sold: the alarm came from a reading during the day, and the latest
+   full IBKR snapshot is too old to size the sale. The program decides it
+   again at the next full snapshot, normally after the close, if the alarm is
+   still urgent. If you cannot wait for that, sell by hand now, and **stop the
+   adapter, then the engine, first** (the manual's "Selling by hand safely"):
+   the attempt is unspent, so the program could sell beside you.
+   **Otherwise the program sells back to 98%** from the latest IBKR snapshot,
+   once for this alarm. Watch for the alert that it was sent ("sale back to 98%
    sent"), one for each fill ("filled N of M", which says how many are left),
    or the urgent one that IBKR canceled or refused it ("sale back to 98%
    failed": sell the rest by hand). `journal-query orders` and
@@ -59,7 +70,8 @@ reporter checks every 5 minutes, around the clock, seven days a week).
      IBKR's app, then sell).
    - `stale-broker-snapshot` or `non-positive-broker-values`: the program
      decides it again from the next good snapshot while the alarm is urgent.
-     The first stale one of an outage alerts (once per stale episode); a
+     The first stale one of an outage alerts (once per stale episode), and the
+     urgent alarm's own page says its sale waits; a
      non-positive one pages "sale withheld, sell by hand" once per sale,
      with the hand-sale steps, since nothing sells until a positive
      snapshot comes.

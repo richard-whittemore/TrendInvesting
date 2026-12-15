@@ -33,8 +33,11 @@ from the NYSE rules, as every run writes it, followed at once by one
 ``market.session.retracted`` v1 per recorded retraction it covers; the rest of
 the stream treats the day as no session, and the calendar reaches far enough
 past the last session to list ``ahead`` sessions that are not retracted. A
-retracted day with bars recorded is a Conflict. (Boost streams carry no
-calendar, so they read no retraction.)
+retracted day with bars recorded is a Conflict. A Boost stream skips the day
+the same way and writes nothing for it, neither calendar nor retraction, since
+Boost reads neither (below); a trading day missing without a recorded
+retraction is a Gap in either stream, so the NYSE rules stay Boost's guard
+against a missing session (ADR 0026 point 5).
 
 With a ``ranker`` the stream is the compact universe input instead (the
 owner's 2026-10-16 decision on the momentum input shape): bars only for the
@@ -653,7 +656,7 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
     if compact:
         return list(_compact(directory, first, last, identity, required, optional, base, ahead, first_sequence,
                              max_sector_age_days, excluded, ranker))
-    retractions = {} if boost else load_retractions(directory)
+    retractions = load_retractions(directory)
     # A boost stream reads its one instrument's bars only, so the other
     # instruments of each recording are not kept.
     loaded = load_sessions(directory, base, last, retractions, set(required) if boost else None)

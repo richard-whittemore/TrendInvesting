@@ -198,11 +198,14 @@ type options struct {
 	// refuse, before that session's own: each is applied and, refused or
 	// not, committed under its own next sequence number, as the handler
 	// commits a refused input in paper mode.
-	intrude  map[int]func(apply func(typ string, version uint32, id string, at time.Time, payload any) error)
-	skip     map[int]bool // sessions whose bar is missing
-	noSnap   map[int]bool // sessions with no account snapshot
-	noMark   map[int]bool // sessions with no mark
-	recovery *event.Envelope
+	intrude map[int]func(apply func(typ string, version uint32, id string, at time.Time, payload any) error)
+	skip    map[int]bool // sessions whose bar is missing
+	// cancelled are the sessions the exchange cancelled: the run is fed no
+	// input at all for them, and the venue trades nothing.
+	cancelled map[int]bool
+	noSnap    map[int]bool // sessions with no account snapshot
+	noMark    map[int]bool // sessions with no mark
+	recovery  *event.Envelope
 	// refusedRecovery are recovered decisions the handler is expected to
 	// refuse, fed straight before recovery, each committed, refused or not,
 	// under its own next sequence number; run.refusals holds what each
@@ -229,6 +232,9 @@ type options struct {
 	// the earlier run's broker snapshots are fed instead.
 	brokers      bool
 	brokerMutate map[int]func(*event.BrokerSnapshotPayload)
+	// readings feeds session i's intraday margin readings, in order, before
+	// anything else of that session.
+	readings map[int][]event.MarginReadingPayload
 	// kill engages (true) or releases (false) the kill switch at the start
 	// of session i.
 	kill map[int]bool
@@ -498,6 +504,9 @@ func simulate(t *testing.T, opts options) run {
 		apply(recorded)
 	}
 	for i := opts.from; i < len(opts.closes); i++ {
+		if opts.cancelled[i] {
+			continue
+		}
 		at := sessionEnd(i)
 		price := opts.closes[i]
 		if in := opts.intrude[i]; in != nil {
@@ -505,6 +514,9 @@ func simulate(t *testing.T, opts options) run {
 				_, err := rec.Apply(context.Background(), s.envelope(t, typ, version, id, when, payload))
 				return err
 			})
+		}
+		for k, p := range opts.readings[i] {
+			acct.take(t, apply(s.marginReading(t, fmt.Sprintf("margin:%d:%d", i, k), p)))
 		}
 		acct.pending = append(acct.pending, opts.working[i]...)
 		if opts.reports != nil {

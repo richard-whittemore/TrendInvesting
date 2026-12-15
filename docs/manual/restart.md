@@ -254,6 +254,9 @@ It cannot tell a crashed log from one a clean stop ended. Choosing "resume"
 is your judgement: `systemctl status` shows whether the process failed or was
 stopped.
 
+A change that would let the engine tell is proposed, not decided and not
+built: ADR 0027, amendment of 2026-12-15.
+
 ## What backs this
 
 ADR 0027 and its amendment of 2026-10-17 (accepted); ADR 0026, point 5
