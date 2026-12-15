@@ -1,6 +1,7 @@
 package report
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -106,38 +107,56 @@ func TestAWallClockBeforeTheLatestReadPagesAtOnce(t *testing.T) {
 	}
 }
 
-func TestEachWaitingDeliveryPagesAtOnceUnderItsOwnKey(t *testing.T) {
-	raw := episodeRecord(readStart, true, readStart, `"in-2", "in-1", "in-2"`, "")
+func TestTheWaitingDeliveriesPageAtOnceAsOnePageNamingThem(t *testing.T) {
+	// One page for the deliveries waiting, not one per input (ADR 0025,
+	// amended 2026-12-14: "pages once ... and not on every try").
+	var names []string
+	for i := 0; i < 200; i++ {
+		names = append(names, fmt.Sprintf(`"in-%03d"`, i))
+	}
+	raw := episodeRecord(readStart, true, readStart, strings.Join(names, ", ")+`, "in-000"`, "")
 	alerts, err := IncompleteReadAlerts("boost", raw, readStart.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(alerts) != 2 {
-		t.Fatalf("want one page per waiting delivery and no 60-minute page yet, got %+v", alerts)
+	if len(alerts) != 1 {
+		t.Fatalf("want one page for 200 waiting deliveries and no 60-minute page yet, got %d", len(alerts))
 	}
-	keys := map[string]bool{}
-	for _, a := range alerts {
-		if a.Kind != KindIncompleteReadDelivery || a.Severity != Urgent || a.Repeat || a.Class(false) != CapitalSafety {
-			t.Errorf("a waiting delivery is one urgent page at any hour: %+v", a)
-		}
-		if !strings.HasPrefix(a.Key, IncompleteReadKeyPrefix("boost")) {
-			t.Errorf("key %q lacks the instance prefix", a.Key)
-		}
-		keys[a.Key] = true
+	a := alerts[0]
+	if a.Kind != KindIncompleteReadDelivery || a.Severity != Urgent || a.Repeat || a.Class(false) != CapitalSafety {
+		t.Errorf("a waiting delivery is one urgent page at any hour: %+v", a)
 	}
-	if len(keys) != 2 {
-		t.Errorf("each delivery needs its own key: %v", keys)
+	if !strings.HasPrefix(a.Key, IncompleteReadKeyPrefix("boost")) {
+		t.Errorf("key %q lacks the instance prefix", a.Key)
 	}
-	if alerts[0].Title != "boost: delivery in-1 waits for a complete IBKR reading" {
-		t.Errorf("deliveries in a set order; first title = %q", alerts[0].Title)
+	if a.Title != "boost: 200 deliveries wait for a complete IBKR reading" || !strings.Contains(a.Body, "in-000, in-001, in-002") {
+		t.Errorf("the page names the count and the first deliveries: %q / %q", a.Title, a.Body)
+	}
+	// The same set pages under the same key; one more delivery waiting is a new page.
+	again, _ := IncompleteReadAlerts("boost", raw, readStart.Add(2*time.Minute))
+	grown, _ := IncompleteReadAlerts("boost", episodeRecord(readStart, true, readStart, strings.Join(names, ", ")+`, "in-new"`, ""), readStart.Add(3*time.Minute))
+	if again[0].Key != a.Key || grown[0].Key == a.Key {
+		t.Errorf("key must follow the set of waiting deliveries: %q %q %q", a.Key, again[0].Key, grown[0].Key)
 	}
 	// The 60-minute page is sent as well once it is due; neither cancels the other.
 	both, err := IncompleteReadAlerts("boost", raw, readStart.Add(2*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(both) != 3 {
-		t.Fatalf("want the 60-minute page beside the two delivery pages, got %+v", both)
+	if len(both) != 2 {
+		t.Fatalf("want the 60-minute page beside the delivery page, got %+v", both)
+	}
+}
+
+func TestAWallClockBeforeTheStartPagesAtOnce(t *testing.T) {
+	// Clarification 4: a step back never extends the 60 minutes beyond the start.
+	raw := episodeRecord(readStart, true, readStart, "", "")
+	alerts, err := IncompleteReadAlerts("boost", raw, readStart.Add(-30*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 1 || alerts[0].Kind != KindIncompleteRead {
+		t.Fatalf("want the page at once when now is before the start, got %+v", alerts)
 	}
 }
 
@@ -155,29 +174,33 @@ func TestTheOrderDueReasonIsInThePage(t *testing.T) {
 func TestAnEpisodeRecordOfAnyOtherShapeIsRefused(t *testing.T) {
 	good := string(episodeRecord(readStart, true, readStart, `"in-1"`, ""))
 	for name, raw := range map[string]string{
-		"not JSON":             "{",
-		"trailing text":        good + " x",
-		"not an object":        "[]",
-		"a key missing":        strings.Replace(good, `"order_due": "", `, "", 1),
-		"an extra key":         strings.Replace(good, `"version": 1}`, `"version": 1, "paged": true}`, 1),
-		"another version":      strings.Replace(good, `"version": 1}`, `"version": 2}`, 1),
-		"a version as true":    strings.Replace(good, `"version": 1}`, `"version": true}`, 1),
-		"a start without Z":    strings.Replace(good, `15:00:00Z"`, `15:00:00+00:00"`, 1),
-		"a start not a time":   strings.Replace(good, `"started": "2026-03-07T15:00:00Z"`, `"started": "soonZ"`, 1),
-		"no attempts":          strings.Replace(good, `"attempts": 3`, `"attempts": 0`, 1),
-		"attempts as text":     strings.Replace(good, `"attempts": 3`, `"attempts": "3"`, 1),
-		"start_known not bool": strings.Replace(good, `"start_known": true`, `"start_known": 1`, 1),
-		"reason not text":      strings.Replace(good, `"reason": "IBKR's account could not be read in full (cash unread)"`, `"reason": 7`, 1),
-		"deliveries not IDs":   strings.Replace(good, `["in-1"]`, `[1]`, 1),
-		"deliveries not list":  strings.Replace(good, `["in-1"]`, `"in-1"`, 1),
-		"a duplicated key":     strings.Replace(good, `"version": 1}`, `"version": 1, "version": 1}`, 1),
-		"empty":                "",
-		"a value cut off":      `{"version": }`,
-		"a null":               strings.Replace(good, `"order_due": ""`, `"order_due": null`, 1),
-		"deliveries null":      strings.Replace(good, `["in-1"]`, `null`, 1),
-		"no closing brace":     strings.TrimSuffix(good, "}"),
-		"closed by a bracket":  `{"reason": "IBKR"]`,
-		"a key renamed":        strings.Replace(good, `"order_due"`, `"order_owed"`, 1),
+		"not JSON":               "{",
+		"trailing text":          good + " x",
+		"not an object":          "[]",
+		"a key missing":          strings.Replace(good, `"order_due": "", `, "", 1),
+		"an extra key":           strings.Replace(good, `"version": 1}`, `"version": 1, "paged": true}`, 1),
+		"another version":        strings.Replace(good, `"version": 1}`, `"version": 2}`, 1),
+		"a version as true":      strings.Replace(good, `"version": 1}`, `"version": true}`, 1),
+		"a start without Z":      strings.Replace(good, `15:00:00Z"`, `15:00:00+00:00"`, 1),
+		"a start not a time":     strings.Replace(good, `"started": "2026-03-07T15:00:00Z"`, `"started": "soonZ"`, 1),
+		"a last read not a time": strings.Replace(good, `"last_read": "2026-03-07T15:00:00.000000Z"`, `"last_read": "soonZ"`, 1),
+		"no attempts":            strings.Replace(good, `"attempts": 3`, `"attempts": 0`, 1),
+		"attempts as text":       strings.Replace(good, `"attempts": 3`, `"attempts": "3"`, 1),
+		"start_known not bool":   strings.Replace(good, `"start_known": true`, `"start_known": 1`, 1),
+		"reason not text":        strings.Replace(good, `"reason": "IBKR's account could not be read in full (cash unread)"`, `"reason": 7`, 1),
+		"deliveries not IDs":     strings.Replace(good, `["in-1"]`, `[1]`, 1),
+		"deliveries not list":    strings.Replace(good, `["in-1"]`, `"in-1"`, 1),
+		"a duplicated key":       strings.Replace(good, `"version": 1}`, `"version": 1, "version": 1}`, 1),
+		"empty":                  "",
+		"a value cut off":        `{"version": }`,
+		"a null":                 strings.Replace(good, `"order_due": ""`, `"order_due": null`, 1),
+		"deliveries null":        strings.Replace(good, `["in-1"]`, `null`, 1),
+		"a delivery null":        strings.Replace(good, `["in-1"]`, `[null]`, 1),
+		"a delivery empty":       strings.Replace(good, `["in-1"]`, `[""]`, 1),
+		"read before start":      string(episodeRecord(readStart, true, readStart.Add(-time.Second), `"in-1"`, "")),
+		"no closing brace":       strings.TrimSuffix(good, "}"),
+		"closed by a bracket":    `{"reason": "IBKR"]`,
+		"a key renamed":          strings.Replace(good, `"order_due"`, `"order_owed"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := IncompleteReadAlerts("boost", []byte(raw), readStart.Add(2*time.Hour)); err == nil {

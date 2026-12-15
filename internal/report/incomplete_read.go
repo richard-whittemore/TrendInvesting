@@ -2,10 +2,13 @@ package report
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +32,10 @@ const incompleteReadPageAfter = 60 * time.Minute
 // incompleteReadVersion is the one record version read; the adapter writes
 // it (adapter/ibkr/incomplete_read.py, EPISODE_VERSION).
 const incompleteReadVersion = 1
+
+// incompleteReadNamed is how many waiting deliveries one page names; the
+// rest are counted.
+const incompleteReadNamed = 5
 
 var incompleteReadKeys = []string{"attempts", "deliveries_waiting", "last_read", "order_due", "reason", "start_known", "started", "version"}
 
@@ -59,10 +66,11 @@ type episode struct {
 // calls for at now: one when the read has stayed incomplete for 60 minutes,
 // at once when the record's start is unknown or the wall clock is before the
 // record's latest read (a backward step, so the elapsed time is not
-// trusted), and one at once for each delivery waiting behind the read;
+// trusted), and one at once naming the deliveries waiting behind the read;
 // neither cancels the other (ADR 0025, amended 2026-12-14, clarifications 3
 // and 4). Each is keyed by the episode's start, so the caller's once-per-key
-// de-dup sends each once per episode. A record of any other shape than the
+// de-dup sends each once per episode; the deliveries' page is keyed by their
+// set too, so it is sent again only when another delivery starts waiting. A record of any other shape than the
 // adapter writes is an error: the caller says so rather than stay silent.
 func IncompleteReadAlerts(instance string, raw []byte, now time.Time) ([]Alert, error) {
 	e, started, lastRead, err := decodeEpisode(raw)
@@ -86,15 +94,27 @@ func IncompleteReadAlerts(instance string, raw []byte, now time.Time) ([]Alert, 
 	}
 	deliveries := append([]string(nil), e.DeliveriesWaiting...)
 	sort.Strings(deliveries)
-	for i, id := range deliveries {
-		if i > 0 && deliveries[i-1] == id {
-			continue
-		}
-		out = append(out, Alert{Key: key + ":delivery:" + id, Kind: KindIncompleteReadDelivery, Severity: Urgent, AccountID: instance, At: now,
-			Title: fmt.Sprintf("%s: delivery %s waits for a complete IBKR reading", instance, id),
-			Body:  "Delivery " + id + " waits behind a reading incomplete since " + since + "; it goes to the engine once a read is complete and matched. " + detail})
+	deliveries = slices.Compact(deliveries)
+	if len(deliveries) == 0 {
+		return out, nil
 	}
+	set := sha256.Sum256([]byte(strings.Join(deliveries, "\n")))
+	named := deliveries
+	if len(named) > incompleteReadNamed {
+		named = append(append([]string(nil), named[:incompleteReadNamed]...), fmt.Sprintf("and %d more", len(deliveries)-incompleteReadNamed))
+	}
+	out = append(out, Alert{Key: key + ":delivery:" + hex.EncodeToString(set[:8]), Kind: KindIncompleteReadDelivery, Severity: Urgent, AccountID: instance, At: now,
+		Title: incompleteReadDeliveryTitle(instance, deliveries),
+		Body:  "Waiting behind a reading incomplete since " + since + ": " + strings.Join(named, ", ") + ". Each goes to the engine once a read is complete and matched. " + detail})
 	return out, nil
+}
+
+// incompleteReadDeliveryTitle names the one delivery waiting, or counts them.
+func incompleteReadDeliveryTitle(instance string, deliveries []string) string {
+	if len(deliveries) > 1 {
+		return fmt.Sprintf("%s: %d deliveries wait for a complete IBKR reading", instance, len(deliveries))
+	}
+	return fmt.Sprintf("%s: delivery %s waits for a complete IBKR reading", instance, deliveries[0])
 }
 
 // IncompleteReadUnreadableAlert is the one operational notice that the
@@ -108,7 +128,9 @@ func IncompleteReadUnreadableAlert(instance, reason string, now time.Time) Alert
 
 // decodeEpisode reads raw as exactly the adapter's record: one JSON object
 // with each key once and no other, of version 1, with UTC times ending in Z
-// and attempts of 1 or more (adapter/ibkr/incomplete_read.py, read_episode).
+// and attempts of 1 or more, last_read not before started, and each delivery
+// named by non-empty text (adapter/ibkr/incomplete_read.py, read_episode,
+// refuses the same records).
 func decodeEpisode(raw []byte) (e episode, started, lastRead time.Time, err error) {
 	if err := exactKeys(raw, incompleteReadKeys); err != nil {
 		return e, time.Time{}, time.Time{}, err
@@ -127,8 +149,18 @@ func decodeEpisode(raw []byte) (e episode, started, lastRead time.Time, err erro
 	if started, err = utcInstant(e.Started, "started"); err != nil {
 		return e, time.Time{}, time.Time{}, err
 	}
-	lastRead, err = utcInstant(e.LastRead, "last_read")
-	return e, started, lastRead, err
+	if lastRead, err = utcInstant(e.LastRead, "last_read"); err != nil {
+		return e, time.Time{}, time.Time{}, err
+	}
+	if lastRead.Before(started) {
+		return e, time.Time{}, time.Time{}, errors.New("incomplete-read record: last_read is before started")
+	}
+	for _, id := range e.DeliveriesWaiting {
+		if id == "" {
+			return e, time.Time{}, time.Time{}, errors.New("incomplete-read record: a delivery is null or empty")
+		}
+	}
+	return e, started, lastRead, nil
 }
 
 func utcInstant(s, key string) (time.Time, error) {
@@ -143,8 +175,9 @@ func utcInstant(s, key string) (time.Time, error) {
 }
 
 // exactKeys refuses raw unless it is one JSON object holding each of keys
-// once, none of them null, and nothing after it. A null is refused here, so
-// a decoded list or text is never left at its zero value.
+// once, none of them null, and nothing after it. A null value is refused
+// here; a null inside deliveries_waiting decodes to empty text, which
+// decodeEpisode refuses.
 func exactKeys(raw []byte, keys []string) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()

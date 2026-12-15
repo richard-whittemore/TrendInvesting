@@ -108,6 +108,8 @@ var whatToDo = []struct {
 		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the adapter reads again on its own every 30 minutes and sends nothing until a reading is complete.", nil},
 	{"%s: delivery %s waits for a complete IBKR reading",
 		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the delivery goes to the engine on its own once a reading is complete.", nil},
+	{"%s: %d deliveries wait for a complete IBKR reading",
+		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the delivery goes to the engine on its own once a reading is complete.", nil},
 	{"%s: the reporter cannot read the adapter's incomplete-read record",
 		"Read the adapter's journal for \"waiting for a complete IBKR reading\" and check IB Gateway yourself until the record reads again; never edit or remove the record.", nil},
 	// The titles cmd/reporter sets itself: the account boundary, the summary

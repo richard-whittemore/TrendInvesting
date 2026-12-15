@@ -113,6 +113,48 @@ class EpisodeRecordTests(unittest.TestCase):
         self.wait().incomplete("positions unread")
         self.assertEqual(read_episode(self.path)["attempts"], 1, "a cleared episode never resumes")
 
+    def test_a_delivery_that_starts_waiting_during_the_back_off_is_written_at_once(self):
+        wait = self.wait()
+        wait.incomplete("positions unread", [])
+        self.clock.advance(10)
+        wait.tick(["stream file boost-2026-10-16.jsonl"])
+        record = read_episode(self.path)
+        self.assertEqual(record["deliveries_waiting"], ["stream file boost-2026-10-16.jsonl"])
+        self.assertEqual(record["attempts"], 1, "no read is counted")
+        self.assertTrue(wait.waiting(), "the back-off runs on")
+
+    def test_measured_time_past_60_minutes_marks_the_start_unknown_when_the_wall_clock_stepped_back(self):
+        wait = self.wait()
+        wait.incomplete("positions unread", [])
+        self.clock.advance(50 * 60)
+        self.clock.wall -= timedelta(minutes=30)  # the wall clock steps back 30 minutes
+        wait.tick([])
+        self.assertTrue(read_episode(self.path)["start_known"], "measured 50 minutes: not yet")
+        self.clock.advance(10 * 60)
+        wait.tick([])
+        self.assertFalse(read_episode(self.path)["start_known"], "measured 60 minutes: page at once")
+
+    def test_a_wall_clock_before_the_latest_read_marks_the_start_unknown_and_keeps_last_read(self):
+        wait = self.wait()
+        wait.incomplete("positions unread", [])
+        self.clock.advance(120)
+        self.clock.wall -= timedelta(minutes=10)
+        wait.record("positions unread", [], "")
+        record = read_episode(self.path)
+        self.assertFalse(record["start_known"])
+        self.assertEqual(record["last_read"], "2026-10-16T14:00:00Z", "never before the start or an earlier read")
+
+    def test_a_wall_clock_back_between_reads_but_after_the_start_marks_the_start_unknown(self):
+        wait = self.wait()
+        wait.incomplete("positions unread", [])
+        self.clock.advance(21 * 60)
+        wait.record("positions unread", [], "")
+        self.clock.advance(60)
+        self.clock.wall -= timedelta(minutes=6)  # after the start, before the latest read
+        record = wait.record("positions unread", [], "")
+        self.assertFalse(record["start_known"])
+        self.assertEqual(record["last_read"], "2026-10-16T14:21:00Z", "last_read never goes back")
+
     def test_the_reader_is_strict(self):
         good = {"version": 1, "started": "2026-10-16T14:00:00Z", "start_known": True, "attempts": 1,
                 "last_read": "2026-10-16T14:00:00Z", "reason": "r", "deliveries_waiting": [], "order_due": ""}
@@ -127,6 +169,10 @@ class EpisodeRecordTests(unittest.TestCase):
             dict(good, start_known="yes"),
             dict(good, deliveries_waiting=[1]),
             dict(good, order_due=None),
+            dict(good, version=1.0),
+            dict(good, started="2026-10-16 14:00:00Z"),
+            dict(good, deliveries_waiting=[""]),
+            dict(good, last_read="2026-10-16T13:59:59Z"),
             [good],
         ]
         for value in bad:

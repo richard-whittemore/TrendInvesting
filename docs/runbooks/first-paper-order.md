@@ -776,8 +776,8 @@ commands below are on `main` now **[NOW]**.
   minutes, then every 30) instead of stopping after three tries, so no
   restart is needed for it, and so no restart in the window above. The
   reporter pages once after 60 minutes (`<account>: waiting for a complete
-  IBKR reading since <time>`), and at once for each delivery waiting behind
-  the read. The delivery goes once a read is complete and matched; a
+  IBKR reading since <time>`), and at once in one page naming the deliveries
+  waiting behind the read. The delivery goes once a read is complete and matched; a
   session whose file is not delivered by the next open is still withheld
   as above ([IBKR adapter](../manual/ibkr-adapter.md), "A reading of
   positions or cash that stays incomplete"; ADR 0025, amended 2026-12-14).

@@ -214,7 +214,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: state at reporter start: <state>` | Class: capital-safety |
 | `<host>: <unit> failed` | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session |
 | `<account>: waiting for a complete IBKR reading since <time>` | Class: capital-safety |
-| `<account>: delivery <input> waits for a complete IBKR reading` | Class: capital-safety |
+| `<account>: delivery <name> waits for a complete IBKR reading`, or `<account>: <n> deliveries wait for a complete IBKR reading` | Class: capital-safety |
 | `<account>: the reporter cannot read the adapter's incomplete-read record` | Class: operational |
 | `<host>: <unit> still failing` | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session |
 
@@ -2141,7 +2141,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<host>: IB Gateway is logged out` (the server's name) | Class: operational. urgent, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible | [server](server.md), "The Gateway is logged out" |
 | `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible. Names the accounts whose adapters show unresolved loss | Inside a scheduled IBKR window, wait for the Gateway healer; outside one, check IBKR's system status, then `sudo systemctl restart ti-gateway`, approve any phone prompt and start the affected adapters (server.md, “Gateway healer”) |
 | `<host>: <unit> failed` (the server's name and the failed unit's, such as `ti-adapter-boost.service`) | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent | this chapter, below, and [server](server.md), "A failed unit"; the engine's and adapter's chapters have a row for their own unit |
-| `<account>: waiting for a complete IBKR reading since <time>`, `<account>: delivery <input> waits for a complete IBKR reading` and `<account>: the reporter cannot read the adapter's incomplete-read record` | Class: capital-safety for the first two, operational for the third. urgent, once per episode (each waiting delivery once) | [IBKR adapter](ibkr-adapter.md), "What can go wrong" |
+| `<account>: waiting for a complete IBKR reading since <time>`, `<account>: delivery <name> waits for a complete IBKR reading` (or `<n> deliveries wait`) and `<account>: the reporter cannot read the adapter's incomplete-read record` | Class: capital-safety for the first two, operational for the third. urgent, once per episode (the waiting deliveries in one page, again only when another starts waiting) | [IBKR adapter](ibkr-adapter.md), "What can go wrong" |
 | `<account>: daily summary <date>` | routine | this chapter, "What the summary shows, and its limits" |
 
 **Why an order was refused.** The reason in `order refused (<reason>)`:

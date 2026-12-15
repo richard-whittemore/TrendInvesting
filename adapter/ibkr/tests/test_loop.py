@@ -348,7 +348,10 @@ class LoopTests(unittest.TestCase):
         self.assertGreater(self.clock.now, 1000 + 4 * 3600, "the adapter kept running for four hours")
         self.assertFalse(loop.ready())
         record = self.episode()
-        self.assertTrue(record["start_known"])
+        # This fixture's wall clock stands still while the measured time runs
+        # four hours: the measured 60 minutes mark the start unknown, so the
+        # reporter pages (ADR 0025, amended 2026-12-14, clarification 4).
+        self.assertFalse(record["start_known"])
         self.assertGreaterEqual(record["attempts"], 9, "1, 5, 15 then every 30 minutes over four hours")
         self.assertEqual(record["order_due"], "")
         self.assertEqual(fake.placed, [])
@@ -410,6 +413,27 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(self.episode()["deliveries_waiting"], ["ibkr:wait:1"])
         self.assertEqual(fake.placed, [])
         self.assertEqual(self.engine.inputs(), [])
+
+    def test_any_stop_for_a_person_during_an_episode_clears_its_record(self):
+        # Clarification 4: a later start never resumes an episode that has paged.
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        loop.start()
+        self.assertIsNotNone(self.episode())
+        with mock.patch.object(loop, "_wait_behind_incomplete_read", return_value=False), \
+                mock.patch.object(loop, "_reconcile_link", side_effect=ReconcileMismatch("unexplained order")), \
+                self.assertRaises(ReconcileMismatch):
+            loop.reconcile()
+        self.assertIsNone(self.episode())
+
+    def test_an_open_order_list_that_never_settles_during_an_episode_clears_its_record(self):
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        loop.start()
+        with mock.patch.object(loop, "_wait_behind_incomplete_read", return_value=False), \
+                mock.patch.object(loop, "_reconcile_link", side_effect=ReconcileIncomplete("unsettled")), \
+                mock.patch.object(loop.conn, "wait_for_nightly_restart", return_value=False), \
+                self.assertRaises(ReconcileIncomplete):
+            loop.reconcile()
+        self.assertIsNone(self.episode())
 
     def test_the_episode_survives_a_restart_with_its_start_and_count(self):
         fake, loop = self.incomplete_loop(withheld=10 ** 6)

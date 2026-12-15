@@ -188,6 +188,24 @@ class DeliveryTests(unittest.TestCase):
     def brokers(self):
         return self.engine.inputs(BROKER_SNAPSHOT_TYPE)
 
+    # -- a delivery waiting behind an incomplete read is named in the episode record --
+    # (ADR 0019 and ADR 0025, amended 2026-12-14, clarifications 2 and 3.)
+    def test_a_stream_file_that_arrives_during_the_wait_is_named_at_once_not_at_the_next_read(self):
+        self.fake.end_positions = False  # IBKR never ends the positions list: the read stays incomplete
+        loop = self.loop()
+        loop.start()
+        loop.step()
+        episode = self.pending + ".incomplete-read"
+        self.assertEqual(json.loads(Path(episode).read_text())["deliveries_waiting"], [])
+        attempts = json.loads(Path(episode).read_text())["attempts"]
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        for _ in range(3):
+            loop.step()
+        record = json.loads(Path(episode).read_text())
+        self.assertEqual(record["attempts"], attempts, "named within the back-off, with no read taken")
+        self.assertEqual(record["deliveries_waiting"], ["stream file boost-{}.jsonl".format(FRIDAY.isoformat())])
+        self.assertEqual(self.types(), [], "nothing is delivered while the read is incomplete")
+
     def test_a_stream_file_reaches_the_engine_after_the_broker_snapshot_in_file_order_as_written(self):
         written = session_envelopes([date(2027, 1, 13), FRIDAY])
         write_stream(self.folder, FRIDAY, written)

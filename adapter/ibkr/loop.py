@@ -913,16 +913,23 @@ class AdapterLoop:
         if self._wait_behind_incomplete_read():
             return
         try:
-            self._reconcile_link()
-        except AccountReadIncomplete as err:
-            if self.conn.in_nightly_restart():
+            try:
+                self._reconcile_link()
+            except AccountReadIncomplete as err:
+                if self.conn.in_nightly_restart():
+                    self._wait_for_nightly_reconcile(err)
+                    return
+                self._account_read_incomplete(str(err), err.reading, err.broker)
+                return
+            except (ReconcileIncomplete, BrokerOrdersIncomplete) as err:
                 self._wait_for_nightly_reconcile(err)
                 return
-            self._account_read_incomplete(str(err), err.reading, err.broker)
-            return
-        except (ReconcileIncomplete, BrokerOrdersIncomplete) as err:
-            self._wait_for_nightly_reconcile(err)
-            return
+        except (ReconcileIncomplete, ReconcileMismatch, BrokerOrdersIncomplete):
+            # Every stop for a person ends the episode, so a later start never
+            # resumes one that has paged (ADR 0025, amended 2026-12-14,
+            # clarification 4).
+            self._incomplete.stopped()
+            raise
         if self.ready():
             self._incomplete_due_reads = 0
             if not self._reconciliation_due:
@@ -933,6 +940,7 @@ class AdapterLoop:
         if not self._incomplete.waiting():
             return False
         self._pump_all()
+        self._incomplete.tick(self._waiting_deliveries())
         self._sleep(min(WAIT_SLICE, self._incomplete.remaining()) or WAIT_SLICE)
         return True
 
@@ -972,11 +980,27 @@ class AdapterLoop:
         return ""
 
     def _waiting_deliveries(self):
-        """The IDs of the inputs waiting in the outbox behind the read (a waiting delivery; not an order due)."""
+        """The deliveries waiting behind the read (a waiting delivery; not an order due; ADR 0025, amended
+        2026-12-14, clarifications 2 and 3), read only: nothing is queued or read from IBKR.
+
+        The stream's batches and files are named by the Deliverer. An
+        adapter input in the outbox is named by its ID only while it is held:
+        with the link ready (a reconciliation owed), it is sent at once.
+        Anything unreadable is named as waiting (fail toward a page).
+        """
+        names = []
+        if self.delivery is not None:
+            try:
+                names += self.delivery.waiting()
+            except Exception as err:  # unreadable: page (fail toward a page)
+                names.append("the stream delivery (unreadable: {})".format(type(err).__name__))
         try:
-            return [entry["id"] for entry in self.outbox.load()]
+            entries = self.outbox.load()
         except Exception:  # an unreadable outbox is a delivery waiting: page (fail toward a page)
-            return ["the outbox (unreadable)"]
+            return names + ["the outbox (unreadable)"]
+        held = not self.ready()
+        names += [e["id"] for e in entries if (held and "envelope" not in e) or (self.delivery is None and "envelope" in e)]
+        return names
 
     def _account_read_incomplete(self, reason, reading, broker):
         """After a start-up or reconnect read left positions or cash unread: wait, or three tries and stop.
@@ -1194,10 +1218,14 @@ class AdapterLoop:
         if self._wait_behind_incomplete_read():
             return False
         try:
-            return self._read_reconciliation()
-        except ReconcileIncomplete as err:
-            self._wait_for_nightly_reconcile(err)
-            return False
+            try:
+                return self._read_reconciliation()
+            except ReconcileIncomplete as err:
+                self._wait_for_nightly_reconcile(err)
+                return False
+        except ReconcileIncomplete:
+            self._incomplete.stopped()  # a stop for a person ends the episode (clarification 4)
+            raise
 
     def _read_reconciliation(self):
         """Record the reconciliation a reconcile owes the engine, from a fresh read with nothing awaiting its commission.
