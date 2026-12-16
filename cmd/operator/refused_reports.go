@@ -26,7 +26,8 @@ import (
 // what it says, and a margin alarm's sale made while the account was Normal
 // belongs to no incident, so the approval does not state that sale either.
 // A status the log already read of a sale it counts as filled in full adds
-// nothing and is left out (repeatsAFilledSale). A report that itself says
+// nothing and is left out, and any other late status of such a sale is named
+// with that count (readLateStatus). A report that itself says
 // sell is named whatever the log released under its order ID.
 //
 // Invariant: it changes what is printed, never what is approved. A log whose
@@ -54,6 +55,7 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 		}
 	}
 	var lines []string
+	onlyLate := true // every report named is a plain late status of a sale the log counts as filled
 	for _, u := range unread {
 		if u.Type != event.FillEventType && u.Type != event.OrderLifecycleEventType {
 			continue // the owner's clearance, not a report from IBKR
@@ -66,22 +68,43 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 		}
 		_ = json.Unmarshal(payloads[u.InputID], &named) // one that does not decode names no order
 		what := "an order the log does not name, which may be a sale"
+		var late lateStatus
+		counted := ""
 		if o, ok := released[named.ClientOrderID]; ok {
 			order := fmt.Sprintf("%s (%s %s)", o.ClientOrderID, event.FormatQuantity(o.Quantity, o.QuantityScale), o.InstrumentID)
+			if o.Side == event.OrderSideSell {
+				late = readLateStatus(entries, unread, o, u.InputID)
+			}
 			switch {
-			case o.Side == event.OrderSideSell && repeatsAFilledSale(entries, unread, o, u.InputID):
+			case late.filled && late.repeat:
 				continue
 			case o.Side == event.OrderSideSell:
 				what = "sale " + order
+				if late.filled {
+					counted = fmt.Sprintf(" (the log counts all %s of its shares as filled)", event.FormatQuantity(o.Quantity, o.QuantityScale))
+				}
 			case named.Side == event.OrderSideSell:
 				what = "order " + order + ", released as a buy, which the report calls a sale"
 			default:
 				continue
 			}
 		}
-		lines = append(lines, fmt.Sprintf("  %s: %s %s, refused: %s\n", what, u.Type, u.InputID, u.Reason))
+		lines = append(lines, fmt.Sprintf("  %s: %s %s, refused: %s%s\n", what, u.Type, u.InputID, u.Reason, counted))
+		onlyLate = onlyLate && late.filled && late.plain
 	}
 	if len(lines) == 0 {
+		return
+	}
+	const section = " (docs/manual/operator.md, \"A refused report on a sale\")\n"
+	if onlyLate {
+		fmt.Fprintf(b, "%sthe engine refused late status report(s) from IBKR on a sale whose every share the log counts as filled:\n%s", first, strings.Join(lines, ""))
+		b.WriteString("before you start the fresh run, check in IBKR's open orders and trades (its orderRef is the ID above) that the sale filled once and nothing of it is still working; ")
+		if bookStated {
+			b.WriteString("the book you stated must be the one after the sale; ")
+		} else {
+			b.WriteString("if IBKR agrees, this sale needs no stated book; ")
+		}
+		b.WriteString("if IBKR disagrees, cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash and approve again, to a new -out file, with that book: -positions, -cash and -currency" + section)
 		return
 	}
 	fmt.Fprintf(b, "%sthe engine refused report(s) from IBKR that may be about a sale, so it may have filled or may still be working, and the fresh run knows nothing of what they say:\n%s", first, strings.Join(lines, ""))
@@ -91,22 +114,33 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 	} else {
 		b.WriteString("if it sold anything, approve again, to a new -out file, with the book after it: -positions, -cash and -currency")
 	}
-	b.WriteString(" (docs/manual/operator.md, \"A refused report on a sale\")\n")
+	b.WriteString(section)
 }
 
-// repeatsAFilledSale reports whether refused, one of unread, only repeats
-// what the engine had read of sale o, whose every share the log counts as
-// filled: the fills the engine read before it are the whole order, and it is
-// a status report equal, but for its time, to one the engine read. Nothing
-// more of the order can then execute, and the report says nothing new, so
-// there is nothing for a person to check.
+// lateStatus is what the log shows of a refused report on a sale.
+type lateStatus struct {
+	// filled: the fills the engine read are the whole sale and it refused
+	// none, so nothing more of the order can execute.
+	filled bool
+	// repeat: the report is a status equal, but for its time, to one the
+	// engine read, so it says nothing new.
+	repeat bool
+	// plain: the report is a status at a version this build reads that
+	// describes the sale as released, does not end it, and names the one
+	// venue order ID every status of the sale names.
+	plain bool
+}
+
+// readLateStatus reads, from the log's entries, the report refused, one of
+// unread, on the released sale o.
 //
-// Invariant: any doubt is false, and the report is named (fail closed,
-// AGENTS.md). A refused fill on the order, before or after, is a doubt about
-// its count; a cancellation without the whole fill does not prove every fill
-// was read (ADR 0022: a fill may follow a cancel); another venue order ID,
-// quantity, status or schema version is something new.
-func repeatsAFilledSale(entries []journal.Entry, unread []report.UnreadReport, o report.Order, refused string) bool {
+// Invariant: any doubt leaves a field false, and the report is then named
+// with the whole warning (fail closed, AGENTS.md). A refused fill on the
+// order, before or after, is a doubt about its count; a cancellation without
+// the whole fill does not prove every fill was read (ADR 0022: a fill may
+// follow a cancel); a cancellation of a filled sale, or another venue order
+// ID or quantity, disagrees with the log.
+func readLateStatus(entries []journal.Entry, unread []report.UnreadReport, o report.Order, refused string) lateStatus {
 	notRead := map[string]bool{}
 	for _, u := range unread {
 		notRead[u.InputID] = true
@@ -115,9 +149,9 @@ func repeatsAFilledSale(entries []journal.Entry, unread []report.UnreadReport, o
 		version uint32
 		report  event.LimitOrderLifecyclePayload
 	}
-	read := map[status]bool{}
+	var late lateStatus
+	read, venues := map[status]bool{}, map[string]bool{}
 	fills := map[string]int64{} // the shares of each execution read, by fill ID
-	var repeated bool
 	for _, entry := range entries {
 		e := entry.Envelope
 		if entry.Kind != journal.KindInput {
@@ -130,20 +164,23 @@ func repeatsAFilledSale(entries []journal.Entry, unread []report.UnreadReport, o
 				continue
 			}
 			if notRead[e.ID] {
-				return false
+				return lateStatus{}
 			}
-			if !repeated {
-				fills[p.FillID] = p.Quantity
-			}
+			fills[p.FillID] = p.Quantity
 		case event.OrderLifecycleEventType:
 			s := status{version: e.SchemaVersion}
 			if err := json.Unmarshal(e.Payload, &s.report); err != nil || s.report.ClientOrderID != o.ClientOrderID {
 				continue
 			}
+			venues[s.report.OrderID] = true
+			p := s.report
 			s.report.OccurredAt = time.Time{}
 			switch {
 			case e.ID == refused:
-				repeated = read[s]
+				late.repeat = read[s]
+				late.plain = e.SchemaVersion == p.SchemaVersion() && !p.Synthetic && p.Validate() == nil && !p.Terminal() &&
+					p.Describes(event.OrderReleasedPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID,
+						Side: o.Side, Quantity: o.Quantity, QuantityScale: o.QuantityScale, LimitPrice: o.LimitPrice})
 			case !notRead[e.ID]:
 				read[s] = true
 			}
@@ -153,5 +190,7 @@ func repeatsAFilledSale(entries []journal.Entry, unread []report.UnreadReport, o
 	for _, shares := range fills {
 		filled += shares
 	}
-	return repeated && filled == o.Quantity
+	late.filled = filled == o.Quantity
+	late.plain = late.plain && len(venues) == 1
+	return late
 }

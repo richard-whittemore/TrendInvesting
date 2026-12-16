@@ -501,6 +501,86 @@ func TestARepeatedStatusOfASaleFilledInFullIsNotNamed(t *testing.T) {
 	}
 }
 
+// TestALateStatusOfASaleFilledInFullSaysTheLogCountsIt: IBKR's first status
+// of a sale can reach an IRA's engine after the fills that completed it, and
+// is refused. The text names it and still sends the person to IBKR, but says
+// the log counts every share, not that the sale may be working, and asks for
+// no new book unless IBKR disagrees. Anything more than that plain status
+// keeps the whole warning.
+func TestALateStatusOfASaleFilledInFullSaysTheLogCountsIt(t *testing.T) {
+	sale := event.OrderReleasedPayload{AccountID: "DUIRA", ClientOrderID: "tw-sale-1", InstrumentID: "SYN", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
+		PlanID: "planned:1", Tag: "targets-decided:1", Mode: event.TradingModePaper, Send: true, Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100}}
+	other := sale
+	other.ClientOrderID = "tw-sale-2"
+	entry := func(kind, id, eventType string, version uint32, payload any) journal.Entry {
+		return journal.Entry{Kind: kind, Envelope: event.Envelope{ID: id, Type: eventType, SchemaVersion: version, Payload: encoded(t, payload)}}
+	}
+	fill := func(id, client string, shares int64) journal.Entry {
+		return entry(journal.KindInput, id, event.FillEventType, event.FillTargetWeightVersion, event.TargetWeightFillPayload{AccountID: "DUIRA",
+			ClientOrderID: client, FillID: id, InstrumentID: "SYN", Side: sale.Side, Quantity: shares, Price: 100, FilledAt: saleClock(2)})
+	}
+	status := func(id string, version uint32, change func(*event.LimitOrderLifecyclePayload)) journal.Entry {
+		p := event.LimitOrderLifecyclePayload{AccountID: "DUIRA", ClientOrderID: sale.ClientOrderID, OrderID: "ib-1", InstrumentID: "SYN",
+			Side: sale.Side, Status: event.OrderLifecycleStatusSubmitted, Quantity: 20, LimitPrice: 95, OccurredAt: saleClock(3)}
+		change(&p)
+		return entry(journal.KindInput, id, event.OrderLifecycleEventType, version, p)
+	}
+	const known, counted = event.OrderLifecycleLimitVersion, "refused: reports on order tw-sale-1, which is already terminal (the log counts all 20 of its shares as filled)"
+	plain := func(*event.LimitOrderLifecyclePayload) {}
+	whole := fill("e1", sale.ClientOrderID, 20)
+	for name, c := range map[string]struct {
+		entries         []journal.Entry
+		counted, softer bool
+		book            bool
+	}{
+		"its first status":              {[]journal.Entry{whole, status("late", known, plain)}, true, true, false},
+		"its first status, with a book": {[]journal.Entry{whole, status("late", known, plain)}, true, true, true},
+		"a cancel": {[]journal.Entry{whole, status("late", known, func(p *event.LimitOrderLifecyclePayload) {
+			p.Status, p.Message = event.OrderLifecycleStatusCanceled, "canceled"
+		})}, true, false, false},
+		"a quantity that disagrees":        {[]journal.Entry{whole, status("late", known, func(p *event.LimitOrderLifecyclePayload) { p.Quantity = 21 })}, true, false, false},
+		"a second venue order ID":          {[]journal.Entry{status("ack", known, plain), whole, status("late", known, func(p *event.LimitOrderLifecyclePayload) { p.OrderID = "ib-2" })}, true, false, false},
+		"two venue order IDs, both late":   {[]journal.Entry{whole, status("late", known, plain), status("more", known, func(p *event.LimitOrderLifecyclePayload) { p.OrderID = "ib-2" })}, true, false, false},
+		"with another sale's refused fill": {[]journal.Entry{whole, status("late", known, plain), fill("e2", other.ClientOrderID, 21)}, true, false, false},
+		"with a refused fill of its own":   {[]journal.Entry{whole, status("late", known, plain), fill("e2", sale.ClientOrderID, 1)}, false, false, false},
+		"canceled with only part of it filled": {[]journal.Entry{fill("e1", sale.ClientOrderID, 8),
+			status("end", known, func(p *event.LimitOrderLifecyclePayload) {
+				p.Status, p.Message = event.OrderLifecycleStatusCanceled, "canceled"
+			}), status("late", known, plain)}, false, false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			entries := append([]journal.Entry{entry(journal.KindDecision, "released:1", event.OrderReleasedEventType, sale.SchemaVersion(), sale),
+				entry(journal.KindDecision, "released:2", event.OrderReleasedEventType, other.SchemaVersion(), other)}, c.entries...)
+			var b strings.Builder
+			writeRefusedSaleReports(&b, "run-1.log", entries, restart.EndState{Momentum: true}, c.book)
+			said := b.String()
+			if !strings.HasPrefix(said, "CHECK IBKR FIRST: ") || !strings.Contains(said, "late, refused: ") {
+				t.Fatalf("printed %q, want the late status named and IBKR checked first", said)
+			}
+			if got := strings.Contains(said, counted); got != c.counted {
+				t.Errorf("printed %q, want %q in it: %t", said, counted, c.counted)
+			}
+			if got := !strings.Contains(said, "may still be working"); got != c.softer {
+				t.Errorf("printed %q, want it without \"may still be working\": %t", said, c.softer)
+			}
+			if !c.softer {
+				return
+			}
+			want := []string{"a sale whose every share the log counts as filled", "check in IBKR's open orders and trades", "nothing of it is still working", "if IBKR disagrees"}
+			if c.book {
+				want = append(want, "the book you stated must be the one after the sale")
+			} else {
+				want = append(want, "if IBKR agrees, this sale needs no stated book")
+			}
+			for _, w := range want {
+				if !strings.Contains(said, w) {
+					t.Errorf("printed %q, want %q in it", said, w)
+				}
+			}
+		})
+	}
+}
+
 // TestAnIRAsRefusedReportIsReadByItsOwnRule: an IRA's engine refuses a
 // report on an order already ended, which Boost's reads (ADR 0022), so the
 // tool reads a momentum log by the momentum rule.

@@ -580,7 +580,23 @@ One on a buy is not, unless the report itself says sell. One refused report
 on a sale is left out: a status that repeats, but for its time, one the
 engine had read, when the fills it read are the whole sale and it refused
 none. Such a report says nothing new, and nothing more of the sale can fill.
-Any other late status is still listed, even on a sale filled in full. The approval is written as before, and the message
+Any other late status is still listed.
+
+If the fills the engine read are the whole sale and it refused none, the line
+ends `(the log counts all 20 of its shares as filled)`. This happens when
+IBKR's first status of a sale reaches an IRA's engine after its fills. When
+that is all the tool has to list, the message says so:
+
+```
+CHECK IBKR FIRST: the engine refused late status report(s) from IBKR on a sale whose every share the log counts as filled:
+  sale <client order ID> (20 SPY): execution.order.lifecycle <input ID>, refused: <why> (the log counts all 20 of its shares as filled)
+before you start the fresh run, check in IBKR's open orders and trades (its orderRef is the ID above) that the sale filled once and nothing of it is still working; if IBKR agrees, this sale needs no stated book; if IBKR disagrees, cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash and approve again, to a new -out file, with that book: -positions, -cash and -currency
+```
+
+A late cancellation, or a status whose quantity or IBKR order ID disagrees,
+keeps the first message, with the count on its line.
+
+The approval is written as before, and the message
 changes nothing in it. If it says the log `could not be read for reports`,
 an order record is at a version this tool does not read: check IBKR's
 orders, trades and holdings against everything the run released. The tool
@@ -803,6 +819,7 @@ Tests: `TestTheKillSwitchIsRecordedInTheInbox`,
 `TestTheApprovalNamesARefusedReportOnASale`,
 `TestTheApprovalNamesAFillPastItsSharesTheEngineRefused`,
 `TestARepeatedStatusOfASaleFilledInFullIsNotNamed`,
+`TestALateStatusOfASaleFilledInFullSaysTheLogCountsIt`,
 `TestAnIRAsRefusedReportIsReadByItsOwnRule`,
 `TestTheApprovalSaysWhenItCannotReadTheSalesReports`,
 `TestAFreshRunSizesAnUrgentSaleFromWhatIBKRShowsOfTheRefusedOne`,
