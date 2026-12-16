@@ -33,6 +33,12 @@ blocks a merge.
 | Momentum's decision rule (its backtest harness and price-history reader excluded) | `internal/targetweight/momentum` | gremlins |
 | The glide path | `internal/targetweight/glide` | gremlins |
 
+**Not covered yet in the adapter:** its second check of the hard limits
+(`adapter/ibkr/limits.py`), and the part of `relay.py` that dates an order
+released by a fill or a cancel (`_working_session`, `_reported_order` and
+`ReleasedSessions`), which was added after the list of functions was made. A
+weekly run says nothing about them.
+
 Both testers are free and pinned ([dependency policy](../dependency-policy.md),
 "Mutation testers"). gremlins runs each package's own tests against each
 mutant. mutmut runs, for each mutant, only the adapter tests that reach the
@@ -50,7 +56,8 @@ the baseline and the issue.
 
 - **Weekly**: the "Mutation testing" workflow
   (`.github/workflows/mutation.yml`) runs every Saturday at 06:00 UTC, when
-  no session is open. It can also be started by hand from the repository's
+  no session is open. GitHub can start it hours late: the first weekly run,
+  on 2026-12-12, began at 21:16 UTC. It can also be started by hand from the repository's
   Actions tab ("Run workflow").
 - **By hand, on a checkout**: `make mutation`. It needs Go and a Python 3.12
   (`MUTATION_PYTHON=/path/to/python3.12 make mutation` when `python3` is
@@ -139,8 +146,9 @@ each survivor:
 2. **If yes, it is an untested check.** Write the test first: a test that
    fails against the mutated code and passes against the real code (AGENTS.md
    rule 1). Run `make mutation` again (or the one package:
-   `go tool gremlins unleash ./internal/<package>`) and see the survivor
-   gone. No production code changes for a survivor: if the test shows the
+   `go tool gremlins unleash --invert-logical --timeout-coefficient 50 ./internal/<package>`;
+   without `--invert-logical` it never tries swapping `&&` and `||`, so such
+   a survivor would look gone when it is not) and see the survivor gone. No production code changes for a survivor: if the test shows the
    real code is wrong, that is a bug, with its own issue.
 3. **If no input can tell the two apart, it is equivalent.** Add its line
    to the baseline with `equivalent:` and the one-line reason (for example:

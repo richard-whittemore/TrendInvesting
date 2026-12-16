@@ -37,8 +37,8 @@ data job are the real ones. Only IBKR and Massive are stood in for:
 IB Gateway by the same stand-in the adapter's other tests and the paper
 rehearsal use (it answers in the shapes IBKR's own `ibapi` delivers), the
 Flex reader's executions proof by its file written exactly as the reader
-writes it, and Massive by invented prices. Every account number, price and
-contract number is invented. The tests start one engine per scenario and
+writes it, and Massive by invented prices. Every account number and price is
+invented, and so is every contract number but SPY's, which is IBKR's own. The tests start one engine per scenario and
 stop only that engine.
 
 ## The scenarios
@@ -77,6 +77,10 @@ over" on Tuesday instead of sent.
 
 ## What they leave out
 
+- **Boost's real averages.** The Boost scenarios run the shipped Boost
+  configuration with its 200-day average cut to 5 sessions, so a warm-up is
+  six sessions long. They check the day's chain, not the
+  rule's numbers; [parity](parity.md) checks those.
 - **The Flex reader itself.** Its executions proof is written as the
   reader writes it; the reader's own tests cover reading IBKR's statements.
 - **Costs.** Scenario 7 has no interest, fee or commission adjustment, so
@@ -97,8 +101,9 @@ over" on Tuesday instead of sent.
 ## What can go wrong, and what the program does then
 
 The scenarios are tests: nothing runs them on the server and nothing pages
-you. You see a failure in `make check`, or `make scenario-test`, and its
-exit status.
+you. You see a failure in a pull request's checks, which run them on both
+kinds of processor, or in `make check` or `make scenario-test` and its exit
+status.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
