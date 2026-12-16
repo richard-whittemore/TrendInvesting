@@ -668,8 +668,8 @@ class CommandTests(unittest.TestCase):
 
 
 # Boost's own units and the template each is a written-out copy of, with what the template writes where Boost's unit
-# has its own words: Boost keeps units of its own, which the templates leave unchanged (docs/manual/ibkr-adapter.md).
-BOOST_UNITS = {"ti-adapter-boost.service": ("ti-adapter@.service", {"ti-gateway@%i": "ti-gateway", "%i": "boost"}),
+# has its own words.
+BOOST_UNITS = {"ti-adapter-boost.service": ("ti-adapter@.service", {"%i": "boost"}),
                "ti-data.service": ("ti-data@.service", {"%i": "boost"}),
                "ti-gateway.service": ("ti-gateway@.service", {"-%i": ""})}
 # [Service] keys that say what a unit runs and with which settings. Every other key is compared, so a hardening line
@@ -697,7 +697,8 @@ def service_lines(name):
 
 
 class BoostUnitTests(unittest.TestCase):
-    """Boost's own units are hardened exactly as their templates are."""
+    """Boost's own units have their templates' [Service] lines. OWN_KEYS, an Exec line's `+` prefix included, and the
+    other sections are not compared."""
 
     def test_each_boost_unit_has_its_templates_hardening_lines(self):
         for name, (template, words) in BOOST_UNITS.items():
@@ -790,11 +791,12 @@ class DeployTests(unittest.TestCase):
         body = provision[provision.index("step_twsapi() {"):]
         body = body[:body.index("\n}\n")]
         installer_run = r'\bsh "[^"]*installer[^"]*" -q'
-        # A comment inside a continued command ends it, so the line after the comment is a command of its own, which
+        # A comment or a blank line inside a continued command ends it, so the next line is a command of its own, which
         # the joining below would hide.
         lines = body.splitlines()
-        self.assertEqual([c for l, c in zip(lines, lines[1:]) if l.endswith("\\") and c.lstrip().startswith("#")], [],
-                         "no comment line inside a continued command")
+        self.assertEqual([(l, c) for l, c in zip(lines, lines[1:]) if l.endswith("\\")
+                          and ("#" in l or not c.strip() or c.lstrip().startswith("#"))], [],
+                         "no comment or blank line inside a continued command")
         # The shell never continues a comment, so comments go before continued lines are joined.
         code = "\n".join(l for l in body.splitlines() if not l.strip().startswith("#"))
         runs = [l.strip() for l in re.sub(r"\\\n\s*", "", code).splitlines() if re.search(installer_run, l)]

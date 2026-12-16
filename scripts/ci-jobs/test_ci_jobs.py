@@ -252,6 +252,14 @@ class CoverageFloorTest(unittest.TestCase):
                 self.assertNotEqual(run.returncode, 0)
                 self.assertIn("COVERAGE_MIN", run.stderr)
 
+    def test_a_floor_that_is_not_a_plain_number_fails(self):
+        # awk reads such a floor as 0, which every run passes.
+        for floor in ("abc", " ", "nan", "-5", "80.0.0", ".", "8o"):
+            with self.subTest(floor=floor):
+                run = self.check(1000, COVERAGE_MIN=floor)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("not a plain number", run.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

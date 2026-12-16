@@ -1,7 +1,7 @@
 export GOTOOLCHAIN := local
 
-# The coverage floor, set only here (docs/development.md, "What CI runs"): `:=`, so a COVERAGE_MIN in the
-# environment does not change it. `make check COVERAGE_MIN=<higher>` does.
+# The coverage floor (docs/development.md, "What CI runs"): `:=`, so a plain COVERAGE_MIN variable in the environment,
+# as ci.yml has, does not change it. One on make's command line does, for that run.
 COVERAGE_MIN := 80.0
 COVERAGE_PROFILE ?= coverage.out
 

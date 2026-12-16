@@ -5,6 +5,13 @@ set -eu
 profile=${1:-coverage.out}
 # The Makefile sets the floor; there is no default here.
 minimum=${COVERAGE_MIN:?the coverage floor is not set: run make coverage}
+# awk reads anything else as 0, a floor every run passes.
+case $minimum in
+*[!0-9.]* | *.*.* | .)
+  echo "the coverage floor, COVERAGE_MIN, is not a plain number: $minimum" >&2
+  exit 1
+  ;;
+esac
 
 if ! test -s "$profile"; then
   echo "coverage profile is missing or empty: $profile" >&2
