@@ -606,8 +606,10 @@ For the reading after the close:
     good reconcile, or, while a reconciliation is owed, until that
     reconciliation is recorded for the engine.
 
-  A stop of the adapter for a person ends either kind. The record is then
-  removed, or, if that fails too, tried again as above while that run goes on.
+  The record is removed when that reading finishes, that reconcile succeeds
+  or that reconciliation is recorded, or, if that fails too, tried again as
+  above while that run goes on. A stop of the adapter for a person ends either
+  kind too; a removal that fails then is not tried again in that run.
   A newly waiting delivery still pages. The owner has not been asked about
   this limit by name.
 - In an adapter that takes post-close readings, a record it cannot read is
