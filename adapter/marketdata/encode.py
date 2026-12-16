@@ -107,6 +107,7 @@ import tempfile
 from . import adjust, fx, history, nyse_calendar, record, sectors, steps
 # The event types, schema versions and source the stream carries: one table
 # with the adapter that delivers it.
+from .engine_log import ENVELOPE_VERSION
 from .kinds import BAR, CALENDAR, HISTORY, RETRACTED, SESSION_CLOSED, SOURCE, UNIVERSE
 from .massive import MarketDataError
 from .steps import MissingData, _now
@@ -548,7 +549,7 @@ class _Stream:
         """The next envelope, with the next sequence."""
         raw = json.dumps(payload, separators=(",", ":"), allow_nan=False)
         envelope = {
-            "id": id_, "type": kind[0], "envelope_version": 1, "schema_version": kind[1],
+            "id": id_, "type": kind[0], "envelope_version": ENVELOPE_VERSION, "schema_version": kind[1],
             "event_time": event_time, "recorded_at": recorded_at, "sequence": self.sequence,
             "correlation_id": self.identity.run_id, "source": SOURCE,
             "strategy_version": self.identity.strategy_version,
