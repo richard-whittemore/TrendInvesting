@@ -57,10 +57,13 @@ episode, with its own back-off from 1 minute. A cut-off names no delivery
 waiting, so it pages at 60 minutes and not at once: one on its own passes
 with the next reading (ADR 0025, clarification of 2026-12-15, proposed).
 
-A cut-off or a wait that cannot be recorded stops the adapter, whose exit
-pages: no reading is lost, and without the record nobody would be told. A
-record that cannot be removed is logged as an error and decides nothing
-else: a finished reading goes on, and a stop keeps its own reason.
+A cut-off that cannot be recorded stops the adapter, whose exit pages: no
+reading is lost, and without the record nobody would be told. A wait whose
+name cannot be written is logged as an error and the adapter goes on: the
+earlier record stays whole on disk (written whole, then put in place), so it
+still pages at 60 minutes, only without the wait's name. A record that
+cannot be removed is logged as an error and decides nothing else: a finished
+reading goes on, and a stop keeps its own reason.
 
 Invariant: nothing here sends anything to the engine or IBKR; a wait only
 postpones a read (ADR 0019: an unavailable balance is not zero).
@@ -221,8 +224,9 @@ class IncompleteReadWait:
         No read is counted and the start is kept, so the page comes when it
         would have; the next cut-off or reconnect read replaces the wait. It
         is written once per wait. Without such an episode, or with a record
-        that cannot be read, nothing is written. An OSError is the caller's
-        to stop on, as for cut_off.
+        that cannot be read, nothing is written. A failed write is logged
+        and never raised, unlike cut_off's: the earlier record stays whole
+        on disk, so the page still comes, without the wait's name.
         """
         try:
             record = self._record if self._record is not None else read_episode(self._path)
@@ -232,7 +236,12 @@ class IncompleteReadWait:
             return
         reason = _cut_off_reason(record) + _NO_READING + why
         if reason != record["reason"]:
-            self._write(dict(record, reason=reason))
+            try:
+                self._write(dict(record, reason=reason))
+            except OSError as err:
+                log.error("ibkr incomplete-read record %s could not be written (%s) to name the wait (%s); the "
+                          "adapter goes on: the record stays, so its 60-minute page still comes, but may not name "
+                          "the wait", self._path, type(err).__name__, why)
 
     def record(self, reason, deliveries, order_due):
         """Write the episode record for one incomplete start-up or reconnect read, durably, and return it.

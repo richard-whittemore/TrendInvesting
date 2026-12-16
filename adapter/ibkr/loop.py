@@ -1593,8 +1593,9 @@ class AdapterLoop:
         adapter holds it. That is judged once the reading is over: one cut
         off after an attempt IBKR finished is still cut off. A wait in which
         no reading is taken neither counts nor ends it; its reason names the
-        wait. A cut-off or wait that cannot be recorded stops the adapter,
-        whose exit pages (OSError): no finished reading is lost by it.
+        wait. A cut-off that cannot be recorded stops the adapter, whose
+        exit pages (OSError): no finished reading is lost by it. A wait that
+        cannot be recorded does not (no_reading).
         """
         said = []
         self._cut_off, self._no_reading, self._answered = "", "", False

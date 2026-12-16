@@ -944,16 +944,34 @@ class PostCloseTests(unittest.TestCase):
             self.steps(loop, 2)
         self.assertIsNone(self.episode())
 
-    def test_a_wait_that_cannot_be_recorded_stops_the_adapter(self):
-        loop, _ = self.started()
+    def test_a_wait_that_cannot_be_recorded_is_logged_and_the_adapter_goes_on_with_the_earlier_record(self):
+        # The earlier record stays whole, so it still pages at 60 minutes,
+        # only without the wait's name; a stop would remove it.
+        loop, cut = self.started()
         self.steps(loop, 2)
-        loop.conn.maintain()
-        loop.reconcile()
+        path = Path(self.pending + ".incomplete-read")
+        before = path.read_bytes()
+        replace = os.replace
+
+        def full(src, dst, *args, **kwargs):
+            if str(dst) == str(path):
+                raise OSError(28, "no space")
+            return replace(src, dst, *args, **kwargs)
         with mock.patch.object(loop.reports, "awaiting_commission", return_value=True), \
-                mock.patch("incomplete_read._write_whole", side_effect=OSError(28, "no space")):
-            with self.assertRaises(OSError):
-                loop._batch_reading(*self.batch())
-        self.assertIsNone(self.episode(), "no reading is lost, and the exit pages")
+                mock.patch("os.replace", side_effect=full), self.assertLogs("ibkr", "ERROR") as logs:
+            self.steps(loop, 3)
+            self.assertEqual(path.read_bytes(), before)
+        said = [line for line in logs.output if "incomplete-read record" in line]
+        self.assertEqual(len(said), 1, logs.output)
+        self.assertIn("an execution awaits its commission", said[0])
+        self.assertIn("the adapter goes on", said[0])
+        self.assertNotIn("nobody would be told", said[0])
+        self.wall += timedelta(minutes=60)
+        self.assertTrue(self.pages_at_60_minutes())
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "the session is delivered once a reading is finished")
+        self.assertIsNone(self.episode())
 
     def test_a_cut_off_inside_the_nightly_restart_window_is_not_counted(self):
         loop, _ = self.started()

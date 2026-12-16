@@ -494,9 +494,12 @@ and nobody is told.
   session's closes file, the executions proof, or a commission), since such a
   wait does not show that IBKR answers in full. The record's reason names the
   wait while it lasts. It sends no second page.
-- A post-close reading cut off, or such a wait, that cannot be recorded stops
-  the adapter, so its exit pages. A failure to remove the record never
-  discards a finished reading and never replaces a stop's own reason.
+- A post-close reading cut off that cannot be recorded stops the adapter, so
+  its exit pages. A wait whose name cannot be recorded does not: the failure
+  is logged and the adapter goes on, since the earlier record stays whole and
+  still pages at 60 minutes, only without the wait's name. A failure to
+  remove the record never discards a finished reading and never replaces a
+  stop's own reason.
 
 **What does not change.** It adds a page. It changes no order, sale or
 reconciliation rule: nothing reaches the engine from a reading that is not
