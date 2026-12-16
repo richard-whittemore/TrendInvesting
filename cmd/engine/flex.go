@@ -80,11 +80,13 @@ type flexLedger struct {
 // instance's ledger in its own folder, named for the instance as the
 // engine's state folder is (flex/<instance>/ and engines/<instance>/), so a
 // ledger in a folder named for another instance is another account's and is
-// refused, as is a folder that does not exist. Only a target-weight run that
-// keeps a durable log reads one.
+// refused, as is a folder that does not exist. run requires -log and a
+// configuration that names an account before it calls this; both are checked
+// again here, so a later caller that skips them is refused (fail closed,
+// docs/development.md, principle 4).
 func openFlexLedger(opts options, comp composition, recovered *journal.Recovery, out io.Writer) (*flexLedger, error) {
 	if comp.accountID == "" {
-		return nil, errors.New("engine: -cash-ledger applies to a target-weight account; a Turtle configuration reads no Flex ledger")
+		return nil, errors.New("engine: -cash-ledger requires a configuration that names an account")
 	}
 	if opts.logPath == "" {
 		return nil, errors.New("engine: -cash-ledger requires -log: the Flex inputs are journalled in the run's durable log, which says which are delivered")

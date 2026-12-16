@@ -101,8 +101,7 @@ notes it in its own folder.
 ## The operator inbox
 
 Each engine is started with `-operator <folder>`, its inbox, a folder that
-must exist; a backtest takes none (the engine refuses to start with both:
-`-operator applies to a run that can reach a broker`). On the server you do nothing to set it up:
+must exist. On the server you do nothing to set it up:
 the provisioner creates `/var/lib/trend-investing/engines/<instance>/operator`
 for each account, owned by `ti-operator` in the engine's group `ti-trader`,
 mode `0750`, and the engine's service file passes it as `-operator`. Only by
@@ -674,7 +673,6 @@ nothing when it refuses.
 | The engine will not start: `engine: the operator inbox <inbox> is mode <m>, readable by others ...`, or `engine: the engine's user cannot list and read the operator inbox <inbox> ...`, or `engine: the engine cannot list the operator inbox ...`, or `engine: the engine cannot read the operator record <file> in <inbox> ...` | Nothing runs: the records are read only through the inbox's group, and a kill switch must not wait unread | `sudo chgrp ti-trader <inbox>` and `sudo chmod 0750 <inbox>`; for a record, `sudo chown ti-operator:ti-trader <file>` and `sudo chmod 0640 <file>`; then start again |
 | The engine will not start: `engine: the operator inbox <inbox> holds <file>, a marker an earlier layout wrote there (or a forged one) ...` | Nothing runs: an earlier build wrote `.delivered` and `.refused` markers in the inbox, and this build does not read them, so the record each names could be read again | Move every file that has a marker out of the inbox, with its markers, into `operator-old` beside it, as "Upgrading from a build that wrote its notes into the inbox" says; then start again |
 | The engine will not start: `engine: the engine's operator notes <folder> is mode <m>, writable by its group or by others`, or `... is not a directory`, or `... is not the engine's own (owner <n>, the engine runs as <m>)`, or `engine: the engine cannot list and read its operator notes <folder> ...`, or `engine: create the engine's operator notes ...`, or `engine: the engine's operator notes: ...` | Nothing runs: a forged note could silence your kill switch | For the engine's own folder in the wrong mode, `sudo chmod 0700 <folder>`. Otherwise move the folder aside; the engine creates it again. Move aside only a folder whose records are all in a log still in the log folder (the log, not the notes, stops an instruction being recorded twice); a record whose log you quarantined earlier would be recorded again, so move those records out of the inbox first |
-| The engine will not start: `-operator applies to a run that can reach a broker; a backtest takes no operator input` | Nothing runs | Leave `-operator` out of a backtest |
 | You record the switch while the engine is stopped | The engine records it before its first input from the adapter after it starts | Nothing more |
 | The engine is restarted fresh while the switch was on | The fresh run starts with the switch off; `operator approve` warns you | Record the switch again before starting it |
 | A Boost order refused under the switch, after you release it | Planned again at the next close, for the difference to Boost's target | Nothing; check the next close's release with `journal-query` |
@@ -715,7 +713,7 @@ tool records); `TestTheOperatorsKillSwitchStopsAndReleasesOrders`,
 `TestAResumedLogEndingInOperatorInputsAnswersTheNextInput`,
 `TestAnInputSentAgainIsCheckedAgainstTheSequenceItWasSentWith`,
 `TestAResumeWithAnApprovalStatesOneNextSequence`,
-`TestTheOperatorInboxIsForARunThatCanReachABroker`,
+`TestTheOperatorInboxMustBeADirectoryThatExists`,
 `TestTheOperatorInboxMustNotBeWritableByOthers`,
 `TestTheOperatorInboxBelongsToAUserTheEngineDoesNotRunAs`,
 `TestTheEngineWritesNothingIntoTheOperatorInbox`,

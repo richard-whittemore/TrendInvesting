@@ -535,9 +535,8 @@ The engine runs only the strategies in one registry, `liveStrategies` in
 `cmd/engine/compose.go` (ADR 0029, point 2). A configuration names its
 strategy by `strategy_id`; the engine looks that id up and refuses to start
 on any id the registry does not hold. There is no fallback strategy. Today
-the registry holds `boost` and `momentum`. The retired Turtle reducer is
-composed only under `-mode backtest`, until that mode leaves the
-tree (ADR 0029, point 4).
+the registry holds `boost` and `momentum`, and they are composed the same
+way in every mode (`-mode dry-run`, `paper` or `live`).
 
 A new strategy is three things:
 

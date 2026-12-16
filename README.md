@@ -22,8 +22,8 @@ in `research/history` (its README gives each one's result). Turtle and the
 LEAN backtest path built for it are retired (ADR 0029): the git tag
 `turtle-final` keeps all of it; `docs/running-a-backtest.md` says what the
 tag lacks. The LEAN adapter, the backtest command, its run registry and its
-fill simulator have left the live tree; the Turtle reducer leaves in later
-changes (ADR 0029, point 4).
+fill simulator have left the live tree, and the engine no longer runs the
+Turtle reducer; its code leaves in later changes (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table
@@ -38,9 +38,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   from Massive. LEAN, which fed the Turtle backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
   (ADR 0029). The engine runs only the strategies in its one list of live
-  strategies, today Boost and Momentum, and refuses any other (only
-  `-mode backtest` still composes the retired Turtle); adding one is
-  a package, a list entry and a configuration section
+  strategies, today Boost and Momentum, and refuses any other; adding one
+  is a package, a list entry and a configuration section
   (`docs/development.md`, "Adding a strategy").
 - Every consequential input and output is an ordered, versioned event. Each
   engine streams its inputs to a hash-chained durable log before answering,

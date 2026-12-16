@@ -16,32 +16,13 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
-// testConfigPath is the retired Turtle reducer fixture (ADR 0002), also
-// the configuration of the recorded backtest in compare_test.go.
+// testConfigPath is a configuration of the retired Turtle strategy (ADR
+// 0029), which the engine refuses in every mode.
 const testConfigPath = "testdata/configuration.json"
-
-// testConfiguration reads and validates testConfigPath, failing the test
-// immediately if the fixture itself is broken.
-func testConfiguration(t *testing.T) event.ConfigurationPayload {
-	t.Helper()
-	cfg, err := readConfiguration(testConfigPath)
-	if err != nil {
-		t.Fatalf("read the fixture configuration: %v", err)
-	}
-	return cfg
-}
 
 // flatBar returns a completed bar for instrument on
 // 2026-01-02+dayOffset days, priced identically flat in both required views
-// (split-adjusted and raw). The retired Turtle fixture uses these bars
-// so that no bar's high ever exceeds another's (ADR 0002):
-// internal/strategy.Reducer's breakout rule is a strict ">" over the
-// preceding EntryChannelLength highs, and a series that never changes can
-// never satisfy it. That keeps every test in this package independent of
-// a fill simulator entirely (none is composed here — see decider.go's
-// decision 1 comment) and of whether an account.snapshot was ever supplied
-// (cashAtPreviousClose is read only when a Signal is sized, and a flat
-// series never raises one). Boost adds its adjusted view in boostBarEnvelope.
+// (split-adjusted and raw). Boost adds its adjusted view in boostBarEnvelope.
 func flatBar(instrument string, dayOffset int) event.CompletedBarPayload {
 	periodEnd := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).AddDate(0, 0, dayOffset)
 	view := event.PriceView{
@@ -52,14 +33,9 @@ func flatBar(instrument string, dayOffset int) event.CompletedBarPayload {
 	return event.CompletedBarPayload{InstrumentID: instrument, PeriodEnd: periodEnd, SplitAdjusted: view, Raw: raw}
 }
 
-// barEnvelope wraps bar as a completed-bar input envelope, in the shape a
-// LEAN adapter (or, here, a test client) sends over the wire: EventTime and
-// RecordedAt both equal the bar's own PeriodEnd, as they do
-// in a backtest's journal, so that a comparison against the journal one
-// recorded from the identical bar (see compare_test.go) is not confounded by two different RecordedAt policies —
-// internal/strategy.Reducer stamps every decision's own RecordedAt from the
-// input's (reducer.go's stamp), so this choice is what lets that field match
-// too.
+// barEnvelope wraps bar as a completed-bar input envelope, in the shape the
+// adapter sends over the wire: EventTime and RecordedAt both equal the bar's
+// own PeriodEnd.
 func barEnvelope(t *testing.T, bar event.CompletedBarPayload, sequence uint64, strategyVersion, configurationHash string) event.Envelope {
 	t.Helper()
 	encoded, err := json.Marshal(bar)
@@ -82,10 +58,9 @@ func barEnvelope(t *testing.T, bar event.CompletedBarPayload, sequence uint64, s
 	}
 }
 
-// sessionClosedEnvelope ends bar's Session (ADR 0021) in the shape the LEAN
-// adapter sends after each slice's bars: EventTime and RecordedAt are the
-// Session's period end, as a backtest stamps its close, and
-// the payload names the one instrument this package's tests drive per
+// sessionClosedEnvelope ends bar's Session (ADR 0021) in the shape the
+// adapter sends after a Session's bars: EventTime and RecordedAt are the
+// Session's period end, and the payload names the one instrument this package's tests drive per
 // Session.
 func sessionClosedEnvelope(t *testing.T, bar event.CompletedBarPayload, sequence uint64, strategyVersion, configurationHash string) event.Envelope {
 	t.Helper()

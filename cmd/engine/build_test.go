@@ -16,13 +16,11 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
-// TestAnUnstampedBuildRefusesEveryModeButBacktest: the build is part of every
+// TestAnUnstampedBuildIsRefusedInEveryMode: the build is part of every
 // envelope's strategy version (ADR 0016), and "dev" is what an unstamped
 // build reports, so two different unstamped builds would claim to be one and
 // the rule that a run never resumes across builds (ADR 0027) could not fire.
-// A backtest may still run on one.
-// Covers the retired Turtle reducer (ADR 0002): only backtest accepts an unstamped build.
-func TestAnUnstampedBuildRefusesEveryModeButBacktest(t *testing.T) {
+func TestAnUnstampedBuildIsRefusedInEveryMode(t *testing.T) {
 	for _, mode := range []string{modeDryRun, modePaper, modeLive} {
 		opts := boostOptions(t, t.TempDir())
 		opts.mode, opts.build = mode, "dev"
@@ -32,12 +30,6 @@ func TestAnUnstampedBuildRefusesEveryModeButBacktest(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "unstamped build") || !strings.Contains(err.Error(), "make engine") {
 			t.Errorf("-mode %s on build dev: run() = %v, want a refusal naming the unstamped build and how to stamp one", mode, err)
 		}
-	}
-	dir := t.TempDir()
-	opts := options{mode: modeBacktest, socketPath: filepath.Join(shortSocketDir(t), "engine.sock"), configPath: testConfigPath,
-		asOf: testAsOf, outPath: filepath.Join(dir, "run.jsonl"), build: "dev"}
-	if err := startEngine(t, opts)(); err != nil {
-		t.Fatalf("a backtest on build dev: %v", err)
 	}
 }
 
