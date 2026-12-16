@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -75,7 +76,14 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 	}
 	var lines []string
 	onlyLate := true // every report named is a plain late status of a sale the log counts as filled
-	for _, u := range slices.Concat(unread, unmatchedReports(entries, unread)) {
+	unmatched, mayBeSales := unmatchedReports(entries, unread)
+	// What the engine did not read of any order: a fill or status counts
+	// toward a sale only when the engine read it.
+	notRead := maps.Clone(unmatched)
+	for _, u := range unread {
+		notRead[u.InputID] = true
+	}
+	for _, u := range slices.Concat(unread, mayBeSales) {
 		if u.Type != event.FillEventType && u.Type != event.OrderLifecycleEventType {
 			continue // the owner's clearance, not a report from IBKR
 		}
@@ -89,14 +97,14 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 		what := "an order the report does not name, which may be a sale"
 		if named.ClientOrderID != "" {
 			// Quoted: it is the report's own text, not an ID the engine released.
-			what = fmt.Sprintf("order %q, which the log did not release and which may be a sale", named.ClientOrderID)
+			what = fmt.Sprintf("order %q, which the log did not release before the report and which may be a sale", named.ClientOrderID)
 		}
 		var late lateStatus
 		counted := ""
-		if o, ok := released[named.ClientOrderID]; ok {
+		if o, ok := released[named.ClientOrderID]; ok && !unmatched[u.InputID] {
 			order := fmt.Sprintf("%s (%s %s)", o.ClientOrderID, event.FormatQuantity(o.Quantity, o.QuantityScale), o.InstrumentID)
 			if o.Side == event.OrderSideSell {
-				late = readLateStatus(entries, unread, o, u.InputID)
+				late = readLateStatus(entries, notRead, o, u.InputID)
 			}
 			switch {
 			case late.filled && late.repeat:
@@ -145,21 +153,23 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 	return true
 }
 
-// unmatchedReports returns each report from IBKR in entries that arrived
-// after a sale was released and gave no order ID released by then, without
-// those in unread. Its ID may be a damaged one (cut short, a stray space), so
-// it may be about any order released before it, that sale included
+// unmatchedReports returns the input ID of each report from IBKR in entries
+// that gave no order ID released when it arrived, and, as mayBeSales, those
+// that arrived after a sale was released, without those in unread. An order
+// released later under such an ID is not the report's. The ID may be damaged
+// (cut short, a stray space), so the report may be about any order released
+// before it, that sale included
 // (event.VenueReportNames; ADR 0026, point 2, "Boost", clarified 2026-12-16).
 //
 // Invariant: a release whose order does not decode counts as a sale, so one
 // that cannot be ruled out is never passed over (fail closed, AGENTS.md).
-func unmatchedReports(entries []journal.Entry, unread []report.UnreadReport) []report.UnreadReport {
+func unmatchedReports(entries []journal.Entry, unread []report.UnreadReport) (unmatched map[string]bool, mayBeSales []report.UnreadReport) {
 	listed := map[string]bool{}
 	for _, u := range unread {
 		listed[u.InputID] = true
 	}
 	released, sale := map[string]bool{}, false
-	var unmatched []report.UnreadReport
+	unmatched = map[string]bool{}
 	for _, entry := range entries {
 		e := entry.Envelope
 		if entry.Kind != journal.KindInput {
@@ -176,11 +186,15 @@ func unmatchedReports(entries []journal.Entry, unread []report.UnreadReport) []r
 		}
 		matched := false
 		_, ok := event.VenueReportNames(e, func(id string) bool { matched = released[id]; return matched })
-		if ok && !matched && sale && !listed[e.ID] {
-			unmatched = append(unmatched, report.UnreadReport{InputID: e.ID, Type: e.Type, Reason: "its client order ID matches no order released before it", At: e.RecordedAt})
+		if !ok || matched {
+			continue
+		}
+		unmatched[e.ID] = true
+		if sale && !listed[e.ID] {
+			mayBeSales = append(mayBeSales, report.UnreadReport{InputID: e.ID, Type: e.Type, Reason: "its client order ID matches no order released before it", At: e.RecordedAt})
 		}
 	}
-	return unmatched
+	return unmatched, mayBeSales
 }
 
 // lateStatus is what the log shows of a refused report on a sale.
@@ -198,7 +212,8 @@ type lateStatus struct {
 }
 
 // readLateStatus reads, from the log's entries, the report refused, one of
-// unread, on the released sale o.
+// notRead (the inputs the engine did not read of any order), on the released
+// sale o.
 //
 // Invariant: any doubt leaves a field false, and the report is then named
 // with the whole warning (fail closed, AGENTS.md). A refused fill on the
@@ -206,11 +221,7 @@ type lateStatus struct {
 // the whole fill does not prove every fill was read (ADR 0022: a fill may
 // follow a cancel); a cancellation of a filled sale, or another venue order
 // ID or quantity, disagrees with the log.
-func readLateStatus(entries []journal.Entry, unread []report.UnreadReport, o report.Order, refused string) lateStatus {
-	notRead := map[string]bool{}
-	for _, u := range unread {
-		notRead[u.InputID] = true
-	}
+func readLateStatus(entries []journal.Entry, notRead map[string]bool, o report.Order, refused string) lateStatus {
 	type status struct {
 		version uint32
 		report  event.LimitOrderLifecyclePayload

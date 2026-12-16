@@ -40,6 +40,13 @@ func saleStatus(t *testing.T, o event.OrderReleasedPayload, id string, change fu
 // approval started, that recorded decisions and then each of inputs.
 func endedLog(t *testing.T, path, strategy string, decisions []event.Envelope, inputs ...event.Envelope) {
 	t.Helper()
+	endedLogReleasing(t, path, strategy, decisions, nil, inputs...)
+}
+
+// endedLogReleasing is endedLog, with the decision later holds under an
+// input's ID recorded as that input's.
+func endedLogReleasing(t *testing.T, path, strategy string, decisions []event.Envelope, later map[string]event.Envelope, inputs ...event.Envelope) {
+	t.Helper()
 	started := filepath.Join(t.TempDir(), "started.log")
 	approvalOnlyLog(t, started, strategy)
 	file, err := os.Open(started)
@@ -78,6 +85,10 @@ func endedLog(t *testing.T, path, strategy string, decisions []event.Envelope, i
 	}
 	for _, input := range inputs {
 		add(journal.KindInput, input)
+		if d, ok := later[input.ID]; ok {
+			add(journal.KindDecision, d)
+			groups[len(groups)-1][1].Envelope.Sequence = 1
+		}
 	}
 	writeGroups(t, path, "sha256:cfg", groups)
 }
@@ -135,12 +146,12 @@ func TestAFreshRunIsNotApprovedBlindToARefusedSale(t *testing.T) {
 		"a fill past an IRA sale's shares":                   {ira, []event.Envelope{saleFill(t, sale, "e1", 21)}, "sale tw-sale-1 (20 SPY): execution.fill e1, refused: ", true},
 		"a status of the sale that disagrees with it":        {boost, []event.Envelope{saleStatus(t, sale, "s1", func(p *event.LimitOrderLifecyclePayload) { p.Quantity = 21 })}, "sale tw-sale-1 (20 SPY): execution.order.lifecycle s1, refused: ", true},
 		"a status of the sale at an unknown version":         {boost, []event.Envelope{unread(saleStatus(t, sale, "s1", nil))}, "sale tw-sale-1 (20 SPY): execution.order.lifecycle s1, refused: ", true},
-		"an order the log did not release":                   {boost, []event.Envelope{unread(saleFill(t, unreleased, "e1", 20))}, `order "tw-sale-9", which the log did not release and which may be a sale: execution.fill e1, refused: `, true},
-		"a fill whose order ID is cut short":                 {boost, []event.Envelope{saleFill(t, cutShort, "e1", 20)}, `order "tw-sale-", which the log did not release and which may be a sale: execution.fill e1, refused: `, true},
-		"an IRA's fill whose order ID is cut short":          {ira, []event.Envelope{saleFill(t, cutShort, "e1", 20)}, `order "tw-sale-", which the log did not release and which may be a sale: execution.fill e1, refused: `, true},
-		"a status whose order ID has a stray space":          {boost, []event.Envelope{saleStatus(t, spaced, "s1", nil)}, `order "tw-sale-1 ", which the log did not release and which may be a sale: execution.order.lifecycle s1, refused: `, true},
-		"an IRA's status whose order ID has a stray space":   {ira, []event.Envelope{saleStatus(t, spaced, "s1", nil)}, `order "tw-sale-1 ", which the log did not release and which may be a sale: execution.order.lifecycle s1, refused: `, true},
-		"a cut-short fill after the whole fill":              {boost, []event.Envelope{whole, saleFill(t, cutShort, "e2", 20)}, `order "tw-sale-", which the log did not release and which may be a sale: execution.fill e2, refused: `, true},
+		"an order the log did not release":                   {boost, []event.Envelope{unread(saleFill(t, unreleased, "e1", 20))}, `order "tw-sale-9", which the log did not release before the report and which may be a sale: execution.fill e1, refused: `, true},
+		"a fill whose order ID is cut short":                 {boost, []event.Envelope{saleFill(t, cutShort, "e1", 20)}, `order "tw-sale-", which the log did not release before the report and which may be a sale: execution.fill e1, refused: `, true},
+		"an IRA's fill whose order ID is cut short":          {ira, []event.Envelope{saleFill(t, cutShort, "e1", 20)}, `order "tw-sale-", which the log did not release before the report and which may be a sale: execution.fill e1, refused: `, true},
+		"a status whose order ID has a stray space":          {boost, []event.Envelope{saleStatus(t, spaced, "s1", nil)}, `order "tw-sale-1 ", which the log did not release before the report and which may be a sale: execution.order.lifecycle s1, refused: `, true},
+		"an IRA's status whose order ID has a stray space":   {ira, []event.Envelope{saleStatus(t, spaced, "s1", nil)}, `order "tw-sale-1 ", which the log did not release before the report and which may be a sale: execution.order.lifecycle s1, refused: `, true},
+		"a cut-short fill after the whole fill":              {boost, []event.Envelope{whole, saleFill(t, cutShort, "e2", 20)}, `order "tw-sale-", which the log did not release before the report and which may be a sale: execution.fill e2, refused: `, true},
 		"an order the report does not name":                  {boost, []event.Envelope{{ID: "e1", Type: event.FillEventType, SchemaVersion: 99, Payload: encoded(t, map[string]int{"order": 7})}}, "an order the report does not name, which may be a sale: execution.fill e1, refused: ", true},
 		"a cancel after the whole fill":                      {ira, []event.Envelope{whole, saleStatus(t, sale, "late", canceled)}, "sale tw-sale-1 (20 SPY): execution.order.lifecycle late, refused: ", true},
 		"another fill after the whole fill":                  {ira, []event.Envelope{whole, saleFill(t, sale, "e2", 1)}, "sale tw-sale-1 (20 SPY): execution.fill e2, refused: ", true},
@@ -248,6 +259,60 @@ func TestAnUnmatchedReportWithNoSaleBeforeItNeedsNoBook(t *testing.T) {
 				t.Errorf("printed %q, %v; want it approved with nothing to check", said, err)
 			}
 		})
+	}
+}
+
+// TestAReportIsMatchedOnlyToOrdersReleasedBeforeIt: a report that matched no
+// order when it arrived may be about the sale released before it, even when
+// the log releases an order under its ID afterwards, as a buy or as a sale
+// (ADR 0026, point 2, clarified 2026-12-16): it is named, never counted as a
+// fill or status of that later order, and needs a stated book.
+func TestAReportIsMatchedOnlyToOrdersReleasedBeforeIt(t *testing.T) {
+	sale := heldSale()
+	for _, side := range []string{event.OrderSideBuy, event.OrderSideSell} {
+		later := heldSale()
+		later.ClientOrderID, later.Side = "tw-later-1", side
+		for kind, early := range map[string]event.Envelope{"fill": saleFill(t, later, "early", 20), "status": saleStatus(t, later, "early", nil),
+			"unknown version": {ID: "early", Type: event.FillEventType, SchemaVersion: 99, Payload: saleFill(t, later, "early", 20).Payload}} {
+			t.Run(side+"/"+kind, func(t *testing.T) {
+				dir := t.TempDir()
+				path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
+				next := event.Envelope{ID: "session:2", Type: event.SessionClosedEventType, SchemaVersion: 1, Payload: encoded(t, map[string]string{"x": "y"})}
+				inputs := []event.Envelope{early, next}
+				if kind == "status" {
+					inputs = append(inputs, saleFill(t, later, "whole", 20))
+				}
+				endedLogReleasing(t, path, event.TargetWeightStrategyBoost, []event.Envelope{releasedOrder(t, sale)},
+					map[string]event.Envelope{next.ID: releasedOrder(t, later)}, inputs...)
+				_, err := invoke(t, "approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
+				if err == nil {
+					t.Fatal("approved with no stated book, want it refused")
+				}
+				want := `order "tw-later-1", which the log did not release before the report and which may be a sale: ` + early.Type + " early, refused: "
+				if !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "shares as filled") {
+					t.Errorf("refusal %q, want %q in it and no count of filled shares", err, want)
+				}
+			})
+		}
+	}
+}
+
+// TestAFillBeforeItsOrderWasReleasedCompletesNoSale: a fill that arrived
+// before its ID was released moved nothing in the log, so it does not make a
+// late status of that later sale one of a sale filled in full, which needs no
+// book (docs/manual/operator.md, "A refused report on a sale").
+func TestAFillBeforeItsOrderWasReleasedCompletesNoSale(t *testing.T) {
+	later := heldSale()
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
+	next := event.Envelope{ID: "session:2", Type: event.SessionClosedEventType, SchemaVersion: 1, Payload: encoded(t, map[string]string{"x": "y"})}
+	late := saleStatus(t, later, "late", nil)
+	late.SchemaVersion = 99
+	endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, map[string]event.Envelope{next.ID: releasedOrder(t, later)},
+		saleFill(t, later, "early", 20), next, late)
+	_, err := invoke(t, "approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
+	if err == nil || strings.Contains(err.Error(), "shares as filled") {
+		t.Errorf("approve = %v, want it refused without a count of filled shares", err)
 	}
 }
 
