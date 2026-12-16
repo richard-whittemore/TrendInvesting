@@ -3,7 +3,7 @@
 - Status: Accepted (2026-10-17, by the owner)
 - Accepted together with the owner's decisions of 2026-10-16 recorded as an amendment (PR #348): the durable log is mandatory outside backtests, and no run resumes across builds.
 - Date: 2026-10-16
-- Proposed, awaiting the owner's ratification: the amendment of 2026-12-15, "a clean stop marks its log" (the last section). Nothing in it is in force or built.
+- Amended 2026-12-15, ratified by the owner the same day as proposed: "a clean stop marks its log" (the last section).
 - Relates to: ADR 0014, ADR 0016, ADR 0017, ADR 0018, ADR 0019 (amended 2026-09-24), ADR 0022, ADR 0026 (§3, §5, Consequences)
 
 ## In plain English
@@ -321,8 +321,8 @@ which records how `cmd/engine` implements it, on 2026-10-17.*
 - **Not decided here:** the engine cannot tell a crashed log from one a clean
   stop ended, so choosing `-resume` is the owner's judgement, guided by the
   runbook (`docs/runbooks/durable-log.md`, "Restarting an engine").
-  (An answer is proposed in the amendment of 2026-12-15 below. This bullet
-  stands until the owner ratifies that amendment and it is built.)
+  (Superseded by the amendment of 2026-12-15 below, for a log written by a
+  build that marks a clean stop.)
 
 ## Amendment (2026-10-17, later the same day: abandoned resume attempts)
 
@@ -520,9 +520,9 @@ The decision is unchanged. The 2026-10-17 text above calls the live engine's
 configuration naming its adapter "still to be built". It is now built: see ADR
 0025's status note of the same date.
 
-## Amendment (2026-12-15, PROPOSED, awaiting the owner's ratification: a clean stop marks its log)
+## Amendment (2026-12-15, accepted by the owner the same day: a clean stop marks its log)
 
-*Proposed, not in force and not built. If ratified, it supersedes the "Not
+*Accepted as proposed, all four points. It supersedes the "Not
 decided here" bullet of the 2026-10-17 amendment, whose text is kept, and
 amends §2 (the log may end in a marker), §3 (one more write and flush), §5
 (one more ending a log may have), §6 (one more refusal) and the amendment
@@ -530,7 +530,7 @@ amends §2 (the log may end in a marker), §3 (one more write and flush), §5
 it makes the engine enforce "a crash resumes; every other restart is a fresh
 run", which today rests on the owner picking the right flag.*
 
-**What the owner is asked to ratify:**
+**What the owner ratified:**
 
 1. When the engine is asked to stop and finishes everything properly, it
    adds a short "stopped" mark to the very end of its log. A crash, a kill,

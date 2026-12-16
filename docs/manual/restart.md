@@ -21,7 +21,8 @@ start is a step you take, written down in `docs/runbooks/durable-log.md`,
 ti-engine@<instance>` ([engine](engine.md), "How it is started").
 
 A reboot is a fresh run when the server shut down normally: shutdown stops
-the engine with SIGTERM, which ends the run cleanly and writes its journal.
+the engine with SIGTERM, which ends the run cleanly, writes its journal and
+marks its log as stopped.
 A power cut or a hard reset kills the engine without that, which is a
 crash: resume it.
 
@@ -172,7 +173,7 @@ runbook"); the section is named where there is one.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `... already holds an earlier run's durable log, ..., so this is a fresh run, and a fresh run decides nothing until the owner's approval is recorded` | Refuses to start, naming the latest log. | Write the approval with `operator approve` and set `TI_RESTART_ARGS=-approval <file>` (durable log runbook, "Start a fresh run after an earlier one"). After a crash, resume instead. |
+| `... already holds an earlier run's durable log, ..., so this is a fresh run, and a fresh run decides nothing until the owner's approval is recorded` | Refuses to start, naming the latest log. | Write the approval with `operator approve` and set `TI_RESTART_ARGS=-approval <file>` (durable log runbook, "Start a fresh run after an earlier one"). After a crash, resume instead; the message ends `that run was stopped cleanly, so it is not resumed` when the latest run did not crash. |
 | `-approval names an earlier run, but ... holds no earlier run's durable log` | Refuses: a first run needs no approval. | Leave `TI_RESTART_ARGS` empty. |
 | `-approval and -resume cannot both be given` | Refuses: a crash resume needs no approval. The one exception is a cut-short start (below). | Pass one or the other. |
 | `the approval in ... is for account "..."; this configuration decides "..."` | Refuses. | Approve the right account's log. |
@@ -192,7 +193,7 @@ runbook"); the section is named where there is one.
 | `... records an attempt of incident ...'s one sale back to 98% ..., but the approval states it not attempted` | Refuses: the new run would try the sale again, and the rule is one attempt per incident (ADR 0019, amended 2026-10-15). Saying attempted is always accepted. | Write the approval again with `operator approve`, without hand edits and without `-sale-attempted`: the tool takes the recorded attempt from the log and carries it attempted (it refuses the flag here, since the log already records the attempt) ([operator](operator.md), "An approval"). |
 | `... holds nothing past its configuration, and this run's configuration input is the one it opens with ...: resume ... with -resume, or declare a new start with -as-of` | Refuses: the latest log is a start cut short with this very start (configuration and `-as-of`), and a crash of this run before its approval was recorded could not be told apart from it. | Resume that log, or pick a new `TI_AS_OF`. |
 | `... opens with this run's configuration input, so a crash of this run before its approval was recorded would leave a log no resume could tell from a resume of ... abandoned after its configuration` | Refuses: `TI_AS_OF` repeats the start of an earlier run in the folder. | Pick a new `TI_AS_OF`. |
-| `... already exists: a durable log is recorded evidence and is never appended to or overwritten` | Refuses: `TI_RUN` names an existing log. | Set `TI_RUN` to a new name. |
+| `... already exists: a durable log is recorded evidence and is never appended to or overwritten` | Refuses: `TI_RUN` names an existing log. The message says whether that log's run can be resumed or was stopped cleanly. | Set `TI_RUN` to a new name. |
 | `recorded the owner's approval of a fresh run after ... at sequence 2; the adapter's first input carries sequence 3` | Accepted: the approval is the run's second entry, straight after the configuration. When the latest log holds nothing past its configuration (a start cut short), the approval still names that log and its fingerprint, but the latch and incident are checked against the latest earlier log that holds more. | Nothing. Start the adapter. |
 | `... arrived before the owner's approval; a fresh run after an earlier one reads nothing but its configuration until the approval is recorded` | Refuses the input (a bar, a snapshot, a mark, a state, a kill switch, a fill or order report): nothing, not even a sale back to 98%, happens before the approval. An approval arriving after any other input is refused too. | Nothing in normal running: the engine records the approval before it opens its socket. If you see it, open an issue. |
 
@@ -202,8 +203,9 @@ runbook"); the section is named where there is one.
 | --- | --- | --- |
 | `resumed N record(s) from ...` and `the adapter's next input carries sequence N` | Accepted: it rebuilt the run from the log. | Nothing. Start the adapter. |
 | `left out a torn tail of N byte(s) at byte M of ...` | Accepted: the crash cut the last input's write short; none of its decisions was released, so the adapter sends it again. | Nothing (durable log runbook, "A torn tail"). |
-| `-resume names ..., but the latest run in ..., the directory of -log, is "..."` | Refuses: only the crashed run, which is the latest run, is resumed. | Resume that log, or start a fresh run with an approval. |
-| `-resume names ..., a resume of ... abandoned partway: its committed records are a prefix of that log's` | Refuses: a newer log holding an exact copy of the start of an older log's records is a resume that stopped partway (refused for divergence, or crashed), not a run. The engine skips it when finding the latest run and names the run it copied (the newest one, never another such copy). | Resume or approve the named run; keep the copy as evidence (ADR 0027 §6). |
+| `-resume names ..., whose run was stopped cleanly and did not crash, so it is not resumed` | Refuses, whatever else is set: the log ends in the mark a clean stop leaves, so the run did not crash. Nothing is created, and nothing overrides it. | Start a fresh run: a new `TI_RUN`, a new `TI_AS_OF`, and `TI_RESTART_ARGS=-approval <file>` with the approval `operator approve -log <that log>` writes (durable log runbook, "Start a fresh run after an earlier one"). |
+| `-resume names ..., but the latest run in ..., the directory of -log, is "..."` | Refuses: only the crashed run, which is the latest run, is resumed. | Resume that log, or start a fresh run with an approval; when the message says that run was stopped cleanly, only the fresh run. |
+| `-resume names ..., a resume of ... abandoned partway: its committed records are a prefix of that log's` | Refuses: a newer log holding an exact copy of the start of an older log's records is a resume that stopped partway (refused for divergence, or crashed), not a run. The engine skips it when finding the latest run and names the run it copied (the newest one, never another such copy). | Resume or approve the named run (approve it only, when the message says it was stopped cleanly); keep the copy as evidence (ADR 0027 §6). |
 | `-resume names ..., which holds no committed record` | Refuses: a log with only its header is an abandoned start (a fresh run or a resume that crashed before its first record), and nothing in it tells which. | Start the fresh run again with its `-as-of` and approval (a first run needs none); only if the latest run itself crashed, resume that. Keep the empty log. |
 | `... holds nothing past its configuration, and ... holds an earlier run, ..., so its start was a fresh run whose approval was never recorded: resume it with -approval naming ...` | Refuses the resume without the approval: the fresh run crashed before recording it. | Resume with `-resume` and the same `-approval`; the engine checks it against the earlier run and records it. If that crashed too, resume the same cut-short log again with the same approval. |
 | `the durable log opens with a different configuration input from the one this invocation composed; resume with the -config and -as-of the logged run started with` | Refuses. | Keep `TI_AS_OF` as the crashed run had it, and the configuration unchanged. |
@@ -250,16 +252,39 @@ log recorded, so it does not replace your check.
 
 ## What the engine cannot tell
 
-It cannot tell a crashed log from one a clean stop ended. Choosing "resume"
-is your judgement: `systemctl status` shows whether the process failed or was
-stopped.
+When you stop an engine, the last thing it does is add a short "stopped" mark
+to the end of its log, and the engine refuses to resume a log with that mark
+(ADR 0027, amended 2026-12-15). A run that resumed a crashed one and was
+stopped before anything new happened is marked too, and is then the latest
+run.
 
-A change that would let the engine tell is proposed, not decided and not
-built: ADR 0027, amendment of 2026-12-15.
+If anything is added after the mark, the engine treats the log as damaged and
+refuses every start until you set it aside (durable log runbook, "An
+unrecoverable log"), rather than take it for a crash.
+
+The other way round it cannot tell. A log with no mark is usually a crash,
+but these leave none either:
+
+- a run stopped by a build older than the mark;
+- a stop whose mark could not be written (`the journal was written, but the
+  durable log ... may not be marked as stopped cleanly`), or that overran
+  systemd's stop timeout and was killed;
+- a run stopped before it recorded anything past its configuration, which
+  decided nothing: it restarts as a start cut short;
+- a run that stopped itself with an error.
+
+The engine accepts a resume of such a log, so choosing "resume" is then your
+judgement: `systemctl status` shows whether the process failed or was stopped.
+
+The mark is not part of the record: it changes neither the final record hash
+an approval names nor the journal. A program older than the mark reports it as
+a torn tail of about a hundred bytes and reads everything else the same, so
+install the reporter, the dashboard and the other readers no later than the
+engine.
 
 ## What backs this
 
-ADR 0027 and its amendment of 2026-10-17 (accepted); ADR 0026, point 5
+ADR 0027 and its amendments of 2026-10-17 and 2026-12-15 (accepted); ADR 0026, point 5
 (state recovered from the record, never recomputed); ADR 0019 (recovery from
 Degraded and Halted; one sale back to 98% per incident). Tests:
 `TestAFreshRunAfterAPriorRunNeedsTheOwnersApproval`,
@@ -273,6 +298,17 @@ Degraded and Halted; one sale back to 98% per incident). Tests:
 `TestAResumeAbandonedPartwayIsNeverTheLatestRun`,
 `TestAResumeAbandonedBeforeItCopiedPastItsConfigurationIsNeverTheLatestRun`,
 `TestAnUnrecoverableLogIsSetAsideInTheQuarantineFolder`,
+`TestACleanStopMarksItsLogAndACrashLeavesNone`,
+`TestARunThatDidNotStopCleanlyLeavesNoMark`,
+`TestAMarkThatCannotBeWrittenFailsTheStop`,
+`TestAStopDuringAnInputMarksTheLogAfterItsGroup`,
+`TestAStopBeforeTheStartIsCompleteLeavesNoMark`,
+`TestAStopDuringAnInputTheRecorderRefusesIsNoCleanStop`,
+`TestAnExistingStoppedLogIsRefusedWithTheStepItsModeTakes`,
+`TestAResumeOfACleanlyStoppedLogIsRefused`,
+`TestAResumedRunStoppedBeforeAnyNewInputIsTheLatestRun`,
+`TestNoRefusalSuggestsResumingACleanlyStoppedRun`,
+`TestADecisionThatStartsAfterTheStopRecordsNothing`,
 `TestABoostRunDoesNotResumeAcrossBuilds`,
 `TestADirtyBuildThatDoesNotIdentifyItsTreeNeverResumes`,
 `TestAnApprovalCannotUnderstateTheIncidentsSaleAttempt` (`cmd/engine`);
@@ -282,6 +318,8 @@ Degraded and Halted; one sale back to 98% per incident). Tests:
 `TestAnApprovedLatchIsTheOneTheApprovedLogEndsWith`,
 `TestAnApprovalNeverUnderstatesTheSaleAttempt`,
 `TestALogDirectoryIsClassifiedIntoRunsAttemptsAndEmptyStarts`,
+`TestACleanlyStoppedLogIsNeverAnAbandonedAttempt`,
+`TestChainHeadIsAResumedRunStoppedBeforeAnyNewInput`,
 `TestAnEmptyDirectoryHasNoLatestRun`,
 `TestAStartCutShortHoldsNothingPastItsConfiguration`,
 `TestAnAttemptAtAStartIsALogOfThatStartHoldingNothingPastIt`,
