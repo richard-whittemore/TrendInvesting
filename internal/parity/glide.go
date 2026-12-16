@@ -3,7 +3,9 @@ package parity
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -134,7 +136,7 @@ func glideMonth(anchors []glide.Anchor, checks map[string]*Check, m *GlideMonth)
 		checks[CheckGlideShare].compare(d <= WeightTolerance, d, fmt.Sprintf("%s: Go %v, QuantConnect %v", m.Month, b, m.B))
 	}
 	book := make([]glide.Weight, 0, len(m.Book))
-	for _, s := range sortedKeys(m.Book) {
+	for _, s := range slices.Sorted(maps.Keys(m.Book)) {
 		book = append(book, glide.Weight{Symbol: s, Weight: m.Book[s]})
 	}
 	combined, err := glide.Combine(book, m.B, glide.DefaultBondFunds())
@@ -153,7 +155,7 @@ func glideMonth(anchors []glide.Anchor, checks map[string]*Check, m *GlideMonth)
 		}
 	}
 	c := checks[CheckGlideWeights]
-	for _, n := range union(goW, m.Targets) {
+	for _, n := range unionKeys(goW, m.Targets) {
 		g, inGo := goW[n]
 		q, inQC := m.Targets[n]
 		d := math.Abs(g - q)
@@ -204,15 +206,6 @@ func wellFormedGlide(m *GlideMonth) (int, error) {
 
 func finiteIn(x, lo, hi float64) bool {
 	return !math.IsNaN(x) && x >= lo && x <= hi
-}
-
-func sortedKeys(m map[string]float64) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 type glidePayload struct {

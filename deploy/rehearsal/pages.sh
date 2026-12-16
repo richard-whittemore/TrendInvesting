@@ -28,3 +28,21 @@ check_silent_run_page() {
     *) fail "the second page's reason is not systemd's line about its run: $1" ;;
   esac
 }
+# check_ira_data_page ira page: the page of a failed IRA data job names that
+# account's own unit, gives the failed run's own line and the data job's manual
+# row (docs/manual/server.md, "The data job fails"). The page is the latest
+# one alone, so another account's page cannot satisfy the check.
+check_ira_data_page() {
+  case $2 in
+    *"The unit ti-data@$1.service is failed"*) ;;
+    *) fail "the page does not name ti-data@$1.service: $2" ;;
+  esac
+  case $2 in
+    *marker-I*) ;;
+    *) fail "the page's reason is not the failed IRA data job's own line: $2" ;;
+  esac
+  case $2 in
+    *"The data job fails"*) ;;
+    *) fail "the IRA data job's page does not give the data job's manual row: $2" ;;
+  esac
+}

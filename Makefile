@@ -158,6 +158,7 @@ deploy-test:
 	./deploy/rehearsal/test-fetch-bounds.sh
 	./deploy/rehearsal/test-maintenance.sh
 	./deploy/rehearsal/test-pages.sh
+	./deploy/rehearsal/test-boot-grace.sh
 	./deploy/rehearsal/test-provision-arch.sh
 	./deploy/rehearsal/test-installer-override.sh
 	./deploy/rehearsal/test-provision-programs.sh

@@ -253,7 +253,16 @@ tokens or enter them.
    installer, as that user (`sudo -iu ti-triage`, then the install command
    from Claude Code's documentation); it lands in
    `/Users/ti-triage/.local/bin`. Its sandbox on macOS is built in; the job
-   asks it to fail rather than run unsandboxed.
+   asks it to fail rather than run unsandboxed. The gate also needs
+   `shellcheck` at the version CI pins (`SHELLCHECK_VERSION` in
+   `.github/workflows/ci.yml`, 0.11.0 today), because `make check` runs the
+   shell lint offline and refuses any other version. It is installed from
+   Homebrew (`/opt/homebrew/bin/shellcheck`, already on the plist's `PATH`);
+   do not `brew upgrade` it past the pin. If the pin moves and Homebrew does
+   not offer that version, download the release named in the error message
+   instead and put it on that `PATH`. Check the version with
+   `/opt/homebrew/bin/shellcheck --version`: the gate runs as
+   `ti-triage-gate` with the plist's `PATH`, not a login shell's.
 5. **Its own clone, outside the synced folders** (read-only `https`, no
    credential):
 

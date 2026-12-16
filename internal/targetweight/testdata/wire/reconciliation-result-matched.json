@@ -1,0 +1,39 @@
+{
+  "id": "reconciliation-result:joint:reconciliation:1",
+  "type": "risk.reconciliation.result",
+  "schema_version": 1,
+  "event_time": "2025-01-03T13:00:00Z",
+  "causation_id": "reconciliation:1",
+  "payload": {
+    "account_id": "joint",
+    "reconciliation_id": "morning:1",
+    "input_id": "reconciliation:1",
+    "anchor_id": "snapshot:0",
+    "classification": "matched",
+    "action": "continue",
+    "cash_compared": true,
+    "currency": "USD",
+    "components": [
+      {
+        "component": "total-cash",
+        "book": -470000,
+        "expected": -470000,
+        "observed": -470000,
+        "residual": 0,
+        "explanations": [],
+        "explained": true
+      },
+      {
+        "component": "position",
+        "instrument_id": "SPY",
+        "book": 147,
+        "expected": 147,
+        "observed": 147,
+        "residual": 0,
+        "explanations": [],
+        "explained": true
+      }
+    ],
+    "detail": "matched the book snapshot:0; cash is compared as one net total, IBKR's TotalCashValue, so unjournalled cash activities that offset one another are not detected"
+  }
+}

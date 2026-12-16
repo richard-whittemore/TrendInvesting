@@ -192,9 +192,16 @@ fresh-run approval.
   not gated (below). If that run stops after a log is linked into place
   but before its SHA-256 is added, the new log is left unlisted: `make
   check` reports it as not pinned, and a second `-add-shadow-logs` run
-  does not pin it, because the log already exists. That log was never
-  committed, so delete it (`git status` shows it as the one untracked
-  file in `cmd/engine/testdata/shadow-replay/`) and run the command again.
+  does not pin it, because the log already exists. One run can add up to
+  three logs (Boost short, Boost long and Momentum), so a stop part of the
+  way through leaves the earlier logs, already pinned, untracked as well.
+  Delete only the log `make check` names as not pinned and leave the other
+  new logs: deleting them all and running again writes their lines to
+  `SHA256SUMS` a second time, which the check and the committed-log replay
+  both refuse. A run that was killed (Ctrl-C, a kill, a test timeout) can
+  also leave a temporary file named `.adding-` followed by digits in the same
+  folder, which the `*.log` listing never shows. `make check` names it as a
+  leftover: delete it before running the command again.
 - **A change that decides a committed log differently** under the same
   rules version declares it, as below, in
   `cmd/engine/testdata/shadow-replay/expected.json`, which the release, the

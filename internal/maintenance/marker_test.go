@@ -58,9 +58,9 @@ func TestAMarkerThatCannotBeTrustedReadsClosed(t *testing.T) {
 	}
 }
 
-func TestTheLongestWindowIsThirtyMinutesAndTheDefaultFifteen(t *testing.T) {
-	if Max != 30*time.Minute || Default != 15*time.Minute {
-		t.Errorf("Max, Default = %v, %v; want 30m, 15m", Max, Default)
+func TestTheLongestWindowIsThirtyMinutes(t *testing.T) {
+	if Max != 30*time.Minute {
+		t.Errorf("Max = %v, want 30m", Max)
 	}
 	if _, open := Read(marker(t0, t0.Add(Max)), t0.Add(time.Second)); !open {
 		t.Error("a window of exactly the maximum reads closed")
@@ -112,8 +112,8 @@ func TestWhatTheScriptWritesReadsOpenAndEndClosesIt(t *testing.T) {
 		t.Error("the script's marker is open past its expiry")
 	}
 	run("start", "--replace")
-	if m, _ := Read(read(), t0); !m.Until.Equal(t0.Add(Default)) {
-		t.Errorf("the default window ends %v, want %v", m.Until, t0.Add(Default))
+	if m, _ := Read(read(), t0); !m.Until.Equal(t0.Add(15 * time.Minute)) {
+		t.Errorf("the default window ends %v, want %v", m.Until, t0.Add(15*time.Minute))
 	}
 	run("end")
 	if _, open := Read(read(), t0); open {

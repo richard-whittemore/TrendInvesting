@@ -30,7 +30,7 @@ if str(tests_dir) not in sys.path:
 from engine_double import CONFIGURATION_HASH, STRATEGY_VERSION, LoggedEngine
 from types import SimpleNamespace
 
-from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
+from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
 from thread_guard import fail_on_thread_exceptions
 from connection import AccountNotManaged
@@ -1120,6 +1120,23 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(self.fake.placed), 1)
         self.assertEqual([e["type"] for e in self.engine.inputs()],
                          ["market.session.closed", LIFECYCLE_TYPE, FILL_TYPE, FILL_TYPE])
+
+    def test_another_accounts_execution_with_no_usable_price_stops_neither_a_start_nor_a_reconnect(self):
+        self.fake.executions = [(contract(), execution(exec_id="x.01", account=OTHER_ACCOUNT, price=float("nan"),
+                                                       time="20261017 09:30:01 US/Eastern"))]
+        loop = self.loop()
+        loop.start()
+        self.assertTrue(loop.ready())
+        self.fake.drop()
+        self.settle(loop)
+        self.assertTrue(loop.ready())
+        self.assertEqual(len(self.fake.called("connect")), 2)
+
+    def test_this_accounts_execution_with_no_usable_price_stops_the_start(self):
+        self.fake.executions = [(contract(), execution(exec_id="x.01", price=float("nan"),
+                                                       time="20261017 09:30:01 US/Eastern"))]
+        with self.assertRaises(ValueError):
+            self.loop().start()
 
     def test_a_reconnect_with_an_order_working_reads_ibkrs_whole_list_and_stays_reconciled(self):
         # Gateway volunteers this client's orders and an end marker as the
