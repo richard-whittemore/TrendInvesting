@@ -1,6 +1,8 @@
 export GOTOOLCHAIN := local
 
-COVERAGE_MIN ?= 80.0
+# The coverage floor (docs/development.md, "What CI runs"): `:=`, so a plain COVERAGE_MIN variable in the environment,
+# as ci.yml has, does not change it. One on make's command line does, for that run.
+COVERAGE_MIN := 80.0
 COVERAGE_PROFILE ?= coverage.out
 
 .PHONY: adapter-test build check scenario-test coverage deploy-test demo-boost-dry-run deps engine fmt fmt-check golangci lint mutation mutation-test research-test staticcheck test vet vuln
