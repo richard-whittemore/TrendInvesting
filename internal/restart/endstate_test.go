@@ -774,10 +774,12 @@ func TestTheReportersReadingOfARetirementIsTheApprovals(t *testing.T) {
 // and planned the incident's next sale. This build reads that retirement as
 // refused, but its sale's client order ID was used, so it is counted, and the
 // next run's attempt never has the ID of a sale retired in this one (ADR
-// 0026, point 2, "Order identity"). With no second sale the first stays
-// attempted, so no attempt follows and it is not counted. A retirement
-// recorded twice counts once, and an approval stating fewer than the count
-// is refused.
+// 0026, point 2, "Order identity"). With no second sale it is not counted. A
+// sale counts once however often its retirement is recorded, and whether or
+// not one was refused first for another reason. The first sale may have
+// reached IBKR, so the incident's attempt stays spent even when the second is
+// retired too, and an approval stating it not attempted is refused (ADR 0019,
+// amended 2026-10-15; fail closed, AGENTS.md).
 func TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID(t *testing.T) {
 	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
 	first := []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"),
@@ -785,25 +787,37 @@ func TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID(t *testing.T) {
 	second := append(slices.Clone(first), incidentSaleAgain(t, incidentID), saleReleased(t, "joint-sale-2"))
 	again := retiredEntry(t, "joint-sale-1")
 	again.Envelope.ID = "retired:again"
+	retiredToo := append(slices.Clone(second), retiredEntry(t, "joint-sale-2"))
+	otherShares := otherRetiredEntry(t, "joint-sale-1", "joint", 4)
+	otherShares.Envelope.ID = "retired:other-shares"
+	unnamed := []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1")}
 	for name, c := range map[string]struct {
-		entries []journal.Entry
-		retired int
+		entries   []journal.Entry
+		retired   int
+		attempted string // the attempt's client order ID, "" when not attempted
 	}{
-		"one sale, which stays attempted":           {first, 0},
-		"a second sale, not retired":                {second, 1},
-		"a second sale, retired too":                {append(slices.Clone(second), retiredEntry(t, "joint-sale-2")), 2},
-		"a second sale, the first retired twice":    {append(slices.Clone(append(slices.Clone(first), again)), second[len(first):]...), 1},
-		"a second sale, the first retired after it": {append(slices.Clone(second), again), 1},
+		"one sale, which stays attempted":                   {first, 0, "joint-sale-1"},
+		"a second sale, not retired":                        {second, 1, "joint-sale-2"},
+		"a second sale, retired too":                        {retiredToo, 2, "joint-sale-1"},
+		"a second sale, retired and planned again":          {append(slices.Clone(retiredToo), incidentSaleAgain(t, incidentID)), 2, "joint-sale-2"},
+		"a second sale, the first retired twice":            {append(slices.Clone(append(slices.Clone(first), again)), second[len(first):]...), 1, "joint-sale-2"},
+		"a second sale, the first retired after it":         {append(slices.Clone(second), again), 1, "joint-sale-2"},
+		"the first retired again, then a sale planned":      {append(slices.Clone(second), again, incidentSaleAgain(t, incidentID)), 1, "joint-sale-2"},
+		"a retirement refused, then applied":                {append(slices.Clone(unnamed), otherShares, again), 1, ""},
+		"a retirement refused, then applied, then a second": {append(slices.Clone(unnamed), otherShares, again, incidentSaleAgain(t, incidentID)), 1, "joint-sale-2"},
+		"a retirement refused, then applied, then a second retired": {append(slices.Clone(unnamed), otherShares, again,
+			incidentSaleAgain(t, incidentID), saleReleased(t, "joint-sale-2"), retiredEntry(t, "joint-sale-2")), 2, ""},
 	} {
 		end, err := restart.ReadEndState(c.entries, "joint", "run-1.log")
-		if err != nil || end.SaleRetiredAttempts != c.retired {
-			t.Errorf("%s: ReadEndState counts %d retired, %v, want %d", name, end.SaleRetiredAttempts, err, c.retired)
+		if err != nil || end.SaleRetiredAttempts != c.retired || end.SaleAttempted != (c.attempted != "") || end.SaleClientOrderID != c.attempted {
+			t.Errorf("%s: ReadEndState reads %d retired, attempted %v by %q, %v; want %d retired, attempted by %q",
+				name, end.SaleRetiredAttempts, end.SaleAttempted, end.SaleClientOrderID, err, c.retired, c.attempted)
 		}
 	}
-	short := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted,
-		SaleAttempted: new(false), SaleRetiredAttempts: 1}}
-	if err := restart.CheckSaleAttempt(append(slices.Clone(second), retiredEntry(t, "joint-sale-2")), short, "run-1.log"); err == nil {
-		t.Error("an approval stating one retired sale was accepted, though two sales' client order IDs were used")
+	unspent := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted,
+		SaleAttempted: new(false), SaleRetiredAttempts: 2}}
+	if err := restart.CheckSaleAttempt(retiredToo, unspent, "run-1.log"); err == nil || !strings.Contains(err.Error(), "joint-sale-1") {
+		t.Errorf("CheckSaleAttempt = %v, want an approval stating the sale not attempted refused over joint-sale-1", err)
 	}
 }
 

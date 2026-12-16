@@ -554,7 +554,10 @@ not attempted, with one more of the incident's sales retired and the
 settlement carried as its evidence; it prints "settled by the adapter as
 never sent" for each. Beside `-sale-attempted` (you sold by hand) the
 order is still retired, but the sale stays attempted as you state, and
-the tool prints that the fresh run makes no sale. Settlements of another log in the file are left
+the tool prints that the fresh run makes no sale. It stays attempted too when
+the log shows an earlier sale of the incident may have reached IBKR
+([engine](engine.md), "A refused report from IBKR, and the order it names");
+the tool then names that sale. Settlements of another log in the file are left
 out. A settlement the log does not bear out (the order was reported on or
 executed, so it was sent; another input released it; it does not describe
 the order as released) refuses the approval, naming the order, and

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -212,8 +213,12 @@ type saleAttempt struct {
 	retired       int
 	settled       []event.NeverSentSettlement
 	// passed are the incident's sales whose recorded retirement this
-	// build's rule refuses, not counted in retired (countPassed).
-	passed map[string]bool
+	// build's rule refuses, not counted in retired (countPassed), and
+	// counted those this log's records count there.
+	passed, counted map[string]bool
+	// spentBy is the first sale countPassed counted, empty when none: the
+	// attempt is never again read as unspent.
+	spentBy string
 }
 
 // saleAttemptAtEnd reports whether incident's one sale back to 98% was
@@ -225,7 +230,8 @@ type saleAttempt struct {
 // after it was planned is no attempt, since nothing was sent (ADR 0019,
 // amended 2026-10-17, reading 4, as the owner's decision of 2026-10-22
 // reads it), but only by a retirement the engine applies (retirements):
-// one it refuses leaves the attempt spent (fail closed, AGENTS.md). So is
+// one it refuses leaves the attempt spent, even when the log plans and
+// retires a later sale (countPassed; fail closed, AGENTS.md). So is
 // a sale settled, after the log's run ended, by the adapter's settlement
 // that it never sent it (event.NeverSentSettlement), which the run's engine
 // could never be told: each of settlements is applied after the log's last
@@ -253,7 +259,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		}
 		return nil
 	}
-	a := saleAttempt{passed: map[string]bool{}}
+	a := saleAttempt{passed: map[string]bool{}, counted: map[string]bool{}}
 	sales := map[string]bool{} // the incident's planned sales, by client order ID
 	input := ""                // the input whose decisions the entry is among
 	r := newRetirements(accountID)
@@ -302,14 +308,13 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 			if !slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) || p.ValidateSchema(env.SchemaVersion) != nil {
 				continue
 			}
-			applied := r.retire(env.ID, p) == nil
-			if !sales[p.ClientOrderID] {
-				continue
-			}
-			if applied {
+			err := r.retire(env.ID, p)
+			switch {
+			case !sales[p.ClientOrderID]:
+			case err != nil:
+				a.refuse(p.ClientOrderID)
+			default:
 				a.retireSale(p.ClientOrderID)
-			} else if !r.retired[p.ClientOrderID] {
-				a.passed[p.ClientOrderID] = true
 			}
 		default:
 			if err := r.observe(entry, input, logName, decode); err != nil {
@@ -336,6 +341,14 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	return a, nil
 }
 
+// refuse records that this build's rule refuses a recorded retirement of the
+// incident's sale id, unless the sale is counted in retired already.
+func (a *saleAttempt) refuse(id string) {
+	if !a.counted[id] {
+		a.passed[id] = true
+	}
+}
+
 // countPassed counts, when the log plans the incident's sale next, each
 // earlier sale whose recorded retirement this build's rule refuses: the next
 // attempt is planned only once the one before is retired (ADR 0019, amended
@@ -343,24 +356,40 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 // retirement. An engine of rules version 1.41.0 or earlier did, after a
 // report it had refused (targetweight.RulesVersion). The sale's client order
 // ID is used up, so a later attempt never has it (ADR 0026, point 2, "Order
-// identity"). With no later sale the retired one stays attempted and no
-// attempt follows.
+// identity").
+//
+// Invariant: the sale may have reached the venue, so it spends the
+// incident's one attempt for the rest of the reading, whatever becomes of a
+// later sale (ADR 0019, amended 2026-10-15; fail closed, AGENTS.md).
 func (a *saleAttempt) countPassed(next string) {
-	for id := range a.passed {
-		if id != next {
-			a.retired++
-			delete(a.passed, id)
+	for _, id := range slices.Sorted(maps.Keys(a.passed)) {
+		if id == next {
+			continue
+		}
+		a.count(id)
+		if a.spentBy == "" {
+			a.spentBy = id
 		}
 	}
 }
 
 // retireSale counts the incident's sale id retired as never sent: it spent
 // nothing, so it was not an attempt (ADR 0019, amended 2026-10-17, reading
-// 4, as the owner's decision of 2026-10-22 reads it).
+// 4, as the owner's decision of 2026-10-22 reads it). The attempt an earlier
+// sale spent (countPassed) stays spent, by that sale.
 func (a *saleAttempt) retireSale(id string) {
-	a.retired++
+	a.count(id)
 	if a.attempted && id == a.clientOrderID {
-		a.attempted, a.clientOrderID = false, ""
+		a.attempted, a.clientOrderID = a.spentBy != "", a.spentBy
+	}
+}
+
+// count counts the incident's sale id in retired, once.
+func (a *saleAttempt) count(id string) {
+	delete(a.passed, id)
+	if !a.counted[id] {
+		a.counted[id] = true
+		a.retired++
 	}
 }
 

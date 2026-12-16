@@ -355,14 +355,12 @@ the one rule above, so for a log holding a refused report and then a retirement
 it stops:
 
 - **Boost's sale back to 98%** stays attempted, so the fresh run makes no other
-  in that incident. If the old engine went on to plan the sale again, the
-  approval counts the first as retired, so its order ID is never used again. It
-  then states what became of the **last** sale: if that one was retired and no
-  report stops it, the approval says "not attempted", although the first may
-  have reached IBKR. `operator approve` names the refused report under `CHECK
+  in that incident. That holds even if the old engine went on to plan the sale
+  again and that one was retired too, since the first may have reached IBKR.
+  The approval then also counts the first as retired, once, so its order ID is
+  never used again. `operator approve` names the refused report under `CHECK
   IBKR FIRST` ([operator](operator.md), "A refused report on a sale"): do that
-  check, and if the first sale did reach IBKR, approve with `-sale-attempted`
-  and the book after it.
+  check, and any sale still needed is yours to make by hand.
 - **An order of the Traditional IRA's rebalance** still counts as working. If
   the old engine then planned another rebalance, the approval is refused,
   saying the log ends with orders of two rebalances; the cause is the

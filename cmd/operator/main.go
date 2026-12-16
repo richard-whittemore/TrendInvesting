@@ -559,14 +559,18 @@ func describe(out io.Writer, name string, entries []journal.Entry, end restart.E
 		if !end.SaleAttempted && *approval.IncidentInForce.SaleAttempted {
 			b.WriteString(" (stated by -sale-attempted: the log records no attempt)")
 		}
-		// A sale stated attempted (-sale-attempted: the owner sold by hand)
+		// A sale stated attempted (-sale-attempted: the owner sold by hand), or
+		// kept attempted by the log's own records of an earlier one,
 		// stays attempted whatever is settled, so the fresh run makes no sale
 		// (ADR 0019, amended 2026-10-17, reading 4).
 		for _, s := range approval.IncidentInForce.SaleSettlements {
 			fmt.Fprintf(&b, "; sale %s settled by the adapter as never sent (%s), so it is retired", s.Retirement.ClientOrderID, s.Evidence)
-			if *approval.IncidentInForce.SaleAttempted {
+			switch {
+			case end.SaleAttempted:
+				fmt.Fprintf(&b, ", and the sale stays attempted, since the log does not show sale %s was never sent: the fresh run makes no sale", end.SaleClientOrderID)
+			case *approval.IncidentInForce.SaleAttempted:
 				b.WriteString(", and the sale stays attempted as -sale-attempted states: the fresh run makes no sale")
-			} else {
+			default:
 				b.WriteString(" and the fresh run tries the sale again under a new client order ID")
 			}
 		}
