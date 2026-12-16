@@ -33,8 +33,8 @@ The record (EPISODE_VERSION 1) is one JSON object with exactly these keys:
                      starts waiting (clarification 3); a cut-off names
                      none or not yet (both kinds below)
   order_due          why an order is due, "" when none is or when it is not
-                     judged: no cut-off judges it, so there "" does not say
-                     that no order is due
+                     judged: a cut-off of the reading after the close does
+                     not judge it, so there "" does not say that none is
 Readers are strict (read_episode): any other shape is EpisodeInvalid, and a
 reader fails closed on it. A restart resumes the record: its start and count
 are kept, so the 60 minutes run on and no read is counted twice. The back-off
@@ -79,8 +79,9 @@ cut-off after it keeps naming them. After a restart the record decides: one
 that shows such a cut-off or read, or that cannot be read, counts as the
 first of the row, so the next cut-off names them (fail closed, AGENTS.md;
 what breaks the row and the restart are build detail, not ratified text: the
-same clarification, "How it is built"). The adapter does not yet stop after three tries on this
-path, since no cut-off judges whether an order is due.
+same clarification, "How it is built"). With an order due it is one of the
+three tries of the 2026-12-14 amendment's clarification 1, after which the
+adapter stops for a person (AdapterLoop._owed_cut_off).
 
 A cut-off that cannot be recorded stops the adapter, whose exit pages: no
 reading is lost, and without the record nobody would be told. A wait whose
@@ -276,7 +277,7 @@ class IncompleteReadWait:
         self._put(self._resume(), AFTER_CLOSE + what, (), "")
         self._uncounted = self._record["attempts"]
 
-    def owed_cut_off(self, how, deliveries=()):
+    def owed_cut_off(self, how, deliveries=(), order_due=""):
         """Record one reading for the reconciliation owed after a start or reconnect that was cut off, how.
 
         It is an incomplete reconnect read (clarification 3), so in an
@@ -284,11 +285,11 @@ class IncompleteReadWait:
         deliveries, those waiting behind it, are named only from the second
         in a row (ADR 0025, clarification of 2026-12-15). It
         postpones nothing and leaves the back-off of incomplete as it was:
-        the next reading follows the next reconcile. Whether an order is due
-        is not judged, so the record's empty order_due does not say that
-        none is. An OSError is the caller's to stop on, as for cut_off.
+        the next reading follows the next reconcile. order_due says why an
+        order is due, "" when none is; the caller counts the three tries. An
+        OSError is the caller's to stop on, as for cut_off.
         """
-        self.record(OWED_CUT_OFF + how, deliveries if self._follows_unfinished_read() else (), "")
+        self.record(OWED_CUT_OFF + how, deliveries if self._follows_unfinished_read() else (), order_due)
         self._uncounted += 1
 
     def _follows_unfinished_read(self):

@@ -94,7 +94,9 @@ clock triggers that page, not a fresh refusal. This does not establish whether t
 Gateway detection reads IBC's journal plus the existing adapter 1100/2110 rule:
 only a continuous loss of at least three hours without restoration or successful
 reconciliation counts as a Gateway outage. Plain API reconnects do not restore
-the link. When IBC's newest login event is a completed login with no later
+the link. A loss strictly older than that Gateway's newest completed login no
+longer counts; a stopped adapter then keeps only its own failed-unit page
+([The Gateway is logged out](server.md#the-gateway-is-logged-out)). When IBC's newest login event is a completed login with no later
 logout, the title is “IB Gateway is logged in but IBKR's servers are unreachable”.
 Only the wording changes: the host Gateway incident key, detection grace,
 routing, reminders and resolution are unchanged. Inside a scheduled window or
@@ -275,7 +277,10 @@ account.
   reconnect, keeps being cut off. The reporter pages from it once after 60
   minutes, and at once for each delivery the record names as waiting behind
   the read (a reconciliation cut off names them from the second cut-off in a
-  row), each once per episode, keeping what it
+  row), each once per episode. With an order due, the third such read in a
+  row stops the adapter instead, a reconciliation cut off included (a
+  reading after the close is not judged for it), and the unit-failure alert
+  pages. The reporter keeps what it
   has paged in its own state file. No record is no episode. A record that is
   there but cannot be read is said once ([IBKR adapter](ibkr-adapter.md),
   "What can go wrong"; ADR 0025, amended 2026-12-14). The adapter's folder
