@@ -820,7 +820,7 @@ func (g *Gate) check(o Order, planSize, counted int, book *Book) Outcome {
 		// withdrawal, so no buy is sized on cash that may not be there;
 		// every refusal is journalled, and the first on the difference pages.
 		if pc := g.withheldOnCash(); pc != nil {
-			out := Outcome{Refused: g.refusal(o, f, event.RefusedPendingCashDecrease, fmt.Sprintf("reconciliation %s found a cash decrease of %s %s pending a reading of IBKR's statement: every buy is withheld until the Flex reader's records explain it or it is decided; sells and exits go", pc.inputID, cents(-pc.cash.Residual), pc.result.Currency))}
+			out := Outcome{Refused: g.refusal(o, f, event.RefusedPendingCashDecrease, fmt.Sprintf("reconciliation %s found a cash decrease of %s %s pending a reading of IBKR's statement: every buy is withheld until the Flex reader's records explain it or it is decided; sells and exits go", pc.inputID, event.FormatCents(-pc.cash.Residual), pc.result.Currency))}
 			out.Refused.Alert, pc.alerted = !pc.alerted, true
 			return out
 		}
