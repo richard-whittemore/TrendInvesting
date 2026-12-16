@@ -623,10 +623,12 @@ For the reading for the reconciliation owed after a start or reconnect:
   row names the deliveries. It is kept as a known limit, outside the ratified
   text, and the owner has not been asked about it by name.
 
-**What changes, and what does not.** This paragraph is a summary, not
-ratified text. The clarification adds the 60-minute page for both readings,
-and makes the waiting-delivery page for a reconciliation owed that is cut off
-wait for a second cut-off, but for the known limit on the first cut-off after
-a restart (in "How it is built", above). It changes no order, sale or reconciliation
+**What changes, and what does not.** This paragraph is a summary: it is
+outside "How it is built", and not ratified text. The clarification adds the
+60-minute page for both readings, but for the known limit after a restart
+with a record that could not be removed. It makes the waiting-delivery page
+for a reconciliation owed that is cut off wait for a second cut-off, but for
+the known limit on the first cut-off after a restart. Both limits are in "How
+it is built", above. It changes no order, sale or reconciliation
 rule: nothing reaches the engine from a reading that is not complete, and an
 unavailable balance is not zero (ADR 0019).

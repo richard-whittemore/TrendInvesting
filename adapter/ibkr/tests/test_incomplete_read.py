@@ -585,6 +585,32 @@ class EpisodeRecordTests(unittest.TestCase):
                     self.assertNotIn("at C", record["reason"])
                     wait.complete()
 
+    def test_a_reconciliation_cut_off_after_a_record_that_stays_starts_an_episode_of_its_own(self):
+        for begun_by in ("cut_off", "owed_cut_off"):
+            with self.subTest(begun_by=begun_by):
+                self.clock = Clock()
+                wait = self.wait()
+                for _ in range(3):
+                    getattr(wait, begun_by)(self.UNENDED)
+                before = read_episode(self.path)
+                with mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")), \
+                        self.assertLogs("ibkr", "ERROR"):
+                    wait.stopped()
+                self.clock.wall -= timedelta(minutes=5)
+                self.assertFalse(wait.judge_clock(), "no episode is open")
+                self.assertEqual(read_episode(self.path), before, "a step back marks no finished episode")
+                self.clock.advance(24 * 3600)
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                record = read_episode(self.path)
+                self.assertEqual((record["started"], record["attempts"], record["start_known"]),
+                                 ("2026-10-17T13:55:00Z", 1, True))
+                self.assertTrue(record["reason"].startswith("the reconciliation owed"))
+                self.assertEqual(self.named(), [], "the first of its own row")
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait.reconciled()
+                self.assertFalse(os.path.exists(self.path))
+
     def test_a_new_episode_after_a_record_that_stays_keeps_its_own_start_through_a_refused_write(self):
         for end in ("finished", "stopped"):
             with self.subTest(end=end):
