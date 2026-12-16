@@ -173,7 +173,8 @@ class CommandTests(unittest.TestCase):
                 timer.cancel()
                 timer.join()
 
-    def test_scheduled_expiry_has_distinct_status_and_gateway_remedy(self):
+    def run_to_scheduled_expiry(self):
+        """main's exit status for a loss inside a scheduled window that is not restored by its end."""
         from datetime import datetime, timezone
         schedule = self.dir / "maintenance.json"
         schedule.write_text(json.dumps({"windows": [
@@ -189,14 +190,89 @@ class CommandTests(unittest.TestCase):
             reconcile(loop)
             clock[0] = datetime(2026, 10, 31, 16, 0, tzinfo=timezone.utc)
         with mock.patch.object(AdapterLoop, "reconcile", interrupted):
-            result = main(self.argv("--maintenance", str(schedule)), api_factory=self.api,
-                          engine_connect=lambda *a: self.engine, should_stop=lambda: False,
-                          err=self.err, now=lambda: clock[0], poll=.01,
-                          ibapi_version=lambda: (10, 51, 1), protobuf_version=lambda: "5.29.5")
+            return main(self.argv("--maintenance", str(schedule)), api_factory=self.api,
+                        engine_connect=lambda *a: self.engine, should_stop=lambda: False,
+                        err=self.err, now=lambda: clock[0], poll=.01,
+                        ibapi_version=lambda: (10, 51, 1), protobuf_version=lambda: "5.29.5")
+
+    def test_scheduled_expiry_has_distinct_status_and_gateway_remedy(self):
+        result = self.run_to_scheduled_expiry()
         self.assertEqual(result, 3, self.err.getvalue())
         self.assertIn("Gateway restart is the remedy", self.err.getvalue())
         self.assertFalse(self.fake.connected)
         self.assertEqual(len(self.fake.called("connect")), 1)
+
+    def unclean_close(self, error=None):
+        """The relay's close fails, by default as it does with a step in flight: still open, and holding its lock."""
+        import relay
+        real = relay.Relay.close
+
+        def fails(still_open, timeout=None):
+            self.addCleanup(real, still_open)
+            raise error or relay.RelayCloseTimeout("synthetic: close gave up on the step in flight")
+        return mock.patch.object(relay.Relay, "close", fails)
+
+    def assert_failed_close_logged(self, stop, why="RelayCloseTimeout: synthetic: close gave up on the step in flight"):
+        self.assertIn("ibkr relay did not close at the stop ({}): {}".format(stop, why), self.err.getvalue())
+
+    def assert_requested_stop_survives_an_unclean_close(self, **step):
+        from loop import AdapterLoop
+        with self.unclean_close(), mock.patch.object(AdapterLoop, "step", **step):
+            self.assertEqual(self.run_main(self.argv()), 0, self.err.getvalue())
+        self.assertIn("ibkr adapter stopped on request", self.err.getvalue())
+        self.assertNotIn("adapter stopped:", self.err.getvalue())
+        self.assert_failed_close_logged("requested")
+
+    def test_a_stop_requested_between_steps_stays_one_when_the_relay_does_not_close(self):
+        self.assert_requested_stop_survives_an_unclean_close()
+
+    def test_a_stop_requested_inside_a_step_stays_one_when_the_relay_does_not_close(self):
+        from connection import StopRequested
+        self.assert_requested_stop_survives_an_unclean_close(side_effect=StopRequested())
+
+    def test_a_stop_for_a_person_keeps_its_reason_when_the_relay_does_not_close(self):
+        self.fake.summary = SUMMARY[:1]
+        with self.order_due(), self.unclean_close():
+            self.assertEqual(self.run_main(self.argv()), 1)
+        self.assertRegex(self.err.getvalue(), r"adapter stopped: ReconcileIncomplete: .*total-cash")
+        self.assertNotIn("adapter stopped: RelayCloseTimeout", self.err.getvalue())
+        self.assert_failed_close_logged("ReconcileIncomplete")
+
+    def test_a_close_that_fails_any_other_way_is_logged_without_the_account(self):
+        self.fake.summary = SUMMARY[:1]
+        with self.order_due(), self.unclean_close(OSError("synthetic fault for " + ACCOUNT)):
+            self.assertEqual(self.run_main(self.argv()), 1)
+        self.assertRegex(self.err.getvalue(), r"adapter stopped: ReconcileIncomplete: .*total-cash")
+        self.assert_failed_close_logged("ReconcileIncomplete", "OSError: synthetic fault for <account>")
+        self.assertNotIn(ACCOUNT, self.err.getvalue())
+
+    def test_a_scheduled_expiry_whose_relay_does_not_close_is_left_for_a_person(self):
+        # Not exit 3, so the Gateway healer never starts it again
+        # (docs/manual/ibkr-adapter.md, "Scheduled interruptions"). The journal
+        # still names the expiry. ADR 0025 gives a scheduled expiry exit 3 and
+        # does not cover a close that fails. Today the close runs on the thread
+        # that runs the steps, so it never waits for one in flight and this is
+        # only a guard. A change that moves steps onto another thread makes the
+        # case reachable, and must settle its exit status in the ADR.
+        with self.unclean_close():
+            self.assertEqual(self.run_to_scheduled_expiry(), 1, self.err.getvalue())
+        self.assertIn("adapter stopped: RelayCloseTimeout: synthetic", self.err.getvalue())
+        self.assertNotIn("adapter stopped: MaintenanceExpired", self.err.getvalue())
+        self.assert_failed_close_logged("MaintenanceExpired")
+
+    def test_a_kind_of_scheduled_expiry_whose_relay_does_not_close_is_left_for_a_person(self):
+        # cli.main gives exit 3 to every kind of MaintenanceExpired, so every
+        # kind raises its failed close.
+        from connection import MaintenanceExpired
+        from loop import AdapterLoop
+
+        class NarrowerExpiry(MaintenanceExpired):
+            pass
+
+        with self.unclean_close(), mock.patch.object(AdapterLoop, "step", side_effect=NarrowerExpiry("synthetic")):
+            self.assertEqual(self.run_main(self.argv()), 1, self.err.getvalue())
+        self.assertIn("adapter stopped: RelayCloseTimeout: synthetic", self.err.getvalue())
+        self.assert_failed_close_logged("NarrowerExpiry")
 
     def test_run_connects_reconciles_and_stops_cleanly(self):
         self.assertEqual(self.run_main(self.argv()), 0, self.err.getvalue())
