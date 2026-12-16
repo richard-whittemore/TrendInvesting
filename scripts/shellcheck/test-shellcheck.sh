@@ -105,4 +105,16 @@ printf '%s\n' "$job" | grep -q 'make check' || fail "the go-amd64 job no longer 
 printf '%s\n' "$job" | grep -q 'sha256sum -c' || fail "the go-amd64 job does not verify a checksum before make check"
 printf '%s\n' "$job" | grep -q 'SHELLCHECK_SHA256' || fail "the go-amd64 job does not install the pinned shellcheck"
 
+# CI runs once per pull-request head: a push cancels the run of the head it
+# replaced, and a run on main is never cancelled and never waits for another
+# (docs/development.md, "Local checks").
+concurrency=$(awk '/^[a-z]+:/ { in_block = ($0 == "concurrency:") } in_block' "$ci")
+# The expressions are literal workflow text.
+# shellcheck disable=SC2016
+printf '%s\n' "$concurrency" | grep -qxF '  group: ci-${{ github.event.pull_request.number || github.run_id }}' \
+  || fail "ci.yml does not give each pull request one concurrency group, and each run on main its own"
+# shellcheck disable=SC2016
+printf '%s\n' "$concurrency" | grep -qxF "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}" \
+  || fail "ci.yml does not cancel a pull request's replaced run, or may cancel a run on main"
+
 echo "test-shellcheck: ok"

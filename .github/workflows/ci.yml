@@ -8,6 +8,14 @@ on:
 permissions:
   contents: read
 
+# One run per pull request: a push cancels the run of the head it replaced,
+# whose result no merge can use. A run on main has a group of its own, so it
+# is never cancelled and never waits for another (docs/development.md, "Local
+# checks").
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   COVERAGE_MIN: "80.0"
   GOTOOLCHAIN: local
