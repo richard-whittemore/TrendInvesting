@@ -188,6 +188,28 @@ func TestTheRebalanceInProgressIsReadFromTheLog(t *testing.T) {
 			}
 			return buysWorking(orders[:1])
 		},
+		"a buy retired after a fill past its shares": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			o := orders[0]
+			r.refusedRecord(event.FillEventType, event.FillTargetWeightVersion, event.TargetWeightFillPayload{
+				AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, FillID: "past", InstrumentID: o.InstrumentID, Side: o.Side,
+				Quantity: o.Quantity + 1, Price: o.LimitPrice, FilledAt: afterMonth})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders[:1])
+		},
+		"a buy retired after a status report for more shares than its release": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			o := orders[0]
+			r.refusedRecord(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, event.LimitOrderLifecyclePayload{
+				AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "ib-" + o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+				Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity + 1, LimitPrice: o.LimitPrice, OccurredAt: afterMonth})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders[:1])
+		},
 		"every buy retired after a venue record naming no order": func(r *handlerRun) *event.RebalanceInProgress {
 			orders := r.month()
 			r.refused(map[string]any{})

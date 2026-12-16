@@ -305,8 +305,9 @@ that order as never sent: a retirement would let the order, or the one sale
 back to 98%, be planned a second time while the first may have been filled
 (ADR 0026, the amendment of 2026-10-22; rules version 1.41.0).
 
-- It holds for every fill or status report the engine refuses, for Boost and
-  for the Traditional IRA, and whatever account the report states.
+- It holds for every fill or status report the engine refuses and keeps in its
+  log, for Boost and for the Traditional IRA, and whatever account the report
+  states.
 - From a report it cannot read, the engine takes only the order's ID. If there
   is none, or it cannot be read, the report may be about any order, so no order
   released before it can be retired in that run. An order released later can.
@@ -316,7 +317,9 @@ back to 98%, be planned a second time while the first may have been filled
   `operator approve` read the log by the same rule: the order is not shown as
   retired, and a sale back to 98% stays attempted.
 
-*Limits.* A list of open orders (a broker snapshot) that the engine refuses
+*Limits.* A report the engine turns away before its rules read it is not kept
+in the log and names no order: one whose contents do not match its checksum,
+for example, or one out of sequence. A list of open orders (a broker snapshot) that the engine refuses
 names no order. And your own clearance of a Boost order as never sent
 (`operator rebalance-cleared`) is not stopped by a refused report; the cleared
 order stays counted, so it is not planned again in that run.

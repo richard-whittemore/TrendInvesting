@@ -16,10 +16,12 @@ import (
 // states.
 //
 // A report that states no such ID, a blank one or one that does not read may
-// be about any order released before it, so names holds every one, as orders
-// that are unknown freeze every instrument (ADR 0019, amended 2026-09-24, "An
-// affected order freezes its instrument"). An order released later is never
-// named: the caller asks only of those released when the report arrives.
+// be about any order released before it, so names holds every one. No ADR
+// states that case: it is this code's fail-closed reading (AGENTS.md). ADR
+// 0019, amended 2026-09-24, "An affected order freezes its instrument",
+// covers only a discrepancy that names an order. An order released later is
+// never named: the caller asks only of those released when the report
+// arrives.
 //
 // ok is false for any other input, which names no order here.
 func VenueReportNames(in Envelope) (names func(clientOrderID string) bool, ok bool) {

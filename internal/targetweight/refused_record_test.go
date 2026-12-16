@@ -105,9 +105,9 @@ func TestARefusedVenueRecordRefusesTheRetirementOfItsOrder(t *testing.T) {
 
 // TestARefusedVenueRecordNamingNoOrderRefusesEveryRetirement: a venue record
 // that names no order, or whose order cannot be read, may be about any order
-// released before it, so the retirement of each is refused (ADR 0019,
-// amended 2026-09-24, "An affected order freezes its instrument": orders that
-// are unknown freeze every instrument; fail closed, AGENTS.md).
+// released before it, so the retirement of each is refused. No ADR states
+// this case: it is the engine's fail-closed reading (event.VenueReportNames;
+// AGENTS.md).
 func TestARefusedVenueRecordNamingNoOrderRefusesEveryRetirement(t *testing.T) {
 	for name, payload := range map[string]any{
 		"no order named":       map[string]any{"status": "working"},

@@ -13,7 +13,7 @@ is read from the durable log alone:
 | **committed** | The order's `risk.order.released` record is on disk. | The engine decided it and forced it to disk. It may or may not have reached the adapter yet. |
 | **released** | A later input is on disk after it. | The adapter has it. The adapter sends its next input only after it holds the reply to its last one, so a later input proves the reply arrived. |
 | **acknowledged** | IBKR's report about it is on disk and the engine read it: an `execution.order.lifecycle` (version 2 for Boost, 4 for the Traditional IRA) naming its client order ID that matches the order as released, or an `execution.fill` (version 5 for Boost, 6 for the Traditional IRA) of it that the run's rule accepts (the shared rule in a momentum run, the risk gate's rule in a Boost run, below). | IBKR has seen the order: accepted it, refused it, cancelled it, or filled it. |
-| **retired** | An `execution.order.retired` (version 1 for Boost, 2 for the Traditional IRA) naming it is on disk and the engine read it, and IBKR had said nothing of the order before. | The order never left the adapter, and never will. See "An order IBKR can never accept", below. |
+| **retired** | An `execution.order.retired` (version 1 for Boost, 2 for the Traditional IRA) naming it is on disk and the engine read it, and no report from IBKR before it, read or refused, may have been about the order. | The order never left the adapter, and never will. See "An order IBKR can never accept", below. |
 
 The log keeps every input, including one the engine refused, and does not
 mark which were refused. So the reporter reads IBKR's report the way the
@@ -111,7 +111,8 @@ current log that has not been paged. A channel is not sent one recorded before
 that channel began receiving alerts, so no page does not prove the log holds no
 refused fill. A fill refused before its order was retired and recorded again
 afterwards can page a second time, if an earlier reporter paged the later
-record. The
+record. Only a log written before rules version 1.41.0 can hold that: since
+then the engine refuses to retire an order a refused fill names. The
 reporter's other alerts keep coming: one bad report in the log does not stop the
 reporter reading the rest of it.
 
@@ -251,15 +252,15 @@ retirement at all, so a journal holding one does not replay under them.
 
 The engine sometimes refuses a report from IBKR: a fill for more shares than
 were ordered, for example, or a report at a version it does not read. It
-keeps the report in its log and keeps running. The refusal does not mark the
-order as one IBKR has named, so on its own the engine would still accept a
-retirement of that order. For the sale back to 98% that would allow a second
-sale in the same incident, although the refused report may mean the first one
-reached IBKR (ADR 0019 allows one attempt). For an order of the
-Traditional IRA's rebalance, the engine would count the order as ended with
-nothing filled, although IBKR may have filled it.
+keeps the report in its log and keeps running. The order it names may have
+reached IBKR, so it must not be retired as never sent. For the sale back to
+98% a retirement would allow a second sale in the same incident (ADR 0019
+allows one attempt). For an order of the Traditional IRA's rebalance, it would
+count the order as ended with nothing filled, although IBKR may have filled it.
 
-**The adapter stops first, and its pending file is what holds it there.** While
+Two things prevent that. Since rules version 1.41.0 **the engine refuses the
+retirement** ([engine](engine.md), "A refused report from IBKR, and the order it
+names"). And **the adapter stops first, held there by its pending file.** While
 that file is in place, no retirement of the order reaches the engine:
 
 - The adapter stops at the refusal (`adapter stopped: EngineRejected: the
@@ -279,10 +280,10 @@ that file is in place, no retirement of the order reaches the engine:
   reply". `relay.py settle-ended-run` counts it as sent, so it writes no
   never-sent settlement for it.
 
-*Limit.* The engine has no guard of its own here: it would still accept the
-retirement. If the pending file is lost or deleted (by hand, or by restoring
-the server from an older copy), that protection is gone. Never delete or edit
-it to get past the report.
+*Limit.* If the pending file is lost or deleted (by hand, or by restoring the
+server from an older copy), the adapter no longer stops at the report, and only
+the engine's refusal is left, for as long as its log holds the report. Never
+delete or edit the file to get past the report.
 
 **What tells you.** The failed adapter unit pages you, and the reporter
 raises its urgent "venue report … not read". Neither the adapter's stop nor
@@ -494,7 +495,8 @@ incident reach a person; an order IBKR never acknowledged is one.
   adapter again after the fill past its shares, and not after either report
   at an unknown version.
 - `adapter/ibkr`, `RefusedIraRecordTests`: the same for an order of the
-  Traditional IRA's rebalance, the fresh run apart, which is not tested there.
+  Traditional IRA's rebalance, the fresh run and the lost link apart, which are
+  not tested there.
 - `cmd/engine`, `TestABoostEngineRecordsTheAcknowledgementOfAnOrderItReleased`
   and `TestTheLogRecordsAnOrderCommittedThenReleasedThenAcknowledged`: a real
   paper engine, fed over its socket, records the order and its states.
