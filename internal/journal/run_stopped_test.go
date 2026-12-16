@@ -167,7 +167,7 @@ func TestVerifyRejectsAStopTheDomainContractRefuses(t *testing.T) {
 }
 
 // TestVerifyReportsAnInputAfterAStopAsAFailedRun mirrors the reducer's
-// ordering rule (strategy.Reducer.Apply): once a run is deliberately
+// ordering rule (ADR 0012): once a run is deliberately
 // stopped, only replay.run.completed may follow it. The recorder still
 // journals an input the reducer refused, as evidence of the failed run, so
 // Verify must verify that journal, name the offending input, and never call

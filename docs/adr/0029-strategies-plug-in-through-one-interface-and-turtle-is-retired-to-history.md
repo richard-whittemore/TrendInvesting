@@ -108,6 +108,13 @@ to Boost and Momentum.
   reader keeps decoding them, so a Turtle journal stays readable from the
   live tree, or refuses them and leaves old journals to the tag, is decided
   in the change that removes the reducer.
+  *Note, 2026-12-16: not yet decided. The reducer, its indicators and its
+  universe have left, and the readers are unchanged: they still decode
+  Turtle's versions. The change that removes Turtle's event payloads decides
+  it. Turtle's sizing (`internal/sizing`) stays until then, because those
+  payloads check their figures with it, and
+  `internal/strategy/rules_version.go` stays because CI refuses a change that
+  removes a released version's recorded rule surface.*
 - `-mode backtest` exists in `cmd/engine` for Turtle configurations and for
   the LEAN adapter's end-to-end test. The change that removes them decides
   whether the mode stays, and what for.

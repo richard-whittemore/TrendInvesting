@@ -502,8 +502,8 @@ type Verification struct {
 	StopReason       string
 	StopInstrumentID string
 	// InputAfterStop names the first input recorded after the stop that
-	// was not replay.run.completed, or is empty. The reducer refuses any
-	// such input (strategy.Reducer.Apply), but the recorder keeps it as
+	// was not replay.run.completed, or is empty. The reducer refused any
+	// such input (ADR 0012), but the recorder keeps it as
 	// evidence of the failed run, so Verify reports it rather than refusing
 	// the journal, and such a run is never Complete.
 	InputAfterStop string
@@ -558,7 +558,7 @@ func Verify(r io.Reader) (Verification, error) {
 			continue
 		}
 		if stopped {
-			// The reducer's ordering rule (strategy.Reducer.Apply): after a
+			// The reducer's ordering rule (ADR 0012): after a
 			// deliberate stop, exactly one replay.run.completed may follow,
 			// and nothing else. Any other input, including a second stop or
 			// a second completion, was refused, but the recorder keeps it as
