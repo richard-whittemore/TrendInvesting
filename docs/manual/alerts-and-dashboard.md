@@ -116,7 +116,8 @@ IBKR's system status, then restart the Gateway (`sudo systemctl restart ti-gatew
 approve a phone prompt if one comes, and start the affected adapters per
 [Gateway login](../runbooks/gateway-login.md). But if the healer's journal
 (`journalctl -u 'ti-gateway-heal@*'`) shows it stood down for `login-problem`,
-`order-busy` or `owner-stopped`, do not restart the Gateway by hand: follow
+`order-busy`, `guard-unreadable` (it could not tell whether an order is being
+handed over) or `owner-stopped`, do not restart the Gateway by hand: follow
 the server manual. See the server manual's
 [The Gateway is logged out](server.md#the-gateway-is-logged-out), its "Gateway healer" part, for the healer's gates and restart limit.
 Each Gateway has one owning reporter. Boost watches `ti-gateway.service` and
@@ -2415,7 +2416,8 @@ units: `ti-engine@trad-ira`, `ti-adapter@trad-ira`, `ti-gateway@trad-ira`,
 Boost's units. The pages every account can send (a Halted or Degraded state, a
 reconciliation, a refused or unacknowledged order, a lost heartbeat and the
 rest of "Alert class index", above) come for an IRA too, except those of the
-margin alarm, the sale back to 98% and Boost's stopped buys. Beside them and
+margin alarm, the sale back to 98%, Boost's stopped buys and an operator
+clearance refused or not read. Beside them and
 the withheld pick above, five things page you for an IRA, and one does not:
 
 - A **unit failed.** Each of the five units above hands its failure to the same
