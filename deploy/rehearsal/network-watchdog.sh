@@ -45,6 +45,10 @@ UNIT
   before=$(instances)
   pages=$(pushover_pages)
 
+  # The watchdog does nothing in its first minutes after a boot, and the
+  # container's uptime is the Docker VM's.
+  wait_past_boot_grace
+
   # Healthy: left alone, however often it is checked.
   for run in 1 2 3; do
     systemctl start "$unit" || fail "the watchdog failed on a healthy interface (run $run): $(journalctl -u "$unit" --no-pager -o cat | tail -n 5)"

@@ -183,21 +183,18 @@ type identity struct{ AccountID, Mode string }
 // identityOf returns the account and mode the run's configuration input
 // records. Every version of the target-weight configuration records both.
 func identityOf(name string, recovery journal.Recovery) (identity, *ChainError) {
-	for _, entry := range recovery.Entries {
-		env := entry.Envelope
-		if entry.Kind != journal.KindInput || env.Type != event.TargetWeightConfigurationEventType {
-			continue
-		}
-		var id struct {
-			AccountID string `json:"account_id"`
-			Mode      string `json:"mode"`
-		}
-		if err := json.Unmarshal(env.Payload, &id); err != nil || id.AccountID == "" || !event.ValidTradingMode(id.Mode) {
-			return identity{}, &ChainError{Run: name, Cause: CauseIdentity, Reason: "its configuration does not name its account and a mode of dry-run, paper or live"}
-		}
-		return identity{id.AccountID, id.Mode}, nil
+	env, ok := configurationInput(recovery.Entries)
+	if !ok {
+		return identity{}, &ChainError{Run: name, Cause: CauseIdentity, Reason: "it records no target-weight configuration, so its account and mode are unknown"}
 	}
-	return identity{}, &ChainError{Run: name, Cause: CauseIdentity, Reason: "it records no target-weight configuration, so its account and mode are unknown"}
+	var id struct {
+		AccountID string `json:"account_id"`
+		Mode      string `json:"mode"`
+	}
+	if err := json.Unmarshal(env.Payload, &id); err != nil || id.AccountID == "" || !event.ValidTradingMode(id.Mode) {
+		return identity{}, &ChainError{Run: name, Cause: CauseIdentity, Reason: "its configuration does not name its account and a mode of dry-run, paper or live"}
+	}
+	return identity{id.AccountID, id.Mode}, nil
 }
 
 // approvalOf returns the run's one committed approval, nil when it holds

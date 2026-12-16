@@ -739,9 +739,11 @@ class DeployTests(unittest.TestCase):
         provision = (repo / "deploy" / "provision.sh").read_text()
         body = provision[provision.index("step_twsapi() {"):]
         body = body[:body.index("\n}\n")]
-        runs = [l.strip() for l in body.splitlines()
-                if re.search(r'\bsh "[^"]*installer[^"]*" -q', l) and not l.strip().startswith("#")]
-        self.assertEqual(len(runs), 1, runs)
+        installer_run = r'\bsh "[^"]*installer[^"]*" -q'
+        # The shell never continues a comment, so comments go before continued lines are joined.
+        code = "\n".join(l for l in body.splitlines() if not l.strip().startswith("#"))
+        runs = [l.strip() for l in re.sub(r"\\\n\s*", "", code).splitlines() if re.search(installer_run, l)]
+        self.assertEqual(len(re.findall(installer_run, "\n".join(runs))), 1, runs)
         self.assertTrue(runs[0].startswith("(cd / && runuser -u "), "the vendor installer never runs as root: " + runs[0])
         self.assertRegex(body, r"\binstall -d .*-o root")
 

@@ -10,46 +10,57 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
+// configurationInput returns the log's first target-weight configuration
+// input, the one its run opened with (ADR 0027), and false when it holds
+// none. Each reader decodes only the fields it needs from it, so a reading
+// does not depend on the running build accepting the rest.
+func configurationInput(entries []journal.Entry) (event.Envelope, bool) {
+	for _, entry := range entries {
+		if entry.Kind == journal.KindInput && entry.Envelope.Type == event.TargetWeightConfigurationEventType {
+			return entry.Envelope, true
+		}
+	}
+	return event.Envelope{}, false
+}
+
+// readConfiguration decodes fields, a pointer to a struct of the fields
+// wanted, from the log's configuration input and returns that input's ID. It
+// refuses a log with none or one that does not decode into them as damaged
+// (cannotReadBack).
+func readConfiguration(entries []journal.Entry, logName string, fields any) (string, error) {
+	env, ok := configurationInput(entries)
+	if !ok {
+		return "", cannotReadBack(logName, errors.New("it holds no target-weight configuration input"))
+	}
+	if err := json.Unmarshal(env.Payload, fields); err != nil {
+		return "", cannotReadBack(logName, fmt.Errorf("decode its configuration input %s: %w", env.ID, err))
+	}
+	return env.ID, nil
+}
+
 // IsMomentumLog reports whether entries were recorded by a momentum run:
 // its configuration input names strategy_id "momentum" (ADR 0026, point 6).
 // A log with no target-weight configuration, a Boost or a Turtle one, is
 // not.
 func IsMomentumLog(entries []journal.Entry) bool {
-	for _, entry := range entries {
-		env := entry.Envelope
-		if entry.Kind != journal.KindInput || env.Type != event.TargetWeightConfigurationEventType {
-			continue
-		}
-		var kind struct {
-			StrategyID string `json:"strategy_id"`
-		}
-		return json.Unmarshal(env.Payload, &kind) == nil && kind.StrategyID == event.TargetWeightStrategyMomentum
-	}
-	return false
+	strategy, err := logStrategy(entries, "")
+	return err == nil && strategy == event.TargetWeightStrategyMomentum
 }
 
 // logAccount returns the account a log's configuration input names,
-// refusing a log with none or one whose account cannot be read back. Only
-// the account is read, so the reading does not depend on the running build
-// accepting the rest of the configuration.
+// refusing a log with none or one whose account cannot be read back.
 func logAccount(entries []journal.Entry, logName string) (string, error) {
-	for _, entry := range entries {
-		env := entry.Envelope
-		if entry.Kind != journal.KindInput || env.Type != event.TargetWeightConfigurationEventType {
-			continue
-		}
-		var cfg struct {
-			AccountID string `json:"account_id"`
-		}
-		if err := json.Unmarshal(env.Payload, &cfg); err != nil {
-			return "", cannotReadBack(logName, fmt.Errorf("decode its configuration input %s: %w", env.ID, err))
-		}
-		if cfg.AccountID == "" {
-			return "", cannotReadBack(logName, fmt.Errorf("its configuration input %s names no account", env.ID))
-		}
-		return cfg.AccountID, nil
+	var cfg struct {
+		AccountID string `json:"account_id"`
 	}
-	return "", cannotReadBack(logName, errors.New("it holds no target-weight configuration input"))
+	id, err := readConfiguration(entries, logName, &cfg)
+	if err != nil {
+		return "", err
+	}
+	if cfg.AccountID == "" {
+		return "", cannotReadBack(logName, fmt.Errorf("its configuration input %s names no account", id))
+	}
+	return cfg.AccountID, nil
 }
 
 // readRecord decodes a decision record recovery reads, refusing one at a
@@ -75,23 +86,17 @@ func readRecord[T interface{ ValidateSchema(uint32) error }](env event.Envelope,
 // names none, as damaged ("cannot be read back"), never as another
 // strategy's.
 func logStrategy(entries []journal.Entry, logName string) (string, error) {
-	for _, entry := range entries {
-		env := entry.Envelope
-		if entry.Kind != journal.KindInput || env.Type != event.TargetWeightConfigurationEventType {
-			continue
-		}
-		var kind struct {
-			StrategyID string `json:"strategy_id"`
-		}
-		if err := json.Unmarshal(env.Payload, &kind); err != nil {
-			return "", cannotReadBack(logName, fmt.Errorf("decode its configuration input %s: %w", env.ID, err))
-		}
-		if kind.StrategyID == "" {
-			return "", cannotReadBack(logName, fmt.Errorf("its configuration input %s names no strategy", env.ID))
-		}
-		return kind.StrategyID, nil
+	var kind struct {
+		StrategyID string `json:"strategy_id"`
 	}
-	return "", cannotReadBack(logName, errors.New("it holds no target-weight configuration input"))
+	id, err := readConfiguration(entries, logName, &kind)
+	if err != nil {
+		return "", err
+	}
+	if kind.StrategyID == "" {
+		return "", cannotReadBack(logName, fmt.Errorf("its configuration input %s names no strategy", id))
+	}
+	return kind.StrategyID, nil
 }
 
 // cannotReadBack is RebalanceAtEnd's refusal of a log it cannot read: fail

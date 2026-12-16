@@ -405,9 +405,11 @@ the parity scope while the owner had chosen D7-L. The owner's decision of
 2026-10-18 covers D7-F at increment 1 only: if it is ever built it enters
 with its own tests (ADR 0026, "Amendment (2026-10-18, owner decision): the
 remaining parity scope"). The 1% buffer and the per-order slack came after
-the buy scaling was compared, so buffered buy scaling falls under ADR 0026
-point 2's parity rerun ("This scaling is new, not in the backtest, and goes
-into the parity rerun"). Each has its own tests, named below, but no parity PASS covers the
+the buy scaling was compared. This chapter reads ADR 0026 point 2's sentence
+on scaling ("This scaling is new, not in the backtest, and goes into the
+parity rerun") as reaching buffered buy scaling too. The sentence predates the
+buffer, and the buffer amendment of 2026-10-31 names no parity run, so that
+is the chapter's reading, not ADR text. Each has its own tests, named below, but no parity PASS covers the
 buffer since it was added. The tests that
 exist are these.
 
@@ -436,8 +438,8 @@ No single test runs increment 1, the buffer and the slack together through
 the engine; each is tested on its own, and the whole engine path is
 exercised with fractional increments by `TestFractionalEngineMonth` in
 `cmd/engine`. The parity rerun of the path the IRA actually trades is
-planned (issue #892): it is the rerun ADR 0026 point 2 asks of buffered buy
-scaling. Its template and comparator are built; its runs are pending, and
+planned (issue #892): it is the rerun this chapter reads ADR 0026 point 2 as
+asking of buffered buy scaling. Its template and comparator are built; its runs are pending, and
 the IRA has traded on paper since 2026-11-30 without it.
 
 - **The template.** `momentum/ira_parity_log.py` gains four settings. Only
@@ -634,7 +636,7 @@ status.
 | A check that compared nothing shows FAIL with "nothing was compared" | It proves nothing, so it fails. | Check the plan and the export actually cover what you meant to compare. |
 | `parity limits` prints FAIL with refused orders | The report names each order and the gate's reason. Nothing else happens: no configuration is changed and nothing is sent. | ADR 0026 point 3 calls a limit that refuses a backtested order a configuration error. Take the first refusal of a month first: the `engine-degraded` ones follow from it. Do not change a limit to make it pass; that is your decision, recorded in the ADR. |
 | `parity limits` prints FAIL with orders not evaluated | Each is named with the input the export lacks, or the setting its month was planned under that is not the configuration's. It is never counted as passing. | Check a run planned as the configuration trades, or export the missing input from QuantConnect. An order with no plan that is not one of the two kinds named outside the check needs its cause found first. |
-| A later re-run fails after the PASS | The tool prints FAIL and exits 1. Nothing else happens: no alert, no stop to trading, no automatic run. | Nothing in the plan (`docs/live-trading/plan.md`, section 6), ADR 0026 or the deploy files says who re-runs the comparison after a rule change, or when. They name it as a gate before dry-run, and the research note re-ran it by hand after each rule change so far. Whether to re-run it after every change to the rules, and who must, is your decision. If it fails, treat it as the row above says and do not start a dry run or paper run on code that fails it. |
+| A later re-run fails after the PASS | The tool prints FAIL and exits 1. Nothing else happens: no alert, no stop to trading, no automatic run. | ADR 0026 point 2 asks for a rerun of the buy scaling (this chapter reads it as covering the buffer, which came later), but nothing in the plan (`docs/live-trading/plan.md`, section 6), ADR 0026 or the deploy files says who re-runs the comparison after a later rule change, or when. They name it as a gate before dry-run, and the research note re-ran it by hand after each rule change so far. Whether to re-run it after every change to the rules, and who must, is your decision. If it fails, treat it as the row above says and do not start a dry run or paper run on code that fails it. |
 
 ## Tests that back it
 

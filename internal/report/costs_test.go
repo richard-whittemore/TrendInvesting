@@ -696,6 +696,39 @@ func TestACostRestatedToZeroReversesTheEarlierAmount(t *testing.T) {
 	}
 }
 
+// TestARestatementNotStatingItsAmountOnceRefusesTheLedger: a missing amount,
+// or a second one, would reverse or change a real cost unsaid, so the ledger
+// is refused whole, as for any damaged line
+// (docs/manual/reconciliation.md, "The costs ledger").
+func TestARestatementNotStatingItsAmountOnceRefusesTheLedger(t *testing.T) {
+	good := string(costLedgerOf(t, cost{"c1", event.CostFee, at(3), -10}))
+	stamp := at(3).UTC().Format(time.RFC3339)
+	restated := func(amount string) string {
+		return `{"id":"ibkr-flex:c1:restated:1","type":"account.cost","schema_version":1,"event_time":"` + stamp +
+			`","source":"ibkr-flex","payload":{"kind":"fee",` + amount + `"currency":"USD","as_of":"` + stamp +
+			`","transaction_id":"c1"},"note":"restated: was fee -10.0 USD on x, now another"}` + "\n"
+	}
+	if got := report.ParseCostLedger([]byte(good + restated(`"amount":-11.0,`))); !got.Read || got.Restated != 1 {
+		t.Fatalf("the restatement as the reader writes it: %+v", got)
+	}
+	for name, amount := range map[string]string{
+		"no amount":                  ``,
+		"a null amount":              `"amount":null,`,
+		"the amount twice":           `"amount":-11.0,"amount":0.0,`,
+		"the amount in two cases":    `"amount":-11.0,"Amount":0.0,`,
+		"the amount in another case": `"Amount":-11.0,`,
+	} {
+		got := report.ParseCostLedger([]byte(good + restated(amount)))
+		if got.Read || got.Unreadable != "costs ledger line 2 is not a cost as the Flex reader writes it" || len(got.Postings) != 0 {
+			t.Errorf("%s: ledger %+v, want it refused at line 2", name, got)
+		}
+	}
+	twice := strings.Replace(good, `"source":`, `"source":"ibkr-flex","source":`, 1)
+	if got := report.ParseCostLedger([]byte(twice)); got.Read || got.Unreadable == "" {
+		t.Errorf("a record's field stated twice is read: %+v", got)
+	}
+}
+
 func TestTheCostsStatusRestatedCountIsCarriedToTheNote(t *testing.T) {
 	stamp := at(3).UTC().Format(time.RFC3339)
 	files := map[string][]byte{

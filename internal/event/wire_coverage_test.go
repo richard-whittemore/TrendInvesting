@@ -68,6 +68,10 @@ const (
 	operatorFixtures  = "internal/operator/testdata/"
 	operatorInboxTest = "cmd/engine/operator_wire_test.go:TestTheEngineReadsTheOperatorToolsInboxFixtures"
 
+	// The engine's wire fixtures, as the reporter reads them.
+	engineWire     = "internal/targetweight/testdata/wire/"
+	engineWireTest = "internal/report/wire_fixtures_test.go:TestTheReporterReadsTheEnginesWireFixtures"
+
 	// turtleOnly holds for a type only the Turtle reducer (internal/strategy)
 	// or a backtest of it makes: cmd/engine's registry of live strategies
 	// does not hold it.
@@ -120,6 +124,15 @@ var wireCoverage = map[string]wireEntry{
 	"operator.rebalance.cleared":  {fixture: operatorFixtures + "rebalance-cleared.json", test: operatorInboxTest, payload: func() any { return new(event.RebalanceClearedPayload) }},
 	"operator.alert.acknowledged": {fixture: operatorFixtures + "alert-acknowledged.json", test: operatorInboxTest, payload: func() any { return new(event.AlertAcknowledgedPayload) }},
 	"operator.run.approved":       {fixture: "cmd/operator/testdata/run-approved.json", test: "cmd/engine/operator_wire_test.go:TestTheEngineReadsTheOperatorToolsRunApprovalFixture", payload: func() any { return new(event.OperatorRunApprovedPayload) }, version: event.OperatorRunApprovedSchemaVersion},
+	// The engine to the reporter, which reads its log: the engine's tests
+	// write exactly these files (internal/targetweight/wire_fixtures_test.go).
+	// Not yet held to them: the restart check and journal-query's decoders
+	// (risk.sale.withheld, risk.reconciliation.result). The IBKR adapter's
+	// book basis is held to the result's fixtures and a matched one beside
+	// it (adapter/ibkr/tests/test_reconciliation_result_fixture.py).
+	"risk.margin.alarm":          {fixture: engineWire + "margin-alarm.json", test: engineWireTest, payload: func() any { return new(event.MarginAlarmPayload) }},
+	"risk.sale.withheld":         {fixture: engineWire + "sale-withheld.json", test: engineWireTest, payload: func() any { return new(event.SaleWithheldPayload) }},
+	"risk.reconciliation.result": {fixture: engineWire + "reconciliation-result.json", test: engineWireTest, payload: func() any { return new(event.ReconciliationResultPayload) }},
 	// Known gaps: sent between live programs, with no fixture that both
 	// sides are held to.
 	"strategy.targets.decided":       {knownGap: "the engine logs it; the reporter, the operator tool's restart check and the IBKR adapter's probe read it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and no reader's test decodes it"},
@@ -128,9 +141,6 @@ var wireCoverage = map[string]wireEntry{
 	"strategy.run.approval-accepted": {knownGap: "the engine logs it; the operator tool's restart check reads it"},
 	"strategy.order.skipped":         {knownGap: "the engine logs it; the reporter reads it"},
 	"risk.order.refused":             {knownGap: "the engine logs it; the reporter and the IBKR adapter's probe read it"},
-	"risk.sale.withheld":             {knownGap: "the engine logs it; the reporter reads it"},
-	"risk.margin.alarm":              {knownGap: "the engine logs it; the reporter reads it"},
-	"risk.reconciliation.result":     {knownGap: "the engine logs it; the reporter and the IBKR adapter (book_basis.py) read it"},
 	// No live program sends these to another.
 	"market.corporate-action":                 {noBoundary: "no live program writes one: the Flex reader keeps dividends in a file of its own (ADR 0019)"},
 	"market.instrument-classification":        {noBoundary: "no program writes one: only the retired Turtle reducer reads it (ADR 0009, ADR 0029)"},
@@ -164,7 +174,7 @@ var wireCoverage = map[string]wireEntry{
 
 // wireGaps is how many known gaps wireCoverage holds. Only ever lower it: a
 // new type that crosses a boundary comes with its fixture.
-const wireGaps = 9
+const wireGaps = 6
 
 // TestEveryEventTypeHasAWireFixtureOrAStatedReason holds wireCoverage to the
 // source: the event types internal/event declares, the fixtures that prove

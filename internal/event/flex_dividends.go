@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -42,13 +41,9 @@ var flexEscape = regexp.MustCompile(`\\(?:u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-
 // _stamp).
 const flexStampLayout = "2006-01-02T15:04:05Z"
 
-// The fields of a record and of its payload, spelled as the reader writes
-// them (adapter/ibkr/flex.py RECORD_FIELDS, OPTIONAL_RECORD_FIELDS and
-// DIVIDEND_PAYLOAD_FIELDS).
-var (
-	flexDividendLineFields    = []string{"id", "type", "schema_version", "event_time", "source", "payload", "note"}
-	flexDividendPayloadFields = []string{"kind", "posting", "symbol", "effective_at", "cash_amount", "currency", "transaction_id"}
-)
+// flexDividendPayloadFields are the fields of a record's payload, spelled as
+// the reader writes them (adapter/ibkr/flex.py DIVIDEND_PAYLOAD_FIELDS).
+var flexDividendPayloadFields = []string{"kind", "posting", "symbol", "effective_at", "cash_amount", "currency", "transaction_id"}
 
 // FlexDividendRow is one IBKR dividend or withholding-tax row as IBKR
 // states it (ADR 0019, amended 2026-12-12). Symbol is the ticker IBKR names,
@@ -159,7 +154,7 @@ func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
 		}
 	}
 	var l flexDividendLine
-	stated, err := decodeFlexDividendObject(line, flexDividendLineFields, &l)
+	stated, err := decodeFlexObject(line, flexRecordFields, &l)
 	if err != nil {
 		return FlexDividendRecord{}, err
 	}
@@ -167,7 +162,7 @@ func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
 		return FlexDividendRecord{}, fmt.Errorf("it is %s version %d from %q, not %s version %d from %s", l.Type, l.SchemaVersion, l.Source, flexDividendEventType, flexDividendSchemaVersion, FlexSource)
 	}
 	var p flexDividendLineRow
-	if _, err := decodeFlexDividendObject(l.Payload, flexDividendPayloadFields, &p); err != nil {
+	if _, err := decodeFlexObject(l.Payload, flexDividendPayloadFields, &p); err != nil {
 		return FlexDividendRecord{}, fmt.Errorf("its payload: %w", err)
 	}
 	base, restatement, ok := FlexCostID(l.ID)
@@ -191,42 +186,6 @@ func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
 		Kind: p.Kind, Posting: p.Posting, Symbol: p.Symbol, EffectiveAt: effectiveAt,
 		CashAmount: *p.CashAmount, Currency: p.Currency, TransactionID: p.TransactionID,
 	}}, nil
-}
-
-// decodeFlexDividendObject decodes raw, one JSON object, into v
-// (DecodeStrict) and returns the fields it states. encoding/json matches a
-// name in any case and keeps the last of two, so one spelled other than in
-// fields, or stated twice, is refused here. The names are read first and stop
-// at the object's end; DecodeStrict then refuses an object cut short,
-// anything after it, and a value of the wrong type.
-func decodeFlexDividendObject(raw []byte, fields []string, v any) (map[string]bool, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
-		return nil, errors.New("it is not a JSON object")
-	}
-	stated := make(map[string]bool, len(fields))
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return nil, err
-		}
-		name, _ := token.(string)
-		if !slices.Contains(fields, name) {
-			return nil, fmt.Errorf("field %q is not one the reader writes", name)
-		}
-		if stated[name] {
-			return nil, fmt.Errorf("field %q is stated twice", name)
-		}
-		stated[name] = true
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return nil, err
-		}
-	}
-	if err := DecodeStrict(raw, v); err != nil {
-		return nil, err
-	}
-	return stated, nil
 }
 
 // parseFlexStamp reads a time in exactly the form the reader writes

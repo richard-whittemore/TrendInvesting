@@ -534,13 +534,17 @@ step_twsapi() {
     # directory it owns, as step_gateway runs the Gateway's installer as its
     # service user; only the Python client it unpacks is then installed, as
     # root, under $tree. -q: unattended; -dir: where to put the tree. The
-    # install4j installer writes under HOME, so it gets a scratch one.
+    # install4j installer writes under its home, so it gets a scratch one,
+    # named to its shell as HOME and to its Java as user.home, which otherwise
+    # is nobody's passwd home, /nonexistent. -J is install4j's documented
+    # option for an installer; the variable is the one its launchers read.
     local scratch
     scratch=$(mktemp -d)
     chmod 0755 "$scratch"
     install -d -o nobody -g nogroup -m 0700 "$scratch/home" "$scratch/tree"
     install -m 0644 "$installer" "$scratch/installer.sh"
-    (cd / && runuser -u nobody -- env HOME="$scratch/home" sh "$scratch/installer.sh" -q -dir "$scratch/tree" >/dev/null)
+    (cd / && runuser -u nobody -- env HOME="$scratch/home" INSTALL4J_ADD_VM_PARAMS="-Duser.home=$scratch/home" \
+      sh "$scratch/installer.sh" -q -dir "$scratch/tree" "-J-Duser.home=$scratch/home" >/dev/null)
     local unpacked
     unpacked=$(find "$scratch/tree" -type d -name pythonclient -path '*/source/*' | head -n 2)
     if test "$(printf '%s\n' "$unpacked" | grep -c .)" != 1; then

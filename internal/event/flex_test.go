@@ -281,7 +281,6 @@ func TestACostThatStatesNoAmountRefusesTheCostsLedger(t *testing.T) {
 	for _, tc := range []struct{ name, raw, line string }{
 		{"a restatement with no amount", costLine + "\n" + strings.Replace(restated, `"amount": 10.0, `, ``, 1) + "\n", "line 2"},
 		{"a restatement of amount null", costLine + "\n" + strings.Replace(restated, `"amount": 10.0`, `"amount": null`, 1) + "\n", "line 2"},
-		{"a restatement whose amount is under another name", costLine + "\n" + strings.Replace(restated, `"amount": 10.0`, `"Amount": 10.0`, 1) + "\n", "line 2"},
 		{"a new cost with no amount", strings.Replace(costLine, `"amount": 12.34, `, ``, 1) + "\n", "line 1"},
 		{"a new cost of amount null", strings.Replace(costLine, `"amount": 12.34`, `"amount": null`, 1) + "\n", "line 1"},
 	} {
@@ -302,6 +301,61 @@ func TestACostThatStatesNoAmountRefusesTheCostsLedger(t *testing.T) {
 		if err != nil || len(records) != 2 || records[1].Restatement != 1 || records[1].Payload.Amount != 0 {
 			t.Errorf("a restatement to a stated %s = %+v, %v; want a reversal", zero, records, err)
 		}
+	}
+}
+
+// TestACostsFieldNotSpelledAsTheReaderWritesItRefusesTheCostsLedger holds
+// each field of a costs line to one statement under its own name: a JSON
+// decoder keeps the last of two and matches a name in any case, so a second
+// amount would replace the first unsaid (ADR 0019, "Explained means").
+func TestACostsFieldNotSpelledAsTheReaderWritesItRefusesTheCostsLedger(t *testing.T) {
+	t.Parallel()
+
+	const twice, unknown = "is stated twice", "is not one the reader writes"
+	for _, tc := range []struct{ name, from, to, want string }{
+		{"the amount twice", `"amount": 10.0`, `"amount": 10.0, "amount": 0.0`, `"amount" ` + twice},
+		{"the amount twice alike", `"amount": 10.0`, `"amount": 10.0, "amount": 10.0`, `"amount" ` + twice},
+		{"the amount again in another case", `"amount": 10.0`, `"amount": 10.0, "Amount": 0.0`, `"Amount" ` + unknown},
+		{"the amount first in another case", `"amount": 10.0`, `"Amount": 0.0, "amount": 10.0`, `"Amount" ` + unknown},
+		{"the amount in another case alone", `"amount": 10.0`, `"Amount": 10.0`, `"Amount" ` + unknown},
+		{"the kind twice", `"kind": "interest-received"`, `"kind": "fee", "kind": "interest-received"`, `"kind" ` + twice},
+		{"the payload twice", `"payload": {`, `"payload": {}, "payload": {`, `"payload" ` + twice},
+		{"the note twice", `"note": `, `"note": "restated: was x", "note": `, `"note" ` + twice},
+		{"the record's ID in another case", `"id": `, `"ID": `, `"ID" ` + unknown},
+		{"the payload in another case", `"payload": `, `"Payload": `, `"Payload" ` + unknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			line := restatedLine("1", "10.0")
+			damaged := strings.Replace(line, tc.from, tc.to, 1)
+			if damaged == line {
+				t.Fatalf("the line does not hold %s", tc.from)
+			}
+			records, err := event.DecodeFlexCosts([]byte(costLine + "\n" + damaged + "\n"))
+			if err == nil || !strings.Contains(err.Error(), "line 2") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("DecodeFlexCosts = %+v, %v; want an error naming line 2 and that field %s", records, err, tc.want)
+			}
+			if records != nil {
+				t.Errorf("a refused costs ledger gave %d records, want none", len(records))
+			}
+		})
+	}
+}
+
+// TestAFirstCostRecordThatStatesANoteRefusesTheCostsLedger holds the note to
+// a restatement, even one that says nothing: the reader writes the field on
+// no other record (docs/manual/reconciliation.md, "The costs ledger").
+func TestAFirstCostRecordThatStatesANoteRefusesTheCostsLedger(t *testing.T) {
+	t.Parallel()
+
+	for _, note := range []string{`null`, `""`, `"restated: was x"`} {
+		t.Run(note, func(t *testing.T) {
+			t.Parallel()
+			records, err := event.DecodeFlexCosts([]byte(strings.Replace(costLine, `{`, `{"note": `+note+`, `, 1) + "\n"))
+			if err == nil || !strings.Contains(err.Error(), "line 1") || !strings.Contains(err.Error(), "note") {
+				t.Fatalf("DecodeFlexCosts = %+v, %v; want an error naming line 1 and its note", records, err)
+			}
+		})
 	}
 }
 
