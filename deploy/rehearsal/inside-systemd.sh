@@ -523,6 +523,9 @@ test "$(tail -n 1 "$reports/hook-instances")" = "ti-data@${ira}.service $ira_run
 test "$(systemctl show -p Result --value "$ira_data_hook")" = success || fail "$ira_data_hook did not succeed"
 test "$(pushover_pages)" = "$((data_pushover + 1))" || fail "the failed IRA data job did not page Pushover once"
 check_ira_data_page "$ira" "$(last_page)"
+# Pushover's page carries the title, which names this account's unit, so an
+# earlier account's page cannot satisfy it.
+decoded_bodies | grep -q "ti-data@${ira}.service failed" || fail "no Pushover title names ti-data@${ira}.service"
 systemctl reset-failed ti-data@${ira}.service
 rm -f "$reports/unit-failures.json"
 systemctl daemon-reload
