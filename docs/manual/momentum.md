@@ -162,7 +162,17 @@ section 5; ADR 0026, point 2):
    amendment of 2026-11-29). D7-L rounds
    to whole shares. A trade that rounds to nothing is recorded as
    `strategy.order.skipped` with its reason, never dropped silently.
-6. No sell is larger than the holding minus every sell already working.
+6. No sell is larger than the holding minus every sell already working. The
+   planner and the gate's book take the same count, the gate's: the engine's
+   own sells, any sell you placed by hand that IBKR's snapshot lists, and a
+   sell you cleared that no IBKR report has ended. A sell with nothing left
+   to sell is skipped as `held-by-working-sells`
+   ([minimum lot](momentum-minimum-lot.md)). Skipped or cut, it pages you
+   (`sell of <instrument> held back`; [alerts](alerts-and-dashboard.md),
+   "What pages for an IRA"), and the rest of the plan goes on, the buys
+   within the cash available. A sell you cleared stays counted until a fresh
+   run: neither the clearance nor a later IBKR report releases it (ADR 0026,
+   point 2.5, clarified 2026-12-15).
 7. **Sells first.** The sells are sent at the decision. The **buys** are
    planned only once every sell has finished (filled, cancelled or refused),
    or at once if there were no sells, because an IRA never borrows: the buys
@@ -628,7 +638,13 @@ The same steps are rehearsed in a container by `deploy/rehearse.sh`, and in
   `TestBuysAreBudgetedFromNoMoreCashThanALaterSnapshotExplains`,
   `TestAWithheldRebalancePlansNothing`,
   `TestAMissedDecisionSessionIsWithheldAtTheNextClose`,
-  `TestMomentumFailsClosed`, `TestMomentumJournalIsByteIdenticalAndReplays`.
+  `TestMomentumFailsClosed`, `TestMomentumJournalIsByteIdenticalAndReplays`,
+  `TestAnIRAPlanBesideAWorkingSellSellsOnlyTheRest`,
+  `TestTheIRAGateBookNetsWorkingSells`,
+  `TestAnIRAPlanNetsASellTheRunDidNotRelease`,
+  `TestAHandSellIBKRNoLongerListsIsNotNetted`,
+  `TestAClearedSellNoReportEndedIsStillNetted` (with the account's state, the
+  month's buys and the page).
 - The planner, in `internal/orderplan`:
   `TestIRABandAtExactlyAQuarterOfTheTargetDoesNotTrade`,
   `TestIRAEntriesExitsAndSellsFirstInInstrumentOrder`,

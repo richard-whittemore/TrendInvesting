@@ -291,6 +291,11 @@ is never sent, and the next decision time decides afresh. `journal-query
 refusals` and `journal-query orders` show which orders are open; the
 [missed-rebalance runbook](../runbooks/missed-rebalance.md) has the steps.
 
+A cleared IRA **sell** that IBKR never reported ended still counts as being
+sold until a fresh run (ADR 0026, point 2.5), so a later month's exit of that
+holding is held back, and pages you. Start a fresh run once IBKR shows no open
+order, before the next month-end if you can.
+
 For an IRA, clear only after IBKR shows the order finished. A later IBKR
 report on a cleared IRA order is refused, which stops the engine until you
 reconcile. The reporter reads the clearance the same way, so that report

@@ -60,7 +60,7 @@ are what this build runs):
 
 | What | Version |
 | --- | --- |
-| Target-weight rules (Boost and momentum), `RulesVersion` | 1.36.0 (Boost's margin alarm reads intraday margin readings; Momentum's decisions are unchanged) |
+| Target-weight rules (Boost and momentum), `RulesVersion` | 1.37.0 (an IRA's sell is cut or skipped for shares already being sold, a sell placed by hand or cleared included, and pages; Boost's decisions are unchanged) |
 | Margin reading (`account.margin.reading`) the engine reads; no adapter sends it yet | 1 |
 | IBKR broker snapshot (`account.broker.snapshot`) and mark (`market.mark.recorded`) the adapter writes | 2 (an IRA's marks: 3, with their IBKR contract) |
 | Account snapshot (`account.snapshot`) the adapter writes | 3 for Boost; 4 for an IRA (with settled and total cash) |
