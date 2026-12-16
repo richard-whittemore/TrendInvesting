@@ -77,8 +77,9 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    `journal-query fills` show the same.
 2. **If the sale was withheld or refused** (`sale-withheld` or `refused`
    in `journal-query refusals`):
-   - `broker-values-unreadable` or `unknown-working-sell`: the program will
-     not try again for this alarm, and the urgent "sale withheld, sell by
+   - `broker-values-unreadable`, or `unknown-working-sell` (only while the
+     account is Halted, Degraded on SPY or under the kill switch): the program will
+     not try again, and the urgent "sale withheld, sell by
      hand" alert says so. **Act by hand at IBKR now**: sell back to 98% of
      net liquidation, following the manual's "Selling by hand safely" (stop
      the adapter, then the engine, cancel and confirm nothing is working in
