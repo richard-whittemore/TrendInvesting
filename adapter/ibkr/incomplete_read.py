@@ -70,9 +70,9 @@ is recorded (owed_cut_off), read again after the next reconcile with no
 back-off, and ends when that reconciliation is recorded for the engine. It
 names the deliveries waiting only from the second such cut-off in a row, so
 one that recovers does not page at once; the 60 minutes still run from the
-first (a departure from clarification 3: ADR 0025, clarification of
-2026-12-15, proposed). Only a recorded reconciliation or the episode's end
-breaks the row: a read that left positions or cash unread has already named
+first (a departure from the 2026-12-14 amendment's "at once" and its
+clarification 3: ADR 0025, clarification of 2026-12-15, proposed).
+Only a recorded reconciliation or the episode's end breaks the row: a read that left positions or cash unread has already named
 its deliveries, and a cut-off after it keeps naming them. After a restart the
 record decides: one that shows such a cut-off or read, or that cannot be
 read, counts as the first of the row, so the next cut-off names them (fail
@@ -215,8 +215,9 @@ class IncompleteReadWait:
         # and each reconciliation owed that was cut off.
         self._uncounted = 0
         # Whether the last start-up or reconnect read was left unfinished,
-        # with no reconcile recorded since; None until this process knows,
-        # when the record says (_follows_unfinished_read).
+        # with the reconciliation owed not recorded since (a good reconcile
+        # that still owes one does not count); None until this process
+        # knows: till then the record says (_follows_unfinished_read).
         self._unfinished = None
         # Whether the wall clock was found to have stepped back in this
         # episode: kept apart from the record, which may not say it yet when
@@ -274,12 +275,13 @@ class IncompleteReadWait:
         self._uncounted += 1
 
     def _follows_unfinished_read(self):
-        """Whether the last start-up or reconnect read was left unfinished too, with no reconcile recorded since.
+        """Whether the last start-up or reconnect read was left unfinished too, the reconciliation owed
+        not recorded since; a good reconcile that still owes one does not count.
 
         After a restart the record says. One a reading after the close began
-        shows such a read only by what joined it (_SINCE), which a reconcile
-        recorded before the restart leaves there; that, and a record that
-        cannot be read, count as yes (fail toward a page).
+        shows such a read only by what joined it (_SINCE), which a
+        reconciliation recorded before the restart leaves there; that, and a
+        record that cannot be read, count as yes (fail toward a page).
         """
         if self._unfinished is None:
             try:

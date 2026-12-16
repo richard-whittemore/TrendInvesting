@@ -332,6 +332,22 @@ class EpisodeRecordTests(unittest.TestCase):
                 self.assertEqual(self.named(), self.BEHIND)
                 wait.complete()
 
+    def test_a_read_left_unread_after_a_good_reconciliation_keeps_the_delivery_named_at_the_next_cut_off(self):
+        # In one process, so what it remembers decides and not the record.
+        for due in ("", "an order is working at IBKR"):
+            with self.subTest(due=due):
+                wait = self.wait()
+                wait.cut_off("at C was cut off")
+                wait.reconciled()
+                if due:
+                    wait.record("cash unread", self.BEHIND, due)
+                else:
+                    wait.incomplete("cash unread", self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait.complete()
+
     def test_a_reading_after_the_close_cut_off_names_no_delivery_however_often(self):
         wait = self.wait()
         for _ in range(3):
