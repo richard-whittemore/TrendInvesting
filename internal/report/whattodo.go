@@ -117,6 +117,8 @@ var whatToDo = []whatToDoEntry{
 		describes: map[string]allowance{
 			"urgent": {"it tells of the program's own sale, which the page cannot say went, waits or is left to the owner, before the guard that any sale by hand waits for", []string{"the automatic sale may go at once", "the sale's own alerts"}},
 		}}},
+	{"%s: broker snapshot could not read %s",
+		"Read the values the title names in IBKR's own app, then check IB Gateway and the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA).", nil, nil},
 	{"%s: sale back to 98%% sent (%s)",
 		"Check IBKR for the order whose order reference is the client order ID in the alert.", nil, nil},
 	{"%s: sale back to 98%% released, not sent (%s)",
@@ -152,7 +154,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: %s still failing",
 		"Act on the first page's manual row; for the reporter, the row of its error (journalctl -u ti-reporter@boost), such as starting the engine once or fixing a channel.", nil, nil},
 	{"%s: waiting for a complete IBKR reading since %s",
-		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the adapter reads again on its own every 30 minutes and sends nothing until a reading is complete.", nil, nil},
+		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the adapter reads again on its own and sends nothing that waits for it until a reading is complete.", nil, nil},
 	{"%s: delivery %s waits for a complete IBKR reading",
 		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the delivery goes to the engine on its own once a reading is complete.", nil, nil},
 	{"%s: %d deliveries wait for a complete IBKR reading",

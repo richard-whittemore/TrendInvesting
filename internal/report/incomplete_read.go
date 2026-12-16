@@ -83,7 +83,7 @@ func IncompleteReadAlerts(instance string, raw []byte, now time.Time) ([]Alert, 
 	if e.StartKnown {
 		since = e.Started
 	}
-	detail := fmt.Sprintf("Latest read %s, %s reads in this episode: %s. The adapter keeps its link; nothing is sent to the engine or IBKR until a read is complete and matched, and reads again every 30 minutes (ADR 0025, amended 2026-12-14).", e.LastRead, e.Attempts, e.Reason)
+	detail := fmt.Sprintf("Latest read %s, %s reads in this episode: %s. %s", e.LastRead, e.Attempts, e.Reason, adapterMeanwhile(e.Reason))
 	if e.OrderDue != "" {
 		detail += " An order is due (" + e.OrderDue + "), so after three reads in a row the adapter stops for a person."
 	}
@@ -109,6 +109,31 @@ func IncompleteReadAlerts(instance string, raw []byte, now time.Time) ([]Alert, 
 		Title: incompleteReadDeliveryTitle(instance, deliveries),
 		Body:  "Waiting behind a reading incomplete since " + since + ": " + strings.Join(named, ", ") + ". Each goes to the engine once a read is complete and matched. " + detail})
 	return out, nil
+}
+
+// How the adapter begins the reason of an episode of cut-off readings, and
+// what joins an incomplete start or reconnect read to one
+// (adapter/ibkr/incomplete_read.py, AFTER_CLOSE, OWED_CUT_OFF and _SINCE).
+const (
+	reasonAfterClose = "the reading after the close "
+	reasonOwedCutOff = "the reconciliation owed after the start or reconnect was cut off: "
+	reasonSince      = "; since then, at a start or reconnect: "
+)
+
+// adapterMeanwhile says what the adapter does while an episode with this
+// reason lasts. After an incomplete start or reconnect read it keeps its link
+// and reads again after a back-off (ADR 0025, amended 2026-12-14); after a
+// reading that IBKR cut off it makes the link again and reads at once (ADR
+// 0025, clarification of 2026-12-15). One episode can hold both.
+func adapterMeanwhile(reason string) string {
+	if !strings.HasPrefix(reason, reasonAfterClose) && !strings.HasPrefix(reason, reasonOwedCutOff) {
+		return "The adapter keeps its link; nothing is sent to the engine or IBKR until a read is complete and matched, and reads again every 30 minutes (ADR 0025, amended 2026-12-14)."
+	}
+	text := "When IBKR cuts such a reading off, the adapter makes its link again and takes the reading again at once, unless the reason above says no reading is taken now; what waits for the reading is not delivered until IBKR finishes it (ADR 0025, clarification of 2026-12-15)."
+	if strings.Contains(reason, reasonSince) {
+		text += " A start or reconnect read left incomplete is taken again after 1, 5 and 15 minutes, then every 30 minutes."
+	}
+	return text
 }
 
 // cardTime is how the dashboard's card gives a time, in UTC.
