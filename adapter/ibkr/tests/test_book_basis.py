@@ -79,6 +79,43 @@ class BookBasisTests(unittest.TestCase):
                     daily, unexplained = previous_close(fresh, cache)
                     self.assertEqual((daily.cashless, unexplained.cashless), (cashless, False), read)
 
+    def cash_result(self, engine, ident, classification, compared):
+        """A reconciliation of IBKR's cash, 90.00, and the engine's result on it."""
+        engine.decisions[ident] = [{"type": "risk.reconciliation.result", "payload": {
+            "classification": classification, "cash_compared": compared, "input_id": ident}}]
+        commit(engine, ident, kind="account.reconciliation", payload={
+            "as_of": "2027-01-13T21:00:00Z", "total_cash": 90.0, "unreadable": []})
+
+    def book_at(self, engine, ident, version):
+        commit(engine, ident + ":account.snapshot", kind="account.snapshot", version=version, payload={
+            "as_of": "2027-01-13T21:00:00Z", "positions": []})
+
+    def test_cash_is_verified_only_by_a_book_or_result_newer_than_the_last_cashless_snapshot(self):
+        # The engine's log keeps a snapshot it refused, such as a version 4
+        # one in a version 3 run, with no mark of the refusal, so the latest
+        # snapshot's version alone never says the cash was compared.
+        for name, steps, cashless in (
+                ("refused", [3, 4], True),
+                ("not-compared", [3, ("matched", False), 4], True),
+                ("unexplained", [3, ("unexplained", True), 4], True),
+                ("explained", [3, ("explained", True), 4], False),
+                ("cashless-after", [4, ("matched", True), 3, 4], True),
+                ("always-cash", [4, 4], False)):
+            for book in (({}, 100.0), None):
+                with self.subTest(name=name, book=book):
+                    first, fresh, cache = (str(self.root / "{}-{}{}".format(name, book is None, end))
+                                           for end in (".log", "-2.log", ".basis"))
+                    engine = LoggedEngine(first, approval=run_approval(ACCOUNT, starting_book=book) if book else None)
+                    for n, step in enumerate(steps):
+                        if isinstance(step, int):
+                            self.book_at(engine, "b{}".format(n), step)
+                        else:
+                            self.cash_result(engine, "r{}".format(n), *step)
+                    LoggedEngine(fresh, approval=run_approval(ACCOUNT, previous_log=Path(first).name,
+                                                              previous_log_final_hash=final_hash(first)))
+                    for read in ("walked", "kept"):
+                        self.assertEqual(previous_close(fresh, cache)[0].cashless, cashless, read)
+
     def test_the_runs_own_snapshot_is_its_book(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         snapshot(engine, "b1", {"SPY": 2}, 90.0)

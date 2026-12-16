@@ -340,7 +340,7 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 				continue // equity and cash only: no positions to show
 			}
 			p, cash, err := readSnapshot(e, strategy)
-			if err != nil || !s.snapshotFollows(p.AccountPositionsSnapshotPayload) {
+			if err != nil || !s.snapshotFollows(p.AccountPositionsSnapshotPayload, cash) {
 				if err != nil && accountPointDate(e) < date {
 					unknown[accountPointDate(e)] = true
 				}
@@ -486,31 +486,35 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 
 // pairEarlier adds to netBy and closes the net liquidation and benchmark
 // closes the earlier runs recorded before end, by the rules the current run
-// reads its own by: a snapshot names this account and is later than the last
-// taken. Unreadable snapshots or decisions leave their account point unknown
+// reads its own by: a snapshot names this account, is later than the last
+// taken and states cash as its own run's first did (a run begins at its
+// configuration). Unreadable snapshots or decisions leave their account point unknown
 // (ADR 0015; manual, "Reading the figures"). The current run's records then replace a date both hold. Close timestamps
 // and withheld decisions are kept too, for the same pairing as this run's
 // (ADR 0026 point 1; Boost lessons L11).
 func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, benchmark string, netBy map[string]float64, closeNet map[time.Time]float64, closes map[string]benchBar, withheld map[time.Time]bool, unknown map[string]bool) {
 	var last time.Time
 	taken := false
+	runTaken, runCash := false, false
 	for _, e := range earlier {
 		if !e.EventTime.Before(end) {
 			continue
 		}
 		switch e.Type {
+		case event.TargetWeightConfigurationEventType:
+			runTaken = false
 		case event.AccountSnapshotEventType:
 			if e.SchemaVersion == event.AccountSnapshotSchemaVersion {
 				continue
 			}
-			p, _, err := readSnapshot(e, strategy)
-			if err != nil || p.AccountID != account || (taken && !p.AsOf.After(last)) {
+			p, cash, err := readSnapshot(e, strategy)
+			if err != nil || p.AccountID != account || (taken && !p.AsOf.After(last)) || (runTaken && cash != runCash) {
 				if err != nil {
 					unknown[accountPointDate(e)] = true
 				}
 				continue
 			}
-			taken, last = true, p.AsOf
+			taken, last, runTaken, runCash = true, p.AsOf, true, cash
 			netBy[dateOf(p.AsOf)] = p.NetLiquidation
 			closeNet[p.AsOf.UTC()] = p.NetLiquidation
 		case event.TargetsDecidedEventType:
@@ -629,12 +633,13 @@ func readBar(e event.Envelope) (event.CompletedBarPayload, benchBar, error) {
 }
 
 // snapshotFollows applies the engine's own rule for a positions snapshot
-// (internal/targetweight, applySnapshot): it names this journal's account and
-// is later than the last one taken. The log keeps a snapshot the engine
-// refused, and one that broke either rule must not replace the holdings the
-// engine decided on.
-func (s *Summary) snapshotFollows(p event.AccountPositionsSnapshotPayload) bool {
-	return p.AccountID == s.AccountID && (!s.HaveSnapshot || p.AsOf.After(s.HoldingsAsOf))
+// (internal/targetweight, applySnapshot): it names this journal's account, is
+// later than the last one taken and, cash saying whether it states cash,
+// states it as that one did. The log keeps a snapshot the engine refused,
+// and one that broke any of these must not replace the holdings the engine
+// decided on.
+func (s *Summary) snapshotFollows(p event.AccountPositionsSnapshotPayload, cash bool) bool {
+	return p.AccountID == s.AccountID && (!s.HaveSnapshot || p.AsOf.After(s.HoldingsAsOf) && cash == s.HaveCash)
 }
 
 // order returns the day's line for a client order ID, adding one when the

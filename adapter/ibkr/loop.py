@@ -2181,8 +2181,8 @@ class AdapterLoop:
         adopted. A cash check that cannot be bounded fails the comparison,
         and so does a basis that cannot be compared with (Basis.refused).
 
-        A run whose snapshots state cash, after one whose snapshots stated
-        none (Basis.cashless), would make IBKR's cash the engine's anchor
+        A run whose snapshots state cash, when none has been verified since a
+        snapshot that stated none (Basis.cashless), would make IBKR's cash the engine's anchor
         with nothing having verified it, so here the bound does not serve:
         the reading fails unless the unexplained cash, counted from the
         latest starting book or explained reconciliation of the chain, is
@@ -2268,7 +2268,8 @@ class AdapterLoop:
         unexplained = _cents(cash - (cumulative.cash + cash_change(since, booked) + transferred))
         if (self.config.account_snapshot_version != ACCOUNT_SNAPSHOT_VERSION and daily.cashless
                 and (unexplained != 0 or cumulative.cashless)):
-            reasons.append("{} states no cash, so the engine never compared it, and IBKR's total cash {}: it is never "
+            reasons.append("an account snapshot newer than the last cash verified states no cash, so the engine never "
+                           "compared the cash of {}, and IBKR's total cash {}: it is never "
                            "adopted as the first cash of the book. Approve a fresh run with the holdings and cash "
                            "checked in IBKR (operator approve -positions ... -cash ... -currency USD; "
                            "docs/manual/reconciliation.md)".format(

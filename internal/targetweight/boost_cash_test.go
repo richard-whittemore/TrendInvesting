@@ -90,6 +90,12 @@ func TestTheJointAccountsCashUnreadHalts(t *testing.T) {
 	if len(out) != 2 || resultOf(t, out[0]).Classification != event.ReconciliationUnverifiable {
 		t.Fatalf("want unverifiable and the state, got %+v", out)
 	}
+	var state event.EngineStatePayload
+	decode(t, out[1], &state)
+	if state.State != event.EngineStateHalted || state.Reason != event.EngineStateReasonReconciliationUnverifiable ||
+		len(state.ScopeInstrumentIDs)+len(state.ScopeOrderIDs)+len(state.ScopeCashComponents) != 0 {
+		t.Errorf("the whole account halts: %+v", state)
+	}
 }
 
 // TestMarginInterestTheReaderRecordsExplainsTheJointAccountsCash: the

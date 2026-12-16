@@ -323,14 +323,22 @@ IRA's (built 2026-12-15, rules version 1.39.0; not yet switched on):
 
 **The first cash figure is never taken on trust.** A run's snapshots all
 state cash or none do: the engine refuses a change of version within a run,
-so the switch comes with a fresh run. On that run's first reading the adapter
-counts the cash from the last one you stated (or a reconciliation
-explained), with every fill, transfer and cost since. If it is not exact to
-the cent, the reading is not sent as the book, the account is Halted, and
-the adapter's log says why. So state the cash when you approve that run
-(`operator approve ... -positions ... -cash <TotalCashValue> -currency USD`).
-As for any run, a first reading within 1% of net liquidation of the cash you
-state is taken, its difference recorded as `cash drift`.
+so the switch comes with a fresh run. How that run's first reading is checked
+depends on its approval:
+
+- **You state no cash in it.** The adapter counts the cash from the last one
+  verified (the last you stated, or the last a reconciliation explained),
+  with every fill, transfer and cost since. It must be **exact to the cent**.
+  If it is not, or there is none to count from, the reading is not sent as
+  the book, the account is Halted, and the adapter's log says why.
+- **You state the cash in it** (`operator approve ... -positions ... -cash
+  <TotalCashValue> -currency USD`). Your figure is the one compared with. As
+  for any run, a first reading **within 1% of net liquidation** of it is
+  taken, the difference recorded as `cash drift`; beyond that the account is
+  Halted.
+
+State the cash when you make the switch: months of small postings make an
+exact match unlikely.
 
 **Do not set `account_snapshot_version` to 4 for the joint account yet.**
 Three things come first:
@@ -1225,7 +1233,7 @@ reading has checked everything, so a stopped reading leaves it as it was.
 | A run's first reading is not the book it was compared with (the previous run's last close, or your starting book) | The adapter sends its reconciliation alone and withholds its snapshots, so the engine, holding no book, finds it unverifiable and **Halted**; nothing of that reading is adopted as this run's book. A snapshot the engine refuses can still be recorded as an input and selected by the adapter as a later run's previous close. | Clear it with a fresh run whose approval states the book you check in IBKR (`operator approve -log <the halted run's log> -account <account> -by owner -clear-incident <id> -positions 'SYM=shares,...' -cash <TotalCashValue> -currency USD -out <approval file>`, typed right after reading the book in IBKR, with every holding listed or `-positions ''` when none are held; [restart](restart.md)). For both Boost and momentum, `operator approve -log` refuses to write an approval when you omit the starting book and the previous log's latest `account.snapshot` input, whatever account it names (as the adapter reads it), lacks a reconciliation of the same reading with total cash read. Pairing replaces the ID's final `:account.snapshot` with `:account.reconciliation`; `total-cash` in that input's `unreadable` list means cash was not read. Refused snapshot inputs count too. The refusal explains that the adapter would refuse that snapshot as the previous close, so a fresh run would hold no book and halt on its first reading, and names this chapter. No snapshot in the previous log is allowed: the adapter follows the Run approval chain to an earlier snapshot or the latest stated starting book. |
 | The daily summary shows `cash drift` and `unexplained cash` | Information only: the drift since the previous close and that drift added up since the cash was last explained (an explained reconciliation, else the starting book). The program does not act on it, and the post-close reading is stamped at its read time instead of the close when the drift exceeds 1% of net liquidation (the session is then withheld). | A small posting day (interest, a dividend) is expected; a figure that keeps growing is a cash movement to find at IBKR before approving anything. |
 | The engine refuses an account snapshot: `this run's earlier snapshots are not: the book gains or loses its cash only with a fresh run` | `account_snapshot_version` was changed in the joint account's adapter configuration during a run. The earlier book stays in force | Put the configured version back, or approve a fresh run that states the cash ("The joint account's cash") |
-| On a fresh run's first reading the adapter's log says the previous close's snapshot `states no cash, so the engine never compared it` | The joint account's snapshots now state cash, and IBKR's cash is not, to the cent, what the last stated cash and everything recorded since give. The reading is not adopted and the account is **Halted** | Check the cash in IBKR, then approve a fresh run with `-positions`, `-cash` and `-currency USD` |
+| On a fresh run's first reading the adapter's log says `an account snapshot newer than the last cash verified states no cash` | The joint account's snapshots now state cash, the run's approval stated none, and IBKR's cash is not, to the cent, what the last stated cash and everything recorded since give. The reading is not adopted and the account is **Halted** | Check the cash in IBKR, then approve a fresh run with `-positions`, `-cash` and `-currency USD` |
 | Margin interest on the joint account | Not compared while the joint account's adapter sends account snapshot version 3, which states no cash; the result says so. Nothing is seen. | Check the interest on IBKR's monthly statement yourself. |
 | A $12.30 fee and a $12.30 credit, both unrecorded | Not detected: cash is compared as one net total, and the two cancel. | The statement is the only check. |
 | `ti-flex@<instance>` failed; its status file says IBKR's Flex Web Service **rejected the token or the query** (error 1012 the token expired, 1015 the token is invalid, 1014 the query is invalid, 1011, 1013 or 1016 the service, its IP address or the account is not allowed; these codes are from IBKR's documentation, not yet verified against a live statement) | The Flex reader is set aside for this reading: no request for the statement is made, nothing is written to the ledger, and the token is never printed. Trading is unaffected. It tries again at the next firing | In Client Portal, check the Flex Web Service is on and the token not expired (generate a new one if it is), and the query ID; correct `TI_IBKR_FLEX_TOKEN` or `TI_IBKR_FLEX_QUERY_ID` in the file the status names: `sudo ti-secrets edit accounts/<instance>.env` for an account with its own login (the Traditional IRA), `sudo ti-secrets edit secrets.env` for Boost. Never put an IRA's token in secrets.env. Then `sudo systemctl start ti-flex@<instance>` and check `journalctl -u ti-flex@<instance>` says it read |

@@ -27,9 +27,10 @@ Two bases are read in one walk, newest first:
   with every fill committed after it. A Boost book (account.snapshot
   version 3) states no cash, so the engine compares none, and the basis is
   then the starting book: the cash IBKR shows beyond it and every fill
-  since is the drift accepted day after day, added up. Such a book is
-  marked cashless (Basis), so a run that first states cash never takes its
-  cash as verified (loop.AdapterLoop._since_previous_close). A chain with
+  since is the drift accepted day after day, added up. While an account
+  snapshot that states no cash is newer than this basis, the daily basis is
+  marked cashless (Basis), so a run that first states cash never takes the
+  chain's cash as verified (loop.AdapterLoop._since_previous_close). A chain with
   neither takes the daily basis, so the figure is the day's drift.
 
 A starting book is stated in the account's currency, the one the adapter
@@ -104,8 +105,11 @@ it is (for a person), whether it is the run now running's own account snapshot (
 it as its book), refused: why it cannot be compared with at all ("" when it can), such as a starting book
 stated in another currency, as_of: the time it stands for (an aware datetime), its observation
 cutoff, and booked: the fills booked before and with its own, in journal order, each order's back to its release
-(see the module), the base its fills' commissions are booked on (cash_change), and cashless: whether it is an
-account snapshot that states no cash, so the engine never compared the cash recorded with it (ADR 0019)."""
+(see the module), the base its fills' commissions are booked on (cash_change), and cashless, for the daily
+basis: whether the chain holds an account snapshot that states no cash newer than the last cash verified, a
+starting book or a reconciliation whose cash the engine explained (ADR 0019, "Explained means", condition 1).
+The newest snapshot's version alone does not say so: the log keeps, unmarked, one the engine refused for
+changing whether the run's book states cash."""
 
 
 def cents(amount):
@@ -260,9 +264,11 @@ def _walk(stream):
     later is every fill the walk passed, newest first, and complete the
     orders whose release it passed (every fill of theirs is in later). A
     basis not found is None; the walk stops once both are, leaving the rest
-    of stream unread.
+    of stream unread. daily is cashless when the walk passed a snapshot that
+    states no cash before it found unexplained (Basis).
     """
     daily = unexplained = None
+    cashless = False
     later = []  # the fill payloads committed after the point the walk has reached
     complete = set()
     for name, mine, group, by_id, explained in stream:
@@ -272,6 +278,8 @@ def _walk(stream):
             continue
         kind_of = envelope["type"]
         payload = envelope["payload"]
+        if kind_of == ACCOUNT_SNAPSHOT_TYPE and unexplained is None and envelope["schema_version"] in CASHLESS_SNAPSHOTS:
+            cashless = True
         if kind_of == FILL_TYPE:
             later.append(payload)
         elif kind_of == ACCOUNT_SNAPSHOT_TYPE and daily is None:
@@ -285,7 +293,7 @@ def _walk(stream):
                            for p in payload["positions"]}, cash,
                           fills_since(later, as_of),
                           "the previous close's account snapshot (as of {}) in {}".format(payload["as_of"], name),
-                          mine, "", as_of, cashless=envelope["schema_version"] in CASHLESS_SNAPSHOTS)
+                          mine, "", as_of)
         elif kind_of == RECONCILIATION_TYPE and unexplained is None and envelope["id"] in explained:
             as_of = _time(payload["as_of"])
             unexplained = Basis({}, Decimal(str(payload["total_cash"])), fills_since(later, as_of),
@@ -303,7 +311,7 @@ def _walk(stream):
                 unexplained = Basis({}, cash, fills_since(later, as_of), source, False, refused, as_of)
         if daily is not None and unexplained is not None:
             break
-    return daily, unexplained, later, complete
+    return None if daily is None else daily._replace(cashless=cashless), unexplained, later, complete
 
 
 def _complete(stream, later, complete, wanted):
@@ -466,7 +474,12 @@ def previous_close(engine_log_path, cache_path=None, orders=()):
             before = found
             if key:
                 _keep(cache_path, key, before)
-        daily = daily if daily is not None else _after(before[0], later)
+        if daily is None:
+            daily = _after(before[0], later)
+        elif unexplained is None and before[0] is not None and before[0].cashless:
+            # Nothing in this run verified the cash, nor did the runs before
+            # it since a snapshot that states none.
+            daily = daily._replace(cashless=True)
         unexplained = unexplained if unexplained is not None else _after(before[1], later)
         later, complete = later + list(before[2]), complete | before[3]
     else:

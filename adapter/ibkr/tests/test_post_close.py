@@ -48,7 +48,7 @@ if str(tests_dir) not in sys.path:
 from engine_double import LoggedEngine, final_hash, run_approval
 from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
-from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, session_envelopes, write_stream
+from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, commit, session_envelopes, write_stream
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
 from book_basis import Basis
 from delivery import nyse_calendar
@@ -502,6 +502,20 @@ class PostCloseTests(unittest.TestCase):
         # version 4 snapshot would adopt it. Its reconciliation goes alone.
         self.restart_engine(run_approval(ACCOUNT, starting_book=({"SPY": 147}, 99990.0)))
         self.withheld(lambda: self.fresh_run(self.with_cash), "states no cash", "10.00", "-cash")
+
+    def test_a_cash_book_the_engine_refused_in_the_run_before_verifies_no_cash(self):
+        # account_snapshot_version was set to 4 during a version 3 run: the
+        # engine refuses the snapshot but its log keeps it, the newest of the
+        # run. The next fresh run, with no cash stated, still withholds.
+        self.restart_engine(run_approval(ACCOUNT, starting_book=({"SPY": 147}, 99990.0)))
+
+        def refused():
+            for kind, version, more in ((RECONCILIATION, 1, {"unreadable": []}), (ACCOUNT_SNAPSHOT, 4, {"settled_cash": 100000.0})):
+                commit(self.engine, "refused:" + kind, kind=kind, version=version, payload=dict(
+                    more, account_id=ACCOUNT, as_of="2027-01-14T21:30:00Z", total_cash=100000.0, currency="USD",
+                    positions=[{"instrument_id": "SPY", "quantity": 147}]))
+            self.with_cash()
+        self.withheld(lambda: self.fresh_run(refused), "states no cash", "10.00", "-cash")
 
     def test_a_first_cash_book_is_sent_when_the_chain_verifies_its_cash_to_the_cent(self):
         self.fresh_run(self.with_cash)
