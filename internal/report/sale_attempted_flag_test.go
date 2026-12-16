@@ -2,6 +2,7 @@ package report_test
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -55,18 +56,21 @@ func (s *stream) rejectedTwice() {
 }
 
 // proposeSaleAttempted runs the operator tool's own check on the stream as a
-// stopped run's log, carrying any incident with -sale-attempted.
-func proposeSaleAttempted(t *testing.T, s *stream) error {
+// stopped run's log, carrying any incident with -sale-attempted and the
+// adapter's settlements, as -never-sent gives them.
+func proposeSaleAttempted(t *testing.T, s *stream, settlements ...event.NeverSentSettlement) error {
 	t.Helper()
+	inputs := []string{event.TargetWeightConfigurationEventType, event.OperatorRunApprovedEventType, event.OrderRetiredEventType,
+		event.FillEventType, event.OrderLifecycleEventType, event.BrokerSnapshotEventType}
 	var entries []journal.Entry
 	for _, e := range s.out {
 		kind := journal.KindDecision
-		if e.Type == event.TargetWeightConfigurationEventType || e.Type == event.OperatorRunApprovedEventType || e.Type == event.OrderRetiredEventType {
+		if slices.Contains(inputs, e.Type) {
 			kind = journal.KindInput
 		}
 		entries = append(entries, journal.Entry{Kind: kind, Envelope: e})
 	}
-	end, err := restart.ReadEndState(entries, "joint", "run.log")
+	end, err := restart.ReadEndState(entries, "joint", "run.log", settlements...)
 	if err != nil {
 		t.Fatalf("the log does not read: %v", err)
 	}
@@ -108,19 +112,11 @@ func TestAHandSalePageNamesTheFlagOnlyWhereTheToolAcceptsIt(t *testing.T) {
 		s.tagged(tag)
 		s.caused("broker:u")
 	}
-	rejected := func(s *stream, _ string) { s.rejectedTwice() }
-	// A sale retired as never sent was no attempt (ADR 0019, amended
-	// 2026-10-17, reading 4).
-	retired := func(s *stream, tag string) {
-		s.salePlanned(0, "sale-1")
-		s.tagged(tag)
-		s.saleReleased(0, "sale-1", true)
-		s.tagged(tag)
-		s.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:sale-1", day(1), event.OrderRetiredPayload{
-			AccountID: "joint", ClientOrderID: "sale-1", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
-			Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(1)})
-		s.rejectedTwice()
+	failed := func(s *stream, tag string) {
+		s.incidentSaleReleased(tag)
+		s.lifecycle(1, "life:end", "sale-1", event.OrderLifecycleStatusCanceled)
 	}
+	rejected := func(s *stream, _ string) { s.rejectedTwice() }
 	for _, c := range []struct {
 		name     string
 		page     func(*stream, string)
@@ -131,6 +127,8 @@ func TestAHandSalePageNamesTheFlagOnlyWhereTheToolAcceptsIt(t *testing.T) {
 	}{
 		{name: "refused, the incident's", page: refused, prefix: "sale-refused:", incident: true},
 		{name: "refused, an alarm's", page: refused, prefix: "sale-refused:"},
+		{name: "failed, the incident's", page: failed, prefix: "sale-failed:", incident: true},
+		{name: "failed, an alarm's", page: failed, prefix: "sale-failed:"},
 		{name: "unreadable, the incident's", page: withheld(event.SaleWithheldUnreadable), prefix: "sale-by-hand:", incident: true},
 		{name: "unreadable, an alarm's", page: withheld(event.SaleWithheldUnreadable), prefix: "sale-by-hand:"},
 		{name: "unknown working sell, the incident's", page: withheld(event.SaleWithheldUnknownWorkingSell), prefix: "sale-by-hand:", incident: true},
@@ -143,7 +141,6 @@ func TestAHandSalePageNamesTheFlagOnlyWhereTheToolAcceptsIt(t *testing.T) {
 		{name: "two rejections, Normal", page: rejected, prefix: "replan-withheld:"},
 		{name: "two rejections, Degraded on SPY", page: rejected, prefix: "replan-withheld:", incident: true, add: true},
 		{name: "two rejections, the incident's sale spent", page: rejected, prefix: "replan-withheld:", incident: true, spent: true},
-		{name: "two rejections, the incident's sale retired unsent", page: retired, prefix: "replan-withheld:", incident: true, add: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, tag := newStream(t), "alarm:u"
@@ -270,5 +267,187 @@ func TestTheMissingMarkAdviceNamesEachAccountsAdapter(t *testing.T) {
 	got := report.WhatToDo("ira: no recorded mark for SPY")
 	if !strings.Contains(got, "journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA") {
 		t.Errorf("the advice names only Boost's adapter: %q", got)
+	}
+}
+
+// incidentSaleReleased is the sale back to 98% sale-1, tagged tag, planned
+// and released to be sent.
+func (s *stream) incidentSaleReleased(tag string) {
+	s.salePlanned(0, "sale-1")
+	s.tagged(tag)
+	s.saleReleased(0, "sale-1", true)
+	s.tagged(tag)
+}
+
+// retiredUnsent is the adapter's retirement of order client for account, a
+// sale as salePlanned plans it.
+func (s *stream) retiredUnsent(client, account string) {
+	s.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:"+client, day(1), event.OrderRetiredPayload{
+		AccountID: account, ClientOrderID: client, InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
+		Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(1)})
+}
+
+// carrying is the approval the run started from, with in in force.
+func (s *stream) carrying(in *event.IncidentInForce) {
+	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", day(0), event.OperatorRunApprovedPayload{
+		AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("a", 64), ApprovedBy: "owner", ApprovedAt: day(0),
+		Boost: event.BoostStateInForce{Latched: new(false)}, IncidentInForce: in})
+}
+
+// TestThePageFollowsTheAttemptAsTheToolDoes: the attempt of the incident's
+// sale is spent and taken back on the page by the tool's own rule: only by a
+// retirement the engine applies, of the attempt this log planned (ADR 0019,
+// amended 2026-10-17, reading 4; targetweight.RetirementVerdict). Every page
+// is compared with ProposeApproval on the same log.
+func TestThePageFollowsTheAttemptAsTheToolDoes(t *testing.T) {
+	const tag = degradedIncident
+	for _, c := range []struct {
+		name  string
+		build func(*stream)
+		add   bool
+	}{
+		{"retired unsent", func(s *stream) {
+			s.degraded(tag, "SPY")
+			s.incidentSaleReleased(tag)
+			s.retiredUnsent("sale-1", "joint")
+		}, true},
+		{"filled, then retired", func(s *stream) {
+			s.degraded(tag, "SPY")
+			s.incidentSaleReleased(tag)
+			s.twFill(0, "fill:a", "sale-1", 20)
+			s.retiredUnsent("sale-1", "joint")
+		}, false},
+		{"acknowledged, then retired", func(s *stream) {
+			s.degraded(tag, "SPY")
+			s.incidentSaleReleased(tag)
+			s.lifecycle(0, "life:sub", "sale-1", event.OrderLifecycleStatusSubmitted)
+			s.retiredUnsent("sale-1", "joint")
+		}, false},
+		{"released in dry-run, then retired", func(s *stream) {
+			s.degraded(tag, "SPY")
+			s.salePlanned(0, "sale-1")
+			s.tagged(tag)
+			s.saleReleased(0, "sale-1", false)
+			s.tagged(tag)
+			s.retiredUnsent("sale-1", "joint")
+		}, false},
+		{"never released, then retired", func(s *stream) {
+			s.degraded(tag, "SPY")
+			s.salePlanned(0, "sale-1")
+			s.tagged(tag)
+			s.retiredUnsent("sale-1", "joint")
+		}, false},
+		{"another account's retirement", func(s *stream) {
+			s.degraded(tag, "SPY")
+			s.incidentSaleReleased(tag)
+			s.retiredUnsent("sale-1", "other")
+		}, false},
+		{"the approval's attempt, retired in this run", func(s *stream) {
+			s.carrying(&event.IncidentInForce{IncidentID: tag, State: event.EngineStateDegraded, ScopeInstrumentIDs: []string{"SPY"},
+				SaleAttempted: new(true), SaleClientOrderID: "sale-1"})
+			s.saleReleased(0, "sale-1", true)
+			s.tagged(tag)
+			s.retiredUnsent("sale-1", "joint")
+		}, false},
+		{"another order retired", func(s *stream) {
+			s.degraded(tag, "SPY")
+			s.incidentSaleReleased(tag)
+			s.saleReleased(0, "tw-other", true)
+			s.retiredUnsent("tw-other", "joint")
+		}, false},
+		{"the incident widened by a later record", func(s *stream) {
+			s.degraded(tag, "SPY")
+			s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "state:later", day(0), event.EngineStatePayload{
+				State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "another", ScopeInstrumentIDs: []string{"QQQ", "SPY"}})
+			s.incidentSaleReleased(tag)
+		}, false},
+		{"an ordinary order under the incident's tag", func(s *stream) {
+			s.degraded(tag, "SPY")
+			s.planned(0, "tw-a", 3)
+			s.tagged(tag)
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newStream(t)
+			c.build(s)
+			s.rejectedTwice()
+			if err := proposeSaleAttempted(t, s); (err == nil) != c.add {
+				t.Fatalf("the operator tool answers %v, want accepted = %v", err, c.add)
+			}
+			body := bodyOf(t, s, "replan-withheld:")
+			if strings.Contains(body, addsSaleAttempted) != c.add || strings.Contains(body, leavesOutTheFlag) == c.add {
+				t.Errorf("want the page to add the flag = %v:\n%s", c.add, body)
+			}
+		})
+	}
+}
+
+// TestAnApprovalWithNoIncidentLeavesOneAlreadyOpen: the tool folds the
+// incident over the whole log, an approval that carries none changing
+// nothing, and the page on that incident's sale agrees with it.
+func TestAnApprovalWithNoIncidentLeavesOneAlreadyOpen(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.carrying(nil)
+	s.saleWithheld(1, "sale-1", event.SaleWithheldNotPositive)
+	s.tagged(degradedIncident)
+	if err := proposeSaleAttempted(t, s); err != nil {
+		t.Fatal(err)
+	}
+	if body := bodyOf(t, s, "sale-by-hand:"); !strings.Contains(body, addsSaleAttempted) {
+		t.Errorf("the page does not add the flag the tool accepts:\n%s", body)
+	}
+}
+
+// TestASpentSalesPageAllowsForTheAdaptersSettlement: operator approve
+// -never-sent takes back the attempt of a sale the ended run's adapter never
+// sent (ADR 0019, amended 2026-10-17, reading 4), and then the tool accepts
+// -sale-attempted, so a page that says to leave it out names that exception.
+func TestASpentSalesPageAllowsForTheAdaptersSettlement(t *testing.T) {
+	s := newStream(t)
+	s.degraded(degradedIncident, "SPY")
+	s.incidentSaleReleased(degradedIncident)
+	s.rejectedTwice()
+	if err := proposeSaleAttempted(t, s); err == nil {
+		t.Fatal("the tool accepts the flag on a spent attempt")
+	}
+	settled := event.NeverSentSettlement{Log: "run.log", Run: "run", InputID: "configuration", Evidence: event.NeverSentUnmarked,
+		Retirement: event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "sale-1", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
+			Reason: event.OrderRetiredByOwnerReason, Detail: "the run ended first", RetiredBy: "owner", RetiredAt: day(2)}}
+	if err := proposeSaleAttempted(t, s, settled); err != nil {
+		t.Fatalf("the tool refuses the flag with the settlement: %v", err)
+	}
+	if body := bodyOf(t, s, "replan-withheld:"); !strings.Contains(body, "unless you also give -never-sent") {
+		t.Errorf("the page says the tool always refuses the flag:\n%s", body)
+	}
+}
+
+// TestTheFailedSalePageStopsTheProgramBeforeAnyHandSale: a sale IBKR ended
+// unfilled is the owner's to finish, and the page gives the stops, the
+// adapter then the engine, before it says to sell (states-and-kill-switch.md,
+// "Selling by hand safely", step 1).
+func TestTheFailedSalePageStopsTheProgramBeforeAnyHandSale(t *testing.T) {
+	s := newStream(t)
+	s.incidentSaleReleased("alarm:u")
+	s.twFill(0, "fill:a", "sale-1", 5)
+	s.lifecycle(1, "life:end", "sale-1", event.OrderLifecycleStatusCanceled)
+	body := bodyOf(t, s, "sale-failed:")
+	carriesHandSaleSteps(t, "failed", body)
+	stop := strings.Index(body, "sudo systemctl stop ti-adapter-boost, then sudo systemctl stop ti-engine@boost")
+	if stop < 0 || strings.Contains(body[:max(stop, 0)], "; sell the remaining") || !strings.Contains(body, "15 left to sell") {
+		t.Errorf("the page orders the sale before the stops, or does not say what is left:\n%s", body)
+	}
+}
+
+// TestTheHeldBackSellPageApprovesAsTheLogsUser: the engine's folder is
+// readable by ti-trader alone, so the approval that clears the incident is
+// run as that user (docs/manual/operator.md).
+func TestTheHeldBackSellPageApprovesAsTheLogsUser(t *testing.T) {
+	s := newIRAStream(t)
+	s.engineState(1, event.EngineStateHalted, event.EngineStateReasonRiskLimitBreached)
+	iraSkip(s, 2, event.OrderSkippedHeldByWorkingSells)
+	got := heldBack(t, s)
+	if len(got) != 1 || !strings.Contains(got[0].Body, "sudo -u ti-trader operator approve -clear-incident") {
+		t.Errorf("pages = %+v, want the approval run as ti-trader", got)
 	}
 }

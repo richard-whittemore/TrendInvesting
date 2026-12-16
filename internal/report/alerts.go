@@ -10,6 +10,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
 	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // Severity is how loudly an alert is delivered.
@@ -280,7 +281,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// record it was evaluated from for what it is.
 	marginReadings := map[string]bool{}
 	var inForce *gateState
-	var incident incidentSale
+	incident := incidentSale{retirements: restart.NewSaleRetirements(account)}
 	// ordersUnknown holds for the rest of a run whose approval, recorded
 	// before event.OperatorRunApprovedOrderScopeVersion, carried a Degraded
 	// incident in force: that approval states no order scope
@@ -331,6 +332,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
 	for _, e := range envelopes {
 		out = readings.settle(out, &e)
+		incident.retirements.Observe(e)
 		switch e.Type {
 		case event.AccountSnapshotEventType:
 			p, _, err := readSnapshot(e, strategy)
@@ -482,7 +484,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			// retired nothing (ADR 0015).
 			var p event.OrderRetiredPayload
 			if read(e, retiredVersions, &p) == nil {
-				incident.retired(p)
+				incident.retired(e.ID, p)
 			}
 		case event.OrderReleasedEventType:
 			var p event.OrderReleasedPayload
@@ -508,7 +510,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if read(e, lifecycleVersions, &p) != nil {
 				continue
 			}
-			if a, ok := pending.lifecycle(account, e, p); ok {
+			if a, ok := pending.lifecycle(account, instance, e, p, &incident); ok {
 				out = append(out, a)
 			}
 		case event.EngineStateEventType:
@@ -1515,7 +1517,7 @@ func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSel
 				refuses = "while it stands the gate refuses every buy; " + inForce.frozen() + ", so count on no sell of " + s.instrumentID + "."
 			}
 			effect = fmt.Sprintf(", but the engine is %s: %s Clear that incident first, as %s says: a fresh run whose approval does not clear it carries it in force, so it releases the count and the sell still does not go.", inForce.name(), refuses, runbook)
-			approve = fmt.Sprintf("once the incident's cause is found and the account reconciled, start a fresh run approved with the book as it then is and with the incident cleared (operator approve -clear-incident <incident id>; %s, \"Recover\", and docs/runbooks/missed-rebalance.md, 'A sell held back'): that one fresh run clears the incident and releases the count", runbook)
+			approve = fmt.Sprintf("once the incident's cause is found and the account reconciled, start a fresh run approved with the book as it then is and with the incident cleared (sudo -u ti-trader operator approve -clear-incident <incident id>; %s, \"Recover\", and docs/runbooks/missed-rebalance.md, 'A sell held back'): that one fresh run clears the incident and releases the count", runbook)
 		default:
 			effect = fmt.Sprintf(", but the engine is %s: while it stands the gate refuses every buy and every order of an instrument it freezes. It does not freeze %s, so the steps below still release this sell, but until the incident is cleared the gate lets it go only when IBKR's latest snapshot, its holdings and open orders both readable, sizes it; this holding stays until the next month-end decides afresh. The buys wait for that incident to be cleared (%s).", inForce.name(), s.instrumentID, runbook)
 		}

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 )
 
 // marginAlarmAlert states one change of the margin-cushion alarm's level
@@ -137,8 +138,8 @@ func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPa
 // filled in full: canceled or invalid, by a venue's report (versions 2 and 4) that
 // describes the order as released, which is the report the engine reads. The
 // sale is not retried (ADR 0019, amended 2026-10-15: once per incident), so
-// the owner sells what is left by hand.
-func (s sales) lifecycle(account string, e event.Envelope, p event.LimitOrderLifecyclePayload) (Alert, bool) {
+// the owner sells what is left by hand, following the hand-sale steps.
+func (s sales) lifecycle(account, instance string, e event.Envelope, p event.LimitOrderLifecyclePayload, incident *incidentSale) (Alert, bool) {
 	sl, ok := s[p.ClientOrderID]
 	if !ok || sl.released == nil || sl.failed || !p.Terminal() || !p.Describes(*sl.released) || sl.filled >= sl.released.Quantity {
 		return Alert{}, false
@@ -148,8 +149,8 @@ func (s sales) lifecycle(account string, e event.Envelope, p event.LimitOrderLif
 	return Alert{
 		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% failed (%s, %s)", account, p.Status, p.InstrumentID),
-		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s): %s of %s filled. The program will not try the sale again; sell the remaining %s by hand at IBKR if exposure is still above 98%% of net liquidation, after checking no other sell is working (docs/runbooks/margin-warning.md).",
-			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale), event.FormatQuantity(want-sl.filled, p.QuantityScale)),
+		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s): %s of %s filled. The program will not try the sale again: %s left to sell by hand, if exposure is still above 98%% of net liquidation (docs/runbooks/margin-warning.md). %s",
+			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale), event.FormatQuantity(want-sl.filled, p.QuantityScale), handSaleSteps(account, instance, incident.adviceFor(sl.planned.Tag))),
 	}, true
 }
 
@@ -216,8 +217,9 @@ const (
 	// 98%, with no attempt of it in the log: the tool accepts the flag.
 	attemptUnspent attemptAdvice = "Also add -sale-attempted to that command: your sale stands for the incident's one sale back to 98%, and the log records no attempt of it, so without the flag the fresh run could make that sale too. Leave it out only if you clear the incident (-clear-incident), or if the tool says the log has recorded an attempt since."
 	// attemptSpent is for an incident's sale whose attempt the log records:
-	// the tool refuses the flag and carries the attempt itself.
-	attemptSpent attemptAdvice = "In that command leave -sale-attempted out: the log already records the attempt of this incident's one sale back to 98%, so the tool carries it, and refuses the flag."
+	// the tool refuses the flag and carries the attempt itself, unless the
+	// adapter's settlement takes the attempt back (restart.ReadEndState).
+	attemptSpent attemptAdvice = "In that command leave -sale-attempted out: the log already records the attempt of this incident's one sale back to 98%, so the tool carries it, and refuses the flag unless you also give -never-sent for a sale the adapter never sent (then add it)."
 	// attemptNotIncidents is for any other sale: the flag would state an
 	// incident's sale, and the tool refuses it on a log that ended Normal.
 	attemptNotIncidents attemptAdvice = "In that command leave -sale-attempted out: the flag states an incident's one sale back to 98%, and this is not an incident's sale."
@@ -227,19 +229,23 @@ const (
 // folds it, and whether its one sale back to 98% was attempted, so a page
 // names -sale-attempted only where restart.ProposeApproval accepts it (ADR
 // 0019, amended 2026-10-15; docs/manual/states-and-kill-switch.md, "Selling
-// by hand safely", step 6). A retirement is taken as read, though the engine
-// may have refused it: the advice then names the tool's refusal.
+// by hand safely", step 6).
 type incidentSale struct {
-	id        string
-	attempted bool
-	order     string // the attempt's client order ID, when one was planned
+	id          string
+	attempted   bool
+	order       string // the client order ID of the attempt this log planned
+	retirements restart.SaleRetirements
 }
 
-// approved starts the run under the incident its approval carries, or none.
+// approved takes the incident the run's approval carries in force. An
+// approval that carries none changes nothing, as the tool folds it.
 func (i *incidentSale) approved(in *event.IncidentInForce) {
-	*i = incidentSale{}
-	if in != nil {
-		*i = incidentSale{id: in.IncidentID, attempted: in.SaleAttempted != nil && *in.SaleAttempted, order: in.SaleClientOrderID}
+	if in == nil {
+		return
+	}
+	i.opened(in.IncidentID)
+	if in.IncidentID == i.id {
+		i.attempted, i.order = in.SaleAttempted != nil && *in.SaleAttempted, ""
 	}
 }
 
@@ -252,7 +258,9 @@ func (i *incidentSale) opened(recordID string) {
 }
 
 // planned and withheld record an attempt of the incident's sale, and retired
-// takes back one that was never sent.
+// takes back the one this log planned, when the engine applies the retirement
+// (targetweight.RetirementVerdict): any other leaves it spent (fail closed,
+// AGENTS.md).
 func (i *incidentSale) planned(p event.OrderPlannedPayload) {
 	if p.Sale != (event.SaleFigures{}) && i.id != "" && p.Tag == i.id {
 		i.attempted, i.order = true, p.ClientOrderID
@@ -265,8 +273,8 @@ func (i *incidentSale) withheld(p event.SaleWithheldPayload) {
 	}
 }
 
-func (i *incidentSale) retired(p event.OrderRetiredPayload) {
-	if i.attempted && p.ClientOrderID == i.order {
+func (i *incidentSale) retired(inputID string, p event.OrderRetiredPayload) {
+	if i.retirements.Retire(inputID, p) && i.attempted && p.ClientOrderID == i.order {
 		i.attempted, i.order = false, ""
 	}
 }
