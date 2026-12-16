@@ -1224,10 +1224,21 @@ reading has checked everything, so a stopped reading leaves it as it was.
   order and on a timer (the start, reconnect and daily-delivery ones are
   sent, and every close snapshot is checked); until they exist, a difference
   that arises during a session (a lost fill report among them) is found only
-  at that session's close. Also
-  the comparison of open orders; the joint account's cash; matching each cash
+  at that session's close. Also the joint account's cash; matching each cash
   activity to IBKR's activity rows rather than comparing one net total. These
   are tracked as follow-up issues.
+- The check of open orders. The comparison itself is written
+  (`internal/reconcile`, ADR 0019) but **nothing runs it**: the engine does not
+  call it, so it sends no alert and changes no engine state. Given the orders
+  the journal has working and IBKR's open orders, it names the stock of each
+  order that is unknown, missing (cancelled, expired or lost with nothing
+  recorded) or changed, and marks **CONTAINMENT REQUIRED** where the working
+  sells exceed the shares held. A cancel or fill the journal recorded before
+  the reading explains the change. Orders IBKR could not supply, or supplied
+  in part, count as unverifiable, never as "no orders". Before it can run, the
+  adapter has to report more of each order than it does today: its type, its
+  limit and stop prices, how long it stays in force, and how much has filled
+  and is left.
 - Built: the engine's reconciliation, the daily summary and the dashboard all
   read the ledger's deposits and withdrawals (see the sections above).
   Not built: a page from the reporter when the Flex reader itself is set aside
