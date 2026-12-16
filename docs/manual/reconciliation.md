@@ -580,7 +580,9 @@ deposit, at its latest value. So IBKR's monthly interest credit, found as a
 pending cash read the morning it posts, is settled `explained` by the
 reader's record of it (target-weight rules 1.33.0). A costs ledger the engine
 cannot read is refused whole, said once in the engine's log, and none of its
-costs is counted: a difference one of them would have explained stays a
+costs is counted. A line that states no amount (missing, or `null`) is one it
+cannot read; only a stated 0 on a restatement is a reversal. While the ledger
+is refused, a difference one of them would have explained stays a
 difference. The adapter's cash check after the close subtracts the same
 costs, with the transfers, before it applies its 1% bound, so the
 `cash drift` and `unexplained cash` it records agree with the engine.

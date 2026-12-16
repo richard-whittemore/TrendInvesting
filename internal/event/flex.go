@@ -121,10 +121,11 @@ type FlexCostRecord struct {
 // line, each checked as the reader writes it (adapter/ibkr/flex.py
 // read_costs): exactly its fields, account.cost at version 1 from
 // ibkr-flex, a payload valid for its ID (CostPayload.ValidateRecord) with no
-// field the reader does not write, its event time the payload's as of; a
-// posting's first record under its own ID with no note, and each
-// restatement after it, numbered in turn, with the reader's note. The
-// ledger is refused whole, naming the line, when one line is not so, and
+// field the reader does not write and its amount stated (a missing or null
+// amount is never read as 0, a restatement's reversal), its event time the
+// payload's as of; a posting's first record under its own ID with no note,
+// and each restatement after it, numbered in turn, with the reader's note.
+// The ledger is refused whole, naming the line, when one line is not so, and
 // when it does not end with a whole line: a cost the engine cannot read is
 // never skipped (ADR 0019, "Explained means"; amended 2026-12-04).
 func DecodeFlexCosts(raw []byte) ([]FlexCostRecord, error) {
@@ -169,6 +170,14 @@ func decodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 	var p CostPayload
 	if err := DecodeStrict(l.Payload, &p); err != nil {
 		return FlexCostRecord{}, fmt.Errorf("its payload: %w", err)
+	}
+	// A missing or null amount decodes as 0, which on a restatement reverses the cost.
+	var stated map[string]any
+	if err := json.Unmarshal(l.Payload, &stated); err != nil {
+		return FlexCostRecord{}, fmt.Errorf("its payload: %w", err)
+	}
+	if stated["amount"] == nil {
+		return FlexCostRecord{}, errors.New("its payload states no amount")
 	}
 	if err := p.ValidateRecord(l.ID); err != nil {
 		return FlexCostRecord{}, err
