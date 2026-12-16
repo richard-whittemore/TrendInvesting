@@ -19,8 +19,9 @@ relay.EngineUnavailable: the relay keeps the input on disk and asks for it
 again under its ID (ADR 0027 section 4). An error the engine states about
 the input raises EngineRejected, which is its answer, not a lost one: the
 adapter stops. An input above the frame limit raises InputTooLarge before
-anything is sent: it is no answer, and asking again cannot succeed, so the
-adapter stops.
+anything is sent, and one JSON cannot carry (NaN or an infinity) raises
+InputNotEncodable: neither is an answer, and asking again cannot succeed, so
+the adapter stops.
 """
 import hashlib
 import json
@@ -50,6 +51,15 @@ class InputTooLarge(Exception):
     The connection is left as it was. Asking again would build the same
     frame, so the relay never retries it: the adapter stops for a person,
     with the input kept on disk (ADR 0027 section 4; fail closed, AGENTS.md).
+    """
+
+
+class InputNotEncodable(Exception):
+    """The input cannot be written as JSON (it holds NaN or an infinity), so it was never sent.
+
+    The engine has decided nothing on it and the connection is left as it
+    was. Asking again would fail the same way, so the relay never retries
+    it: the adapter stops for a person (fail closed, AGENTS.md).
     """
 
 
@@ -91,7 +101,7 @@ class EngineClient:
             raise EngineUnavailable("the connection to the engine was abandoned by an earlier failure")
         try:
             return self._exchange(envelope)
-        except (EngineRejected, InputTooLarge):
+        except (EngineRejected, InputNotEncodable, InputTooLarge):
             raise
         except EngineUnavailable:
             self.close()
@@ -101,7 +111,11 @@ class EngineClient:
             raise EngineUnavailable("the exchange with the engine failed: {}".format(err)) from None
 
     def _exchange(self, envelope):
-        frame = json.dumps(envelope, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+        try:
+            frame = json.dumps(envelope, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+        except ValueError as err:
+            raise InputNotEncodable("input {} cannot be written as JSON ({}): it was not sent, and the engine has "
+                                    "decided nothing on it".format(envelope.get("id"), err)) from None
         if len(frame) > MAX_FRAME_BYTES:
             raise InputTooLarge("input {} is {} bytes, above the {}-byte frame limit: it was not sent, and the "
                                 "engine has decided nothing on it".format(
