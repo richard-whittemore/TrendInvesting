@@ -314,10 +314,11 @@ def names_this_account(account, row_account, order_id, row, exec_id=None):
     point 8); AccountNotNamed when it names none: anything but a string with a visible character.
 
     The one check of whose a row is. Every path that records an open order or an execution, or lists one in a read,
-    must call it before the row's numbers are read (the loop's clock cross-check and execution count do neither: they
-    only pass over a row that does not name this account, and the tracker's call stops on an unnamed one): another account's that cannot be read must not stop this account's adapter, and one naming
-    no account must never be skipped, for it may be this account's own order, which would then be placed a second time
-    (ADR 0025 point 5; AGENTS.md: fail closed). The message names no account number (ADR 0028).
+    must call it before the row's numbers are read: another account's that cannot be read must not stop this account's
+    adapter, and one naming no account must never be skipped, for it may be this account's own order, which would then
+    be placed a second time (ADR 0025 point 5; AGENTS.md: fail closed). The loop's clock cross-check and execution
+    count do neither: they only pass over a row that does not name this account, and the tracker's call stops on an
+    unnamed one. The message names no account number (ADR 0028).
     """
     if not isinstance(row_account, str) or not any(c.isprintable() and not c.isspace() for c in row_account):
         raise AccountNotNamed(mask_accounts(
