@@ -2105,8 +2105,10 @@ account or does not follow the last accepted snapshot replaces none of them.
   ([order lifecycle](order-lifecycle.md)). The dashboard's Orders card says
   the same. If IBKR also reported on that order by the end of that day, the
   retirement was wrong: the line then says "released (send requested)" and
-  "retired as session over, but IBKR reported on it: check IBKR", and you get
-  the urgent "venue report ... not read" page. A retirement the engine
+  "retired as session over, but IBKR reported on it: check IBKR". The urgent
+  "venue report ... not read" page normally comes with it; a Boost fill that
+  does not match the order as released shows here without that page. A
+  retirement the engine
   refused, such as one of an order IBKR had already reported on, changes
   nothing: the order still says "released (send requested)". One the program
   cannot read is counted in "Inputs not read".
