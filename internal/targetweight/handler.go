@@ -376,9 +376,6 @@ const RulesVersion = "1.40.0"
 // source names this handler on every envelope it emits.
 const source = "target-weight"
 
-// idTime is the fixed timestamp layout of the decision IDs this handler builds.
-const idTime = "2006-01-02T15:04:05Z07:00"
-
 // maxVenueRejections is how many of the account's orders the venue may
 // reject (invalid) in a row, whatever their targets, before Boost buys
 // nothing more until the owner starts a fresh run: a target that changes at
@@ -1233,7 +1230,7 @@ func (h *Handler) applySession(in event.Envelope) ([]event.Envelope, error) {
 		figures := h.figures(boost.Readings{}, h.latched)
 		h.recordRejections(&figures)
 		b.targets(figures, event.WithheldMissingBars,
-			fmt.Sprintf("no %s bar in the session closing %s; Boost skips the session and trades nothing, and decides again at the next session with a bar, its indicators continuing over the closes received", h.cfg.Boost.InstrumentID, p.PeriodEnd.Format(idTime)))
+			fmt.Sprintf("no %s bar in the session closing %s; Boost skips the session and trades nothing, and decides again at the next session with a bar, its indicators continuing over the closes received", h.cfg.Boost.InstrumentID, p.PeriodEnd.Format(time.RFC3339)))
 		return b.result()
 	}
 
@@ -1254,25 +1251,25 @@ func (h *Handler) applySession(in event.Envelope) ([]event.Envelope, error) {
 	switch {
 	case snapshot == nil || snapshot.AsOf.Before(p.PeriodEnd):
 		b.targets(figures, event.WithheldStaleAccountSnapshot,
-			fmt.Sprintf("no account snapshot for %s as of the session closing %s", h.cfg.AccountID, p.PeriodEnd.Format(idTime)))
+			fmt.Sprintf("no account snapshot for %s as of the session closing %s", h.cfg.AccountID, p.PeriodEnd.Format(time.RFC3339)))
 		return b.result()
 	case snapshot.AsOf.After(p.PeriodEnd):
 		b.targets(figures, event.WithheldStaleAccountSnapshot,
 			fmt.Sprintf("the account snapshot for %s is as of %s, after the session closing %s; orders are valued at that close",
-				h.cfg.AccountID, snapshot.AsOf.Format(idTime), p.PeriodEnd.Format(idTime)))
+				h.cfg.AccountID, snapshot.AsOf.Format(time.RFC3339), p.PeriodEnd.Format(time.RFC3339)))
 		return b.result()
 	}
-	decisionID, decided := b.targets(figures, "", "")
+	id, decided := b.targets(figures, "", "")
 	at := len(b.out) - 1
 	sameTarget := h.inForceSet && h.inForce == decided.Targets[0].Weight
 	h.inForce, h.inForceSet = decided.Targets[0].Weight, true
-	h.gate.RecordDecision(decisionID)
+	h.gate.RecordDecision(id)
 
 	// The planner and the gate cannot refuse what this handler has validated
 	// (the decision just built, a validated snapshot, the bar's raw close and
 	// the configured band and limits), so an error from either is a defect.
 	order, ok, err := orderplan.PlanBoost(orderplan.BoostInput{
-		Tag: decisionID, Decision: decided, Snapshot: *snapshot,
+		Tag: id, Decision: decided, Snapshot: *snapshot,
 		ReferencePrice: bar.Raw.Close, PriceBand: h.cfg.Limits.PriceBand,
 		WorkingSells: h.gate.PendingSells(h.cfg.Boost.InstrumentID),
 		Replan:       h.replan,
@@ -2261,7 +2258,7 @@ func (b *emissions) targets(figures event.BoostFigures, reason, detail string) (
 	} else {
 		p.Outcome, p.WithheldReason, p.Detail = event.TargetsOutcomeWithheld, reason, detail
 	}
-	id := fmt.Sprintf("targets-decided:%s:%s", h.cfg.AccountID, b.at.UTC().Format(idTime))
+	id := decisionID(h.cfg.AccountID, b.at)
 	b.add(id, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, p)
 	return id, p
 }

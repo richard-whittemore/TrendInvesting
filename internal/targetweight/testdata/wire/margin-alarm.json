@@ -1,0 +1,24 @@
+{
+  "id": "margin-alarm:joint:margin:0",
+  "type": "risk.margin.alarm",
+  "schema_version": 1,
+  "event_time": "2025-01-03T18:00:00Z",
+  "causation_id": "margin:0",
+  "payload": {
+    "account_id": "joint",
+    "snapshot_id": "margin:0",
+    "as_of": "2025-01-03T18:00:00Z",
+    "level": "urgent",
+    "cause": "ratio",
+    "excess_liquidity": 400,
+    "net_liquidation": 4000,
+    "ratio": 0.1,
+    "reading_set": true,
+    "last_reading_at": "2025-01-03T18:00:00Z",
+    "last_reading_set": true,
+    "warning": 0.4,
+    "urgent": 0.2,
+    "stale_minutes": 30,
+    "detail": "excess liquidity 400 is 0.1 of net liquidation 4000 (warning below 0.4, urgent below 0.2)"
+  }
+}
