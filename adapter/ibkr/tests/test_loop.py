@@ -45,7 +45,7 @@ from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInpu
 import loop as loop_module
 import relay as relay_module
 from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
-from orders import NEW_YORK, ExecutionReport, OrderStatusReport
+from orders import NEW_YORK, AccountNotNamed, ExecutionReport, OrderStatusReport
 
 TESTDATA = tests_dir / "testdata"
 SESSION = date(2026, 10, 16)
@@ -1137,6 +1137,83 @@ class LoopTests(unittest.TestCase):
                                                        time="20261017 09:30:01 US/Eastern"))]
         with self.assertRaises(ValueError):
             self.loop().start()
+
+    # -- an order or trade naming no account stops the adapter (ADR 0025 point 5; AGENTS.md: fail closed) --
+    def ours_unnamed(self, account):
+        """The engine's own released order, working at IBKR, its row naming no account."""
+        return (7, contract(), order(order_ref=released_order()["payload"]["client_order_id"], account=account),
+                SimpleNamespace(status="Submitted"))
+
+    def test_our_order_at_ibkr_naming_no_account_stops_the_adapter_and_is_never_placed_again(self):
+        for account in ("", None):
+            with self.subTest(account=account):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                self.fake.open_orders = [self.ours_unnamed(account)]
+                self.session_closed(loop)
+                with self.assertRaises(AccountNotNamed) as caught:
+                    self.settle(loop)
+                self.assertIn(released_order()["payload"]["client_order_id"], str(caught.exception))
+                self.assertEqual(self.fake.placed, [])
+                self.assertEqual(PendingInput(self.pending).handovers(), {}, "never marked as being handed over")
+
+    def test_a_row_naming_no_account_stops_the_start_and_every_start_while_ibkr_lists_it(self):
+        rows = (("open_orders", lambda account: self.ours_unnamed(account)),
+                ("executions", lambda account: (contract(), execution(exec_id="x.01", account=account))))
+        for kind, row in rows:
+            for account in ("", None):
+                with self.subTest(kind=kind, account=account):
+                    self.setUp()
+                    setattr(self.fake, kind, [row(account)])
+                    for _ in range(2):
+                        loop = self.loop()
+                        with self.assertRaises(AccountNotNamed):
+                            loop.start()
+                        self.assertFalse(loop.ready())
+                        loop.close()
+                    self.assertEqual(self.fake.placed, [])
+
+    def test_a_reconnect_stops_on_a_row_naming_no_account(self):
+        for kind, row in (("open_orders", self.ours_unnamed("")),
+                          ("executions", (contract(), execution(exec_id="x.01", account="")))):
+            with self.subTest(kind=kind):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                setattr(self.fake, kind, [row])
+                self.fake.drop()
+                with self.assertRaises(AccountNotNamed):
+                    self.settle(loop)
+                self.assertFalse(loop.ready())
+
+    def test_a_live_fill_naming_no_account_stops_the_running_adapter_and_its_restart(self):
+        self.fake.on_place = self.fake.accept
+        loop = self.loop()
+        loop.start()
+        self.session_closed(loop)
+        self.settle(loop)
+        self.assertEqual(len(self.fake.placed), 1)
+        order_id, _, sent = self.fake.placed[0]
+        fill = execution(exec_id="x.01", order_id=order_id, perm_id=9000 + order_id, order_ref=sent.orderRef,
+                         account="", time="20261017 09:30:01 US/Eastern")
+        self.fake.executions.append((contract(), fill))
+        self.fake.callbacks.exec_details(-1, contract(), fill)
+        with self.assertRaises(AccountNotNamed) as caught:
+            loop.step()
+        self.assertIn("'x.01'", str(caught.exception))
+        loop.close()
+        self.assertNotIn(FILL_TYPE, [e["type"] for e in self.engine.inputs()])
+        with self.assertRaises(AccountNotNamed):
+            self.loop().start()
+        self.assertEqual(len(self.fake.placed), 1)
+
+    def test_a_live_open_order_naming_no_account_stops_the_running_adapter(self):
+        loop = self.loop()
+        loop.start()
+        self.fake.callbacks.open_order(*self.ours_unnamed(""))
+        with self.assertRaises(AccountNotNamed):
+            loop.step()
 
     def test_a_reconnect_with_an_order_working_reads_ibkrs_whole_list_and_stays_reconciled(self):
         # Gateway volunteers this client's orders and an end marker as the
