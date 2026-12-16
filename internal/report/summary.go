@@ -227,8 +227,11 @@ type Summary struct {
 	// Costs is what the account has paid in commissions, fees and broker
 	// interest (Costs).
 	Costs Costs
-	// CashChecked is set when the latest broker snapshot is the IBKR
-	// adapter's reading as of a close (version 2): CashDrift is then the
+	// CashSession is the session the cash check below is of: Date, unless
+	// LatestCashCheck put the latest closed session's in its place.
+	CashSession string
+	// CashChecked is set when the reading after that session's close
+	// (readingOfSession) stands for that close: CashDrift is then the
 	// cash drift since the previous close it accepted, within its daily
 	// bound, and UnexplainedCash that drift added up since the cash was
 	// last explained: a reconciliation the engine explained, else the
@@ -236,12 +239,18 @@ type Summary struct {
 	// book carries no cash; a run whose chain holds neither (a dry run's
 	// first run, which has no approval) takes the daily basis, so the
 	// figure is the day's drift (ADR 0019, amended 2026-10-18).
-	// CashUnchecked is set instead when that snapshot is a version-2 reading
-	// stamped at its read time, which checked no drift.
-	CashChecked     bool
-	CashUnchecked   bool
-	CashDrift       float64
-	UnexplainedCash float64
+	// CashUnchecked is set instead when that reading could not stand for the
+	// close, so it checked no drift, and CashUncheckedReason is why, as the
+	// adapter recorded it. CashNotRead is set when the log holds no reading
+	// known to count for that session; CashUncheckedReason is then the reason
+	// of a failed reading that may be its own, when the log does not show
+	// whose it is. Another session's check is never shown in its place.
+	CashChecked         bool
+	CashUnchecked       bool
+	CashUncheckedReason string
+	CashNotRead         bool
+	CashDrift           float64
+	UnexplainedCash     float64
 	// RejectedInputs counts the inputs the summary would have read (bars,
 	// snapshots, the day's fills) that are at a schema version this build
 	// does not read or that fail validation. None of them moves a figure.
@@ -257,7 +266,11 @@ type Summary struct {
 // the date's too: it marks the order's line retired, or adds that line when
 // the order was released on an earlier day (markRetired).
 // Events after the date are ignored, so a past day's summary does not change
-// when the journal grows.
+// when the journal grows, except the reading after the session's close: it
+// is the session's own whenever it was taken (readingOfSession), so the cash
+// check, holdings, cash and net liquidation shown are that reading's, at the
+// time it states. One that could not stand for the close is no account point
+// and no part of the costs' average, whenever it was read.
 //
 // A journal keeps the inputs the engine refused, so an input that does not
 // read or validate is skipped and counted in RejectedInputs: refusing the
@@ -345,13 +358,17 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	// at read time cannot value the session (ADR 0026 point 1; ADR 0019,
 	// amendment of 2026-10-18). Only a stale-account-snapshot decision
 	// disproves a standing close; a withheld rebalance keeps it (manual,
-	// "Reading the figures"). netBy remains the dated cost denominator.
+	// "Reading the figures"). netBy remains the dated cost denominator, which
+	// leaves out every failed reading (failedReadings).
 	closeNet := map[time.Time]float64{}
 	withheld := map[time.Time]bool{}
 	unknown := map[string]bool{}
 	pairEarlier(earlier, end, account, strategy, benchmark, netBy, closeNet, closes, withheld, unknown)
-	for _, e := range envelopes {
-		if !e.EventTime.Before(end) {
+	reading := s.cashCheckOf(envelopes, date)
+	failed := failedReadings(envelopes, account, strategy)
+	for i, e := range envelopes {
+		later := !e.EventTime.Before(end)
+		if later && (reading == nil || e.Type != event.AccountSnapshotEventType || e.ID != reading.accountSnapshot) {
 			continue
 		}
 		today := dateOf(e.EventTime) == date
@@ -371,17 +388,18 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			s.HaveSnapshot, s.HoldingsAsOf, s.NetLiquidation, s.Holdings = true, p.AsOf, p.NetLiquidation, p.Positions
 			s.QuantityScale = p.QuantityScale
 			s.HaveCash, s.SettledCash, s.TotalCash = cash, p.SettledCash, p.TotalCash
-			netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			if later {
+				continue // the session's own reading, shown at its time
+			}
+			if !failed[i] {
+				netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			}
 			closeNet[p.AsOf.UTC()] = p.NetLiquidation
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
 			if read(e, brokerSnapshotVersions, &p) != nil {
 				s.RejectedInputs++
-				continue
 			}
-			readAt := e.SchemaVersion == event.BrokerSnapshotReadAtVersion || e.SchemaVersion == event.BrokerSnapshotFractionalVersion
-			s.CashChecked, s.CashUnchecked = readAt && p.AsOfClose, readAt && !p.AsOfClose
-			s.CashDrift, s.UnexplainedCash = p.CashDrift, p.UnexplainedCash
 		case event.CompletedBarEventType:
 			p, bar, err := readBar(e)
 			if err != nil {
@@ -529,7 +547,8 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 	var last time.Time
 	taken := false
 	runTaken, runCash := false, false
-	for _, e := range earlier {
+	failed := failedReadings(earlier, account, strategy)
+	for i, e := range earlier {
 		if !e.EventTime.Before(end) {
 			continue
 		}
@@ -548,7 +567,9 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 				continue
 			}
 			taken, last, runTaken, runCash = true, p.AsOf, true, cash
-			netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			if !failed[i] {
+				netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			}
 			closeNet[p.AsOf.UTC()] = p.NetLiquidation
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload
@@ -593,7 +614,9 @@ func accountPointDate(e event.Envelope) string {
 // reads: its header and final record hash, its first two records (its
 // configuration and approval, ADR 0027), every configuration and approval
 // input after them (FollowChain refuses a second approval), every account
-// snapshot and target decision (the standing-close rule needs both), of
+// snapshot and target decision (the standing-close rule needs both), every
+// broker snapshot that says why it could not stand for a close (the costs'
+// average leaves that reading out, failedReadings), of
 // every fill only its ID, commission, time and version, which
 // the costs block counts (earlierFillOf), and every bar of benchmark
 // (pairEarlier). A log holding nothing
@@ -611,6 +634,11 @@ func ForHistory(recovery journal.Recovery, benchmark string) journal.Recovery {
 		case e.Kind != journal.KindInput:
 		case env.Type == event.TargetWeightConfigurationEventType, env.Type == event.OperatorRunApprovedEventType, env.Type == event.AccountSnapshotEventType:
 			keep = true
+		case env.Type == event.BrokerSnapshotEventType:
+			var p event.BrokerSnapshotPayload
+			if read(env, brokerSnapshotVersions, &p) == nil && p.NotAsOfClose != "" {
+				keep = true
+			}
 		case env.Type == event.FillEventType:
 			e.Envelope, keep = earlierFillOf(env), true
 		case env.Type == event.CompletedBarEventType:
