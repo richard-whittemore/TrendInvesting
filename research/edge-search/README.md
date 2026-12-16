@@ -156,8 +156,8 @@ backtest runs on their servers.
   with additions only: for each month in `PARITY_MONTHS` the momentum one
   writes the rebalance's risk-off inputs, every scored name with its score,
   volatility, sector and mark, the weights, and a sample of names' adjusted
-  closes; with `PARITY` the Boost one writes every bar's close, indicators
-  and state. The Free plan's log is too small and its object store cannot
+  closes; with `PARITY` the Boost one writes every bar's close, indicators,
+  state and net liquidation. The Free plan's log is too small and its object store cannot
   be written, so each export rides in an order tag (`UpdateTag` on an order
   the strategy places anyway, which changes no fill). `cmd/parity` reads
   the orders and prints the pass/fail report.

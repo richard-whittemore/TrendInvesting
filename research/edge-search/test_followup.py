@@ -2181,9 +2181,9 @@ class BoostParityLogTest(unittest.TestCase):
     def test_a_row_carries_the_bar_and_the_ready_indicators(self):
         row = self.module.parity_row(_dt.datetime(1993, 2, 1), 44.25, _Indicator(50.0), _Indicator(1.0, False),
                                      _Indicator(44.1))
-        self.assertEqual(row, ["1993-02-01", 44.25, 50.0, None, 44.1, None, None])
-        self.module.set_parity_state(row, True, 1.47)
-        self.assertEqual(row[5:], [1, 1.47])
+        self.assertEqual(row, ["1993-02-01", 44.25, 50.0, None, 44.1, None, None, None])
+        self.module.set_parity_state(row, True, 1.47, 1000000.25)
+        self.assertEqual(row[5:], [1, 1.47, 1000000.25])
         tag = self.module.parity_chunk([row])
         self.assertTrue(tag.startswith("BPARITY1 "))
         self.assertEqual(json.loads(tag[9:]), {"rows": [row]})
@@ -2211,7 +2211,7 @@ class BoostParityLogTest(unittest.TestCase):
         first = algo.Transactions.tickets[0]
         rows = json.loads(first.tags[0][9:])["rows"]
         self.assertEqual([r[0] for r in rows], ["1992-01-02", "1992-01-15"])
-        self.assertEqual((rows[0][5:], rows[1][5:]), ([None, None], [0, 0.98]))
+        self.assertEqual((rows[0][5:], rows[1][5:]), ([None, None, None], [0, 0.98, 1_000_000.0]))
         _day(algo, 100.0, when=_dt.datetime(1992, 1, 16))           # no order: kept
         algo.rsi2 = _Indicator(5.0)
         _day(algo, 100.0, when=_dt.datetime(1992, 1, 17))           # a boost: an order with both rows
@@ -2219,6 +2219,23 @@ class BoostParityLogTest(unittest.TestCase):
         self.assertEqual([(r[0], r[5], r[6]) for r in rows], [("1992-01-16", 0, 0.98), ("1992-01-17", 1, 1.47)])
         self.assertEqual(algo.orders, [{"SPY": 0.98}, {"SPY": 1.47}])  # trading unchanged
         self.assertEqual(algo.limits, [])
+
+    def test_a_row_carries_the_net_liquidation_the_order_is_sized_from(self):
+        # Read before the order, and so before the financing charged after it.
+        algo = self._algo()
+        algo.rsi2 = _Indicator(5.0)
+        algo.equity = 2500.5
+        placed = algo.SetHoldings
+
+        def set_holdings(target, size=None):
+            placed(target, size)
+            algo.equity = 2400.0
+            algo.refresh()
+        algo.SetHoldings = set_holdings
+        _day(algo, 100.0, when=_dt.datetime(1992, 1, 15))
+        self.assertEqual(float(algo.Portfolio.TotalPortfolioValue), 2400.0)  # the order moved it
+        row = json.loads(algo.Transactions.tickets[0].tags[0][9:])["rows"][0]
+        self.assertEqual(row[5:], [1, 1.47, 2500.5])
 
     def test_rows_past_the_chunk_size_and_near_the_end_go_on_a_cancelled_limit_order(self):
         algo = self._algo()

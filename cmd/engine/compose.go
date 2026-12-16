@@ -157,11 +157,10 @@ func composeTurtle(path, build string, asOf time.Time) (composition, error) {
 }
 
 func composeTargetWeight(path string, raw []byte, build string, asOf time.Time) (composition, error) {
-	cfg, err := decodeTargetWeight(path, raw)
+	cfg, err := targetweight.LoadConfiguration(path, raw)
 	if err != nil {
-		return composition{}, err
+		return composition{}, fmt.Errorf("engine: %w", err)
 	}
-	cfg.DefaultCashBuffer()
 	return composeTargetWeightConfiguration(path, cfg, build, asOf)
 }
 
@@ -180,8 +179,8 @@ func composeRecordedTargetWeight(path string, payload []byte, build string, asOf
 // field this build does not know, or anything after the configuration, is
 // refused, never ignored.
 func decodeTargetWeight(path string, raw []byte) (event.TargetWeightConfigurationPayload, error) {
-	var cfg event.TargetWeightConfigurationPayload
-	if err := event.DecodeStrict(raw, &cfg); err != nil {
+	cfg, err := targetweight.DecodeConfiguration(raw)
+	if err != nil {
 		return event.TargetWeightConfigurationPayload{}, fmt.Errorf("engine: decode the target-weight configuration in %s: %w", path, err)
 	}
 	return cfg, nil

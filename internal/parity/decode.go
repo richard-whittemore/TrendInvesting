@@ -161,8 +161,10 @@ type boostPayload struct {
 }
 
 // DecodeBoost decodes one chunk of logged sessions, each
-// [date, close, RSI, trend mean, exit mean, state, target], an indicator
-// not ready and both state and target during warm-up being null.
+// [date, close, RSI, trend mean, exit mean, state, target, net liquidation],
+// an indicator not ready, and the last three during warm-up, being null. A
+// row of seven fields is an earlier export's, which records no net
+// liquidation: it is left nil, never guessed.
 func DecodeBoost(raw []byte) ([]BoostSession, error) {
 	var p boostPayload
 	if err := strictDecode(raw, &p); err != nil {
@@ -184,14 +186,14 @@ func DecodeBoost(raw []byte) ([]BoostSession, error) {
 
 func boostSession(row []json.RawMessage) (BoostSession, error) {
 	var s BoostSession
-	if len(row) != 7 {
-		return s, fmt.Errorf("%d fields, want 7", len(row))
+	if len(row) != 7 && len(row) != 8 {
+		return s, fmt.Errorf("%d fields, want 8, or 7 without net liquidation", len(row))
 	}
 	var date *string
 	var closePx *float64
 	var state *int
 	var target *float64
-	for i, dst := range []any{&date, &closePx, &s.RSI, &s.TrendMean, &s.ExitMean, &state, &target} {
+	for i, dst := range []any{&date, &closePx, &s.RSI, &s.TrendMean, &s.ExitMean, &state, &target, &s.NetLiquidation}[:len(row)] {
 		if err := json.Unmarshal(row[i], dst); err != nil {
 			return s, err
 		}
@@ -209,6 +211,14 @@ func boostSession(row []json.RawMessage) (BoostSession, error) {
 		return s, fmt.Errorf("state %d", *state)
 	default:
 		s.Latched, s.Target = *state == 1, *target
+	}
+	switch n := s.NetLiquidation; {
+	case s.Warmup && n != nil:
+		return s, errors.New("a net liquidation during warm-up")
+	case !s.Warmup && len(row) == 8 && n == nil:
+		return s, errors.New("a null net liquidation after warm-up")
+	case n != nil && !(*n > 0):
+		return s, fmt.Errorf("net liquidation %v", *n)
 	}
 	return s, nil
 }
