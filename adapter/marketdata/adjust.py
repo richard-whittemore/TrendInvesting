@@ -31,7 +31,7 @@ raises MissingData. Instrument-specific adjustment failures raise CannotAdjust.
 The backward form above is the reference, held with the tests
 (tests/backward_adjust.py). Production uses forward_factors, the same rule
 restated forward from a fixed base session, except that it refuses a split
-and a dividend on one date (forward_factors says why).
+and a dividend on one date (forward_factors lists its refusals).
 """
 import datetime as dt
 import math
