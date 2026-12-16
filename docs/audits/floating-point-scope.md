@@ -1,5 +1,9 @@
 # Floating-point scope audit
 
+Update (2026-12-15): `cmd/backtest`, `cmd/transport-spike` and `transport/spike`,
+which this audit names, have left the live tree. Its pointers to them are to the
+`turtle-final` tag (ADR 0029).
+
 Work log and findings for issues #98 and #102, against base `6e095d6`.
 
 ## Scope and decision path

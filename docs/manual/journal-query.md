@@ -58,7 +58,7 @@ Reports:
 
 Flags, all optional: `-account A1`, `-instrument AAA`, `-from 2026-01-01`,
 `-to 2026-12-31` (UTC dates, both ends inclusive of the whole day) and
-`-format text|csv|json` (default `text`); `reconcile` also takes `-allow-trailing-fills` and `-final-hash <hex>` (the `artefacts.final_record_hash` of a backtest's run registry entry, checked against that run's end-of-run journal, for exactly one journal; a durable log, a mismatch or an empty value exits 1 and nothing is printed). You can name several journals. The
+`-format text|csv|json` (default `text`); `reconcile` also takes `-allow-trailing-fills` and `-final-hash <hex>` (the `artefacts.final_record_hash` of a retired backtest's run registry entry, kept at the `turtle-final` tag; checked against that run's end-of-run journal, for exactly one journal; a durable log, a mismatch or an empty value exits 1 and nothing is printed). You can name several journals. The
 `orders`, `fills`, `refusals`, `positions`, `reconcile` and `operator`
 reports show the source journal in the first column; `totals` combines all selected journals.
 

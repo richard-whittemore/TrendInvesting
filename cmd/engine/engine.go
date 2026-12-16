@@ -127,11 +127,10 @@ const sourceEngine = "engine"
 
 // options is one invocation of the engine.
 //
-// build is a parameter rather than a read of internal/buildinfo, for the
-// identical reason cmd/backtest's own options.build is: it is the only part
-// of a run's identity that comes from outside the configuration, and a test
-// asserting a journal byte for byte needs to fix it (backtest.go's own
-// comment on this field).
+// build is a parameter rather than a read of internal/buildinfo, because
+// it is the only part of a run's identity that comes from outside the
+// configuration, and a test asserting a journal byte for byte needs to fix
+// it.
 type options struct {
 	socketPath string
 	configPath string
@@ -175,8 +174,7 @@ const (
 // the reducer and its journal, deliver the configuration as the run's
 // required first input, listen on the socket until ctx is cancelled, and
 // write the journal. It is separate from main so the command is testable as
-// a function rather than as a process (mirrors cmd/backtest's run/backtest
-// split).
+// a function rather than as a process.
 func run(ctx context.Context, opts options, out io.Writer) error {
 	var missing []error
 	if opts.socketPath == "" {
@@ -241,9 +239,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 
 	// Checked before the configuration is even read, so an operator is told
 	// the path is taken in a moment rather than after the socket has already
-	// bound (mirrors cmd/backtest.backtest's own ordering and its own
-	// comment: this is a courtesy, not the guarantee — writeJournal installs
-	// exclusively regardless, at the end of this run).
+	// bound. This is a courtesy, not the guarantee: writeJournal installs
+	// exclusively regardless, at the end of this run (ADR 0018).
 	if err := checkJournalPathFree(opts.outPath); err != nil {
 		return err
 	}
@@ -361,7 +358,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// missing/duplicated/reordered-input protection replay.Engine.Run
 	// already gave a whole batch, across as many separate connections as
 	// this run's socket ever serves. The journal this run writes is read
-	// back as exactly that one stream (cmd/backtest's own replay feeds
+	// back as exactly that one stream (a replay feeds
 	// every recorded input, configuration included, to a fresh
 	// replay.Engine.Run), so nothing in it may be exempted from this
 	// Engine's own numbering — see the configuration input's own delivery,
@@ -381,19 +378,14 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// (internal/strategy.Reducer.Apply fails closed on a bar that arrives
 	// first: "received a completed bar before a configuration event"), and
 	// strategy.NewReducer itself already needs a full configuration payload
-	// before it can even be constructed. A backtest can read its
-	// configuration event off the very stream it is about to replay
-	// (cmd/backtest/backtest.go's drive builds one from -config and delivers
-	// it as the run's first input); a live engine has no stream until this
-	// command decides what will be on it, so the same file has to be read
-	// before the socket exists at all. -config names that file, exactly as
-	// cmd/backtest's own -config does.
+	// before it can even be constructed. A live engine has no stream until
+	// this command decides what will be on it, so the configuration has to be
+	// read before the socket exists at all. -config names that file.
 	//
 	// The SAME payload is then delivered to the reducer as its required
 	// first input — never merely held as Go state — so that the
 	// configuration this run actually decided under is itself the journal's
-	// first record, exactly as cmd/backtest's own first input is
-	// (backtest.go's drive, and ADR 0016's requirement that a configuration
+	// first record (ADR 0016's requirement that a configuration
 	// hash and strategy version are always derived from a configuration
 	// event that was actually applied, not asserted from outside it).
 	//
@@ -409,7 +401,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// version of this command delivered it through recorder alone,
 	// reasoning that a self-composed envelope has nothing for a contiguity
 	// check to protect against — but the JOURNAL this run writes is read
-	// back, by cmd/backtest's own replay, as ONE input stream, configuration
+	// back, by a replay, as ONE input stream, configuration
 	// included: replayJournalInputs feeds every input record straight to a
 	// fresh replay.Engine.Run, which enforces contiguity across all of them.
 	// Bypassing wireEngine here left the configuration and the adapter's own
@@ -485,8 +477,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	//
 	// ADR 0017: a journal is composed in memory and written once, because
 	// its header states the span of input event times the run covered, and
-	// that is not known until the last input has arrived. cmd/backtest knows
-	// that moment exactly — its own last bar. A server has no such moment:
+	// that is not known until the last input has arrived. A batch run
+	// over recorded bars knows that moment exactly — its own last bar. A server has no such moment:
 	// ServeContext blocks for as long as this process is asked to keep
 	// deciding, and nothing in ADR 0014 ends a TRADING DAY merely because
 	// one CONNECTION did. Quite the opposite: ADR 0014's own decision
@@ -581,9 +573,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	return serveErr
 }
 
-// readConfiguration loads and validates the declared configuration, exactly
-// as cmd/backtest's own readConfiguration does — ConfigurationPayload.Validate
-// already rejects a nonpositive SlippageN (ADR 0013), so nothing here
+// readConfiguration loads and validates the declared configuration.
+// ConfigurationPayload.Validate already rejects a nonpositive SlippageN (ADR 0013), so nothing here
 // duplicates that check.
 func readConfiguration(path string) (event.ConfigurationPayload, error) {
 	raw, err := os.ReadFile(path)
@@ -642,8 +633,7 @@ func configurationEnvelope(cfg event.ConfigurationPayload, strategyVersion strin
 	}, nil
 }
 
-// checkJournalPathFree reports whether anything already occupies path,
-// mirroring cmd/backtest's own courtesy check.
+// checkJournalPathFree reports whether anything already occupies path.
 func checkJournalPathFree(path string) error {
 	_, err := os.Stat(path)
 	switch {
@@ -693,8 +683,8 @@ func journalWriteFailure(installed bool, err error) error {
 	return fmt.Errorf("engine: the journal was not written; this run's decisions are not on disk: %w", err)
 }
 
-// writeJournal installs the run's journal exactly as cmd/backtest's own
-// writeJournal does (ADR 0017's chain, ADR 0018's exclusive install): a
+// writeJournal installs the run's journal
+// (ADR 0017's chain, ADR 0018's exclusive install): a
 // temporary file in the destination's own directory, flushed to disk, then
 // hard-linked into place, so an interrupted write can never leave a partial
 // file that reads like a complete journal and a concurrent writer can never
@@ -743,8 +733,7 @@ func writeJournal(path string, header journal.Header, entries []journal.Entry) (
 	return true, nil
 }
 
-// syncDir flushes a directory's own entries to disk, matching
-// cmd/backtest's own helper: a name created in a directory is durable only
+// syncDir flushes a directory's own entries to disk: a name created in a directory is durable only
 // once the directory holding it is flushed too, not merely the file itself.
 // Windows cannot flush a directory handle at all, so the failure is
 // tolerated there rather than failing a command whose work is already done.

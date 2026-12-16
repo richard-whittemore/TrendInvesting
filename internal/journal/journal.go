@@ -495,7 +495,7 @@ type Verification struct {
 	// this run was deliberately stopped by an adapter (ADR 0012), rather
 	// than reaching the natural end of its own input stream. StopReason and
 	// StopInstrumentID restate that event's own payload, decoded here so a
-	// caller (cmd/backtest's -verify) can report a stopped run distinctly
+	// caller can report a stopped run distinctly
 	// without re-reading records itself.
 	Stopped          bool
 	StopReason       string
