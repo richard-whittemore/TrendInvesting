@@ -6,8 +6,9 @@
 // This is the retired Turtle strategy's arithmetic (ADR 0029). Its reducer is
 // kept at the turtle-final tag; what still calls this package is
 // internal/event, whose Turtle payloads re-derive their figures with it. A
-// comment here that names internal/strategy, internal/indicator or one of
-// Turtle's proposal payloads means the code at that tag.
+// comment here that names internal/strategy, internal/indicator, or one of
+// Turtle's proposal, Campaign-opened, Campaign-evaluated or
+// Protective-Stop-set payloads means the code at that tag.
 //
 // This package has no knowledge of events or replay and imports nothing from
 // internal/event: it declares its own Mode, with the same strings as

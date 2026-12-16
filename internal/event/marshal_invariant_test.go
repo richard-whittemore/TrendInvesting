@@ -26,15 +26,14 @@ type validatedPayload interface {
 
 func marshalPayloads() []validatedPayload {
 	return []validatedPayload{
-		validAccountSnapshot(), validCampaignUnitAdded(),
-		validCompletedBar(), validCampaignOpened(), validPartiallyFilledCampaign(),
-		validCampaignExited(), validCampaignExitedByExitChannel(), validCampaignEvaluated(),
+		validAccountSnapshot(),
+		validCompletedBar(),
+		validCampaignExited(), validCampaignExitedByExitChannel(),
 		validCashMovement(), validConfiguration(),
 		validEngineState(),
 		validFill(), validStopFill(), validExitFill(), validAddFill(),
 		event.RunCompletedPayload{}, validSetupEvaluated(), validSignal(),
 		validCorporateAction(), validSplitAction(), validCampaignCashInLieu(),
-		validProtectiveStopSet(), validProtectiveStopSetRaised(), validCampaignUnitsStopped(),
 		validAdapterRunStopped(), validSessionClosed(), validOrderLifecycle(),
 		validInstrumentClassification(), validUniverseEligibility(),
 		validSymbolChangeAction(), validInstrumentSymbolChanged(),
