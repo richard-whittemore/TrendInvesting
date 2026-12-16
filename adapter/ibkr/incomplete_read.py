@@ -59,11 +59,14 @@ with the next reading (ADR 0025, clarification of 2026-12-15, proposed).
 
 A cut-off that cannot be recorded stops the adapter, whose exit pages: no
 reading is lost, and without the record nobody would be told. A wait whose
-name cannot be written is logged as an error and the adapter goes on: the
-earlier record stays whole on disk (written whole, then put in place), so it
-still pages at 60 minutes, only without the wait's name. A record that
-cannot be removed is logged as an error and decides nothing else: a finished
-reading goes on, and a stop keeps its own reason.
+name cannot be written is logged as an error, once, and the adapter goes on
+and tries again at each step of the wait: a whole record stays on disk
+(written whole, then put in place) and keeps the episode's start, so its
+page still comes, with or without the wait's name. A step back of the wall
+clock found at such a write is remembered until a record on disk says it;
+until then the page may be late by that step. A record that cannot be
+removed is logged as an error and decides nothing else: a finished reading
+goes on, and a stop keeps its own reason.
 
 Invariant: nothing here sends anything to the engine or IBKR; a wait only
 postpones a read (ADR 0019: an unavailable balance is not zero).
@@ -184,6 +187,12 @@ class IncompleteReadWait:
         # The reads of the episode the back-off does not count: those up to
         # the last cut-off or reconcile of one a reading after the close began.
         self._uncounted = 0
+        # Whether the wall clock was found to have stepped back in this
+        # episode: kept apart from the record, which may not say it yet when
+        # a wait's write was refused (no_reading).
+        self._stepped_back = False
+        # The refused writes of waits already logged, since a write worked.
+        self._refusals_said = set()
 
     def waiting(self):
         """Whether a read is postponed now: an incomplete read was taken and its back-off has not passed."""
@@ -225,8 +234,10 @@ class IncompleteReadWait:
         would have; the next cut-off or reconnect read replaces the wait. It
         is written once per wait. Without such an episode, or with a record
         that cannot be read, nothing is written. A failed write is logged
-        and never raised, unlike cut_off's: the earlier record stays whole
-        on disk, so the page still comes, without the wait's name.
+        once and never raised, unlike cut_off's: a whole record stays on
+        disk with the episode's start, so the page still comes. The record
+        in memory goes back to the one before the write, so it never runs
+        ahead of the disk and the next step of the wait tries again.
         """
         try:
             record = self._record if self._record is not None else read_episode(self._path)
@@ -235,13 +246,22 @@ class IncompleteReadWait:
         if record is None or not _after_close(record):
             return
         reason = _cut_off_reason(record) + _NO_READING + why
-        if reason != record["reason"]:
-            try:
-                self._write(dict(record, reason=reason))
-            except OSError as err:
-                log.error("ibkr incomplete-read record %s could not be written (%s) to name the wait (%s); the "
-                          "adapter goes on: the record stays, so its 60-minute page still comes, but may not name "
-                          "the wait", self._path, type(err).__name__, why)
+        unmarked = self._stepped_back and record["start_known"]  # a refused write's mark is still owed
+        if reason == record["reason"] and not unmarked:
+            return
+        try:
+            self._write(dict(record, reason=reason))
+        except OSError as err:
+            self._record = record
+            mark = (" and mark its start unknown, so until then the page may be late by the wall clock's step back"
+                    if self._stepped_back and record["start_known"] else "")
+            refusal = (why, type(err).__name__, mark)
+            if refusal not in self._refusals_said:
+                self._refusals_said.add(refusal)
+                log.error("ibkr incomplete-read record %s could not be written (%s) to name the wait (%s)%s; the "
+                          "adapter goes on and tries again at each step: a whole record stays, with the episode's "
+                          "start, so its page still comes, with or without the wait's name", self._path,
+                          type(err).__name__, why, mark)
 
     def record(self, reason, deliveries, order_due):
         """Write the episode record for one incomplete start-up or reconnect read, durably, and return it.
@@ -287,6 +307,8 @@ class IncompleteReadWait:
         or short of 60 minutes since the start when the measured time is not (clarification 4)."""
         if not record["start_known"]:
             return False
+        if self._stepped_back:
+            return True
         now = self._now()
         started = _instant(record["started"], "started")
         latest = (self._record or record)["last_read"]  # the read before this one, when there was one
@@ -302,14 +324,18 @@ class IncompleteReadWait:
             waited = (self._now() - _instant(record["started"], "started")).total_seconds()
             self._measured_start = self._monotonic() - max(0.0, waited)
         if self._clock_stepped_back(record):
-            log.warning("ibkr the wall clock is behind the incomplete-read record started %s; its start is marked "
-                        "unknown, so the reporter pages at once (ADR 0025, amended 2026-12-14)", record["started"])
+            if not self._stepped_back:
+                log.warning("ibkr the wall clock is behind the incomplete-read record started %s; its start is marked "
+                            "unknown, so the reporter pages at once (ADR 0025, amended 2026-12-14)",
+                            record["started"])
+            self._stepped_back = True
             record = dict(record, start_known=False)
         for floor in ([self._record["last_read"]] if self._record is not None else []) + [record["started"]]:
             if _instant(record["last_read"], "last_read") < _instant(floor, "last_read"):
                 record = dict(record, last_read=floor)
         self._record = record  # first, so a failed write loses neither the start nor the count
         _write_whole(self._path, json.dumps(record, sort_keys=True, allow_nan=False))
+        self._refusals_said.clear()
         return record
 
     def reconciled(self):
@@ -366,6 +392,8 @@ class IncompleteReadWait:
 
     def _clear(self):
         self._record, self._next_read, self._measured_start, self._uncounted = None, None, None, 0
+        self._stepped_back = False
+        self._refusals_said.clear()
         try:
             os.remove(self._path)
         except FileNotFoundError:

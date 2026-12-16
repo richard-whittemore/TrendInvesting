@@ -945,8 +945,8 @@ class PostCloseTests(unittest.TestCase):
         self.assertIsNone(self.episode())
 
     def test_a_wait_that_cannot_be_recorded_is_logged_and_the_adapter_goes_on_with_the_earlier_record(self):
-        # The earlier record stays whole, so it still pages at 60 minutes,
-        # only without the wait's name; a stop would remove it.
+        # The earlier record stays whole, so it still pages at 60 minutes;
+        # a stop would remove it.
         loop, cut = self.started()
         self.steps(loop, 2)
         path = Path(self.pending + ".incomplete-read")
@@ -957,10 +957,13 @@ class PostCloseTests(unittest.TestCase):
             if str(dst) == str(path):
                 raise OSError(28, "no space")
             return replace(src, dst, *args, **kwargs)
-        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True), \
-                mock.patch("os.replace", side_effect=full), self.assertLogs("ibkr", "ERROR") as logs:
-            self.steps(loop, 3)
+        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True):
+            with mock.patch("os.replace", side_effect=full), self.assertLogs("ibkr", "ERROR") as logs:
+                self.steps(loop, 3)
             self.assertEqual(path.read_bytes(), before)
+            self.steps(loop, 1)
+            self.assertIn("no reading is taken now: an execution awaits its commission", self.episode()["reason"],
+                          "the disk works again, so the same wait is named")
         said = [line for line in logs.output if "incomplete-read record" in line]
         self.assertEqual(len(said), 1, logs.output)
         self.assertIn("an execution awaits its commission", said[0])

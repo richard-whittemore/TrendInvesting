@@ -221,6 +221,91 @@ class EpisodeRecordTests(unittest.TestCase):
         wait.no_reading("the batch is held")
         self.assertEqual(read_episode(self.path)["reason"], "cash unread")
 
+    CUT = "the reading after the close at C was cut off"
+    HELD = CUT + "; no reading is taken now: the batch is held"
+
+    def refused(self):
+        return mock.patch("flex.os.replace", side_effect=OSError(28, "no space"))
+
+    def test_a_refused_wait_is_tried_again_at_each_step_and_said_once(self):
+        for restarted in (False, True):
+            with self.subTest(restarted=restarted):
+                wait = self.wait()
+                wait.cut_off("at C was cut off")
+                before = Path(self.path).read_bytes()
+                if restarted:
+                    wait = self.wait()
+                with self.refused() as replace, self.assertLogs("ibkr", "WARNING") as logs:
+                    for _ in range(3):
+                        wait.no_reading("the batch is held")
+                    self.assertEqual(replace.call_count, 3, "every step tries again")
+                    self.assertEqual(len(logs.output), 1, logs.output)
+                    for _ in range(2):
+                        wait.no_reading("an execution awaits its commission")
+                        wait.no_reading("the batch is held")
+                self.assertEqual(len(logs.output), 2, "once for each wait")
+                self.assertEqual(Path(self.path).read_bytes(), before)
+                wait.no_reading("the batch is held")
+                self.assertEqual(read_episode(self.path), dict(json.loads(before), reason=self.HELD))
+                with self.refused(), self.assertLogs("ibkr", "ERROR"):
+                    wait.no_reading("an execution awaits its commission")  # said again after a write that worked
+                wait.complete()
+
+    def test_a_clock_step_back_found_at_a_refused_wait_is_never_forgotten(self):
+        # ADR 0025, amended 2026-12-14, clarification 4: the page comes at
+        # once, even if the wall clock is right again before the disk is.
+        def same_wait(wait):
+            wait.no_reading("the batch is held")
+
+        def cut_off(wait):
+            wait.cut_off("at C was cut off")
+
+        def reconnect(wait):
+            wait.record("cash unread", [], "")
+
+        def earlier_wait(wait):
+            wait.no_reading("the first wait")
+
+        def tick(wait):
+            wait.tick([])
+        for then in (same_wait, cut_off, reconnect, earlier_wait, tick):
+            with self.subTest(then=then.__name__):
+                wait = self.wait()
+                wait.cut_off("at C was cut off")
+                wait.no_reading("the first wait")
+                self.clock.advance(60)
+                self.clock.wall -= timedelta(hours=2)
+                with self.refused(), self.assertLogs("ibkr", "WARNING") as logs:
+                    for _ in range(3):
+                        wait.no_reading("the batch is held")
+                self.assertEqual(len(logs.output), 2, "the step back and the refusal, each said once")
+                self.assertIn("mark its start unknown", logs.output[1])
+                self.assertTrue(read_episode(self.path)["start_known"], "setup: the disk refused the mark")
+                self.clock.wall += timedelta(hours=2)
+                then(wait)
+                self.assertFalse(read_episode(self.path)["start_known"])
+                wait.complete()
+                wait.cut_off("at D was cut off")
+                self.assertTrue(read_episode(self.path)["start_known"], "a new episode has a start of its own")
+                wait.complete()
+
+    def test_a_wait_whose_folder_cannot_be_synced_leaves_a_whole_record_and_says_no_more(self):
+        wait = self.wait()
+        wait.cut_off("at C was cut off")
+        before = read_episode(self.path)
+        with mock.patch("flex._sync_directory", side_effect=OSError(5, "input/output error")), \
+                self.assertLogs("ibkr", "ERROR") as logs:
+            for _ in range(2):
+                wait.no_reading("the batch is held")
+        self.assertEqual(read_episode(self.path), dict(before, reason=self.HELD), "the rename came first")
+        self.assertEqual(len(logs.output), 1, logs.output)
+        self.assertIn("a whole record stays", logs.output[0])
+        self.assertIn("with or without the wait's name", logs.output[0])
+        with mock.patch("flex._sync_directory") as sync:
+            wait.no_reading("the batch is held")
+        self.assertEqual(sync.call_count, 1, "tried again until it is durable")
+        self.assertEqual(read_episode(self.path), dict(before, reason=self.HELD))
+
     def test_a_reconcile_keeps_an_unreadable_record(self):
         Path(self.path).write_text("{part")
         self.wait().reconciled()
