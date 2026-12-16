@@ -1055,10 +1055,15 @@ def _stated_once(pairs):
 
 
 def _ledger_record(line):
-    """The JSON value on line, one line of the cash, costs or dividends ledger, or None when it is not JSON or an
-    object in it states a field twice (_stated_once): either way not a record as this reader writes it."""
+    """The JSON value on line, one line of the cash, costs or dividends ledger, or None when it is not JSON, an
+    object in it states a field twice (_stated_once), or a string in it holds half a surrogate pair alone: none is a
+    record as this reader writes it. The engine would read the half as U+FFFD, so an ID holding one would be another
+    ID there (internal/event flexTextAsWritten)."""
     try:
-        return json.loads(line, object_pairs_hook=_stated_once)
+        record = json.loads(line, object_pairs_hook=_stated_once)
+        # Python keeps the half, which has no UTF-8 form: UnicodeEncodeError is a ValueError.
+        json.dumps(record, ensure_ascii=False).encode("utf-8")
+        return record
     except ValueError:
         return None
 
@@ -1080,6 +1085,9 @@ def read_ledger(path):
         return {}
     except OSError as err:
         raise StatementRefused("the ledger {} cannot be read: {}".format(path, err.strerror or err)) from None
+    except UnicodeDecodeError:
+        raise StatementRefused("the ledger {} is not UTF-8 text, so not as this reader writes it; it is never "
+                               "appended to until it is put back".format(path)) from None
     if lines[-1] != "":
         raise StatementRefused("the ledger {} does not end with a whole line".format(path))
     records = {}

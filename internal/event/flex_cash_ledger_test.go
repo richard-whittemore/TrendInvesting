@@ -164,3 +164,79 @@ func TestALedgerValueNotWrittenAsTheReaderWritesItRefusesTheLedger(t *testing.T)
 		}
 	}
 }
+
+// TestALedgerLineNotUTF8RefusesTheLedger holds both ledgers to the Flex
+// reader's own check (adapter/ibkr/flex.py read_ledger, read_costs): a JSON
+// decoder reads a byte that is not UTF-8 as U+FFFD, so two damaged IDs could
+// be taken for one and a damaged record for a good one. It reads half a
+// surrogate pair escaped alone the same way. U+FFFD written in the file, as
+// itself or escaped, is valid text, and is read like any other.
+func TestALedgerLineNotUTF8RefusesTheLedger(t *testing.T) {
+	t.Parallel()
+
+	cash := func(raw []byte) (ids []string, err error) {
+		records, err := event.DecodeFlexLedger(raw)
+		for _, r := range records {
+			ids = append(ids, r.ID)
+		}
+		return ids, err
+	}
+	costs := func(raw []byte) (ids []string, err error) {
+		records, err := event.DecodeFlexCosts(raw)
+		for _, r := range records {
+			ids = append(ids, r.ID)
+		}
+		return ids, err
+	}
+	for _, ledger := range []struct {
+		name, first, line, from string
+		decode                  func([]byte) ([]string, error)
+	}{
+		{"cash, its transaction ID", ledgerLine, strings.ReplaceAll(ledgerLine, `T1"`, `T2"`), `T2"`, cash},
+		{"costs, its transaction ID", costLine, strings.ReplaceAll(costLine, `C1"`, `C2"`), `C2"`, costs},
+		{"costs, a restatement's note", costLine, restatedLine("1", "11.5"), `restated: was `, costs},
+	} {
+		for _, tc := range []struct {
+			name, text string
+			read       bool
+			want       string
+		}{
+			{"a byte no text holds", "\xff", false, "UTF-8"},
+			{"a character cut short", "\xc3", false, "UTF-8"},
+			{"half a surrogate pair", "\xed\xa0\x80", false, "UTF-8"},
+			{"accented text", "\u00e9\u20ac", true, ""},
+			{"a character past U+FFFF", "\U0001f4b0", true, ""},
+			{"U+FFFD as written", "\ufffd", true, ""},
+			{"the first half of a pair escaped alone", `\ud800`, false, "surrogate"},
+			{"the second half of a pair escaped alone", `\uDFFF`, false, "surrogate"},
+			{"a pair escaped the wrong way round", `\udcb0\ud83d`, false, "surrogate"},
+			{"a first half before another escape", `\ud83d\u00e9`, false, "surrogate"},
+			{"a first half after an escaped backslash", `\\\ud83d`, false, "surrogate"},
+			{"a whole pair escaped", `\ud83d\udcb0`, true, ""},
+			{"U+FFFD escaped", `\ufffd`, true, ""},
+			{"an escaped backslash and the letters ud800", `\\ud800`, true, ""},
+		} {
+			t.Run(ledger.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				to := tc.text + ledger.from
+				if strings.HasPrefix(ledger.from, "restated") {
+					to = ledger.from + tc.text
+				}
+				line := strings.ReplaceAll(ledger.line, ledger.from, to)
+				if line == ledger.line {
+					t.Fatalf("the line does not hold %s", ledger.from)
+				}
+				ids, err := ledger.decode([]byte(ledger.first + "\n" + line + "\n"))
+				if tc.read {
+					if err != nil || len(ids) != 2 {
+						t.Errorf("got %q, %v; want both records read", ids, err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "line 2") || !strings.Contains(err.Error(), tc.want) || ids != nil {
+					t.Errorf("got %q, %v; want the ledger refused, naming line 2 and %s", ids, err, tc.want)
+				}
+			})
+		}
+	}
+}

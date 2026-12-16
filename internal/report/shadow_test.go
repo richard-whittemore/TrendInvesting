@@ -276,6 +276,17 @@ func TestTheLedgerReadsOnlyTheFlexReadersCashMovements(t *testing.T) {
 	if got := report.ParseCashLedger(append(append([]byte{}, good...), later...)); got.Unreadable != "ledger line 2 is not a cash movement as the Flex reader writes it" || len(got.Movements) != 0 {
 		t.Errorf("a field twice on the second line: %+v, want the ledger refused whole, naming the line", got)
 	}
+	notText := strings.ReplaceAll(string(good), `d1"`, "d2\xff\"")
+	if got := report.ParseCashLedger(append(append([]byte{}, good...), notText...)); got.Unreadable != "ledger line 2 is not a cash movement as the Flex reader writes it" || len(got.Movements) != 0 {
+		t.Errorf("a second line not UTF-8: %+v, want the ledger refused whole, naming the line", got)
+	}
+	halfPair := strings.ReplaceAll(string(good), `d1"`, `d2\ud800"`)
+	if got := report.ParseCashLedger(append(append([]byte{}, good...), halfPair...)); got.Unreadable != "ledger line 2 is not a cash movement as the Flex reader writes it" || len(got.Movements) != 0 {
+		t.Errorf("half a surrogate pair on the second line: %+v, want the ledger refused whole, naming the line", got)
+	}
+	if got := report.ParseCashLedger([]byte(strings.ReplaceAll(string(good), `d1"`, "d\u00e9\ufffd\""))); !got.Read || len(got.Movements) != 1 || got.Movements[0].TransactionID != "d\u00e9\ufffd" {
+		t.Errorf("valid text past ASCII, U+FFFD included: %+v, want it read as written", got)
+	}
 	if got := report.ParseCashLedger(good); !got.Read || len(got.Movements) != 1 || got.Movements[0].Amount != 5000 {
 		t.Fatalf("good ledger: %+v", got)
 	}

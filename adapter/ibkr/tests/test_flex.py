@@ -292,6 +292,11 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn(TOKEN, str(caught.exception))
 
 
+# JSON escapes that leave half a surrogate pair alone, which is no text; and escapes that are text, with what each is.
+HALF_PAIRS = (r"\ud800", r"\uDFFF", r"\udcb0\ud83d", r"\ud83d\u00e9", r"\\\ud83d")
+WHOLE_TEXT = ((r"\ud83d\udcb0", "\U0001f4b0"), (r"\ufffd", "\ufffd"), (r"\\ud800", r"\ud800"))
+
+
 def damaged_lines(line, amount, again):
     """(name, line) for each way line, a ledger line as the reader writes it, can be damaged and still read as the
     same record in Python: a field twice or in another case, a version that only equals the whole number, a time
@@ -991,6 +996,66 @@ class ReadOnceTests(ReadOnceHarness):
         whole = self.ledger.read_bytes()
         self.ledger.write_bytes(whole[:-5])
         self.assert_set_aside(fixture("statement.xml"), "whole line")
+
+    def test_a_ledger_not_utf8_is_refused_by_name_and_never_appended_to(self):
+        # A later line's bad byte, one inside a transaction ID and so valid JSON once replaced, and a torn character.
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_bytes()
+        for name, raw in (("no text at all", b"\xff\xfe\n"), ("a byte in an ID", good.replace(b"900000101", b"9000\xff0101")),
+                          ("a byte on the second line", good + b"\xff\n"), ("half a character", good + b"\xc3\n")):
+            with self.subTest(name):
+                self.ledger.write_bytes(raw)
+                with self.assertRaises(flex.StatementRefused) as refused:
+                    flex.read_ledger(str(self.ledger))
+                self.assertIn("the ledger {} is not UTF-8 text".format(self.ledger), str(refused.exception))
+                self.assert_set_aside(fixture("statement.xml"), str(self.ledger), "UTF-8")
+        self.ledger.write_bytes(good)
+        self.assertTrue(self.read(FakeFlex()), "put back, the ledger is read and appended to again")
+        self.assertEqual(len(self.records()), 2)
+
+    def test_a_ledger_holding_valid_text_past_ascii_is_read_and_kept(self):
+        # U+FFFD written in the file is valid text: only bytes that are not UTF-8 refuse the ledger.
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_bytes()
+        for text in ("\u00e9\u20ac", "\U0001f4b0", "\ufffd"):
+            with self.subTest(text):
+                kept = good.replace(b"900000101", b"9" + text.encode("utf-8"))
+                self.ledger.write_bytes(kept)
+                self.assertEqual(list(flex.read_ledger(str(self.ledger))), ["ibkr-flex:9" + text])
+                self.assertTrue(self.read(FakeFlex()))
+                self.assertTrue(self.ledger.read_bytes().startswith(kept), "what was there is kept byte for byte")
+
+    def test_a_ledger_line_holding_half_a_surrogate_pair_is_never_appended_to(self):
+        # The engine's decoder refuses the same lines: it would read the half as U+FFFD, another transaction ID.
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_text()
+        for half in HALF_PAIRS:
+            with self.subTest(half):
+                self.ledger.write_text(good + good.replace("900000101", "9" + half))
+                self.assert_set_aside(fixture("statement.xml"),
+                                      "{} line 2 is not a cash movement".format(self.ledger))
+        for escaped, text in WHOLE_TEXT:
+            with self.subTest(escaped):
+                self.ledger.write_text(good.replace("900000101", "9" + escaped))
+                self.assertEqual(list(flex.read_ledger(str(self.ledger))), ["ibkr-flex:9" + text])
+
+    def test_a_costs_line_holding_half_a_surrogate_pair_is_never_appended_to(self):
+        self.read(FakeFlex())
+        good = self.costs_ledger.read_text()
+        restated = json.loads(good.splitlines()[3])
+        restated.update(id=restated["id"] + ":restated:1", note="restated: was HERE")
+        noted = good + json.dumps(restated) + "\n"
+        for half in HALF_PAIRS:
+            for name, text, line in (("an ID", good.replace("900000107", "9" + half), 4),
+                                     ("a note", noted.replace("HERE", half), 5)):
+                with self.subTest(half, where=name):
+                    self.costs_ledger.write_text(text)
+                    self.assert_costs_set_aside(fixture("statement.xml"),
+                                                "{} line {} is not a cost".format(self.costs_ledger, line))
+        for escaped, text in WHOLE_TEXT:
+            with self.subTest(escaped):
+                self.costs_ledger.write_text(noted.replace("900000107", "9" + escaped).replace("HERE", escaped))
+                self.assertIn("ibkr-flex:9" + text, flex.read_costs(str(self.costs_ledger)))
 
     def test_a_ledger_value_not_as_the_reader_writes_it_sets_the_reader_aside_naming_its_line(self):
         self.read(FakeFlex())
@@ -2365,6 +2430,20 @@ class DividendTests(ReadOnceHarness):
             with self.subTest(name):
                 self.dividends_file.write_text(line + "\n")
                 self.assert_dividends_alone_set_aside(later, "line 1 is not a dividend")
+
+    def test_a_dividends_line_holding_half_a_surrogate_pair_is_never_appended_to(self):
+        statement = self.with_dividends(("900000301", "Dividends", "20270113", "100.00", "SPY"))
+        self.assertTrue(self.read_dividends(statement))
+        good = self.dividends_file.read_text()
+        for half in HALF_PAIRS:
+            with self.subTest(half):
+                self.dividends_file.write_text(good.replace("SPY", "SPY" + half))
+                self.assert_dividends_alone_set_aside(statement, "line 1 is not a dividend")
+        for escaped, text in WHOLE_TEXT:
+            with self.subTest(escaped):
+                self.dividends_file.write_text(good.replace("SPY", "SPY" + escaped))
+                (record,) = flex.read_dividends(str(self.dividends_file)).values()
+                self.assertEqual(record["payload"]["symbol"], "SPY" + text)
 
     def test_a_dividend_whose_id_reads_as_a_restatement_sets_the_dividends_aside_alone(self):
         for ibkr_type, amount in (("Dividends", "100.00"), ("Withholding Tax", "-15.00")):

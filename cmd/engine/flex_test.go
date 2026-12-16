@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -186,6 +187,25 @@ func TestALedgerLineNotAsTheReaderWritesItDeliversNothingFromTheLedger(t *testin
 	}
 	if got := strings.Count(out.String(), "line 2"); got != 1 {
 		t.Errorf("the refusal is said once, naming the line: %q", out.String())
+	}
+}
+
+func TestALedgerOrCostsLineNotUTF8DeliversNothingFromItsLedger(t *testing.T) {
+	logPath, ledgerPath := instanceDirs(t, "trad-ira")
+	writeFile(t, ledgerPath, ledgerRecord("T1")+ledgerRecord("T\xff2"))
+	writeFile(t, filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl"), costRecord("C1", false)+costRecord("C\xff2", false))
+	out := &bytes.Buffer{}
+	decide, recorder := flexWiring(t, logPath, ledgerPath, nil, out)
+	if _, err := decide(adapterInput(t, "adapter:1", 2, flexHash)); err != nil {
+		t.Fatal(err)
+	}
+	if ids := inputIDs(recorder); !slices.Equal(ids, []string{"configuration", "adapter:1"}) {
+		t.Errorf("no record of either ledger is delivered: %q", ids)
+	}
+	for _, said := range []string{"the Flex ledger line 2", "costs ledger line 2"} {
+		if !strings.Contains(out.String(), said) {
+			t.Errorf("the refusal names the line (%s): %q", said, out.String())
+		}
 	}
 }
 
