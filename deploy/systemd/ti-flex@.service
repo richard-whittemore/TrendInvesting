@@ -2,8 +2,10 @@
 Description=Flex reader for account %i: IBKR's Cash Transactions, each new deposit or withdrawal into its cash ledger and each commission, fee and interest posting into its costs ledger, and the executions proof from its Trade Confirmations
 # One instance per account: ti-flex@boost, ti-flex@trad-ira, ti-flex@roth-ira.
 # IBKR's Flex Web Service only: the reader needs the network, not IB Gateway,
-# and nothing else depends on it (the engine, the adapter and the trading
-# loop never read its ledger).
+# and nothing else depends on it to start. Its ledgers are read, never
+# written, by the engine (the cash and costs ledgers and the reader's status,
+# journalled as inputs; ADR 0019) and by the adapter (the executions proof,
+# which its morning delivery waits for; ADR 0019, amended 2026-10-27).
 After=network-online.target
 Wants=network-online.target
 # When this unit fails, ti-unit-failed@%n sends one urgent page naming it, the

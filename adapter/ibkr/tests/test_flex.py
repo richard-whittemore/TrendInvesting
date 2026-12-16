@@ -1660,7 +1660,7 @@ class ExecutionsTests(ReadOnceHarness):
         return folder / "cash-movements.jsonl"
 
     def test_two_readers_sharing_the_token_keep_ibkrs_rate_together(self):
-        # Every account's reader uses the one Flex token: one holds the token for its whole reading, and the next
+        # Every account's reader takes the server's one turn: one holds it for its whole reading, and the next
         # starts its requests only once a minute has passed since the last one, so the two streams together keep
         # 1 request a second and 10 a minute.
         clock = FakeClock()
@@ -1787,6 +1787,28 @@ class ExecutionsTests(ReadOnceHarness):
         self.assert_proof_set_aside("1012")
         self.assertEqual(len(self.records()), 2)
         self.assertEqual(self.status()["state"], "read")
+
+    def test_a_rejected_trades_query_names_the_trades_querys_setting_not_the_cash_querys(self):
+        class Rejected(FakeFlex):
+            def __call__(self, url, params):
+                if url == flex.SEND_REQUEST_URL and params.get("q") == "654321":
+                    self.calls.append((url, dict(params)))
+                    return fixture("send_expired.xml")
+                return super().__call__(url, params)
+        self.assertFalse(self.read_trades(service=Rejected()))
+        reason = self.assert_proof_set_aside("1012", "TI_IBKR_FLEX_TOKEN", "TI_IBKR_FLEX_TRADES_QUERY_ID")
+        self.assertNotIn("TI_IBKR_FLEX_QUERY_ID", reason["reason"])
+        self.assertNotIn("654321", json.dumps(reason), "a query ID's value is never printed")
+        self.assertEqual(self.status()["state"], "read", "the cash reading is not set aside by the trades query")
+
+    def test_a_rejected_cash_query_still_names_the_cash_querys_setting(self):
+        self.assertFalse(self.read_trades(service=FakeFlex(send="send_expired.xml")))
+        status = self.status()
+        self.assertEqual(status["state"], "set-aside")
+        self.assertIn("TI_IBKR_FLEX_QUERY_ID", status["reason"])
+        self.assertNotIn("TI_IBKR_FLEX_TRADES_QUERY_ID", status["reason"])
+        self.assertNotIn(QUERY, status["reason"])
+        self.assertNotIn(TOKEN, status["reason"])
 
     def test_an_execution_dated_by_day_alone_is_set_aside(self):
         self.assertFalse(self.read_trades(confirms(("700000303", "20270114"))))

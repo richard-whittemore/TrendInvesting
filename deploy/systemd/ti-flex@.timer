@@ -15,9 +15,10 @@ Description=Run the Flex reader for account %i each weekday morning, before the 
 # leaves a day unread since the last reading is refused as a coverage gap,
 # and a transfer already in the ledger is never written again. Persistent: a
 # run missed while the server was down runs at boot. Enabled per account by
-# the owner once the token and query IDs are in secrets.env and the account's
-# file is in accounts/ (docs/runbooks/lightsail-deployment.md, "The Flex
-# reader").
+# the owner once its token and query IDs are in place (Boost's in secrets.env,
+# an IRA's in its own accounts/ file) and the account's number is in that file
+# (docs/runbooks/lightsail-deployment.md, "The Flex reader"). An IRA's drop-in
+# gives it later times (ti-flex@<instance>.timer.d/stagger.conf).
 OnCalendar=Mon..Fri 05:30 America/New_York
 OnCalendar=Mon..Fri 06:30 America/New_York
 OnCalendar=Mon..Fri 07:30 America/New_York
