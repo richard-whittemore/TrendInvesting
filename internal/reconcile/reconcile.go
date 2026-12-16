@@ -751,7 +751,7 @@ func overdrawnIn(book int64, applied []Change) []string {
 			return overdrawn
 		}
 		if c.Kind == ChangeCashMovement && c.Cash < 0 && next < 0 {
-			overdrawn = append(overdrawn, fmt.Sprintf("withdrawal %s of %s is more than the cash on hand before it, %s, which IBKR refuses", c.ID, dollars(-c.Cash), dollars(cash)))
+			overdrawn = append(overdrawn, fmt.Sprintf("withdrawal %s of %s is more than the cash on hand before it, %s, which IBKR refuses", c.ID, event.FormatCents(-c.Cash), event.FormatCents(cash)))
 		}
 		cash = next
 	}
@@ -828,12 +828,12 @@ func (p *cashParts) add(c Change) error {
 // sums.
 func (p cashParts) String(book int64) string {
 	s := fmt.Sprintf("book %s, fills %s, commissions %s, dividends %s, cash in lieu %s",
-		dollars(book), dollars(p.fills), dollars(p.commissions), dollars(p.dividends), dollars(p.inLieu))
+		event.FormatCents(book), event.FormatCents(p.fills), event.FormatCents(p.commissions), event.FormatCents(p.dividends), event.FormatCents(p.inLieu))
 	if p.transferred {
-		s += ", deposits and withdrawals " + dollars(p.transfers)
+		s += ", deposits and withdrawals " + event.FormatCents(p.transfers)
 	}
 	if p.costed {
-		s += ", broker interest, fees and commission adjustments " + dollars(p.costs)
+		s += ", broker interest, fees and commission adjustments " + event.FormatCents(p.costs)
 	}
 	return s
 }
@@ -858,7 +858,7 @@ func finish(r event.ReconciliationResultPayload, reasons []string, parts string,
 		case c.Explained:
 		case c.Component == event.ReconciliationComponentCash:
 			r.ScopeCashComponents = append(r.ScopeCashComponents, c.Component)
-			difference := fmt.Sprintf("total cash: %s, expected %s %s, broker %s (residual %s)", parts, dollars(c.Expected), r.Currency, dollars(c.Observed), dollars(c.Residual))
+			difference := fmt.Sprintf("total cash: %s, expected %s %s, broker %s (residual %s)", parts, event.FormatCents(c.Expected), r.Currency, event.FormatCents(c.Observed), event.FormatCents(c.Residual))
 			for _, o := range overdrawn {
 				difference += "; " + o
 			}
@@ -890,14 +890,6 @@ func finish(r event.ReconciliationResultPayload, reasons []string, parts string,
 		r.Detail = "matched the book " + r.AnchorID + cash
 	}
 	return Outcome{Result: r}
-}
-
-func dollars(cents int64) string {
-	sign := ""
-	if cents < 0 {
-		sign, cents = "-", -cents
-	}
-	return fmt.Sprintf("%s%d.%02d", sign, cents/100, cents%100)
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }

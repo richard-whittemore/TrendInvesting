@@ -597,11 +597,7 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 func pendingRefusal(logName string, pending []PendingCashRead) error {
 	named := make([]string, 0, len(pending))
 	for _, pc := range pending {
-		sign, c := "", pc.Residual
-		if c < 0 {
-			sign, c = "-", -c
-		}
-		named = append(named, fmt.Sprintf("reconciliation %s (input %s) found %s%d.%02d %s", pc.ReconciliationID, pc.InputID, sign, c/100, c%100, pc.Currency))
+		named = append(named, fmt.Sprintf("reconciliation %s (input %s) found %s %s", pc.ReconciliationID, pc.InputID, event.FormatCents(pc.Residual), pc.Currency))
 	}
 	return fmt.Errorf("restart: %s ends with a cash difference pending a reading of IBKR's statement and not yet decided: %s; a fresh run starts with none pending, so it would be forgotten: wait until the Flex reader's records explain it or it is decided, or state the book you checked in IBKR after the transfer with -positions, -cash and -currency, which supersedes it (ADR 0019, amended 2026-10-21)",
 		logName, strings.Join(named, "; "))
