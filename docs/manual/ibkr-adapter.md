@@ -747,8 +747,9 @@ urgent, the sale has not gone: follow the
 [margin warning runbook](../runbooks/margin-warning.md), "An urgent alarm".
 
 This adapter is on the server since 2026-12-16, but the extra snapshot is not
-taken there until an engine on rules 1.40.0 or later is installed; until then
-the alarm sees only the full account reading, normally after the close. Roll it
+taken there until an engine on rules 1.40.0 or later is installed. Until
+one on rules 1.36.0 or later is, the alarm gets no margin readings either and
+sees only the full account reading, normally after the close. Roll the adapter
 back like any adapter; the small file can stay, since an older adapter ignores
 it.
 
