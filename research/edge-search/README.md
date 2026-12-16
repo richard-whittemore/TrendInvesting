@@ -169,7 +169,11 @@ backtest runs on their servers.
   17 single-country funds outside the US the same way as `sector_rot`.
 - `futures/` — `carry.py` and `blend.py`, local studies on the
   `research/history/futures-local` engine and the Pinnacle files, which are not in
-  the repository.
+  the repository. They are the one place the live research imports history
+  (`futures-local`, and through it `qc-cloud-futures/rules.py`), and
+  `test_followup.py` runs `carry.py`, so those files must keep importing. The
+  data paths have no default: set `PINNACLE_DIR` (the CLC directory) and
+  `TB3MS_CSV` (the rate file).
 
 ## How each script is run on QuantConnect Cloud
 
@@ -259,7 +263,8 @@ a single holdout run, and what it means for a holdout to be "spent" — is in
 
 `make research-test` covers this folder in two ways:
 
-- **Every script is syntax-checked** (`python3 -m py_compile`). None can be
+- **Every script is syntax-checked** (`python3 -m compileall`, over the whole
+  folder, so a new script needs no list entry). None can be
   run locally, since each imports `AlgorithmImports`, which only
   QuantConnect's cloud supplies. (`research/history/qc-cloud` and its siblings
   avoid this by keeping their rules in a standard-library-only `rules.py`;

@@ -1,7 +1,10 @@
 package nysecalendar_test
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -16,33 +19,79 @@ func date(s string) time.Time {
 	return d
 }
 
-// The same days adapter/marketdata/tests/test_nyse_calendar.py checks, so the
-// Go and Python calendars cannot drift apart unnoticed.
-func TestNYSEFullDayHolidays2024To2027(t *testing.T) {
-	for _, h := range []string{
-		"2024-01-01", "2024-01-15", "2024-02-19", "2024-03-29", "2024-05-27", "2024-06-19",
-		"2024-07-04", "2024-09-02", "2024-11-28", "2024-12-25",
-		"2025-01-01", "2025-01-09", "2025-01-20", "2025-02-17", "2025-04-18", "2025-05-26",
-		"2025-06-19", "2025-07-04", "2025-09-01", "2025-11-27", "2025-12-25",
-		"2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19",
-		"2026-07-03", "2026-09-07", "2026-11-26", "2026-12-25",
-		"2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18",
-		"2027-07-05", "2027-09-06", "2027-11-25", "2027-12-24",
-	} {
-		trading, err := nysecalendar.IsTradingDay(date(h))
-		if err != nil || trading {
-			t.Errorf("%s: trading %v, err %v; want a holiday", h, trading, err)
+type fixture struct {
+	SpecialClosures []string       `json:"special_closures"`
+	Sessions        map[string]int `json:"sessions"`
+}
+
+// loadFixture reads the committed calendar fixture that
+// adapter/marketdata/tests/test_nyse_calendar.py compares its calendar with
+// too: every session 2022 to 2030 with its close hour, and the special
+// closures.
+func loadFixture(t *testing.T) fixture {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "adapter", "marketdata", "tests", "testdata", "nyse_sessions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f fixture
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func TestEveryDay2022To2030MatchesTheCommittedFixture(t *testing.T) {
+	f := loadFixture(t)
+	seen := 0
+	for d := date("2022-01-01"); !d.After(date("2030-12-31")); d = d.AddDate(0, 0, 1) {
+		iso := d.Format(time.DateOnly)
+		hour, listed := f.Sessions[iso]
+		trading, err := nysecalendar.IsTradingDay(d)
+		if err != nil || trading != listed {
+			t.Errorf("%s: trading %v, err %v; fixture lists it: %v", iso, trading, err, listed)
+			continue
+		}
+		if !listed {
+			continue
+		}
+		seen++
+		c, err := nysecalendar.SessionClose(d)
+		if err != nil {
+			t.Errorf("%s: %v", iso, err)
+			continue
+		}
+		if got := c.In(nysecalendar.NewYork); got.Hour() != hour || got.Minute() != 0 || got.Format(time.DateOnly) != iso {
+			t.Errorf("%s: close %v, want hour %d New York time", iso, c, hour)
+		}
+	}
+	if seen != len(f.Sessions) {
+		t.Errorf("walked %d sessions, fixture has %d", seen, len(f.Sessions))
+	}
+}
+
+func TestTheFixtureHasEarlyClosesAndItsSpecialClosuresAreNotSessions(t *testing.T) {
+	f := loadFixture(t)
+	early := 0
+	for _, hour := range f.Sessions {
+		if hour == 13 {
+			early++
+		}
+	}
+	if early == 0 || len(f.SpecialClosures) == 0 {
+		t.Fatalf("fixture has %d early closes and %d special closures", early, len(f.SpecialClosures))
+	}
+	for _, s := range f.SpecialClosures {
+		if _, listed := f.Sessions[s]; listed {
+			t.Errorf("%s is a special closure and listed as a session", s)
+		}
+		if trading, err := nysecalendar.IsTradingDay(date(s)); err != nil || trading {
+			t.Errorf("%s: trading %v, err %v; want closed", s, trading, err)
 		}
 	}
 }
 
-func TestOrdinaryWeekdaysAndEarlyClosesTrade(t *testing.T) {
-	for _, d := range []string{"2026-03-27", "2026-07-02", "2025-07-03", "2025-11-28", "2025-12-24", "2026-12-24", "2027-12-31"} {
-		trading, err := nysecalendar.IsTradingDay(date(d))
-		if err != nil || !trading {
-			t.Errorf("%s: trading %v, err %v", d, trading, err)
-		}
-	}
+func TestWeekendsDoNotTrade(t *testing.T) {
 	for _, d := range []string{"2026-03-28", "2026-03-29"} {
 		if trading, _ := nysecalendar.IsTradingDay(date(d)); trading {
 			t.Errorf("%s is a weekend", d)
@@ -56,19 +105,7 @@ func TestOutsideTheTableFailsClosed(t *testing.T) {
 	}
 }
 
-func TestEarlyClosesAreAtOneAndOtherSessionsAtFourNewYorkTime(t *testing.T) {
-	for _, e := range []string{"2025-07-03", "2025-11-28", "2025-12-24", "2026-11-27", "2026-12-24", "2024-07-03"} {
-		c, err := nysecalendar.SessionClose(date(e))
-		if err != nil || c.In(nysecalendar.NewYork).Hour() != 13 {
-			t.Errorf("%s: close %v, err %v", e, c, err)
-		}
-	}
-	for _, f := range []string{"2026-03-27", "2026-07-02", "2027-12-23", "2022-07-01"} {
-		c, err := nysecalendar.SessionClose(date(f))
-		if err != nil || c.In(nysecalendar.NewYork).Hour() != 16 {
-			t.Errorf("%s: close %v, err %v", f, c, err)
-		}
-	}
+func TestAClosedDayHasNoCloseAndADayOutsideTheTableHasNoKnownClose(t *testing.T) {
 	if _, err := nysecalendar.SessionClose(date("2026-04-03")); err == nil {
 		t.Fatal("a closed day has no close")
 	}
