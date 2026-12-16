@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from connection import StopRequested
 from engine_double import LoggedEngine
-from fake_tws import ACCOUNT
+from fake_tws import ACCOUNT, unsaved
 from loop import _AskedOnItsOwnThread
 from orders import collect_broker_orders
 from relay import RELEASED, UNCHECKED, PendingInput, Relay
@@ -56,7 +56,7 @@ class ExchangeStopTests(unittest.TestCase):
                 h.conn.mark_reconciled()
                 clock_checked(h)
                 pending = PendingInput(pending_path)
-                relay = Relay(engine, PaperSender(h.conn, sent.append, today=lambda: session), pending,
+                relay = Relay(engine, PaperSender(h.conn, sent.append, today=lambda: session, reserve=unsaved), pending,
                               lambda: collect_broker_orders(h.conn),
                               lambda order, day: release_to_request(order, "paper", h.conn.config.con_ids, session=day),
                               settled=settled.append, limit_check=UNCHECKED)

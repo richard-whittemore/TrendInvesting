@@ -756,13 +756,70 @@ What of the adapter is built, and what is not, is in the one table in the
 [README](README.md#built-today-and-not-built-yet). The first-paper-order
 runbook marks the steps that wait on unbuilt pieces.
 
+## The saved order number
+
+Every order goes to IBKR under an order number, and IBKR's own numbering
+restarts low and has come back on later days. A number used twice could
+hide one order behind another. So the adapter keeps the highest number its
+client ID has used in a small file beside the pending file,
+`PENDING_FILE.order-id` (on the server
+`/var/lib/trend-investing/adapters/<instance>/pending.json.order-id`):
+
+`{"version":1,"client_id":12,"order_id":41}`
+
+- **Which number an order gets.** The highest of IBKR's next valid number,
+  the saved number plus one, and one above the highest number in the runs
+  the adapter read at start. The saved number covers the older runs a fresh
+  run no longer reads.
+- **Saved first.** The number is on disk before the order is handed to IB
+  Gateway. If the adapter stops in between, that number is wasted and never
+  used again. It never goes down.
+- **No file** is normal only once, at the first start of a version that keeps
+  one. The adapter then goes by the runs it reads, and saves the highest
+  number it finds in them. It cannot tell a deleted file from that first
+  start, so never delete it, and never put back an older copy.
+- **A file it cannot trust** stops the start, before the engine or IBKR is
+  contacted: one that cannot be read, is not exactly as the adapter writes
+  it, or names another client ID. The stop names the file. The adapter never
+  repairs or replaces it.
+
+The file names no account. A number carried to another account is at worst
+too high, which is safe.
+
+### When the file is corrupt
+
+The message is "the saved order-ID mark ... cannot be read" or "is not a
+mark as this adapter writes one". Nothing was sent. This is the one adapter
+file you write by hand, and only this way, with the adapter stopped.
+`UNIT` is `ti-adapter-boost` or `ti-adapter@trad-ira`, and `INSTANCE` is
+`boost` or `trad-ira`.
+
+1. Keep the bad file:
+   `sudo mv /var/lib/trend-investing/adapters/INSTANCE/pending.json.order-id /var/lib/trend-investing/adapters/INSTANCE/pending.json.order-id.bad`
+2. Find the highest number used. Each send is one line in the adapter's log:
+   `sudo journalctl -u UNIT -o cat | grep "ibkr sent"`. Take the largest
+   `order_id=` in any of the lines, and any larger `order_id` still readable
+   in the bad file. The log may not go back to the first order.
+3. Add 1000 to it. A number too high is harmless; one too low can be used
+   twice. If you find no number at all, do not guess: leave the adapter
+   stopped and ask.
+4. Write the file with that number and the `client_id` in
+   `/etc/trend-investing/adapters/INSTANCE.json`. For client ID 12 and number
+   1041: `echo '{"version":1,"client_id":12,"order_id":1041}' | sudo -u ti-trader tee /var/lib/trend-investing/adapters/INSTANCE/pending.json.order-id`
+5. Start the adapter. Its next order goes out as 1042, or higher if IBKR's
+   next number is higher.
+
+Do not just move the bad file away and start: the adapter would take it as a
+first start and go by the runs it still reads.
+
 ## Every stop, and the command that settles it
 
 The adapter is built to stop, and send nothing more, whenever it cannot be
 sure what happened. A stop in a paper account costs nothing. Four rules
 hold for every row below: do not place the order by hand at IBKR; stop the
 adapter first (the commands refuse while it runs); never edit a log, a
-`.handover` file or any number; if unsure, stop, look at IBKR and ask.
+`.handover` file or any number, except as "When the file is corrupt", above,
+says; if unsure, stop, look at IBKR and ask.
 
 In the commands, `PENDING_FILE` is the adapter's pending file (named in the
 stop message), `ENGINE_LOG` is the engine's durable log (its `-log` file)
@@ -814,6 +871,11 @@ adapter/ibkr/relay.py ...`.
 | "InputTooLarge", "above the 1048576-byte frame limit" | The adapter built an input larger than the link to the engine carries. It was not sent, the engine has decided nothing on it, and it stays where it is, so every start stops at it again | A fault in the adapter: starting again cannot clear it, and restarting the engine does not help. Leave the adapter stopped, delete or edit nothing, and tell the developer, with the stop message. If the engine now running is a fresh run, the adapter stops with "awaits its reply from an earlier engine run" instead: follow that row, and still tell the developer, since the fault that built the input remains |
 | "InputNotEncodable", "cannot be written as JSON" | The adapter built an input a message to the engine cannot carry, for example one holding a number that is not a real one (NaN or an infinity). It was not sent, the engine has decided nothing on it, and it stays in the pending file, so every start stops at it again | A fault in the adapter: starting again cannot clear it, and restarting the engine does not help. Leave the adapter stopped, delete or edit nothing, and tell the developer, with the stop message. If the engine now running is a fresh run, the adapter stops with "awaits its reply from an earlier engine run" instead: follow that row, and still tell the developer, since the fault that built the input remains |
 | "Out of range float values are not JSON compliant" | The adapter refused to write a number that is not a real one (NaN or an infinity) to one of its files. Usually it was writing an input for the engine, and that input was not sent. The message does not say which file or input it was. Orders sent before the stop are not undone: they may be open or filled at IBKR, and what was refused may be the report of one | A fault in the adapter, or a file edited by hand. Leave the adapter stopped and delete or edit nothing. Check IBKR's open orders and today's trades against the engine's log ([reconciliation](../runbooks/reconciliation.md), "Find the cause"), and tell the developer, with the stop message and anything that does not match |
+| "the saved order-ID mark ... cannot be read" or "is not a mark as this adapter writes one" | `PENDING_FILE.order-id` is damaged, so the adapter cannot tell which order numbers it has used. Nothing is sent | "When the file is corrupt", above. Never delete the file and start |
+| "the saved order-ID mark ... is the mark of client ID ..., and this adapter is client ID ..." | The file was written under another client ID: the configuration's `client_id` changed, or `--pending` names another adapter's file | Put the right `client_id` or `--pending` back. If you changed the client ID on purpose, move the file aside and keep it: going back to the old client ID needs it |
+| "could not be saved as used in" | An order's number could not be written to `PENDING_FILE.order-id` (a full or read-only disk), so this attempt handed nothing to IB Gateway. "About to send" stays written, and the order is in `PENDING_FILE.not-handed-over` unless that could not be written either | Mend the disk first. Then look at IBKR's order history for the reference. No trace, and released today: `resolve ... --resend`. Otherwise `resolve ... --not-handed-over` ([paper trading](paper-trading.md), "IB Gateway closed the connection as an order went out"). If that is refused because the record could not be written, leave the adapter stopped and ask |
+| "the highest order ID journalled, ..., could not be saved in" | At start, the number found in the runs could not be written to `PENDING_FILE.order-id` (a full or read-only disk). Nothing is sent | Mend the disk, then start the adapter |
+| "the next order ID, ..., is outside 1 to 2147483647" | The numbers have run past what an order can carry, or the file was written with far too high a number. The order is refused before "about to send" | Leave the adapter stopped and ask |
 | "refused: ..." at start | The configuration (unknown or missing keys, a value of the wrong kind, `paper_sending_enabled` outside paper, a key that looks like a credential), the account (named in both places or neither, or written with quotes or spaces), or the installed `ibapi` ("install the pinned build") | Correct what it names; for `ibapi`, `sudo deploy/provision.sh twsapi` and `adapter` ([paper trading](paper-trading.md), "Installing IBKR's `ibapi` on the server") |
 
 ### The settling commands at a glance
@@ -1064,7 +1126,7 @@ the remedy. Fixtures are synthetic; no real Gateway was used.
 - Tests in `adapter/ibkr/tests/`: `test_config.py`, `test_connection.py`,
   `test_account.py`, `test_snapshot.py`, `test_book_basis.py`, `test_post_close.py`,
   `test_delivery.py`, `test_orders.py`,
-  `test_sender.py`, `test_relay.py`, `test_paper.py`,
+  `test_sender.py`, `test_order_id_mark.py`, `test_relay.py`, `test_paper.py`,
   `test_real_client.py`, `test_loop.py`, `test_engine_client.py`,
   `test_engine_log.py`, `test_ibapi_pin.py`, `test_cli.py` and
   `test_rehearsal.py`, all against the stand-in gateway (and, for the

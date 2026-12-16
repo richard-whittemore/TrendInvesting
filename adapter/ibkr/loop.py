@@ -202,6 +202,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     order_key, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
 from margin_reading import MarginReadings, delivery_part_sent
+from order_id_mark import MARK_SUFFIX, OrderIDMark
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
@@ -741,7 +742,9 @@ class AdapterLoop:
         self.conn = Connection(self._api, cfg, self._status, sleep=self._sleep, monotonic=self._monotonic,
                                wall_clock=self._now, maintenance=self._maintenance, stop_event=self._stop_event,
                                while_waiting=self._incomplete.judge_clock)
-        sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today)
+        mark = OrderIDMark(self._pending_path + MARK_SUFFIX, cfg.client_id,
+                           lambda: self.relay is not None and self.relay.holds())
+        sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today, reserve=mark.reserve)
         # The relay takes the adapter's exclusive lock first; the report
         # journal reads its held file only while that lock is held.
         recorded_contracts = ReleasedContracts(self._engine_log_path)
@@ -755,6 +758,10 @@ class AdapterLoop:
                                                                      recorded_contracts=recorded_contracts),
                            today=self._today, settled=lambda envelope: self.outbox.strike(envelope["id"]),
                            now=self._now, released_session=released_sessions, limit_check=limit_check)
+        # Read under the lock the relay just took, and first: a mark that
+        # cannot be read stops the start before the engine or IBKR is
+        # contacted (order_id_mark.py).
+        self._raise_order_id_floor(mark.load() + 1)
         # The engine opens its socket only once its start is recorded, a
         # fresh run's Run approval included (cmd/engine), so nothing of the
         # log is read, and nothing of IBKR's journalled, before it listens:
@@ -786,6 +793,9 @@ class AdapterLoop:
             journalled=self._journalled(chain), acknowledged=self.pending.acknowledged_corrections(),
             late_fills=self.pending.acknowledged_late_fills(), quantity_scale=quantity_scale(cfg),
             raise_floor=self._raise_order_id_floor)
+        # An ID journalled before any mark was kept is saved now, so a later
+        # run that no longer reads that journal still sends above it.
+        mark.raise_to(self.reports.highest_order_id())
         self.tracker = OrderTracker(cfg.account_id, cfg.client_id, self.reports.on_record,
                                     unverified_receipt=lambda: unverified_receipt(self.conn))
         self.conn.subscribe(self._cross_check_gateway_clock)
@@ -1678,7 +1688,7 @@ class AdapterLoop:
         self._last_report = input_id
 
     def _raise_order_id_floor(self, floor):
-        """Keep the sender's floor above every order ID the report journal knows for this client.
+        """Keep the sender's floor above every order ID saved as used or known to the report journal for this client.
 
         IBKR's API order IDs restart low, so an order ID an earlier run
         journalled in a lifecycle report, a held report names, or IBKR's
