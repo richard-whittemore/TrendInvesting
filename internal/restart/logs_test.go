@@ -1,4 +1,4 @@
-package journalquery
+package restart
 
 import (
 	"io/fs"

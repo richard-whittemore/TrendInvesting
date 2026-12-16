@@ -49,7 +49,7 @@ func validFill() event.FillPayload {
 
 // validStopFill returns a stop fill that satisfies every validation rule:
 // the full 133-share Unit closing campaign:AAPL:2026-02-27T00:00:00.000000000Z,
-// the same Campaign validCampaignOpened describes.
+// the same Campaign validFill opens.
 func validStopFill() event.FillPayload {
 	return event.FillPayload{
 		InstrumentID: "AAPL",

@@ -67,7 +67,7 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 				continue
 			}
 			t.Rows = append(t.Rows, []string{
-				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), accountCell(it.account), instrument,
+				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), dash(it.account), instrument,
 				event, dash(side), eventpkg.FormatQuantity(quantity, scale), money(price), note,
 			})
 		}
@@ -115,7 +115,7 @@ func Refusals(journals []Journal, f Filter) (Table, error) {
 				continue
 			}
 			t.Rows = append(t.Rows, append([]string{
-				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), accountCell(it.account),
+				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format("2006-01-02"), dash(it.account),
 			}, row...))
 		}
 	}
@@ -133,8 +133,6 @@ func engineInScope(scope []string, instrument string) bool {
 	}
 	return false
 }
-
-func accountCell(account string) string { return dash(account) }
 
 func dash(s string) string {
 	if s == "" {

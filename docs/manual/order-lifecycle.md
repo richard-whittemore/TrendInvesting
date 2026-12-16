@@ -66,7 +66,7 @@ the risk gate's own check (`risklimit.CheckFill`) rather than the shared rule
 above (it does not, for example, refuse a fill on an order already reported
 cancelled). The reporter reads a Boost run's fills by that same check, so a
 fill it accepts acknowledges the order, even after a cancellation, and a fill
-it refuses acknowledges nothing.
+it refuses acknowledges nothing and is paged as "not read" (below).
 
 IBKR's report on an order carries one of four statuses: submitted (IBKR
 reports it working, which is not yet a promise: IBKR's PreSubmitted maps to it and
@@ -98,17 +98,25 @@ names was known, so check IBKR for every order around the time it was
 recorded. It also covers a report about an order the run released that the
 rule above does not count. A report that can be read about an order the run
 never released raises no alert: it is reconciliation's to explain. A fill in
-a Boost run that can be read raises this alert on an order already retired,
-whatever it says. On any other order it is judged by the risk gate's own rule,
-and one the rule refuses raises this alert only when the order is already
-acknowledged. Before that, the order's "not acknowledged" alert covers it,
-unless the order is acknowledged or retired before that alert is sent: then no
-page names that fill. The
+a Boost run that can be read is judged by the risk gate's own rule, and one the
+rule refuses raises this alert at the reporter's next check, whether the order
+is acknowledged, retired or still waiting. On an order that was retired, that
+you cleared as never sent, or that a dry run released, the engine refuses
+every fill, so every fill raises it. The alert names the order and the reason. It comes once
+per refused fill, even if the log holds the same fill twice. If the order is
+then never acknowledged, its own "not acknowledged" alert comes as well: two
+urgent pages for one order. The first check after you install the reporter that
+does this also pages once for each refused fill already in the Boost run's
+current log that has not been paged. A channel is not sent one recorded before
+that channel began receiving alerts, so no page does not prove the log holds no
+refused fill. A fill refused before its order was retired and recorded again
+afterwards can page a second time, if an earlier reporter paged the later
+record. The
 reporter's other alerts keep coming: one bad report in the log does not stop the
 reporter reading the rest of it.
 
 Dry-run orders are recorded with `send` false and are never sent, so they are
-never acknowledged and never alert.
+never acknowledged and never raise the "not acknowledged" alert.
 
 ## An order IBKR can never accept
 
@@ -276,7 +284,7 @@ incident reach a person; an order IBKR never acknowledged is one.
 - `internal/report`, `TestAFillAcknowledgesAnOrder`.
 - `internal/report`, `TestOnlyAReportTheEngineReadsAcknowledgesAnOrder`: a
   report with other figures, or a fill larger than the order (in a Boost run
-  the gate refuses it), acknowledges nothing; a limit differing by a rounding
+  the gate refuses it, and it is unread), acknowledges nothing; a limit differing by a rounding
   error does.
 - `internal/report`, `TestEveryReportTheEngineRefusesIsUnread`: a lifecycle
   report at another version, fills past the order's quantity in total, a
@@ -295,9 +303,15 @@ incident reach a person; an order IBKR never acknowledged is one.
   `TestTheReporterAlertsOnceOnAnUnacknowledgedOrderUntilItIsAcknowledged` and
   `TestTheAcknowledgementBoundMustBePositive`.
 - `internal/report`, `TestABoostFillAcknowledgesAnOrderByTheGatesRule` and
-  `TestAnUnreadableBoostFillPagesByItsInputID`: a Boost fill that cannot be
+  `TestAnUnreadableBoostFillPagesByItsInputID`: a Boost fill the gate refuses
+  acknowledges nothing and is unread, and one that cannot be
   read pages as not read, keyed by its input ID, even on an acknowledged
   order.
+- `internal/report`, `TestEveryFillTheBoostEngineRefusesPagesOnce`, and
+  `cmd/reporter`, `TestARefusedBoostFillIsPagedAtOnceAndOnlyOnce`: each fill
+  the Boost engine refuses pages once with its order and the reason, before
+  or after the order is acknowledged or retired, however often the reporter
+  runs, and again only to a channel that failed; an accepted fill never does.
 - `cmd/reporter`, `TestAnUnreadVenueReportDoesNotSilenceTheOtherAlerts`: an
   unreadable report raises its own alert once and the unacknowledged-order
   alert still reaches you.
@@ -423,10 +437,9 @@ Alerts come from the reporter, whose urgent alerts do not repeat; see
 | The engine refuses a lifecycle report naming an order "which this run did not release" | IBKR reported an order this run never released, for example one left working by the previous run. The engine applies nothing from it, and the reporter raises no alert for it. It is reconciliation's to explain. | Follow [reconciliation](reconciliation.md) and `docs/runbooks/reconciliation.md`. |
 | No alert ever fires in dry-run | Expected: dry-run orders are recorded with `send` false and never sent, so none is ever waiting for IBKR, and the engine's own synthetic report acknowledges nothing. | Nothing. |
 
-Two things the reporter does not do. A fresh run after an approval does not
+Two things to know about which reports count. A fresh run after an approval does not
 know the previous run's orders that are still working, so IBKR's report
 about one of them is refused by the engine and raises no "not read" alert.
 And a Boost run's fills are read by the risk gate's rule, which the reporter
-shares: an accepted fill acknowledges its order, and a refused one raises the
-"not read" alert only when its order is already acknowledged. On an order
-already retired, every fill raises it.
+shares: an accepted fill acknowledges its order, and a refused one
+acknowledges nothing and raises the "not read" alert.

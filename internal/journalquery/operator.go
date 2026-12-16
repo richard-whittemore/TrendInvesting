@@ -77,7 +77,7 @@ func Operator(journals []Journal, f Filter) (Table, error) {
 				continue
 			}
 			t.Rows = append(t.Rows, append([]string{
-				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format(time.RFC3339), accountCell(it.account),
+				it.journal, strconv.FormatUint(it.seq, 10), it.at.UTC().Format(time.RFC3339), dash(it.account),
 			}, row...))
 		}
 	}

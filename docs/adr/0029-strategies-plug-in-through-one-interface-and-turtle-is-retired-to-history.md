@@ -125,6 +125,10 @@ to Boost and Momentum.
   entry, Add and exit proposals, and the records that a proposal was declined
   or expired. The fills that executed them stay readable, `proposal_id`
   included.*
+  *Note, 2026-12-16: then the payloads that followed a Campaign while it was
+  open: opened, Unit added, Units stopped and the per-bar evaluation, and the
+  Protective Stop set. `journal-query` never decoded these either. It still
+  decodes a Campaign's exit and its cash in lieu.*
 - `-mode backtest` exists in `cmd/engine` for Turtle configurations and for
   the LEAN adapter's end-to-end test. The change that removes them decides
   whether the mode stays, and what for.

@@ -24,6 +24,7 @@ tests_dir = str(Path(__file__).resolve().parent)
 if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
+from fake_tws import unsaved
 from orders import BrokerOrders
 from relay import (MAX_CLOSE_TIMEOUT, OUTBOX_SUFFIX, log_chain_next, log_chain_seed, EngineUnavailable, HandoverRecordInvalid, HandoverUnconfirmed, InputChanged,
                    NeverSentAtBroker, OrderUnsendable, Outbox, PendingInput, PendingInUse, Relay, RelayCloseTimeout, ResendExpired, ResolveRefused,
@@ -302,7 +303,7 @@ class RelayTests(unittest.TestCase):
         h.conn.mark_reconciled()
         if checked:
             clock_checked(h)
-        sender = PaperSender(h.conn, self.sent.append, today=lambda: today)
+        sender = PaperSender(h.conn, self.sent.append, today=lambda: today, reserve=unsaved)
         return self.relay(connect, today=today, send=Sending(self.sent.append, check=sender.check),
                           mapper=lambda order, session: release_to_request(order, "paper", {"SPY": 756733}, session),
                           **options)
@@ -1946,7 +1947,7 @@ class RelayTests(unittest.TestCase):
         h.conn.connect()
         h.conn.mark_reconciled()
         clock_checked(h)
-        sender = PaperSender(h.conn, self.sent.append, today=lambda: today)
+        sender = PaperSender(h.conn, self.sent.append, today=lambda: today, reserve=unsaved)
 
         def stalled(request):
             # Past the check's limit plus the hand-over allowance (120 seconds).

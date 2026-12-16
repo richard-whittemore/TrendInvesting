@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,6 +173,71 @@ func TestABoostFillPastARetiredOrdersQuantityIsPagedOnce(t *testing.T) {
 		event.SessionClosedPayload{PeriodEnd: t0.Add(3 * time.Minute), InstrumentIDs: []string{"SPY"}})})
 	if third := report(); strings.Contains(third, page) {
 		t.Errorf("a run on the grown log repeated the page:\n%s", third)
+	}
+}
+
+// TestARefusedBoostFillIsPagedAtOnceAndOnlyOnce: a Boost fill the engine
+// refused before its order was acknowledged reaches the owner at the next
+// firing, before the acknowledgement is due, naming the order and the reason.
+// A firing the channel fails keeps the page for the next one, and neither a
+// later firing nor the order's acknowledgement sends it again
+// (docs/manual/order-lifecycle.md; ADR 0019, "Alerting").
+func TestARefusedBoostFillIsPagedAtOnceAndOnlyOnce(t *testing.T) {
+	down, posts := true, 0 // how many times ntfy took the page
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if strings.Contains(string(body)+r.Header.Get("Title"), "fill-big") {
+			posts++
+		}
+	}))
+	t.Cleanup(server.Close)
+	fakeEnv := env(map[string]string{"TI_NTFY_TOPIC": "topic", "TI_NTFY_SERVER": server.URL})
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "paper.log")
+	filledAt := t0.Add(time.Minute)
+	entries := append(paperEntries(t, false), journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 4, event.FillEventType, event.FillTargetWeightVersion, "fill-big", filledAt,
+		event.TargetWeightFillPayload{AccountID: "DU1234567", ClientOrderID: "tw-a", FillID: "f1", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 10, Price: 100, FilledAt: filledAt})})
+	args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-channel", "stdout,ntfy", "-ack-within", "10m"}
+	now := func() time.Time { return t0.Add(2 * time.Minute) }
+	fire := func() string {
+		t.Helper()
+		writeEntriesLog(t, logPath, entries)
+		var out bytes.Buffer
+		if err := run(args, fakeEnv, now, &out, server.Client()); (err != nil) != down {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		return out.String()
+	}
+	const page = "venue report fill-big not read"
+	first := fire()
+	for _, want := range []string{page, "[urgent]", `"tw-a"`, "past its 9 shares"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("first firing lacks %q:\n%s", want, first)
+		}
+	}
+	if strings.Contains(first, "not acknowledged") {
+		t.Errorf("the order is not overdue yet:\n%s", first)
+	}
+	down = false
+	for range 2 {
+		fire()
+		if posts != 1 {
+			t.Errorf("ntfy took the page %d times, want once, after it failed at first", posts)
+		}
+	}
+	at := t0.Add(90 * time.Second)
+	entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 5, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "ack", at,
+		event.LimitOrderLifecyclePayload{AccountID: "DU1234567", ClientOrderID: "tw-a", OrderID: "7", InstrumentID: "SPY", Side: event.OrderSideBuy,
+			Status: event.OrderLifecycleStatusSubmitted, Quantity: 9, LimitPrice: 101, OccurredAt: at})})
+	if last := fire(); strings.Contains(last, page) || posts != 1 {
+		t.Errorf("a firing after the acknowledgement repeated the page (ntfy took it %d times):\n%s", posts, last)
 	}
 }
 

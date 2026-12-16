@@ -73,6 +73,9 @@ SEND_HANDOVER_ALLOWANCE = timedelta(seconds=60)
 # The offset tolerated between the two clocks: the Gateway clock check's
 # (loop.GATEWAY_CLOCK_TOLERANCE; ADR 0019, amended 2026-10-28).
 SEND_CLOCK_TOLERANCE = timedelta(minutes=5)
+# The highest order ID an order may go out under: IBKR's API carries an order
+# ID as a signed 32-bit integer.
+MAX_ORDER_ID = 2**31 - 1
 # The longest margin a sender accepts, exclusive: an early close's whole
 # regular hours (09:30 to 13:00 New York, adapter/marketdata/nyse_calendar.py),
 # so no margin can retire every release of a session.
@@ -294,7 +297,11 @@ class PaperSender:
     once whatever place_order does: a call that raised may still have
     reached IBKR. journal receives the SentRecord only after place_order
     returns; the write-ahead record of the hand-over is the relay's
-    (relay.py), which never hands one client order ID over twice. Its one
+    (relay.py), which never hands one client order ID over twice. reserve,
+    required, is called with the IBKR order ID and the client order ID just
+    before place_order and returns only once that ID is saved on disk as
+    used (order_id_mark.OrderIDMark.reserve); whatever it raises, nothing is
+    placed, and the ID is not used again. Its one
     clock is conn's (Connection.now_utc), the clock the clock check
     validates against IBKR's (ADR 0026, amended 2026-12-11); today returns
     the current session's New York date (by default, that clock's).
@@ -303,10 +310,11 @@ class PaperSender:
     PRE_CLOSE_MARGIN, 5 minutes).
     """
 
-    def __init__(self, conn, journal, today=None, pre_close_margin=PRE_CLOSE_MARGIN):
+    def __init__(self, conn, journal, today=None, pre_close_margin=PRE_CLOSE_MARGIN, *, reserve):
         _require_paper(conn.config)
         self._conn = conn
         self._journal = journal
+        self._reserve = reserve
         self._pre_close_margin = _valid_margin(pre_close_margin)
         self._today = today or (lambda: conn.now_utc().astimezone(SESSION_ZONE).date())
 
@@ -379,6 +387,10 @@ class PaperSender:
                               "sent".format(config.account_id))
         if self._conn.next_order_id is None:
             raise SendRefused("IBKR has not given this session an order ID (nextValidId); nothing is sent")
+        if not 1 <= self._next_id() <= MAX_ORDER_ID:
+            raise SendRefused("the next order ID, {}, is outside 1 to {}, the IDs an order can carry; nothing is "
+                              "sent (docs/manual/ibkr-adapter.md, \"The saved order number\")".format(
+                                  self._next_id(), MAX_ORDER_ID))
         # Last, so a link down is reported as such: the connection's clock,
         # which the pre-close cut-off above reads, must have a recent
         # passing check against IBKR's, or the release is held, never sent
@@ -389,6 +401,10 @@ class PaperSender:
                                  "is retired as session over at the pre-close cut-off "
                                  "(docs/manual/order-lifecycle.md)".format(request.client_order_id, problem))
         return request
+
+    def _next_id(self):
+        """The order ID the next order goes out under: IBKR's next valid ID, or the connection's floor when that is higher."""
+        return max(self._conn.next_order_id, self._conn.order_id_floor)
 
     def _check_shape(self, request):
         """Refuse a request out of the released-order shape or for another account; returns the configuration."""
@@ -410,27 +426,35 @@ class PaperSender:
             raise UnsendableOrder("con_id must be IBKR's positive contract ID")
         return config
 
-    def send(self, request):
-        """Place a request check has passed: its shape and its clock check's age are checked again, never the link.
-
-        The clock check is timed again, a pure read that pumps nothing, so a
-        hand-over stalled after check (the relay's mark written in between)
-        sends nothing once the check is older than SEND_CLOCK_CHECK_MAX_AGE
-        and SEND_HANDOVER_ALLOWANCE together (ADR 0026, amended 2026-12-11):
-        relay.HandoverStalled, which stops the adapter for a person.
-        """
-        config = self._check_shape(request)
+    def _require_prompt(self, request):
+        """Raise relay.HandoverStalled if the clock check is too old for a hand-over now (ADR 0026, amended 2026-12-11)."""
         problem = send_clock_problem(self._conn, SEND_CLOCK_CHECK_MAX_AGE + SEND_HANDOVER_ALLOWANCE)
         if problem:
             from relay import HandoverStalled  # relay imports this module
             raise HandoverStalled(request.client_order_id, "at the hand-over " + problem)
+
+    def send(self, request):
+        """Place a request check has passed: its shape and its clock check's age are checked again, never the link.
+
+        The clock check is timed again, a pure read that pumps nothing, so a
+        hand-over stalled after check (the relay's mark, or the order ID's,
+        written in between) sends nothing once the check is older than SEND_CLOCK_CHECK_MAX_AGE
+        and SEND_HANDOVER_ALLOWANCE together (ADR 0026, amended 2026-12-11):
+        relay.HandoverStalled, which stops the adapter for a person.
+        """
+        config = self._check_shape(request)
+        self._require_prompt(request)
         # Above both IBKR's next valid ID and the connection's floor, so an
-        # order ID an earlier run journalled in a lifecycle report, or this
-        # connection sent, is never sent again
-        # (docs/manual/paper-trading.md, "What can go wrong").
-        order_id = max(self._conn.next_order_id, self._conn.order_id_floor)
+        # order ID an earlier run journalled in a lifecycle report, or one
+        # saved as used (order_id_mark.py), is never sent again
+        # (docs/manual/paper-trading.md, "What can go wrong"). Saved on disk
+        # before the order is placed: a stop in between wastes the ID.
+        order_id = self._next_id()
         self._conn.next_order_id = order_id + 1
         self._conn.order_id_floor = order_id + 1
+        self._reserve(order_id, request.client_order_id)
+        # The save waited on the disk, so the clock check is timed again.
+        self._require_prompt(request)
         self._conn.placing(order_id)
         self._conn.api.place_order(order_id, *request_shape(request))
         record = SentRecord(request=request, send=True, client_id=config.client_id, broker_order_id=order_id)
@@ -554,14 +578,20 @@ def _is_date(value):
     return isinstance(value, date) and not isinstance(value, datetime)
 
 
-def make_sender(config, journal, conn=None, today=None):
-    """Return the sender for a configuration: dry-run journals only, paper sends on conn, live is refused."""
+def make_sender(config, journal, conn=None, today=None, reserve=None):
+    """Return the sender for a configuration: dry-run journals only, paper sends on conn, live is refused.
+
+    Paper needs reserve, which saves each order ID before it is used
+    (PaperSender); without one it is refused.
+    """
     if config.mode == "dry-run":
         return DryRunSender(journal)
     if config.mode == "paper":
         if conn is None or conn.config != config:
             raise SendRefused("paper sends only on the connection built from this configuration")
-        return PaperSender(conn, journal, today)
+        if reserve is None:
+            raise SendRefused("paper sends only with the saved order-ID mark (order_id_mark.py); none was given")
+        return PaperSender(conn, journal, today, reserve=reserve)
     if config.mode == "live":
         raise LiveSendingDisabled("mode 'live' is disabled until the limited-live gate (AGENTS.md rule 5)")
     raise ValueError("unknown mode {!r}".format(config.mode))
