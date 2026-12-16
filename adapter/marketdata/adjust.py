@@ -27,6 +27,10 @@ factor (a 2-for-1 split on D turns a prior close of 100 into 50).
 Closes and split ratios must be finite and positive, and converted cash finite and strictly
 positive (and below the prior close). Missing, malformed or incomplete FX input
 raises MissingData. Instrument-specific adjustment failures raise CannotAdjust.
+
+The backward form above is the reference, held with the tests
+(tests/backward_adjust.py). Production uses forward_factors, the same rule
+restated forward from a fixed base session.
 """
 import datetime as dt
 import math

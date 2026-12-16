@@ -37,7 +37,8 @@ class NotSettled(MissingData):
 
 
 def utc_stamp(moment):
-    """``moment`` (a timezone-aware datetime) as whole-second UTC text, as every recording's fetch time is written."""
+    """``moment`` (a timezone-aware datetime) as whole-second UTC text, as recordings' fetch times
+    and the stream's session-close times are written."""
     return moment.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 

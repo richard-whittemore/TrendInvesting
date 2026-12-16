@@ -1,6 +1,9 @@
 """The backward (QuantConnect-style) adjustment, kept as an independent
 check of ``adjust.forward_factors``: the tests compare the day-to-day returns
 of both forms, which must agree (docs/manual/market-data.md, "Adjusting"). Production never calls it; the encoder uses the forward form.
+Only the factor arithmetic is independent: the dividend's cash conversion,
+the date and number checks and the recording's path are adjust's and
+history's own.
 
 Convention: adjust.py. Adjusted price = raw price x the product of the
 factors of all events dated after the bar, so the series is adjusted to the
