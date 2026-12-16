@@ -482,6 +482,38 @@ class DeliveryTests(unittest.TestCase):
                 self.assertEqual(self.types(), [])
                 self.assertEqual(Outbox(self.pending + ".outbox").load(), [])
 
+    def refused_in(self, instance):
+        """The refusal of a file that is not JSON in the stream folder of the data job's instance."""
+        path = self.streams / instance / RUN / "{}-{}.jsonl".format(instance, FRIDAY)
+        path.parent.mkdir(parents=True)
+        path.write_text("{not json\n")
+        with self.assertRaises(StreamRefused) as caught:
+            read_stream(str(path), RUN, self.engine.configuration_hash, self.engine.strategy_version)
+        return str(caught.exception)
+
+    def test_boosts_refused_file_is_moved_out_and_its_data_job_run_again(self):
+        said = self.refused_in("boost")
+        for step in ("move the file out of the run's stream folder", "sudo systemctl start ti-data.service",
+                     "sudo systemctl start ti-adapter-boost"):
+            self.assertIn(step, said)
+        for wrong in ("ti-data@", "ti-adapter@", "manifest.json"):
+            self.assertNotIn(wrong, said)
+
+    def test_an_iras_refused_file_is_moved_out_only_if_its_manifest_does_not_list_it(self):
+        # The IRA's data job never writes a file its manifest lists again, and stops while one is gone (ADR 0027),
+        # so moving such a file out settles nothing (docs/manual/market-data.md, "What happens to the file").
+        said = self.refused_in("trad-ira")
+        listed, _, unlisted = said.partition("Only if manifest.json is there and does not list it")
+        self.assertIn("If manifest.json lists the file, or is missing, do not move it", listed)
+        self.assertIn("leave the adapter stopped and get help", listed)
+        self.assertNotIn("systemctl", listed)
+        self.assertNotIn("move the file out", listed)
+        for step in ("move the file out of the run's stream folder", "sudo systemctl start ti-data@trad-ira.service",
+                     "sudo systemctl start ti-adapter@trad-ira"):
+            self.assertIn(step, unlisted)
+        self.assertNotIn("boost", said)
+        self.assertNotIn("<instance>", said)
+
     def test_a_file_older_than_one_already_delivered_is_refused(self):
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
         loop = self.loop()

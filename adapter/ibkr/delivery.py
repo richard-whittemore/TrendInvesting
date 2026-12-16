@@ -159,12 +159,9 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 # The regular session opens at 9:30 New York on every NYSE trading day; it
 # closes at the calendar's close (4 p.m., 1 p.m. on an early close).
 SESSION_OPEN = clock_time(9, 30)
-# How a person settles a refused file (docs/manual/market-data.md, "What
-# happens to the file").
-SETTLE = ("with the adapter stopped, move the file out of the run's stream folder (keep it: it is evidence, never "
-          "edit it), run the data job again (sudo systemctl start ti-data.service, or ti-data@<instance>.service "
-          "for an IRA), and start the adapter again (sudo systemctl start ti-adapter-boost, or "
-          "ti-adapter@<instance> for an IRA) (docs/manual/market-data.md, \"What happens to the file\")")
+# Boost's stream folder in the data job's streams (STREAMS/boost/<run>/); every
+# other is an IRA's, named for its instance (adapter/marketdata/tidata.py).
+BOOST = "boost"
 
 
 # The data job's calendar and table of the inputs it writes, loaded by path
@@ -210,9 +207,31 @@ def market_open(at):
     return opens <= ny < nyse_calendar.session_close(day)
 
 
+def _settle(path):
+    """How a person settles the refused file at path (docs/manual/market-data.md, "What happens to the file").
+
+    Boost's data job writes a file moved out again from its recordings. An
+    IRA's never writes one its manifest lists again, and stops while one is
+    gone (ADR 0027: an input the engine may have read is never rewritten), so
+    only a file the manifest does not list may be moved out; without a
+    manifest nothing shows which files the job published.
+    """
+    move = ("move the file out of the run's stream folder (keep it: it is evidence, never edit it), run the data job "
+            "again (sudo systemctl start {}), and start the adapter again (sudo systemctl start {})")
+    manual = " (docs/manual/market-data.md, \"What happens to the file\")"
+    instance = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(path))))
+    if instance == BOOST:
+        return "with the adapter stopped, " + move.format("ti-data.service", "ti-adapter-boost") + manual
+    return ("with the adapter stopped, read manifest.json in the file's folder, the data job's list of the files it "
+            "published. If manifest.json lists the file, or is missing, do not move it: the data job never writes a "
+            "published file again and stops while one is gone, so no step here repairs it; leave the adapter stopped "
+            "and get help. Only if manifest.json is there and does not list it, "
+            + move.format("ti-data@{}.service".format(instance), "ti-adapter@{}".format(instance)) + manual)
+
+
 def _refused(path, why):
     return StreamRefused("the stream file {} is refused: {}. Nothing from it, or from any file after it, is sent; {}"
-                         .format(path, why, SETTLE))
+                         .format(path, why, _settle(path)))
 
 
 def read_stream(path, run, configuration_hash, strategy_version):

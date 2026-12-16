@@ -7,11 +7,16 @@ version bumped without the table fails here. A row with no check, or a label
 that repeats, also fails. The words around a version (the history in a label,
 a parenthetical) are not compared.
 """
+import json
 import re
+import sys
 import unittest
 from pathlib import Path
 
 repo = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(repo / "adapter" / "ibkr"))
+
+from wire import kinds
 
 
 def parse_go_const(text, name):
@@ -115,8 +120,14 @@ class ManualVersionsTable(unittest.TestCase):
     def test_account_snapshot(self):
         cell = row(self.rows, "Account snapshot")
         boost = go_const("internal/event/target_weight_inputs.go", "AccountSnapshotPositionsVersion")
-        ira = go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotCashVersion")
-        self.assertTrue(cell.startswith("{} for Boost; {} for an IRA".format(boost, ira)), cell)
+        # The Traditional IRA's adapter writes its configuration's version, or the fallback of an ended download
+        # with no settled cash (snapshot.account_snapshot_record; ADR 0026 D7-F).
+        shipped = json.loads((repo / "deploy/etc/adapters/trad-ira.json.example").read_text())
+        ira = kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1]
+        self.assertEqual(shipped["account_snapshot_version"], ira)
+        self.assertTrue(cell.startswith("{} for Boost; {} for the Traditional IRA".format(boost, ira)), cell)
+        self.assertIn("or {} when IBKR states no settled cash".format(
+            kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1]), cell)
 
     def test_configuration_schema(self):
         code = go_const("internal/event/target_weight_configuration.go", "TargetWeightConfigurationSchemaVersion")
