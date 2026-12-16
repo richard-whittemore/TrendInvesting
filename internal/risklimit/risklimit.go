@@ -78,6 +78,10 @@ type Book struct {
 	PriorOrders   int
 	PriorCounted  int
 	CashAvailable float64
+	// committed is the running sum each buy is checked with, against the
+	// CashAvailable the check started from (orderplan.Committed). Check sets
+	// it; CashAvailable is counted down beside it only to be recorded.
+	committed orderplan.Committed
 	// At is when the check's trigger was journalled: the session's close, or
 	// the broker snapshot that fired a sale. A margin account's sells are
 	// never checked against a broker snapshot older than the configured
@@ -703,6 +707,7 @@ func (g *Gate) Check(book Book, plan []Order) ([]Outcome, error) {
 	// episode (ADR 0019, amendment of 2026-10-17, reading 10).
 	g.freshCheck(book.At)
 	running := &book
+	running.committed = orderplan.NewCommitted(book.CashAvailable)
 	running.Holdings = maps.Clone(book.Holdings)
 	running.Prices = maps.Clone(book.Prices)
 	running.WorkingSells = maps.Clone(book.WorkingSells)
@@ -737,6 +742,7 @@ func (g *Gate) Check(book Book, plan []Order) ([]Outcome, error) {
 			} else {
 				running.Holdings[p.InstrumentID] += p.Quantity
 				running.CashAvailable -= out.Released.Figures.BuyCost
+				running.committed.Add(out.Released.Figures.BuyCost)
 			}
 		}
 		outcomes = append(outcomes, out)
@@ -965,7 +971,11 @@ func (g *Gate) breach(o Order, f event.RiskFigures, counted int, book *Book, unv
 		return event.RefusedIRAExposure, fmt.Sprintf("exposure after the order %v exceeds %v (before %v)", f.ExposureAfter, g.limits.MaxExposure, f.ExposureBefore)
 	case increases && f.ExposureAfter > g.limits.MaxExposure:
 		return event.RefusedMarginExposure, fmt.Sprintf("exposure after the order %v exceeds %v (before %v)", f.ExposureAfter, g.limits.MaxExposure, f.ExposureBefore)
-	case f.CashChecked && f.BuyCost > f.CashAvailable:
+	case f.CashChecked && !book.committed.Fits(f.BuyCost):
+		if f.BuyCost <= f.CashAvailable {
+			// Only the last bits of the recorded cash differ: say what was compared.
+			return event.RefusedInsufficientCash, fmt.Sprintf("worst-case cost %v with the %v released before it exceeds the cash of %v; an IRA never borrows", f.BuyCost, book.committed.Total(), book.committed.Cash())
+		}
 		return event.RefusedInsufficientCash, fmt.Sprintf("worst-case cost %v exceeds the %v of cash available; an IRA never borrows", f.BuyCost, f.CashAvailable)
 	}
 	return "", ""

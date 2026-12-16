@@ -325,9 +325,12 @@ day itself returns the last real session's file unchanged, and the next
 session's file follows on from that one. A split or dividend dated on the
 cancelled day counts from the next session.
 
-Boost could never notice a retraction of a day that really traded, so its job
-checks: each firing that steps over a cancelled day first asks Massive for
-that day's bars, one request a day.
+**Both jobs check the day with Massive.** Neither engine could notice a
+retraction of a day that really traded, and the IRA's file is never rewritten.
+So each firing that steps over a cancelled day, Boost's or the Traditional
+IRA's, first asks Massive for that day's bars, one request a day. It asks only
+about the cancelled days after the run's last file; a warm-up has no file yet,
+so it asks about every one in its history.
 
 - Massive answers cleanly that it has none: the day is confirmed and skipped,
   and the job prints `ti-data: <day> is recorded as cancelled and Massive has
@@ -340,7 +343,8 @@ that day's bars, one request a day.
 - Anything else (an error, or an answer that "does not confirm" the day) is
   no confirmation, and no file is written. A 403 for the latest day waits for
   the next firing until 08:00, then fails and pages, as for any session. Until
-  a firing confirms the day, Boost gets no new file and decides nothing new.
+  a firing confirms the day, that account gets no new file and its engine
+  decides nothing new.
   Leave the retraction in place if you know the exchange closed, and go by the
   job's message:
   - "does not confirm that the day had no trading": Massive answered, but not
@@ -352,10 +356,8 @@ that day's bars, one request a day.
     that, then start the job again. An "unusable response" that keeps coming
     back for that day is a form the job doesn't accept, as above.
 
-The Traditional IRA's job does not ask Massive. If you record the wrong day
-and its prices are not recorded yet, that job steps over a real session
-without a word, and the file it writes is never rewritten: only Boost's
-refusal tells you. Check the date before you record a closure.
+Check the date before you record a closure: a wrong one stops both jobs, and
+both accounts get no new file until it is moved away.
 
 Until the closure is recorded, the day is a missing session and Boost's job
 refuses every firing that reaches it ("no bars for trading day ..."): the NYSE
@@ -697,7 +699,9 @@ conditions. The old sessions and their splits and dividends must already be
 recorded, because the job does not ask Massive for those again: so keep the
 recordings. And no closure you recorded yourself ("A session the exchange
 cancels", above) may be older than two years by then: a warm-up asks Massive
-about each of those again, and a refusal stops it with no file written. If
+about each of those again, and a refusal stops it with no file written (a
+test with a stand-in shows this; what Massive answers for a day that old has
+not been tried). If
 either fails, a warm-up needs a later date, which is a new configuration and
 so a new run.
 Your paper copy (`docs/runbooks/first-paper-order.md`, A5) keeps the same
@@ -1069,7 +1073,9 @@ wait; one still there at 08:15 is a failure that pages, as for Boost.
    warning line and the job goes on, but a revised or broken rate history
    stops it. Then each session since the run's last file: the
    whole-market bars once (skipped if Boost's job already recorded them; a
-   cancelled session recorded with `retract` is never asked for, and a file
+   cancelled session recorded with `retract` is asked for only to confirm it
+   had no trading, and nothing is written unless it is confirmed: "A session
+   the exchange cancels", above; a file
    is never named after one: when the latest session is cancelled, the
    firing's session is the last real close before it (its file, if not yet
    written, is written now and named after that close), and the next file
@@ -1152,7 +1158,9 @@ needs beyond them are fetched, and it leaves well over the 260 sessions a
 ranked stock's history needs before the first decision (and SPY's 200).
 Massive's free plan reaches back two years only, so a base for a later run
 must still lie within two years of the day its warm-up runs, unless its
-sessions are already recorded.
+sessions and their splits and dividends are already recorded and no closure
+you recorded yourself is older than that, as for Boost ("The one-time
+warm-up" under "The daily data job").
 
 ```sh
 sudo systemd-run --unit=ti-warmup-ira --collect -p User=ti-trader -p Group=ti-trader -p RuntimeMaxSec=4h \
@@ -1245,6 +1253,9 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   repairs it automatically; the next month decides as usual. Recording
   the closure before that earlier session's file is written does not help
   either, by the same rule.
+- "... is retracted, but Massive has bars for it", or "... does not confirm
+  that the day had no trading": a cancelled day is not confirmed, so no file
+  is written past it. "A session the exchange cancels", above, has the steps.
 - "... is retracted, but its grouped bars are recorded": a session was
   cancelled after its bars were recorded. Check which is true; a wrong
   retraction is moved to `/var/lib/trend-investing/data/quarantine/` as for
@@ -1410,9 +1421,9 @@ adapter was stopped for some days), it takes them all, oldest first.
      one. A fresh run's first failed reading pages again. The page is the
      reporter's alone: the engine withholds and orders exactly as before.
 
-   The daily summary's "Cash drift: not checked" gives no reason, and with
-   the reading taken the next morning, as both accounts run today, it first
-   shows after a second failed reading in a row.
+   The daily summary of the session whose reading failed says "Cash drift:
+   not checked" with the reason, from the first failure on, though the
+   reading was taken the next morning.
 
    Two related faults page whether or not a decision is due: holdings
    (and for the Traditional IRA, cash) the engine's reconciliation cannot
@@ -1621,14 +1632,70 @@ evidence; never edit it), run the data job again (`sudo systemctl start
 ti-data`), which writes the sessions again from its recordings, and start the
 adapter (`sudo systemctl start ti-adapter-boost`).
 
-**For the Traditional IRA, do not move a file its job wrote**, although the
-adapter's message says to. That job keeps a list of the files it published
-(`manifest.json`) and never writes one again: with the file gone it stops
-too ("... is missing: the job published it"). With the adapter stopped,
-start `ti-data@trad-ira`; it checks every file against the list, and refuses
-with "changed since it was published" if the file is not as the job wrote it.
-With or without that message, **there is no step here that repairs it**: leave the
-file where it is, leave the adapter stopped, keep both messages and get help
+**For an IRA, do not move the file yet.** Its job keeps a list of
+the files it published (`manifest.json`) and never writes one again: with a
+listed file gone it stops too ("... is missing: the job published it"). A run
+of the job that is still going may add the file to the list only when it ends,
+so stop the timer and let the job finish before you look. Leave the adapter
+stopped, run nothing else of the data job by hand meanwhile, and follow these
+steps in order. Do not run `provision.sh` or restart the server until you have
+finished: either one starts the timer again. **Whatever you find, step 6 is not
+optional: until the timer runs again, the account gets no new prices.**
+
+The steps name the Traditional IRA's units: for another IRA, put the account's
+name that the adapter's message gives (`roth-ira`, say) in place of `trad-ira`
+in every command.
+
+1. `sudo systemctl stop ti-data@trad-ira.timer`. Do not stop the job itself.
+2. `systemctl is-active ti-data@trad-ira.service`. Repeat it until it says
+   `inactive` or `failed`: both mean the job is not running. `activating`
+   means it still is; it can take up to an hour.
+3. Read `manifest.json`, in the same folder as the file, once. If it lists the
+   file, or there is no `manifest.json`, leave the file where it is, go to
+   step 6, and get help.
+4. If it does not list the file (a copy under another name, or a file the job
+   wrote just before it stopped), move the file out of the folder (keep it,
+   never edit it) and run `sudo systemctl start ti-data@trad-ira.service`,
+   which returns when the job has ended.
+5. Check that it worked. All three must be so:
+   - The command in step 4 gave no error. That alone proves nothing: the job
+     also ends without an error when it only waited and wrote no file.
+   - `sudo journalctl -u ti-data@trad-ira.service -n 5 --no-pager -o cat` shows
+     the job's last line. It must be a file's path, starting `/var/lib/` and
+     ending `.jsonl`. A line that starts `ti-data: ` instead says what the job
+     is waiting for. Skip the lines after it that come from the system, such
+     as `... Deactivated successfully.` and `Finished ...`.
+   - `manifest.json` lists the file that path names, and that file ends at the
+     refused file's session or a later one. If the refused file's name gives no
+     session date, the file must end at the last session the market held before
+     today.
+
+   Then run `sudo systemctl start ti-adapter@trad-ira.service`. If any of the
+   three is not so, leave the adapter stopped and get help, except in this one
+   case:
+
+   **The line says `ti-data: session <date> is not available yet`.** This is a
+   wait, not a fault. From an hour after a trading day's close (17:00 New York,
+   or 14:00 on an early close) the job asks for that day's prices, which the
+   free plan does not serve until the next morning, and until then it writes
+   nothing, not even the refused file's session. Leave the adapter stopped, do
+   not run the job again, and do step 6 now. The timer runs the job at 06:15,
+   07:15 and 08:15 New York, Monday to Friday (the Roth IRA's at 06:30, 07:30
+   and 08:30). On the next trading day, after the first of these, check that
+   `systemctl is-active ti-data@trad-ira.service` says `inactive`, then do the
+   second and third checks again. If the line still says `is not available
+   yet`, check again after the next run. Start the adapter only when both
+   checks pass, before 09:00 New York if you can: later than that, a decision
+   that was due can be withheld. If the job says `failed`, or the checks have
+   not passed after the last run, leave the adapter stopped and get help.
+6. **Always, at the end:** `sudo systemctl start ti-data@trad-ira.timer`, and
+   check that `systemctl is-active ti-data@trad-ira.timer` says `active`. It
+   may run the job at once if a firing was missed.
+
+**No step here repairs a file the list holds.** The job checks such a file at
+each firing, and refuses with "changed since it was published" if it is not as
+the job wrote it. With or without that message, leave the file where it is,
+leave the adapter stopped, keep every message and get help
 before doing anything more. Until it is settled the account gets no new
 prices and orders nothing, and over a month-end that month's rebalance can be
 lost.
@@ -1639,8 +1706,6 @@ both accounts: every engine then needs a fresh run you approve, and
 everything recorded since the snapshot is gone ([server](server.md),
 "Backups"). The other way out is a fresh run of the IRA with its own warm-up,
 which also needs your approval. Choose between them only with help.
-
-Only a file the job did not write (a copy under another name) is moved out.
 
 - **The file is not as the data job writes it**: a line that is not JSON or
   not complete, a field missing or extra, a kind of input, version or source
@@ -1657,8 +1722,8 @@ Only a file the job did not write (a copy under another name) is moved out.
   run's start, so every file writes each recorded session retraction
   (`market.session.retracted`) again under the same name. A repeat with the
   same contents is sent once; one whose contents differ is refused.
-  The message names the later file; move it out as below (the earlier one
-  is then delivered).
+  The message names the later file; settle it by its account's steps above
+  (once it is moved out, the earlier one is delivered).
 - **The file is not this run's** ("it is not this run's"): it carries
   another run's name, configuration hash or build than the engine now
   running. A file copied from another run's folder, or a run restarted under
@@ -2010,7 +2075,9 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
   (the day skipped beside a holiday, a half-day and a weekend, first and last
   in the stream, every refusal) and in `test_tidata.py` (the daily firings
   over it, the day confirmed with Massive or refused, a late retraction
-  stopping the job with no file changed).
+  stopping the job with no file changed, and a closure Massive refuses to
+  answer for stopping a warm-up but no daily firing). The IRA's job and the
+  same check: `RetractionConfirmedTest` in `test_tidata_momentum.py`.
 - The compact stream and retractions: `test_compact.py` (the stream's shape,
   a count per session showing no input is written per listed stock, each
   history against the closes the full stream's bars carry, bad data, every
@@ -2032,7 +2099,7 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
 - The IRAs' data job: `test_tidata_momentum.py` (the job's warm-up and its
   next morning's file byte for byte what `encode --ranker` writes, the
   daily file the compact stream's recorded bytes, the retracted session
-  never fetched, a second firing fetching nothing; the holdings read from a
+  asked for only to confirm it, a second firing fetching nothing; the holdings read from a
   synthetic engine log: none, the last snapshot's, a fill since, the
   starting book's, no flag, a snapshot, fill or approval of an unread
   version, a broken record hash chain; the latest session's universe
@@ -2040,7 +2107,8 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
   labels, a session with no labels left without a universe and the next
   morning carrying on, the month-end universe written by the catch-up after
   a missed month-start; a recording another job writes first; a missing
-  file in the run's chain; the ranker reading the checked configuration;
+  file in the run's chain; a listed file moved out, which stops the job, and
+  an unlisted one, which is written again; the ranker reading the checked configuration;
   exclusions named; a holiday month-end decided by the real Go ranker; the instance
   unit and its timer against Boost's), `test_memory.py`
   (`test_the_iras_data_job_stays_inside_the_budget`: the job itself, with the

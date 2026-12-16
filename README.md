@@ -11,7 +11,7 @@ Traditional IRA. It is not a claim that any strategy will be profitable.
 
 | Account | Rule | Where it stands |
 | --- | --- | --- |
-| Joint taxable account, on margin | **Boost**: SPY held at 98%, raised to 147% after a sharp drop in an uptrend, and held there until SPY closes back above its 5-day average | On IBKR paper trading since 2026-11-20, after a dry run on the server from late October. Its first paper order filled at the open on 2026-11-30. No live order goes out before the limited-live gate |
+| Joint taxable account, on margin | **Boost**: SPY held at 98%, raised to 147% after a sharp drop in an uptrend, and held there until SPY closes back above its 5-day average | On IBKR paper trading since 2026-11-20, after a dry run on the server from late October. Its first paper order filled at the open on 2026-11-24. No live order goes out before the limited-live gate |
 | Traditional IRA | **Momentum**: each month, 25 large US stocks that rose most over the past year, with a bond sleeve that grows with the owner's age; buys spend the month's sale proceeds at once, settled or not (plan decision D5), and keep 1% of the account in cash so No Borrow Margin is never crossed. The owner chose fractional shares (plan decision D7-F), but IBKR refuses fractional orders sent through its API, so for now every order is in whole shares (ADR 0026) | On IBKR paper trading since 2026-11-30, after a dry run and the IRA's own paper gate, under its own Gateway (`ti-gateway@trad-ira`) and its own adapter (`ti-adapter@trad-ira`). Its first month-end rebalance was sent and filled on 2026-12-01. The real IRA is a cash account, so before it goes live the owner must settle whether its buys may spend unsettled sale proceeds there. The Roth IRA is on hold (owner decision of 2026-11-03): its configuration is kept, and nothing runs for it |
 
 The research that found them is kept. The edge search that produced Boost
@@ -25,10 +25,10 @@ tag lacks. The LEAN adapter, the backtest command, its run registry, its
 fill simulator and the Turtle reducer have left the live tree. So have its
 Notional Account, campaign dividend, watchlist, exit order, order proposal,
 Campaign progress (opened, Unit added, Units stopped, evaluated), Protective
-Stop, instrument classification and universe eligibility event payloads,
-which nothing live read. The rest of Turtle's event payloads, the sizing
-arithmetic they are checked with and its recorded rules versions are still
-here (ADR 0029, point 4).
+Stop, instrument classification, universe eligibility, Setup and Signal event
+payloads, which nothing live read. The rest of Turtle's event payloads, the
+sizing arithmetic they are checked with and its recorded rules versions are
+still here (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table

@@ -8,7 +8,7 @@ start command are built and tested against a stand-in for IB Gateway (a
 "fake gateway" that answers like IBKR, with invented accounts and prices),
 and the whole paper day is rehearsed with the real engine deciding Boost
 ("The rehearsal", below). Orders have been sent to IBKR's real paper
-servers and filled: Boost's first paper order on 2026-11-30 (the hand-run test
+servers and filled: Boost's first paper order on 2026-11-24 (the hand-run test
 in `docs/runbooks/first-paper-order.md`) and the Traditional IRA's first
 month-end rebalance on 2026-12-01 (`docs/manual/README.md`, "What this program
 is"). The real IBKR client places an order only when the adapter's
@@ -522,7 +522,7 @@ the data job writes it, a file of another run or configuration ("it is not
 this run's"), a file older than one already delivered, two waiting files
 that overlap, or the adapter's record of delivered files
 (`pending.json.delivered`) changed by something else. An account IBKR
-cannot read in full for the snapshot three times running stops the adapter
+cannot read in full for the snapshot four times running stops the adapter
 too, with the file left in place. A link that drops while the snapshot is
 read stops nothing: the adapter waits, and delivers once the link is back
 and matched.
@@ -531,7 +531,8 @@ and matched.
 
 - the after-fill, pre-order and scheduled reconciliations (ADR 0019): only
   the start, reconnect and daily-delivery ones are sent;
-- the Roth IRA's inputs: it has no configuration and nothing runs for it.
+- the Roth IRA's inputs: it is on hold, its configuration is only a template
+  with placeholders, and no engine or adapter runs for it.
   Boost's and the Traditional IRA's streams are both delivered, each to
   its own adapter.
 
@@ -603,7 +604,7 @@ and matched.
 | The adapter stops: "the report ... has no ... that can be read" | A report in the pending file or the outbox has no time that can be read, so it is not as the adapter records one and is never taken as an order's status. | Do not edit the file. Check the order against IBKR and treat it as a fault to investigate before starting again ([re-delivery](redelivery.md)). |
 | The adapter stops at start or after a drop: "gave up after N attempts", "no handshake within connect_timeout", "Gateway closed the connection during the handshake" or "socket connect failed" | It retried with growing pauses, up to `max_connect_attempts`, and then stopped. Nothing is sent. | Bring IB Gateway back: `docs/runbooks/gateway-login.md`. Then start the adapter. |
 | The adapter stops: IBKR error 326, "client_id ... is already connected" | Another program holds the engine's client ID. The adapter does not retry or pick another. | Find and stop the other program (a second adapter, a test script, TWS). |
-| The adapter stops: "the stream file ... is refused" | A market-data file is not as the data job writes it, is not this run's, or is older than one already delivered. Nothing from it was sent | [Market data](market-data.md), "What happens to the file": move the file aside, run the data job again, start the adapter |
+| The adapter stops: "the stream file ... is refused" | A market-data file is not as the data job writes it, is not this run's, or is older than one already delivered. Nothing from it was sent | [Market data](market-data.md), "What happens to the file". Boost: with the adapter stopped, move the file aside, run the data job again, start the adapter. The Traditional IRA: do not move the file yet; leave the adapter stopped and follow that section's numbered steps, which start by stopping the data job's timer |
 | The adapter stops at start: "the run's stream folder ... does not exist" | The data job has not written this run's warm-up yet. Nothing was read or sent. After a crash resume this means the first run's log, through which the run's folder is found, is missing from the engine's folder | Run the warm-up ([market data](market-data.md), "The one-time warm-up"), then start the adapter. After a crash resume, do not: the adapter then says "the log <path> already holds N committed delivered inputs beyond its configuration" instead (N counts delivered inputs only: market data and the adapter's broker snapshots); restore the first run's log, unchanged, from the backup ([market data](market-data.md), "A crash resume") |
 | The adapter stops at start: "nothing shows it is that run's crash resume" | The run has the identity of the run whose stream folder it found but is not shown to be its crash resume. One of three cases: a dry-run first run started again without an approval (a paper engine refuses such a start itself); a resume of a first run that crashed having committed only its configuration; or a log that is not a copy of that run's records, record hash for record hash. Nothing was read or sent | For the first two, start a fresh run with its own warm-up (a dry run needs no approval; a paper run needs its approval); for the third, resume the crashed run's own log with `engine -resume` ([market data](market-data.md), "A crash resume") |
 | The adapter stops at start: "has more than one stream folder" | Two stream folders belong to the run, the one named after the running `TI_RUN` included (a warm-up was run for a resumed `TI_RUN` while the first run's log was missing, say). Nothing was read or sent | Move the folder that should not be there out of `streams/boost/` (keep it), then start the adapter ([market data](market-data.md), "A crash resume") |
@@ -848,7 +849,7 @@ and matched.
 Not covered by any automated test: sending to IBKR's real paper servers,
 the installed `ibapi`, and the pinned Gateway and API together. They are the
 hand-run test in `docs/runbooks/first-paper-order.md`, whose first order was
-Boost's on 2026-11-30. Whenever you run it, also confirm from IBKR's own view of the order (its order window in Client
+Boost's on 2026-11-24. Whenever you run it, also confirm from IBKR's own view of the order (its order window in Client
 Portal) that it is a plain DAY limit order: no display size (iceberg),
 minimum quantity, percent offset, discretion, sweep, block, "not held" or
 cash quantity. Those are the defaults the paper test confirms; `ibapi`'s

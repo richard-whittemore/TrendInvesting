@@ -1,0 +1,39 @@
+{
+  "id": "reconciliation-result:joint:reconciliation:1",
+  "type": "risk.reconciliation.result",
+  "schema_version": 1,
+  "event_time": "2025-01-03T22:00:00Z",
+  "causation_id": "reconciliation:1",
+  "payload": {
+    "account_id": "joint",
+    "reconciliation_id": "morning:1",
+    "input_id": "reconciliation:1",
+    "anchor_id": "snapshot:0",
+    "classification": "pending-cash-read",
+    "action": "alert",
+    "cash_compared": true,
+    "currency": "USD",
+    "components": [
+      {
+        "component": "total-cash",
+        "book": -470000,
+        "expected": -470000,
+        "observed": -471234,
+        "residual": -1234,
+        "explanations": [],
+        "explained": false
+      },
+      {
+        "component": "position",
+        "instrument_id": "SPY",
+        "book": 147,
+        "expected": 147,
+        "observed": 147,
+        "residual": 0,
+        "explanations": [],
+        "explained": true
+      }
+    ],
+    "detail": "pending-cash-read: total cash: book -4700.00, fills 0.00, commissions 0.00, dividends 0.00, cash in lieu 0.00, expected -4700.00 USD, broker -4712.34 (residual -12.34); cash is compared as one net total, IBKR's TotalCashValue, so unjournalled cash activities that offset one another are not detected; the Flex reader has read IBKR's cash transactions only through 20250102, so a deposit or withdrawal it has not yet recorded may explain it; it is a cash decrease of 12.34 USD, like a withdrawal: buys are withheld on the whole account while it pends, so no plan is sized on cash that may not be there, and sells and exits continue; the account stays Normal; the difference is checked again at each reconciliation until the reader's records explain it, or it is Degraded on cash once the reader has covered 20250103 or more than 2 sessions have closed since"
+  }
+}

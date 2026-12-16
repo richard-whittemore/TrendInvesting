@@ -1,9 +1,9 @@
-"""The Flex reader: IBKR's Cash Transactions, read once a day, each transfer into the instance's cash ledger and each
-commission, fee and broker interest posting into its costs ledger.
+"""The Flex reader: IBKR's Cash Transactions, read each weekday morning, each transfer into the instance's cash
+ledger and each commission, fee and broker interest posting into its costs ledger.
 
-`python3 -m adapter.ibkr flex ...` (cli.py), run by ti-flex@<instance>.timer
-after the close (docs/manual/reconciliation.md, "Deposits and withdrawals,
-read from IBKR"). One reading:
+`python3 -m adapter.ibkr flex ...` (cli.py), run by ti-flex@<instance>.timer in the morning, before the data job:
+three firings from 05:30 New York, an IRA's later by its stagger.conf drop-in (deploy/systemd/ti-flex@.timer;
+docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One reading:
 
 1. asks IBKR's Flex Web Service for the owner's saved Flex query
    (SendRequest, then GetStatement, version 3), the token and query ID read
@@ -737,7 +737,7 @@ def _open_root(root):
 
 
 class _TokenLock:
-    """The one Flex token's turn across every account's reader (TOKEN_LOCK_WAIT, TOKEN_COOLDOWN).
+    """The server's one turn at IBKR's Flex service, across every account's reader (TOKEN_LOCK_WAIT, TOKEN_COOLDOWN).
 
     A reader that takes the token waits TOKEN_COOLDOWN on the steady clock before its first request, whatever the
     holder before it did: one killed straight after a request leaves no cooldown of its own, and no record or wall
@@ -783,8 +783,9 @@ class _TokenLock:
             self._fd = None
 
 
-TOKEN_BUSY = ("another Flex reader on this server held the Flex token for {} seconds (every account's reader "
-              "shares it, and IBKR limits a token to 1 request a second and 10 a minute), so this reading asked "
+TOKEN_BUSY = ("another Flex reader on this server held the Flex token for {} seconds (one reading runs at a "
+              "time on the server, whichever account's token it uses, and IBKR limits a token to 1 request a second "
+              "and 10 a minute), so this reading asked "
               "IBKR nothing; the next firing reads again (docs/manual/reconciliation.md)").format(TOKEN_LOCK_WAIT)
 
 
@@ -1685,7 +1686,8 @@ def _read_executions_once(status, trades_query_id, token, account_id, get, sleep
                                    "it must be a Trade Confirmation Flex query (docs/manual/reconciliation.md)")
         _check_requested_period(executions, asked)
     except (StatementRefused, FlexRejected, FlexUnavailable, OSError) as refused:
-        proof.update(_set_aside(refused, token, account_id, credentials), state=PROOF_SET_ASIDE)
+        proof.update(_set_aside(refused, token, account_id, credentials, "TI_IBKR_FLEX_TRADES_QUERY_ID"),
+                     state=PROOF_SET_ASIDE)
         say("flex: executions proof set aside: " + proof["reason"])
         return proof
     proof.update(state=PROOF_READ, query="trades", section=executions.section, from_date=executions.from_date,
@@ -1767,13 +1769,15 @@ def _covered_to(statement, coverage):
     return covered_to
 
 
-def _set_aside(refused, token, account_id, credentials="secrets file"):
+def _set_aside(refused, token, account_id, credentials="secrets file", query_setting="TI_IBKR_FLEX_QUERY_ID"):
     """The status fields of a reading set aside by refused: its state, its reason (masked) and IBKR's code.
-    credentials names the file the Flex values came from, the one to fix after a rejection."""
+    credentials names the file the Flex values came from, the one to fix after a rejection; query_setting names
+    the line of the query that was rejected (the cash query's by default, the trades query's for the executions
+    proof). Only setting names are printed, never a value."""
     reason = mask(str(refused), token, account_id)
     if isinstance(refused, FlexRejected):
         reason += "; check the token and query ID in the {} (TI_IBKR_FLEX_TOKEN, " \
-                  "TI_IBKR_FLEX_QUERY_ID) and the token's expiry in Client Portal".format(credentials)
+                  "{}) and the token's expiry in Client Portal".format(credentials, query_setting)
     state = ("coverage-gap" if isinstance(refused, CoverageGap)
              else "ambiguous-transfer" if isinstance(refused, AmbiguousTransfer) else "set-aside")
     return {"state": state, "reason": reason, "code": getattr(refused, "code", None)}

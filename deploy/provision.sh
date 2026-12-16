@@ -1155,7 +1155,8 @@ $busy"
     esac
     install -m 0644 "$unit" "$unit_dir/"
   done
-  # All three Flex readers share one paced token (docs/live-trading/lessons-2026-10.md L3).
+  # One Flex reading runs at a time on the server, whichever account's token it uses, so each reader has
+  # its own firing times (docs/manual/reconciliation.md, "The IRA readers fire later than Boost's").
   for instance in boost trad-ira roth-ira; do
     install -d -m 0755 "$unit_dir/ti-flex@$instance.timer.d"
     install -m 0644 "$here/systemd/ti-flex@$instance.timer.d/stagger.conf" "$unit_dir/ti-flex@$instance.timer.d/"

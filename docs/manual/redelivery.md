@@ -261,6 +261,14 @@ and after a crash.
     and `test_each_relay_holds_its_own_lock_and_a_closed_relay_never_edits_or_sends`:
     the adapter and the command never edit the record at the same time, and
     a stopped relay edits and sends nothing.
+  - `test_a_relay_closed_before_the_engine_is_asked_neither_connects_nor_asks`,
+    `test_a_connection_opened_while_the_relay_was_being_closed_is_closed_and_never_asked`
+    and `test_a_relay_closed_while_the_engine_is_asked_does_not_reconnect`:
+    a stopped relay leaves no connection to the engine open, so the next
+    adapter can connect, and the input stays saved for it to ask again.
+  - `test_a_relay_closed_by_a_send_that_handed_nothing_over_records_nothing_and_still_raises_it`:
+    a stopped relay does not write down that nothing was handed over, but
+    the stop still names the order, which stays marked "about to send".
   - `test_close_from_another_thread_waits_for_the_record_being_cleared`,
     `test_close_gives_up_after_its_timeout_while_the_sender_runs_and_works_once_it_returns`
     and their neighbours: stopping the adapter from another thread waits for
@@ -410,7 +418,7 @@ The adapter's pending file, hand-over and outbox are in the [glossary](glossary.
 | The engine refuses to resume | The log could not be resumed (see [restart](restart.md)), so the engine does not start the run. No reply can be re-delivered from a run that did not resume. | Follow `docs/runbooks/durable-log.md`. A fresh run starts from a reconciled baseline, so check IBKR's open orders first. |
 
 What this does **not** do yet: sending is built for paper only. Orders have
-been sent to IBKR's paper servers and filled since 2026-11-30
+been sent to IBKR's paper servers and filled since 2026-11-24
 ([README](README.md), "What this program is"), but the crashes and stops in
 this chapter are tested against a stand-in for IB Gateway, not against IBKR.
 Live stays switched off (AGENTS.md rule 5).

@@ -97,7 +97,7 @@ func TestABrokerSnapshotThatDoesNotReadRaisesNoAlert(t *testing.T) {
 // added up since the cash was last explained (a reconciliation the engine
 // explained, or the starting book, which is always the basis for Boost,
 // whose book carries no cash; adapter/ibkr book_basis), from the
-// latest broker snapshot as of a close, so drift within the daily bound is
+// session's own reading as of its close, so drift within the daily bound is
 // still seen as it accumulates (ADR 0019, amended 2026-10-18). A reading
 // stamped at its read time checked no drift, and the summary says so.
 func TestTheDailySummaryShowsTheCashDriftAndTheUnexplainedCash(t *testing.T) {
@@ -124,7 +124,7 @@ func TestTheDailySummaryShowsTheCashDriftAndTheUnexplainedCash(t *testing.T) {
 			t.Errorf("the summary lacks %q:\n%s", want, text)
 		}
 	}
-	s.broker(1, "IBKR shows 1 open order", false)
+	s.batch(1, "IBKR shows 1 open order", "")
 	got, err = report.Summarize(s.out, day(1).UTC().Format(time.DateOnly), "SPY")
 	if err != nil {
 		t.Fatal(err)

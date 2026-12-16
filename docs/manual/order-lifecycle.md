@@ -87,33 +87,40 @@ reporter runs, and it does not repeat. Once the acknowledgement is in the
 log, the alert is no longer raised, and if you were already paged, one
 **routine** message says "order … acknowledged".
 
-A report from IBKR that the engine refused acknowledges nothing, and gets
-its own **urgent** alert, "venue report … not read", once per report (it
-does not repeat). That covers any report
-the run would read (an order status report or a fill, in either run) that
-cannot be read at all, at a version the run does not read
-or one that does not validate, whatever order it names: its client order ID
-in the alert may be empty, because the report was refused before the order it
-names was known, so check IBKR for every order around the time it was
-recorded. It also covers a report about an order the run released that the
-rule above does not count. A report that can be read about an order the run
-never released raises no alert: it is reconciliation's to explain. A fill in
-a Boost run that can be read is judged by the risk gate's own rule, and one the
-rule refuses raises this alert at the reporter's next check, whether the order
-is acknowledged, retired or still waiting. On an order that was retired, that
-you cleared as never sent, or that a dry run released, the engine refuses
-every fill, so every fill raises it. The alert names the order and the reason. It comes once
-per refused fill, even if the log holds the same fill twice. If the order is
-then never acknowledged, its own "not acknowledged" alert comes as well: two
-urgent pages for one order. The first check after you install the reporter that
-does this also pages once for each refused fill already in the Boost run's
-current log that has not been paged. A channel is not sent one recorded before
-that channel began receiving alerts, so no page does not prove the log holds no
-refused fill. A fill refused before its order was retired and recorded again
-afterwards can page a second time, if an earlier reporter paged the later
-record. The
-reporter's other alerts keep coming: one bad report in the log does not stop the
-reporter reading the rest of it.
+A report from IBKR that the engine refused acknowledges nothing, and gets its
+own **urgent** alert, "venue report … not read", once per report (it does not
+repeat). That covers any report the run would read (an order status report or a
+fill, in either run) that cannot be read at all, at a version the run does not
+read or one that does not validate, whatever order it names: its client order
+ID in the alert may be empty, because the report was refused before the order
+it names was known, so check IBKR for every order around the time it was
+recorded. It also covers a report about an order the run released that the rule
+above does not count. One limit: a Boost status report whose IBKR order number
+another order already holds is refused by the engine, but the reporter does not
+recognise that, so it counts as the order's acknowledgement and raises no
+alert. A report that can be read about an order the run never released raises
+no alert: it is reconciliation's to explain. The exception is a Boost dry run,
+which sends nothing: its engine refuses every report and fill from IBKR, so
+each raises the alert. A fill in a Boost run that can be read is judged by the
+risk gate's own rule, and one the rule refuses raises this alert at the
+reporter's next check, whether the order is acknowledged, retired or still
+waiting. On an order that was retired, that you cleared as never sent, or that
+a dry run released, the engine refuses every fill and every status report
+(submitted, cancel-pending, canceled or invalid), even one that matches the
+order, so each raises it: IBKR should never have had that order. The alert
+names the order and the reason. It comes once per refused fill, even if the log
+holds the same fill twice, and once per refused status report in the log. If
+the order is then never acknowledged, its own "not acknowledged" alert comes as
+well: two urgent pages for one order. The first check after you install the
+reporter that does this also pages once for each refused fill or status report
+already in the Boost run's current log that has not been paged. A cleared order
+that an earlier reporter took such a report to acknowledge then counts as not
+acknowledged, and can page as that too. A channel is not sent one recorded
+before that channel began receiving alerts, so no page does not prove the log
+holds no refused fill or status report. A fill refused before its order was
+retired and recorded again afterwards can page a second time, if an earlier
+reporter paged the later record. The reporter's other alerts keep coming: one
+bad report in the log does not stop the reporter reading the rest of it.
 
 Dry-run orders are recorded with `send` false and are never sent, so they are
 never acknowledged and never raise the "not acknowledged" alert.
@@ -247,6 +254,78 @@ dry-run never sends an order, so the engine refuses any retirement there.
 Engines before target-weight rules version 1.23.0 did not read a
 retirement at all, so a journal holding one does not replay under them.
 
+### After a refused report
+
+The engine sometimes refuses a report from IBKR: a fill for more shares than
+were ordered, for example, or a report at a version it does not read. It
+keeps the report in its log and keeps running. The refusal does not mark the
+order as one IBKR has named, so on its own the engine would still accept a
+retirement of that order. For the sale back to 98% that would allow a second
+sale in the same incident, although the refused report may mean the first one
+reached IBKR (ADR 0019 allows one attempt). For an order of the
+Traditional IRA's rebalance, the engine would count the order as ended with
+nothing filled, although IBKR may have filled it.
+
+**The adapter stops first, and its pending file is what holds it there.** While
+that file is in place, no retirement of the order reaches the engine:
+
+- The adapter stops at the refusal (`adapter stopped: EngineRejected: the
+  engine refused the input: ...`) and keeps the report in its pending file as
+  the input awaiting its reply. Nothing behind it is sent, a retirement
+  included.
+- Started again on the same run, it stops again, on a later day too, and
+  also after the engine crashed and resumed. Either it asks for the same
+  report and gets the same refusal, or, for a report at an unknown version, it
+  cannot read the engine's log ("cannot be read at line ..."). After a lost
+  link it reconnects, sends the report, and stops.
+- It retires by itself only an order it has not yet marked as about to be
+  sent, while it acts on the reply that released it. An order it has sent is
+  never one of those.
+- `relay.py retire` and `relay.py resolve --never-sent` refuse the order:
+  "the adapter has recorded no refused order for the input awaiting its
+  reply". `relay.py settle-ended-run` counts it as sent, so it writes no
+  never-sent settlement for it.
+
+*Limit.* The engine has no guard of its own here: it would still accept the
+retirement. If the pending file is lost or deleted (by hand, or by restoring
+the server from an older copy), that protection is gone. Never delete or edit
+it to get past the report.
+
+**What tells you.** The failed adapter unit pages you, and the reporter
+raises its urgent "venue report … not read". Neither the adapter's stop nor
+those `relay.py` refusals warn you that the order may be at IBKR, and for a
+report at an unknown version the adapter's stop does not name the order. So
+**treat the order as sent**: look in IBKR for its `orderRef`, in the open
+orders and in the trades, before you do anything else.
+
+**What to do next depends on the report.**
+
+- **A report at a version the program reads** (for example a fill for too
+  many shares; the stop names the order): stop the engine, cancel at IBKR
+  anything still working, and reconcile. Start a fresh run with the book you
+  read in IBKR, settle the held report with `relay.py resolve --run-ended`,
+  and start the adapter ([operator](operator.md), "A report on a cleared
+  order", has the steps).
+- **A report at an unknown version** (the first stop says "schema version ...
+  is not the version ... this build reads", or for the Traditional IRA "is not
+  one of the versions ... this build reads"; each later start's says "cannot be
+  read at line ..."): **no working restart exists today.** The adapter
+  cannot read the ended run's log, so a fresh run's adapter stops at every
+  start ("cannot be read at line ..."), and `resolve --run-ended` refuses for
+  the same reason. Leave the adapter stopped, stop the engine, and manage the
+  position at IBKR by hand until the program is fixed. Don't edit the log or
+  the pending file.
+
+**Before you approve a fresh run**, know that a sale back to 98% made for the
+margin alarm while the account was Normal belongs to no incident. `operator
+approve` says that the run "ended normal", and, when the engine refused a
+report on the sale, prints `CHECK IBKR FIRST` with the sale's order ID
+([operator](operator.md), "A refused report on a sale"). The approval file
+itself states nothing of the sale, so the fresh run does not know of it. If
+the alarm turns urgent again there, the fresh run can sell again, sized from a
+new IBKR reading. So make sure the first sale is filled or cancelled at IBKR,
+and that the book you state includes it.
+
 ## Why
 
 Journal-before-send (ADR 0027) means an order on disk is only *possibly*
@@ -312,6 +391,19 @@ incident reach a person; an order IBKR never acknowledged is one.
   the Boost engine refuses pages once with its order and the reason, before
   or after the order is acknowledged or retired, however often the reporter
   runs, and again only to a channel that failed; an accepted fill never does.
+- `internal/report`, `TestEveryStatusReportOnABoostOrderNeverSentPagesOnce`, and
+  `cmd/reporter`, `TestAStatusReportOnADryRunsOrderIsPagedAtOnceAndOnlyOnce`:
+  each status report on a Boost order you cleared as never sent, or one a dry
+  run released, pages once and acknowledges nothing, matching the order or not;
+  a matching one on a working order acknowledges it and does not page.
+- `internal/report`, `TestEveryVenueReportInABoostDryRunPages`: any report or
+  fill in a Boost dry run pages, even on an order the run never released.
+- `internal/report`, `TestAVenueReportAfterTheOwnersClearanceIsUnread` and
+  `TestASyntheticReportAcknowledgesNothing`: the same in a momentum run, by
+  the shared rule.
+- `internal/report`, `TestAFillOnAnOrderNeverSentUsesUpNoFillIDInTheStanding`:
+  a fill the engine refuses on a cleared or retired order moves nothing in the
+  count of rejections the state-at-start message reads.
 - `cmd/reporter`, `TestAnUnreadVenueReportDoesNotSilenceTheOtherAlerts`: an
   unreadable report raises its own alert once and the unacknowledged-order
   alert still reaches you.
@@ -415,6 +507,16 @@ incident reach a person; an order IBKR never acknowledged is one.
 - `adapter/ibkr`, `RetireTests`:
   `test_an_owners_retirement_a_stop_left_unfinished_is_finished_and_never_sent`
   and `test_never_sent_is_refused_for_an_order_ibkr_can_never_accept`.
+- `adapter/ibkr`, `RefusedVenueRecordTests`, with the real engine: after it
+  refuses the first report on a sale back to 98% (a fill past its shares, or a
+  fill or status report at an unknown version), the adapter stops, and stops
+  again at a restart the same day and the next, and after the engine crashed
+  and resumed; a lost link, a retirement already queued behind the report, and
+  the owner's commands send no retirement either. A fresh run starts the
+  adapter again after the fill past its shares, and not after either report
+  at an unknown version.
+- `adapter/ibkr`, `RefusedIraRecordTests`: the same for an order of the
+  Traditional IRA's rebalance, the fresh run apart, which is not tested there.
 - `cmd/engine`, `TestABoostEngineRecordsTheAcknowledgementOfAnOrderItReleased`
   and `TestTheLogRecordsAnOrderCommittedThenReleasedThenAcknowledged`: a real
   paper engine, fed over its socket, records the order and its states.
@@ -431,10 +533,10 @@ Alerts come from the reporter, whose urgent alerts do not repeat; see
 | Urgent alert `<account>: order <client order ID> not acknowledged`; its text says either that no input followed the order or that the adapter has it | The reporter alerts once, when the order has gone unacknowledged for 10 minutes (the default) from its commit. No input followed: the order is committed and no later input is on disk, so the adapter may never have received it (a crash right after the engine wrote it). The adapter has it: the order is released, so it was sent and lost, or is still waiting at the adapter. | Look in IBKR for an order whose `orderRef` is the client order ID **before** placing anything by hand: a second order with the same tag is one reconciliation cannot explain. No input followed: make sure the adapter is running; on reconnect it asks the engine for that reply again and sends the order once ([re-delivery](redelivery.md)). The adapter has it: if IBKR shows nothing and the adapter is stopped on the order, follow the adapter's stop in [re-delivery](redelivery.md), "What can go wrong". |
 | Routine message `<account>: order <client order ID> acknowledged` | IBKR's report on the order is now in the log and was read by the engine. The earlier "not acknowledged" alert is cleared. It is sent once, and only if you were paged. | Nothing. |
 | Routine message `<account>: order <client order ID> retired (<reason>)`, where the reason is `session over` or `owner retired` | The order never left the adapter and was retired: by the adapter, because its day ended before it could be sent, or by you, with `relay.py retire`. The text names the order, who retired it, when, and why. The engine has read the retirement, so it re-plans at its next decision. The message is sent once, whether or not the order was paged as "not acknowledged" first, and it answers that page. | Nothing for `session over`, beyond finding out why the order could not go out on its day (usually the link to IBKR was down; see [paper trading](paper-trading.md)). For `owner retired`, nothing more. A momentum sell retired with shares unsold also gets the urgent sell-ended page: follow it ([missed rebalance](../runbooks/missed-rebalance.md), "A sell that ended without filling in full"). If IBKR ever shows an order under that client order ID, the retirement was wrong: the adapter stops ("was settled as never sent, but IBKR shows"), so follow [re-delivery](redelivery.md) and reconcile. |
-| Urgent alert `<account>: venue report <input> not read` | The log holds a report from IBKR that the engine refused: it is at a version the run does not read, does not validate, does not describe the order it names as it was released, takes it past its quantity, reuses a fill id, or arrives after the order finished. It acknowledges nothing. The reporter alerts once per report and goes on with its other alerts. The client order ID in the text may be empty. | Look in IBKR at the order this report names in the full text, or at every order around the time the full text gives when the ID is empty. If that order's "not acknowledged" alert is also open, treat the order as unconfirmed and follow that alert first. |
+| Urgent alert `<account>: venue report <input> not read` | The log holds a report from IBKR that the engine refused: it is at a version the run does not read, does not validate, does not describe the order it names as it was released, takes it past its quantity, reuses a fill id, arrives after the order finished, is about an order that was retired or that you cleared as never sent, or comes in a Boost dry run or on an order a momentum dry run released. It acknowledges nothing. The reporter alerts once per report and goes on with its other alerts. The client order ID in the text may be empty. | Look in IBKR at the order this report names in the full text, or at every order around the time the full text gives when the ID is empty. If that order's "not acknowledged" alert is also open, treat the order as unconfirmed and follow that alert first. If the text says the order was cleared or retired as never sent, IBKR received it after all: reconcile the account with IBKR and start a fresh run ([boost](boost.md)). |
 | Urgent alert `<account>: operator clearance <input> not read` | On a Boost account, the log holds a clearance you journalled that the engine did not apply because the record is unreadable: it is at a version the run does not read, does not decode, or does not validate (for example, it names an order twice). It clears nothing, so each order it names still counts as awaiting the venue's word. The text names the clearance's orders when they can be read. One alert per clearance on every channel. | Read the order IDs this clearance names in the full text, check which of them IBKR never received, then journal a corrected clearance. |
 | Urgent alert `<account>: operator clearance <input> refused` | On a Boost account, the log holds a clearance you journalled that the engine's rule refuses as a whole: it names an order this run never released (or one the named decision did not release), an order the venue has already named, or it is for another account. It clears nothing, so each order it names still counts as awaiting the venue's word. The text names the clearance's orders when they can be read. One alert per clearance on every channel. | Read the order IDs this clearance names in the full text, check which of them IBKR never received, then journal a corrected clearance. |
-| The engine refuses a lifecycle report naming an order "which this run did not release" | IBKR reported an order this run never released, for example one left working by the previous run. The engine applies nothing from it, and the reporter raises no alert for it. It is reconciliation's to explain. | Follow [reconciliation](reconciliation.md) and `docs/runbooks/reconciliation.md`. |
+| The engine refuses a lifecycle report naming an order "which this run did not release" | IBKR reported an order this run never released, for example one left working by the previous run. The engine applies nothing from it, and the reporter raises no alert for it, except in a Boost dry run, where it is paged as "not read". It is reconciliation's to explain. | Follow [reconciliation](reconciliation.md) and `docs/runbooks/reconciliation.md`. |
 | No alert ever fires in dry-run | Expected: dry-run orders are recorded with `send` false and never sent, so none is ever waiting for IBKR, and the engine's own synthetic report acknowledges nothing. | Nothing. |
 
 Two things to know about which reports count. A fresh run after an approval does not

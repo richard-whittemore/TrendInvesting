@@ -65,7 +65,8 @@ PY_NOT_COVERED = {
         "left out for its waits, which make mutants slow",
     "delivery.py": "delivers market data to the engine; sends no order",
     "engine_client.py": "the engine's socket: carries a reply, decides no order",
-    "flex.py": "reads the cash and costs ledgers once a day; sends no order",
+    "flex.py": "on the send path: order_id_mark.py saves each order ID through its _write_whole; "
+        "the rest reads the cash and costs ledgers once a day and sends no order; not mutated yet",
     "ibapi_pin.py": "checks the installed ibapi build before the start; decides no order",
     "incomplete_read.py": "waits and reads again; sends nothing while it waits",
     "late_reading.py": "judges whether a late account reading stands for the close; nothing calls it yet, so it decides no order",

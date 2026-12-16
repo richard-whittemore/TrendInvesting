@@ -554,3 +554,19 @@ func TestRulesVersionDeclaresTheMarginSalesSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// TestRulesVersionDeclaresTheSharedCashSum pins ADR 0016's
+// same-rules-version replay guarantee for the buys' cash check (ADR 0026,
+// point 2, "Scaling"): the gate compares the committed sum with the starting
+// cash, where 1.40.0 counted the cash down, and a scaled whole-share basket
+// is trimmed until that sum fits, so the build must not claim 1.40.0 or
+// earlier.
+func TestRulesVersionDeclaresTheSharedCashSum(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.38.0", "1.39.0", "1.40.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.41.0 or later once the buys' fit and the gate share one sum", targetweight.RulesVersion)
+		}
+	}
+}
