@@ -20,9 +20,10 @@ IRA buy delay and buy scaling without a cash buffer ([parity](parity.md)).
 Those checks pass on the rules as they stood on 2026-10-19. The Traditional
 IRA's engine now runs D7-F at a one-share increment with a 1% cash buffer and
 per-order rounding slack. D7-F at increment 1 has its own tests (ADR 0026,
-"Amendment (2026-10-18, owner decision): the remaining parity scope"). The
-parity.md reads ADR 0026 point 2's parity rerun as covering buffered buy
-scaling: it has its own tests, named in [parity](parity.md), but no parity PASS since the buffer.
+"Amendment (2026-10-18, owner decision): the remaining parity scope").
+[Parity](parity.md) reads ADR 0026 point 2's parity rerun as covering
+buffered buy scaling, which has its own tests, named there, but no parity
+PASS since the buffer.
 That parity run is planned (issue #892); until it has passed, the path the
 IRA trades on paper is not described as parity-checked. If it fails, what that means for the running IRA
 is the owner's decision.
