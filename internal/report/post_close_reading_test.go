@@ -60,6 +60,11 @@ func TestAStaleWithholdSaysWhyThePostCloseReadingWasNotTheClose(t *testing.T) {
 			t.Errorf("the page lacks %q: %q", want, got[0].Body)
 		}
 	}
+	// The reason can state cash and order IDs, which a public relay never
+	// carries (owner decision 2026-10-17, docs/live-trading/plan.md section 7).
+	if p := got[0].PublicBody; contains(p, why) || !contains(p, "broker:0") || !contains(p, "could not stand for the close") || !contains(p, "private channel") {
+		t.Errorf("the public text is %q, want the failed reading without its reason", p)
+	}
 	for _, a := range got[1:] {
 		if contains(a.Body, "could not stand for the close") {
 			t.Errorf("a withhold with no such reading names one: %q", a.Body)

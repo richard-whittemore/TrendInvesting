@@ -199,7 +199,7 @@ func TestADecisionSessionSendsOnlyTheWithheldRebalance(t *testing.T) {
 			if len(got) != 1 || !strings.Contains(got[0].Body, openOrder) || !strings.Contains(got[0].Body, "broker:batch") || !strings.Contains(got[0].Body, "acknowledge with alert key: "+got[0].Key) {
 				t.Fatalf("rebalance pages = %+v, want one that states the reading's reason", got)
 			}
-			if c.withheld[0] == labels && (got[0].PublicBody == "" || strings.Contains(got[0].PublicBody, openOrder)) {
+			if p := got[0].PublicBody; strings.Contains(p, openOrder) || !strings.Contains(p, "could not stand for the close") || !strings.Contains(p, "acknowledge with alert key: "+got[0].Key) {
 				t.Errorf("the public text is %q, want one without the reading's reason", got[0].PublicBody)
 			}
 			s.batch(last+2, "", "")
@@ -288,5 +288,44 @@ func TestAFailedReadingWhoseBatchNeverFinishedPagesAtTheNextReading(t *testing.T
 	s.batch(1, "", "")
 	if got := closeReadingPages(t, s); len(got) != 1 || !got[0].History || !strings.Contains(got[0].Body, "broker:0") {
 		t.Errorf("pages = %+v, want broker:0's, ended", got)
+	}
+}
+
+// TestAFailedReadingPagesWhenItsAccountSnapshotDoesNotRead: an account
+// snapshot this build cannot read is no proof that the broker snapshot
+// beside it was taken during the session, so the failed reading pages (fail
+// closed). It speaks for that one broker snapshot alone: one taken during a
+// later session still neither pages nor ends a run.
+func TestAFailedReadingPagesWhenItsAccountSnapshotDoesNotRead(t *testing.T) {
+	for name, spoil := range map[string]func(*event.Envelope){
+		"a version this build does not read": func(e *event.Envelope) { e.SchemaVersion = 99 },
+		"a payload that does not validate":   func(e *event.Envelope) { e.Payload = []byte(`{}`) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newIRAStream(t)
+			s.batch(0, "", "")
+			beside := len(s.out)
+			s.batch(1, openOrder, "")
+			spoil(&s.out[beside])
+			first := onlyCloseReadingPage(t, s)
+			if !strings.Contains(first.Body, "broker:1") {
+				t.Errorf("the page does not name the failed reading: %s", first.Body)
+			}
+			s.duringSession("broker:extra:1", day(2).Add(-time.Hour))
+			if got := onlyCloseReadingPage(t, s); got != first {
+				t.Errorf("a snapshot during the session changed the page: %+v", got)
+			}
+			beside = len(s.out)
+			s.batch(2, "", "")
+			spoil(&s.out[beside])
+			if got := onlyCloseReadingPage(t, s); !got.History {
+				t.Errorf("a reading that stands for the close did not end the run: %+v", got)
+			}
+			s.duringSession("broker:extra:2", day(3).Add(-time.Hour))
+			s.batch(3, "", "")
+			if got := closeReadingPages(t, s); len(got) != 1 {
+				t.Errorf("pages = %+v, want none for the snapshot during the session", got)
+			}
+		})
 	}
 }

@@ -72,3 +72,53 @@ func TestTheReporterPagesOnceForAnIRAsFailedReadings(t *testing.T) {
 		})
 	}
 }
+
+// TestTheEngineRefusesAReadingNoLaterThanAFailedOne: after a failed reading
+// stamped later than the next session's close, the engine refuses a reading
+// as of that close, its account snapshot and its broker snapshot alike, so
+// it ends no run of failures; the next session's, which the engine takes,
+// does.
+func TestTheEngineRefusesAReadingNoLaterThanAFailedOne(t *testing.T) {
+	const failed, next, after = "2025-01-28", "2025-01-29", "2025-01-30"
+	readAt := closeOf(next).Add(time.Hour)
+	settled := 10000.0
+	marked := map[string]string{}
+	for _, session := range momentumCalendar() {
+		marked[session] = "SPY"
+	}
+	for stop, ended := range map[string]bool{next: false, after: true} {
+		r := simulateMomentum(t, momentumOptions{noSnapshot: map[string]bool{failed: true}, noMark: marked, stopAfter: stop,
+			refusals: map[string]string{"snapshot:" + next: "does not follow the last", "broker:" + next: "does not follow the last"},
+			beforeClose: func(s *stream, session string) []event.Envelope {
+				end := closeOf(session)
+				p := event.BrokerSnapshotPayload{AccountID: iraAccount, AsOf: end, ReadAt: end.Add(time.Hour), AsOfClose: true, Unreadable: []string{},
+					NetLiquidation: 10000, ReadNetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}}
+				var in []event.Envelope
+				if session == failed {
+					p.AsOf, p.ReadAt, p.AsOfClose, p.NotAsOfClose = readAt, readAt, false, "read after the next close"
+					in = append(in, s.envelope(t, event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, "snapshot:"+session, readAt, event.AccountCashSnapshotPayload{
+						AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{AccountID: iraAccount, AsOf: readAt, Currency: "USD", NetLiquidation: 10000},
+						TotalCash:                       10000, SettledCash: &settled}))
+				}
+				return append(in,
+					s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotReadAtVersion, "broker:"+session, p.AsOf, p),
+					s.envelope(t, event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, "mark:SPY:"+session, end,
+						event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: end, Price: 100, Source: event.AdapterIBKR}))
+			}})
+		var log []event.Envelope
+		for _, e := range r.entries {
+			log = append(log, e.Envelope)
+		}
+		if !slices.ContainsFunc(log, func(e event.Envelope) bool { return e.ID == "broker:"+next }) {
+			t.Fatalf("the log does not keep the refused reading, so this tests nothing of it")
+		}
+		alerts, err := report.Alerts(log, "trad-ira")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pages := slices.DeleteFunc(alerts, func(a report.Alert) bool { return a.Kind != report.KindCloseReadingFailed })
+		if len(pages) != 1 || pages[0].History != ended || ended != strings.Contains(pages[0].Body, "broker:"+after) {
+			t.Errorf("through %s: pages = %+v, want one, ended %v", stop, pages, ended)
+		}
+	}
+}

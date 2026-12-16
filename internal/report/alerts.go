@@ -332,11 +332,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 		out = readings.settle(out, &e)
 		switch e.Type {
 		case event.AccountSnapshotEventType:
-			// An input that does not read is passed over, as a broker
-			// snapshot is.
-			if p, _, err := readSnapshot(e, strategy); err == nil {
-				readings.accountAsOf = p.AsOf
-			}
+			p, _, err := readSnapshot(e, strategy)
+			readings.accountSnapshot(p.AsOf, err)
 		case event.MarkRecordedEventType, event.MarkUnavailableEventType:
 			readings.mark()
 		case event.SessionClosedEventType:
@@ -559,6 +556,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			runReason, runStart = thisRun, e.EventTime
 			a := withheldAlert(account, e, p, runStart)
 			if p.WithheldReason == event.WithheldStaleAccountSnapshot && notAtClose[0] != "" {
+				// The reason can state cash and order IDs, so the public text
+				// leaves it out (owner decision 2026-10-17,
+				// docs/live-trading/plan.md section 7).
+				a.PublicBody = a.Body + fmt.Sprintf(" The adapter's reading after the close could not stand for the close (broker snapshot %s); the reason is in the private channel and the dashboard. It was stamped at its read time, so the session was withheld and nothing was ordered: docs/runbooks/first-paper-order.md, \"A session withheld after the close\".", notAtClose[0])
 				a.Body += fmt.Sprintf(" The adapter's reading after the close could not stand for the close (broker snapshot %s): %s. It was stamped at its read time, so the session was withheld and nothing was ordered: docs/runbooks/first-paper-order.md, \"A session withheld after the close\".", notAtClose[0], notAtClose[1])
 			}
 			out = append(out, readings.withheld(a, p.WithheldReason))

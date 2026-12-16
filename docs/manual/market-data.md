@@ -1326,7 +1326,8 @@ days), it takes them all, oldest first.
    due (`stale-account-snapshot`) and orders nothing.
 
    **When a failed reading pages you.** Each page gives the reading's
-   reason:
+   reason; its copy on a public relay or a GitHub issue leaves the reason
+   out, since it can state cash:
 
    - **The joint account** decides at every session from the run's declared
      start: `decision withheld (stale-account-snapshot)`, at the first
