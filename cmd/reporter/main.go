@@ -688,11 +688,11 @@ const summaryNoChannelPrefix = "summary-no-channel:"
 // balance, and is shown in the unit's output (out, or the stdout echo when
 // named) while no channel has it yet. A server of the owner's own that takes
 // the summary clears the notice, so it returns if the server is later left
-// out or set aside: it is resolved on each working PagerDuty channel that
-// took it, since an incident acknowledged on the phone takes no further
+// out or set aside: it is resolved on each working channel that took it and
+// can close it, since an incident acknowledged on the phone takes no further
 // triggers under its key, and forgotten channel by channel, keeping the
-// record of a PagerDuty channel set aside or whose resolve failed so the
-// resolve is sent in a later run (ADR 0019, "Alerting"; as clockStep does).
+// record of such a channel set aside or whose resolve failed so the resolve
+// is sent in a later run (ADR 0019, "Alerting"; resolveAndForget).
 func saySummaryRoute(senders []sender, setAside []channelFault, account string, out io.Writer, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, record func() error) error {
 	for _, s := range senders {
 		if t, ok := s.(summaryTaker); ok && t.takesSummary() {
@@ -724,18 +724,9 @@ func clearSummaryNotice(senders []sender, setAside []channelFault, seen map[stri
 	}
 	var failures []error
 	for key := range keys {
-		failed, err := resolveAll(senders, key, seen, at)
-		if err != nil {
+		if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
 			failures = append(failures, err)
 		}
-		keep := map[string]bool{}
-		for _, f := range setAside {
-			keep[f.channel] = f.channel == "pagerduty"
-		}
-		for _, name := range failed {
-			keep[name] = true
-		}
-		forgetAlert(key, keep, seen, sent, repeats)
 	}
 	return errors.Join(failures...)
 }
