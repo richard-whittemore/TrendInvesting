@@ -323,7 +323,9 @@ these rules live; the commands only list and read the logs);
 `TestAnIncidentsSaleIsAttemptedOnce` (`internal/risklimit`);
 `TestOperatorRunApprovedValidate`, `TestAnApprovalStatesBoostsLatchExplicitly`,
 `TestAnApprovalCarriesTheIncidentSaleAttempt`,
-`TestDecodeOperatorRunApprovedRequiresEveryKey` (`internal/event`).
+`TestDecodeOperatorRunApprovedRequiresEveryKey` (`internal/event`);
+`TestALogCutAtAnyByteRecoversItsCommittedPrefixAndResumes`
+(`internal/journal`: random short logs, each cut at every byte).
 
 The engine writes the approval's attempt into its risk gate's one record
 of the incident's sale, the same record the sale back to 98%
