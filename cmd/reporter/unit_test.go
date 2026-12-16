@@ -29,6 +29,10 @@ const (
 	// secrets after a boot").
 	unlockedSecrets = "/run/trend-investing/secrets/secrets.env"
 	unlockedDir     = "/run/trend-investing/secrets/"
+	// reporterView is the view of secrets.env ti-secrets writes beside it
+	// for the reporter and the failed-unit page: only the keys they read
+	// (docs/manual/server.md, "Where the secrets live").
+	reporterView = "/run/trend-investing/secrets/units/reporter.env"
 )
 
 // readAssignments reads KEY=VALUE lines, skipping comments and blanks.
@@ -156,8 +160,8 @@ func TestTheServiceFileRunsTheReporterOnTheEnginesLog(t *testing.T) {
 				t.Errorf("EnvironmentFile=%s, want the engine's run.env, which names the current run", d.value)
 			}
 		case "LoadCredential":
-			if d.value != "secrets:"+unlockedSecrets {
-				t.Errorf("LoadCredential=%s, want secrets:%s, the copy ti-unlock decrypts", d.value, unlockedSecrets)
+			if d.value != "secrets:"+reporterView {
+				t.Errorf("LoadCredential=%s, want secrets:%s, the reporter's view of the copy ti-unlock decrypts", d.value, reporterView)
 			}
 		}
 	}
