@@ -108,15 +108,12 @@ printf '%s\n' "$job" | grep -q 'sha256sum -c' || fail "the go-amd64 job does not
 printf '%s\n' "$job" | grep -q 'SHELLCHECK_SHA256' || fail "the go-amd64 job does not install the pinned shellcheck"
 
 # A push to a pull request cancels the unfinished run of the head it replaced.
-# Nothing else cancels a run: a reopened pull request keeps its head's run, and
-# a run on main is never cancelled and never waits for another
+# No other event cancels a run: a reopened pull request's run is for the same
+# head, and it and a run on main each have a group of their own
 # (docs/development.md, "Local checks").
 concurrency=$(awk '/^[a-z]+:/ { in_block = ($0 == "concurrency:") } in_block' "$ci")
-# The expressions are literal workflow text.
-# shellcheck disable=SC2016
-printf '%s\n' "$concurrency" | grep -qxF '  group: ci-${{ github.event.pull_request.number || github.run_id }}' \
-  || fail "ci.yml does not give each pull request one concurrency group, and each run on main its own"
-# shellcheck disable=SC2016
+printf '%s\n' "$concurrency" | grep -qxF "  group: ci-\${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}" \
+  || fail "ci.yml does not give each pull request one concurrency group, and each reopened run and run on main its own"
 printf '%s\n' "$concurrency" | grep -qxF "  cancel-in-progress: \${{ github.event.action == 'synchronize' }}" \
   || fail "ci.yml does not cancel a pull request's replaced run, or may cancel a current head's or main's"
 # A job's own group could cancel a run on main past the block above.

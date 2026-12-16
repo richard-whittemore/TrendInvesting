@@ -185,8 +185,8 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 Before pushing, run the tests for what you changed and `make lint`. CI runs the
 full suite on every push to a pull request, and it gates the merge (`AGENTS.md`,
 rule 2). A new push cancels a run still going for the head it replaced; the
-merge reads only the current head's result. Nothing else cancels a run, and a
-run on `main` is never cancelled. To run the same checks locally:
+merge reads only the current head's result. No other event cancels a run, and
+a run on `main` is never cancelled. To run the same checks locally:
 
 ```sh
 make check
