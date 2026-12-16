@@ -978,11 +978,12 @@ class PendingInput:
                     or "set_aside" in entry and not (isinstance(entry["set_aside"], list) and entry["set_aside"]
                                                      and all(_is_entry_text(t) for t in entry["set_aside"]))
                     or not isinstance(entry["input"], dict) or not _is_text(entry["input"].get("id"))
-                    or entry["refused"] != RUN_ENDED
+                    or not isinstance(entry["input"].get("type", ""), str) or entry["refused"] != RUN_ENDED
                     or not all(_is_text(entry[k]) for k in ("at", "reason", "session_date"))
                     or not (entry["run"] is None or isinstance(entry["run"], str))
                     or not isinstance(entry["unsent"], list) or not all(_is_text(c) for c in entry["unsent"])
-                    or not isinstance(entry["outbox"], list) or not all(_is_outbox_entry(e) for e in entry["outbox"])):
+                    or not isinstance(entry["outbox"], list) or not all(_is_outbox_entry(e) for e in entry["outbox"])
+                    or not all(isinstance(e["event_type"], str) for e in entry["outbox"])):
                 raise HandoverRecordInvalid("{} line {} is not a settled input as resolve --run-ended writes "
                                             "one".format(self.run_ended_path, n))
             if not _is_text(entry["run"]):

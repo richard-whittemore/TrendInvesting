@@ -1104,6 +1104,30 @@ link. The owner restarts Gateway, then the adapter. Automatic Gateway
 restart and teaching the reporter the schedule for alert suppression are
 separate work.
 
+**If the adapter cannot close cleanly as it stops.** Stopping waits up to 60
+seconds for a step in flight (an order's hand-over, or an edit of the
+adapter's record). If that step never ends, the close fails, and the journal
+always says so: `ibkr relay did not close at the stop (<the stop>):
+RelayCloseTimeout: ...`. What the adapter was stopping for decides the rest:
+
+- A stop you asked for with `systemctl stop`: `TimeoutStopSec=60` starts
+  first, so it should end first. systemd then kills the adapter and shows the
+  unit as failed, with no line about the close (not rehearsed on the server).
+  If the close fails sooner, for another reason (an error closing a file, say),
+  the stop is still exit 0, `ibkr adapter stopped on request`: the unit does
+  not show as failed and **nothing pages**, so the journal line is the only
+  sign.
+- A stop for a person is still exit 1, and its last line still gives its own
+  reason, not the close.
+- A scheduled expiry is **not** exit 3. It exits 1 with `adapter stopped:
+  RelayCloseTimeout: ...`, so the Gateway healer does not restart it and the
+  account waits for you. The line before it names `MaintenanceExpired`.
+
+Before you start the adapter after any of these, check the last order at
+IBKR. An order left marked "about to send" is never sent again by itself: if
+IBKR does not show it, the next start stops and names it
+([redelivery.md](redelivery.md)).
+
 Tests: `test_maintenance.py`'s `test_loss_matrix` covers inside/outside and
 restored/not restored for both 1100 and 2110, with stale 326 where a reconnect
 can occur. `test_stop_matrix_interrupts_an_entered_wait` sets stop from a
@@ -1121,8 +1145,8 @@ installed example's merged weekend, exclusive end and both DST transitions;
 `test_sigterm_waits` sends real SIGTERM to
 CLI subprocesses in each wait; `test_boundaries_overlap_weekday_and_dst_night`
 checks the DST boundary; `test_stale_id_grace_is_fixed_and_foreign_id_at_start_is_immediate`
-checks the hard grace. `test_cli.py` checks startup refusal and exit 3 with
-the remedy. Fixtures are synthetic; no real Gateway was used.
+checks the hard grace. `test_cli.py` checks startup refusal, exit 3 with
+the remedy, and each stop's exit status and reason when the close fails. Fixtures are synthetic; no real Gateway was used.
 
 ## What can go wrong, and what the adapter does then
 
@@ -1144,6 +1168,7 @@ the remedy. Fixtures are synthetic; no real Gateway was used.
 | IB Gateway loses IBKR's servers (IBKR's message 1100 or 2110), then its connection closes | The adapter's link status says `connectivity-lost`, then `disconnected` the moment the connection closes; it connects again at once, with growing pauses, and matches everything again before sending. It never waits on a closed connection: while the connection stays open it waits until the later of the scheduled window end and `restore_timeout` after loss, or `restore_timeout` outside a window ("Scheduled interruptions" above). During the nightly retry window it waits until the window ends, then starts a fresh attempt budget ("Nightly Gateway restart" above). Outside it, after `max_connect_attempts` failed tries it stops (`gave up after N attempts`) | Nothing, unless it gives up: `docs/runbooks/gateway-login.md` |
 | `ibkr link: IBKR servers lost inside the scheduled window ending HH:MM ZONE; waiting until UTC-DEADLINE` | Keeps the session until 1102 and reconciles, journalling at most hourly; outside a window the five-minute reconnect behavior remains | Nothing while waiting. Review the schedule under "Scheduled interruptions" above |
 | `MaintenanceExpired: IBKR connectivity did not return by the end of its scheduled window; a Gateway restart is the remedy` | Closes cleanly with exit 3; the unit is failed and the unit-failure notifier pages (operational). The Gateway healer then restarts the Gateway and starts this adapter, subject to its safety gates and restart limit (docs/manual/server.md, "Gateway healer"). If the loss continues, the reporter can later page “IB Gateway is logged in but IBKR's servers are unreachable”, naming the accounts whose adapters show unresolved loss | Read `journalctl -u 'ti-gateway-heal@*'`: if the healer restarted the Gateway and the adapter is running, nothing is needed. If it stood down, follow the action for its `gateway-heal:` row in server.md's "Gateway healer" table; never restart the Gateway by hand while that row is `login-problem`, `order-busy` or `owner-stopped`. Waiting longer alone did not recover the observed Saturday outage |
+| `ibkr relay did not close at the stop (<the stop>): RelayCloseTimeout: ...` | A step was still in flight 60 seconds after the adapter began to stop. The stop keeps its own reason and exit status, except that a scheduled expiry exits 1 instead of 3, so the Gateway healer leaves it alone ("Scheduled interruptions" above) | With the adapter stopped, read its `.handover` file and look at IBKR for any order it still marks as being handed over. Settle each one first, from "Every stop, and the command that settles it" above. Only then, after `(MaintenanceExpired)`, restart the Gateway: never while any adapter that uses it is running or has a hand-over not yet settled, the state the healer calls `order-busy` (docs/manual/server.md, "Gateway healer"). Then start the adapter |
 | `client id 11 still held after our own close; waiting ... for Gateway to remove it` | Retries 326 under the same ID for at most 30 seconds after its own close; a persistent or initial foreign holder still stops with `ClientIdInUse` | Wait for the bounded retry. If it stops, check for another adapter using the ID; never change the ID to bypass the refusal |
 | You stop the adapter during a connectivity wait, reconnect backoff or reconciliation pause | SIGTERM interrupts the wait within one second, closes and logs `ibkr adapter stopped on request`, exit 0 | Nothing: the requested stop does not wait for `TimeoutStopSec=60` |
 | The Gateway's nightly restart (11:45 PM New York) or Sunday re-login (09:00) | The link drops and comes back as above. An order IBKR accepted stays at IBKR, and is found again on reconnect | Approve the Sunday phone prompt. Not yet rehearsed against a real Gateway |

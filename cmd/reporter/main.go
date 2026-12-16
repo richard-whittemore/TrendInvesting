@@ -418,6 +418,9 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 			}
 		}
 		for _, a := range report.Fresh(alerts, nil) {
+			if a.Ended {
+				continue // over, so no page to any channel (report.Alert.Ended)
+			}
 			if heldDuring(a, windowNow) {
 				holdAlert(sent, windowNow(), at, a.Key)
 				continue

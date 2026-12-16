@@ -238,6 +238,22 @@ class SettledOrdersTests(Logs):
                     self.settled(event_type, UNKNOWN, struck).settled_orders()
                 self.assert_names_the_way_out(str(raised.exception), "ibkr:report:9")
 
+    def test_a_settled_report_whose_type_is_not_text_is_refused_naming_the_file_and_line(self):
+        for event_type in (["x"], {"x": 1}, 7, None):
+            for struck in (False, True):
+                with self.subTest(event_type, struck=struck):
+                    pending = self.settled(FILL, 5, struck)
+                    path = Path(pending.run_ended_path)
+                    line = json.loads(path.read_text(encoding="utf-8"))
+                    if struck:
+                        line["outbox"][0]["event_type"] = event_type
+                    else:
+                        line["input"]["type"] = event_type
+                    path.write_text(json.dumps(line) + "\n", encoding="utf-8")
+                    with self.assertRaisesRegex(relay.HandoverRecordInvalid, "line 1 is not a settled input") as raised:
+                        pending.settled_orders()
+                    self.assertIn(str(path), str(raised.exception))
+
     def test_a_settled_report_at_every_version_listed_counts(self):
         for event_type, scales in EVER_WRITTEN.items():
             with moved(event_type, WHOLE, UNKNOWN):

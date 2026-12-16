@@ -202,6 +202,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     order_key, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
 from margin_reading import MarginReadings, delivery_part_sent
+from masking import mask_accounts
 from order_id_mark import MARK_SUFFIX, OrderIDMark
 from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
@@ -1583,19 +1584,24 @@ class AdapterLoop:
 
         A stop for a person ends an open incomplete-read episode; a requested stop and MaintenanceExpired keep it.
         A record that cannot be removed is logged and never replaces the stop's own error (IncompleteReadWait.stopped).
+        Nor does a close that fails, which is always logged, with one exception: after MaintenanceExpired it is
+        raised, so that stop is never the one the Gateway healer starts again (_close_at_stop).
         """
+        stopped = None
         try:
             self.start()
             while not should_stop():
                 self.step()
         except StopRequested:
             pass
-        except MaintenanceExpired:
+        except MaintenanceExpired as err:
+            stopped = type(err)
             # The one stop the Gateway healer starts again (exit 3): the
             # restarted adapter resumes the episode, so an outage that goes on
             # keeps its 60 minutes (ADR 0025, amended 2026-12-14, clarification 5).
             raise
-        except Exception:
+        except Exception as err:
+            stopped = type(err)
             # Any other stop leaves the unit failed until a person starts it,
             # so it ends the episode (the same amendment, clarification 4).
             # Ended here because a stop can come from any callback taken, the
@@ -1606,7 +1612,27 @@ class AdapterLoop:
                 self._incomplete.stopped()
             raise
         finally:
+            self._close_at_stop(stopped)
+
+    def _close_at_stop(self, stopped):
+        """close, for a stop raising an error of type stopped (None: a requested one), which outlives a close that fails.
+
+        A close fails when a step is still in flight (relay.RelayCloseTimeout),
+        perhaps an order's hand-over. Nothing restarts a requested stop or a
+        stop for a person, and the next start stops at an order left marked
+        about to be sent that IBKR does not show (docs/manual/redelivery.md),
+        so those keep their exit status. MaintenanceExpired alone is started
+        again with no person looking (ADR 0025, amended 2026-11-01), so there
+        the failed close is raised and the adapter waits for one.
+        """
+        try:
             self.close()
+        except Exception as err:
+            log.error("ibkr relay did not close at the stop (%s): %s: %s",
+                      "requested" if stopped is None else stopped.__name__, type(err).__name__,
+                      mask_accounts(str(err), self.config.account_id))
+            if stopped is not None and issubclass(stopped, MaintenanceExpired):
+                raise
 
     def close(self):
         if self.relay is not None and self.relay.holds():

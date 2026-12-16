@@ -336,13 +336,15 @@ orders and in the trades, before you do anything else.
   file.
 
 **Before you approve a fresh run**, know that a sale back to 98% made for the
-margin alarm while the account was Normal belongs to no incident. The
-approval says nothing of the sale, so the fresh run does not know of it;
-`operator approve` warns you of it on the screen ("CHECK IBKR FIRST",
-[operator](operator.md), "A refused report on a sale"). If the alarm turns urgent again
-there, the fresh run can sell again, sized from a new IBKR reading. So make
-sure the first sale is filled or cancelled at IBKR, and that the book you
-state includes it.
+margin alarm while the account was Normal belongs to no incident. `operator
+approve` says that the run "ended normal". When the engine refused a report on
+the sale, it also prints `CHECK IBKR FIRST` with the sale's order ID, and it
+writes no approval until you state the book
+([operator](operator.md), "A refused report on a sale"). The approval file
+itself states nothing of the sale, so the fresh run does not know of it. If
+the alarm turns urgent again there, the fresh run can sell again, sized from a
+new IBKR reading. So make sure the first sale is filled or cancelled at IBKR,
+and that the book you state includes it.
 
 **Which versions the adapter reads.** Every version it has ever written for a
 fill or a status report, not only today's, so an ordinary version change does
