@@ -582,7 +582,10 @@ func journalLines(out string) []string {
 
 // secretValues are the values of the secrets the reporter holds, so that a
 // journal line echoing one is cleaned before it is sent: the environment's
-// and every line of the secrets file.
+// and every line of the secrets file. Under systemd that file holds only the
+// reporter's own keys, so another unit's secret is not among them: each
+// program keeps its own out of its journal lines (docs/manual/server.md,
+// "Where the secrets live").
 func secretValues(getenv func(string) string, secretsFile string) []string {
 	var values []string
 	for _, k := range []string{"TI_NTFY_TOPIC", "TI_NTFY_SERVER", "TI_PAGERDUTY_ROUTING_KEY", "TI_PAGERDUTY_URL", "TI_PUSHOVER_APP_TOKEN", "TI_PUSHOVER_USER_KEY", "TI_PUSHOVER_URL", "TI_HEARTBEAT_URL", "TI_GITHUB_ISSUES_TOKEN"} {

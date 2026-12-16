@@ -574,6 +574,13 @@ class BoostRetractionTest(unittest.TestCase):
         kept = [e for e in self.whole if e["id"].rsplit(":", 1)[1] not in days]
         return [dict(e, sequence=n) for n, e in enumerate(kept, 2)]
 
+    def test_a_retraction_records_its_time_in_utc_whatever_the_clocks_zone(self):
+        new_york = dt.timezone(dt.timedelta(hours=-5))
+        with tempfile.TemporaryDirectory() as d:
+            path = encode.record_retraction(d, D(2026, 11, 25), "NYSE closed (synthetic)",
+                                            now=lambda: dt.datetime(2026, 11, 24, 18, 0, 0, tzinfo=new_york))
+            self.assertEqual(record.read(path)["fetched_at"], "2026-11-24T23:00:00Z")
+
     def test_a_retracted_day_is_skipped_with_nothing_written_for_it(self):
         # 11-24 lies between two sessions; 11-25 is before Thanksgiving, 11-27 the half-day after it, 11-30 the
         # Monday after the weekend and the stream's last day.

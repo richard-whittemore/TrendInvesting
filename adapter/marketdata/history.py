@@ -19,7 +19,6 @@ fails the read.
 """
 import datetime as dt
 import glob
-import json
 import os
 
 from . import nyse_calendar, record
@@ -101,23 +100,6 @@ def _check_bars(path, day):
         raise Gap("recording for {} has no bars".format(day))
 
 
-def load(directory, first, last):
-    """[(session, bars)] oldest first for the trading days in first..last.
-    Raises Gap for a trading day with no recording or a recording with no bars."""
-    out, day = [], first
-    while day <= last:
-        if nyse_calendar.is_trading_day(day):
-            path = _path(directory, day)
-            if not os.path.exists(path):
-                raise Gap("no recording for {}".format(day.isoformat()))
-            bars = record.read(path)["bars"]
-            if not bars:
-                raise Gap("recording for {} has no bars".format(day.isoformat()))
-            out.append((day, bars))
-        day += dt.timedelta(days=1)
-    return out
-
-
 def record_actions(client, first, last, directory, now=_now, settle=SETTLE):
     """Records splits and dividends dated first..last as two files; returns
     their paths. A kind already recorded for the window is verified and kept,
@@ -153,10 +135,6 @@ def record_actions(client, first, last, directory, now=_now, settle=SETTLE):
             record.read(str(e))
             written[kind] = str(e)
     return [written.get(k, p) for k, p in zip(KINDS, paths)]
-
-
-def _canonical(row):
-    return json.dumps(row, sort_keys=True, separators=(",", ":"))
 
 
 def load_actions(directory, kind, first, last, tickers=None):
@@ -211,7 +189,7 @@ def load_actions(directory, kind, first, last, tickers=None):
             if relevant is not None and row_id not in relevant:
                 continue
             key = ("id", r["id"])
-            material = _canonical({field: r[field] for field in fields if field in r})
+            material = record.canonical({field: r[field] for field in fields if field in r})
             if key in seen:
                 kept, ticker = seen[key]
                 if kept != material and (tickers is None or ticker in tickers or r.get("ticker") in tickers):

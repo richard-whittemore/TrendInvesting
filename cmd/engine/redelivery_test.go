@@ -154,6 +154,7 @@ func TestAResumedEngineServesACommittedButUnsentOrderAgain(t *testing.T) {
 	if err := stop(); err != nil {
 		t.Fatalf("stop the first run: %v", err)
 	}
+	asCrashed(t, first.logPath)
 
 	resumed := first
 	resumed.logPath, resumed.outPath, resumed.resumePath = filepath.Join(dir, "run-2.log"), filepath.Join(dir, "run-2.journal"), first.logPath

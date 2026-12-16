@@ -81,7 +81,7 @@ func TestPriceCapIsTheLevelPlusTheGapBufferInN(t *testing.T) {
 
 // TestWorstCaseBuyCostBoundsEveryFillUpToTheCap is the invariant ADR 0020's
 // amendment rests on: a buy that executes at any price up to the cap, plus
-// the slippage internal/fills adds, costs no more than the hold computed
+// the slippage the run declares, costs no more than the hold computed
 // from the cap. The fill's cost is computed the way the reducer debits it:
 // quantity x price x dollars per point, rounded, plus commission.
 func TestWorstCaseBuyCostBoundsEveryFillUpToTheCap(t *testing.T) {

@@ -579,9 +579,11 @@ class AdapterTemplateTests(unittest.TestCase):
         # (docs/manual/server.md, "Gateway healer"), and for its place in the
         # kernel's out-of-memory order (docs/manual/server.md, "Memory"), and
         # for --engine-config, the file the adapter's limit check reads (ADR
-        # 0026 point 3; docs/manual/momentum.md, "The hard limits in plain words").
+        # 0026 point 3; docs/manual/momentum.md, "The hard limits in plain words"),
+        # and for its UMask (docs/manual/server.md, "Who can read what a unit
+        # writes").
         pins = {"deploy/systemd/ti-adapter-boost.service":
-                "3b86c9397e37e0392a91662a91c87874897e4fd7543a8274a90cce5fc2a7b940",
+                "808d82cccd53e0f7250aafb0d550e70a22e6e254d83bc6294a811499403dc85b",
                 "deploy/etc/adapters/boost.json.example":
                 "934f66330c46920a018ea6828dc6cbab16daca091c287ab6d74459e636ea3253"}
         for path, digest in pins.items():

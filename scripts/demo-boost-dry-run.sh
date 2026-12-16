@@ -5,7 +5,9 @@
 # a second engine resumes it (-resume replays every committed input through a
 # fresh handler and requires each group to be reproduced record for record,
 # ADR 0027) into a new log, and the two logs and the two journals must be
-# identical byte for byte. Synthetic data only; nothing reaches a broker.
+# identical byte for byte. A cleanly stopped run is never resumed (ADR 0027,
+# amended 2026-12-15), so what is resumed is a copy of its log without the mark
+# the stop left, the log a crash at that point leaves. Synthetic data only; nothing reaches a broker.
 #
 #   make demo-boost-dry-run
 set -euo pipefail
@@ -64,11 +66,14 @@ stop_engine run
 cat "$work/run.out"
 
 echo "== replay: resume the durable log into a new engine"
-start_engine replay -resume "$work/run.log"
-stop_engine replay
-cat "$work/replay.out"
-cmp "$work/run.log" "$work/replay.log"
-cmp "$work/run.journal" "$work/replay.journal"
+tail -n 1 "$work/run.log" | grep -q '^{"stopped":' || { echo "demo: the stopped run's log is not marked" >&2; exit 1; }
+mkdir "$work/crashed"
+sed '$d' "$work/run.log" >"$work/crashed/run.log"
+start_engine crashed/replay -resume "$work/crashed/run.log"
+stop_engine crashed/replay
+cat "$work/crashed/replay.out"
+cmp "$work/run.log" "$work/crashed/replay.log"
+cmp "$work/run.journal" "$work/crashed/replay.journal"
 released=$(grep -c '"type":"risk.order.released"' "$work/run.log" || true)
 sending=$(grep -c '"send":true' "$work/run.log" || true)
 held=$(grep -c '"send":false' "$work/run.log" || true)

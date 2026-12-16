@@ -13,10 +13,11 @@ type CommissionSchedule struct {
 
 // Commission returns ADR 0013's charge on one order of quantity executed at
 // price: the rate, then the floor, then the ceiling. The ceiling is a cap on
-// the charge, so it overrides the floor. internal/fills charges every fill
-// with this function and internal/strategy bounds a hold with it, so the
-// charge a fill pays and the charge its hold reserved are one arithmetic
-// (ADR 0013, as amended 2026-09-24).
+// the charge, so it overrides the floor. internal/strategy bounds a hold
+// with this function, and the retired fill simulator (kept at the
+// turtle-final tag, ADR 0029) charged every fill with it, so the charge a
+// fill paid and the charge its hold reserved were one arithmetic (ADR 0013,
+// as amended 2026-09-24).
 //
 // The charge never falls as price rises: the rate and floor do not depend on
 // price, and the ceiling grows with it. That is what lets a hold charged at
@@ -54,9 +55,9 @@ func PriceCap(level, gapBufferN, n float64) (float64, bool) {
 // above priceCap before slippage, and adds exactly slippageN x n to it, so
 // no fill of the order can cost more than this.
 //
-// The slippage is rounded before it is added (Product), as internal/fills
-// rounds the slippage it adds to a fill, so the per-share price here is the
-// same float64 as the highest price a fill can record.
+// The slippage is rounded before it is added (Product), as the retired
+// fill simulator rounded the slippage it added to a fill, so the per-share
+// price here is the same float64 as the highest price such a fill recorded.
 //
 // The boolean reports whether the cost is a finite figure.
 func WorstCaseBuyCost(quantity int64, priceCap, slippageN, n, dollarsPerPoint float64, schedule CommissionSchedule) (float64, bool) {

@@ -33,6 +33,20 @@ marker=${TI_TEST_MARKER:?}
 etc=/etc/trend-investing
 run=/run/trend-investing/secrets
 names="secrets.env ibkr-login-joint.env accounts/boost.env accounts/trad-ira.env accounts/roth-ira.env"
+# The units' views of secrets.env, made beside it at unlock
+# (docs/manual/server.md, "Where the secrets live").
+views="units/data.env units/flex.env units/reporter.env"
+# only_in_view VIEW LINE: VIEW holds LINE and the other views do not.
+only_in_view() {
+  local v
+  for v in $views; do
+    if test "$v" = "$1"; then
+      grep -qxF -- "$2" "$run/$v" || fail "$v does not hold the line its unit reads"
+    elif grep -qxF -- "$2" "$run/$v"; then
+      fail "$v holds a line only $1's unit reads"
+    fi
+  done
+}
 p=/root/deploy/provision.sh
 
 # with PASSPHRASE CMD...: CMD, given PASSPHRASE on descriptor 7 for every
@@ -119,11 +133,13 @@ pass "the passphrase descriptor is refused outside the rehearsal, and with no te
 with "$pass" ti-unlock >/dev/null || fail "ti-unlock refused the right passphrase"
 case $(stat -f -c %T "$run") in tmpfs | ramfs) ;; *) fail "$run is not a memory file system: $(stat -f -c %T "$run")" ;; esac
 test "$(stat -c %U:%G:%a "$run")" = root:root:700 || fail "$run is not root:root 0700"
-for n in $names; do
+test "$(stat -c %U:%G:%a "$run/units")" = root:root:700 || fail "$run/units is not root:root 0700"
+for n in $names $views; do
   test "$(stat -c %U:%G:%a "$run/$n")" = root:root:600 || fail "$run/$n is not root:root 0600"
 done
-test "$(unlocked_files | wc -l)" -eq 5 || fail "the unlock wrote other files: $(unlocked_files)"
+test "$(unlocked_files | wc -l)" -eq 8 || fail "the unlock wrote other files: $(unlocked_files)"
 grep -qxF "TI_IBKR_FLEX_TOKEN=$marker" "$run/secrets.env" || fail "the unlocked secrets.env does not hold the migrated line"
+only_in_view units/flex.env "TI_IBKR_FLEX_TOKEN=$marker"
 cmp -s "$run/ibkr-login-joint.env" /root/deploy/etc/ibkr-login-joint.env.example || fail "the unlocked ibkr-login-joint.env is not the example it was created from"
 found=$(on_disk "$marker")
 test -z "$found" || fail "after the unlock the secret is on disk: $found"
@@ -163,7 +179,7 @@ test "$(runs)" = 1 || fail "the editor did not run once"
 test "$(sha256sum <"$etc/secrets.env.gpg")" != "$old" || fail "the edit did not re-encrypt secrets.env"
 test "$(stat -c %U:%G:%a "$etc/secrets.env.gpg")" = root:root:600 || fail "the re-encrypted file is not root:root 0600"
 cmp -s "$run/secrets.env" "$edits/content" || fail "the unlocked copy was not replaced by the edit"
-test "$(unlocked_files | wc -l)" -eq 5 || fail "the edit left files in the tmpfs: $(unlocked_files)"
+test "$(unlocked_files | wc -l)" -eq 8 || fail "the edit left files in the tmpfs: $(unlocked_files)"
 test -z "$(find "$run" -mindepth 1 -name '.*')" || fail "the edit left a working folder in the tmpfs: $(find "$run" -mindepth 1 -name '.*')"
 test -z "$(find "$etc" -name '*.tmp*')" || fail "the edit left a temporary file beside the encrypted one"
 found=$(on_disk "$marker2")
@@ -175,6 +191,7 @@ ti-secrets lock >/dev/null || fail "ti-secrets lock failed"
 test -z "$(unlocked_files)" || fail "ti-secrets lock left decrypted files: $(unlocked_files)"
 with "$pass" ti-unlock >/dev/null || fail "ti-unlock failed after the lock"
 grep -qxF "TI_GITHUB_ISSUES_TOKEN=$marker2" "$run/secrets.env" || fail "the edit did not reach the encrypted file"
+only_in_view units/reporter.env "TI_GITHUB_ISSUES_TOKEN=$marker2"
 
 # An edit with a wrong passphrase runs no editor and changes nothing.
 before=$(sums)

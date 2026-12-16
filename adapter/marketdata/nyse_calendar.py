@@ -40,7 +40,8 @@ def _last_monday(year, month):
     return last - dt.timedelta(days=last.weekday())
 
 
-def _easter(year):
+def easter(year):
+    """Western (Gregorian) Easter Sunday; Good Friday is two days before it."""
     a, b, c = year % 19, year // 100, year % 100
     d, e = b // 4, b % 4
     g = (8 * b + 13) // 25
@@ -62,7 +63,7 @@ def _observed(day):
 
 def holidays(year):
     out = {_nth_weekday(year, 1, 0, 3), _nth_weekday(year, 2, 0, 3),
-           _easter(year) - dt.timedelta(days=2), _last_monday(year, 5),
+           easter(year) - dt.timedelta(days=2), _last_monday(year, 5),
            _nth_weekday(year, 9, 0, 1), _nth_weekday(year, 11, 3, 4),
            _observed(dt.date(year, 7, 4)), _observed(dt.date(year, 12, 25)),
            _observed(dt.date(year, 6, 19))}
@@ -75,6 +76,13 @@ def is_trading_day(day):
     if not FIRST_YEAR <= day.year <= LAST_YEAR:
         raise OutOfRange("no NYSE calendar for {}".format(day.year))
     return day.weekday() < 5 and day not in holidays(day.year)
+
+
+def on_or_before(day):
+    """The latest trading day on or before ``day``."""
+    while not is_trading_day(day):
+        day -= dt.timedelta(days=1)
+    return day
 
 
 def early_closes(year):

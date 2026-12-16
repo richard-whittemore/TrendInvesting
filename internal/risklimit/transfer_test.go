@@ -598,22 +598,35 @@ func TestThePendingDetailStatesTheAccountsActualState(t *testing.T) {
 }
 
 // TestThePendingDetailLabelsTheScopesParts: the state a pending cash read
-// leaves in force names its instruments and its orders apart, and that an
-// order freezes every instrument while it is named (risklimit.Gate.frozen;
-// ADR 0019, amended 2026-09-24), so an order ID is never read as an
-// instrument.
+// leaves in force names its instruments and its orders apart, with what the
+// orders freeze: each its instrument, or every one when an order's is not
+// stated or the orders are unknown (risklimit.Gate.frozen; ADR 0019, amended
+// 2026-09-24), so an order ID is never read as an instrument.
 func TestThePendingDetailLabelsTheScopesParts(t *testing.T) {
-	g := booked(t)
-	if err := g.RestoreIncidentState("engine-state:joint:1", event.EngineStateDegraded, []string{"SPY"}, []string{event.ReconciliationComponentCash}, []string{"tw-1"}); err != nil {
-		t.Fatal(err)
-	}
-	flexRead(t, g, "20250305", at.Add(12*time.Hour))
-	r := reconcileWith(t, g, "reconciliation:2", day(1, 1800))
-	if r.Result.Classification != event.ReconciliationPendingCashRead {
-		t.Fatalf("got %s", r.Result.Classification)
-	}
-	if want := "the account stays Degraded on instruments [SPY], orders [tw-1] (every instrument frozen while one is named) and cash"; !strings.Contains(r.Result.Detail, want) {
-		t.Errorf("detail %q, want it to contain %q", r.Result.Detail, want)
+	for _, c := range []struct {
+		orders  []string
+		placed  []event.OrderInstrument
+		unknown bool
+		want    string
+	}{
+		{[]string{"tw-1"}, nil, false, "instruments [SPY], orders [tw-1] (every instrument frozen while one is named) and cash"},
+		{[]string{"tw-1"}, []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "IEF"}}, false, "instruments [SPY], orders [tw-1] (each freezing its instrument) and cash"},
+		{nil, nil, true, "instruments [SPY], orders no record states (every instrument frozen) and cash"},
+	} {
+		g := booked(t)
+		if err := g.RestoreIncident(event.IncidentInForce{IncidentID: "engine-state:joint:1", State: event.EngineStateDegraded,
+			ScopeInstrumentIDs: []string{"SPY"}, ScopeCashComponents: []string{event.ReconciliationComponentCash},
+			ScopeOrderIDs: c.orders, ScopeOrderInstruments: c.placed, OrdersUnknown: c.unknown}); err != nil {
+			t.Fatal(err)
+		}
+		flexRead(t, g, "20250305", at.Add(12*time.Hour))
+		r := reconcileWith(t, g, "reconciliation:2", day(1, 1800))
+		if r.Result.Classification != event.ReconciliationPendingCashRead {
+			t.Fatalf("got %s", r.Result.Classification)
+		}
+		if want := "the account stays Degraded on " + c.want; !strings.Contains(r.Result.Detail, want) {
+			t.Errorf("detail %q, want it to contain %q", r.Result.Detail, want)
+		}
 	}
 }
 
