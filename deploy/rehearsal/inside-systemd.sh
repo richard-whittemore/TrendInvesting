@@ -34,6 +34,7 @@ note() { echo "REHEARSAL note: $*"; }
 # fixtures, offline (ADR 0026; Boost lessons L1/L3/L8).
 python3 -m unittest discover -s /deploy/rehearsal -p test_roth.py
 python3 -m unittest discover -s /deploy/rehearsal -p test_memory.py
+python3 -m unittest discover -s /deploy/rehearsal -p test_network_watchdog.py
 
 engine=ti-engine@boost.service
 hook=ti-unit-failed@ti-engine@boost.service.service
@@ -534,6 +535,11 @@ systemctl daemon-reload
 # shellcheck source=deploy/rehearsal/maintenance-window.sh
 . /deploy/rehearsal/maintenance-window.sh
 rehearse_maintenance_window
+
+# The network watchdog (deploy/rehearsal/network-watchdog.sh).
+# shellcheck source=deploy/rehearsal/network-watchdog.sh
+. /deploy/rehearsal/network-watchdog.sh
+rehearse_network_watchdog
 
 # A start refused while the unit is already failed: systemd 255 does not
 # start OnFailure= for it, so only the reporter's firing, which keys by the

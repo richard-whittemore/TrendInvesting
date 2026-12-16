@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// resolvesFail is a relay whose PagerDuty refuses every resolve.
+// resolvesFail is a relay whose incidents channel refuses every resolve.
 type resolvesFail struct{ relay }
 
 func (r *resolvesFail) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -23,10 +23,9 @@ func (r *resolvesFail) RoundTrip(req *http.Request) (*http.Response, error) {
 	return r.relay.RoundTrip(req)
 }
 
-// TestRestoringTheSummaryRouteResolvesTheNoticesIncident: PagerDuty folds a
-// trigger into an incident under the same key, and one acknowledged on the
-// phone takes no further triggers, so the notice is resolved on each
-// PagerDuty channel that took it before it is forgotten; a channel whose
+// TestRestoringTheSummaryRouteResolvesTheNoticesIncident: the notice is
+// resolved on each channel that took it and can close it before it is
+// forgotten, so a later one opens an incident of its own; a channel whose
 // resolve fails keeps its record and is tried again (ADR 0019, "Alerting":
 // once per incident; clock.go, resolveAll).
 func TestRestoringTheSummaryRouteResolvesTheNoticesIncident(t *testing.T) {
@@ -39,18 +38,18 @@ func TestRestoringTheSummaryRouteResolvesTheNoticesIncident(t *testing.T) {
 		t.Helper()
 		return run([]string{"-journal", journalPath, "-state", state, "-channel", channels, "-summary"}, twoChannels(), now, &bytes.Buffer{}, &http.Client{Transport: client})
 	}
-	if err := runWith("pagerduty", r); err != nil {
+	if err := runWith("incidents", r); err != nil {
 		t.Fatal(err)
 	}
 	failing := &resolvesFail{relay: relay{sent: map[string][]string{}}}
-	if err := runWith("pagerduty,ntfy", failing); err == nil || !strings.Contains(err.Error(), "resolve") {
+	if err := runWith("incidents,ntfy", failing); err == nil || !strings.Contains(err.Error(), "resolve") {
 		t.Fatalf("a failed resolve of the notice must fail the run: %v", err)
 	}
-	if err := runWith("pagerduty,ntfy", r); err != nil {
+	if err := runWith("incidents,ntfy", r); err != nil {
 		t.Fatal(err)
 	}
 	resolves := 0
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) && strings.Contains(m, `"dedup_key":"summary-no-channel:`) {
 			resolves++
 		}
@@ -58,10 +57,10 @@ func TestRestoringTheSummaryRouteResolvesTheNoticesIncident(t *testing.T) {
 	if resolves != 1 {
 		t.Errorf("the notice's incident was resolved %d time(s) once the route was restored, want once after the failed try", resolves)
 	}
-	if err := runWith("pagerduty,ntfy", r); err != nil {
+	if err := runWith("incidents,ntfy", r); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(r.to("events.pagerduty.test"), `"event_action":"resolve"`); n != 1 {
+	if n := count(r.to("incidents.test"), `"event_action":"resolve"`); n != 1 {
 		t.Errorf("the notice was resolved %d times; once resolved it is forgotten", n)
 	}
 }
@@ -79,16 +78,16 @@ func TestTheNoChannelNoticeIsKeyedByTheAccountAlone(t *testing.T) {
 	}
 	state := filepath.Join(dir, "s.json")
 	now := func() time.Time { return t0.Add(time.Hour) }
-	args := []string{"-journal", journalPath, "-state", state, "-channel", "pagerduty", "-summary"}
+	args := []string{"-journal", journalPath, "-state", state, "-channel", "incidents", "-summary"}
 	_ = run(args, twoChannels(), now, &bytes.Buffer{}, &http.Client{Transport: r})
 	writeJournal(t, dir)
 	if err := run(args, twoChannels(), now, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
-	if n := count(r.to("events.pagerduty.test"), "the daily summary has no channel"); n != 1 {
-		t.Errorf("the notice was sent %d times across a refused and a readable run, want once:\n%s", n, strings.Join(r.to("events.pagerduty.test"), "\n"))
+	if n := count(r.to("incidents.test"), "the daily summary has no channel"); n != 1 {
+		t.Errorf("the notice was sent %d times across a refused and a readable run, want once:\n%s", n, strings.Join(r.to("incidents.test"), "\n"))
 	}
-	if n := count(r.to("events.pagerduty.test"), "joint.journal: the daily summary has no channel"); n != 0 {
+	if n := count(r.to("incidents.test"), "joint.journal: the daily summary has no channel"); n != 0 {
 		t.Error("the notice was titled by the journal file's name, not the account")
 	}
 }

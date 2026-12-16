@@ -78,7 +78,7 @@ func TestTheHookRecordsAFailureInsteadOfPagingWhileAWindowIsOpen(t *testing.T) {
 	if !strings.Contains(rec, "\"held:") || !strings.Contains(rec, "unit-failed:"+unit+"/"+firstRun) {
 		t.Errorf("the failure is not recorded with the window noted:\n%s", rec)
 	}
-	if strings.Contains(rec, "ntfy|unit-failed") || strings.Contains(rec, "pagerduty|unit-failed") {
+	if strings.Contains(rec, "ntfy|unit-failed") || strings.Contains(rec, "incidents|unit-failed") {
 		t.Errorf("the record says a channel took a page that was never sent:\n%s", rec)
 	}
 }
@@ -201,7 +201,7 @@ func TestAReminderDueInsideAWindowWaitsForItsClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	if reminders(ntfyHost) != 1 || reminders(pdHost) != 1 {
-		t.Errorf("the reminder was not sent once the window closed: ntfy %d, pagerduty %d", reminders(ntfyHost), reminders(pdHost))
+		t.Errorf("the reminder was not sent once the window closed: ntfy %d, incidents %d", reminders(ntfyHost), reminders(pdHost))
 	}
 }
 
@@ -403,7 +403,7 @@ func journalFiring(t *testing.T, r *relay, dir string, entries []journal.Entry, 
 	if err := os.Chtimes(path, t0, t0); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty"}
+	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents"}
 	if err := run(args, twoChannels(), func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +463,7 @@ func TestTheDailySummaryIsUnchangedByAWindow(t *testing.T) {
 			openWindow(t, dir, at, at.Add(10*time.Minute))
 		}
 		path := writeJournal(t, dir)
-		args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-summary"}
+		args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-summary"}
 		if err := run(args, twoChannels(), func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 			t.Fatal(err)
 		}
@@ -509,7 +509,7 @@ func TestTheWindowIsAskedAtEachUnitsDecision(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "unit-failures.json")
 	at := t0.Add(time.Hour)
-	senders, setAside, err := buildSenders("ntfy,pagerduty", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +618,7 @@ func TestAHealthySampleOlderThanAHeldFailureDoesNotRecoverIt(t *testing.T) {
 	if err := notifyAt(t, r, dir, systemd, monitored(unit, firstRun), at, unit); err != nil {
 		t.Fatal(err)
 	}
-	senders, setAside, err := buildSenders("ntfy,pagerduty", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -646,7 +646,7 @@ func TestAMarkerThatIsNotAWindowIsSaidOnceAndNeverPaged(t *testing.T) {
 	pointAtMarker(t, dir)
 	var out bytes.Buffer
 	for i := 0; i < 3; i++ {
-		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-units", "ti-adapter-boost.service", "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-units", "ti-adapter-boost.service", "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 		if err := run(args, twoChannels(), func() time.Time { return at.Add(time.Duration(i) * 5 * time.Minute) }, &out, &http.Client{Transport: r}); err != nil {
 			t.Fatal(err)
 		}
@@ -749,7 +749,7 @@ func TestEveryNeverHeldKindPagesThroughARealFiringInsideAWindow(t *testing.T) {
 func firingWith(t *testing.T, r http.RoundTripper, dir string, systemd standInSystemd, at time.Time, units string, extra ...string) string {
 	t.Helper()
 	var out bytes.Buffer
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-units", units, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-units", units, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	args = append(args, extra...)
 	if err := run(args, twoChannels(), func() time.Time { return at }, &out, &http.Client{Transport: r}); err != nil {
 		t.Fatalf("firing at %v: %v", at, err)
@@ -826,7 +826,7 @@ func TestAGatewayThatRecoversInsideTheWindowIsHandledAtTheClose(t *testing.T) {
 func gatewayOutput(t *testing.T, r http.RoundTripper, dir string, g standInGateway, at time.Time) string {
 	t.Helper()
 	var out bytes.Buffer
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-repeat-interval", "30m",
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-repeat-interval", "30m",
 		"-account", "boost", "-journalctl", g.path(), "-systemctl", filepath.Join(filepath.Dir(g.path()), "systemctl"), "-gateway-adapters", "ti-adapter-boost.service", "-gateway-owner", "boost"}
 	if err := run(args, twoChannels(), func() time.Time { return at }, &out, &http.Client{Transport: r}); err != nil {
 		t.Fatalf("gateway firing at %v: %v", at, err)
@@ -875,7 +875,7 @@ func TestTwoWindowsEachHandleTheirGatewayAndUnitHoldsOnce(t *testing.T) {
 	fire := func(at time.Time, extra ...string) {
 		t.Helper()
 		var out bytes.Buffer
-		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-repeat-interval", "30m",
+		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-repeat-interval", "30m",
 			"-account", "boost", "-units", a + "," + b, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl(),
 			"-gateway-adapters", a, "-gateway-owner", "boost"}
 		// The Gateway's journal and the units' share the stand-in journalctl and

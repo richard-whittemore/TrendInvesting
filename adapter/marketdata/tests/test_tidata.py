@@ -466,6 +466,17 @@ class EngineLogTest(unittest.TestCase):
         self.assertEqual(got.run_id, "boost-fixture")
         self.assertEqual(got.boost, tidata.read_config(str(REPO / "deploy/etc/engines/boost.config")))
 
+    def test_a_cleanly_stopped_log_reads_as_the_log_without_its_mark(self):
+        # A clean stop ends the log with a mark that has no newline, so this
+        # reader never reads it (ADR 0027, amended 2026-12-15).
+        path = REPO / "adapter/marketdata/tests/testdata/boost-fixture.log"
+        commit = json.loads(path.read_text().splitlines()[-1])["commit"]
+        with tempfile.TemporaryDirectory() as d:
+            marked = Path(d, path.name)
+            marked.write_bytes(path.read_bytes() + json.dumps({"stopped": commit}, separators=(",", ":")).encode())
+            self.assertEqual(tidata.read_engine_log(str(marked)), tidata.read_engine_log(str(path)))
+            self.assertEqual(tidata.engine_log.head(str(marked)), tidata.engine_log.head(str(path)))
+
     def test_a_log_whose_configuration_input_is_not_committed_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d, RUN + ".log")

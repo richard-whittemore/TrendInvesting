@@ -676,5 +676,7 @@ db_sets_memory_full "$db" \
   || fail "check-run does not set TI_MOMENTUM_MEMORY_FULL=1"
 grep -Eq '^check-run: export TI_MOMENTUM_MEMORY_FULL = 1$' "$repo/Makefile" \
   || fail "Makefile does not export TI_MOMENTUM_MEMORY_FULL=1 on check-run"
+grep -Eq '^check-main: export TI_MOMENTUM_MEMORY_FULL = 1$' "$repo/Makefile" \
+  || fail "Makefile does not export TI_MOMENTUM_MEMORY_FULL=1 on check-main"
 
 echo "PASS: isolated-tmp"

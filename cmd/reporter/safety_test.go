@@ -81,7 +81,7 @@ func TestAStateWriteThatIsNotDurableIsAnErrorAndKeepsTheOldState(t *testing.T) {
 }
 
 // relay is a client whose every request is answered here, recording what
-// would have gone to which host. PagerDuty's answer is an acknowledgement.
+// would have gone to which host. Pushover's answer is an acknowledgement.
 type relay struct {
 	mu   sync.Mutex
 	sent map[string][]string
@@ -93,8 +93,8 @@ func (r *relay) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.sent[req.URL.Host] = append(r.sent[req.URL.Host], req.Header.Get("Title")+"\n"+string(body))
 	r.mu.Unlock()
 	status, answer := http.StatusOK, ""
-	if strings.Contains(req.URL.Host, "pagerduty") {
-		status, answer = http.StatusAccepted, `{"status":"success"}`
+	if req.URL.Host == "api.pushover.net" {
+		answer = pushoverOK
 	}
 	return &http.Response{StatusCode: status, Status: http.StatusText(status), Body: io.NopCloser(strings.NewReader(answer)), Header: http.Header{}, Request: req}, nil
 }
@@ -105,14 +105,14 @@ func (r *relay) to(host string) []string {
 	return r.sent[host]
 }
 
-func TestTheDailySummaryNeverGoesThroughThePublicRelayOrToPagerDuty(t *testing.T) {
+func TestTheDailySummaryNeverGoesThroughThePublicRelayOrToTheIncidentsChannel(t *testing.T) {
 	for name, server := range map[string]string{"default server": "", "named public server": "https://ntfy.sh/"} {
 		t.Run(name, func(t *testing.T) {
 			r := &relay{sent: map[string][]string{}}
 			client := &http.Client{Transport: r}
 			dir := t.TempDir()
-			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-summary"}
-			environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server, "TI_PAGERDUTY_ROUTING_KEY": "k", "TI_PAGERDUTY_URL": "https://events.pagerduty.test/v2/enqueue"})
+			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-summary"}
+			environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server, "TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": "https://incidents.test"})
 			var out bytes.Buffer
 			if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &out, client); err != nil {
 				t.Fatalf("a summary with nowhere to go is not an error: %v", err)
@@ -126,12 +126,12 @@ func TestTheDailySummaryNeverGoesThroughThePublicRelayOrToPagerDuty(t *testing.T
 					t.Fatalf("the summary, with balances, went to the public relay:\n%s", m)
 				}
 			}
-			got := strings.Join(r.to("events.pagerduty.test"), "\n")
+			got := strings.Join(r.to("incidents.test"), "\n")
 			if strings.Contains(got, "daily summary 2024") || strings.Contains(got, "Net liquidation") {
-				t.Fatalf("the summary opened a PagerDuty incident:\n%s", got)
+				t.Fatalf("the summary opened an incident:\n%s", got)
 			}
 			if !strings.Contains(got, "engine halted") {
-				t.Fatalf("the incident alerts must still go to PagerDuty:\n%s", got)
+				t.Fatalf("the incident alerts must still go to the incidents channel:\n%s", got)
 			}
 			if !strings.Contains(out.String(), "the daily summary is not sent") {
 				t.Fatalf("the reporter did not say the summary is not sent:\n%s", out.String())
@@ -189,21 +189,21 @@ func TestASummaryThatCannotBeBuiltStillLetsEveryAlertGo(t *testing.T) {
 	}
 	r := &relay{sent: map[string][]string{}}
 	state := filepath.Join(dir, "s.json")
-	args := []string{"-journal", journalPath, "-state", state, "-channel", "pagerduty", "-summary", "-date", "January 2"}
-	environment := env(map[string]string{"TI_PAGERDUTY_ROUTING_KEY": "k", "TI_PAGERDUTY_URL": "https://events.pagerduty.test/v2/enqueue"})
+	args := []string{"-journal", journalPath, "-state", state, "-channel", "incidents", "-summary", "-date", "January 2"}
+	environment := env(map[string]string{"TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": "https://incidents.test"})
 	// Two sessions (January 3 and 4) have closed since the journal last changed.
 	err := run(args, environment, func() time.Time { return t0.AddDate(0, 0, 2).Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r})
 	if err == nil || !strings.Contains(err.Error(), "is not YYYY-MM-DD") {
 		t.Fatalf("the summary's failure must be reported, got %v", err)
 	}
-	sent := strings.Join(r.to("events.pagerduty.test"), "\n")
+	sent := strings.Join(r.to("incidents.test"), "\n")
 	for _, want := range []string{"order refused", "engine halted", "no engine heartbeat"} {
 		if !strings.Contains(sent, want) {
 			t.Errorf("alert %q was not delivered:\n%s", want, sent)
 		}
 	}
 	raw, _ := os.ReadFile(state)
-	if !strings.Contains(string(raw), "pagerduty|") || strings.Contains(string(raw), "summary:") {
+	if !strings.Contains(string(raw), "incidents|") || strings.Contains(string(raw), "summary:") {
 		t.Fatalf("the alerts' deliveries must be saved and the summary's must not: %s", raw)
 	}
 }

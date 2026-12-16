@@ -439,9 +439,10 @@ func TestVerifyDetectsATruncatedFile(t *testing.T) {
 
 // TestDroppingWholeTrailingRecordsIsNotDetectedByTheChainAlone records the
 // limit of what a hash chain can do inside one file: a prefix of a valid
-// chain is itself a valid chain. Anchoring each run's final record hash in
-// the git-committed run registry is what closes this, and this test
-// exists so the gap is stated rather than assumed away.
+// chain is itself a valid chain. Anchoring a run's final record hash outside
+// the system is what would close this (the run registry that held those
+// anchors is retired, ADR 0029), and this test exists so the gap is stated
+// rather than assumed away.
 func TestDroppingWholeTrailingRecordsIsNotDetectedByTheChainAlone(t *testing.T) {
 	t.Parallel()
 

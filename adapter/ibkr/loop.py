@@ -196,6 +196,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, WAIT_SLICE, IncompleteReadWait
+from margin_reading import MarginReadings, delivery_part_sent
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, released_quantity, run_logs)
@@ -690,6 +691,8 @@ class AdapterLoop:
         self.delivery = None if streams is None else Deliverer(
             streams, pending_path + DELIVERED_SUFFIX, self.outbox, engine_log_path, self._batch_reading, new_id,
             wait_reason=lambda: self._last_wait)
+        # The margin account's intraday Excess Liquidity readings (margin_reading; ADR 0026, note of 2026-12-15).
+        self.margin = MarginReadings(engine_log_path, self.outbox, self.pending, now, self.submit)
 
     def _limit_check(self):
         """The relay's check of each order against the engine configuration's hard limits (ADR 0026 point 3).
@@ -761,6 +764,7 @@ class AdapterLoop:
         self.conn.subscribe(self._cross_check_gateway_clock)
         self.conn.subscribe(self.tracker.on_event)
         self.conn.subscribe(self._count_execution)
+        self.margin.drop_unsent()  # one a stop left queued, before the start's reads can wait behind it
         self.conn.connect_with_backoff()
         self.reconcile()
         # A link that went during that reconcile is made again and
@@ -1376,6 +1380,9 @@ class AdapterLoop:
 
     def step(self):
         """One turn of the loop: keep the link up, reconcile it if needed, take one callback, check, and drain."""
+        # First, whatever the link does: a margin reading is never sent late,
+        # nor counted as a delivery waiting (_waiting_deliveries).
+        self.margin.drop_unsent()
         self.conn.maintain()
         if self.conn.connected and self.conn.needs_reconciliation:
             self.reconcile()
@@ -1387,6 +1394,20 @@ class AdapterLoop:
                     self.delivery.deliver()
             if self.ready():
                 self._drain()
+        # Last, so every full snapshot and report waiting has gone first;
+        # what it records is sent at once, or dropped by the next turn.
+        if self.margin.step(self.conn, self._margin_held):
+            self._drain()
+
+    def _margin_held(self):
+        """Why no margin reading may be taken or recorded now, "" when one may (margin_reading.MarginReadings.step)."""
+        if not self.ready():
+            return "the link is not up and reconciled"
+        if self._reconciliation_due:
+            return "a reconciliation is still to be sent"
+        if self.delivery is not None and delivery_part_sent(self.delivery):
+            return "a delivery is part sent"
+        return ""
 
     def run(self, should_stop):
         """start, then step until should_stop() is true; the adapter's files are released however it ends."""

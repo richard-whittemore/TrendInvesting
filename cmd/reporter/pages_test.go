@@ -16,7 +16,7 @@ import (
 )
 
 // summaryOnlyFails is a client whose own ntfy server refuses the daily summary
-// and takes everything else, and whose PagerDuty takes every event.
+// and takes everything else, and whose incidents channel takes every event.
 type summaryOnlyFails struct {
 	mu   sync.Mutex
 	sent map[string][]string
@@ -29,7 +29,7 @@ func (s *summaryOnlyFails) RoundTrip(req *http.Request) (*http.Response, error) 
 	s.mu.Unlock()
 	status, answer := http.StatusOK, ""
 	switch {
-	case strings.Contains(req.URL.Host, "pagerduty"):
+	case strings.Contains(req.URL.Host, "incidents"):
 		status, answer = http.StatusAccepted, `{"status":"success"}`
 	case strings.Contains(req.Header.Get("Title"), "daily summary"):
 		status = http.StatusServiceUnavailable
@@ -39,11 +39,11 @@ func (s *summaryOnlyFails) RoundTrip(req *http.Request) (*http.Response, error) 
 
 // TestTheDailySummaryGoesToTheOwnNtfyServerAndNeverOpensAnIncident: the
 // summary is a routine message with balances, so it goes to the owner's own
-// ntfy server and PagerDuty is sent incidents only (ADR 0019, "Alerting").
+// ntfy server and the incidents channel is sent incidents only (ADR 0019, "Alerting").
 func TestTheDailySummaryGoesToTheOwnNtfyServerAndNeverOpensAnIncident(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-summary"}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-summary"}
 	var out bytes.Buffer
 	if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &out, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
@@ -52,26 +52,26 @@ func TestTheDailySummaryGoesToTheOwnNtfyServerAndNeverOpensAnIncident(t *testing
 	if !strings.Contains(own, "daily summary 2024-01-02") || !strings.Contains(own, "engine halted") {
 		t.Errorf("the own ntfy server must take the summary and the incident alerts:\n%s", own)
 	}
-	pager := strings.Join(r.to("events.pagerduty.test"), "\n")
+	pager := strings.Join(r.to("incidents.test"), "\n")
 	if strings.Contains(pager, "daily summary") {
-		t.Errorf("the daily summary opened a PagerDuty incident:\n%s", pager)
+		t.Errorf("the daily summary opened an incident:\n%s", pager)
 	}
 	if !strings.Contains(pager, "engine halted") || !strings.Contains(pager, "order refused") {
-		t.Errorf("PagerDuty must still take the incidents:\n%s", pager)
+		t.Errorf("the incidents channel must still take the incidents:\n%s", pager)
 	}
 	if strings.Contains(out.String(), "the daily summary is not sent") {
 		t.Errorf("the summary has a route, yet the reporter said it is not sent:\n%s", out.String())
 	}
 }
 
-// TestTheDailySummaryWithOnlyPagerDutyIsNotSentAndSaidSoOnce: with no ntfy
-// server of the owner's own, PagerDuty does not take the summary; the owner,
+// TestTheDailySummaryWithOnlyTheIncidentsChannelIsNotSentAndSaidSoOnce: with no ntfy
+// server of the owner's own, the incidents channel does not take the summary; the owner,
 // whose only eyes are the channels, is told so once, as a routine message
 // through the incident channels (ADR 0019, "Alerting").
-func TestTheDailySummaryWithOnlyPagerDutyIsNotSentAndSaidSoOnce(t *testing.T) {
+func TestTheDailySummaryWithOnlyTheIncidentsChannelIsNotSentAndSaidSoOnce(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "pagerduty", "-summary"}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "incidents", "-summary"}
 	now := func() time.Time { return t0.Add(time.Hour) }
 	for run1, want := range []int{1, 0} {
 		var out bytes.Buffer
@@ -82,12 +82,12 @@ func TestTheDailySummaryWithOnlyPagerDutyIsNotSentAndSaidSoOnce(t *testing.T) {
 			t.Errorf("run %d said so %d times, want %d:\n%s", run1+1, got, want, out.String())
 		}
 	}
-	pager := r.to("events.pagerduty.test")
+	pager := r.to("incidents.test")
 	if count(pager, "daily summary 2024") != 0 || count(pager, "engine halted") == 0 {
-		t.Errorf("PagerDuty must take incidents and no summary:\n%s", strings.Join(pager, "\n"))
+		t.Errorf("the incidents channel must take incidents and no summary:\n%s", strings.Join(pager, "\n"))
 	}
 	if n := count(pager, "the daily summary has no channel: name your own ntfy server"); n != 1 {
-		t.Errorf("PagerDuty took the notice %d times over two runs, want once:\n%s", n, strings.Join(pager, "\n"))
+		t.Errorf("the incidents channel took the notice %d times over two runs, want once:\n%s", n, strings.Join(pager, "\n"))
 	}
 	for _, m := range pager {
 		if strings.Contains(m, "has no channel") && !strings.Contains(m, `"severity":"info"`) {
@@ -113,16 +113,16 @@ func TestNamingTheOwnServerAfterwardsSendsTheSummaryAndTheNoticeReturnsIfItIsLef
 		}
 		return out.String()
 	}
-	if got := runWith("pagerduty"); !strings.Contains(got, "the daily summary is not sent") {
+	if got := runWith("incidents"); !strings.Contains(got, "the daily summary is not sent") {
 		t.Fatalf("first run did not say so:\n%s", got)
 	}
-	if got := runWith("pagerduty,ntfy"); strings.Contains(got, "the daily summary is not sent") {
+	if got := runWith("incidents,ntfy"); strings.Contains(got, "the daily summary is not sent") {
 		t.Fatalf("the own server is named, yet:\n%s", got)
 	}
 	if !strings.Contains(strings.Join(r.to("ntfy.private.test"), "\n"), "daily summary") {
 		t.Fatal("the summary did not reach the own server once it was named")
 	}
-	if got := runWith("pagerduty"); !strings.Contains(got, "the daily summary is not sent") {
+	if got := runWith("incidents"); !strings.Contains(got, "the daily summary is not sent") {
 		t.Fatalf("the own server was left out again, and the reporter did not say so:\n%s", got)
 	}
 }
@@ -135,19 +135,19 @@ func TestAFailedSummaryNeverBlocksAnIncidentPage(t *testing.T) {
 	r := &summaryOnlyFails{sent: map[string][]string{}}
 	dir := t.TempDir()
 	state := filepath.Join(dir, "s.json")
-	args := []string{"-journal", writeJournal(t, dir), "-state", state, "-channel", "ntfy,pagerduty", "-summary"}
+	args := []string{"-journal", writeJournal(t, dir), "-state", state, "-channel", "ntfy,incidents", "-summary"}
 	err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r})
 	if err == nil || !strings.Contains(err.Error(), "ntfy") {
 		t.Fatalf("err = %v, want the failed summary named", err)
 	}
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		got := strings.Join(r.sent[host], "\n")
 		if !strings.Contains(got, "engine halted") || !strings.Contains(got, "order refused") {
 			t.Errorf("%s did not take the incidents:\n%s", host, got)
 		}
 	}
-	if strings.Contains(strings.Join(r.sent["events.pagerduty.test"], "\n"), "daily summary") {
-		t.Error("the failed summary was sent to PagerDuty instead")
+	if strings.Contains(strings.Join(r.sent["incidents.test"], "\n"), "daily summary") {
+		t.Error("the failed summary was sent to the incidents channel instead")
 	}
 	raw, _ := os.ReadFile(state)
 	if strings.Contains(string(raw), "summary:") {
@@ -168,7 +168,7 @@ func TestANewStateFileReplaysNoHistoryButPagesWhatIsInForce(t *testing.T) {
 	dir := t.TempDir()
 	journalPath := writeJournal(t, dir)
 	state := filepath.Join(dir, "s.json")
-	args := []string{"-journal", journalPath, "-state", state, "-channel", "ntfy,pagerduty"}
+	args := []string{"-journal", journalPath, "-state", state, "-channel", "ntfy,incidents"}
 	runAt := func(at time.Time) {
 		t.Helper()
 		if err := run(args, twoChannels(), func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
@@ -177,7 +177,7 @@ func TestANewStateFileReplaysNoHistoryButPagesWhatIsInForce(t *testing.T) {
 	}
 
 	runAt(t0.Add(time.Hour))
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		got := r.to(host)
 		if n := count(got, "order refused"); n != 0 {
 			t.Errorf("%s was sent the log's routine history: %q", host, got)
@@ -195,13 +195,13 @@ func TestANewStateFileReplaysNoHistoryButPagesWhatIsInForce(t *testing.T) {
 	}
 
 	// Within the repeat interval nothing more; after it the halt repeats.
-	before := len(r.to("ntfy.private.test")) + len(r.to("events.pagerduty.test"))
+	before := len(r.to("ntfy.private.test")) + len(r.to("incidents.test"))
 	runAt(t0.Add(time.Hour + time.Minute))
-	if got := len(r.to("ntfy.private.test")) + len(r.to("events.pagerduty.test")); got != before {
+	if got := len(r.to("ntfy.private.test")) + len(r.to("incidents.test")); got != before {
 		t.Fatalf("a second run within the interval sent %d more", got-before)
 	}
 	runAt(t0.Add(time.Hour + defaultRepeatInterval + time.Minute))
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		if n := count(r.to(host), "Engine halted since"); n != 2 {
 			t.Errorf("%s took the halt %d times, want its first delivery and one repeat: %q", host, n, r.to(host))
 		}
@@ -215,11 +215,11 @@ func TestANewStateFileReplaysNoHistoryButPagesWhatIsInForce(t *testing.T) {
 	// nothing before it was held back from it.
 	r2 := &relay{sent: map[string][]string{}}
 	fresh := filepath.Join(t.TempDir(), "s.json")
-	if err := run([]string{"-journal", journalPath, "-state", fresh, "-channel", "ntfy,pagerduty"}, twoChannels(),
+	if err := run([]string{"-journal", journalPath, "-state", fresh, "-channel", "ntfy,incidents"}, twoChannels(),
 		func() time.Time { return t0.Add(-2 * time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r2}); err != nil {
 		t.Fatal(err)
 	}
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		got := r2.to(host)
 		if count(got, "Engine halted since") != 1 || count(got, "order refused") != 1 || count(got, "state at reporter start") != 0 {
 			t.Errorf("%s: events after the channel's baseline are sent as they are: %q", host, got)
@@ -238,11 +238,11 @@ func TestAKillSwitchEngagedBeforeTheBaselineIsPaged(t *testing.T) {
 		event.KillSwitchPayload{AccountID: "joint", AsOf: t0, Engaged: true, Operator: "owner", Detail: "by hand"})})
 	r := &relay{sent: map[string][]string{}}
 	dir := t.TempDir()
-	args := []string{"-journal", writeRun(t, dir, entries), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty"}
+	args := []string{"-journal", writeRun(t, dir, entries), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents"}
 	if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		if got := r.to(host); count(got, "kill switch is engaged") != 1 {
 			t.Errorf("%s was not told the kill switch is engaged: %q", host, got)
 		}
@@ -299,11 +299,11 @@ func TestAChannelAddedToAnExistingStateFileReplaysNoHistory(t *testing.T) {
 	if took == 0 {
 		t.Fatal("the first channel took nothing")
 	}
-	if err := run([]string{"-journal", journalPath, "-state", state, "-channel", "ntfy,pagerduty"}, twoChannels(),
+	if err := run([]string{"-journal", journalPath, "-state", state, "-channel", "ntfy,incidents"}, twoChannels(),
 		func() time.Time { return t0.Add(time.Minute) }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.to("events.pagerduty.test"); count(got, "order refused") != 0 || count(got, "state at reporter start: Halted") != 1 || count(got, "Engine halted since") != 1 {
+	if got := r.to("incidents.test"); count(got, "order refused") != 0 || count(got, "state at reporter start: Halted") != 1 || count(got, "Engine halted since") != 1 {
 		t.Errorf("a channel added later must take the standing and the open halt, and no history: %v", got)
 	}
 	if got := len(r.to("ntfy.private.test")); got != took {
@@ -340,8 +340,8 @@ func TestWhatAChannelMissedWhileSetAsideReachesItOnceItWorks(t *testing.T) {
 	dir := t.TempDir()
 	journalPath := writeJournal(t, dir)
 	state := filepath.Join(dir, "s.json")
-	args := []string{"-journal", journalPath, "-state", state, "-channel", "ntfy,pagerduty"}
-	bad := env(map[string]string{"TI_NTFY_TOPIC": "", "TI_PAGERDUTY_ROUTING_KEY": "k", "TI_PAGERDUTY_URL": "https://events.pagerduty.test/v2/enqueue"})
+	args := []string{"-journal", journalPath, "-state", state, "-channel", "ntfy,incidents"}
+	bad := env(map[string]string{"TI_NTFY_TOPIC": "", "TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": "https://incidents.test"})
 	if err := run(args, bad, func() time.Time { return t0.Add(-time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r}); err == nil {
 		t.Fatal("a channel with no topic must fail the run")
 	}

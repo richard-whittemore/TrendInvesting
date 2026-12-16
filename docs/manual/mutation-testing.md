@@ -27,13 +27,17 @@ blocks a merge.
 | The adapter's sending and session-date rules | `adapter/ibkr/sender.py` | mutmut |
 | The adapter's own check of the hard limits before an order goes to IBKR ([ADR 0026](../adr/0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md) point 3) | `adapter/ibkr/limits.py` | mutmut |
 | The limits that check reads, taken only from a configuration whose hash the run's journal records | `adapter/ibkr/engine_config.py` | mutmut |
-| The relay's send, retire and resend rules and its session dates: the relay's settling of each released order, the write-ahead record's marks, resolving, retiring, the session-date helpers, which session a released order belongs to, and whether a limit refusal was recorded (`RELAY_FUNCTIONS` in `scripts/mutation/run.py`); the rest of `relay.py` reads and records the engine's log and is left out, since its mutants would take hours | `adapter/ibkr/relay.py` | mutmut |
+| The relay's send, retire and resend rules and its session dates: the relay's settling of each released order, the write-ahead record's marks, resolving, retiring, the session-date helpers, which session a released order belongs to, and whether a limit refusal was recorded (`RELAY_FUNCTIONS` in `scripts/mutation/run.py`). The rest of `relay.py` is left out, since its mutants would take hours: most of it reads and records the engine's log, but some of it decides orders too (see "Not covered yet" below) | `adapter/ibkr/relay.py` | mutmut |
 | Order mapping between the engine and IBKR | `adapter/ibkr/orders.py` | mutmut |
 | The engine's order planning (Boost, the IRAs, the sale back to 98%) | `internal/orderplan` | gremlins |
 | The risk gate that releases or refuses each order | `internal/risklimit` | gremlins |
 | Boost's decision rule | `internal/targetweight/boost` | gremlins |
 | Momentum's decision rule (its backtest harness and price-history reader excluded) | `internal/targetweight/momentum` | gremlins |
 | The glide path | `internal/targetweight/glide` | gremlins |
+
+**Not covered yet in the adapter.** Among the code left out that decides
+orders: the part of `relay.py` that settles an ended run's orders or picks the
+contract an order goes out on. A weekly run says nothing about it.
 
 Both testers are free and pinned ([dependency policy](../dependency-policy.md),
 "Mutation testers"). gremlins runs each package's own tests against each
@@ -76,7 +80,8 @@ It doesn't notice when only some of a file's or class's functions are skipped:
 
 - **Weekly**: the "Mutation testing" workflow
   (`.github/workflows/mutation.yml`) runs every Saturday at 06:00 UTC, when
-  no session is open. It can also be started by hand from the repository's
+  no session is open. GitHub can start it hours late: the first weekly run,
+  on 2026-12-12, began at 21:16 UTC. It can also be started by hand from the repository's
   Actions tab ("Run workflow").
 - **By hand, on a checkout**: `make mutation`. It needs Go and a Python 3.12
   (`MUTATION_PYTHON=/path/to/python3.12 make mutation` when `python3` is
@@ -172,8 +177,9 @@ each survivor:
 2. **If yes, it is an untested check.** Write the test first: a test that
    fails against the mutated code and passes against the real code (AGENTS.md
    rule 1). Run `make mutation` again (or the one package:
-   `go tool gremlins unleash ./internal/<package>`) and see the survivor
-   gone. No production code changes for a survivor: if the test shows the
+   `go tool gremlins unleash --invert-logical --timeout-coefficient 50 ./internal/<package>`;
+   without `--invert-logical` it never tries swapping `&&` and `||`, so such
+   a survivor would look gone when it is not) and see the survivor gone. No production code changes for a survivor: if the test shows the
    real code is wrong, that is a bug, with its own issue.
 3. **If no input can tell the two apart, it is equivalent.** Add its line
    to the baseline with `equivalent:` and the one-line reason (for example:

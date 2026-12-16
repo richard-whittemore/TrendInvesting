@@ -57,6 +57,8 @@ engine stopped. Every start is this owner step. First decide which case it is
 
 - **A crash** (the process died: `systemctl status ti-engine@<instance>`
   shows it failed or was killed, and its journal was not written): **resume**.
+  Its log has no "stopped" mark; a clean stop leaves one, and the engine
+  refuses to resume a marked log (ADR 0027, amended 2026-12-15).
 - **Anything else** (you stopped it, a reboot, leaving Halted, a build
   upgrade, a cleared rebalance): a **fresh run**, which starts only after your
   recorded approval.
@@ -105,6 +107,9 @@ The engine reads its settings from
    The full list is market-data.md, "A crash resume".
 3. A refusal naming another build or configuration means this is not a
    crash restart: follow "Upgrading the build" or start a fresh run. A
+   refusal saying the run was stopped cleanly and did not crash means the
+   same: start a fresh run, approving that log, with the steps below. Nothing
+   overrides it, and the mark is never edited off a log (ADR 0018). A
    refusal naming a later log means the log you named is not the crashed
    run: only the latest run in the state directory is resumed. A refusal
    saying the log is a resume abandoned partway means an earlier resume
@@ -167,6 +172,8 @@ The engine reads its settings from
    `{"incident_id": "<id>", "state": "degraded"|"halted",
    "scope_instrument_ids": ["SPY"], "scope_cash_components": ["total-cash"],
    "scope_order_ids": ["<id>", "... left out when none"],
+   "scope_order_instruments": [{"order_id": "<id>", "instrument_id": "SPY"}],
+   "orders_unknown": <true, left out when false>,
    "sale_attempted": true|false,
    "sale_client_order_id": "<id, only if the sale was sent>",
    "sale_retired_attempts": <n, left out when none>}`: the state
@@ -174,8 +181,10 @@ The engine reads its settings from
    instruments, its cash components and its orders, each in ascending order,
    at least one of them: `["total-cash"]` when a reconciliation found unexplained
    cash, which refuses every buy, else `[]`; an order freezes its instrument,
-   and since the approval does not say which, a scope naming any order
-   freezes every instrument; halted names none: `[]` for
+   the one `scope_order_instruments` gives it, and an order left out of that
+   list freezes every instrument; `orders_unknown` is set when an approval at
+   schema version 6 or earlier carried the incident, and freezes every
+   instrument until you clear it; halted names none: `[]` for
    both, no orders), from the last
    `strategy.engine.state` records in the previous log, or, if it recorded
    none since its start, the `incident_in_force` its own approval carried
@@ -396,5 +405,10 @@ released (journal-before-send, ADR 0027), so the adapter sends it again at
 the sequence the resume reports (`the adapter's next input carries sequence
 N`; a resume of a start cut short that records an approval states it once,
 on the approval's line, `the adapter's first input carries sequence 3`).
-There is nothing to do. A partial line anywhere but the end is not a
+There is nothing to do. A cleanly stopped log also ends without a newline, in
+`{"stopped":{"sequence":M,"record_hash":"sha256:..."}}`: that mark is not a
+torn tail, though a program older than it reports it as one. Any other partial
+line at the end is a torn tail, so a crash while the mark was being written
+reads as a crash; bytes after the whole mark are damage, since the engine
+writes none. A partial line anywhere but the end is not a
 torn tail: it is damage, refused as in "An unrecoverable log".

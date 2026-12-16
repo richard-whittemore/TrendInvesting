@@ -208,8 +208,9 @@ no price until its first trading day, so the backtest cannot order it at
 once. The buys then wait a session (at most five) and the wait is
 recorded. A buy still without a price after five sessions is recorded as
 unplaced; it passes `ira-orders` and is listed as a `delisted` departure
-(above), while the sessions waited are listed as a `price-wait`
-difference, which fails `differences`. A buy recorded as unplaced without
+(above), and the sessions waited are listed as a `price-wait` difference,
+which passes `differences` when it is at most five sessions counted on the
+calendar and fails it as `unexplained` otherwise. A buy recorded as unplaced without
 the five sessions fails `ira-orders`. Live trading has the previous close,
 so it does not wait.
 

@@ -152,9 +152,20 @@ func TestAFailedIRAUnitIsSeenByTheReporterSample(t *testing.T) {
 // reporter fallback for a timer-run sample (lessons-2026-10.md L1/L8;
 // ADR 0019, "Alerting"). A retry in flight must not resolve the episode.
 func TestMemoryFailurePagesOnceAndResolvesAfterAGoodRun(t *testing.T) {
-	const unit = "ti-memory.service"
+	timerJobPagesOnceAndResolves(t, "ti-memory.service", "The memory sample fails")
+}
+
+// TestHostJobsPageOnceAndResolveAfterAGoodRun: a restarted
+// network is one page per episode (docs/manual/server.md, "The network
+// watchdog"; ADR 0019, "Alerting").
+func TestHostJobsPageOnceAndResolveAfterAGoodRun(t *testing.T) {
+	timerJobPagesOnceAndResolves(t, "ti-network-watchdog.service", "The network failed and was restarted")
+}
+
+func timerJobPagesOnceAndResolves(t *testing.T, unit, row string) {
+	t.Helper()
 	for _, hook := range []bool{true, false} {
-		t.Run(fmt.Sprint("hook=", hook), func(t *testing.T) {
+		t.Run(fmt.Sprint(unit, " hook=", hook), func(t *testing.T) {
 			r := &relay{sent: map[string][]string{}}
 			systemd := newStandInSystemd(t)
 			dir := t.TempDir()
@@ -175,8 +186,8 @@ func TestMemoryFailurePagesOnceAndResolvesAfterAGoodRun(t *testing.T) {
 					t.Errorf("%s pages = %d, want 1", host, n)
 				}
 				text := strings.Join(r.to(host), "\n")
-				if !strings.Contains(text, "The memory sample fails") || strings.Contains(text, "still failing") {
-					t.Errorf("wrong memory page: %s", text)
+				if !strings.Contains(text, row) || strings.Contains(text, "still failing") {
+					t.Errorf("wrong page: %s", text)
 				}
 			}
 			systemd.fail()
