@@ -1,6 +1,8 @@
 export GOTOOLCHAIN := local
 
-COVERAGE_MIN ?= 80.0
+# The coverage floor, set only here (docs/development.md, "What CI runs"): `:=`, so a COVERAGE_MIN in the
+# environment does not change it. `make check COVERAGE_MIN=<higher>` does.
+COVERAGE_MIN := 80.0
 COVERAGE_PROFILE ?= coverage.out
 
 .PHONY: adapter-test build check scenario-test coverage deploy-test demo-boost-dry-run deps engine fmt fmt-check golangci lint mutation mutation-test research-test staticcheck test vet vuln

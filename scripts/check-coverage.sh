@@ -3,7 +3,8 @@
 set -eu
 
 profile=${1:-coverage.out}
-minimum=${COVERAGE_MIN:-80.0}
+# The Makefile sets the floor; there is no default here.
+minimum=${COVERAGE_MIN:?the coverage floor is not set: run make coverage}
 
 if ! test -s "$profile"; then
   echo "coverage profile is missing or empty: $profile" >&2

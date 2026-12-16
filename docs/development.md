@@ -272,6 +272,11 @@ differs in any line but a comment from the job the test expects, or when a job
 is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
+The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
+`COVERAGE_MIN` in the environment does not change it, and
+`scripts/check-coverage.sh` has no default of its own. The same test checks
+this, and that a run below the floor fails.
+
 ### Parallel Python suites
 
 `make adapter-test` runs each adapter suite through

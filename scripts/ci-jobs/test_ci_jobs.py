@@ -1,8 +1,12 @@
 """CI's gating jobs together run all of make check, and the required check `go` fails unless each of them passed
 (docs/development.md, "What CI runs"). Reads the Makefile and ci.yml as text, in the plain form both are written in;
-a form it cannot read counts as a check no job runs, so it fails."""
+a form it cannot read counts as a check no job runs, so it fails. Also the coverage floor, which only the Makefile
+sets."""
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -200,6 +204,53 @@ class CIJobsTest(unittest.TestCase):
                 makefile = re.sub(r"(?m)^\tcd {} && .*\\\n.*\n".format(folder), "", self.makefile, count=1)
                 self.assertNotEqual(makefile, self.makefile)
                 self.assertNotEqual(adapter_suites(makefile), ADAPTER_SUITES)
+
+
+class CoverageFloorTest(unittest.TestCase):
+    """The Makefile alone sets the coverage floor (docs/development.md, "What CI runs"), and scripts/check-coverage.sh
+    fails a run below it."""
+
+    def environment(self, **extra):
+        # Without an outer make's flags, which would carry its own command-line variables into this one.
+        kept = {k: v for k, v in os.environ.items() if k not in ("COVERAGE_MIN", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES")}
+        return dict(kept, **extra)
+
+    def floor(self, *arguments, **extra):
+        """The floor `make coverage` hands the script."""
+        run = subprocess.run(["make", "-n", "coverage", *arguments], cwd=ROOT, env=self.environment(**extra),
+                             capture_output=True, text=True, check=True)
+        return re.search(r"(?m)^COVERAGE_MIN=(\S*) \./scripts/check-coverage\.sh ", run.stdout).group(1)
+
+    def check(self, covered, **extra):
+        """check-coverage.sh over a package of 1000 statements, covered of them run."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "go.mod").write_text("module example.com/floor\n\ngo 1.20\n")
+            Path(folder, "floor.go").write_text("package floor\n\nfunc F() {\n\tprintln()\n\tprintln()\n}\n")
+            Path(folder, "coverage.out").write_text(
+                "mode: atomic\nexample.com/floor/floor.go:4.2,4.11 {} 1\nexample.com/floor/floor.go:5.2,5.11 {} 0\n"
+                .format(covered, 1000 - covered))
+            return subprocess.run([ROOT / "scripts/check-coverage.sh", "coverage.out"], cwd=folder,
+                                  env=self.environment(**extra), capture_output=True, text=True)
+
+    def test_the_floor_is_the_makefiles_whatever_the_environment_says(self):
+        self.assertEqual(self.floor(), "80.0")
+        self.assertEqual(self.floor(COVERAGE_MIN="1.0"), "80.0")
+
+    def test_a_floor_given_on_makes_command_line_is_used(self):
+        self.assertEqual(self.floor("COVERAGE_MIN=95.0"), "95.0")
+
+    def test_a_run_below_the_floor_fails(self):
+        floor = self.floor()
+        below, at = self.check(799, COVERAGE_MIN=floor), self.check(800, COVERAGE_MIN=floor)
+        self.assertEqual((below.returncode, below.stderr), (1, "coverage 79.9% is below required 80.0%\n"))
+        self.assertEqual((at.returncode, at.stderr), (0, ""))
+
+    def test_the_script_has_no_floor_of_its_own(self):
+        for extra in ({}, {"COVERAGE_MIN": ""}):
+            with self.subTest(extra=extra):
+                run = self.check(1000, **extra)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("COVERAGE_MIN", run.stderr)
 
 
 if __name__ == "__main__":
