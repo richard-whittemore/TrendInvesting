@@ -1,8 +1,10 @@
 package report_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -80,5 +82,81 @@ func TestTheSummaryBoundsSkippedSharesDecimals(t *testing.T) {
 		Skipped: []report.SkippedLine{{ClientOrderID: "tw-n", InstrumentID: "SPY", Side: event.OrderSideBuy, Reason: event.OrderSkippedBelowOneShare, Shares: a + b}}})
 	if !contains(text, "tw-n buy SPY 0.3 shares: below-one-share") || contains(text, "0.30000000000000004") {
 		t.Errorf("the summary prints noise:\n%s", text)
+	}
+}
+
+// TestFractionalSkippedTradeShowsItsMoneyNotZeroShares: a fractional skip
+// records requested_value and the increment and leaves shares at nothing
+// (ADR 0026, D7-F), so the summary line states the money and the increment.
+func TestFractionalSkippedTradeShowsItsMoneyNotZeroShares(t *testing.T) {
+	s := report.Summary{AccountID: "joint", Date: "2024-01-02", Benchmark: "SPY",
+		Skipped: []report.SkippedLine{{ClientOrderID: "tw-f", InstrumentID: "SPY", Side: event.OrderSideBuy, Reason: event.OrderSkippedBelowIncrement,
+			QuantityScale: event.FractionalQuantityScale, RequestedValue: "0.4", FractionalIncrement: "0.01"}}}
+	text := report.RenderText(s)
+	if want := "tw-f buy SPY value 0.40 (increment 0.01 shares): below-increment"; !contains(text, want) {
+		t.Errorf("summary lacks %q:\n%s", want, text)
+	}
+	if contains(text, "0 shares") {
+		t.Errorf("summary shows zero shares:\n%s", text)
+	}
+}
+
+// TestSummarizeCarriesTheFractionalSkipsMoneyAndIncrement: the summary reads
+// the fractional skip's requested value and increment from the record, and
+// the whole-share line stays as it was (ADR 0026, D7-F).
+func TestSummarizeCarriesTheFractionalSkipsMoneyAndIncrement(t *testing.T) {
+	s, _ := iraDay(t)
+	for i := range s.out {
+		e := &s.out[i]
+		switch e.Type {
+		case event.TargetWeightConfigurationEventType:
+			var p event.TargetWeightConfigurationPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			p.Execution.ShareQuantity, p.Execution.FractionalIncrement = event.ShareQuantityFractional, "0.01"
+			e.SchemaVersion = p.SchemaVersion()
+			e.Payload, _ = json.Marshal(p)
+		case event.AccountSnapshotEventType:
+			var p event.AccountCashSnapshotPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			p.QuantityScale = event.FractionalQuantityScale
+			p.Positions = []event.AccountPosition{{InstrumentID: "AAA", Quantity: 123456}}
+			e.SchemaVersion = p.SchemaVersion()
+			e.Payload, _ = json.Marshal(p)
+		case event.FillEventType:
+			var p event.TargetWeightFillPayload
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			p.QuantityScale, p.Quantity = event.FractionalQuantityScale, 35000
+			e.SchemaVersion = p.SchemaVersion()
+			e.Payload, _ = json.Marshal(p)
+		}
+	}
+	p := event.OrderSkippedPayload{AccountID: "trad-ira", Tag: "targets:0", ClientOrderID: "tw-f", InstrumentID: "AAA",
+		Side: event.OrderSideBuy, Phase: event.OrderSideBuy, Reason: event.OrderSkippedBelowIncrement, TargetWeight: 0.05, NetLiquidation: 100000,
+		ReferencePrice: 100, QuantityScale: event.FractionalQuantityScale, RequestedValue: "0.4", FractionalIncrement: "0.01"}
+	s.add(event.OrderSkippedEventType, p.SchemaVersion(), "skip:tw-f", day(0).Add(2*time.Hour), p)
+	got, err := report.Summarize(s.out, "2024-01-02", "SPY")
+	if err != nil || len(got.Skipped) != 1 {
+		t.Fatalf("summarize: %v %+v", err, got.Skipped)
+	}
+	if line := got.Skipped[0]; line.WantedText() != "value 0.40 (increment 0.01 shares)" {
+		t.Errorf("wanted text = %q", line.WantedText())
+	}
+}
+
+// TestScaledFractionalSkipSaysItsMoneyIsBeforeScaling: a scaled-below-increment
+// record states the request before the budget scaled it (ADR 0026, D7-F and
+// "Scaling"), so the summary line says so.
+func TestScaledFractionalSkipSaysItsMoneyIsBeforeScaling(t *testing.T) {
+	s := report.Summary{AccountID: "joint", Date: "2024-01-02", Benchmark: "SPY",
+		Skipped: []report.SkippedLine{{ClientOrderID: "tw-s", InstrumentID: "SPY", Side: event.OrderSideBuy, Reason: event.OrderSkippedScaledBelowIncrement,
+			QuantityScale: event.FractionalQuantityScale, RequestedValue: "1500", FractionalIncrement: "1"}}}
+	if want := "tw-s buy SPY value 1500.00 before scaling to the budget (increment 1 share): scaled-below-increment"; !contains(report.RenderText(s), want) {
+		t.Errorf("summary lacks %q:\n%s", want, report.RenderText(s))
 	}
 }

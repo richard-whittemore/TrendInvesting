@@ -86,7 +86,7 @@ func RenderText(s Summary) string {
 		b.WriteString("Trades skipped:\n")
 	}
 	for _, k := range s.Skipped {
-		fmt.Fprintf(&b, "  %s %s %s %s shares: %s\n", k.ClientOrderID, k.Side, k.InstrumentID, event.FormatSkippedShares(k.Shares), k.Reason)
+		fmt.Fprintf(&b, "  %s %s %s %s: %s\n", k.ClientOrderID, k.Side, k.InstrumentID, k.WantedText(), k.Reason)
 	}
 	c := s.Costs
 	fmt.Fprintf(&b, "Costs this month: commissions %.2f, fees %.2f, interest %.2f", c.Month.Commissions, c.Month.Fees, c.Month.Interest())

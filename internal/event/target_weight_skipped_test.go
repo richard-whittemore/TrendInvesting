@@ -140,11 +140,48 @@ func TestFormatSkippedSharesBoundsTheDecimals(t *testing.T) {
 	}
 }
 
-func TestOrderSkippedSharesTextIsTheBoundedShares(t *testing.T) {
-	v := validOrderSkipped()
-	a, b := 0.1, 0.2
-	v.Shares = a + b
-	if got := v.SharesText(); got != "0.3" {
-		t.Errorf("SharesText = %q, want 0.3", got)
+// TestSkippedWantedTextShowsWhatTheRecordStates: a whole-share skip reads as
+// its bounded shares; a fractional skip records a monetary request and an
+// increment, never a share count (ADR 0026, D7-F), so it reads as that money,
+// labelled as a value, with the recorded increment or none; a scaled skip's
+// request is the amount before the budget scaled it.
+func TestSkippedWantedTextShowsWhatTheRecordStates(t *testing.T) {
+	whole := validOrderSkipped()
+	whole.Shares = 0.25
+	fractional := func(reason, value, increment string) event.OrderSkippedPayload {
+		p := validOrderSkipped()
+		p.QuantityScale, p.Shares, p.Reason = event.FractionalQuantityScale, 0, reason
+		p.RequestedValue, p.FractionalIncrement = value, increment
+		return p
+	}
+	below := func(value, increment string) event.OrderSkippedPayload {
+		return fractional(event.OrderSkippedBelowIncrement, value, increment)
+	}
+	held := fractional(event.OrderSkippedHeldByWorkingSells, "250", "1")
+	held.Side, held.Phase = event.OrderSideSell, event.OrderSideSell
+	for _, c := range []struct {
+		name string
+		p    event.OrderSkippedPayload
+		want string
+	}{
+		{"whole share", whole, "0.25 shares"},
+		{"whole share, other size", validOrderSkipped(), "0.6 shares"},
+		{"money in cents", below("12.5", "0.0001"), "value 12.50 (increment 0.0001 shares)"},
+		{"money past the cent keeps its digits", below("12.345", "1"), "value 12.345 (increment 1 share)"},
+		{"money under a cent keeps its digits", below("0.0010", "0.01"), "value 0.001 (increment 0.01 shares)"},
+		{"whole dollars", below("7", "0.5"), "value 7.00 (increment 0.5 shares)"},
+		{"one whole share", below("20", "1"), "value 20.00 (increment 1 share)"},
+		{"unreadable money is shown as recorded", below("not-a-number", ""), "value not-a-number"},
+		{"no increment recorded", below("3.25", ""), "value 3.25"},
+		{"scaled to the budget", fractional(event.OrderSkippedScaledBelowIncrement, "1500", "1"), "value 1500.00 before scaling to the budget (increment 1 share)"},
+		{"scaled, no increment", fractional(event.OrderSkippedScaledBelowIncrement, "1500", ""), "value 1500.00 before scaling to the budget"},
+		{"held by working sells", held, "value 250.00 (increment 1 share)"},
+	} {
+		if got := c.p.WantedText(); got != c.want {
+			t.Errorf("%s: WantedText = %q, want %q", c.name, got, c.want)
+		}
+		if got := event.SkippedWantedText(c.p.Shares, c.p.QuantityScale, c.p.Reason, c.p.RequestedValue, c.p.FractionalIncrement); got != c.want {
+			t.Errorf("%s: SkippedWantedText = %q, want %q", c.name, got, c.want)
+		}
 	}
 }

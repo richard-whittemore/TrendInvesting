@@ -44,7 +44,7 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 			case it.skipped != nil:
 				p := it.skipped
 				instrument, event, side, price = p.InstrumentID, "skipped", p.Side, p.ReferencePrice
-				note = p.Reason + ": " + p.SharesText() + " shares wanted"
+				note = p.Reason + ": " + p.WantedText() + " wanted"
 			case it.lifecycle != nil:
 				p := it.lifecycle
 				scale = p.QuantityScale
