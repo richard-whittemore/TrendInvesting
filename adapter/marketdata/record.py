@@ -59,7 +59,8 @@ def _missing_dirs(directory):
     return out
 
 
-def _canonical(record):
+def canonical(record):
+    """The canonical JSON of a record or row: sorted keys, no spaces. The recording's digest is taken over it."""
     return json.dumps(record, sort_keys=True, separators=(",", ":"))
 
 
@@ -78,8 +79,8 @@ def filename(record):
 def write(directory, record):
     """Writes ``record`` atomically and returns the path. Raises
     AlreadyRecorded if the file exists; leaves nothing behind on failure."""
-    canonical = _canonical(record)   # fails before any file exists
-    doc = json.dumps({"sha256": hashlib.sha256(canonical.encode()).hexdigest(), "record": record},
+    text = canonical(record)   # fails before any file exists
+    doc = json.dumps({"sha256": hashlib.sha256(text.encode()).hexdigest(), "record": record},
                      sort_keys=True)
     created = _missing_dirs(directory)
     os.makedirs(directory, exist_ok=True)
@@ -113,7 +114,7 @@ def read_open(f, path):
     """The record in the open file ``f`` (named ``path`` for errors), checked
     against its digest as read does."""
     doc = json.load(f)
-    digest = hashlib.sha256(_canonical(doc["record"]).encode()).hexdigest()
+    digest = hashlib.sha256(canonical(doc["record"]).encode()).hexdigest()
     if digest != doc.get("sha256"):
         raise Corrupt(path)
     return doc["record"]
@@ -207,14 +208,14 @@ def iter_rows(path, header, key="rows"):
                         if yielded:
                             text.take(",")
                         row = text.value()
-                        digest.update(((',' if yielded else '') + _canonical(row)).encode())
+                        digest.update(((',' if yielded else '') + canonical(row)).encode())
                         yielded += 1
                         yield row
                     text.take("]")
                     digest.update(b"]")
                 else:
                     fields[name] = text.value()
-                    digest.update(_canonical(fields[name]).encode())
+                    digest.update(canonical(fields[name]).encode())
             text.take("}")
             digest.update(b"}")
             text.take(",")

@@ -121,3 +121,32 @@ func TestAnAttemptAtAStartIsALogOfThatStartHoldingNothingPastIt(t *testing.T) {
 		}
 	}
 }
+
+// TestACleanlyStoppedLogIsNeverAnAbandonedAttempt: a resumed run stopped
+// cleanly before any new input holds exactly the records of the log it
+// copied, and its mark proves it finished the copy and ran, so it is a run,
+// here the latest (ADR 0027, amended 2026-12-15).
+func TestACleanlyStoppedLogIsNeverAnAbandonedAttempt(t *testing.T) {
+	names := []string{"crashed.log", "resumed.log"}
+	crashed := logOf(header, configuration, record(journal.KindInput, "bar"))
+	stopped := crashed
+	stopped.Stopped = true
+
+	got := restart.Classify(names, []journal.Recovery{crashed, stopped})
+	if !slices.Equal(got.Runs, names) || len(got.Abandoned) != 0 || !got.LatestStopped {
+		t.Errorf("a marked copy: %+v, want both logs runs and the latest stopped", got)
+	}
+	got = restart.Classify(names, []journal.Recovery{crashed, crashed})
+	if !slices.Equal(got.Runs, names[:1]) || got.LatestStopped {
+		t.Errorf("an unmarked copy: %+v, want it an attempt and the latest run not stopped", got)
+	}
+	// An older run's mark says nothing of the latest one, and a copy
+	// abandoned after a marked run leaves that run the latest.
+	later := logOf(header, configuration, record(journal.KindInput, "another bar"))
+	if got = restart.Classify(names, []journal.Recovery{stopped, later}); got.LatestStopped {
+		t.Errorf("a crashed run after a marked one: %+v, want the latest run not stopped", got)
+	}
+	if got = restart.Classify(names, []journal.Recovery{stopped, logOf(header, configuration)}); !got.LatestStopped || len(got.Runs) != 1 {
+		t.Errorf("an attempt after a marked run: %+v, want the marked run the latest", got)
+	}
+}

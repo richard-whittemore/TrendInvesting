@@ -3,6 +3,7 @@ package targetweight_test
 import (
 	"bytes"
 	"context"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -306,4 +307,72 @@ func TestAClearedSellNoReportEndedIsStillNetted(t *testing.T) {
 		t.Errorf("pages %+v, want one naming HHH and the 100 shares counted", pages)
 	}
 	replaysFromItsJournal(t, r)
+}
+
+// TestADegradedIRANetsWorkingSellsOutsideItsOrdersInstrument: the two rules
+// hold together. An IRA Degraded on an order freezes that order's instrument
+// alone (ADR 0019, amended 2026-09-24, "An affected order freezes its
+// instrument"), and a sell of any other is still sized and released net of
+// the sell the owner placed by hand there (ADR 0026, point 2.5). With the
+// order on no stated instrument nothing is released, however much the plan
+// was cut.
+func TestADegradedIRANetsWorkingSellsOutsideItsOrdersInstrument(t *testing.T) {
+	for name, c := range map[string]struct {
+		on   []event.OrderInstrument
+		sold map[string]int64 // released sells
+	}{
+		"the order on AAA":                  {[]event.OrderInstrument{{OrderID: "tw-earlier", InstrumentID: "AAA"}}, map[string]int64{"HHH": 70}},
+		"the order on no stated instrument": {nil, map[string]int64{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			approval := iraApproval(nil)
+			approval.IncidentInForce = &event.IncidentInForce{IncidentID: "engine-state:" + iraAccount + ":1", State: event.EngineStateDegraded,
+				ScopeInstrumentIDs: []string{}, ScopeOrderIDs: []string{"tw-earlier"}, ScopeOrderInstruments: c.on, ScopeCashComponents: []string{}, SaleAttempted: new(false)}
+			r := simulateMomentum(t, momentumOptions{approval: approval, held: map[string]int64{"AAA": 300, "HHH": 100}, stopAfter: "2025-01-31",
+				beforeClose: func(s *stream, session string) []event.Envelope {
+					if session != "2025-01-31" {
+						return nil
+					}
+					at := closeOf(session)
+					return []event.Envelope{s.envelope(t, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", at, event.BrokerSnapshotPayload{
+						AccountID: iraAccount, AsOf: at, Unreadable: []string{}, NetLiquidation: 12500, ExcessLiquidity: 12500,
+						Positions: []event.BrokerPosition{
+							{InstrumentID: "AAA", Quantity: 300, Mark: 25, MarkSet: true}, {InstrumentID: "HHH", Quantity: 100, Mark: 25, MarkSet: true},
+						},
+						OpenOrders: []event.BrokerOrder{{BrokerOrderID: "hand-1", InstrumentID: "HHH", Side: event.OrderSideSell, RemainingQuantity: 30, Status: event.BrokerOrderWorking}},
+					})}
+				}})
+			planSells := map[string]int64{}
+			for _, o := range planned(t, r.decisions) {
+				if o.Side == event.OrderSideSell {
+					planSells[o.InstrumentID] = o.Quantity
+				}
+			}
+			if planSells["AAA"] == 0 || planSells["HHH"] != 70 {
+				t.Fatalf("planned sells %v, want some of AAA and 70 of HHH beside the owner's working 30", planSells)
+			}
+			sold := map[string]int64{}
+			for _, o := range released(t, r.decisions) {
+				if o.Side == event.OrderSideBuy {
+					t.Errorf("a Degraded IRA released a buy: %+v", o)
+					continue
+				}
+				sold[o.InstrumentID] = o.Quantity
+			}
+			if !maps.Equal(sold, c.sold) {
+				t.Errorf("released sells %v, want %v", sold, c.sold)
+			}
+			refused := map[string]string{}
+			for _, e := range ofType(r.decisions, event.OrderRefusedEventType) {
+				var p event.OrderRefusedPayload
+				decode(t, e, &p)
+				if p.Side == event.OrderSideSell {
+					refused[p.InstrumentID] = p.Reason
+				}
+			}
+			if refused["AAA"] != event.RefusedEngineDegraded || len(refused)+len(sold) != 2 {
+				t.Errorf("refused sells %v, want AAA's %s and every sell either released or refused", refused, event.RefusedEngineDegraded)
+			}
+		})
+	}
 }

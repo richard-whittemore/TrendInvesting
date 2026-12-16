@@ -90,8 +90,9 @@ date are therefore added together, not applied one after the other.
 
 There are two forms of the same rule:
 
-- `adjust.adjusted_closes` works backward from the last recorded session, as
-  QuantConnect does. It is for research and the history check.
+- The backward form works from the last recorded session, as QuantConnect
+  does. It lives only in the tests (`adapter/marketdata/tests/backward_adjust.py`),
+  as an independent check of the forward form.
 - `adjust.forward_factors` works forward from a fixed **base** session. On
   the base the adjusted price equals the raw price; each later split or
   dividend scales the later bars. A bar's adjusted figures depend only on

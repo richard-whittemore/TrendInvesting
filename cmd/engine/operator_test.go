@@ -240,6 +240,7 @@ func TestAnOperatorInputIsDeliveredOnce(t *testing.T) {
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
+	asCrashed(t, first.logPath)
 	next := feed.sequence
 
 	resumed := first
@@ -480,6 +481,7 @@ func TestARecordAnEarlierLayoutDeliveredIsNotRecordedTwice(t *testing.T) {
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
+	asCrashed(t, first.logPath)
 	next := feed.sequence
 	// The earlier layout's marker was moved out, as the manual says, and the
 	// notes folder is gone: the log alone says the record was delivered.

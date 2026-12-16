@@ -16,6 +16,9 @@ type Directory struct {
 	Abandoned map[string]string
 	// EmptyStarts are the logs holding no committed record.
 	EmptyStarts []string
+	// LatestStopped reports that the latest run was stopped cleanly (its log
+	// is marked so), which is never resumed (ADR 0027, amended 2026-12-15).
+	LatestStopped bool
 }
 
 // Latest returns the latest run, the last of Runs, and false when there is
@@ -42,6 +45,11 @@ func (d Directory) Latest() (string, bool) {
 // another attempt, which is no run to resume. A log holding only its
 // configuration that is no such prefix is a start cut short (AttemptAtStart,
 // CutShort), and stays a run.
+//
+// A log ending in a clean stop's mark is never an attempt, whatever it is a
+// prefix of: the mark proves the run finished its copy and ran, so a resumed
+// run stopped before any new input, whose records are exactly the crashed
+// run's, is a run (ADR 0027, amended 2026-12-15).
 func Classify(names []string, recovered []journal.Recovery) Directory {
 	found := Directory{Abandoned: map[string]string{}}
 	for i, name := range names {
@@ -52,7 +60,7 @@ func Classify(names []string, recovered []journal.Recovery) Directory {
 		// A log holding a record is never a prefix of an empty one, so an
 		// empty start is never the source of an attempt.
 		source := ""
-		for j := i - 1; j >= 0; j-- {
+		for j := i - 1; j >= 0 && !recovered[i].Stopped; j-- {
 			// An attempt is never the log another attempt copied: a prefix
 			// of an attempt is a prefix of that attempt's own source, which
 			// the scan still reaches.
@@ -69,6 +77,7 @@ func Classify(names []string, recovered []journal.Recovery) Directory {
 			continue
 		}
 		found.Runs = append(found.Runs, name)
+		found.LatestStopped = recovered[i].Stopped
 	}
 	return found
 }

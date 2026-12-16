@@ -12,7 +12,7 @@ import (
 // could not state an incident's cash scope (ADR 0015; ADR 0019, amended
 // 2026-09-24).
 func TestOperatorRunApprovedVersionsStartAtTheCashScope(t *testing.T) {
-	want := []uint32{2, 3, 4, 5, 6, 7}
+	want := []uint32{2, 3, 4, 5, 6, 7, 8}
 	if got := event.OperatorRunApprovedVersions(); !slices.Equal(got, want) {
 		t.Fatalf("OperatorRunApprovedVersions() = %v, want %v", got, want)
 	}
@@ -23,7 +23,7 @@ func TestOperatorRunApprovedVersionsStartAtTheCashScope(t *testing.T) {
 
 // A reader of an old journal reads version 1 as well, as it was written.
 func TestOperatorRunApprovedRecordedVersionsReadVersionOne(t *testing.T) {
-	want := []uint32{1, 2, 3, 4, 5, 6, 7}
+	want := []uint32{1, 2, 3, 4, 5, 6, 7, 8}
 	if got := event.OperatorRunApprovedRecordedVersions(); !slices.Equal(got, want) {
 		t.Fatalf("OperatorRunApprovedRecordedVersions() = %v, want %v", got, want)
 	}

@@ -133,7 +133,7 @@ func uninterruptedJournal(t *testing.T, to int) []byte {
 }
 
 // TestARestartResumesFromTheDurableLog: a process streams its durable log,
-// stops, and a second process resumes from it (ADR 0026 §5; ADR 0027). The
+// crashes, and a second process resumes from it (ADR 0026 §5; ADR 0027). The
 // second log begins with the first byte for byte, and the second process's
 // journal is the journal one uninterrupted process would have written.
 func TestARestartResumesFromTheDurableLog(t *testing.T) {
@@ -145,6 +145,7 @@ func TestARestartResumesFromTheDurableLog(t *testing.T) {
 	if err := stop(); err != nil {
 		t.Fatalf("the first run: %v", err)
 	}
+	asCrashed(t, firstLog)
 
 	secondLog := filepath.Join(dir, "second.log")
 	secondOut := filepath.Join(dir, "second.jsonl")
@@ -458,7 +459,7 @@ func TestCreateLogFileFlushesTheDirectoryThatHoldsTheLog(t *testing.T) {
 	sep := string(filepath.Separator)
 	path := link + sep + ".." + sep + "run.log"
 
-	file, err := createLogFile(path)
+	file, err := createLogFile(path, modeDryRun)
 	if err != nil {
 		t.Fatalf("createLogFile(%s) = %v, want the log created and its own directory flushed", path, err)
 	}
@@ -501,6 +502,7 @@ func TestTheEngineHoldsItsInstanceLockWhileItRunsWhateverLogItWrites(t *testing.
 	if err := instanceLockShared(t, dir); err != nil {
 		t.Fatalf("a shared lock on the stopped engine's instance lock = %v, want it granted", err)
 	}
+	asCrashed(t, firstLog)
 	report := resumeEngine(t, options{mode: modeDryRun, socketPath: socketPath, configPath: boostConfigPath, asOf: testAsOf, outPath: filepath.Join(dir, "second.jsonl"), logPath: filepath.Join(dir, "second.log"), resumePath: firstLog, build: "test-build"})
 	if err := instanceLockShared(t, dir); !errors.Is(err, syscall.EWOULDBLOCK) {
 		t.Fatalf("a shared lock on the resumed engine's instance lock = %v, want EWOULDBLOCK: a resume continues the run, so it holds the lock", err)

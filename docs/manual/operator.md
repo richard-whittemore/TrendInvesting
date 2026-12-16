@@ -576,7 +576,11 @@ run.log  2    2026-10-21T13:00:00Z  joint    run-approved       after run-1.log,
 An approval carrying an incident in force shows its whole scope, the
 instruments then the cash components, as in `incident engine-state:joint:3 in
 force, degraded on SPY;total-cash, sale attempted false`, so an account
-Degraded on its cash alone reads `degraded on total-cash`. An approval an
+Degraded on its cash alone reads `degraded on total-cash`. Orders follow
+with what they freeze: `orders <id> (SPY) (each freezing its instrument)`,
+`orders <id> (every instrument frozen while one is named)` when an order's
+instrument is not recorded, or `orders no record states (every instrument
+frozen)` ([restart](restart.md), "An incident whose orders are unknown"). An approval an
 earlier build recorded (schema version 1, which could not state a cash scope)
 is read as it was recorded. Acknowledgements are not listed in this report
 yet: the reporter reads them from the log, and the `.delivered` marker in the
