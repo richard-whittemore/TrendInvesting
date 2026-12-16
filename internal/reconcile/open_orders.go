@@ -126,8 +126,9 @@ type OrderFinding struct {
 	Detail        string
 }
 
-// OrderExplanation names the journalled events since the anchor that account
-// for one order's change exactly.
+// OrderExplanation names the journalled events dated from the anchor on that
+// account for one order's change. A report dated before the anchor but
+// journalled after it still counts in the order's state and is not named here.
 type OrderExplanation struct {
 	InstrumentID  string
 	ClientOrderID string
