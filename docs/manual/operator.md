@@ -300,8 +300,8 @@ Degraded on that holding, the run's approval must also clear that incident
 (`-clear-incident`), or the sell stays refused.
 
 For an IRA, clear only after IBKR shows the order finished. A later IBKR
-report on a cleared IRA order is refused, which stops the engine until you
-reconcile. The reporter reads the clearance the same way, so that report
+report on a cleared IRA order is refused, and the adapter stops (below, "A
+report on a cleared order"). The reporter reads the clearance the same way, so that report
 also raises the urgent "venue report not read" alert. The Traditional IRA's
 running engine reads a clearance this way, including one for a rebalance
 that a fresh run's approval carried in.
@@ -316,9 +316,21 @@ order IBKR has already named, even only as "submitted" (that order was
 sent and its verdict is still to come), one that IBKR lists among its
 open orders, a clearance that names any other order, and every clearance
 in dry-run, where no order is listed. If IBKR reports on a cleared Boost
-order after all, the clearance was wrong: Boost refuses the report, which
-stops the engine until you reconcile with IBKR and start a fresh run, as
-for an IRA.
+order after all, the clearance was wrong: Boost refuses the report, and the
+adapter stops, as for an IRA.
+
+**A report on a cleared order** stops the adapter, not the engine. The
+engine records the report and its refusal and keeps running: `systemctl`
+shows it active, and the refusal itself makes the account neither Degraded
+nor Halted. The adapter's unit is the one that fails, and you are paged for
+it; its journal (`journalctl -u ti-adapter-boost`, or `ti-adapter@trad-ira`)
+ends with `adapter stopped: EngineRejected: the engine refused the input:
+...`, naming the order. It keeps that report and does not restart by itself;
+started again on the same run, it asks again, gets the same refusal and
+stops again. Meanwhile nothing more is sent and no reading reaches the
+engine. So stop the engine yourself, reconcile with IBKR, and start a fresh
+run; then settle the report the adapter still holds from the ended run
+before starting the adapter ([re-delivery](redelivery.md), `resolve --run-ended`).
 
 You no longer need a clearance for an order whose day ended before the
 adapter could send it, or for one IBKR can never accept: those are
@@ -544,8 +556,9 @@ operator approve -first-run -account joint -by owner \
 ```
 
 (`-positions ""` when the account holds nothing). For an IRA, add
-`-strategy momentum` (the default is `boost`), with the IRA's instance in
-`-out` (`engines/trad-ira/...`): the approval then states no rebalance in
+`-strategy momentum` (the default is `boost`), and give the IRA's own name in
+`-account` (its configuration's `account_id`, `trad-ira` for the Traditional
+IRA) and its instance in `-out` (`engines/trad-ira/...`): the approval then states no rebalance in
 progress in place of Boost's latch. It prints the book and the next step. The cash is IBKR's `TotalCashValue` in USD, the currency the
 adapter reads IBKR's cash in: any other `-currency` is refused. A first
 run has no incident to clear, so `-clear-incident` with `-first-run` is
@@ -638,7 +651,7 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `restart: <log> records no incident, so there is none to clear: it ended normal`, or `restart: <log> ended <state> in incident <id>, so that is the incident to clear, not <id>` | Nothing written: `-clear-incident` names an incident the log did not end in | Leave `-clear-incident` out, or copy the incident ID from the tool's own output without it |
 | `operator: -sale-attempted states a sale made by hand, so state the book after it: -positions, -cash and -currency, read in IBKR once the sale has filled` (`approve`) | Nothing written: the flag states a hand sale, and the book after it is what the fresh run checks | Sell by hand first, read the book in IBKR once the sale has filled, and give all three with the flag; if you did not sell, leave the flag out |
 | `restart: -sale-attempted states the sale of an incident left in force, and -clear-incident leaves none in force: use one or the other`, `restart: <log> records no incident, so there is no sale to state as attempted: it ended normal`, or `restart: <log> already records an attempt of incident <id>'s one sale back to 98%, so the approval carries it attempted without -sale-attempted` (`approve`) | Nothing written: no incident is left in force whose sale the log lacks | Leave `-sale-attempted` out (the tool then carries a recorded attempt itself), or drop `-clear-incident` |
-| `restart: <log> ends with a cash difference pending a reading of IBKR's statement and not yet decided: reconciliation <id> (input <input>) found <amount> USD; ...` (`approve`) | Nothing written: a fresh run starts with no pending cash difference, so the one the log holds would be forgotten (ADR 0019, amended 2026-10-21). The engine refuses such an approval at its start too | Wait until the reconciliation settles it (usually the next morning after the Flex reader has covered the day), or check the account in IBKR after the transfer and approve again with `-positions`, `-cash` and `-currency`: the book you state replaces the pending difference ([reconciliation](reconciliation.md)) |
+| `restart: <log> ends with a cash difference pending a reading of IBKR's statement and not yet decided: reconciliation <id> (input <input>) found <amount> USD; ...` (`approve`) | Nothing written: a fresh run starts with no pending cash difference, so the one the log holds would be forgotten (ADR 0019, amended 2026-10-21). The engine refuses such an approval at its start too | If the engine is still running, leave it running until the reconciliation settles the difference (usually the next morning after the Flex reader has covered the day), then stop it and approve. If it crashed, resume it and wait the same way. If you stopped it, its log can no longer settle anything: when the difference is a transfer you made, check the account in IBKR after the transfer and approve again with `-positions`, `-cash` and `-currency`. The book you state replaces the pending difference, which is then no longer tracked, so never state one to get past a difference you can't explain: follow [reconciliation](reconciliation.md) first |
 | `restart: the approval is refused` followed, on the next line, by `invalid operator run approved payload: account id is required` (or `approved by is required`, one line each when both are missing); for a first run, one line: `operator: invalid operator run approved payload: account id is required` (or `approved by is required`) (`approve`) | Nothing written: `-account` or `-by` missing | Add `-account` or `-by` |
 | `restart: the adapter's settlement of order <id> as never sent is refused: <log> does not bear it out: ...`, `restart: the adapter's settlement of order <id> as never sent names input <input>, but in <log> input <other> released it ...`, or `restart: <file> line <n> is not a settlement as the adapter writes one: ...` (`approve -never-sent`) | Nothing written: a settlement retires a sale only when the log bears it out, since a sale that was sent must never be tried again | Do not edit the file. Check IBKR for the order named: if IBKR shows it, it was sent, so, with the adapter stopped, mark it sent (`relay.py resolve PENDING_FILE ID --sent --reason "what IBKR shows"`) and run `settle-ended-run` again, which withdraws its line; otherwise check that `-log` is the run `settle-ended-run` was given, and run that command again. A file with a torn last line is repaired by running `settle-ended-run` again ([re-delivery](redelivery.md)) |
 | `engine: decode <id> in <log>: ...`, or `engine: <id> in <log>: ...` naming what is invalid in an engine-state, order or withheld-sale record (`approve`; the engine's own check of an approval says the same) | Nothing written: a record the approval depends on cannot be read | Treat the log as damaged: `docs/runbooks/durable-log.md` |

@@ -153,11 +153,22 @@ The engine reads its settings from
     "previous_log_final_hash": "sha256:<64 hex digits>",
     "incident_id": "", "approved_by": "owner",
     "approved_at": "2026-10-21T13:00:00Z", "boost": {"latched": false},
-    "incident_in_force": null}
+    "incident_in_force": null, "starting_book": null}
    ```
 
    Every key is required (`null` where there is none); one left out, or one
-   the engine does not know, is refused. `boost.latched` is the state in
+   the engine does not know, is refused. `starting_book` is `null` when the
+   fresh run carries on from the previous run's last close: that log's latest
+   account snapshot has its total cash read, and nothing but recorded fills
+   has changed the account since. State the book you checked in IBKR,
+   `{"positions": [{"instrument_id": "SPY", "quantity": 100}], "total_cash":
+   10000.00, "currency": "USD"}`, when you moved shares or cash or sold by
+   hand, when that cash was not read, or when the log ends with a pending
+   cash difference that a transfer you made explains. The engine itself
+   refuses `null` only for the pending difference (and for a paper or live
+   account whose only start was cut short); in the other cases it starts and
+   then halts on its first reading, so prefer `operator approve`, which also
+   checks the cash. `boost.latched` is the state in
    force: the `latched_after` of the latest `strategy.targets.decided` in the
    previous log, or, if that run decided nothing, the latch its own approval
    stated; the engine refuses any other value. An IRA's approval states
