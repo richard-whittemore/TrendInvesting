@@ -132,9 +132,11 @@ can install it:
   unless it is there, matches its checksum, is attested for that release's
   commit and ends in `PASS`. The hand-installed build (`initial`) is the one
   exception: it was never a release, so it has no result. A release made
-  before results were published has none either, and one installed by a
-  `ti-release` from before this check has none kept, so a rollback to either
-  engine is refused; the runbook says how to put such an engine back by hand
+  before results were published has none either. One installed without
+  `--engine` by a `ti-release` from before this check, or whose result files
+  failed to download, has none kept. A rollback to any of these engines is
+  refused; the runbook says how to fetch a result that failed to download,
+  and how to put an engine back by hand
   (`docs/runbooks/lightsail-deployment.md`, "Rolling back").
 - **Every night on main** (`shadow-replay-nightly.yml`, 06:30 UTC, or
   started by hand), main's own Linux program is built the same way and
