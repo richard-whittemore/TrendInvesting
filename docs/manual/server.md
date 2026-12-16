@@ -45,7 +45,8 @@ hyphens, and be at most 64 characters, with an optional final newline.
 The services step checks this and any installed `bin/BUILD`, and requires
 the staged engine to contain the BUILD stamp as a literal string before
 installing files. A missing staged program leaves an installed copy in place.
-Its unit fails only if no copy is installed.
+With no copy installed, the engine and the Gateway healer are skipped and any
+other unit that needs its program fails.
 
 If the staged engine has exactly the same bytes as the installed engine,
 the services step leaves the engine in place, updates `bin/BUILD` through a
@@ -79,21 +80,46 @@ IB Gateway for Linux x64 only), US East (Ohio), the 4 GB plan: $24 a month,
 Traditional IRA, the market-data step, one engine and one IBKR adapter per account
 (the Roth remains on hold), the reporter and the dashboard. It is reachable only over
 Tailscale, your private network: the firewall refuses everything else. The
-Gateway's API port (4002 for paper, 4001 for live) is for programs on the
+Gateway's API port (4002 for the joint paper login, 4003 for the Traditional IRA's, 4001 for live) is for programs on the
 server itself, the engines and adapters, and the Gateway refuses every other
 client: the rendered IBC settings reject incoming connections from any address
-but the server's own and trust none. The firewall also denies ports 4001–4004,
-but that is a second layer, not the guard: Tailscale's own rules let tailnet
-traffic through before the firewall looks. On a server set up earlier, apply
-all of this with `git pull`, copy a fresh build including `BUILD` into `dist/`,
-then run `sudo deploy/provision.sh services`. For another build directory, use
-`sudo env TI_DIST=/path/to/build deploy/provision.sh services`. This installs the changed `render-ibc-config.sh`
-into `/usr/local/libexec/trend-investing` and all available built programs,
-including `ti-engine`, as described in "Installing a build" above. Running
-engines pick up the new binary at their next fresh run. Then run `sudo deploy/provision.sh gateway` (repairs `/opt/ibc` modes), `sudo deploy/provision.sh twsapi` (rebuilds the adapter environment with open modes), `sudo deploy/provision.sh firewall`, then `sudo systemctl restart ti-gateway` (the Gateway logs in again; after a cold
-start expect an IBKR Mobile prompt). `services` copies the repository's engine
-`.env` files over `/etc/trend-investing/engines/` and keeps every `.config`
-already there (see the caution under the file table). Then check, as the owner: the Gateway log shows `Login has completed`, and `sudo grep -E '^(AcceptIncomingConnectionAction|TrustedTwsApiClientIPs)=' /run/ti-gateway/config.ini` prints `AcceptIncomingConnectionAction=reject` and `TrustedTwsApiClientIPs=` (an empty list). The guards are: the IBC files' modes; those two settings (the real guard); the Gateway's read-only API, which holds in dry-run only (once paper sending is on, the IBC `reject` setting is the only guard inside the Gateway, so add the Tailscale access rules that close ports 4001 and 4002 to tailnet devices before turning read-only off); and the firewall's deny of ports 4001 and 4002, a second layer that Tailscale's own input rules may bypass. Closing the port at the network level for tailnet devices is done with Tailscale access rules, a separate owner step. Each `provision.sh` step is safe to repeat.
+but the server's own and trust none. Two more layers drop outside connections
+to ports 4001–4004: the server's own port guard, which Tailscale's rules cannot
+override ("The server's own guard on the Gateway's ports", below), and the
+firewall's denies, which they can.
+
+On a server set up earlier, apply all of this from the checkout, in this order:
+
+1. `git pull`.
+2. `sudo deploy/provision.sh services`. It installs the changed
+   `render-ibc-config.sh` into `/usr/local/libexec/trend-investing`, the port
+   guard and the units. On a server with no release installed, first copy a
+   fresh build including `BUILD` into `dist/` (or name another build directory
+   with `sudo env TI_DIST=/path/to/build deploy/provision.sh services`): it
+   installs those programs too, `ti-engine` included, and a running engine
+   picks up the new binary at its next fresh run. Where `ti-release` manages
+   the programs, it leaves them alone ("Installing a build", above).
+3. `sudo deploy/provision.sh gateway` (repairs `/opt/ibc` modes).
+4. `sudo deploy/provision.sh twsapi` (rebuilds the adapter environment with
+   open modes).
+5. `sudo deploy/provision.sh firewall`.
+6. `sudo systemctl restart ti-gateway`, and `sudo systemctl restart
+   ti-gateway@trad-ira` if that one runs (each logs in again; a phone prompt
+   may come).
+
+`services` keeps every engine `.env` and `.config` already in
+`/etc/trend-investing/engines/` (see the caution under the file table). Then
+check, as the owner: the Gateway log shows `Login has completed`, and `sudo
+grep -E '^(AcceptIncomingConnectionAction|TrustedTwsApiClientIPs)='
+/run/ti-gateway/config.ini` prints `AcceptIncomingConnectionAction=reject` and
+`TrustedTwsApiClientIPs=` (an empty list); for the IRA's Gateway the file is
+`/run/ti-gateway-trad-ira/config.ini`.
+
+The guards are: the IBC files' modes; those two settings; the port guard; the
+Gateway's read-only API, which holds in dry-run only, since paper sending needs
+it off; the firewall's denies; and Tailscale's access rules, a separate owner
+step to take before you turn read-only off ("Closing the Gateway's ports to
+your other devices", below). Each `provision.sh` step is safe to repeat.
 Everything that sets it up is in `deploy/`, run by `deploy/provision.sh`.
 
 One machine keeps the cost at about $288 a year, plus its snapshots (plan
@@ -123,8 +149,11 @@ upgraded to 4 GB on 2026-12-10 ("Memory", below).
 | `ti-gateway` | IB Gateway and IBC | the IBKR login, handed to it alone |
 | `ti-ntfy` | your own ntfy server (below) | its own cache folder, `/var/lib/ntfy`, and nothing else |
 | `ti-trader` | the data step, the Flex readers, the engines, the adapters, the reporter, the failed-unit page, the dashboard, the memory sampler, the CPU steal check, and the `operator` and `journal-query` tools when you run them | the market data, the engines' logs; a private view of the secrets file holding only the keys it reads (the data step, the Flex readers, the reporter, the failed-unit page; "Where the secrets live", below) or a private copy of its own account's file (the adapters, the Flex readers), each handed only to the units that need it; never the IBKR login |
+| `ti-operator` | nothing by itself: you run the `operator` tool as it to record an instruction ("Reading the logs and the kill switch on the server", below) | the engines' folders, through its group `ti-trader`; it owns each account's operator inbox |
 
-All are system users with no login shell. You log in as `ubuntu` and use
+The port guard, the Gateway healer and the network watchdog run as `root`.
+The four users above are system users
+with no login shell. You log in as `ubuntu` and use
 `sudo`.
 
 ## The units and timers
@@ -133,16 +162,20 @@ Times below are New York time unless marked UTC (the memory timer uses UTC).
 
 | Unit | What it does | When it runs | Today |
 | --- | --- | --- | --- |
-| `ti-gateway.service` | IB Gateway under IBC, logged in to IBKR | Starts at boot (enabled). Restarts itself 30 seconds after IBC exits (for example when the weekly phone approval times out), except when the login file is empty or malformed, or after 3 login attempts of any kind within 24 hours ("The Gateway is logged out"). IBC restarts the Gateway nightly at 11:45 PM and logs in again from cold every Sunday at 09:00 (`/etc/trend-investing/gateway.env`) | Installed; not yet run against a real IBKR login |
+| `ti-gateway.service` | The joint login's IB Gateway under IBC, logged in to IBKR; Boost uses it | Enabled, but at boot systemd refuses to start it until the secrets are unlocked; `sudo ti-unlock` then starts it. Restarts itself 30 seconds after IBC exits (for example when the weekly phone approval times out), except when the login file is empty or malformed, or after 3 login attempts of any kind within 24 hours ("The Gateway is logged out"). IBC restarts the Gateway nightly at 11:45 PM and logs in again from cold every Sunday at 09:00 (`/etc/trend-investing/gateway.env`). systemd allows three starts in ten minutes; a fourth leaves it failed | Boost is on IBKR paper trading through it |
+| `ti-gateway@trad-ira.service` | The Traditional IRA's own IB Gateway, on port 4003 ("The Traditional IRA's Gateway", below) | You start it, after every boot too: `ti-unlock` does not. Once running it restarts as the joint one does, nightly at 11:55 PM and from cold on Sunday at 09:20 | Installed, not enabled, by `provision.sh services`; the Traditional IRA is on IBKR paper trading through it |
+| `ti-gateway-guard.service` | Loads the rule that lets only the server itself reach ports 4001–4004 ("The server's own guard on the Gateway's ports", below) | At boot (enabled); both Gateways need it | Installed and started by `provision.sh services` |
 | `ti-gateway-heal@.service` | Root-owned, bounded Gateway link recovery | Adapter OnFailure hook; once per incident, no more than once in two hours; waits for the same unattended login as nightly and Sunday restarts, then starts only its own adapter; if IBKR ever requires phone approval, login times out and the existing page stands | Install with the owner's yes; see Gateway healer below |
 | `ti-data.timer` and `ti-data.service` | The daily data job: records the day's market data from Massive and writes the Boost engine's input ([market data](market-data.md), "The daily data job") | Monday to Friday at 06:05, 07:05 and 08:05, for the previous session: Massive's free plan serves a session's prices only the next morning, and the adapter's morning reading stands for the session's close only with the Flex reader's executions proof, else the session is withheld ([market data](market-data.md), "The free plan's timing"; [reconciliation](reconciliation.md), "The executions proof"). A 403 at the first two firings is a quiet wait; one that persists at 08:05 fails the unit and pages you ("The free plan's timing" in [market data](market-data.md)). A firing missed while the server was off runs when it starts again. A run is stopped after an hour | Built and installed by `provision.sh services` when `dist/ti-data` is beside `deploy/`. Until the Boost engine has been started once (no `run.env` and no run log in its folder) a firing waits quietly and succeeds; it refuses, and the unit fails, for a real fault, including a `run.env` lost after a run (a run log or a run stream folder is the sign) ("The reporter before the first run", below) |
+| `ti-data@trad-ira.timer` and `ti-data@roth-ira.timer`, with `ti-data@<account>.service` | The same daily data job for each IRA: writes that account's momentum input | Monday to Friday: Traditional IRA 06:15, 07:15 and 08:15; Roth IRA 06:30, 07:30 and 08:30 | Installed and enabled by `provision.sh services`; each waits quietly until its account's engine has been started once |
+| `ti-flex@<account>.timer` and `ti-flex@<account>.service` | The Flex reader: each account's deposits, withdrawals and costs from IBKR, and the executions proof the morning delivery needs ([reconciliation](reconciliation.md)) | Monday to Friday: Boost 05:30, 06:30 and 07:30; Traditional IRA 05:45, 06:45 and 07:45; Roth IRA 06:00, 07:00 and 08:00. A run is stopped after 90 minutes | Installed but **not enabled** by `provision.sh services`: you enable each account's timer once its Flex token, query IDs and account number are filled in and its engine has run |
 | `ti-engine@boost.service` (and `@trad-ira`, `@roth-ira`) | One engine per account ([engine](engine.md)) | **Never by itself.** Not started at boot, never restarted by systemd (`Restart=no`): every start is yours ([restart](restart.md)) | Boost on IBKR paper trading since 2026-11-20; `@trad-ira` on paper trading since 2026-11-30 ([momentum](momentum.md)); `@roth-ira` has its configuration and starts in dry-run once you name its account and birth month |
 | `ti-reporter@boost.timer` and `ti-reporter@boost.service` | The reporter: alerts and the daily summary ([alerts and dashboard](alerts-and-dashboard.md)). One instance per account; Boost's and both IRA reporter timers are enabled | **Every 5 minutes, around the clock, seven days a week**, so an alert reaches you within 5 minutes, overnight and at weekends too. A firing missed while the server was down runs at boot. A run is stopped after 4 minutes | Built and installed by `provision.sh services`. It reads the log named by the Boost engine's `run.env` at every firing, until the engine has been started once it logs that it is waiting for the account's first run, skips only the reading of the log, and otherwise runs as usual ("The reporter before the first run", below); it fails, with a message, until the `secrets.env` entries below are filled in |
 | `ti-memory.timer` | Triggers the memory sampler ([Measuring the server](#measuring-the-server)) | Every five minutes in UTC; the sampler appends only within the selected week | Installed; the owner enables it for the measurement week |
 | `ti-memory.service` | Records server total memory, unit counters and installed schedules | On each memory timer firing or a manual start; stopped after two minutes | Requires `memory.env`; failed samples page once and a good run resolves the episode |
 | `ti-cpu-steal.timer` and `ti-cpu-steal.service` | Reads CPU steal and fails, so pages once, while it stays high ([CPU steal](#cpu-steal)) | Every five minutes, every week | Built, not yet installed on the server. `provision.sh services` installs and enables it |
 | `ti-network-watchdog.timer` and `ti-network-watchdog.service` | Restarts networking, never the machine, when the primary interface has failed or lost its address, and pages once it is back ([The network watchdog](#the-network-watchdog)) | Every minute, from three minutes after boot | Built, not yet installed on the server. `provision.sh services` installs and enables it |
-| `ti-unit-failed@.service` | The page that a unit failed: the engine, the adapter, the reporter, the Gateways, the data jobs, the Flex readers, the memory sampler, the CPU steal check, the network watchdog and the Gateway port guard each name it in `OnFailure=`, so systemd starts one instance, named after the failed unit (for the engine, `ti-unit-failed@ti-engine@boost.service.service`), the moment that unit fails. It sends one urgent page through the reporter's channels naming the unit, the failed run's last journal line and the manual row to read ("A failed unit", below) | Only when one of those units fails; never by itself otherwise | Installed by `provision.sh services` with the other units |
+| `ti-unit-failed@.service` | The page that a unit failed: the engine, the adapter, the reporter, the Gateways, the data jobs, the Flex readers, the memory sampler, the CPU steal check, the network watchdog and the Gateway port guard each name it in `OnFailure=`, so systemd starts one instance, named after the failed unit (for the engine, `ti-unit-failed@ti-engine@boost.service.service`), the moment that unit fails. It sends one urgent alert through the reporter's channels (to your phone only near a session: "A failed unit", below) naming the unit, the failed run's last journal line and the manual row to read ("A failed unit", below) | Only when one of those units fails; never by itself otherwise | Installed by `provision.sh services` with the other units |
 | `ti-dashboard.service` | The read-only dashboard, on loopback port 8088 | Starts at boot (enabled) | Built and installed by `provision.sh services`; it finds the Boost engine's current run, the newest link of its chain of runs, on every request and follows the chain of runs back to the first, so a restart or an upgrade of the engine needs no dashboard restart. It shows a message, not a figure, until the engine has run once. Install order when a release adds a flag to its unit (the skipped-dividends and incomplete-read flags): release the dashboard build first, then install the unit with `provision.sh services`; an older binary refuses an unknown flag and the unit fails, and so does a rollback to a build from before the flag while the new unit is installed (roll the unit back with it) |
 | `ti-ntfy.service` | Your own ntfy server: the only place the daily summary goes ("Your own ntfy server", below). Listens on the server's Tailscale address, port 2586, and nowhere else | Starts at boot once `provision.sh ntfy` has enabled it; tried again every 10 seconds if the Tailscale address is not up yet | Installed by `provision.sh ntfy`, which you run after joining Tailscale. Not part of `provision.sh all` |
 | `tailscaled` | Tailscale | At boot | Installed by `provision.sh base` |
@@ -170,9 +203,9 @@ The server has no Go and does not update itself. To put a fix on it, merge it: a
 
 **Upgrading from the six-program `ti-release`.** A build saved before `ti-gateway-heal` and `universe-rank` joined the release carries neither, and is marked as a six-program build. `ti-release` still accepts it as the build being replaced, as a rollback target and as the build put back after a failed upgrade, and checks every program it lists against its checksums (a mismatch or a name it does not know refuses it). A new release must carry every program. Before the first upgrade, `provision.sh services` keeps installing those two from the staged build, because the installed release does not carry them; the upgrade installs them from the release and keeps the copies that were installed with the six-program build, so a failed upgrade puts them back, and after a successful one a `--rollback` to the six-program build puts them back too. A rollback away from a six-program build keeps the copies installed then in the same way, so if that rollback fails they are put back with the build. Once copies have been put back, they are removed, so the next upgrade keeps whatever is installed then (a newer one that `provision.sh services` installed meanwhile), never the older copy. The copies are kept only after the last refusal, just before the install, so a run refused earlier (no maintenance window, an engine unit mid-restart) keeps nothing. Each kept copy's SHA-256 is recorded beside it (`.<program>-installed.sha256`, `.starter-installed.sha256` for the starter) and checked before the copy is installed: a copy that does not match, or has no recorded checksum, refuses the upgrade or rollback before anything is installed (`a copy kept with the ... build failed its check`). The `ti-release` before this one kept the starter with a five-program build without a checksum and left that `.starter-installed` in the current build's folder after any upgrade that failed and was put back, or was refused: such a copy that is byte-identical to the installed `ti-gateway-start` is dropped and kept again from the installed one, with its checksum; one that differs from it still refuses. A copy kept by a run that is then refused is removed with its checksum, so a refused run leaves neither behind, and a copy that fails at the moment it would be installed is not installed (`ALERT: the previous <program> was NOT put back`). Remove such a copy and its `.sha256` by hand only once the program installed now is known good, or install the program it stood for with `provision.sh services`. The six-program `ti-release`, installing a release that carries eight programs, saved that release's whole `checksums.txt` but only its own six programs: in a build marked as six-program, a listed `ti-gateway-heal` or `universe-rank` whose file is not in the folder is treated as not carried, so that build too can be upgraded from, rolled back to and put back. Rolling back to a six-program build that holds no kept copy of `ti-gateway-heal` or `universe-rank` (the upgrade away from it was made by a `ti-release` that did not keep them after a success) leaves that program as installed; to put the earlier one back, run `provision.sh services` with that build staged, which installs the programs the current build does not carry. The Python adapters and the data jobs are not in a release: they still install with `provision.sh`.
 
-Two things it never does. It never stops or starts an engine. And nothing is ever deployed because something was merged: only a tag you push and a command you run.
+Two things it never does. It never stops or starts an engine. And nothing is ever deployed because something was merged: a merge can make a tag and publish a release by itself, but only the command you run installs it.
 
-`sudo ti-release --rollback` puts the previous build of the other programs back and leaves the engine untouched. A rollback of the adapter past the build that sends market data in parts needs its delivery record rewritten first ([market data](market-data.md), "Installing this build, and rolling it back"). To roll the engine back too, use `sudo ti-release --engine --rollback` only at an approved fresh run, with all engine instances stopped. It refuses while an engine unit is starting or stopping, or, with --engine, running or failed; it also refuses while reloading. Wait for a transition to finish; for a failed engine follow “Resume after a crash” in `docs/runbooks/durable-log.md`. Only once the owner has decided it is a fresh run, `systemctl reset-failed ti-engine@<instance>`. `--engine --rollback` installs the engine from the previous **programs** release, which may differ from the engine that was running. Compare `engine:` with `previous:` in `ti-release --status` first. It refuses, changing nothing, unless that release's kept shadow-replay result is a verified `PASS` (above; it needs `gh` and GitHub to check it); the hand-installed build needs none. For a build with no kept result, the runbook says how to go back by hand. The step-by-step is in `docs/runbooks/lightsail-deployment.md`, "Upgrading: tag, release, `ti-release`".
+`sudo ti-release --rollback` puts the previous build of the other programs back and leaves the engine untouched. It refuses, changing nothing, a previous build that holds no `ti-gateway-start` (one saved or installed by hand before that program joined the release), or whose reporter does not know the CPU steal and network watchdog units once the installed reporter unit names them: roll forward to a newer tag instead. A rollback of the adapter past the build that sends market data in parts needs its delivery record rewritten first ([market data](market-data.md), "Installing this build, and rolling it back"). To roll the engine back too, use `sudo ti-release --engine --rollback` only at an approved fresh run, with all engine instances stopped. It refuses while an engine unit is starting or stopping, or, with --engine, running or failed; it also refuses while reloading. Wait for a transition to finish; for a failed engine follow “Resume after a crash” in `docs/runbooks/durable-log.md`. Only once the owner has decided it is a fresh run, `systemctl reset-failed ti-engine@<instance>`. `--engine --rollback` installs the engine from the previous **programs** release, which may differ from the engine that was running. Compare `engine:` with `previous:` in `ti-release --status` first. It refuses, changing nothing, unless that release's kept shadow-replay result is a verified `PASS` (above; it needs `gh` and GitHub to check it); the hand-installed build needs none. For a build with no kept result, the runbook says how to go back by hand. The step-by-step is in `docs/runbooks/lightsail-deployment.md`, "Upgrading: tag, release, `ti-release`".
 
 `ti-release` checks, before it installs anything, that each program matches the release's checksums, that each is a Linux program for this server, and that GitHub's build attestation says it was built by this repository's release workflow from exactly the commit the tag names, so an older release cannot be passed off under a newer tag. That check needs `gh`, which the first install puts on the server; without `gh`, `ti-release` refuses and installs nothing. It also refuses while any engine unit is starting or stopping (it asks again just before it swaps the programs), and treats a dashboard that comes up and then stops within a few seconds as not come back. If any step of the install fails, it puts the build that was current back and records nothing.
 
@@ -190,8 +223,12 @@ Boost instance's account id is `joint`.
 | `/etc/trend-investing/engines/<instance>.env` | the account's label (`TI_ACCOUNT`), its adapter client ID (Boost 11, Traditional IRA 12, Roth IRA 13) and the engine's start mode (`TI_MODE`, `dry-run`) | installed from `deploy/etc/engines/` by `provision.sh services` when there is none, then kept; the shipped one beside it as `<instance>.env.example` |
 | `/etc/trend-investing/engines/<instance>.config` | the account's configuration: strategy, account, mode, rule figures, hard limits. Hashed into every run (ADR 0016). All three accounts have templates. Each ships with placeholders (`joint`, `trad-ira`, `roth-ira`; each IRA's birth month `YYYY-MM`), never your account or birth month, which you name on the server. Each IRA reads its own glide anchors and retirement horizon from this file | installed from `deploy/etc/engines/` by `provision.sh services` only when there is none; then yours, kept by every later run (the shipped one goes beside it as `<instance>.config.example`) |
 | `/var/lib/trend-investing/engines/<instance>/run.env` | one engine start: `TI_RUN` (the run's name, never reused), `TI_AS_OF` (its first decided session) and `TI_RESTART_ARGS` (empty, `-approval <file>` or `-resume <log>`) | you, before every start (`docs/runbooks/durable-log.md`, "Restarting an engine"; example in `deploy/etc/engines/run.env.example`) |
-| `/etc/trend-investing/gateway.env` | the Gateway's restart times | `provision.sh services` |
-| `/etc/trend-investing/adapters/boost.json` | the Boost adapter's settings: the Gateway's address and port (4002), client ID 11, mode and the paper sending switch (`paper_sending_enabled`), timeouts; no account number | created once from `deploy/etc/adapters/boost.json.example` by `provision.sh services`, never overwritten; you edit it for paper |
+| `/etc/trend-investing/gateway.env` and `gateway-trad-ira.env` | each Gateway's version and restart times; the IRA's also its port (4003) and display number | `provision.sh services`, rewritten at every run, so an edit there does not last |
+| `/etc/trend-investing/gateway-login` | which login the joint Gateway uses, `joint` or `live` ("Where the secrets live", below) | created once; you change it with `sudo ti-gateway-login` |
+| `/etc/trend-investing/adapters/boost.json`, `trad-ira.json` and `roth-ira.json` | one adapter's settings: the Gateway's address and port (4002, 4003, 4004), client ID (11, 12, 13), mode and the paper sending switch (`paper_sending_enabled`), timeouts; no account number | created once from `deploy/etc/adapters/` by `provision.sh services`, never overwritten; you edit it for paper |
+| `/etc/trend-investing/ibkr-maintenance.json` | IBKR's scheduled interruption windows, read by the adapters, the reporter and the Gateway healer ("The Gateway is logged out", below) | created once by `provision.sh services`, then yours |
+| `/etc/trend-investing/reporter.env` | when an operational alert may ring your phone ("The Gateway is logged out", below) | you, by hand; without it the built-in default `session` applies |
+| `/etc/trend-investing/memory.env` | the first day of the memory measurement week ("Measuring the server", below) | you, by hand |
 
 **Caution:** `provision.sh services` installs an account's settings file
 (`*.env`) and its configuration (`*.config`) only when there is none: one
@@ -224,7 +261,7 @@ the same disk as the files, and a snapshot would carry both.
 
 | File | What it holds | Who reads it |
 | --- | --- | --- |
-| `ibkr-login-joint.env`, `ibkr-login-trad-ira.env`, `ibkr-login-roth-ira.env`, `ibkr-login-live.env` | one file per IBKR login, holding the IBKR username and password, the trading mode (`paper`, or `live` for the real login), optional second-factor device (`IB Key` for live), and the read-only switch (`TWS_READONLY_API=yes`). Read-only means the Gateway refuses every order from the adapter, paper included; you set it to `no` yourself, as a step of the first-paper-order runbook | only the selected login is staged by a root pre-start into `ti-gateway.service`'s runtime directory. IBC's settings file is written from it into memory on each start, never to disk beside the code |
+| `ibkr-login-joint.env`, `ibkr-login-trad-ira.env`, `ibkr-login-roth-ira.env`, `ibkr-login-live.env` | one file per IBKR login, holding the IBKR username and password, the trading mode (`paper`, or `live` for the real login), optional second-factor device (`IB Key` for live), and the read-only switch (`TWS_READONLY_API=yes`). Read-only means the Gateway refuses every order from the adapter, paper included; you set it to `no` yourself, as a step of the first-paper-order runbook | a root pre-start stages one login into that Gateway's own runtime directory: the selected one (`joint` or `live`) for `ti-gateway.service`, and always its own account's for `ti-gateway@trad-ira.service`. IBC's settings file is written from it into memory on each start, never to disk beside the code |
 | `secrets.env` | `IBKR_ACCOUNT_TRAD_IRA`, `IBKR_ACCOUNT_ROTH_IRA`, `MASSIVE_API_KEY`, `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN`, `TI_PUSHOVER_USER_KEY`, `TI_GITHUB_ISSUES_TOKEN`, `TI_GITHUB_ISSUES_REPO`, `TI_HEARTBEAT_URL`, and the Flex reader's `TI_IBKR_FLEX_TOKEN`, `TI_IBKR_FLEX_QUERY_ID` and `TI_IBKR_FLEX_TRADES_QUERY_ID` | never handed whole to a unit: each is handed a view holding only the keys it reads (below). The engines and the dashboard are given none |
 | `accounts/boost.env` | `IBKR_ACCOUNT_BOOST`: the Boost account's number, alone | handed as a private copy to the Boost adapter (`ti-adapter-boost.service`) and to the Boost account's Flex reader (`ti-flex@boost.service`) |
 | `accounts/trad-ira.env` | `IBKR_ACCOUNT_TRAD_IRA`: the Traditional IRA's number, alone | handed as a private copy to that account's adapter (`ti-adapter@trad-ira.service`) and its Flex reader (`ti-flex@trad-ira.service`) |
@@ -391,15 +428,17 @@ changes nothing (an edit holds that lock until you quit the editor).
 ## Unlocking the secrets after a boot
 
 **After every reboot, run `sudo ti-unlock` and type the passphrase.** It
-decrypts every secret file into memory and then starts the Gateway, which
-sends its IBKR Mobile prompt: approve it on your phone. A wrong passphrase
+decrypts every secret file into memory and then starts the joint Gateway
+(`ti-gateway`): if it sends an IBKR Mobile prompt, approve it on your phone.
+It does not start the Traditional IRA's: run `sudo systemctl start
+ti-gateway@trad-ira` yourself. A wrong passphrase
 unlocks nothing and changes nothing; just run it again.
 
 **If you forget to unlock:** every unit that needs a secret refuses to start:
 `sudo systemctl start <unit>` says "Assertion failed on job for <unit>", and
 `journalctl -u <unit>` says "Starting requested but asserts failed" (the
 unit asserts its decrypted file, `AssertPathExists=/run/trend-investing/secrets/...`,
-which `systemctl cat <unit>` shows). The Gateway stays down; the engines and the adapter cannot be
+which `systemctl cat <unit>` shows). Both Gateways stay down; the engines and the adapters cannot be
 started; the data job and the Flex reader skip their firings. The reporter
 cannot run either, so it cannot page you itself, but its pings to the outside
 heartbeat stop, and about 20 minutes after the boot Healthchecks pages you
@@ -720,12 +759,16 @@ unit.
 
 | Folder | What is in it |
 | --- | --- |
-| `/var/lib/trend-investing/data/` | the data step's recordings (never overwritten), `streams/boost/<TI_RUN>/` (the Boost engine's daily input files) and, when you need it, `quarantine/` |
+| `/var/lib/trend-investing/data/` | the data step's recordings (never overwritten), `streams/<instance>/<TI_RUN>/` (each engine's daily input files) and, when you need it, `quarantine/` |
 | `/var/lib/trend-investing/engines/<instance>/` | each run's durable log (`<TI_RUN>.log`) and end-of-run journal (`<TI_RUN>.journal`), `run.env`, your approval files, `quarantine/` for a log set aside, `operator/`, the operator inbox the provisioner creates (`ti-operator:ti-trader`, `0750`; [operator](operator.md), "Who can write an instruction"), and `operator-notes/`, the engine's own notes on it |
-| `/var/lib/trend-investing/reports/` | the reporter's own state file, `<instance>.reporter.json` (the only folder its unit may write) |
+| `/var/lib/trend-investing/reports/` | the reporters' records (the only folder their units may write): each account's state, `<instance>.reporter.json`, and its `<instance>.ran` marker; the clock's and the Gateways' (`host-clock.json`, `host-gateway.json`, `host-gateway-trad-ira.json`); and the failed units' (`unit-failures.json`) |
+| `/var/lib/trend-investing/flex/<instance>/` | the Flex reader's ledgers and status: the deposits and withdrawals (`cash-movements.jsonl`), the costs and the executions proof (`executions.json`) |
+| `/var/lib/trend-investing/memory/` | the memory samples and the CPU steal check's saved readings (`cpu-steal.json`) |
 | `/var/lib/trend-investing/adapters/<instance>/` | the adapter's pending file (`pending.json`) and the files beside it (the only folder its unit may write) |
-| `/var/lib/ti-gateway/`, `/var/log/ti-gateway/` | the Gateway's own files and IBC's log |
-| `/opt/trend-investing/bin/` | the installed programs: `ti-engine`, `ti-reporter`, `ti-dashboard`, `operator` and `journal-query` (from `deploy/build-engine.sh`) and `ti-data` (from `deploy/build-data.sh`). `operator` and `journal-query` are linked into `/usr/local/bin` |
+| `/var/lib/ti-gateway/`, `/var/log/ti-gateway/` | the joint Gateway's own files, with the application both Gateways run, and IBC's log |
+| `/var/lib/ti-gateway-trad-ira/`, `/var/log/ti-gateway-trad-ira/` | the same for the Traditional IRA's Gateway |
+| `/var/lib/ti-gateway-heal/` | the Gateway healer's record of its last restart (root only) |
+| `/opt/trend-investing/bin/` | the installed programs: the eight Go programs `ti-engine`, `ti-reporter`, `ti-dashboard`, `operator`, `journal-query`, `universe-rank`, `ti-gateway-start` and `ti-gateway-heal` (from a release, or `deploy/build-engine.sh`) and `ti-data` (from `deploy/build-data.sh`). `operator` and `journal-query` are linked into `/usr/local/bin` |
 | `/opt/trend-investing/adapter/`, `/opt/trend-investing/adapter-venv/`, `/opt/trend-investing/twsapi/` | the adapter's code (`provision.sh adapter`), its Python environment and IBKR's TWS API with its install record (`provision.sh twsapi`) |
 
 The logs are the evidence: never edit or delete one (ADR 0018). An IRA's
@@ -1311,16 +1354,18 @@ switched off differently:
   `systemctl is-active ti-gateway@trad-ira`, then run
   `sudo systemctl disable --now ti-gateway@trad-ira`: the reporter's Gateway
   check then skips it (see "The Traditional IRA's Gateway"); an IRA adapter
-  that fails meanwhile still pages. After you sign out, put it back as you
-  noted it: if it was enabled (it is once the IRA's dry run runs, so that
-  it starts again after a reboot), `sudo systemctl enable --now
-  ti-gateway@trad-ira`; if it was only running,
+  that fails meanwhile still pages. Enabling it does not bring it back after
+  a reboot: at boot the secrets are locked, so systemd refuses it, and
+  `ti-unlock` starts only the joint one. After you sign out, put it back as you
+  noted it: if it was enabled (provisioning does not enable it), `sudo
+  systemctl enable --now ti-gateway@trad-ira`; if it was only running,
   `sudo systemctl start ti-gateway@trad-ira`; if it was off, leave it.
 - **The joint Gateway.** Only stop it, `sudo systemctl stop ti-gateway`, and
   never disable it: the reporter always checks it, and after a reboot the
   secrets unlock starts it only if it is enabled. While it is stopped
   the reporter can page it as down, so open a maintenance window first
-  (`sudo ti-maintenance start`) for a short sign-in. After you
+  (`sudo ti-maintenance start`, 15 minutes unless you name a length up to
+  `30m`) for a short sign-in. After you
   sign out, `sudo systemctl start ti-gateway` brings it back.
 
 ## When another login takes the Gateway's session
@@ -1817,14 +1862,18 @@ systemd retries every 30 seconds until the 3 are used (it counts). A stop signal
 its own process group before the supervisor exits. A renderer
 that cannot run, or whose output the journal will not take, stops the start
 before any attempt is counted (exit 70, or 75 for the journal): systemd retries
-it every 30 seconds without end and it never reaches 77. A start that keeps
-failing is seen through systemd's restart count: every firing the reporter asks
-systemd for `ti-gateway.service`'s restart count and state (`systemctl show`),
+it 30 seconds later, and it never reaches 77. systemd itself bounds that loop: it
+allows three starts of a Gateway in ten minutes, then leaves the unit failed,
+which pages as a failed unit. The same limit ends a login that cannot be
+staged before the start (a missing or empty login file, the wrong trading mode,
+a bad selector). Your own starts count towards it too: if `systemctl start` says the
+start request was repeated too quickly, run `sudo systemctl reset-failed
+ti-gateway`, then start it again. A slower start loop is seen through systemd's restart count: every firing the reporter asks
+systemd for its Gateway's restart count and state (`systemctl show`),
 and keeps a baseline: the restart count when the unit was last seen quiet (active,
 with the count unchanged) at two firings in a row. It counts the Gateway as
 logged out when the count stands 3 or more above that baseline: a
-loop that restarts every 30 seconds makes about ten a firing, and one that
-restarts at least every ten minutes never lets the baseline move. That holds by
+loop that restarts at least every ten minutes never lets the baseline move. That holds by
 construction: the longest cycle of a failing start is 155 seconds with the
 default settings, and `TI_GATEWAY_SINK_TIMEOUT` and `TI_GATEWAY_STOP_DEADLINE`
 are capped at 60 seconds, which keeps the worst cycle under six minutes. A fall in the count (a start
@@ -1844,7 +1893,7 @@ failure is the firing's error.
 Each such start logs "cannot start IBC", as does every exit that leaves the
 unit down without contacting IBKR (the renderer's 64, 65 and 78); the health
 check reads that line as logged out when the journal works. The reporter also
-samples `ti-gateway.service` as it does the engine and the adapter, so a unit
+samples both Gateways as it does the engines and the adapters, so a unit
 that is failed and stays down pages at its next firing as a failed unit ("A
 failed unit").
 
@@ -1856,11 +1905,20 @@ failed unit").
    (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`) if its password changed.
 2. Never stay logged in anywhere else with the selected username (the app, the
    website, another Gateway): a second session makes IBKR log the Gateway
-   out. Log out of those.
+   out. The Gateway is set to take its session back and page you ("When
+   another login takes the Gateway's session", above), but do not rely on it:
+   log out of those.
 3. `sudo rm -f /var/lib/ti-gateway/login-failures` if the page or the
    journal says retries stopped or the count cannot be trusted, then `sudo systemctl restart ti-gateway` and
    approve the phone prompt if one comes. Check `journalctl -u ti-gateway`
    shows `Login has completed`. The page resolves within 5 minutes.
+
+If the page names the Traditional IRA's Gateway (`trad-ira`), the steps are the
+same with its own names: `ti-gateway-login` does not apply, its login file is
+`ibkr-login-trad-ira.env` (`sudo ti-secrets edit ibkr-login-trad-ira.env`), its
+counter is `/var/lib/ti-gateway-trad-ira/login-failures`, and you restart
+`ti-gateway@trad-ira` and read `journalctl -u ti-gateway@trad-ira`. Deleting
+the joint Gateway's counter does nothing for it.
 
 ## The server's own guard on the Gateway's ports
 
@@ -1926,9 +1984,9 @@ Tailscale lets every device on your tailnet reach every port on the server
 unless a rule says otherwise. The server's nftables guard above closes the
 Gateway's ports independently; the tailnet policy adds protection before
 traffic reaches the server.
-The Gateway's API ports (4001 live, 4002 paper) should be reachable from the
-server alone. Tailscale's access rules are enforced before traffic reaches the
-server, so they close those ports to your Mac, your phone and any device you
+The Gateway's API ports (4001 live, 4002 joint paper, 4003 the Traditional
+IRA's, 4004 reserved for the Roth's) should be reachable from the server alone. Tailscale's access rules are enforced before traffic reaches the
+server, and the policy admits three other ports only, so they close those ports to your Mac, your phone and any device you
 add later. Do this before the Read-Only API is turned off (first-paper-order
 runbook, B4 step 2). Keep both the server's nftables table and the Gateway's
 `reject` setting in place as well.
@@ -1959,12 +2017,12 @@ these steps so you cannot lock yourself out:
    `tag:trend-server` on any port but 22, 443 and 2586. Save. What changes: the
    allow-everything rule is gone, and the policy now defines the two tags. The
    server is not tagged yet, so it is still one of your own devices: your
-   devices still reach it on every port, including 4001 and 4002, and SSH to it
-   still works (the default SSH rule is kept). The Gateway's ports are not
+   devices can still reach it on every port the server itself does not close,
+   and SSH to it still works (the default SSH rule is kept). The Gateway's ports are not
    closed until step 2.
 2. Open **Machines**, find `trend-investing-1`, choose **Edit ACL tags** and add
    `tag:trend-server`. Save. What changes: the server leaves your own devices
-   and the policy's rules for the tag apply to it, so 4001 and 4002 are closed
+   and the policy's rules for the tag apply to it, so 4001 to 4004 are closed
    to your devices. Its row in the machine list no longer shows you as its
    owner; that is expected. The Mac mini is not tagged yet (the alert triage job
    is not set up), and the policy's lines for `tag:trend-mac-mini` do nothing
@@ -1984,9 +2042,10 @@ these steps so you cannot lock yourself out:
    - The dashboard address still opens in a browser.
    - The ntfy app on your iPhone still receives a test message (server manual,
      "Your own ntfy server", step 5).
-   - `nc -vz -G 5 trend-investing-1 4002` now fails. With Tailscale filtering, a
+   - `nc -vz -G 5 trend-investing-1 4002` fails. With Tailscale filtering, a
      blocked port is not refused, it simply times out, so "timed out" is the
-     right result. (Before this change it said the connection succeeded.)
+     right result. (The server's port guard gives the same result, so this
+     alone does not show that the policy works.)
 
 **If SSH stops working**, do not restore the previous policy: the default
 policy has no SSH rule for a tagged server, so it would not bring SSH back.
@@ -1994,7 +2053,7 @@ Open the admin console's Access controls page, paste the contents of
 `deploy/tailscale/rescue.hujson` and save, then try `ssh ubuntu@trend-investing-1`
 again. The rescue policy restores SSH and nothing else: it grants the same
 ports as `policy.hujson` (22, 443 and 2586 to your devices, 443 to the Mac
-mini), so 4001 and 4002 stay closed, and its SSH rules are the most permissive
+mini), so 4001 to 4004 stay closed, and its SSH rules are the most permissive
 safe ones (your devices as ubuntu or root, with no re-check on the server).
 Paste `policy.hujson` again once you have found the cause.
 
@@ -2011,12 +2070,17 @@ Paste `policy.hujson` again once you have found the cause.
   ([paper trading](paper-trading.md), "Starting the adapter"); an IRA's, after
   its engine and warm-up: `sudo systemctl start ti-adapter@trad-ira`, then the
   same-day probe ([IBKR adapter](ibkr-adapter.md), "The same-day probe").
-- **Once per Boost run:** the data job's warm-up, after the engine has
+- **Once per run of each account:** the data job's warm-up, after the engine has
   started once ([market data](market-data.md), "The one-time warm-up").
 - **The first dry-run day, in order:** [the first dry-run day runbook](../runbooks/first-dry-run-day.md).
-- **After every boot:** `sudo ti-unlock`, then approve the Gateway's phone
-  prompt ("Unlocking the secrets after a boot").
-- **Every Sunday:** approve the Gateway's phone prompt.
+- **After every boot:** `sudo ti-unlock`, then `sudo systemctl start
+  ti-gateway@trad-ira`, and approve a Gateway's phone prompt if one comes
+  ("Unlocking the secrets after a boot").
+- **Once per account:** the Flex reader's timer, `sudo systemctl enable --now
+  ti-flex@<account>.timer`, after its secrets are filled in
+  ([first dry-run day](../runbooks/first-dry-run-day.md)).
+- **Every Sunday:** approve a Gateway's phone prompt if one comes. The joint
+  Gateway logs in again at 09:00 and the Traditional IRA's at 09:20.
 - **Installing a build:** follow [Installing a build](#installing-a-build)
   for the server’s installation method. On a services-managed server, copy a
   fresh `dist/` including `BUILD` and run `sudo deploy/provision.sh services`.
@@ -2030,10 +2094,11 @@ Paste `policy.hujson` again once you have found the cause.
 ## After a reboot
 
 Run `sudo ti-unlock` and type the passphrase: until then nothing that needs
-a secret starts ("Unlocking the secrets after a boot"). It starts the
-Gateway, which sends a phone prompt: approve it. The dashboard starts by
-itself; the data job's and the reporter's timers run at their next firing
-after the unlock. **Every engine and the adapter stay stopped.**
+a secret starts ("Unlocking the secrets after a boot"). It starts the joint
+Gateway only; start the Traditional IRA's with `sudo systemctl start
+ti-gateway@trad-ira`. Approve a phone prompt if one comes. The dashboard starts
+by itself; the timers of the data jobs, the reporters and the Flex readers run
+at their next firing after the unlock. **Every engine and every adapter stay stopped.**
 A reboot is not a crash, so each engine's next start is a fresh run you
 approve ([restart](restart.md)). Schedule reboots for a Sunday, after the
 cold re-login, so one phone prompt serves both.
@@ -2069,7 +2134,8 @@ user that host's engine does not run as (on the server, `ti-operator`), in a
 group the engine's user is in, mode `0750`. The recorded switch only works while the engine
 runs; to stop the program trading outright, also stop it (`sudo systemctl stop
 ti-engine@<instance>`). Also stop the adapter
-(`sudo systemctl stop ti-adapter-boost`): an order the engine released that the
+(`sudo systemctl stop ti-adapter-boost`, or `ti-adapter@trad-ira` for the
+Traditional IRA): an order the engine released that the
 adapter has not sent is never sent by the fresh run you start next: its adapter
 stops at start naming the earlier run's input ("awaits its reply from an
 earlier engine run"), which you settle with the relay's `resolve --run-ended`
@@ -2090,9 +2156,16 @@ readers, the memory sampler, the CPU steal check, the network watchdog and the G
 `ti-unit-failed@%n.service` in `OnFailure=`. When one fails, systemd starts that unit under the failed
 unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
-notify-unit-failed <unit>`: one urgent page on Pushover, your own ntfy and, once its token and repository are filled in, the private alerts repository, naming the unit, the reason (cleaned of addresses, account numbers and
-secrets) and the manual row to read. You are paged within a minute of the
-stop, not after two sessions of silence.
+notify-unit-failed <unit>`: one urgent page on your own ntfy, on Pushover when the paging rules below allow it and, once its token and repository are filled in, in the private alerts repository, naming the unit, the reason (cleaned of addresses, account numbers and
+secrets) and the manual row to read. ntfy and the alerts repository have it
+within a minute of the stop, not after two sessions of silence.
+
+**When it rings your phone.** A session is near on weekdays 05:30–16:00 New
+York time, on a day the NYSE trades. Then Pushover takes the page at once.
+Outside those hours, with the shipped setting, Pushover is held back, and a unit
+still failed when the next session is near pages then ([alerts and
+dashboard](alerts-and-dashboard.md#paging-invariant)). While a maintenance
+window is open the failure is recorded and nothing is sent.
 
 - One page per failure, not per failed run. Every start of a unit is a new
   run with its own invocation ID (`systemctl show -p InvocationID --value
@@ -2109,7 +2182,9 @@ stop, not after two sessions of silence.
   many, as a reminder of the same failure. A failure after the unit was seen well pages
   again. The record is `unit-failures.json` in
   `/var/lib/trend-investing/reports/`.
-- The data job is the exception to reminders and to the heartbeat. Its timer
+- The data job is the exception to reminders and to the heartbeat. The same
+  holds for the Flex readers, the memory sampler, the CPU steal check, the
+  network watchdog and the port guard. The data job's timer
   runs it again at the next firing, so a failed data job is paged once by the
   hook and never reminded: a retry that fails again is the same failure, with
   no second page. If the hook could not deliver its page (a channel was down),
@@ -2162,7 +2237,7 @@ stop, not after two sessions of silence.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| The server has rebooted | The secrets are locked: every unit that needs one refuses to start; the dashboard starts; every engine and the adapter stay stopped | `sudo ti-unlock`; approve the Gateway's phone prompt; start each engine as a fresh run you approve, then the adapter ([restart](restart.md)) |
+| The server has rebooted | The secrets are locked: every unit that needs one refuses to start; the dashboard starts; every engine and the adapter stay stopped | `sudo ti-unlock`; approve a phone prompt if one comes; start the Traditional IRA's Gateway (`sudo systemctl start ti-gateway@trad-ira`); start each engine as a fresh run you approve, run its warm-up, then start its adapter ([restart](restart.md)) |
 | `sudo systemctl start <unit>` says "Assertion failed on job for <unit>", or its journal says "Starting requested but asserts failed"; or Healthchecks pages that the reporter's check is down soon after a boot | The secrets have not been unlocked since the boot. systemd refuses to start the Gateway, the engines, the adapter, the data job, the reporter, the Flex reader and the failed-unit page; the timers keep firing and are refused each time; nothing reaches IBKR | `sudo ti-unlock` ("Unlocking the secrets after a boot"); then start what you start by hand. If only a unit's view is missing (`/run/trend-investing/secrets/units/`) while the rest is unlocked, `sudo ti-secrets migrate` makes the views again without the passphrase |
 | `ti-unlock` (or `ti-secrets`) says "the passphrase is wrong, or ... is damaged; nothing changed" | Nothing is unlocked or changed | Type it again from your password manager. If the right one is refused, the file is damaged: restore it from a snapshot taken after the move to encrypted files |
 | `ti-unlock` (or `ti-secrets`) says "swap is on (...)" or "cannot read /proc/swaps" | Nothing is read, decrypted or changed | Turn swap off and keep it off ("Swap must stay off", in "Unlocking the secrets after a boot"), then run it again |
@@ -2170,13 +2245,13 @@ stop, not after two sessions of silence.
 | The passphrase is lost | The encrypted files can never be read; there is no recovery | Fill every secret in again: remove the `.gpg` files (`sudo rm /etc/trend-investing/*.gpg /etc/trend-investing/accounts/*.gpg`), run `sudo deploy/provision.sh services`, which asks for a new passphrase, then select the joint login again with `sudo ti-gateway-login joint`, and enter each secret with `sudo ti-secrets edit` |
 | `provision.sh services` stops with "verification failed, nothing replaced and no plain text removed", or with "both exist and differ" | The plain-text file is kept and no encrypted copy replaces anything | For the first, run it again; if it keeps failing, see `journalctl` and the disk space. For the second, keep the right one as the message says, then run it again |
 | The Sunday phone prompt is missed | IBC exits, the unit starts it again after 30 seconds, and a new prompt arrives each time; nothing reaches IBKR meanwhile | Approve the next prompt (`docs/runbooks/gateway-login.md`) |
-| `ti-gateway` failed and stays down (the page `<host>: ti-gateway.service failed`); `journalctl -u ti-gateway` names the login file, or says "login retries stopped" | Exit 64, 65 or 78: the login file is empty, or holds an unknown key or value (for example a trading mode other than `paper` or `live`). Exit 77: the program stopped the retries (3 login attempts within 24 hours without an accepted login, or a counter it could not trust, or IBC output it could not watch), so IBKR cannot lock the login. IBKR's nightly session reset around 00:10 ET (longer on Friday nights) can also refuse a password that just worked. From 23:40 to 01:00 ET the unit waits it out internally: the journal says "gateway-start: reset wait: login refused at HH:MM ET inside IBKR's nightly reset hour; waiting Nm until HH:MM ET (consumed reset allowances M of 4 in 24h)". There are at most 4 uncounted reset refusals in any rolling 24 hours, then the three counted refusals (at most seven in any rolling 24 hours without an accepted login). Restarting resumes the remaining wait; journal failures cannot skip it. At the fifth reset refusal or 01:00 ET, whichever comes first, counted retries resume; if the bound is then reached, exit 77 stops the unit and the next reporter firing pages the failed unit (the separate logged-out page can arrive earlier, as explained above). The unit does not restart on any of these exits, because none fixes itself. Its `OnFailure=` hook pages it at once, as for any failed unit, and the reporter holds back the outside heartbeat while it stays down | For the login file: check `sudo ti-gateway-login`, then fill in or correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), then `sudo systemctl start ti-gateway` (`docs/runbooks/gateway-login.md`). After a nightly reset, recover by hand after 01:00 ET: `sudo systemctl start ti-gateway.service`, wait for "Login has completed" in the journal, then `sudo systemctl start ti-adapter-boost.service`. If the journal says "login retries stopped", check the selected login and clear the counter as below before starting. For "login retries stopped": check the selected login on IBKR's website, delete `/var/lib/ti-gateway/login-failures`, then `sudo systemctl start ti-gateway` ("The Gateway is logged out", above) |
+| `ti-gateway` failed and stays down (the page `<host>: ti-gateway.service failed`); `journalctl -u ti-gateway` names the login file, or says "login retries stopped" | Exit 78: the login file has no username or password. Exit 64: it holds an unknown key or value (for example a trading mode other than `paper` or `live`). Exit 65: IBC's own settings template lacks a key the program sets. A login file that is missing, empty or for the wrong trading mode stops the start earlier, also with 64; systemd tries that three times in ten minutes, then gives up. Exit 77: the program stopped the retries (3 login attempts within 24 hours without an accepted login, or a counter it could not trust, or IBC output it could not watch), so IBKR cannot lock the login. IBKR's nightly session reset around 00:10 ET (longer on Friday nights) can also refuse a password that just worked. From 23:40 to 01:00 ET the unit waits it out internally: the journal says "gateway-start: reset wait: login refused at HH:MM ET inside IBKR's nightly reset hour; waiting Nm until HH:MM ET (consumed reset allowances M of 4 in 24h)". There are at most 4 uncounted reset refusals in any rolling 24 hours, then the three counted refusals (at most seven in any rolling 24 hours without an accepted login). Restarting resumes the remaining wait; journal failures cannot skip it. At the fifth reset refusal or 01:00 ET, whichever comes first, counted retries resume; if the bound is then reached, exit 77 stops the unit and the next reporter firing pages the failed unit (the separate logged-out page can arrive earlier, as explained above). The unit does not restart on exit 64, 65, 77 or 78 from its start program, because none fixes itself. Its `OnFailure=` hook pages it at once, as for any failed unit, and the reporter holds back the outside heartbeat while it stays down | For the login file: check `sudo ti-gateway-login`, then fill in or correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), then `sudo systemctl reset-failed ti-gateway` and `sudo systemctl start ti-gateway` (`docs/runbooks/gateway-login.md`). For exit 65, the installed IBC does not match the program: run `sudo deploy/provision.sh gateway` and tell the developer if it stays. After a nightly reset, recover by hand after 01:00 ET: `sudo systemctl start ti-gateway.service`, wait for "Login has completed" in the journal, then `sudo systemctl start ti-adapter-boost.service`. If the journal says "login retries stopped", check the selected login and clear the counter as below before starting. For "login retries stopped": check the selected login on IBKR's website, delete `/var/lib/ti-gateway/login-failures`, then `sudo systemctl start ti-gateway` ("The Gateway is logged out", above) |
 | `<host>: IB Gateway is logged out` (or `journalctl -u ti-gateway` says "Unrecognized Username or Password" or "login retries stopped") | IBKR refused the login, typically after the nightly restart, and IBC left the dialog open. During the nightly reset window (23:40 to 01:00 ET), there are at most 4 uncounted reset refusals in any rolling 24 hours, of up to 15 minutes each, capped at 01:00 ET; restarts resume a persisted wait. After those, or outside the window, the start program stops IBC and systemd starts it again, at most 3 login attempts of any kind within 24 hours (two retries; IBKR locks at 10); then the unit stops with exit 77 and stays down. Class: operational. After the ten-minute detection grace outside restart windows, paging follows the escalation and shared schedule rules above. A current, uninterrupted reset-wait line from this night before 01:00 ET produces a quiet notice instead. Adapter 1100/2110 without restoration for at least three continuous hours uses this same incident, with the IBKR-unreachable title below when IBC shows a completed login and no later logout | Check the selected login on IBKR's website, log out of any other session with the paper username, delete `/var/lib/ti-gateway/login-failures` and run `sudo systemctl restart ti-gateway` (server, "The Gateway is logged out") |
 | `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational. IBC's newest login event is a completed login; adapter 1100/2110 evidence meets the same three-hour rule. The host Gateway incident key, detection grace, routing, reminders and resolution are unchanged | Inside a scheduled IBKR window, wait: the Gateway healer restarts the Gateway when the window ends if the adapter exits with the restart remedy, subject to its gates and restart limit. Outside a window, check IBKR's system status, then restart the Gateway (`sudo systemctl restart ti-gateway`). Check `journalctl -u ti-gateway`, the adapter journal and `journalctl -u 'ti-gateway-heal@*'`; follow the `gateway-heal:` row in “Gateway healer” above if recovery is refused or fails; approve a phone prompt if one comes |
 | `<host>: IB Gateway reset wait` | Class: operational. Among matching start/reset-state evidence, the newest state records a refused-login reset wait on this night between 23:40 and the first 01:00 ET, strictly newer than the newest completed-login timestamp. An interrupted wait does not count; unrelated gateway-start diagnostics do not change the state. ntfy and the alerts repository receive one scheduled IBKR interruption notice; Pushover receives none during the wait | Let the bounded reset wait finish. At 01:00 ET ordinary logout detection and paging resume |
 | The IBKR password is wrong | Outside the nightly reset window (23:40 to 01:00 ET), the refused login is retried at most twice (3 attempts in all; any start counts, so after a good login fewer), then the unit stops, so IBKR cannot lock the login; you are paged | Check `sudo ti-gateway-login` and correct the selected file (for `joint`, `sudo ti-secrets edit ibkr-login-joint.env`), delete `/var/lib/ti-gateway/login-failures`, start it again (`docs/runbooks/gateway-login.md`) |
-| The journal of `ti-data` or `ti-reporter@boost` says "waiting for the account's first run" (the unit is not failed) | No engine run has been started, so there is nothing to record or report. The data job writes nothing; the reporter sends no alert and, if nothing else is wrong, pings the heartbeat. Nothing is paged ("The reporter before the first run", below) | Start the Boost engine once (`docs/runbooks/durable-log.md`, "Restarting an engine") |
-| A unit failed because its program is missing from `/opt/trend-investing/bin/` (`provision.sh services` printed "no .../dist/...: ... is not installed") | Nothing of that program runs | Build it on the Mac (`deploy/build-engine.sh`, `deploy/build-data.sh`), copy `dist/` beside `deploy/`, run `sudo deploy/provision.sh services` again |
+| The journal of `ti-data` or `ti-reporter@boost` says "waiting for the account's first run" (the unit is not failed) | No engine run has been started, so there is nothing to record or report. The data job writes nothing; the reporter sends no alert and, if nothing else is wrong, pings the heartbeat. Nothing is paged ("The reporter before the first run", above) | Start the Boost engine once (`docs/runbooks/durable-log.md`, "Restarting an engine") |
+| A unit failed because its program is missing from `/opt/trend-investing/bin/` (`provision.sh services` printed "no .../dist/...: ... is not installed") | Nothing of that program runs | Build it on the Mac (`deploy/build-engine.sh`, `deploy/build-data.sh`), copy `dist/` beside `deploy/`, run `sudo deploy/provision.sh services` again. Where `ti-release` manages the programs, install a release instead; only `ti-data` still comes from `dist/` |
 | `ti-engine@<instance>`, `ti-adapter-boost` or `ti-adapter@<instance>` was skipped, not failed (`systemctl status` says its start condition was not met) | It did not start: the engine has no binary, `.env` or `.config` for that account; the adapter's `ibapi`, code or configuration is not installed | Install what is missing (`provision.sh twsapi`, `provision.sh adapter`, `provision.sh services`) before starting it |
 | CPU steal stays high (you are paged: "ti-cpu-steal.service failed") | Steal was above 30% for 15 minutes, or the counters could not be read, or the saved readings were corrupt; `journalctl -u ti-cpu-steal` says which. When steal is high, everything on the server runs slowly, and the network service can give up | If the saved readings were corrupt, do nothing: the check recovers by itself. Otherwise look at the CPU credits (burst capacity) in the Lightsail console. Find what is busy with `top`, and stop it if it is not a trading unit. If the credits run out again, the server needs a bigger plan ("Moving the server to a bigger plan"). The page ends after 15 minutes at or below 30% |
 | The network failed and was restarted (you are paged: "ti-network-watchdog.service failed") | The primary interface had failed or lost its address, and the watchdog restarted networking; `journalctl -u ti-network-watchdog` says for how long. If its last line says "still failed", the restart did not help. If it says "no reading has worked", nothing had failed that it could see: it cannot read the network, and is not watching it | Check that the Gateways and adapters reconnected (the dashboard), and look for high CPU steal at the same time (the row above). If it is "still failed", read `networkctl status` and `journalctl -u systemd-networkd`; a reboot is your decision ("After a reboot"). If it is "no reading has worked", the same line names the command that did not answer, or why its answer was no use |
@@ -2194,7 +2269,7 @@ stop, not after two sessions of silence.
 | `provision.sh firewall` printed "SKIPPED firewall: Tailscale is not signed in yet" | The firewall is not changed, so the public door is still open | `sudo tailscale up --ssh`, then `sudo deploy/provision.sh firewall` again |
 | The disk fills | An engine that cannot write its log stops deciding and releases nothing more (ADR 0027); the data job writes nothing; the reporter cannot save its state | Free space, then resume or start as `docs/runbooks/durable-log.md` says |
 | The server's clock drifts behind IBKR's | The engine counts the account reading as stale and blocks every sell (`stale-broker-snapshot`); the sale back to 98% is withheld and you are alerted to that. The reporter's own clock check pages you first, within 10 minutes of the drift ("The server's clock failed its check") | Run the clock check ("The clock", above); fix the time syncing (or, on the Mac mini, the Mac's automatic date and time), then wait for the next close |
-| `provision.sh services` is run again after paper edits | The repository's dry-run `.env` files come back, so `TI_MODE` says `dry-run` and the paper engine refuses to start. Every `.config` already on the server is kept (the shipped one is put beside it as `.config.example`), and so is the adapter's `boost.json` | Set `TI_MODE` again |
+| `provision.sh services` is run again after paper edits | Your edits stay: every engine `.env` (with its `TI_MODE`) and `.config` already on the server is kept, with the shipped one beside it as `.env.example` or `.config.example`, and so is each adapter's `.json` | Compare each `.example` with yours and copy by hand any line it adds |
 | A disk is lost | Only Lightsail's automatic snapshot can restore it: daily, so up to a day old ("Backups") | `docs/runbooks/durable-log.md`, "A log that cannot be read" |
 
 ## What is pinned
@@ -2226,7 +2301,7 @@ The one exception is the container rehearsal (`deploy/rehearse.sh`): IBKR replac
   (it runs twice and the second pass changes nothing; secrets are root-only;
   every unit passes `systemd-analyze verify`; the engines' client IDs are
   distinct). What was and was not rehearsed is listed in
-  `docs/runbooks/lightsail-deployment.md`; no real server has run yet.
+  `docs/runbooks/lightsail-deployment.md`.
 - `TestTheServiceFileStartsTheEngineWithExplicitSettings` (`cmd/engine`)
   pins the engine unit's settings; `TestTheServiceFileRunsTheReporterOnTheEnginesLog`,
   `TestTheTimerMakesTheRepeatAndAcknowledgementBoundsTrue`,
