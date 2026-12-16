@@ -274,10 +274,10 @@ func TestBuysAreCostedAtTheBandEdgePlusFees(t *testing.T) {
 	d := momentumDecision(event.TargetWeight{InstrumentID: "AAA", Weight: 0.98})
 	plan := planIRA(t, iraInput(d, 1000, map[string]float64{"AAA": 98}))
 	sameLegs(t, "buy", plan.Buys, leg{"AAA", event.OrderSideBuy, 10})
-	if got := orderplan.BuyCost(plan.Buys[0], 0); got != 1029 {
+	if got := orderplan.BuyReservation(plan.Buys[0], 0); got != 1029 {
 		t.Errorf("worst-case cost = %v, want 1029", got)
 	}
-	if got := orderplan.BuyCost(plan.Buys[0], 1); got != 1030 {
+	if got := orderplan.BuyReservation(plan.Buys[0], 1); got != 1030 {
 		t.Errorf("worst-case cost with fees = %v, want 1030", got)
 	}
 	// With $1,000 of cash the $1,029 does not fit: scaled by 1000/1029 to
