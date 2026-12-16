@@ -2270,10 +2270,10 @@ class AdapterLoop:
                 and (unexplained != 0 or cumulative.cashless)):
             reasons.append("an account snapshot newer than the last cash verified states no cash, so the engine never "
                            "compared the cash of {}, and IBKR's total cash {}: it is never "
-                           "adopted as the first cash of the book. If account_snapshot_version was changed during this "
-                           "run, put the configured account_snapshot_version back; otherwise approve a fresh run with "
-                           "the holdings and cash checked in IBKR (operator approve -positions ... -cash ... -currency USD; "
-                           "docs/manual/reconciliation.md)".format(
+                           "adopted as the first cash of the book. Check the cash in IBKR first. If "
+                           "account_snapshot_version was changed during this run, put it back; otherwise approve a "
+                           "fresh run with the holdings and cash checked (operator approve -positions ... -cash ... "
+                           "-currency USD; docs/manual/reconciliation.md)".format(
                                daily.source, "has no starting book or explained reconciliation behind it"
                                if cumulative.cashless else "differs by {} from {} and every fill, transfer and cost "
                                "recorded since".format(unexplained, cumulative.source)))

@@ -518,9 +518,8 @@ class PostCloseTests(unittest.TestCase):
         self.withheld(lambda: self.fresh_run(refused), "states no cash", "10.00", "-cash")
 
     def test_a_version_changed_during_a_run_is_told_to_be_put_back(self):
-        # The run holds its own version 3 book, so nothing is withheld here:
-        # the engine refuses the version 4 snapshot, and the reason names
-        # both remedies.
+        # The run holds its own version 3 book, so nothing is withheld here;
+        # the reason names both remedies, after the check at IBKR.
         self.restart_engine(run_approval(ACCOUNT, starting_book=({"SPY": 147}, 99990.0)))
         envelopes = session_envelopes([THURSDAY, FRIDAY])
         for day, server_time, lines, act in ((THURSDAY, EVENING - 86400, envelopes[:2], lambda: None),
@@ -534,7 +533,8 @@ class PostCloseTests(unittest.TestCase):
                 loop.step()
             loop.close()
         self.assertEqual([e["schema_version"] for e in self.sent(ACCOUNT_SNAPSHOT)], [3, 4])
-        self.assert_stamped_at_read_time("states no cash", "10.00", "put the configured account_snapshot_version back",
+        self.assert_stamped_at_read_time("states no cash", "10.00", "Check the cash in IBKR first",
+                                         "If account_snapshot_version was changed during this run, put it back",
                                          "approve a fresh run", "-cash")
 
     def test_a_first_cash_book_is_sent_when_the_chain_verifies_its_cash_to_the_cent(self):
@@ -550,7 +550,7 @@ class PostCloseTests(unittest.TestCase):
         with mock.patch("loop.previous_close", return_value=(daily, daily._replace(positions={}))):
             self.with_cash()
             self.withheld(self.deliver, "states no cash", "no starting book or explained reconciliation",
-                          "put the configured account_snapshot_version back", "approve a fresh run", "-cash")
+                          "Check the cash in IBKR first", "put it back", "approve a fresh run", "-cash")
 
     def test_a_first_runs_first_batch_is_compared_with_the_owners_starting_book(self):
         self.restart_engine(run_approval(ACCOUNT, starting_book=({"SPY": 100}, 100000.0)))
