@@ -570,7 +570,7 @@ first, whether the run ended normal or in an incident:
 ```
 CHECK IBKR FIRST: the engine refused report(s) from IBKR that may be about a sale, so it may have filled or may still be working, and the fresh run knows nothing of what they say:
   sale <client order ID> (20 SPY): execution.fill <input ID>, refused: <why>
-before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the client order ID above; where a line gives none, check every order and trade), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash; if it sold anything, approve again, to a new -out file, with the book after it: -positions, -cash and -currency
+before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the client order ID above; where a line gives none, or IBKR shows no order with it, check every order and trade), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash; if it sold anything, approve again, to a new -out file, with the book after it: -positions, -cash and -currency
 ```
 
 Do that before you start the engine. If you stated the book already, the

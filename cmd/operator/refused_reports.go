@@ -14,7 +14,7 @@ import (
 
 // writeRefusedSaleReports writes, before what the approval states, each
 // report from IBKR in the ended log that its engine refused and that names a
-// sale the log released, or whose order the log does not name, with what was
+// sale the log released, or whose order the log did not release, with what was
 // refused, and tells the person to check IBKR first
 // (docs/manual/operator.md, "A refused report on a sale"). It writes nothing
 // when there is none.
@@ -70,7 +70,7 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 		what := "an order the report does not name, which may be a sale"
 		if named.ClientOrderID != "" {
 			// Quoted: it is the report's own text, not an ID the engine released.
-			what = fmt.Sprintf("order %q, which the log does not name and which may be a sale", named.ClientOrderID)
+			what = fmt.Sprintf("order %q, which the log did not release and which may be a sale", named.ClientOrderID)
 		}
 		var late lateStatus
 		counted := ""
@@ -112,7 +112,7 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 		return
 	}
 	fmt.Fprintf(b, "%sthe engine refused report(s) from IBKR that may be about a sale, so it may have filled or may still be working, and the fresh run knows nothing of what they say:\n%s", first, strings.Join(lines, ""))
-	b.WriteString("before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the client order ID above; where a line gives none, check every order and trade), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash; ")
+	b.WriteString("before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the client order ID above; where a line gives none, or IBKR shows no order with it, check every order and trade), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash; ")
 	if bookStated {
 		b.WriteString("the book you stated must be the one after that")
 	} else {
