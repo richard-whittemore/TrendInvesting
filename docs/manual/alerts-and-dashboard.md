@@ -716,7 +716,7 @@ The delivery rules:
   (`host-clock.json` for the clock, `unit-failures.json` for failed units),
   `host-gateway.json` or `host-gateway-<instance>.json` for the Gateway, and
   the marker `<account>.ran`, which says the account has run. An empty
-  `.lock` file sits beside each record that reporters share.
+  `.lock` file sits beside each of these records except the marker.
 - Secrets (the ntfy topic, the Pushover token and user key, the GitHub token) never appear in output or errors.
 
 Pushover details: you buy the Pushover app once, create an application named
