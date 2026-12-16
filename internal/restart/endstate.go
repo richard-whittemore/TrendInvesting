@@ -144,6 +144,11 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 		if entry.Kind != journal.KindInput || env.Type != event.KillSwitchEventType {
 			continue
 		}
+		// The operator's inbox delivers only a version its build reads
+		// (docs/manual/operator.md), so another is a later build's record.
+		if err := checkVersion(env, []uint32{event.KillSwitchSchemaVersion}, logName); err != nil {
+			return EndState{}, err
+		}
 		var p event.KillSwitchPayload
 		if err := json.Unmarshal(env.Payload, &p); err != nil {
 			return EndState{}, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
@@ -186,6 +191,9 @@ func latestSnapshotMissingCash(entries []journal.Entry, logName string) (bool, e
 	reading, ok := byID[paired]
 	if !ok {
 		return true, nil
+	}
+	if err := checkVersion(reading, event.ReconciliationVersions(), logName); err != nil {
+		return false, err
 	}
 	var p event.ReconciliationPayload
 	if err := json.Unmarshal(reading.Payload, &p); err != nil {
@@ -564,7 +572,8 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 // as a pending cash read (a risk.reconciliation.result classified
 // pending-cash-read) with no later result deciding it: one for the same
 // reconciliation input, explained or unexplained (risklimit's settlement).
-// A result that cannot be decoded refuses, naming it in logName.
+// A result that cannot be read at its schema version refuses, naming it in
+// logName (readDecision).
 func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRead, error) {
 	var pending []PendingCashRead
 	for _, entry := range entries {
@@ -572,9 +581,9 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		if entry.Kind != journal.KindDecision || env.Type != event.ReconciliationResultEventType {
 			continue
 		}
-		var p event.ReconciliationResultPayload
-		if err := json.Unmarshal(env.Payload, &p); err != nil {
-			return nil, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+		p, err := readDecision[event.ReconciliationResultPayload](env, event.ReconciliationResultVersions(), logName)
+		if err != nil {
+			return nil, err
 		}
 		if p.Classification != event.ReconciliationPendingCashRead {
 			pending = slices.DeleteFunc(pending, func(pc PendingCashRead) bool { return pc.InputID == p.InputID })

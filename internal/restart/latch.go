@@ -12,8 +12,9 @@ import (
 // approved log ends with: its last strategy.targets.decided's latched_after,
 // or, when that run decided nothing, the latch its own approval stated (ADR
 // 0026, point 5: the latch is restored, never recomputed). A log with
-// neither leaves the approval's latch as the fresh run's start. The approved
-// log's approval is read at the schema version it was recorded at (ADR 0015).
+// neither leaves the approval's latch as the fresh run's start. Both records
+// are read at the schema version they were recorded at (ADR 0015), and one
+// that cannot be read refuses, never reading as unlatched.
 // logName names the approved log in a refusal.
 func CheckApprovedLatch(entries []journal.Entry, approval event.OperatorRunApprovedPayload, logName string) error {
 	if approval.Boost.Latched == nil {
@@ -40,11 +41,8 @@ func latchAtEnd(entries []journal.Entry, logName string) (latched bool, from eve
 		env := entries[i].Envelope
 		switch env.Type {
 		case event.TargetsDecidedEventType:
-			var decided event.TargetsDecidedPayload
-			if err := json.Unmarshal(env.Payload, &decided); err != nil {
-				return false, env, false, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
-			}
-			return decided.Boost.LatchedAfter, env, true, nil
+			latched, err := decidedLatch(env, logName)
+			return latched, env, err == nil, err
 		case event.OperatorRunApprovedEventType:
 			previous, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
 			if err != nil {
@@ -58,4 +56,26 @@ func latchAtEnd(entries []journal.Entry, logName string) (latched bool, from eve
 		}
 	}
 	return false, event.Envelope{}, false, nil
+}
+
+// decidedLatch returns the latched_after of a strategy.targets.decided,
+// read as readDecision reads a decision (ADR 0015). Every version states it,
+// so a record that leaves it out or null refuses: the latch is restored,
+// never assumed (ADR 0026, point 5).
+func decidedLatch(env event.Envelope, logName string) (bool, error) {
+	if _, err := readDecision[event.TargetsDecidedPayload](env, event.TargetsDecidedVersions(), logName); err != nil {
+		return false, err
+	}
+	var stated struct {
+		Boost struct {
+			LatchedAfter *bool `json:"latched_after"`
+		} `json:"boost"`
+	}
+	if err := json.Unmarshal(env.Payload, &stated); err != nil {
+		return false, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+	}
+	if stated.Boost.LatchedAfter == nil {
+		return false, fmt.Errorf("engine: %s in %s states no boost latched_after; the latch in force is restored, never assumed (ADR 0026, point 5)", env.ID, logName)
+	}
+	return *stated.Boost.LatchedAfter, nil
 }

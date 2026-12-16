@@ -2,6 +2,7 @@ package restart_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -663,6 +664,46 @@ func TestAnIncidentDegradedOnAnOrderIsCarriedInForceWithItsOrderScope(t *testing
 		narrowed.IncidentInForce = &in
 		if err := restart.CheckIncidentInForce(wide, narrowed, "run-1.log"); err == nil || !strings.Contains(err.Error(), "tw-1") {
 			t.Errorf("%s narrowed: CheckIncidentInForce = %v, want a refusal naming the order tw-1", name, err)
+		}
+	}
+}
+
+// TestAKillSwitchAtAnUnknownVersionRefusesTheReading: a kill switch this
+// build cannot read may have engaged or released it, so it is never read as
+// this build's version would be (ADR 0015; ADR 0026, point 3). Whatever
+// account it seems to name: that too is read only at a known version.
+func TestAKillSwitchAtAnUnknownVersionRefusesTheReading(t *testing.T) {
+	for _, version := range []uint32{0, event.KillSwitchSchemaVersion + 1} {
+		for _, entry := range []journal.Entry{killSwitchEntry(t, "k2", false), otherKillSwitchEntry(t, "k2", "ira", false)} {
+			entry.Envelope.SchemaVersion = version
+			want := fmt.Sprintf("k2 in run-1.log is at schema version %d", version)
+			if _, err := restart.ReadEndState([]journal.Entry{killSwitchEntry(t, "k1", true), entry}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("version %d: ReadEndState = %v, want a refusal saying %q", version, err, want)
+			}
+		}
+	}
+}
+
+// TestACashReadingAtAnUnknownVersionRefusesTheReading: the latest
+// snapshot's paired reconciliation is cash evidence only at a schema version
+// this build reads (ADR 0015; ADR 0019), and both it reads are accepted.
+func TestACashReadingAtAnUnknownVersionRefusesTheReading(t *testing.T) {
+	read := func(version uint32) error {
+		_, err := restart.ReadEndState([]journal.Entry{
+			recorded(t, journal.KindInput, "a:account.snapshot", event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, map[string]string{"account_id": "joint"}),
+			recorded(t, journal.KindInput, "a:account.reconciliation", event.ReconciliationEventType, version, event.ReconciliationPayload{Unreadable: []string{}}),
+		}, "joint", "run-1.log")
+		return err
+	}
+	for _, version := range event.ReconciliationVersions() {
+		if err := read(version); err != nil {
+			t.Errorf("version %d: %v", version, err)
+		}
+	}
+	for _, version := range []uint32{0, event.ReconciliationFractionalVersion + 1} {
+		want := fmt.Sprintf("a:account.reconciliation in run-1.log is at schema version %d", version)
+		if err := read(version); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("version %d: ReadEndState = %v, want a refusal saying %q", version, err, want)
 		}
 	}
 }
