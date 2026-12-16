@@ -359,6 +359,9 @@ instances() { if test -e "$reports/hook-instances"; then wc -l <"$reports/hook-i
 # last_page) and the check of a silent run's page.
 # shellcheck source=deploy/rehearsal/pages.sh
 . /deploy/rehearsal/pages.sh
+# The wait for the host's uptime to pass the network watchdog's boot grace.
+# shellcheck source=deploy/rehearsal/boot-grace.sh
+. /deploy/rehearsal/boot-grace.sh
 # wait_hook n: the hook has started n times and is no longer running.
 wait_hook() {
   for _ in $(seq 150); do
@@ -519,9 +522,10 @@ test "$(tail -n 1 "$reports/hook-instances")" = "ti-data@${ira}.service $ira_run
   fail "the IRA data job's hook was given '$(tail -n 1 "$reports/hook-instances")', want 'ti-data@${ira}.service $ira_run'"
 test "$(systemctl show -p Result --value "$ira_data_hook")" = success || fail "$ira_data_hook did not succeed"
 test "$(pushover_pages)" = "$((data_pushover + 1))" || fail "the failed IRA data job did not page Pushover once"
-decoded_bodies | grep -q "ti-data@${ira}.service failed" || fail "the page does not name ti-data@${ira}.service"
-decoded_bodies | grep -q 'marker-I' || fail "the page's reason is not the failed IRA data job's own line"
-decoded_bodies | grep -q 'The data job fails' || fail "the IRA data job's page does not give the data job's manual row"
+check_ira_data_page "$ira" "$(last_page)"
+# Pushover's page carries the title, which names this account's unit, so an
+# earlier account's page cannot satisfy it.
+decoded_bodies | grep -q "ti-data@${ira}.service failed" || fail "no Pushover title names ti-data@${ira}.service"
 systemctl reset-failed ti-data@${ira}.service
 rm -f "$reports/unit-failures.json"
 systemctl daemon-reload
