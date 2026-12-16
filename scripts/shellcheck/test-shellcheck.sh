@@ -107,6 +107,10 @@ job=$(awk '/^  [a-z0-9-]+:$/ { in_job = ($0 == "  go-amd64:") } in_job' "$ci")
 printf '%s\n' "$job" | grep -q 'make check-main' || fail "the go-amd64 job no longer runs make check-main"
 printf '%s\n' "$job" | grep -q 'sha256sum -c' || fail "the go-amd64 job does not verify a checksum before make check-main"
 printf '%s\n' "$job" | grep -q 'SHELLCHECK_SHA256' || fail "the go-amd64 job does not install the pinned shellcheck"
+install_line=$(printf '%s\n' "$job" | grep -n 'sha256sum -c' | head -n 1 | cut -d: -f1)
+check_line=$(printf '%s\n' "$job" | grep -n '^ *run: .*make check-main' | head -n 1 | cut -d: -f1)
+[ -n "$install_line" ] && [ -n "$check_line" ] && [ "$install_line" -lt "$check_line" ] \
+  || fail "the go-amd64 job installs the verified shellcheck after the step that runs make check-main, or not at all"
 
 # A push to a pull request cancels the unfinished jobs of the head it replaced.
 # No other event cancels a job: a reopened pull request's jobs are for the same

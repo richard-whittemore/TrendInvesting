@@ -218,6 +218,7 @@ func TestTheSumsCheckRefusesALogNotAsRecorded(t *testing.T) {
 		{"a name listed twice", line("a.log", other) + good, map[string][]byte{"a.log": whole, "b.log": other}, "a.log twice"},
 		{"a line not a sum", "not a sum line\n" + good, map[string][]byte{"a.log": whole, "b.log": other}, "line 1"},
 		{"no sums", "", map[string][]byte{"a.log": whole}, "a.log is not pinned"},
+		{"a leftover temporary file", good, map[string][]byte{"a.log": whole, "b.log": other, ".adding-123": whole}, ".adding-123 is a leftover"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -243,7 +244,9 @@ func TestTheSumsCheckRefusesALogNotAsRecorded(t *testing.T) {
 // once, with the SHA-256 recorded when it was added, and every listed log
 // is in dir. It reports every mismatch, so a log cut short, torn, edited,
 // unlisted or missing, or a name listed twice, fails (AGENTS.md rule 6: a
-// committed log is evidence and is never rewritten).
+// committed log is evidence and is never rewritten). A ".adding-*"
+// temporary file that a stopped run left behind also fails, since the "*.log"
+// listing never shows it.
 func committedLogsMatchSums(sums, dir string) error {
 	var problems []string
 	pinned := map[string]string{}
@@ -282,6 +285,13 @@ func committedLogsMatchSums(sums, dir string) error {
 	}
 	for name := range pinned {
 		problems = append(problems, fmt.Sprintf("%s pins %s, which is not committed", shadowLogsSums, name))
+	}
+	leftovers, err := filepath.Glob(filepath.Join(dir, ".adding-*"))
+	if err != nil {
+		return err
+	}
+	for _, path := range leftovers {
+		problems = append(problems, fmt.Sprintf("%s is a leftover of a stopped -add-shadow-logs run: delete it", filepath.Base(path)))
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
