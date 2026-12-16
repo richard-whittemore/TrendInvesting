@@ -381,6 +381,71 @@ func TestAReopenedRunRemindsItsKeptIssueOfTheNewEpisode(t *testing.T) {
 	}
 }
 
+// The issues channel is back in the very firing in which another channel first
+// takes the new episode's page: that page's time is not the issue's, so the
+// issue is told of the new episode then, once, and next an hour later.
+func TestAKeptIssueIsRemindedInTheFiringInWhichAnotherChannelTakesThePage(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	b := newAsideBench(t)
+	at := func(minutes int) time.Time { return t0.Add(time.Hour + time.Duration(minutes)*time.Minute) }
+	u := &unitState{path: filepath.Join(t.TempDir(), "unit-failures.json"), seen: map[string]bool{}, sent: map[string]time.Time{}, repeats: map[string]int{}, baselines: map[string]time.Time{}}
+	pager := &policyRecorder{channel: "pushover"}
+	// fails is one firing that finds firstRun failed: the issues channel set
+	// aside or not, and Pushover refusing (held back) or not.
+	fails := func(aside, held bool, minutes int) {
+		t.Helper()
+		senders, setAside, err := buildSenders("ntfy,github-issues", env(b.settings(aside)), &http.Client{Transport: b}, &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			senders = append(senders, pager)
+		}
+		if err := failedRun(u, unit, firstRun, newStandInSystemd(t).journalctl(), nil, senders, setAside, at(minutes), time.Time{}, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := report.UnitFailedKey(unit, firstRun)
+	fails(false, false, 0)
+	senders, setAside, err := buildSenders("ntfy,github-issues", env(b.settings(true)), &http.Client{Transport: b}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resolveKey(u, key, append(senders, pager), setAside, at(5)); err != nil {
+		t.Fatal(err)
+	}
+	fails(true, true, 180)
+	if len(pager.alerts) != 1 {
+		t.Fatalf("pushover took %d alerts before the new page, want the first episode's one", len(pager.alerts))
+	}
+	for _, step := range []struct{ minutes, reminders, paged int }{{185, 1, 2}, {190, 1, 2}, {244, 1, 2}, {245, 2, 3}} {
+		fails(false, false, step.minutes)
+		comments := b.issues(unit + " failed")[0].comments
+		if got := count(comments, "still failing since "); got != step.reminders {
+			t.Errorf("minute %d: %d reminders on the kept issue, want %d", step.minutes, got, step.reminders)
+		}
+		if len(pager.alerts) != step.paged {
+			t.Errorf("minute %d: pushover took %d alerts, want %d", step.minutes, len(pager.alerts), step.paged)
+		}
+	}
+	b.want(t, "while the unit is failed", unit+" failed", true)
+}
+
+// With neither an observation nor any channel's delivery time on record, a
+// reminder says the unit is failing since this firing, never since year 1.
+func TestAReminderWithNoStartOnRecordIsDatedFromItsFiring(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	key := report.UnitFailedKey(unit, firstRun)
+	pager := &policyRecorder{channel: "pushover"}
+	u := &unitState{path: filepath.Join(t.TempDir(), "unit-failures.json"), seen: map[string]bool{channelKey("pushover", key): true}, sent: map[string]time.Time{}, repeats: map[string]int{}, baselines: map[string]time.Time{}}
+	if err := remindRun(u, unit, firstRun, "", []sender{pager}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if len(pager.alerts) != 1 || !strings.Contains(pager.alerts[0].Body, "still failing since "+t0.UTC().Format(time.RFC3339)) {
+		t.Errorf("reminders = %+v, want one dated from the firing", pager.alerts)
+	}
+}
+
 func TestTheSummaryNoticeClearedWhileIssuesAreSetAsideClosesItsIssueWhenTheyWork(t *testing.T) {
 	const notice = "the daily summary has no channel"
 	b, dir := newAsideBench(t), t.TempDir()

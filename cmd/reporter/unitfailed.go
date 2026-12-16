@@ -554,10 +554,13 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	a.PublicBody = strings.Replace(a.PublicBody, base.PublicBody, full.PublicBody, 1)
 	// Each channel's taking is stamped with the page's time, which deliver
 	// keeps only for a repeating alert: a firing resolves no page stamped at
-	// or after its own sample of systemd.
+	// or after its own sample of systemd. A channel that had taken it before
+	// is sent nothing here and gets no time: one without a time keeps an
+	// earlier episode's incident and is still to be reminded (remindRun).
+	before := maps.Clone(u.seen)
 	record := func() error {
 		for _, s := range senders {
-			if ck := channelKey(s.name(), key); u.seen[ck] && u.sent[ck].IsZero() {
+			if ck := channelKey(s.name(), key); u.seen[ck] && !before[ck] && u.sent[ck].IsZero() {
 				u.sent[ck] = at
 			}
 		}
