@@ -215,7 +215,8 @@ class Connection:
         # The lowest order ID the sender may place under, whatever IBKR's
         # nextValidId says: above every order ID of this client journalled
         # in a lifecycle report in the runs read at start, held, reported by
-        # IBKR since, or sent.
+        # IBKR since, or sent, and above the mark saved on disk
+        # (order_id_mark.py).
         # IBKR's API order IDs restart low and have come back on later days,
         # so a connect never lowers it (docs/manual/paper-trading.md, "What
         # can go wrong").

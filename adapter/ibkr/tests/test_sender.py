@@ -16,7 +16,7 @@ tests_dir = str(Path(__file__).resolve().parent)
 if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
-from fake_tws import ACCOUNT
+from fake_tws import ACCOUNT, unsaved
 from test_connection import Harness, config
 from connection import NotConnected
 from orders import collect_broker_orders
@@ -78,7 +78,7 @@ def paper_harness(reconciled=True, checked=True, at=None):
 
 def paper_sender(h, journal, today=SESSION):
     """A paper sender on h's link for the session today; its clock is the link's."""
-    return PaperSender(h.conn, journal.append, today=lambda: today)
+    return PaperSender(h.conn, journal.append, today=lambda: today, reserve=unsaved)
 
 
 class SenderTests(unittest.TestCase):
@@ -112,7 +112,7 @@ class SenderTests(unittest.TestCase):
     def test_live_is_disabled(self):
         live = config(mode="live", account_id="U0000001")
         with self.assertRaises(LiveSendingDisabled):
-            make_sender(live, lambda r: None, Harness(mode="live", account_id="U0000001").conn)
+            make_sender(live, lambda r: None, Harness(mode="live", account_id="U0000001").conn, reserve=unsaved)
 
     def test_unknown_mode_is_refused(self):
         with self.assertRaises(ValueError):
@@ -140,7 +140,7 @@ class PaperSenderTests(unittest.TestCase):
                 h = paper_harness()
                 h.conn.next_order_id = next_id
                 h.conn.order_id_floor = floor
-                sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION)
+                sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION, reserve=unsaved)
                 record = sender.send(limit_request())
                 self.assertEqual(h.fake.placed[-1][0], expected)
                 self.assertEqual(record.broker_order_id, expected)
@@ -155,7 +155,7 @@ class PaperSenderTests(unittest.TestCase):
         # survives the connect, so the next order goes out above the last
         # one sent (docs/manual/paper-trading.md, "What can go wrong").
         h = paper_harness()
-        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION)
+        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION, reserve=unsaved)
         first = sender.send(limit_request()).broker_order_id
         h.fake.next_order_id = 1
         h.fake.drop()
@@ -175,7 +175,7 @@ class PaperSenderTests(unittest.TestCase):
     def test_paper_on_a_paper_account_sends_one_order_to_the_gateway_and_journals_it(self):
         h = paper_harness()
         journal = []
-        sender = make_sender(h.conn.config, journal.append, h.conn, today=lambda: SESSION)
+        sender = make_sender(h.conn.config, journal.append, h.conn, today=lambda: SESSION, reserve=unsaved)
         self.assertIsInstance(sender, PaperSender)
         record = sender.send(limit_request())
         self.assertEqual(len(h.fake.placed), 1)
@@ -200,7 +200,7 @@ class PaperSenderTests(unittest.TestCase):
         h = paper_harness()
         collect_broker_orders(h.conn)  # the link is level before the placement
         h.fake.on_place = h.fake.accept
-        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION)
+        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION, reserve=unsaved)
         sender.send(limit_request())
         while h.conn.pump(0) is not None:
             pass
@@ -221,7 +221,7 @@ class PaperSenderTests(unittest.TestCase):
         h = paper_harness()
         collect_broker_orders(h.conn)
         h.fake.on_place = h.fake.accept
-        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION)
+        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION, reserve=unsaved)
         sender.send(limit_request())
         while h.conn.pump(0) is not None:
             pass
@@ -247,7 +247,7 @@ class PaperSenderTests(unittest.TestCase):
         h = paper_harness()
         collect_broker_orders(h.conn)
         h.fake.on_place = None
-        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION)
+        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION, reserve=unsaved)
         sender.send(limit_request())
         _, contract, order = h.fake.placed[0]
         foreign = h.fake.echoed(7, order)
@@ -260,7 +260,7 @@ class PaperSenderTests(unittest.TestCase):
         h = paper_harness()
         collect_broker_orders(h.conn)
         h.fake.on_place = None  # no echo yet: the placement is still unechoed at the drop
-        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION)
+        sender = make_sender(h.conn.config, [].append, h.conn, today=lambda: SESSION, reserve=unsaved)
         sender.send(limit_request())
         _, contract, order = h.fake.placed[0]
         h.fake.drop()
@@ -278,15 +278,15 @@ class PaperSenderTests(unittest.TestCase):
         dry.conn.connect()
         for conn in (None, dry.conn):
             with self.subTest(conn=conn), self.assertRaises(SendRefused):
-                make_sender(config(mode="paper"), lambda r: None, conn)
+                make_sender(config(mode="paper"), lambda r: None, conn, reserve=unsaved)
         for cfg in (config(), config(mode="live", account_id="U0000001")):
             h = Harness(**cfg._asdict())
             with self.subTest(mode=cfg.mode), self.assertRaises(SendRefused):
-                PaperSender(h.conn, lambda r: None)
+                PaperSender(h.conn, lambda r: None, reserve=unsaved)
         forged = Harness(mode="paper")
         forged.conn.config = forged.conn.config._replace(account_id="U0000001")
         with self.assertRaises(SendRefused):
-            PaperSender(forged.conn, lambda r: None)
+            PaperSender(forged.conn, lambda r: None, reserve=unsaved)
 
     def test_nothing_is_sent_before_reconciliation_or_without_the_link(self):
         h = paper_harness(reconciled=False)
@@ -509,7 +509,7 @@ class RegularHoursTests(unittest.TestCase):
     def check_at(self, session, hour, minute=0, second=0, **options):
         h = paper_harness(at=datetime.combine(session, time(hour, minute, second), NEW_YORK))
         journal = []
-        sender = PaperSender(h.conn, journal.append, today=lambda: session, **options)
+        sender = PaperSender(h.conn, journal.append, today=lambda: session, **options, reserve=unsaved)
         return h, journal, sender
 
     def test_the_pre_close_margin_is_5_minutes(self):
@@ -589,10 +589,10 @@ class RegularHoursTests(unittest.TestCase):
             with self.subTest(margin=margin):
                 h = paper_harness()
                 with self.assertRaises(ValueError):
-                    PaperSender(h.conn, [].append, pre_close_margin=margin)
+                    PaperSender(h.conn, [].append, pre_close_margin=margin, reserve=unsaved)
         h = paper_harness()
-        PaperSender(h.conn, [].append, pre_close_margin=timedelta(seconds=1))
-        PaperSender(h.conn, [].append, pre_close_margin=timedelta(hours=3, minutes=29, seconds=59))
+        PaperSender(h.conn, [].append, pre_close_margin=timedelta(seconds=1), reserve=unsaved)
+        PaperSender(h.conn, [].append, pre_close_margin=timedelta(hours=3, minutes=29, seconds=59), reserve=unsaved)
 
     def test_boosts_morning_releases_are_unaffected(self):
         # Boost decides a close the next morning and sends for that
@@ -618,16 +618,16 @@ class RegularHoursTests(unittest.TestCase):
     def test_the_default_today_reads_the_close_from_the_same_instant(self):
         h = paper_harness(at=datetime(2026, 10, 16, 19, 55, tzinfo=timezone.utc))  # 15:55 New York
         with self.assertRaises(SessionOver):
-            PaperSender(h.conn, [].append).check(limit_request())
+            PaperSender(h.conn, [].append, reserve=unsaved).check(limit_request())
         h = paper_harness(at=datetime(2026, 10, 16, 19, 54, 59, tzinfo=timezone.utc))
-        sender = make_sender(h.conn.config, [].append, h.conn)
+        sender = make_sender(h.conn.config, [].append, h.conn, reserve=unsaved)
         self.assertEqual(sender.check(limit_request()).session, SESSION)
 
     def test_the_sender_make_sender_builds_retires_inside_the_margin(self):
         # The production construction: make_sender's paper sender keeps the
         # 5-minute margin (ADR 0026, amended 2026-12-10).
         h = paper_harness(at=datetime(2026, 10, 16, 19, 55, tzinfo=timezone.utc))  # 15:55 New York
-        sender = make_sender(h.conn.config, [].append, h.conn)
+        sender = make_sender(h.conn.config, [].append, h.conn, reserve=unsaved)
         with self.assertRaises(SessionOver) as over:
             sender.check(limit_request())
         self.assertIn("within 5 minutes of its session's 16:00 close", str(over.exception))
@@ -645,22 +645,22 @@ class OneClockTests(unittest.TestCase):
     def test_the_cut_off_reads_the_connections_clock(self):
         h = paper_harness(at=datetime.combine(SESSION, time(15, 55), NEW_YORK))
         with self.assertRaises(SessionOver) as over:
-            PaperSender(h.conn, [].append, today=lambda: SESSION).check(limit_request())
+            PaperSender(h.conn, [].append, today=lambda: SESSION, reserve=unsaved).check(limit_request())
         self.assertIn("at 15:55:00 New York", str(over.exception))
         self.assertEqual(h.fake.placed, [])
 
     def test_today_is_the_new_york_date_of_the_connections_clock(self):
         h = paper_harness()
-        for sender in (PaperSender(h.conn, [].append), make_sender(h.conn.config, [].append, h.conn)):
+        for sender in (PaperSender(h.conn, [].append, reserve=unsaved), make_sender(h.conn.config, [].append, h.conn, reserve=unsaved)):
             with self.subTest(sender=sender):
                 self.assertEqual(sender.check(limit_request()).session, SESSION)
 
     def test_the_sender_takes_no_clock_of_its_own(self):
         h = paper_harness()
         with self.assertRaises(TypeError):
-            PaperSender(h.conn, [].append, now=lambda: datetime.combine(SESSION, time(10), NEW_YORK))
+            PaperSender(h.conn, [].append, now=lambda: datetime.combine(SESSION, time(10), NEW_YORK), reserve=unsaved)
         with self.assertRaises(TypeError):
-            make_sender(h.conn.config, [].append, h.conn, now=lambda: datetime.combine(SESSION, time(10), NEW_YORK))
+            make_sender(h.conn.config, [].append, h.conn, now=lambda: datetime.combine(SESSION, time(10), NEW_YORK), reserve=unsaved)
 
 
 class ClockCheckBeforeSendTests(unittest.TestCase):
@@ -822,7 +822,7 @@ class ClockCheckBeforeSendTests(unittest.TestCase):
     def test_the_sender_make_sender_builds_refuses_without_a_check(self):
         h = paper_harness(checked=False)
         journal = []
-        sender = make_sender(h.conn.config, journal.append, h.conn, today=lambda: SESSION)
+        sender = make_sender(h.conn.config, journal.append, h.conn, today=lambda: SESSION, reserve=unsaved)
         with self.assertRaises(ClockUnchecked):
             sender.check(limit_request())
         self.assertEqual(h.fake.placed, [])
@@ -834,7 +834,7 @@ class SessionTodayTests(unittest.TestCase):
 
     def test_today_is_new_yorks_date_on_a_utc_machine(self):
         h = paper_harness(at=datetime(2026, 10, 16, 1, 0, tzinfo=timezone.utc))
-        sender = PaperSender(h.conn, [].append)
+        sender = PaperSender(h.conn, [].append, reserve=unsaved)
         with self.assertRaises(SendRefused) as refused:
             sender.check(limit_request(session=date(2026, 10, 16)))
         self.assertIn("not today's (2026-10-15)", str(refused.exception))

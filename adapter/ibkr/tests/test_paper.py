@@ -25,7 +25,7 @@ tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
-from fake_tws import ACCOUNT, contract, execution, order
+from fake_tws import ACCOUNT, contract, execution, order, unsaved
 from test_connection import Harness
 from test_sender import clock_checked
 from test_relay import Restarts, log_group, log_header
@@ -90,7 +90,7 @@ class PaperAdapter:
         # on today, inside that session's regular hours.
         self.conn._wall_clock = lambda: datetime(self.today.year, self.today.month, self.today.day, 14,
                                                  tzinfo=timezone.utc)
-        self.sender = PaperSender(self.conn, self._journal_sent, today=lambda: self.today)
+        self.sender = PaperSender(self.conn, self._journal_sent, today=lambda: self.today, reserve=unsaved)
         self.engine = engine or Restarts({}, {"session:1": [{"type": RELEASED, "payload": fixture("paper_released.json")}]})
         # The relay takes the adapter's exclusive lock first (PendingInUse if
         # another adapter has it), and asks the sender's check before it marks

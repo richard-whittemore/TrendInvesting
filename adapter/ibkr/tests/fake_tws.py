@@ -627,3 +627,7 @@ class FakeTWS(TWSApi):
 
     def called(self, name):
         return [c for c in self.calls if c[0] == name]
+
+
+def unsaved(order_id, client_order_id):
+    """A paper sender's reserve that saves no order ID: for tests about something other than the saved mark."""
