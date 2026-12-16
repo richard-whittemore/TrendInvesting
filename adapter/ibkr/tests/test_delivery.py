@@ -482,6 +482,43 @@ class DeliveryTests(unittest.TestCase):
                 self.assertEqual(self.types(), [])
                 self.assertEqual(Outbox(self.pending + ".outbox").load(), [])
 
+    def refused_in(self, instance):
+        """The refusal of a file that is not JSON in the stream folder of the data job's instance."""
+        path = self.streams / instance / RUN / "{}-{}.jsonl".format(instance, FRIDAY)
+        path.parent.mkdir(parents=True)
+        path.write_text("{not json\n")
+        with self.assertRaises(StreamRefused) as caught:
+            read_stream(str(path), RUN, self.engine.configuration_hash, self.engine.strategy_version)
+        return str(caught.exception)
+
+    def test_boosts_refused_file_is_moved_out_and_its_data_job_run_again(self):
+        said = self.refused_in("boost")
+        for step in ("move the file out of the run's stream folder", "sudo systemctl start ti-data.service",
+                     "sudo systemctl start ti-adapter-boost"):
+            self.assertIn(step, said)
+        for wrong in ("ti-data@", "ti-adapter@", "manifest.json"):
+            self.assertNotIn(wrong, said)
+
+    def test_an_iras_refused_file_is_left_where_it_is_and_the_manual_followed(self):
+        # The IRA's data job never writes a file its manifest lists again, and stops while one is gone (ADR 0027). A
+        # run of it may be about to list this one, so a file is moved only by the manual's steps, which stop the
+        # job's timer and wait for a running job first (docs/manual/market-data.md, "What happens to the file").
+        said = self.refused_in("trad-ira")
+        for part in ("do not move the file", "leave the adapter ti-adapter@trad-ira stopped",
+                     "start nothing by hand until you have followed the IRA steps",
+                     "docs/manual/market-data.md, \"What happens to the file\""):
+            self.assertIn(part, said)
+        for wrong in ("move the file out", "systemctl", "read manifest.json", "boost", "<instance>", "in place of"):
+            self.assertNotIn(wrong, said)
+
+    def test_an_ira_whose_units_the_manual_does_not_name_is_told_to_put_its_own_name_in_them(self):
+        # The manual's steps name the Traditional IRA's units; followed as written for another IRA they would stop
+        # and start the wrong account's (docs/manual/market-data.md, "What happens to the file").
+        said = self.refused_in("roth-ira")
+        for part in ("leave the adapter ti-adapter@roth-ira stopped",
+                     "the IRA steps, with this account's name (roth-ira) in place of trad-ira"):
+            self.assertIn(part, said)
+
     def test_a_file_older_than_one_already_delivered_is_refused(self):
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
         loop = self.loop()

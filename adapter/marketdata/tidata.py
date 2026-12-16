@@ -102,7 +102,9 @@ the same file contract, with these differences:
   labels a later catch-up needs; a source that fails is named);
 - per session after the last stream the grouped bars are recorded once
   (history.backfill, the request Boost's job makes; a session either job
-  has recorded is not fetched again, and a retracted session never is);
+  has recorded is not fetched again, and a retracted session is never
+  recorded: each firing that steps over one asks Massive only to confirm it,
+  as Boost's does, _confirm_cancelled);
   then, for every such session with the labels of both sources within the
   week up to it, its universe: the common-stock listing dated that session
   with that same recording's bars (steps.run_universe, so the two recordings
@@ -842,8 +844,9 @@ def _not_served(session, now, error):
 def _confirm_cancelled(client, days, latest, now):
     """Asks Massive once for each retracted day of ``days`` and returns only if every one is confirmed cancelled: the
     vendor's no-data answer (status OK, a count of 0, no bars). Bars contradict the retraction, and any other answer
-    confirms nothing; both refuse, and a 403 for ``latest``, the latest settled session, waits (_not_served). Boost
-    reads no retraction, so nothing after this would notice a real session skipped. Nothing is recorded: a firing that
+    confirms nothing; both refuse, and a 403 for ``latest``, the latest settled session, waits (_not_served). Nothing
+    after this would notice a real session skipped: Boost reads no retraction, and an IRA's engine takes the day off
+    its calendar (docs/manual/market-data.md, "A session the exchange cancels"). Nothing is recorded: a firing that
     writes a file past the day asks again, so an empty answer on the day's own evening is never the last word."""
     client = _LatestSession(client, latest)
     for day in days:
@@ -1503,10 +1506,10 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         raise Refused("session {} precedes the run's base {}".format(session, base))
     retracted = encode.load_retractions(data)
     # The job's session, and the latest, are the last real closes on or before them.
-    session = _last_real_session(data, session, retracted)
+    requested, session = session, _last_real_session(data, session, retracted)
     if session < base:
         raise Refused("session {} precedes the run's base {}".format(session, base))
-    latest = settled_session(now(), settle)
+    settled = latest = settled_session(now(), settle)
     while latest in retracted:
         latest = _session_before(latest)
     if session == latest:
@@ -1519,6 +1522,10 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         warn("ECB history fetch failed ({}); continuing with recorded fixings".format(e))
     manifest, spans = _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker,
                                  retracted, rebuild=rebuild_manifest)
+    previous = spans[-1][1] if spans else None
+    after = base if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
+    # The cancelled days this firing steps over: those after the last file, up to the session asked for.
+    cancelled = [d for d in sorted(retracted) if after <= d <= requested]
     for first, last, path in spans:
         if first <= session <= last:
             # The requested file is always encoded again: any recording it reads (a retraction, a bar, a
@@ -1529,6 +1536,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
             others = [s for s in spans if s[2] != path]   # the requested file is encoded once, above
             manifest["actions"] = _reencode_changed(manifest, others, data, cfg, base, identity, engine_log, ranker,
                                                     reencode_all, now_set=snapshot)
+            if cancelled:
+                _confirm_cancelled(client_factory(key), cancelled, settled, now)
             _write_manifest(directory, manifest)
             entry = next(e for e in manifest["files"] if e["name"] == os.path.basename(path))
             recent = [d for d in entry["without_universe"] if dt.date.fromisoformat(d) >= latest - dt.timedelta(days=7)]
@@ -1536,13 +1545,14 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                 warn("{} was written without the universe of {}: a decision on it is withheld "
                      "(missing-universe)".format(path, ", ".join(recent)))
             return path
-    previous = spans[-1][1] if spans else None
-    first = base if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
+    first = after
     span = [d for d in nyse_calendar.sessions(first, session) if d not in retracted]
     if previous is None and len([d for d in nyse_calendar.sessions(base, session) if d not in retracted]) < cfg.trend_closes:
         raise Refused("the history {}..{} holds fewer sessions than the {} closes of the trend".format(
             base, session, cfg.trend_closes))
-    client = _LatestSession(client_factory(key), session if session == latest else None)
+    vendor = client_factory(key)   # one client, so its pacing spaces every request of the firing
+    _confirm_cancelled(vendor, cancelled, settled, now)
+    client = _LatestSession(vendor, session if session == latest else None)
     try:
         for day in span:
             if not _has_bars(data, day):
