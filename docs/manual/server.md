@@ -2226,7 +2226,7 @@ window is open the failure is recorded and nothing is sent.
   hook was installed, or you started a unit that was already failed and
   systemd refused the start, which systemd does not hand to the hook) is paged
   at that firing (unless its failure was already paged), and the
-  state-at-start page names every failed trading unit, so a reporter
+  state-at-start page, while a session is near, names every failed trading unit, so a reporter
   restarted after the failure still tells you. The page of a unit that was not
   failed at the firing's start is resolved; a page sent, or a failed run of
   the same failure recorded, after the firing started is left for the next
