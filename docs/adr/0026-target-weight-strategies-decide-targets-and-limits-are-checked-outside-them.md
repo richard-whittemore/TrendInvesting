@@ -2350,11 +2350,13 @@ owner's decisions.
 
 1. **Which instruments: every one the reading asks IBKR a price for.** Each
    needs a last price. One missing price fails condition 5, so the whole
-   reading, taken after the open, does not stand. Before the rule is
-   connected, how often a normal IRA reading lacks a last price for at least
-   one instrument is measured from the server's recorded readings. If that
-   is more than rare, the number goes to the supervisor first, because it
-   would mean many withheld sessions.
+   reading, taken after the open, does not stand. The build PR measures, from
+   the server's recorded readings, how often a normal IRA reading lacks a
+   last price for at least one instrument. If that is more than rare, the
+   number goes to the supervisor before that PR merges, because it would mean
+   many withheld sessions. The build is split: the rule itself comes first,
+   with nothing calling it, so the measurement belongs to the PR that
+   connects it.
 2. **How old: the price's own time must be at or after that session's
    open**, the open of the session the reading is taken in. When that time
    is unknown, the reading does not stand.

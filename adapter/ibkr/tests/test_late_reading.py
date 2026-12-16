@@ -189,6 +189,8 @@ class LateReadingTest(unittest.TestCase):
         self.assert_not(facts(reading=reading._replace(unended=frozenset({"positions"}))),
                         "could not be read in full: positions")
         self.assert_not(facts(reading=reading._replace(open_orders=None)), "could not be read in full: open-orders")
+        self.assert_not(facts(reading=reading._replace(unread=frozenset({1, "positions"}))),
+                        "could not be read in full: 1, positions")
 
     # -- condition 3: every other condition of today's reading --
 

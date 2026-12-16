@@ -188,7 +188,7 @@ def _account_read(reading):
     if not _listed(reading.open_orders):
         unread.add(OPEN_ORDERS)
     if unread:
-        return ["the account could not be read in full: {}".format(", ".join(sorted(unread)))]
+        return ["the account could not be read in full: {}".format(", ".join(sorted(str(name) for name in unread)))]
     if reading.open_orders:
         return [_open_orders("the account read", [o.get("broker_order_id", "unnamed") if isinstance(o, Mapping)
                                                   else "unnamed" for o in reading.open_orders])]
