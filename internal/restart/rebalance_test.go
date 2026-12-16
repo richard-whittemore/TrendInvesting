@@ -218,6 +218,14 @@ func TestTheRebalanceInProgressIsReadFromTheLog(t *testing.T) {
 			}
 			return buysWorking(orders)
 		},
+		"every buy retired after a venue record naming an order the run did not release": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			r.refused(map[string]any{"client_order_id": orders[0].ClientOrderID + " "})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders)
+		},
 		"a clearance short of an order": func(r *handlerRun) *event.RebalanceInProgress {
 			orders := r.month()
 			r.clear(iraLogAccount, janDecision, ids(orders)[:1])

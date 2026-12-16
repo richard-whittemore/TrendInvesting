@@ -383,12 +383,12 @@ import (
 //     1.40.0 planned it as it stood. Fractional baskets are fitted as before.
 //   - 1.42.0 refuses the retirement as never sent of an order that a venue's
 //     fill or status report it refused names, or of every order released
-//     before one that names none: the order may have reached IBKR (ADR 0026,
-//     point 2, "Boost", amended 2026-10-22; fail closed, AGENTS.md). 1.41.0
-//     read the retirement and could plan the order again, so a journal
-//     holding both decides differently under it, as does a Boost journal
-//     holding such a report alone, whose next decision lists its order among
-//     the named ones.
+//     before one that names none of the run's: the order may have reached
+//     IBKR (ADR 0026, point 2, "Boost", amended 2026-10-22; fail closed,
+//     AGENTS.md). 1.41.0 read the retirement and could plan the order again,
+//     so a journal holding both decides differently under it, as does a Boost
+//     journal holding such a report alone, whose next decision lists its
+//     order among the named ones.
 const RulesVersion = "1.42.0"
 
 // source names this handler on every envelope it emits.
@@ -1958,7 +1958,7 @@ func (h *Handler) refusedReport(in event.Envelope, err error) error {
 	if err == nil || h.cfg.Mode == event.TradingModeDryRun {
 		return err
 	}
-	names, _ := event.VenueReportNames(in)
+	names, _ := event.VenueReportNames(in, func(id string) bool { _, ok := h.released[id]; return ok })
 	for id := range h.released {
 		if names(id) {
 			h.name(id)

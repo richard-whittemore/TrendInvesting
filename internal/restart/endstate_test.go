@@ -737,7 +737,9 @@ func TestTheReportersReadingOfARetirementIsTheApprovals(t *testing.T) {
 		"listed open at IBKR":            {[]journal.Entry{saleReleased(t, sale), saleListed(t, sale)}, "joint", 5, false},
 		"executed, a record the engine refuses as another account's": {[]journal.Entry{saleReleased(t, sale), fillOf(t, sale, "other")}, "joint", 5, false},
 		"reported at a version the engine refuses":                   {[]journal.Entry{saleReleased(t, sale), atVersion(saleReported(t, sale), 99)}, "joint", 5, false},
-		"a refused report on another order":                          {[]journal.Entry{saleReleased(t, sale), atVersion(saleReported(t, "joint-other"), 99)}, "joint", 5, true},
+		"a refused report on another order released":                 {[]journal.Entry{saleReleased(t, sale), saleReleased(t, "joint-other"), atVersion(saleReported(t, "joint-other"), 99)}, "joint", 5, true},
+		"a report on an order the log did not release":               {[]journal.Entry{saleReleased(t, sale), saleReported(t, "joint-sale")}, "joint", 5, false},
+		"an execution of an order the log did not release":           {[]journal.Entry{saleReleased(t, sale), fillOf(t, "joint-sale-1 ", "joint")}, "joint", 5, false},
 		"retired for another account":                                {[]journal.Entry{saleReleased(t, sale)}, "other", 5, false},
 		"retired in other shares than it released":                   {[]journal.Entry{saleReleased(t, sale)}, "joint", 4, false},
 	} {
@@ -764,6 +766,44 @@ func TestTheReportersReadingOfARetirementIsTheApprovals(t *testing.T) {
 				t.Error("a second retirement of the order was applied: the engine refuses one of an order retired already")
 			}
 		})
+	}
+}
+
+// TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID: an engine of an earlier
+// rules version applied the retirement of a sale a refused report had named,
+// and planned the incident's next sale. This build reads that retirement as
+// refused, but its sale's client order ID was used, so it is counted, and the
+// next run's attempt never has the ID of a sale retired in this one (ADR
+// 0026, point 2, "Order identity"). With no second sale the first stays
+// attempted, so no attempt follows and it is not counted. A retirement
+// recorded twice counts once, and an approval stating fewer than the count
+// is refused.
+func TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID(t *testing.T) {
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+	first := []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"),
+		atVersion(saleReported(t, "joint-sale-1"), 99), retiredEntry(t, "joint-sale-1")}
+	second := append(slices.Clone(first), incidentSaleAgain(t, incidentID), saleReleased(t, "joint-sale-2"))
+	again := retiredEntry(t, "joint-sale-1")
+	again.Envelope.ID = "retired:again"
+	for name, c := range map[string]struct {
+		entries []journal.Entry
+		retired int
+	}{
+		"one sale, which stays attempted":           {first, 0},
+		"a second sale, not retired":                {second, 1},
+		"a second sale, retired too":                {append(slices.Clone(second), retiredEntry(t, "joint-sale-2")), 2},
+		"a second sale, the first retired twice":    {append(slices.Clone(append(slices.Clone(first), again)), second[len(first):]...), 1},
+		"a second sale, the first retired after it": {append(slices.Clone(second), again), 1},
+	} {
+		end, err := restart.ReadEndState(c.entries, "joint", "run-1.log")
+		if err != nil || end.SaleRetiredAttempts != c.retired {
+			t.Errorf("%s: ReadEndState counts %d retired, %v, want %d", name, end.SaleRetiredAttempts, err, c.retired)
+		}
+	}
+	short := event.OperatorRunApprovedPayload{AccountID: "joint", IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted,
+		SaleAttempted: new(false), SaleRetiredAttempts: 1}}
+	if err := restart.CheckSaleAttempt(append(slices.Clone(second), retiredEntry(t, "joint-sale-2")), short, "run-1.log"); err == nil {
+		t.Error("an approval stating one retired sale was accepted, though two sales' client order IDs were used")
 	}
 }
 

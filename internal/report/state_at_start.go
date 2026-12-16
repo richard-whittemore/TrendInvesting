@@ -258,7 +258,7 @@ func (r *boostRejections) release(p event.OrderReleasedPayload) {
 // nothing to the count, and names each released order it may be about, whose
 // retirement the engine then refuses (event.VenueReportNames).
 func (r *boostRejections) refusedReport(e event.Envelope) targetweight.Verdict {
-	names, _ := event.VenueReportNames(e)
+	names, _ := event.VenueReportNames(e, func(id string) bool { _, ok := r.released[id]; return ok })
 	for id := range r.released {
 		if names(id) {
 			r.named[id] = true

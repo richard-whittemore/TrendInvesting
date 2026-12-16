@@ -755,3 +755,63 @@ func TestARetirementAfterAReportTheEngineRefusedEndsNoOrder(t *testing.T) {
 		})
 	}
 }
+
+// TestARefusedReportNamingNoOrderOfTheRunStopsEveryRetirement: a venue's
+// report on an order the momentum run did not release is refused, and its ID
+// may be a damaged one, so no order released before it is read as retired
+// (event.VenueReportNames; fail closed, AGENTS.md). It raises no alert: it is
+// reconciliation's to explain (ADR 0019). A refused report on a buy the run
+// released names that buy alone, so the sell still retires, and one on the
+// sell leaves the buy to.
+func TestARefusedReportNamingNoOrderOfTheRunStopsEveryRetirement(t *testing.T) {
+	at := day(1).Add(-2 * time.Hour)
+	const sell, buy = "tw-sell-a", "tw-buy-b"
+	status := func(r *logRun, o event.OrderReleasedPayload, id string) {
+		o.ClientOrderID = id
+		r.sellCancel(at, o, event.OrderLifecycleStatusCanceled)
+	}
+	fill := func(r *logRun, o event.OrderReleasedPayload, id string) {
+		r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "stray", at, event.TargetWeightFillPayload{AccountID: o.AccountID,
+			ClientOrderID: id, FillID: "stray", InstrumentID: o.InstrumentID, Side: o.Side, Quantity: 1, Price: o.LimitPrice, FilledAt: at})
+	}
+	unknown := func(r *logRun, _ event.OrderReleasedPayload, id string) {
+		r.add(journal.KindInput, event.OrderLifecycleEventType, 99, "stray", at, map[string]string{"client_order_id": id})
+	}
+	for name, c := range map[string]struct {
+		report      func(*logRun, event.OrderReleasedPayload, string)
+		id          string
+		unread      int
+		sell, buy   report.OrderState
+		sellRetired int // pages saying the sell ended
+	}{
+		"a status report, its ID cut short":    {status, "tw-sell-", 0, report.LifecycleReleased, report.LifecycleReleased, 0},
+		"a fill, its ID with a trailing space": {fill, sell + " ", 0, report.LifecycleReleased, report.LifecycleReleased, 0},
+		"an unknown version, an unknown ID":    {unknown, "tw-z", 1, report.LifecycleReleased, report.LifecycleReleased, 0},
+		"an unknown version, the buy":          {unknown, buy, 1, report.LifecycleRetired, report.LifecycleReleased, 1},
+		"an unknown version, the sell":         {unknown, sell, 1, report.LifecycleReleased, report.LifecycleRetired, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			run.session(0)
+			s := iraSell(sell)
+			run.release(0, s)
+			b := run.releaseBuy(at.Add(-time.Minute), buy, "BBB")
+			c.report(run, s, c.id)
+			run.sellRetire(at.Add(time.Minute), s)
+			run.retireOrder("retire:buy", at.Add(time.Minute), b, event.OrderRetiredSessionOver, event.OrderRetiredByAdapter)
+			orders, unread, err := report.OrderLifecycles(run.out, event.TargetWeightStrategyMomentum)
+			if err != nil || len(unread) != c.unread {
+				t.Errorf("unread %+v, %v, want %d", unread, err, c.unread)
+			}
+			if got := stateOf(t, orders, sell).State; got != c.sell {
+				t.Errorf("the sell is %s, want %s", got, c.sell)
+			}
+			if got := stateOf(t, orders, buy).State; got != c.buy {
+				t.Errorf("the buy is %s, want %s", got, c.buy)
+			}
+			if got := sellEnded(t, run); len(got) != c.sellRetired {
+				t.Errorf("pages %+v, want %d", got, c.sellRetired)
+			}
+		})
+	}
+}

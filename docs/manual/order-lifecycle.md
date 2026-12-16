@@ -99,7 +99,9 @@ above does not count. One limit: a Boost status report whose IBKR order number
 another order already holds is refused by the engine, but the reporter does not
 recognise that, so it counts as the order's acknowledgement and raises no
 alert. A report that can be read about an order the run never released raises
-no alert: it is reconciliation's to explain. The exception is a Boost dry run,
+no alert: it is reconciliation's to explain. It still stops the retirement of
+every order released before it ([engine](engine.md), "A refused report from
+IBKR, and the order it names"). The exception is a Boost dry run,
 which sends nothing: its engine refuses every report and fill from IBKR, so
 each raises the alert. A fill in a Boost run that can be read is judged by the
 risk gate's own rule, and one the rule refuses raises this alert at the

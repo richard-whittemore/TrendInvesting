@@ -63,7 +63,8 @@ func unsentBoost(t *testing.T, sale bool) (run, event.OrderReleasedPayload, time
 // decided session's order alike: a retirement never ends an order that may
 // be working, nor lets it be planned a second time (ADR 0026, point 2,
 // "Boost", amended 2026-10-22; fail closed, AGENTS.md). With no such record
-// the same retirement is read, as it is after a record naming another order.
+// the same retirement is read, as it is after a record naming another order
+// this run released.
 func TestARefusedVenueRecordRefusesTheRetirementOfItsOrder(t *testing.T) {
 	for kind, sale := range map[string]bool{"a decided session's order": false, "the sale back to 98%": true} {
 		retire := func(t *testing.T, r run, o event.OrderReleasedPayload, at time.Time) error {
@@ -87,8 +88,17 @@ func TestARefusedVenueRecordRefusesTheRetirementOfItsOrder(t *testing.T) {
 				}
 			})
 		}
-		other := named
-		other.ClientOrderID = "tw-another"
+		setup, _, _ := unsentBoost(t, sale)
+		var other event.OrderReleasedPayload
+		for _, e := range ofType(setup.decisions, event.OrderReleasedEventType) {
+			decode(t, e, &other)
+			if other.ClientOrderID != named.ClientOrderID {
+				break
+			}
+		}
+		if other.ClientOrderID == "" || other.ClientOrderID == named.ClientOrderID {
+			t.Fatalf("setup: the run released %q, want an order other than %q too", other.ClientOrderID, named.ClientOrderID)
+		}
 		for name, record := range refusedRecords(other, at) {
 			t.Run(kind+", another order: "+name, func(t *testing.T) {
 				r, o, at := unsentBoost(t, sale)
@@ -104,17 +114,20 @@ func TestARefusedVenueRecordRefusesTheRetirementOfItsOrder(t *testing.T) {
 }
 
 // TestARefusedVenueRecordNamingNoOrderRefusesEveryRetirement: a venue record
-// that names no order, or whose order cannot be read, may be about any order
-// released before it, so the retirement of each is refused. No ADR states
+// that names no order, or whose order cannot be read or is none this run
+// released (its ID may be damaged), may be about any order released before
+// it, so the retirement of each is refused. No ADR states
 // this case: it is the engine's fail-closed reading (event.VenueReportNames;
 // AGENTS.md).
 func TestARefusedVenueRecordNamingNoOrderRefusesEveryRetirement(t *testing.T) {
 	for name, payload := range map[string]any{
-		"no order named":       map[string]any{"status": "working"},
-		"an empty order ID":    map[string]any{"client_order_id": " "},
-		"an unreadable ID":     map[string]any{"client_order_id": 7},
-		"not an object":        []int{1},
-		"a list of its orders": map[string]any{"orders": []map[string]any{{"client_order_id": "tw-another"}}},
+		"no order named":        map[string]any{"status": "working"},
+		"an empty order ID":     map[string]any{"client_order_id": " "},
+		"an unreadable ID":      map[string]any{"client_order_id": 7},
+		"not an object":         []int{1},
+		"an order ID cut short": map[string]any{"client_order_id": "tw-"},
+		"an order not released": map[string]any{"client_order_id": "tw-another"},
+		"a list of its orders":  map[string]any{"orders": []map[string]any{{"client_order_id": "tw-another"}}},
 	} {
 		for _, typ := range []string{event.FillEventType, event.OrderLifecycleEventType} {
 			t.Run(typ+", "+name, func(t *testing.T) {
@@ -175,15 +188,16 @@ func TestARecoveredRunRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
 // run reads a refused venue record as Boost does: the order it names may
 // have reached IBKR, so its retirement is refused and the rebalance stays in
 // progress; one naming another order, and an order nothing names, retire as
-// before; and one naming no order refuses every retirement (ADR 0026, point
-// 2, "Boost", amended 2026-10-22, read alike here; fail closed, AGENTS.md).
+// before; and one naming no order, or none the run released, refuses every
+// retirement (ADR 0026, point 2, "Boost", amended 2026-10-22, read alike
+// here; fail closed, AGENTS.md).
 func TestAMomentumRefusedVenueRecordRefusesTheRetirementOfItsOrder(t *testing.T) {
 	orders := januaryReleases(t)
 	if len(orders) < 2 {
 		t.Fatalf("setup: January released %d orders, want two or more", len(orders))
 	}
 	at := closeOf("2025-02-28")
-	decided, held := []string{"decided:", "decided:"}, []string{"decided:", "withheld:rebalance-in-progress"}
+	held := []string{"decided:", "withheld:rebalance-in-progress"}
 	check := func(name string, record refusedRecord, refused []event.OrderReleasedPayload, want []string) {
 		t.Run(name, func(t *testing.T) {
 			refusals := map[string]string{"refused": ""}
@@ -211,7 +225,7 @@ func TestAMomentumRefusedVenueRecordRefusesTheRetirementOfItsOrder(t *testing.T)
 		check(name, record, orders[:1], held)
 	}
 	for name, record := range refusedRecords(other, at) {
-		check("another order: "+name, record, nil, decided)
+		check("an order not released: "+name, record, orders, held)
 	}
 	check("no order named", refusedRecord{event.FillEventType, 99, map[string]any{}}, orders, held)
 }

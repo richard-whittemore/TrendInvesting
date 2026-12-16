@@ -131,9 +131,13 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 // released orders it may be about (VenueReportNames): the venue may have
 // received each, so none is retired as never sent (Retire). Nothing else
 // changes: each stays as working and as filled as it was. Any other input
-// changes nothing.
-func (r *OrderReports) Refused(in Envelope) {
-	names, ok := VenueReportNames(in)
+// changes nothing. others are the books that hold the rest of the run's
+// orders, when it keeps more than one: a report on an order in one of them
+// matches an order of the run.
+func (r *OrderReports) Refused(in Envelope, others ...*OrderReports) {
+	names, ok := VenueReportNames(in, func(id string) bool {
+		return slices.ContainsFunc(append(others, r), func(book *OrderReports) bool { _, held := book.orders[id]; return held })
+	})
 	if !ok {
 		return
 	}

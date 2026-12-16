@@ -56,9 +56,9 @@ type EndState struct {
 	SaleAttempted     bool
 	SaleClientOrderID string
 	// SaleRetiredAttempts is how many of that incident's sales were retired
-	// as never sent, by a retirement the engine applied, counting those an
-	// earlier approval carried (saleAttemptAtEnd): each had a client order
-	// ID of its own, which the fresh run's next attempt must not reuse.
+	// as never sent, by a retirement the engine that recorded the log
+	// applied, counting those an earlier approval carried
+	// (saleAttemptAtEnd): each had a client order ID of its own, which the fresh run's next attempt must not reuse.
 	SaleRetiredAttempts int
 	// SaleSettlements are the adapter's settlements of the incident's sales
 	// the log released and the adapter never sent that the engine's
@@ -211,6 +211,9 @@ type saleAttempt struct {
 	clientOrderID string
 	retired       int
 	settled       []event.NeverSentSettlement
+	// passed are the incident's sales whose recorded retirement this
+	// build's rule refuses, not counted in retired (countPassed).
+	passed map[string]bool
 }
 
 // saleAttemptAtEnd reports whether incident's one sale back to 98% was
@@ -231,7 +234,8 @@ type saleAttempt struct {
 // settlement is the owner's statement, never silently dropped (fail
 // closed). It returns the attempt's client order ID when the sale was sent,
 // and how many of the incident's sales were retired, counting those the
-// log's own approval carried, so the next attempt's client order ID is never
+// log's own approval carried and those the recording engine retired by an
+// earlier rule (countPassed), so the next attempt's client order ID is never
 // a retired order's (ADR 0026, point 2, "Order identity"), with the
 // settlements that retired the incident's sales. A log that ended Normal has
 // no incident and no attempt; its settlements are still checked.
@@ -249,7 +253,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		}
 		return nil
 	}
-	var a saleAttempt
+	a := saleAttempt{passed: map[string]bool{}}
 	sales := map[string]bool{} // the incident's planned sales, by client order ID
 	input := ""                // the input whose decisions the entry is among
 	r := newRetirements(accountID)
@@ -273,6 +277,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				return saleAttempt{}, err
 			}
 			if p.Sale != (event.SaleFigures{}) && incident != "" && p.Tag == incident {
+				a.countPassed(p.ClientOrderID)
 				a.attempted, a.clientOrderID = true, p.ClientOrderID
 				sales[p.ClientOrderID] = true
 			}
@@ -297,10 +302,15 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 			if !slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) || p.ValidateSchema(env.SchemaVersion) != nil {
 				continue
 			}
-			if r.retire(env.ID, p) != nil || !sales[p.ClientOrderID] {
+			applied := r.retire(env.ID, p) == nil
+			if !sales[p.ClientOrderID] {
 				continue
 			}
-			a.retireSale(p.ClientOrderID)
+			if applied {
+				a.retireSale(p.ClientOrderID)
+			} else if !r.retired[p.ClientOrderID] {
+				a.passed[p.ClientOrderID] = true
+			}
 		default:
 			if err := r.observe(entry, input, logName, decode); err != nil {
 				return saleAttempt{}, err
@@ -324,6 +334,24 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		}
 	}
 	return a, nil
+}
+
+// countPassed counts, when the log plans the incident's sale next, each
+// earlier sale whose recorded retirement this build's rule refuses: the next
+// attempt is planned only once the one before is retired (ADR 0019, amended
+// 2026-10-17, reading 4), so the engine that recorded the log applied that
+// retirement. An engine of rules version 1.41.0 or earlier did, after a
+// report it had refused (targetweight.RulesVersion). The sale's client order
+// ID is used up, so a later attempt never has it (ADR 0026, point 2, "Order
+// identity"). With no later sale the retired one stays attempted and no
+// attempt follows.
+func (a *saleAttempt) countPassed(next string) {
+	for id := range a.passed {
+		if id != next {
+			a.retired++
+			delete(a.passed, id)
+		}
+	}
 }
 
 // retireSale counts the incident's sale id retired as never sent: it spent
@@ -363,7 +391,7 @@ func newRetirements(account string) *retirements {
 // observe records what entry says of an order a retirement may name, as the
 // engine reads it: a venue's lifecycle report or execution, whether the
 // engine read it or refused it, names its order, or every order released
-// before it when it names none (event.VenueReportNames); and a broker
+// before it when it names none of them (event.VenueReportNames); and a broker
 // snapshot of its account names each order it lists under its instrument. A
 // record that cannot be decoded refuses, through decode, and so does a
 // release that does not read at its schema version (readDecision).
@@ -390,7 +418,7 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 	case entry.Kind != journal.KindInput:
 	case env.Type == event.OrderLifecycleEventType, env.Type == event.FillEventType:
 		// Read or refused, it names its order (event.VenueReportNames).
-		names, _ := event.VenueReportNames(env)
+		names, _ := event.VenueReportNames(env, func(id string) bool { _, ok := r.released[id]; return ok })
 		for id := range r.released {
 			if names(id) {
 				r.named[id] = true

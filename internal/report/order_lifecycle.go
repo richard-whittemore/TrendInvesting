@@ -372,7 +372,11 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 	o, ok := byID[client]
 	switch {
 	case !ok || errors.Is(refused, event.ErrNotReleased):
-		return nil // reconciliation's to explain (ADR 0019)
+		// Reconciliation's to explain (ADR 0019), so no alert; but the
+		// momentum run refused it, and its ID may be a damaged one, so it may
+		// name any order released (event.VenueReportNames).
+		reports.Refused(e)
+		return nil
 	case refused != nil:
 		return unread(client, refused.Error())
 	}

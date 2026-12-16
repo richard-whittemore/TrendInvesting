@@ -198,8 +198,8 @@ func readSells(entries []journal.Entry) sellLog {
 // ends and fills nothing, but the order it names is never retired
 // (event.OrderReports' Refused).
 func (l *sellLog) refused(e event.Envelope) {
-	l.reports.Refused(e)
-	l.buys.Refused(e)
+	l.reports.Refused(e, l.buys)
+	l.buys.Refused(e, l.reports)
 }
 
 func incompleteSellAlert(instance string, at event.Envelope, o *event.ReportedOrder, session time.Time) Alert {

@@ -9,9 +9,10 @@ import (
 
 // TestVenueReportNames: a venue's report names the order its
 // client_order_id states, read at any schema version whatever else it
-// holds; one that states none that reads may be about any order released
-// (ADR 0019, amended 2026-09-24: unknown orders freeze every instrument;
-// fail closed, AGENTS.md); and any other input names none.
+// holds; one that states none that reads, or one that matches no order the
+// run released, may be about any order released before it (no ADR states
+// that case: it is this code's fail-closed reading, AGENTS.md); and any
+// other input names none.
 func TestVenueReportNames(t *testing.T) {
 	for name, c := range map[string]struct {
 		typ, payload     string
@@ -20,6 +21,9 @@ func TestVenueReportNames(t *testing.T) {
 		"a fill":                  {event.FillEventType, `{"client_order_id":"tw-a"}`, true, true, false},
 		"a status report":         {event.OrderLifecycleEventType, `{"client_order_id":"tw-a","status":{"new":"shape"}}`, true, true, false},
 		"another order":           {event.FillEventType, `{"client_order_id":"tw-b"}`, true, false, true},
+		"an order ID cut short":   {event.FillEventType, `{"client_order_id":"tw-"}`, true, true, true},
+		"a trailing space":        {event.OrderLifecycleEventType, `{"client_order_id":"tw-a "}`, true, true, true},
+		"an order not of the run": {event.FillEventType, `{"client_order_id":"tw-z"}`, true, true, true},
 		"no order ID":             {event.FillEventType, `{}`, true, true, true},
 		"a blank order ID":        {event.FillEventType, `{"client_order_id":" "}`, true, true, true},
 		"an order ID of no text":  {event.OrderLifecycleEventType, `{"client_order_id":7}`, true, true, true},
@@ -28,7 +32,8 @@ func TestVenueReportNames(t *testing.T) {
 		"not a report of a venue": {event.OrderRetiredEventType, `{"client_order_id":"tw-a"}`, false, false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			names, ok := event.VenueReportNames(event.Envelope{Type: c.typ, SchemaVersion: 99, Payload: json.RawMessage(c.payload)})
+			names, ok := event.VenueReportNames(event.Envelope{Type: c.typ, SchemaVersion: 99, Payload: json.RawMessage(c.payload)},
+				func(id string) bool { return id == "tw-a" || id == "tw-b" })
 			if ok != c.ok {
 				t.Fatalf("ok = %v, want %v", ok, c.ok)
 			}

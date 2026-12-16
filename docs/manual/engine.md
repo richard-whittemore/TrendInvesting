@@ -315,15 +315,22 @@ no holding, count or target. But it still says that the order it names may
 have reached IBKR. So from then on the engine refuses the **retirement** of
 that order as never sent: a retirement would let the order, or the one sale
 back to 98%, be planned a second time while the first may have been filled
-(ADR 0026, the amendment of 2026-10-22; rules version 1.42.0).
+(ADR 0026, the amendment of 2026-10-22; rules version 1.42.0). That a refused
+report counts as naming an order is this program's cautious reading: the ADR
+holds it as a proposed clarification of 2026-12-16, which the owner has not
+ratified.
 
 - It holds for every fill or status report the engine refuses and keeps in its
   log, for Boost and for the Traditional IRA, and whatever account the report
   states.
-- From a report it cannot read, the engine takes only the order's ID. If there
-  is none, or it cannot be read, the report may be about any order, so no order
-  released before it can be retired in that run. An order released later can.
-- A report naming another order stops nothing for this one.
+- From a refused report the engine takes only the order's ID. If there is none,
+  if it cannot be read, or if it matches no order this run released (it may be
+  cut short, or have a stray space), the report may be about any order, so no
+  order released before it can be retired in that run. An order released later
+  can. The cost: a report about an order that is not this run's, such as one an
+  earlier run released, also stops every retirement until a fresh run you
+  approve.
+- A report naming another order this run released stops nothing for this one.
 - The log keeps the refused report, and a resumed engine reads it again, so it
   gives the same answer as one that never stopped. The reporter's pages and
   `operator approve` read the log by the same rule: the order is not shown as
@@ -335,6 +342,37 @@ for example, or one out of sequence. A list of open orders (a broker snapshot) t
 names no order. And your own clearance of a Boost order as never sent
 (`operator rebalance-cleared`) is not stopped by a refused report; the cleared
 order stays counted, so it is not planned again in that run.
+
+*A settlement after the run has ended* (`relay.py settle-ended-run`) is checked
+by the same rule. If the ended log holds a refused report that may be about the
+sale, `operator approve -never-sent` refuses the settlement and writes nothing.
+Check IBKR, then approve without `-never-sent`: the sale stays attempted, and
+any sale still needed is yours to make by hand.
+
+*Logs written before rules version 1.42.0.* The engine that wrote them accepted
+such a retirement. `operator approve` and the reporter still read every log by
+the one rule above, so for a log holding a refused report and then a retirement
+it stops:
+
+- **Boost's sale back to 98%** stays attempted, so the fresh run makes no other
+  in that incident. If the old engine went on to plan the sale again, the
+  approval counts the first as retired, so its order ID is never used again. It
+  then states what became of the **last** sale: if that one was retired and no
+  report stops it, the approval says "not attempted", although the first may
+  have reached IBKR. `operator approve` names the refused report under `CHECK
+  IBKR FIRST` ([operator](operator.md), "A refused report on a sale"): do that
+  check, and if the first sale did reach IBKR, approve with `-sale-attempted`
+  and the book after it.
+- **An order of the Traditional IRA's rebalance** still counts as working. If
+  the old engine then planned another rebalance, the approval is refused,
+  saying the log ends with orders of two rebalances; the cause is the
+  retirement this build does not accept.
+- **The reporter** is installed before the engine. Until the engine is too, it
+  treats as still open a sale that the running engine has counted as ended, so
+  it does not page that the sale ended.
+
+An engine never resumes a log of another rules version, so a resume is not
+affected.
 
 ## Try it
 
@@ -374,8 +412,11 @@ it sells again, sized from the 14 shares held.
   `internal/targetweight`;
   `TestAResumedEngineRefusesTheRetirementARefusedRecordForbids` in
   `cmd/engine`, after a crash; and
-  `TestARetirementAfterAReportTheEngineRefusedEndsNoOrder` in
-  `internal/report`.
+  `TestARetirementAfterAReportTheEngineRefusedEndsNoOrder` and
+  `TestARefusedReportNamingNoOrderOfTheRunStopsEveryRetirement` in
+  `internal/report`; and, for a log an earlier engine wrote,
+  `TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID` in
+  `internal/restart`.
 - Tests of the withheld sessions, in `internal/targetweight`:
   `TestAMissingBarIsSkippedAndBoostDecidesAcrossTheGap`,
   `TestAGapWhileBoostedNeverBlocksTheExit`,
