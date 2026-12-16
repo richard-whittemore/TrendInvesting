@@ -14,7 +14,8 @@
 // header is a resume abandoned partway, not a run, and a log holding no
 // committed record is an abandoned start (Classify).
 //
-// Every function here is pure over records already recovered from the
-// durable logs (internal/journal); finding the logs, ordering them by
-// modification time and reading them belong to the composition root.
+// ListLogs reads a directory's entries, never a log's contents, to list its
+// logs in OlderLog order. Every other function here is pure over records
+// already recovered from the durable logs (internal/journal); reading the
+// logs belongs to the composition root.
 package restart
