@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -37,11 +38,12 @@ const unitReminderInterval = time.Hour
 // account, or one of the shared units: a data
 // job (Boost's ti-data.service or an IRA's ti-data@<instance>.service) and the
 // Gateway and its port guard (docs/manual/server.md, "A failed unit"), or
-// the shared memory sampler (lessons-2026-10.md L1/L8),
+// the shared memory sampler (lessons-2026-10.md L1/L8) or network
+// watchdog (docs/manual/server.md),
 // nothing else, so no value can be
 // read as an option or name another unit (ADR 0019, "Alerting"; ADR 0027,
 // the restart model).
-var tradingUnit = regexp.MustCompile(`^(ti-(engine@|adapter-|adapter@|gateway@|reporter@|data@|flex@)[a-z0-9][a-z0-9-]*|ti-data|ti-gateway|ti-gateway-guard|ti-memory)\.service$`)
+var tradingUnit = regexp.MustCompile(`^(ti-(engine@|adapter-|adapter@|gateway@|reporter@|data@|flex@)[a-z0-9][a-z0-9-]*|ti-data|ti-gateway|ti-gateway-guard|ti-memory|ti-network-watchdog)\.service$`)
 
 // invocationShape is systemd's invocation ID: 32 lowercase hex digits.
 var invocationShape = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -51,7 +53,7 @@ var invocationShape = regexp.MustCompile(`^[0-9a-f]{32}$`)
 func checkTradingUnits(flagName string, units []string) error {
 	for _, unit := range units {
 		if !tradingUnit.MatchString(unit) {
-			return fmt.Errorf("reporter: %s %q is not a trading unit's name (ti-engine@<account>.service, ti-adapter-<account>.service, ti-adapter@<account>.service, ti-reporter@<account>.service, ti-gateway.service, ti-gateway@<account>.service, ti-gateway-guard.service, ti-data.service, ti-data@<account>.service, ti-flex@<account>.service or ti-memory.service)", flagName, unit)
+			return fmt.Errorf("reporter: %s %q is not a trading unit's name (ti-engine@<account>.service, ti-adapter-<account>.service, ti-adapter@<account>.service, ti-reporter@<account>.service, ti-gateway.service, ti-gateway@<account>.service, ti-gateway-guard.service, ti-data.service, ti-data@<account>.service, ti-flex@<account>.service, ti-memory.service or ti-network-watchdog.service)", flagName, unit)
 		}
 	}
 	return nil
@@ -150,7 +152,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 	flags := flag.NewFlagSet("reporter notify-unit-failed", flag.ContinueOnError)
 	flags.SetOutput(out)
 	statePath := flags.String("state", "", "the host's record of failed-unit pages (unit-failures.json beside the reporters' state files)")
-	channels := flags.String("channel", "ntfy,pushover", "comma-separated channels: ntfy, pagerduty, pushover, github-issues (one issue per page, with every secret removed)")
+	channels := flags.String("channel", "ntfy,pushover", "comma-separated channels: ntfy, pushover, github-issues (one issue per page, with every secret removed)")
 	secretsFile := flags.String("secrets-file", "", "KEY=VALUE file of channel secrets (under systemd: %d/secrets, the credential file)")
 	journalctl := flags.String("journalctl", "journalctl", "the journal reader")
 	systemctl := flags.String("systemctl", "systemctl", "the systemctl that names the failed run when systemd did not (MONITOR_INVOCATION_ID)")
@@ -302,11 +304,33 @@ func episodeOpen(u *unitState, unit string) bool {
 // that it pages afresh and no close of the old episode ends the new one. Every
 // channel forgets it but one set aside that can close what it opened: its
 // incident is still open there and stands for the run failed again
-// (awaitingResolve). The observation just made is the new failure's.
+// (awaitingResolve). Its delivery time goes, so no reminder dates the new
+// episode from the old one, and the channel is reminded of the new one in the
+// first firing in which it works (remindRun). The reminder counts stay
+// (reminderCounts). The observation just made is the new failure's.
 func reopenRun(u *unitState, key string, setAside []channelFault) {
 	keep := awaitingResolve(setAside)
+	for channel := range keep {
+		delete(u.sent, channelKey(channel, key))
+	}
 	keep["observed"], keep["escalation"] = true, true
+	counts := reminderCounts(u, key)
 	forgetAlert(key, keep, u.seen, u.sent, u.repeats)
+	maps.Copy(u.repeats, counts)
+}
+
+// reminderCounts are the records of how many reminders each channel took of
+// the episode keyed key (remindedKey). They must outlive the episode while its
+// issue is open: a reminder's comment is named by its ordinal, and one given
+// an ordinal the issue already holds is taken as written and never posted.
+func reminderCounts(u *unitState, key string) map[string]int {
+	counts := map[string]int{}
+	for k, n := range u.repeats {
+		if strings.HasPrefix(k, "reminded:") && strings.HasSuffix(k, channelKey("", key)) {
+			counts[k] = n
+		}
+	}
+	return counts
 }
 
 // closeOver closes the incidents of the episodes over, each begun by the run
@@ -379,13 +403,15 @@ func remindsUnit(unit string) bool { return !dataJobUnit.MatchString(unit) }
 // are only resolved (docs/manual/server.md, "A failed unit"): Boost's data job
 // ti-data.service, an IRA's ti-data@<account>.service, or an account's Flex reader
 // ti-flex@<account>.service, or ti-memory.service (lessons-2026-10.md
-// L1/L8), or ti-gateway-guard.service. A unit it matches is paged once by its
+// L1/L8), or ti-network-watchdog.service
+// (docs/manual/server.md, "The network watchdog"), or
+// ti-gateway-guard.service. A unit it matches is paged once by its
 // OnFailure hook and then only resolved, never reminded, and never holds back
 // the heartbeat (ADR 0019, "Alerting": each incident once, and a fault that
 // persists is not left silent). Only these
 // jobs and the port guard may match: the engine, the adapter and the
 // reporter must stay excluded, or their failures would lose their reminders.
-var dataJobUnit = regexp.MustCompile(`^(ti-data(@[a-z0-9][a-z0-9-]*)?|ti-flex@[a-z0-9][a-z0-9-]*|ti-memory|ti-gateway-guard)\.service$`)
+var dataJobUnit = regexp.MustCompile(`^(ti-data(@[a-z0-9][a-z0-9-]*)?|ti-flex@[a-z0-9][a-z0-9-]*|ti-memory|ti-network-watchdog|ti-gateway-guard)\.service$`)
 
 // unnamedRun is what a firing names a failed unit systemd gave no invocation
 // for.
@@ -462,10 +488,12 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 			continue
 		}
 		took := u.sent[channelKey(s.name(), key)]
-		if !u.seen[channelKey(s.name(), key)] || took.IsZero() {
+		if !u.seen[channelKey(s.name(), key)] {
 			continue
 		}
-		if since.IsZero() || took.Before(since) {
+		// No time means an incident kept from an earlier episode (reopenRun):
+		// the channel has not been told of this one, so it is due now.
+		if !took.IsZero() && (since.IsZero() || took.Before(since)) {
 			since = took
 		}
 		last := u.sent[remindedKey(s.name(), key)]
@@ -475,6 +503,9 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 		if at.Sub(last) >= interval {
 			due = append(due, s)
 		}
+	}
+	if since.IsZero() {
+		since = at
 	}
 	errs := []error{policyErr}
 	if len(due) > 0 {
@@ -526,10 +557,13 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 	a.PublicBody = strings.Replace(a.PublicBody, base.PublicBody, full.PublicBody, 1)
 	// Each channel's taking is stamped with the page's time, which deliver
 	// keeps only for a repeating alert: a firing resolves no page stamped at
-	// or after its own sample of systemd.
+	// or after its own sample of systemd. A channel that had taken it before
+	// is sent nothing here and gets no time: one without a time keeps an
+	// earlier episode's incident and is still to be reminded (remindRun).
+	before := maps.Clone(u.seen)
 	record := func() error {
 		for _, s := range senders {
-			if ck := channelKey(s.name(), key); u.seen[ck] && u.sent[ck].IsZero() {
+			if ck := channelKey(s.name(), key); u.seen[ck] && !before[ck] && u.sent[ck].IsZero() {
 				u.sent[ck] = at
 			}
 		}
@@ -588,7 +622,7 @@ func journalLines(out string) []string {
 // "Where the secrets live").
 func secretValues(getenv func(string) string, secretsFile string) []string {
 	var values []string
-	for _, k := range []string{"TI_NTFY_TOPIC", "TI_NTFY_SERVER", "TI_PAGERDUTY_ROUTING_KEY", "TI_PAGERDUTY_URL", "TI_PUSHOVER_APP_TOKEN", "TI_PUSHOVER_USER_KEY", "TI_PUSHOVER_URL", "TI_HEARTBEAT_URL", "TI_GITHUB_ISSUES_TOKEN"} {
+	for _, k := range []string{"TI_NTFY_TOPIC", "TI_NTFY_SERVER", "TI_PUSHOVER_APP_TOKEN", "TI_PUSHOVER_USER_KEY", "TI_PUSHOVER_URL", "TI_HEARTBEAT_URL", "TI_GITHUB_ISSUES_TOKEN"} {
 		if v := getenv(k); v != "" {
 			values = append(values, v)
 		}
@@ -662,7 +696,7 @@ func checkResolveUnits(resolveOnly, monitored []string) error {
 			return fmt.Errorf("reporter: -resolve-units %q is also in -units: a unit is either monitored or only resolved", unit)
 		}
 		if remindsUnit(unit) {
-			return fmt.Errorf("reporter: -resolve-units %q is a trading unit (the engine, the adapter or the reporter): only a data job, Flex reader, memory sampler or Gateway port guard (ti-data.service, ti-data@<account>.service, ti-flex@<account>.service, ti-memory.service or ti-gateway-guard.service) may be only resolved, since a trading unit must be paged, reminded and held against the heartbeat", unit)
+			return fmt.Errorf("reporter: -resolve-units %q is a trading unit (the engine, the adapter or the reporter): only a data job, Flex reader, memory sampler, network watchdog or Gateway port guard (ti-data.service, ti-data@<account>.service, ti-flex@<account>.service, ti-memory.service, ti-network-watchdog.service or ti-gateway-guard.service) may be only resolved, since a trading unit must be paged, reminded and held against the heartbeat", unit)
 		}
 	}
 	return nil
@@ -955,9 +989,16 @@ func clearUnit(path, unit, current string, senders []sender, setAside []channelF
 // works (resolveAndForget), marked over (recoveredKey) so the next failed
 // run begins a new episode. Forgetting drops the episode's own bookkeeping
 // too (its runs, reminders and over marker), so an ended episode leaves
-// only the one marker, set afresh, while a channel keeps its record.
+// only the one marker, set afresh, and the channel's reminder count
+// (reminderCounts), while a channel keeps its record.
 func resolveKey(u *unitState, key string, senders []sender, setAside []channelFault, at time.Time) error {
+	counts := reminderCounts(u, key)
 	resolveErr := resolveAndForget(key, senders, setAside, u.seen, u.sent, u.repeats, at)
+	for k, n := range counts {
+		if u.seen[strings.TrimPrefix(k, "reminded:")] {
+			u.repeats[k] = n
+		}
+	}
 	if deliveredAnywhere(u.seen, key) {
 		u.repeats[recoveredKey(key)] = 1
 	}

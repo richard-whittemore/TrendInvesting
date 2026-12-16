@@ -41,7 +41,7 @@ func TestGatewayOwnerIntentMatrix(t *testing.T) {
 						path := filepath.Join(t.TempDir(), "gateway.json")
 						start := tuesday(14, 0)
 						at := start
-						p := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "pagerduty"}}
+						p := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "pushover"}}
 						tracker := &fakeTracker{}
 						issues := newIssues(tracker)
 						sched, err := gatewayScheduleFrom(func(string) string { return "" })
@@ -203,7 +203,7 @@ func TestGatewayInstanceSampleFailurePagesAndBreaksQuietStreak(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "gateway.json")
 	start := tuesday(14, 0)
 	at := start
-	p := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "pagerduty"}}
+	p := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "pushover"}}
 	sched, err := gatewayScheduleFrom(func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)

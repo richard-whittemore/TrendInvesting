@@ -1,6 +1,7 @@
 package report_test
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,37 @@ func TestMemorySampleIsWordedAsATimerJob(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Errorf("missing %q in %s", want, text)
 			}
+		}
+	}
+}
+
+// TestHostJobsAreWordedByWhatTheirFailureMeans: a network page says
+// what happened in text that a public relay may carry, and names a manual row
+// that exists (docs/manual/server.md, "The network watchdog"; ADR 0019,
+// "Alerting").
+func TestHostJobsAreWordedByWhatTheirFailureMeans(t *testing.T) {
+	manual, err := os.ReadFile("../../docs/manual/server.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for unit, want := range map[string][]string{
+		"ti-network-watchdog.service": {"restarted networking", "never the machine", "The network failed and was restarted", "resolved when a run ends well"},
+	} {
+		page := report.UnitFailedAlert("lightsail", unit, "0123456789abcdef0123456789abcdef", "synthetic", time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC))
+		for _, text := range []string{page.Body, page.PublicBody} {
+			for _, w := range want {
+				if !strings.Contains(text, w) {
+					t.Errorf("%s: missing %q in %s", unit, w, text)
+				}
+			}
+			if strings.Contains(text, "systemd does not restart") {
+				t.Errorf("%s is worded as a trading unit: %s", unit, text)
+			}
+		}
+	}
+	for _, row := range []string{"\n| The network failed and was restarted"} {
+		if !strings.Contains(string(manual), row) {
+			t.Errorf("server.md has no row beginning %q", row)
 		}
 	}
 }

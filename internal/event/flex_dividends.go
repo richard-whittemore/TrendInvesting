@@ -32,6 +32,10 @@ const (
 // flexCurrency is a currency as the reader writes it.
 var flexCurrency = regexp.MustCompile(`^[A-Z]{3}$`)
 
+// flexEscape is one JSON escape: a surrogate pair, half a pair alone (its
+// one group), or any other.
+var flexEscape = regexp.MustCompile(`\\(?:u[dD][89abAB][[:xdigit:]]{2}\\u[dD][c-fC-F][[:xdigit:]]{2}|(u[dD][89a-fA-F][[:xdigit:]]{2})|.)`)
+
 // flexStampLayout is a time as the reader writes it (adapter/ibkr/flex.py
 // _stamp).
 const flexStampLayout = "2006-01-02T15:04:05Z"
@@ -102,14 +106,15 @@ type flexDividendLineRow struct {
 // record a line in the file's order, each checked as the reader writes it
 // (adapter/ibkr/flex.py read_dividends). It is stricter than that reader on
 // what the reader never writes: a field stated twice is refused even when
-// both agree, and so is a time not in flexStampLayout. A dividend and its
-// withholding are two records, never netted here (ADR 0019, amended
-// 2026-12-12). A row's
-// first record is under its own ID, and each restatement after it is
-// numbered in turn, so an ID written twice is refused whether or not its
-// figure changed. The file is refused whole, naming the line, when one line
-// is not so, and when it does not end with a whole line: a dividend the
-// engine cannot read is never skipped (ADR 0019, "Explained means").
+// both agree, and so are half a surrogate pair escaped alone, a time not in
+// flexStampLayout, and the first second of the year 1, Go's zero time. A
+// dividend and its withholding are two records, never netted here (ADR 0019,
+// amended 2026-12-12). A row's first record is under its own ID, and each
+// restatement after it is numbered in turn, so an ID written twice is refused
+// whether or not its figure changed. The file is refused whole, naming the
+// line, when one line is not so, and when it does not end with a whole line:
+// a dividend the engine cannot read is never skipped (ADR 0019, "Explained
+// means").
 func DecodeFlexDividends(raw []byte) ([]FlexDividendRecord, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -144,6 +149,12 @@ func DecodeFlexDividends(raw []byte) ([]FlexDividendRecord, error) {
 func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
 	if !utf8.Valid(line) {
 		return FlexDividendRecord{}, errors.New("it is not UTF-8 text")
+	}
+	// encoding/json reads half a pair as U+FFFD, another text than the file's.
+	for _, escape := range flexEscape.FindAllSubmatch(line, -1) {
+		if escape[1] != nil {
+			return FlexDividendRecord{}, fmt.Errorf("it escapes half a surrogate pair alone, %s", escape[0])
+		}
 	}
 	var l flexDividendLine
 	stated, err := decodeFlexDividendObject(line, flexDividendLineFields, &l)
@@ -216,7 +227,8 @@ func decodeFlexDividendObject(raw []byte, fields []string, v any) (map[string]bo
 
 // parseFlexStamp reads a time in exactly the form the reader writes
 // (flexStampLayout). time.Parse alone also takes a part second and a short
-// hour, so the time is written back and compared.
+// hour, so the time is written back and compared. Go's zero time, the first
+// second of the year 1, is refused with the year 0 before it.
 func parseFlexStamp(text string) (time.Time, error) {
 	at, err := time.Parse(flexStampLayout, text)
 	if err != nil || at.Format(flexStampLayout) != text || !at.After(time.Time{}) {
