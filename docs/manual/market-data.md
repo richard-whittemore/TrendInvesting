@@ -908,7 +908,10 @@ carries on from them.
   (`/opt/trend-investing/bin/ti-data`) and the job carries on; install a new
   build only together with a fresh engine run and its warm-up, or check it
   right after installing it, well before the next morning's firing. Keep a
-  copy of the installed file first: nothing else keeps the previous build.
+  copy of the installed file first, since nothing else keeps the previous
+  build: `sudo cp -p /opt/trend-investing/bin/ti-data /opt/trend-investing/bin/ti-data.previous`.
+  To put it back:
+  `sudo install -m 0755 /opt/trend-investing/bin/ti-data.previous /opt/trend-investing/bin/ti-data`.
   The check is Boost's warm-up command ("The one-time warm-up", above) with
   `--session <the last written session>` in place of `--backfill-from ...`.
   It tests the build that is installed, so run before the install it says
