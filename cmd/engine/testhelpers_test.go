@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -18,8 +17,7 @@ import (
 )
 
 // testConfigPath is the retired Turtle reducer fixture (ADR 0002), also
-// used for comparisons with cmd/backtest. Its distinct strategy ID keeps
-// the two commands' journals distinguishable.
+// the configuration of the recorded backtest in compare_test.go.
 const testConfigPath = "testdata/configuration.json"
 
 // testConfiguration reads and validates testConfigPath, failing the test
@@ -56,10 +54,9 @@ func flatBar(instrument string, dayOffset int) event.CompletedBarPayload {
 
 // barEnvelope wraps bar as a completed-bar input envelope, in the shape a
 // LEAN adapter (or, here, a test client) sends over the wire: EventTime and
-// RecordedAt both equal the bar's own PeriodEnd, mirroring cmd/backtest's own
-// fixture convention (backtest.go's inputEnvelope) so that a comparison
-// against a journal cmd/backtest produced from the identical bar (see
-// compare_test.go) is not confounded by two different RecordedAt policies —
+// RecordedAt both equal the bar's own PeriodEnd, as they do
+// in a backtest's journal, so that a comparison against the journal one
+// recorded from the identical bar (see compare_test.go) is not confounded by two different RecordedAt policies —
 // internal/strategy.Reducer stamps every decision's own RecordedAt from the
 // input's (reducer.go's stamp), so this choice is what lets that field match
 // too.
@@ -87,7 +84,7 @@ func barEnvelope(t *testing.T, bar event.CompletedBarPayload, sequence uint64, s
 
 // sessionClosedEnvelope ends bar's Session (ADR 0021) in the shape the LEAN
 // adapter sends after each slice's bars: EventTime and RecordedAt are the
-// Session's period end, as cmd/backtest's own driver stamps its close, and
+// Session's period end, as a backtest stamps its close, and
 // the payload names the one instrument this package's tests drive per
 // Session.
 func sessionClosedEnvelope(t *testing.T, bar event.CompletedBarPayload, sequence uint64, strategyVersion, configurationHash string) event.Envelope {
@@ -249,22 +246,6 @@ func assertJournalReplays(t *testing.T, header journal.Header, inputs, decisions
 	if divergence := replay.Equivalent(decisions, emitted); divergence != nil {
 		t.Fatalf("the journal does not replay: recorded decision %d diverges from what a fresh reducer produces from the journal's own inputs: %+v", divergence.Index, divergence)
 	}
-}
-
-// writeBarsFixture marshals bars as the JSON array cmd/backtest's own -bars
-// flag reads (backtest.go's readBars), so compare_test.go can hand the exact
-// same bytes to both cmd/backtest and this command's test client.
-func writeBarsFixture(t *testing.T, dir string, bars []event.CompletedBarPayload) string {
-	t.Helper()
-	encoded, err := json.Marshal(bars)
-	if err != nil {
-		t.Fatalf("encode bars fixture: %v", err)
-	}
-	path := filepath.Join(dir, "bars.json")
-	if err := os.WriteFile(path, encoded, 0o600); err != nil {
-		t.Fatalf("write bars fixture: %v", err)
-	}
-	return path
 }
 
 // mustTestAsOf returns the generic tests' declared start (ADR 0012).

@@ -397,7 +397,8 @@ status; that the release workflow replays the engine it built before
 attesting it and the nightly workflow replays main's build; and that in
 both the replay is the step's last command, with no `|| true`, no
 continue-on-error and no `if:` on the step, on any later step or on the
-job, and the step has its own `timeout-minutes`, checked against copies of
+job (the release's separate failure alert job apart, which cannot publish),
+and the step has its own `timeout-minutes`, checked against copies of
 the release workflow broken each of those ways. In
 `cmd/engine/shadow_fixtures_test.go`, `TestTheCommittedDeclarationsAreNarrow`
 refuses a committed declaration that does not name its session and record,

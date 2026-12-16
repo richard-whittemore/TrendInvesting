@@ -20,8 +20,9 @@ source-verified **Turtle** control adapted to stocks, a rules-based
 **Sublime** control and futures tests, found no edge and are kept as history
 in `research/history` (its README gives each one's result). Turtle and the
 LEAN backtest path built for it are retired (ADR 0029): the git tag
-`turtle-final` keeps all of it, and its code will be taken out of the live
-tree in later changes (ADR 0029, point 4).
+`turtle-final` keeps all of it. The LEAN adapter, the backtest command and
+its run registry have left the live tree; the Turtle reducer leaves in later
+changes (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table
@@ -132,8 +133,8 @@ so a merge whose own run was dropped or failed is released by the next one,
 and re-running a run that tagged but started no release starts it. A file a
 program embeds (`//go:embed`, subdirectories included) counts as a change to
 it. A merge that needs no tag starts the last version tag's release again if
-that release run failed; the manual's "Tagging a release" says what a failed
-"Release" run looks like and what to do. A version
+that release run failed. A failed "Release" run opens or updates one issue in
+this repository; the manual's "When a release fails" says what to do. A version
 tag that is lightweight or not on main stops the tagging, naming it, until
 the owner deletes it.
 Releases are installed on the server with

@@ -425,8 +425,8 @@ func addCents(a, b int64) (int64, error) {
 }
 
 // sharesAfter is held shares after c: a fill adds its shares and a split
-// scales them, truncating toward zero. It is an error when the count does not
-// fit an int64, or when a split has no old or no new shares.
+// converts them (SplitShares). It is an error when the count does not fit an
+// int64, or when SplitShares refuses the split.
 func sharesAfter(held int64, c Change) (int64, error) {
 	if c.Kind != ChangeSplit {
 		if (c.Shares > 0 && held > math.MaxInt64-c.Shares) || (c.Shares < 0 && held < math.MinInt64-c.Shares) {
@@ -434,17 +434,28 @@ func sharesAfter(held int64, c Change) (int64, error) {
 		}
 		return held + c.Shares, nil
 	}
-	if c.OldShares <= 0 || c.NewShares <= 0 {
-		return 0, fmt.Errorf("a split of %d new for %d old shares is no split", c.NewShares, c.OldShares)
+	return SplitShares(held, c.NewShares, c.OldShares, c.QuantityScale)
+}
+
+// SplitShares is held, in the broker's own shares, after a split of newShares
+// for oldShares (ADR 0019, "Explained means"; ADR 0023). At scale 0 it
+// truncates toward zero, the fraction being what the broker paid cash in lieu
+// for; at a fractional scale a remainder is refused rather than a tick
+// discarded (ADR 0026 D7-F). It is an error when the split has no old or no
+// new shares, or when the result does not fit an int64. The reconciliation
+// records these errors as journalled reasons, so their wording is replayed.
+func SplitShares(held, newShares, oldShares, scale int64) (int64, error) {
+	if oldShares <= 0 || newShares <= 0 {
+		return 0, fmt.Errorf("a split of %d new for %d old shares is no split", newShares, oldShares)
 	}
-	scaled := new(big.Int).Mul(big.NewInt(held), big.NewInt(c.NewShares))
+	scaled := new(big.Int).Mul(big.NewInt(held), big.NewInt(newShares))
 	remainder := new(big.Int)
-	scaled.QuoRem(scaled, big.NewInt(c.OldShares), remainder)
-	if c.QuantityScale != 0 && remainder.Sign() != 0 {
+	scaled.QuoRem(scaled, big.NewInt(oldShares), remainder)
+	if scale != 0 && remainder.Sign() != 0 {
 		return 0, errors.New("split produces more than four decimal places; no fractional tick may be discarded")
 	}
 	if !scaled.IsInt64() {
-		return 0, fmt.Errorf("%d shares split %d for %d is more shares than a book can count", held, c.NewShares, c.OldShares)
+		return 0, fmt.Errorf("%d shares split %d for %d is more shares than a book can count", held, newShares, oldShares)
 	}
 	return scaled.Int64(), nil
 }
