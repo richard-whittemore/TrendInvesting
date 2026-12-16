@@ -190,7 +190,7 @@ func TestServerManualStatesTheShippedIBKRSchedule(t *testing.T) {
 	// The daily window crosses midnight, so its end meets Saturday's start and
 	// Friday's window, the whole of Saturday and Sunday's window are one weekend
 	// window.
-	if !(minutesOf(t, daily.Start) > minutesOf(t, daily.End) && minutesOf(t, daily.End) > 0) {
+	if minutesOf(t, daily.Start) <= minutesOf(t, daily.End) || minutesOf(t, daily.End) <= 0 {
 		t.Fatalf("the shipped daily IBKR window %s–%s does not cross midnight; the manual's weekend window needs it to", daily.Start, daily.End)
 	}
 	if sat.Start != "00:00" || sat.End != "24:00" || sun.Start != "00:00" {
@@ -253,11 +253,11 @@ func requireResetLiteralsAgree(t *testing.T, start, end string) {
 		}
 		endMin, _ := strconv.Atoi(m[1])
 		h, _ := strconv.Atoi(m[2])
-		min, _ := strconv.Atoi(m[3])
+		mn, _ := strconv.Atoi(m[3])
 		if got := clockOf(endMin); got != end {
 			t.Errorf("%s ends the reset night at %s; the shipped schedule and the manual say %s, so reconcile them", file, got, end)
 		}
-		if got := clockOf(h*60 + min); got != start {
+		if got := clockOf(h*60 + mn); got != start {
 			t.Errorf("%s starts the reset night at %s; the shipped schedule and the manual say %s, so reconcile them", file, got, start)
 		}
 	}
@@ -267,8 +267,8 @@ func requireResetLiteralsAgree(t *testing.T, start, end string) {
 	}
 	if m := regexp.MustCompile(`mins >= (\d+)\*60\+(\d+) \{\s*day\+\+`).FindStringSubmatch(journal); m != nil {
 		h, _ := strconv.Atoi(m[1])
-		min, _ := strconv.Atoi(m[2])
-		if got := clockOf(h*60 + min); got != start {
+		mn, _ := strconv.Atoi(m[2])
+		if got := clockOf(h*60 + mn); got != start {
 			t.Errorf("cmd/reporter/gatewayjournal.go moves the night to the next day from %s; the shipped schedule says %s, so reconcile them", got, start)
 		}
 	}
