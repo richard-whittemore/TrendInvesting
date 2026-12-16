@@ -174,7 +174,7 @@ $ journal-query orders -instrument BBB ira.log
 journal  seq  time        account  instrument  event     side  quantity  price  note
 ira.log  21   2026-03-02  A1       BBB         planned   sell  40        80.00  targets-decided:A1:2026-03-02T21:00:00Z
 ira.log  22   2026-03-02  A1       BBB         released  sell  40        80.00  mode=paper,send=true
-ira.log  23   2026-03-03  A1       BBB         retired   sell  40        80.00  tw-2a3b4c5d6e7f8091a2b3c4d5: session over, by adapter at 2026-03-03T21:05:00Z: released for the session of 2026-03-03, which is over
+ira.log  23   2026-03-03  A1       BBB         retired   sell  40        80.00  tw-2a3b4c5d6e7f8091a2b3c4d5: session over, by adapter at 2026-03-03T21:05:00Z: order tw-2a3b4c5d6e7f8091a2b3c4d5 was released for the session of 2026-03-03 and reached the sender at 16:05:00 New York, at or after its session's 16:00 close; its session is over, so it is never sent (docs/manual/order-lifecycle.md)
 ```
 
 Do my fills explain the positions the broker reported?
