@@ -3,6 +3,7 @@ package event_test
 import (
 	"encoding/json"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -239,7 +240,7 @@ func TestAnApprovalCarriesTheIncidentsCashScope(t *testing.T) {
 	if _, err := event.DecodeRecordedOperatorRunApproved([]byte(cashOnly), 2); err != nil {
 		t.Errorf("a version 2 approval: %v", err)
 	}
-	if _, err := event.DecodeRecordedOperatorRunApproved([]byte(cashOnly), 8); err == nil || !strings.Contains(err.Error(), "schema version 8") {
+	if _, err := event.DecodeRecordedOperatorRunApproved([]byte(cashOnly), event.OperatorRunApprovedSchemaVersion+1); err == nil || !strings.Contains(err.Error(), "schema version 9") {
 		t.Errorf("an approval at an unknown schema version: %v", err)
 	}
 }
@@ -568,5 +569,53 @@ func TestAnApprovalCarriesTheIncidentsOrderScope(t *testing.T) {
 	}
 	if r, err := event.DecodeRecordedOperatorRunApproved(raw, 6); err != nil || r.IncidentInForce.ScopeOrderIDs != nil {
 		t.Errorf("a version 6 approval is read with no order scope: %+v, %v", r.IncidentInForce, err)
+	}
+}
+
+// TestAnApprovalNamesEachOrdersInstrument: from schema version 8 the
+// incident in force states the instrument of each order its scope names,
+// and whether an earlier approval left its orders unknown, so a fresh run
+// freezes only those orders' instruments ("an affected order freezes its
+// instrument", ADR 0019, amended 2026-09-24). Versions 2 to 7 are still
+// read, and may state neither (ADR 0015).
+func TestAnApprovalNamesEachOrdersInstrument(t *testing.T) {
+	if event.OperatorRunApprovedSchemaVersion < 8 {
+		t.Errorf("OperatorRunApprovedSchemaVersion = %d, want at least 8 once an approval states an order's instrument", event.OperatorRunApprovedSchemaVersion)
+	}
+	degraded := func() event.OperatorRunApprovedPayload {
+		p := validOperatorRunApprovedInIncident()
+		p.IncidentInForce.State, p.IncidentInForce.ScopeOrderIDs = event.EngineStateDegraded, []string{"tw-1", "tw-2"}
+		return p
+	}
+	older := degraded()
+	raw, err := json.Marshal(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := event.DecodeRecordedOperatorRunApproved(raw, 7); err != nil || r.IncidentInForce.ScopeOrderInstruments != nil || r.IncidentInForce.OrdersUnknown {
+		t.Errorf("a version 7 approval: %+v, %v", r.IncidentInForce, err)
+	}
+	named, unknown := degraded(), degraded()
+	named.IncidentInForce.ScopeOrderInstruments = []event.OrderInstrument{{OrderID: "tw-2", InstrumentID: "SPY"}}
+	unknown.IncidentInForce.OrdersUnknown = true
+	for key, p := range map[string]event.OperatorRunApprovedPayload{"scope_order_instruments": named, "orders_unknown": unknown} {
+		raw, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, err := event.DecodeRecordedOperatorRunApproved(raw, 8); err != nil || !reflect.DeepEqual(r.IncidentInForce, p.IncidentInForce) {
+			t.Errorf("a version 8 approval stating %s: %+v, %v", key, r.IncidentInForce, err)
+		}
+		if _, err := event.DecodeRecordedOperatorRunApproved(raw, 7); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("a version 7 approval stating %s: %v", key, err)
+		}
+	}
+	named.IncidentInForce.ScopeOrderInstruments = []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "IEF"}, {OrderID: "tw-1", InstrumentID: "SPY"}}
+	if err := named.Validate(); err == nil {
+		t.Error("an order naming two instruments was accepted")
+	}
+	unknown.IncidentInForce.State, unknown.IncidentInForce.ScopeOrderIDs = event.EngineStateHalted, nil
+	if err := unknown.Validate(); err == nil {
+		t.Error("a halted incident stating its orders unknown was accepted")
 	}
 }

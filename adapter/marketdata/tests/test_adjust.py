@@ -3,6 +3,7 @@ import datetime as dt
 import unittest
 
 from marketdata import adjust, fx
+from marketdata.tests import backward_adjust
 
 D = dt.date
 DAYS = [D(2026, 3, 3), D(2026, 3, 4), D(2026, 3, 5)]
@@ -16,7 +17,7 @@ class DividendCurrencyTest(unittest.TestCase):
                                       DAYS[0], rates=rates)
 
     def backward(self, currency, cash=2, rates=RATES, day='2026-03-04'):
-        return adjust.adjusted_closes([(d, [dict(T='AAA', c=20)]) for d in DAYS], 'AAA', [],
+        return backward_adjust.adjusted_closes([(d, [dict(T='AAA', c=20)]) for d in DAYS], 'AAA', [],
                                       [dict(ticker='AAA', ex_dividend_date=day, cash_amount=cash, currency=currency)],
                                       rates=rates)
 
@@ -50,6 +51,18 @@ class DividendCurrencyTest(unittest.TestCase):
             with self.subTest(ex=ex):
                 def rates():
                     self.fail('irrelevant dividend requested FX')
-                got = adjust.adjusted_closes(history, 'GPT', [],
+                got = backward_adjust.adjusted_closes(history, 'GPT', [],
                       [dict(ticker='GPT', ex_dividend_date=ex, cash_amount=2, currency='GBP')], rates=rates)
                 self.assertEqual(got, [(D(2026, 3, 4), 20), (D(2026, 3, 5), 21)])
+
+
+class NumberChecksTest(unittest.TestCase):
+    def test_finite_and_positive_refuse_what_is_not_a_real_number_above_zero(self):
+        inf, nan = float("inf"), float("nan")
+        for x, finite, positive in [(1, True, True), (1.5, True, True), (0, True, False), (-0.0, True, False),
+                                    (-1.5, True, False), (nan, False, False), (inf, False, False),
+                                    (-inf, False, False), (True, False, False), (None, False, False),
+                                    ("1", False, False)]:
+            with self.subTest(x=x):
+                self.assertEqual(adjust.finite(x), finite)
+                self.assertEqual(adjust.positive(x), positive)

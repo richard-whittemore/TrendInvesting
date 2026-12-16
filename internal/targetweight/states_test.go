@@ -492,7 +492,7 @@ func TestRecordedDecisionsAndSafetyInputsAreChecked(t *testing.T) {
 		return e
 	})
 	refuses("an unknown engine-state version", nil, func(s *stream) event.Envelope {
-		return s.envelope(t, event.EngineStateEventType, 3, "engine-state:x", start, halted)
+		return s.envelope(t, event.EngineStateEventType, event.EngineStateOrderInstrumentsVersion+1, "engine-state:x", start, halted)
 	})
 	refuses("an undecodable engine state", nil, func(s *stream) event.Envelope {
 		e := s.envelope(t, event.EngineStateEventType, event.EngineStateSchemaVersion, "engine-state:x", start, halted)

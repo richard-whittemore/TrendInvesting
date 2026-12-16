@@ -90,8 +90,9 @@ date are therefore added together, not applied one after the other.
 
 There are two forms of the same rule:
 
-- `adjust.adjusted_closes` works backward from the last recorded session, as
-  QuantConnect does. It is for research and the history check.
+- The backward form works from the last recorded session, as QuantConnect
+  does. It lives only in the tests (`adapter/marketdata/tests/backward_adjust.py`),
+  as an independent check of the forward form.
 - `adjust.forward_factors` works forward from a fixed **base** session. On
   the base the adjusted price equals the raw price; each later split or
   dividend scales the later bars. A bar's adjusted figures depend only on
@@ -599,7 +600,7 @@ once, with the configuration's `warm_up_start` date:
 
 ```sh
 sudo systemd-run --unit=ti-warmup --collect -p User=ti-trader -p Group=ti-trader \
-  -p LoadCredential=secrets:/run/trend-investing/secrets/secrets.env \
+  -p LoadCredential=secrets:/run/trend-investing/secrets/units/data.env \
   /opt/trend-investing/bin/ti-data --data /var/lib/trend-investing/data \
   --config /etc/trend-investing/engines/boost.config \
   --engine-log /var/lib/trend-investing/engines/boost/<TI_RUN>.log \
@@ -607,8 +608,8 @@ sudo systemd-run --unit=ti-warmup --collect -p User=ti-trader -p Group=ti-trader
 ```
 
 The secrets rest on disk only encrypted (ADR 0028), so the credential is the
-unlocked copy `sudo ti-unlock` decrypts into `/run/trend-investing/secrets/`:
-until you have unlocked, systemd refuses the command. The job runs as its own
+data job's view of the copy `sudo ti-unlock` decrypts into
+`/run/trend-investing/secrets/`, which holds the Massive key alone: until you have unlocked, systemd refuses the command. The job runs as its own
 transient unit and keeps running if your terminal closes: follow it with
 `sudo journalctl -fu ti-warmup`, and wait for `ti-warmup.service: Deactivated
 successfully.`; the file it wrote is the last path in that journal. At the
@@ -1111,7 +1112,7 @@ sessions are already recorded.
 
 ```sh
 sudo systemd-run --unit=ti-warmup-ira --collect -p User=ti-trader -p Group=ti-trader -p RuntimeMaxSec=4h \
-  -p LoadCredential=secrets:/run/trend-investing/secrets/secrets.env \
+  -p LoadCredential=secrets:/run/trend-investing/secrets/units/data.env \
   /opt/trend-investing/bin/ti-data --engine momentum --instance trad-ira \
   --ranker /opt/trend-investing/bin/universe-rank --data /var/lib/trend-investing/data \
   --config /etc/trend-investing/engines/trad-ira.config \

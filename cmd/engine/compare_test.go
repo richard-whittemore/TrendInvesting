@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -19,9 +18,9 @@ import (
 // which INPUT STREAM carried that bar to it. Sequence, CausationID and
 // CorrelationID are deliberately excluded: those are stamped from the
 // input that caused the decision (internal/replay.Stamp), and
-// cmd/backtest's own input stream is not this command's — a backtest also
-// delivers a starting account.snapshot and a closing replay.run.completed
-// (backtest.go's drive), neither of which this command's -config/-socket
+// the recorded backtest's input stream is not this command's — a backtest
+// also delivers a starting account.snapshot and a closing
+// replay.run.completed, neither of which this command's -config/-socket
 // composition sends at all (decision 2's own comment in engine.go). Two
 // engines agreeing on every field below, for the same bar, is the whole
 // claim this file makes: one reducer, so one decision per bar, whichever
@@ -73,36 +72,25 @@ func comparableDecisions(t *testing.T, path string) []comparableDecision {
 	return out
 }
 
-// TestServerDecisionsMatchBacktestForTheSameBars is the brief's third
-// verification: "The decisions the server returns match what cmd/backtest
-// produces for the same inputs — same reducer, so they must." It runs the
-// real cmd/backtest binary (via `go run`, so there is no reimplementation of
-// its composition to drift from it) over a bars fixture, runs this
-// command's own engine over the identical bars, and compares the
-// Setup-evaluated decisions each one's journal recorded.
-// Covers the retired Turtle reducer (ADR 0002): cmd/backtest decides Turtle.
-func TestServerDecisionsMatchBacktestForTheSameBars(t *testing.T) {
-	if testing.Short() {
-		t.Skip("shells out to `go run ./cmd/backtest`; skipped in -short")
-	}
+// backtestGoldenPath is the journal the retired cmd/backtest (kept at the
+// turtle-final tag, ADR 0029) wrote on an unstamped build for testConfigPath
+// over the 25 flat bars this test sends. The bars are synthetic. It is
+// recorded evidence and is never regenerated from this engine, which would
+// make the comparison agree with itself.
+const backtestGoldenPath = "testdata/backtest-flat-bars.golden.jsonl"
 
+// TestServerDecisionsMatchBacktestForTheSameBars runs this command's engine
+// over the bars of a recorded backtest and compares the Setup-evaluated
+// decisions the two journals hold: the same reducer over the same inputs
+// must decide the same (ADR 0017).
+// Covers the retired Turtle reducer (ADR 0002).
+func TestServerDecisionsMatchBacktestForTheSameBars(t *testing.T) {
 	dir := t.TempDir()
 	const instrument = "TEST"
 	const barCount = 25
 	bars := make([]event.CompletedBarPayload, 0, barCount)
 	for day := range barCount {
 		bars = append(bars, flatBar(instrument, day))
-	}
-	barsPath := writeBarsFixture(t, dir, bars)
-	backtestJournal := filepath.Join(dir, "backtest.journal.jsonl")
-
-	cmd := exec.Command("go", "run", "../backtest",
-		"-config", testConfigPath,
-		"-bars", barsPath,
-		"-out", backtestJournal,
-	)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("run cmd/backtest: %v\n%s", err, output)
 	}
 
 	cfg := testConfiguration(t)
@@ -118,8 +106,7 @@ func TestServerDecisionsMatchBacktestForTheSameBars(t *testing.T) {
 		configPath: testConfigPath,
 		asOf:       testAsOf,
 		outPath:    engineJournal,
-		// "dev" matches buildinfo.Version's own default (cmd/backtest was
-		// just invoked with no -ldflags override), so the two runs
+		// The recorded backtest ran on an unstamped build, so the two runs
 		// compose an identical StrategyVersion.
 		build: "dev",
 	})
@@ -150,17 +137,17 @@ func TestServerDecisionsMatchBacktestForTheSameBars(t *testing.T) {
 		t.Fatalf("run returned an error: %v", err)
 	}
 
-	want := comparableDecisions(t, backtestJournal)
+	want := comparableDecisions(t, backtestGoldenPath)
 	got := comparableDecisions(t, engineJournal)
 	if len(want) != barCount {
-		t.Fatalf("cmd/backtest recorded %d setup-evaluated decision(s), want %d — the fixture no longer holds what this test assumes", len(want), barCount)
+		t.Fatalf("the recorded backtest holds %d setup-evaluated decision(s), want %d — it no longer holds what this test assumes", len(want), barCount)
 	}
 	if len(got) != len(want) {
-		t.Fatalf("this engine recorded %d setup-evaluated decision(s), cmd/backtest recorded %d", len(got), len(want))
+		t.Fatalf("this engine recorded %d setup-evaluated decision(s), the recorded backtest %d", len(got), len(want))
 	}
 	for i := range want {
 		if got[i] != want[i] {
-			t.Errorf("bar %d diverges between the engine and cmd/backtest:\n engine:   %+v\n backtest: %+v", i, got[i], want[i])
+			t.Errorf("bar %d diverges between the engine and the recorded backtest:\n engine:   %+v\n backtest: %+v", i, got[i], want[i])
 		}
 	}
 }

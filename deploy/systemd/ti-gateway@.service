@@ -24,6 +24,10 @@ OOMScoreAdjust=-900
 Type=simple
 User=ti-gateway
 Group=ti-gateway
+# Files it writes are closed to other users; its group keeps read, as
+# the units that read them share it (docs/manual/server.md, "Who can read
+# what a unit writes").
+UMask=0027
 Environment=TZ=America/New_York
 EnvironmentFile=/etc/trend-investing/gateway-%i.env
 Environment=TI_GATEWAY_INSTANCE=%i

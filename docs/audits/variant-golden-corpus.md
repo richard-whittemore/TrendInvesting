@@ -1,7 +1,8 @@
 # Declared Variant golden corpus: predicate regression evidence
 
 The `profit-protecting-stop` Variant is declared in
-[`testdata/variants/profit-protecting-stop/README.md`](../../cmd/backtest/testdata/variants/profit-protecting-stop/README.md).
+`cmd/backtest/testdata/variants/profit-protecting-stop/README.md` (at the
+`turtle-final` tag since 2026-12-15, ADR 0029).
 The declaration and failing test were committed before generating the fixture.
 Only the fixture strategy identity and Stop Multiple differ from the original
 configuration. No production rules, RulesVersion, constants, or original golden

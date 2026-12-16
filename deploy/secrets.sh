@@ -49,6 +49,9 @@
 #                                  touches the disk after the migration; delete
 #                                  the snapshots taken before it, and rotate
 #                                  the secrets that were on it (ADR 0028)
+#                                  It also makes the units' views (below)
+#                                  again from an unlocked secrets.env,
+#                                  asking for nothing
 #   sudo ti-secrets diff NAME      show how NAME's plain-text file and its
 #                                  encrypted copy differ, when migrate finds
 #                                  both: it prints both, so it refuses unless
@@ -65,6 +68,11 @@
 # with: every command, once it holds the lock (so no other command's file
 # can be there), removes any it finds and names it, and passphrase refuses
 # while one remains, so no copy under an old passphrase outlives a change.
+#
+# Beside the unlocked secrets.env, unlock and edit write one view of it
+# per kind of unit, units/{data,flex,reporter}.env, holding only the keys
+# that unit's program reads; the units load their view, never the whole
+# file (refresh_views; docs/manual/server.md, "Where the secrets live").
 #
 # NAME is a file's place under /etc/trend-investing: secrets.env,
 # ibkr-login-{joint,trad-ira,roth-ira,live}.env or accounts/<account>.env.
@@ -431,6 +439,65 @@ place() {
   tmps+=("$tmp")
   install -o root -g root -m 0600 "$1" "$tmp"
   mv -f -- "$tmp" "$run/$2"
+  if test "$2" = secrets.env; then refresh_views; fi
+}
+
+# The units are never handed the whole of secrets.env: each is handed a view
+# of it holding only the keys its program reads (docs/manual/server.md,
+# "Where the secrets live"), kept beside it in the tmpfs as
+# units/VIEW.env, root:root 0600. ti-data reads MASSIVE_API_KEY; the Flex
+# reader reads the Boost login's Flex token and queries; the reporter and the
+# failed-unit page fall back to the file for every setting they read
+# (withSecretsFile), so their view holds each of those names. The engine is
+# handed no view: it reads no secret.
+unit_views=(data flex reporter)
+
+# view_keys VIEW: the key names VIEW holds, one per line.
+view_keys() {
+  case $1 in
+    data) printf '%s\n' MASSIVE_API_KEY ;;
+    flex) printf '%s\n' TI_IBKR_FLEX_TOKEN TI_IBKR_FLEX_QUERY_ID TI_IBKR_FLEX_TRADES_QUERY_ID ;;
+    reporter)
+      printf '%s\n' TI_NTFY_TOPIC TI_NTFY_SERVER TI_PUSHOVER_APP_TOKEN TI_PUSHOVER_USER_KEY TI_PUSHOVER_URL \
+        TI_PAGERDUTY_ROUTING_KEY TI_PAGERDUTY_URL TI_HEARTBEAT_URL TI_HEARTBEAT \
+        TI_GITHUB_ISSUES_TOKEN TI_GITHUB_ISSUES_REPO TI_GITHUB_API_URL TI_GITHUB_API_ALLOW_HOST \
+        TI_REPORTER_CONFIG TI_ESCALATE_AFTER TI_IBKR_MAINTENANCE_FILE TI_GATEWAY_RESTART_TIME TI_GATEWAY_COLD_RESTART
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# refresh_views: the views made again from the unlocked secrets.env, each in
+# one rename from a temporary file of this command's own; with no unlocked
+# secrets.env, no view is left. A line is kept, unchanged, when the text
+# before its first "=", stripped of blanks, is one of the view's keys:
+# comments, blank lines and every other key are left out. The reporter's
+# view keeps each line's number: a line it is not handed is blank, and a line
+# that is not KEY=VALUE (neither blank nor a comment, and either with no "="
+# or with anything but one name of letters, digits and underscores before it,
+# so "export KEY=VALUE" too) is the one word "malformed", none of the owner's
+# text, so the reporter reports that line by its number at every firing and the other
+# programs run as before (docs/manual/alerts-and-dashboard.md, "What can go
+# wrong"). No value is printed.
+refresh_views() {
+  local v tmp keys
+  if ! test -f "$run/secrets.env"; then
+    rm -rf -- "$run/units"
+    return 0
+  fi
+  install -d -o root -g root -m 0700 "$run/units"
+  for v in "${unit_views[@]}"; do
+    keys=$(view_keys "$v" | tr '\n' ' ')
+    tmp=$(mktemp "$run/units/.$v.env.new.XXXXXX")
+    tmps+=("$tmp")
+    awk -v keys="$keys" -v view="$v" 'BEGIN { n = split(keys, k, " "); for (i = 1; i <= n; i++) want[k[i]] = 1 }
+      { e = index($0, "="); key = substr($0, 1, e ? e - 1 : 0); gsub(/^[ \t]+|[ \t]+$/, "", key)
+        if (e && (key in want)) { print; next }
+        if (view != "reporter") next
+        if ($0 ~ /^[ \t\r]*(#.*)?$/ || key ~ /^[A-Za-z_][A-Za-z0-9_]*$/) print ""; else print "malformed" }' "$run/secrets.env" >"$tmp"
+    chmod 0600 "$tmp"
+    mv -f -- "$tmp" "$run/units/$v.env"
+  done
 }
 
 # is_unlocked: the secrets are unlocked (an unlocked copy is in the tmpfs).
@@ -474,7 +541,8 @@ cmd_unlock() {
   while IFS= read -r -d '' f; do
     n=${f#"$run"/}
     if ! printf '%s\n' "${names[@]}" | grep -qxF -- "$n"; then rm -f -- "$f"; fi
-  done < <(find "$run" -mindepth 1 -type f -not -path "$run/.*" -print0)
+  done < <(find "$run" -mindepth 1 -type f -not -path "$run/.*" -not -path "$run/units/*" -print0)
+  refresh_views
   log "unlocked ${#names[@]} files into $run"
   if test -d /run/systemd/system && systemctl is-enabled --quiet ti-gateway.service 2>/dev/null; then
     if systemctl is-active --quiet ti-gateway.service; then
@@ -623,7 +691,10 @@ TEMPLATE
   # before the new encrypted file is renamed in, and made again from that
   # file. Cut short between the two, the file is missing from the tmpfs (its
   # units refuse to start) until sudo ti-unlock, or this edit run again.
-  if test "$unlocked" = 1; then rm -f -- "$run/$name"; fi
+  if test "$unlocked" = 1; then
+    rm -f -- "$run/$name"
+    if test "$name" = secrets.env; then refresh_views; fi
+  fi
   commit "$tmp" "$name"
   if test "$unlocked" = 1; then
     decrypt_to "$phrase" "$etc/$name.gpg" "$work/.after" ||
@@ -795,6 +866,10 @@ cmd_migrate() {
   local plain encrypted phrase stage n tmp
   refuse_interrupted_change
   migrate_login_name
+  # Views made again from an unlocked copy, asking for nothing: provision.sh
+  # services runs migrate, so a newly installed ti-secrets hands the units
+  # their views without a new unlock.
+  if test -f "$run/secrets.env"; then refresh_views; fi
   mapfile -t plain < <(plain_names)
   if test "${#plain[@]}" = 0; then
     log "every secret file is encrypted; nothing to migrate"

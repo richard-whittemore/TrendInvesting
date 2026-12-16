@@ -22,7 +22,7 @@ OnFailure=ti-unit-failed@%n.service
 # from there. Until then systemd refuses to start it ("Assertion failed")
 # (ADR 0028; docs/manual/server.md, "Unlocking the
 # secrets after a boot").
-AssertPathExists=/run/trend-investing/secrets/secrets.env
+AssertPathExists=/run/trend-investing/secrets/units/data.env
 
 [Service]
 # docs/manual/server.md, "Memory": a batch job is the first thing the kernel kills when memory runs out.
@@ -34,6 +34,10 @@ Type=oneshot
 TimeoutStartSec=1h
 User=ti-trader
 Group=ti-trader
+# Files it writes are closed to other users; its group keeps read, as
+# the units that read them share it (docs/manual/server.md, "Who can read
+# what a unit writes").
+UMask=0027
 Environment=TZ=America/New_York
 Environment=TI_DATA_DIR=/var/lib/trend-investing/data
 # TI_RUN: the engine's current run, whose durable log is read for the run's
@@ -42,7 +46,10 @@ Environment=TI_DATA_DIR=/var/lib/trend-investing/data
 # that a quiet success, not a failure.
 EnvironmentFile=-/var/lib/trend-investing/engines/%i/run.env
 # MASSIVE_API_KEY, read from %d/secrets and never printed.
-LoadCredential=secrets:/run/trend-investing/secrets/secrets.env
+# Only the keys this program reads: ti-secrets writes this view of
+# secrets.env beside it at unlock (docs/manual/server.md, "Where the
+# secrets live").
+LoadCredential=secrets:/run/trend-investing/secrets/units/data.env
 # Records into TI_DATA_DIR and writes the day's stream to
 # ${TI_DATA_DIR}/streams/%i/${TI_RUN}/%i-<session>.jsonl. The ranker is the
 # Go engine's own (cmd/universe-rank, built by deploy/build-engine.sh and

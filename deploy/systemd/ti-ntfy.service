@@ -10,6 +10,9 @@ After=network-online.target tailscaled.service
 Type=simple
 User=ti-ntfy
 Group=ti-ntfy
+# Files it writes are closed to every other user (docs/manual/server.md,
+# "Who can read what a unit writes").
+UMask=0077
 ExecStartPre=/bin/sh -c 'test -s /etc/ntfy/server.yml || { echo "ti-ntfy: /etc/ntfy/server.yml is missing: run provision.sh ntfy after joining Tailscale" >&2; exit 1; }'
 ExecStart=/usr/local/bin/ntfy serve --config /etc/ntfy/server.yml --no-log-dates
 # The address belongs to the tailnet interface, which may come up after this
