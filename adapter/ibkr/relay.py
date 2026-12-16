@@ -1650,8 +1650,8 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
     today's session. A resend permission can only be withdrawn, by marking
     the order sent: the owner found it at IBKR after allowing it. The order's
     session is _order_session(input), exactly as on exchange: the recorded
-    New York date if no later than the first weekday after the event's New
-    York date, otherwise the event's date (docs/manual/paper-trading.md,
+    New York date if no later than the next NYSE session after the event's
+    New York date, otherwise the event's date (docs/manual/paper-trading.md,
     "A paper day"); for an input that is an order report ending or filling
     an order, the session that order was released for, read from the
     engine's durable log at engine_log_path (ReleasedSessions), and with
@@ -3534,11 +3534,11 @@ def _order_session(envelope, released_session=None):
     session, so that session dates the report's releases (_working_session).
     Every other input is dated as follows.
 
-    Use the recorded New York date only on or before the first weekday
-    (Mon-Fri) after the event's New York date; otherwise use the event's
-    date so the sender refuses a stale order. This is weekdays only, not
-    an exchange calendar. Both times must be readable; never guess a date.
-
+    Use the recorded New York date only on or before the next NYSE session
+    after the event's New York date (ADR 0026, release-dating note of
+    2026-12-15), by the calendar the data job shares; otherwise use the
+    event's date so the sender refuses a stale order. Both times must be
+    readable and both dates in the calendar's years; never guess a date.
     """
     ended = _reported_order(envelope)
     if ended is not None:
@@ -3548,9 +3548,13 @@ def _order_session(envelope, released_session=None):
     recorded = _session_date({"event_time": (envelope or {}).get("recorded_at")})
     if event is None or recorded is None:
         return None
-    following = event + timedelta(days=1)
-    while following.weekday() >= 5:
-        following += timedelta(days=1)
+    calendar = marketdata_module("nyse_calendar")
+    try:
+        calendar.is_trading_day(event)  # raises OutOfRange outside the calendar's years
+        calendar.is_trading_day(recorded)
+        following = calendar.sessions_after(event, 1)[0]
+    except calendar.OutOfRange:
+        return None
     return recorded if recorded <= following else event
 
 

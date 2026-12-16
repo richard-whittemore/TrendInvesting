@@ -27,7 +27,7 @@ ConditionPathExists=/opt/trend-investing/adapter/adapter/ibkr/flex.py
 # from there. Until then systemd refuses to start it ("Assertion failed")
 # (ADR 0028; docs/manual/server.md, "Unlocking the
 # secrets after a boot").
-AssertPathExists=/run/trend-investing/secrets/secrets.env
+AssertPathExists=/run/trend-investing/secrets/units/flex.env
 AssertPathExists=/run/trend-investing/secrets/accounts/%i.env
 
 [Service]
@@ -51,6 +51,10 @@ Type=oneshot
 TimeoutStartSec=90min
 User=ti-trader
 Group=ti-trader
+# Files it writes are closed to other users; its group keeps read, as
+# the units that read them share it (docs/manual/server.md, "Who can read
+# what a unit writes").
+UMask=0027
 Environment=TZ=America/New_York
 # TI_RUN: the account's engine's current run, whose durable log (and the runs
 # before it, through the Run approvals) gives the first run's approval time
@@ -62,7 +66,10 @@ ExecStartPre=/bin/sh -c 'test -s /var/lib/trend-investing/engines/%i/run.env || 
 # account's number from %d/account (IBKR_ACCOUNT_BOOST in accounts/boost.env,
 # IBKR_ACCOUNT_TRAD_IRA in accounts/trad-ira.env, ...): read, never printed.
 # The token is sent to IBKR's Flex Web Service only.
-LoadCredential=secrets:/run/trend-investing/secrets/secrets.env
+# Only the keys this program reads: ti-secrets writes this view of
+# secrets.env beside it at unlock (docs/manual/server.md, "Where the
+# secrets live").
+LoadCredential=secrets:/run/trend-investing/secrets/units/flex.env
 LoadCredential=account:/run/trend-investing/secrets/accounts/%i.env
 WorkingDirectory=/opt/trend-investing/adapter
 ExecStart=/opt/trend-investing/adapter-venv/bin/python3 -m adapter.ibkr flex --secrets %d/secrets --account-secrets %d/account --instance %i --engine-log /var/lib/trend-investing/engines/%i/${TI_RUN}.log --ledger /var/lib/trend-investing/flex/%i/cash-movements.jsonl

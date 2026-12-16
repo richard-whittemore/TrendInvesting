@@ -16,8 +16,10 @@ import (
 // the envelope that carried it, the account snapshot as of the previous close,
 // each held or targeted instrument's raw previous close (ADR 0004), the
 // configured price band and rebalance band, and the shares of each
-// instrument already committed to working or pending sells, cancel-pending
-// ones included, since they may still execute.
+// instrument already being sold that the snapshot still shows as held
+// (risklimit.Gate.PendingSells), cancel-pending sells included, since they
+// may still execute. WorkingSells and the snapshot's holdings are in
+// QuantityScale's units.
 type IRAInput struct {
 	Tag             string
 	Decision        event.TargetsDecidedPayload
@@ -53,7 +55,10 @@ type IRAPlan struct {
 //  3. not held, with a target T: buy T x V / p shares, rounded down to the configured increment;
 //  4. held with a target: trade only if |q x p / V - T| > band x T, strictly,
 //     then (T x V - q x p) / p shares, rounded toward zero to the increment;
-//  5. no sell exceeds the holding minus the working and pending sells;
+//  5. no sell exceeds the holding minus the working and pending sells
+//     (WorkingSells; point 2.5). An earlier rebalance's order still working
+//     withholds the whole decision before it is planned (point 5), so this
+//     nets what that rule does not see, such as a sell placed by hand;
 //  6. sells first, then buys.
 //
 // A trade that rounds to no share, or a sell with nothing left after the
@@ -139,21 +144,16 @@ func PlanIRA(in IRAInput) (IRAPlan, error) {
 			return IRAPlan{}, fmt.Errorf("orderplan: %s has no finite, positive reference price", id)
 		}
 		held, target := in.Snapshot.Quantity(id), targets[id]
-		var shares float64
-		switch {
-		case target == 0 && held == 0:
+		if target == 0 && held == 0 {
 			continue // a zero target not held: nothing to trade
-		case target == 0:
-			shares = -float64(held)
-		case held == 0:
-			shares = float64(target*v) / price
-		default:
+		}
+		if target != 0 && held != 0 {
 			value := float64(float64(held) * price)
 			if !(math.Abs(value/v-target) > float64(in.RebalanceBand*target)) {
 				continue
 			}
-			shares = (float64(target*v) - value) / price
 		}
+		shares := wholeShares(held, target, v, price)
 		delta := math.Trunc(shares)
 		if math.Abs(delta) >= math.MaxInt64 {
 			return IRAPlan{}, fmt.Errorf("orderplan: %v shares of %s cannot be ordered", delta, id)
@@ -189,6 +189,50 @@ func PlanIRA(in IRAInput) (IRAPlan, error) {
 		}
 	}
 	return plan, nil
+}
+
+// wholeShares is the unrounded trade that takes held shares to target of net
+// liquidation v at price, negative for a sell (PlanIRA's rules 2 to 4). A
+// target of 0 sells the holding itself, never a value divided back into
+// shares.
+func wholeShares(held int64, target, v, price float64) float64 {
+	switch {
+	case target == 0:
+		return -float64(held)
+	case held == 0:
+		return float64(target*v) / price
+	}
+	return (float64(target*v) - float64(float64(held)*price)) / price
+}
+
+// SellHeldBack reads from a planned IRA sell's own figures whether PlanIRA
+// cut it for shares already being sold (rule 5; ADR 0026, point 2.5), by
+// sizing it again as PlanIRA did without that limit. counted is then the
+// shares counted as being sold, the holding less what was ordered, in o's
+// QuantityScale units: exact, or rounded up to a FractionalIncrement coarser
+// than one unit. A buy is never cut. o must be a plan of PlanIRA; a sale back
+// to 98% is sized by PlanSale. An increment no validated plan holds is read
+// as one tick, the finest, so a cut is never missed.
+func SellHeldBack(o event.OrderPlannedPayload) (counted int64, cut bool) {
+	if o.Side != event.OrderSideSell {
+		return 0, false
+	}
+	var full int64
+	if o.QuantityScale == 0 {
+		full = int64(-math.Trunc(wholeShares(o.HeldQuantity, o.TargetWeight, o.NetLiquidation, o.ReferencePrice)))
+	} else {
+		increment, err := event.FractionalIncrementTicks(o.FractionalIncrement)
+		if err != nil {
+			increment = 1
+		}
+		// The sale is never of more than the holding, so its ticks fit.
+		value := fractionalValue(o.HeldQuantity, o.QuantityScale, o.TargetWeight, o.NetLiquidation, o.ReferencePrice)
+		full, _ = fractionalTicks(value.Neg(value), o.ReferencePrice, o.QuantityScale, increment)
+	}
+	if o.Quantity >= full {
+		return 0, false
+	}
+	return o.HeldQuantity - o.Quantity, true
 }
 
 // BuyCost is a buy's worst-case cost: quantity at the band's limit price,
@@ -404,17 +448,13 @@ func planFractionalIRA(in IRAInput, targets map[string]float64, union []string) 
 				continue
 			}
 		}
-		value := new(big.Rat).Mul(moneyRat(target), moneyRat(in.Snapshot.NetLiquidation))
-		heldValue := new(big.Rat).Mul(new(big.Rat).SetFrac64(held, in.QuantityScale), moneyRat(price))
-		value.Sub(value, heldValue)
+		value := fractionalValue(held, in.QuantityScale, target, in.Snapshot.NetLiquidation, price)
 		side := event.OrderSideBuy
 		if value.Sign() < 0 {
 			side = event.OrderSideSell
 			value.Neg(value)
 		}
-		ticks := new(big.Rat).Quo(value, moneyRat(price))
-		ticks.Mul(ticks, new(big.Rat).SetInt64(in.QuantityScale))
-		quantity, ok := floorIncrement(ticks, increment)
+		quantity, ok := fractionalTicks(value, price, in.QuantityScale, increment)
 		if !ok {
 			return IRAPlan{}, fmt.Errorf("orderplan: quantity of %s cannot be ordered", id)
 		}
@@ -443,6 +483,20 @@ func planFractionalIRA(in IRAInput, targets map[string]float64, union []string) 
 		}
 	}
 	return plan, nil
+}
+
+// fractionalValue is the exact money value of the trade that takes held ticks to
+// target of net liquidation v at price, negative for a sell (ADR 0026, D7-F).
+func fractionalValue(held, scale int64, target, v, price float64) *big.Rat {
+	value := new(big.Rat).Mul(moneyRat(target), moneyRat(v))
+	return value.Sub(value, new(big.Rat).Mul(new(big.Rat).SetFrac64(held, scale), moneyRat(price)))
+}
+
+// fractionalTicks is the ticks of a positive value at price, rounded down to
+// the increment; ok is false when they overflow (floorIncrement).
+func fractionalTicks(value *big.Rat, price float64, scale, increment int64) (ticks int64, ok bool) {
+	exact := new(big.Rat).Quo(value, moneyRat(price))
+	return floorIncrement(exact.Mul(exact, new(big.Rat).SetInt64(scale)), increment)
 }
 
 // moneyRat interprets a validated monetary float's shortest decimal exactly

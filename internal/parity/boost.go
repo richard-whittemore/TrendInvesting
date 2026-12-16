@@ -23,6 +23,9 @@ type BoostSession struct {
 	Warmup    bool
 	Latched   bool
 	Target    float64
+	// NetLiquidation is the account value the session was decided from; nil in
+	// warm-up, and in an export that does not record it.
+	NetLiquidation *float64
 }
 
 // BoostPlan is the session range of a Boost run, recorded before the run:

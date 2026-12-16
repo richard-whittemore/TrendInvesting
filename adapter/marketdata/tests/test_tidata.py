@@ -395,8 +395,8 @@ class UnitTest(unittest.TestCase):
         # tmpfs after each boot; until then systemd refuses the start and
         # names the file, and the next firing after the unlock runs (ADR
         # 0028).
-        self.assertRegex(self.service, r"(?m)^AssertPathExists=/run/trend-investing/secrets/secrets\.env$")
-        self.assertRegex(self.service, r"(?m)^LoadCredential=secrets:/run/trend-investing/secrets/secrets\.env$")
+        self.assertRegex(self.service, r"(?m)^AssertPathExists=/run/trend-investing/secrets/units/data\.env$")
+        self.assertRegex(self.service, r"(?m)^LoadCredential=secrets:/run/trend-investing/secrets/units/data\.env$")
 
     def test_a_missing_run_env_is_a_quiet_wait_not_a_start_check_that_fails(self):
         # The program waits (--run-env), so the unit has no ExecStartPre that

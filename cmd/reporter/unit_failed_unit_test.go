@@ -71,7 +71,7 @@ func TestTheHookUnitRunsTheReportersPageAsTheReporterUser(t *testing.T) {
 	if one("[Service]", "SupplementaryGroups") != "systemd-journal" {
 		t.Error("the hook cannot read the failed unit's last line without the journal group")
 	}
-	if one("[Service]", "LoadCredential") != "secrets:"+unlockedSecrets {
+	if one("[Service]", "LoadCredential") != "secrets:"+reporterView {
 		t.Error("the hook reads the same credential file as the reporter")
 	}
 	if one("[Service]", "ReadWritePaths") != "/var/lib/trend-investing/reports" {
@@ -188,11 +188,11 @@ func TestEveryUnitThatLoadsASecretRefusesToStartWhileTheSecretsAreLocked(t *test
 			}
 		}
 	}
-	// The engines, the Boost adapter, the IRAs' adapter
-	// template, the data job and its IRA instances, the reporter, the
-	// failed-unit page and the Flex reader (secrets and account).
-	if loaders != 9 {
-		t.Errorf("%d LoadCredential= lines across the units, want 9", loaders)
+	// The Boost adapter, the IRAs' adapter template, the data job and its
+	// IRA instances, the reporter, the failed-unit page and the Flex reader
+	// (secrets and account). The engines read no secret and load none.
+	if loaders != 8 {
+		t.Errorf("%d LoadCredential= lines across the units, want 8", loaders)
 	}
 }
 

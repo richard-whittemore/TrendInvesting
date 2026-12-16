@@ -11,9 +11,10 @@
 // to be — breaks all of them, so neither a silent edit to recorded history
 // nor a silent re-attribution of it is possible without a secret. It is evidence, not proof: whoever
 // can rewrite one record can rewrite the whole file, and dropping records
-// from the end leaves a valid chain. Anchoring each run's final record hash outside the system —
-// the git-committed run registry — is what closes that, and is why Verify
-// reports the final hash.
+// from the end leaves a valid chain. Anchoring a run's final record hash outside the system is
+// what closes that, and is why Verify reports the final hash. The run
+// registry that held those anchors is retired (ADR 0029), and nothing in
+// this tree writes one.
 //
 // # Two properties, two checks
 //
@@ -48,7 +49,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -483,7 +483,7 @@ func Split(records []Record) (inputs, decisions []event.Envelope, err error) {
 }
 
 // Verification is what a journal that verifies reports about itself. The
-// final record hash is the value a run registry anchors, turning "detectable
+// final record hash is the value an anchor outside the system holds, turning "detectable
 // if you kept the original" into "detectable, full stop" (ADR 0017).
 type Verification struct {
 	Header          Header
@@ -496,7 +496,7 @@ type Verification struct {
 	// this run was deliberately stopped by an adapter (ADR 0012), rather
 	// than reaching the natural end of its own input stream. StopReason and
 	// StopInstrumentID restate that event's own payload, decoded here so a
-	// caller (cmd/backtest's -verify) can report a stopped run distinctly
+	// caller can report a stopped run distinctly
 	// without re-reading records itself.
 	Stopped          bool
 	StopReason       string
@@ -514,6 +514,8 @@ type Verification struct {
 // invalid content in an intact chain is a separate validation error naming
 // the header or first invalid record. Replay equivalence remains a separate
 // check: Verify does not execute inputs or compare the recorded decisions.
+// Record hashes are compared exactly, case included, as RecoverLog compares
+// them: the writer emits only lower-case hex.
 func Verify(r io.Reader) (Verification, error) {
 	header, records, err := Read(r)
 	if err != nil {
@@ -537,7 +539,7 @@ func Verify(r io.Reader) (Verification, error) {
 			return Verification{}, fmt.Errorf("journal: record %d states kind %q, which is neither %q nor %q", record.Sequence, record.Kind, KindInput, KindDecision)
 		}
 		computed := chain.Next(record.Kind, record.Envelope)
-		if !strings.EqualFold(computed, record.RecordHash) {
+		if computed != record.RecordHash {
 			return Verification{}, &ChainBrokenError{Sequence: record.Sequence, Want: computed, Got: record.RecordHash}
 		}
 		final = computed

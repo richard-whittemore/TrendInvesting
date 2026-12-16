@@ -28,6 +28,10 @@ OOMScoreAdjust=-500
 Type=simple
 User=ti-trader
 Group=ti-trader
+# Files it writes are closed to other users; its group keeps read, as
+# the units that read them share it (docs/manual/server.md, "Who can read
+# what a unit writes").
+UMask=0027
 Environment=TZ=America/New_York
 # TI_RUN names the engine's durable log, which the adapter reads: the same
 # run file the engine starts from (docs/runbooks/durable-log.md). Start the

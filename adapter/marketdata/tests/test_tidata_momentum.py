@@ -616,8 +616,8 @@ class TemplateUnitTest(unittest.TestCase):
     def test_it_fails_loudly_and_pages_as_boosts_job_does(self):
         boost = (REPO / "deploy/systemd/ti-data.service").read_text()
         for rule in (r"(?m)^OnFailure=ti-unit-failed@%n\.service$", r"(?m)^TimeoutStartSec=1h$",
-                     r"(?m)^AssertPathExists=/run/trend-investing/secrets/secrets\.env$",
-                     r"(?m)^LoadCredential=secrets:/run/trend-investing/secrets/secrets\.env$",
+                     r"(?m)^AssertPathExists=/run/trend-investing/secrets/units/data\.env$",
+                     r"(?m)^LoadCredential=secrets:/run/trend-investing/secrets/units/data\.env$",
                      r"(?m)^User=ti-trader$", r"(?m)^ProtectSystem=strict$",
                      r"(?m)^ReadWritePaths=/var/lib/trend-investing/data$"):
             self.assertRegex(boost, rule)

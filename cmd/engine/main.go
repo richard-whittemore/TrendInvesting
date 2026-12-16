@@ -14,10 +14,9 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
-// main wires the run to an interrupt that cancels it rather than ending it,
-// mirroring cmd/backtest's own main: SIGINT/SIGTERM reach the run as a
-// cancelled context, never as process death, so the journal this run has
-// accumulated is written on the way out (see engine.go's run, "decision 3")
+// main wires the run to an interrupt that cancels it rather than ending it:
+// SIGINT/SIGTERM reach the run as a cancelled context, never as process
+// death, so the journal this run has accumulated is written on the way out (see engine.go's run, "decision 3")
 // instead of being lost.
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -33,7 +32,7 @@ func main() {
 
 // parseAndRun parses the invocation and performs it. It exists separately
 // from main so the command is testable as a function rather than as a
-// process (mirrors cmd/backtest's run).
+// process.
 func parseAndRun(ctx context.Context, args []string, out io.Writer) error {
 	return parseAndRunWithBuild(ctx, args, out, buildinfo.Version)
 }

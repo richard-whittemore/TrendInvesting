@@ -35,7 +35,7 @@ The Go domain (`internal/`) is a deterministic reducer over an ordered event str
 
 - `internal/` domain packages must not import LEAN, database, transport, or HTTP packages.
 - `cmd/` is composition only — no rules.
-- `adapter/lean/` translates events and submits validated orders. It must contain **no** methodology: no sizing, no pyramid state, no drawdown logic, no portfolio-risk decisions.
+- Each adapter under `adapter/` translates events and submits validated orders. It must contain **no** methodology: no sizing, no pyramid state, no drawdown logic, no portfolio-risk decisions.
 
 ## Numbers and money
 

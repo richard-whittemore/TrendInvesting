@@ -1394,7 +1394,8 @@ if grep -Fq -- '--unverified' "$book" && grep -F -- '--unverified' "$book" | gre
 wf=$repo/.github/workflows/release.yml
 grep -Eq '^on:' "$wf" || fail "the release workflow has no trigger"
 if grep -Eq 'branches:|pull_request|workflow_call|schedule:' "$wf"; then fail "the release workflow runs on more than a version tag"; fi
-grep -q 'refs/tags/v\*) ;;' "$wf" || fail "a started release run does not refuse a ref other than a v* tag"
+grep -q 'run: scripts/release-tag/check-release-tag.sh$' "$wf" || fail "the release workflow does not check its tag"
+grep -q 'refs/tags/v\*) ;;' "$repo/scripts/release-tag/check-release-tag.sh" || fail "a started release run does not refuse a ref other than a v* tag"
 grep -Eq 'tags: \["v\*"\]' "$wf" || fail "the release workflow is not triggered by a v* tag"
 grep -q 'actions/attest-build-provenance@' "$wf" || fail "the release workflow does not attest the build"
 if grep -E '^\s*(- )?uses:' "$wf" | grep -Ev '@[0-9a-f]{40} #'; then fail "an action in the release workflow is not pinned by SHA"; fi
