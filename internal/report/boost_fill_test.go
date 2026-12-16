@@ -256,3 +256,74 @@ func TestEveryFillTheBoostEngineRefusesPagesOnce(t *testing.T) {
 		})
 	}
 }
+
+// TestEveryStatusReportOnABoostOrderNeverSentPagesOnce: a status report on
+// an order the owner cleared as never sent, or one a dry-run released, shows
+// the order reached IBKR, so the Boost engine refuses it whether or not it
+// describes the order as released, and each raises one urgent page and
+// acknowledges nothing. The same report on a working order acknowledges it
+// and raises none. A log read again, as after a restart, raises the same
+// incidents (ADR 0026, point 2, "Boost", amended 2026-10-18; point 3,
+// "Mode"; ADR 0019, "Alerting").
+func TestEveryStatusReportOnABoostOrderNeverSentPagesOnce(t *testing.T) {
+	id := orderplan.ClientOrderID("targets", "SPY", event.OrderSideBuy)
+	at := day(0).Add(time.Minute)
+	statuses := []string{event.OrderLifecycleStatusSubmitted, event.OrderLifecycleStatusCancelPending, event.OrderLifecycleStatusCanceled, event.OrderLifecycleStatusInvalid}
+	for name, c := range map[string]struct {
+		mode     string
+		clear    bool
+		quantity int64
+		reason   string // why each report is refused; empty when it is read
+	}{
+		"a working order":                     {event.TradingModePaper, false, 9, ""},
+		"a cleared order":                     {event.TradingModePaper, true, 9, "cleared as never sent"},
+		"a cleared order, of other figures":   {event.TradingModePaper, true, 10, "cleared as never sent"},
+		"a dry-run's order":                   {event.TradingModeDryRun, false, 9, "dry-run"},
+		"a dry-run's order, of other figures": {event.TradingModeDryRun, false, 10, "dry-run"},
+		"a working order, of other figures":   {event.TradingModePaper, false, 10, "does not describe"},
+	} {
+		for _, status := range statuses {
+			t.Run(name+"/"+status, func(t *testing.T) {
+				r := &logRun{t: t}
+				order := releasedOrder(id, c.mode)
+				boostDecisionOf(r, order.Tag)
+				r.session(0)
+				r.release(0, order)
+				if c.clear {
+					r.add(journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "cleared", at,
+						event.RebalanceClearedPayload{AccountID: "joint", DecisionID: order.Tag, ClientOrderIDs: []string{id}, AsOf: at, Operator: "owner", Detail: "never sent"})
+				}
+				r.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "status", at,
+					event.LimitOrderLifecyclePayload{AccountID: "joint", ClientOrderID: id, OrderID: "7", InstrumentID: "SPY", Side: order.Side,
+						Status: status, Quantity: c.quantity, LimitPrice: order.LimitPrice, OccurredAt: at})
+				want := report.LifecycleAcknowledged
+				if c.reason != "" {
+					want = report.LifecycleReleased
+				}
+				read := func() []report.Alert {
+					t.Helper()
+					orders, unread, err := report.OrderLifecycles(r.out, event.TargetWeightStrategyBoost)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if o := stateOf(t, orders, id); o.State != want {
+						t.Errorf("state %s, want %s", o.State, want)
+					}
+					return report.UnreadReportAlerts("joint", unread)
+				}
+				pages := read()
+				switch {
+				case c.reason == "" && len(pages) != 0:
+					t.Errorf("pages %+v, want none for a report the engine reads", pages)
+				case c.reason != "" && (len(pages) != 1 || pages[0].Key != "venue-report-unread:status@joint" || pages[0].Severity != report.Urgent ||
+					!strings.Contains(pages[0].Body, strconv.Quote(id)) || !strings.Contains(pages[0].Body, c.reason)):
+					t.Errorf("pages %+v, want one urgent page naming order %s and %q", pages, id, c.reason)
+				}
+				r.session(1)
+				if again := read(); !reflect.DeepEqual(again, pages) {
+					t.Errorf("read again: %+v, want the same incidents %+v", again, pages)
+				}
+			})
+		}
+	}
+}

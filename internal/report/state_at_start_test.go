@@ -673,3 +673,47 @@ func TestAnApprovalOfEveryVersionAnEngineRecordedIsRead(t *testing.T) {
 		}
 	}
 }
+
+// TestAFillOnAnOrderNeverSentUsesUpNoFillIDInTheStanding: the engine refuses
+// a fill on an order cleared or retired as never sent before its gate reads
+// it, so the fill ID stays free. A later fill of another order under that ID
+// is then the venue accepting that order, the count goes back to none, and
+// the next rejection is the first in a row: the page must not say buys are
+// stopped while the engine still buys (ADR 0026, point 2, "Boost", amended
+// 2026-10-18 and 2026-10-22).
+func TestAFillOnAnOrderNeverSentUsesUpNoFillIDInTheStanding(t *testing.T) {
+	never := orderplan.ClientOrderID("targets:1", "SPY", event.OrderSideBuy)
+	fill := func(l *boostLog, input, id string) {
+		l.add(event.FillEventType, event.FillTargetWeightVersion, input, day(3),
+			event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: id, FillID: "f1", InstrumentID: "SPY",
+				Side: event.OrderSideBuy, Quantity: 10, Price: 100, Commission: 1, FilledAt: day(3)})
+	}
+	for name, settle := range map[string]func(*boostLog){
+		"cleared": func(l *boostLog) {
+			l.add(event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "settled", day(2), event.RebalanceClearedPayload{
+				AccountID: "joint", AsOf: day(2), DecisionID: "targets:1", ClientOrderIDs: []string{never}, Operator: "owner", Detail: "never sent"})
+		},
+		"retired": func(l *boostLog) {
+			l.add(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "settled", day(2), event.OrderRetiredPayload{
+				AccountID: "joint", ClientOrderID: never, InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 10, LimitPrice: 101,
+				Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(2)})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newBoostLog(t)
+			l.decide(0, "tw-6")
+			l.report(1, "tw-6", event.OrderLifecycleStatusInvalid)
+			l.inARow, l.undecided = []event.BoostRejectedOrder{{ClientOrderID: "tw-6", VenueOrderID: "ib-tw-6"}}, nil
+			l.decide(1, never)
+			settle(l)
+			l.undecided = nil
+			l.decide(2, "tw-8", "tw-9")
+			fill(l, "fill:never", never)
+			fill(l, "fill:tw-8", "tw-8")
+			l.report(4, "tw-9", event.OrderLifecycleStatusInvalid)
+			if a, ok := stateAtStart(t, l.stream); ok {
+				t.Errorf("the fill accepted tw-8, so tw-9's rejection is the first in a row; the page says:\n%s", a.Body)
+			}
+		})
+	}
+}

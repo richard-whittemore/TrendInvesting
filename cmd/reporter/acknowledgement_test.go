@@ -19,11 +19,17 @@ import (
 // sent, followed by acknowledged's venue report when it is set.
 func paperEntries(t *testing.T, acknowledged bool) []journal.Entry {
 	t.Helper()
-	cfg := event.TargetWeightConfigurationPayload{StrategyID: event.TargetWeightStrategyBoost, AccountID: "DU1234567", Mode: event.TradingModePaper, Adapter: event.AdapterIBKR, Boost: event.BoostConfiguration{InstrumentID: "SPY", InvestedFraction: 0.98, BoostSize: 1.5, RSIPeriod: 2, RSIEntry: 10, TrendDays: 200, ExitSMA: 5, WarmUpStart: "2024-01-02"},
+	return boostEntries(t, event.TradingModePaper, acknowledged)
+}
+
+// boostEntries is paperEntries for a Boost run in the given mode.
+func boostEntries(t *testing.T, mode string, acknowledged bool) []journal.Entry {
+	t.Helper()
+	cfg := event.TargetWeightConfigurationPayload{StrategyID: event.TargetWeightStrategyBoost, AccountID: "DU1234567", Mode: mode, Adapter: event.AdapterIBKR, Boost: event.BoostConfiguration{InstrumentID: "SPY", InvestedFraction: 0.98, BoostSize: 1.5, RSIPeriod: 2, RSIEntry: 10, TrendDays: 200, ExitSMA: 5, WarmUpStart: "2024-01-02"},
 		Limits:    event.MarginLimits{MaxExposure: 1.5, MaxOrdersPerDecision: 1, MaxOrderFraction: 1, PriceBand: 0.05, ExcessLiquidityWarning: 0.4, ExcessLiquidityUrgent: 0.2, ExcessLiquidityStaleMinutes: 30},
 		Execution: event.ExecutionConfiguration{MaxSnapshotAge: 30}}
 	released := event.OrderReleasedPayload{AccountID: "DU1234567", PlanID: "p", Tag: "targets:0", ClientOrderID: "tw-a", InstrumentID: "SPY",
-		Side: event.OrderSideBuy, Quantity: 9, LimitPrice: 101, Mode: event.TradingModePaper, Send: true,
+		Side: event.OrderSideBuy, Quantity: 9, LimitPrice: 101, Mode: mode, Send: mode != event.TradingModeDryRun,
 		Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100, ExposureBefore: 0, ExposureAfter: 0.23, OrderFraction: 0.23, OrdersInDecision: 1}}
 	closed := event.SessionClosedPayload{PeriodEnd: t0, InstrumentIDs: []string{"SPY"}}
 	entries := []journal.Entry{
@@ -183,6 +189,34 @@ func TestABoostFillPastARetiredOrdersQuantityIsPagedOnce(t *testing.T) {
 // later firing nor the order's acknowledgement sends it again
 // (docs/manual/order-lifecycle.md; ADR 0019, "Alerting").
 func TestARefusedBoostFillIsPagedAtOnceAndOnlyOnce(t *testing.T) {
+	filledAt, at := t0.Add(time.Minute), t0.Add(90*time.Second)
+	entries := append(paperEntries(t, false), journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 4, event.FillEventType, event.FillTargetWeightVersion, "fill-big", filledAt,
+		event.TargetWeightFillPayload{AccountID: "DU1234567", ClientOrderID: "tw-a", FillID: "f1", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 10, Price: 100, FilledAt: filledAt})})
+	pagedAtOnceAndOnlyOnce(t, entries, "fill-big", "past its 9 shares", journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 5, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "ack", at,
+		event.LimitOrderLifecyclePayload{AccountID: "DU1234567", ClientOrderID: "tw-a", OrderID: "7", InstrumentID: "SPY", Side: event.OrderSideBuy,
+			Status: event.OrderLifecycleStatusSubmitted, Quantity: 9, LimitPrice: 101, OccurredAt: at})})
+}
+
+// TestAStatusReportOnADryRunsOrderIsPagedAtOnceAndOnlyOnce: the same holds
+// for IBKR's status report on an order a Boost dry-run released and never
+// sent, which the engine refuses (ADR 0026, point 3, "Mode"; ADR 0019,
+// "Alerting").
+func TestAStatusReportOnADryRunsOrderIsPagedAtOnceAndOnlyOnce(t *testing.T) {
+	at := t0.Add(time.Minute)
+	entries := append(boostEntries(t, event.TradingModeDryRun, false), journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 4, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "status-dry", at,
+		event.LimitOrderLifecyclePayload{AccountID: "DU1234567", ClientOrderID: "tw-a", OrderID: "7", InstrumentID: "SPY", Side: event.OrderSideBuy,
+			Status: event.OrderLifecycleStatusSubmitted, Quantity: 9, LimitPrice: 101, OccurredAt: at})})
+	closed := t0.Add(90 * time.Second)
+	pagedAtOnceAndOnlyOnce(t, entries, "status-dry", "this dry-run released and never sent", journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 5, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "session-2", closed,
+		event.SessionClosedPayload{PeriodEnd: closed, InstrumentIDs: []string{"SPY"}})})
+}
+
+// pagedAtOnceAndOnlyOnce fires the reporter on a log whose input is a venue
+// report the engine refused for reason: the first firing pages it, one the
+// channel failed is sent at the next, and no firing after that, the log grown
+// by later included, sends it again.
+func pagedAtOnceAndOnlyOnce(t *testing.T, entries []journal.Entry, input, reason string, later journal.Entry) {
+	t.Helper()
 	down, posts := true, 0 // how many times ntfy took the page
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
@@ -193,7 +227,7 @@ func TestARefusedBoostFillIsPagedAtOnceAndOnlyOnce(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		if strings.Contains(string(body)+r.Header.Get("Title"), "fill-big") {
+		if strings.Contains(string(body)+r.Header.Get("Title"), input) {
 			posts++
 		}
 	}))
@@ -201,9 +235,6 @@ func TestARefusedBoostFillIsPagedAtOnceAndOnlyOnce(t *testing.T) {
 	fakeEnv := env(map[string]string{"TI_NTFY_TOPIC": "topic", "TI_NTFY_SERVER": server.URL})
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "paper.log")
-	filledAt := t0.Add(time.Minute)
-	entries := append(paperEntries(t, false), journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 4, event.FillEventType, event.FillTargetWeightVersion, "fill-big", filledAt,
-		event.TargetWeightFillPayload{AccountID: "DU1234567", ClientOrderID: "tw-a", FillID: "f1", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 10, Price: 100, FilledAt: filledAt})})
 	args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-channel", "stdout,ntfy", "-ack-within", "10m"}
 	now := func() time.Time { return t0.Add(2 * time.Minute) }
 	fire := func() string {
@@ -215,9 +246,9 @@ func TestARefusedBoostFillIsPagedAtOnceAndOnlyOnce(t *testing.T) {
 		}
 		return out.String()
 	}
-	const page = "venue report fill-big not read"
+	page := "venue report " + input + " not read"
 	first := fire()
-	for _, want := range []string{page, "[urgent]", `"tw-a"`, "past its 9 shares"} {
+	for _, want := range []string{page, "[urgent]", `"tw-a"`, reason} {
 		if !strings.Contains(first, want) {
 			t.Errorf("first firing lacks %q:\n%s", want, first)
 		}
@@ -232,12 +263,9 @@ func TestARefusedBoostFillIsPagedAtOnceAndOnlyOnce(t *testing.T) {
 			t.Errorf("ntfy took the page %d times, want once, after it failed at first", posts)
 		}
 	}
-	at := t0.Add(90 * time.Second)
-	entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 5, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "ack", at,
-		event.LimitOrderLifecyclePayload{AccountID: "DU1234567", ClientOrderID: "tw-a", OrderID: "7", InstrumentID: "SPY", Side: event.OrderSideBuy,
-			Status: event.OrderLifecycleStatusSubmitted, Quantity: 9, LimitPrice: 101, OccurredAt: at})})
+	entries = append(entries, later)
 	if last := fire(); strings.Contains(last, page) || posts != 1 {
-		t.Errorf("a firing after the acknowledgement repeated the page (ntfy took it %d times):\n%s", posts, last)
+		t.Errorf("a firing on the grown log repeated the page (ntfy took it %d times):\n%s", posts, last)
 	}
 }
 

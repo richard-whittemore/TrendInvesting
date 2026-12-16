@@ -205,8 +205,9 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 // orders it lists as awaiting the venue's word (point 5: recovered, never
 // recomputed), then the venue's words journalled after it, each read only
 // when the engine reads it: a report that describes the order as released
-// (ADR 0022), a fill the gate's fill rule accepts (risklimit.CheckFill) and
-// a clearance or a retirement the engine applies.
+// (ADR 0022), a fill the gate's fill rule accepts (risklimit.CheckFill),
+// neither on an order no venue can have received (neverSent), and a
+// clearance or a retirement the engine applies.
 type boostRejections struct {
 	account    string
 	strategy   string // the account's, from its configuration
@@ -262,7 +263,7 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		if e.SchemaVersion != event.OrderLifecycleLimitVersion || read(e, lifecycleVersions, &p) != nil || p.AccountID != r.account {
 			return targetweight.VerdictNone
 		}
-		if o, ok := r.released[p.ClientOrderID]; !ok || !p.Describes(o) {
+		if o, ok := r.released[p.ClientOrderID]; !ok || r.neverSent(p.ClientOrderID) != nil || !p.Describes(o) {
 			return targetweight.VerdictNone
 		}
 		r.named[p.ClientOrderID] = true
@@ -272,7 +273,7 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		}
 	case event.FillEventType:
 		var p event.TargetWeightFillPayload
-		if read(e, targetWeightFillVersions, &p) != nil || p.AccountID != r.account || r.fills.accept(p) != nil {
+		if read(e, targetWeightFillVersions, &p) != nil || p.AccountID != r.account || r.fills.refusal(p, r.neverSent(p.ClientOrderID)) != nil {
 			return targetweight.VerdictNone
 		}
 		r.named[p.ClientOrderID] = true
@@ -294,6 +295,11 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		}
 	}
 	return targetweight.VerdictNone
+}
+
+// neverSent is the rule of that name for order id, as this count holds it.
+func (r *boostRejections) neverSent(id string) error {
+	return neverSent(id, r.released[id].Mode, r.cleared[id], r.retired[id])
 }
 
 // judgeClearance reads the owner's clearance e as the Boost engine does and
