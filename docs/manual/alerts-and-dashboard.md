@@ -323,7 +323,7 @@ account.
 | An order to be sent was not acknowledged by IBKR within `-ack-within` of its commit ([order lifecycle](order-lifecycle.md)). A report that the engine reads counts as the acknowledgement. In a Boost run a fill is read by the risk gate's own rule, so a fill that names the order and fits it (part or whole, even one that arrives after IBKR canceled the order) acknowledges it, and a fill the gate refuses (past the order's size, for another account or side, or a fill number reused for a different execution) does not. A refused fill on an order already acknowledged is paged as a report the engine did not read (two rows down) | urgent | order (its client order ID) |
 | An order already alerted as unacknowledged has since been acknowledged | routine | order |
 | An order the adapter never sent was retired: its day ended before it could be sent, or you retired it because IBKR could never accept it ([order lifecycle](order-lifecycle.md)) | routine, never a page: the retirement notice itself is routine. A momentum sell retired with shares unsold also gets the sell-ended page (the row above for a sell that ended without filling in full) | order; it also answers an earlier unacknowledged-order page for it |
-| A report from IBKR in the log that the engine did not read: it does not validate, is at a version this build does not read (its client order ID may then be unknown, so the alert names the report itself), or does not match the order it names ([order lifecycle](order-lifecycle.md)); in a Boost run, also a fill the risk gate's rule refuses on an order already acknowledged | urgent | that report (its input ID) |
+| A report from IBKR in the log that the engine did not read: it does not validate, is at a version this build does not read (its client order ID may then be unknown, so the alert names the report itself), or does not match the order it names ([order lifecycle](order-lifecycle.md)); in a Boost run, also a fill the risk gate's rule refuses on an order already acknowledged. In every run, any report or fill recorded after its order was retired as never sent, whether or not it matches the order: IBKR received that order after all | urgent | that report (its input ID) |
 | No sign of life from the engine | urgent | silence, keyed by the last activity |
 | The reporter cannot read the journal (its text says "The heartbeat is NOT checked" and why, whenever liveness is unmonitored) | urgent | account and problem |
 | The run's settings file (`run.env`) is missing or empty although the account has run: the reporter cannot tell which log to read | urgent | account and sign of the run |
@@ -2110,9 +2110,10 @@ account or does not follow the last accepted snapshot replaces none of them.
   the same. If IBKR also reported on that order by the end of that day, the
   retirement was wrong: the line then says "released (send requested)" and
   "retired as session over, but IBKR reported on it: check IBKR". The urgent
-  "venue report ... not read" page normally comes with it; a Boost fill that
-  does not match the order as released shows here without that page. A
-  retirement the engine
+  "venue report ... not read" page comes with it, whether or not the report
+  matches the order as released. The one exception is a Boost fill the engine
+  refused before the retirement was recorded: it shows here without that page.
+  A retirement the engine
   refused, such as one of an order IBKR had already reported on, changes
   nothing: the order still says "released (send requested)". One the program
   cannot read is counted in "Inputs not read".

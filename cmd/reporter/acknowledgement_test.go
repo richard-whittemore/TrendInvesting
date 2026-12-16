@@ -132,6 +132,47 @@ func TestAnUnreadVenueReportDoesNotSilenceTheOtherAlerts(t *testing.T) {
 	}
 }
 
+// TestABoostFillPastARetiredOrdersQuantityIsPagedOnce: a Boost fill naming
+// an order retired as never sent shows IBKR traded it, so it reaches the owner
+// as an urgent page even when its quantity is not the order's, once however
+// often the reporter runs and whether or not the log has grown since (the
+// owner's decision of 2026-10-22; ADR 0019, "Alerting").
+func TestABoostFillPastARetiredOrdersQuantityIsPagedOnce(t *testing.T) {
+	fakeEnv, fakeClient := acceptingNtfy(t)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "paper.log")
+	retiredAt, filledAt := t0.Add(time.Minute), t0.Add(2*time.Minute)
+	entries := append(paperEntries(t, false),
+		journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 4, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired", retiredAt,
+			event.OrderRetiredPayload{AccountID: "DU1234567", ClientOrderID: "tw-a", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 9, LimitPrice: 101,
+				Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: retiredAt})},
+		journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 5, event.FillEventType, event.FillTargetWeightVersion, "fill-big", filledAt,
+			event.TargetWeightFillPayload{AccountID: "DU1234567", ClientOrderID: "tw-a", FillID: "f1", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 10, Price: 100, FilledAt: filledAt})})
+	args := []string{"-journal", logPath, "-state", filepath.Join(dir, "state.json"), "-channel", "stdout,ntfy", "-ack-within", "10m"}
+	now := func() time.Time { return t0.Add(time.Hour) }
+	report := func() string {
+		t.Helper()
+		writeEntriesLog(t, logPath, entries)
+		var out bytes.Buffer
+		if err := run(args, fakeEnv, now, &out, fakeClient); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
+		return out.String()
+	}
+	const page = "venue report fill-big not read"
+	if first := report(); !strings.Contains(first, page) || strings.Contains(first, "not acknowledged") {
+		t.Errorf("first run, want %q and no unacknowledged-order page:\n%s", page, first)
+	}
+	if second := report(); strings.Contains(second, page) {
+		t.Errorf("second run repeated the page:\n%s", second)
+	}
+	entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 6, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "session-2", t0.Add(3*time.Minute),
+		event.SessionClosedPayload{PeriodEnd: t0.Add(3 * time.Minute), InstrumentIDs: []string{"SPY"}})})
+	if third := report(); strings.Contains(third, page) {
+		t.Errorf("a run on the grown log repeated the page:\n%s", third)
+	}
+}
+
 func TestTheAcknowledgementBoundMustBePositive(t *testing.T) {
 	fakeEnv, fakeClient := acceptingNtfy(t)
 	dir := t.TempDir()

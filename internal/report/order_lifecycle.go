@@ -108,7 +108,9 @@ type Order struct {
 // (execution.order.retired) makes it retired when the engine would read it
 // (retire): in a Boost run by the Boost count's rule too, so the order also
 // leaves the orders awaiting the venue's word there. A venue's report on it
-// after is unread, as the engine refuses it.
+// after is unread, as the engine refuses it, whether or not it describes the
+// order as released: it shows the order was sent, and no unacknowledged-order
+// alert would follow.
 // A dry-run momentum run's synthetic report on an order it never sent, a
 // decision, ends the order by the same rule and acknowledges nothing
 // (endSynthetic). A fill in a Boost run is read as the Boost engine reads it,
@@ -118,9 +120,11 @@ type Order struct {
 // reports before it said, a late fill after a cancellation included, so such
 // a fill acknowledges the order (ADR 0022). A fill that cannot be read is
 // unread whatever order it names, as above. A fill the rule refuses
-// acknowledges nothing: on an order not yet acknowledged the order alerts as
-// unacknowledged, and on one already acknowledged, where nothing else would
-// alert, it is a report the engine did not read, as in a momentum run.
+// acknowledges nothing: on an order already acknowledged, where nothing else
+// would alert, it is a report the engine did not read, as in a momentum run.
+// On an order not yet acknowledged it is returned nowhere, and the order
+// alerts as unacknowledged unless it is acknowledged or retired first
+// (docs/manual/order-lifecycle.md).
 func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []UnreadReport, error) {
 	var orders []*Order
 	var unread []UnreadReport
@@ -325,6 +329,10 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 			// its alert is keyed by its input's ID.
 			return unread(p.ClientOrderID, err.Error())
 		}
+		client, status, at = p.ClientOrderID, "fill", p.FilledAt
+		if o, ok := byID[client]; ok && o.State == LifecycleRetired {
+			break // refused below, whatever it says: the engine refuses it before its gate's rule reads it
+		}
 		if err := fills.accept(p); err != nil {
 			// A fill the Boost engine's rule refuses acknowledges nothing.
 			if o, ok := byID[p.ClientOrderID]; ok && o.State == LifecycleAcknowledged {
@@ -332,7 +340,6 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 			}
 			return nil
 		}
-		client, status, at = p.ClientOrderID, "fill", p.FilledAt
 	default:
 		return nil // not a venue report
 	}
