@@ -452,9 +452,13 @@ func (r *momentumRun) applyMarkUnavailable(in event.Envelope) error {
 }
 
 // usableMark returns the instrument's latest mark, and whether a decision on
-// the session may use it: recorded at or after the session's close, and after
-// any unavailable observation (ADR 0026, amendment of 2026-10-29). Withholding
-// a pick and giving the gate its mark must both ask here, so they agree.
+// the session may use it: recorded at or after the session's close
+// (docs/manual/states-and-kill-switch.md, "Orders the gate refuses"), and not
+// superseded by a later unavailable observation. applyMark and
+// applyMarkUnavailable refuse two observations at one instant, so a tie can't
+// arise in a run; here it counts as unusable. Withholding a pick (ADR 0026,
+// amendment of 2026-10-29) and giving the gate its mark must both ask here, so
+// they agree.
 func (r *momentumRun) usableMark(id string, session time.Time) (event.MarkRecordedPayload, bool) {
 	mark, marked := r.marks[id]
 	failure, failed := r.unavailable[id]

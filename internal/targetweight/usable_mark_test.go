@@ -7,9 +7,11 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// ADR 0026, amendment of 2026-10-29: a decision uses a mark recorded at or
-// after its session's close and after the latest unavailable observation, and
-// a pick without one is withheld.
+// A decision uses a mark recorded at or after its session's close
+// (docs/manual/states-and-kill-switch.md, "Orders the gate refuses") and not
+// superseded by a later unavailable observation. A pick without one is
+// withheld (ADR 0026, amendment of 2026-10-29). A mark and a failure at the
+// same instant can't arise in a run; those cases pin that a tie is unusable.
 func TestUsableMarkBoundaries(t *testing.T) {
 	session := time.Date(2025, 1, 31, 21, 0, 0, 0, time.UTC)
 	after := func(d time.Duration) *time.Time {
