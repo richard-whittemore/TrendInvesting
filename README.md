@@ -89,7 +89,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   cash moves the engine did not make, and so do the interest and fees it
   records. It can also record dividends and withholding tax in a file of
   their own, behind a switch that stays off until an engine that reads them
-  is installed. A bounded difference
+  is installed. The engine has a strict decoder for that file, but it is not
+  connected: no engine input is made from a dividend yet. A bounded difference
   nothing explains makes the account Degraded: it stops buying until the
   owner reviews and clears it. A difference that cannot be checked or
   bounded halts it.

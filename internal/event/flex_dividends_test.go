@@ -1,0 +1,175 @@
+package event_test
+
+import (
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+)
+
+// dividendLine is a dividends-file line as the Flex reader writes it
+// (adapter/ibkr/flex.py _dividend_record): a synthetic dividend on a
+// made-up symbol.
+const dividendLine = `{"event_time": "2026-06-02T04:00:00Z", "id": "ibkr-flex:D1", "payload": {"cash_amount": 100.0, "currency": "USD", "effective_at": "2026-06-02T04:00:00Z", "kind": "dividend", "posting": "dividend", "symbol": "XYZQ", "transaction_id": "D1"}, "schema_version": 1, "source": "ibkr-flex", "type": "ibkr-flex.dividend"}`
+
+// withholdingLine is the tax withheld from dividendLine, a record of its own.
+var withholdingLine = strings.NewReplacer(`D1`, `D2`, `100.0`, `-15.0`, `"posting": "dividend"`, `"posting": "withholding-tax"`).Replace(dividendLine)
+
+// restatedDividend is dividendLine's nth restatement to amount, as the
+// reader writes it.
+func restatedDividend(n, amount string) string {
+	return strings.NewReplacer(`"ibkr-flex:D1"`, `"ibkr-flex:D1:restated:`+n+`"`, `100.0`, amount,
+		`"type"`, `"note": "restated: was dividend XYZQ 100.0 USD", "type"`).Replace(dividendLine)
+}
+
+func wantDividend() event.FlexDividendRecord {
+	return event.FlexDividendRecord{ID: "ibkr-flex:D1", Row: event.FlexDividendRow{
+		Kind: "dividend", Posting: event.FlexDividendPosting, Symbol: "XYZQ",
+		EffectiveAt: time.Date(2026, 6, 2, 4, 0, 0, 0, time.UTC), CashAmount: 100, Currency: "USD", TransactionID: "D1",
+	}}
+}
+
+func decodeDividends(t *testing.T, raw string) []event.FlexDividendRecord {
+	t.Helper()
+	records, err := event.DecodeFlexDividends([]byte(raw))
+	if err != nil {
+		t.Fatalf("DecodeFlexDividends: %v", err)
+	}
+	return records
+}
+
+func TestOneDividendIsReadAsIBKRStatesIt(t *testing.T) {
+	if got, want := decodeDividends(t, dividendLine+"\n"), []event.FlexDividendRecord{wantDividend()}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestADividendAndItsWithholdingAreTwoRecordsAndNeverNetted(t *testing.T) {
+	tax := wantDividend()
+	tax.ID, tax.Row.TransactionID = "ibkr-flex:D2", "D2"
+	tax.Row.Posting, tax.Row.CashAmount = event.FlexWithholdingPosting, -15
+	got := decodeDividends(t, dividendLine+"\n"+withholdingLine+"\n")
+	if want := []event.FlexDividendRecord{wantDividend(), tax}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestAnEmptyDividendsFileHoldsNothing(t *testing.T) {
+	if got := decodeDividends(t, ""); len(got) != 0 {
+		t.Errorf("got %+v, want nothing", got)
+	}
+}
+
+func TestReadingTheDividendsFileAgainReadsTheSameRecords(t *testing.T) {
+	raw := dividendLine + "\n" + withholdingLine + "\n"
+	first, second := decodeDividends(t, raw), decodeDividends(t, raw)
+	if len(first) != 2 || !reflect.DeepEqual(first, second) {
+		t.Errorf("first %+v, again %+v", first, second)
+	}
+}
+
+// TestAFileStoppedPartwayIsRefusedUntilItIsWhole: a reader stopped while it
+// appended leaves a torn line, so nothing is read; once the line is whole,
+// the records before it read as they did.
+func TestAFileStoppedPartwayIsRefusedUntilItIsWhole(t *testing.T) {
+	before := decodeDividends(t, dividendLine+"\n")
+	for _, torn := range []string{withholdingLine[:40], withholdingLine} {
+		records, err := event.DecodeFlexDividends([]byte(dividendLine + "\n" + torn))
+		if err == nil || !strings.Contains(err.Error(), "whole line") || records != nil {
+			t.Errorf("a torn file read as %+v, %v", records, err)
+		}
+	}
+	after := decodeDividends(t, dividendLine+"\n"+withholdingLine+"\n")
+	if len(after) != 2 || !reflect.DeepEqual(after[:1], before) {
+		t.Errorf("before %+v, after %+v", before, after)
+	}
+}
+
+func TestARestatementIsReadAsItsOwnNumberedRecord(t *testing.T) {
+	got := decodeDividends(t, dividendLine+"\n"+restatedDividend("1", "90.0")+"\n"+restatedDividend("2", "0.0")+"\n")
+	if len(got) != 3 {
+		t.Fatalf("got %d records, want 3", len(got))
+	}
+	for n, amount := range []float64{100, 90, 0} {
+		if got[n].Restatement != n || got[n].Row.CashAmount != amount || got[n].Row.TransactionID != "D1" {
+			t.Errorf("record %d: %+v", n, got[n])
+		}
+	}
+}
+
+func TestADividendsFileNotAsTheReaderWritesItIsRefusedWhole(t *testing.T) {
+	replace := func(old, replacement string) string {
+		changed := strings.Replace(dividendLine, old, replacement, 1)
+		if changed == dividendLine {
+			t.Fatalf("%q is not in the line", old)
+		}
+		return changed + "\n"
+	}
+	for _, tc := range []struct{ name, raw, want string }{
+		{"a changed figure under the same ID", dividendLine + "\n" + strings.Replace(dividendLine, `100.0`, `90.0`, 1) + "\n", "line 2"},
+		{"a dividend twice", dividendLine + "\n" + dividendLine + "\n", "line 2"},
+		{"a good line then a bad one", dividendLine + "\nnot a record\n", "line 2"},
+		{"not JSON", "not a record\n", "line 1"},
+		{"a blank line", "\n", "line 1"},
+		{"another type", replace(`"ibkr-flex.dividend"`, `"market.corporate-action"`), "line 1"},
+		{"a later version", replace(`"schema_version": 1`, `"schema_version": 2`), "line 1"},
+		{"another source", replace(`"source": "ibkr-flex"`, `"source": "fixture"`), "line 1"},
+		{"an unknown payload field", replace(`"cash_amount"`, `"account_id": "x", "cash_amount"`), "line 1"},
+		{"an ID not the transaction's", replace(`"ibkr-flex:D1"`, `"ibkr-flex:D9"`), "line 1"},
+		{"an event time not the effective time", replace(`"event_time": "2026-06-02`, `"event_time": "2026-06-03`), "line 1"},
+		{"another kind", replace(`"kind": "dividend"`, `"kind": "fee"`), "kind"},
+		{"a posting the reader does not write", replace(`"posting": "dividend"`, `"posting": "fee"`), "posting"},
+		{"no symbol", replace(`"XYZQ"`, `""`), "symbol"},
+		{"a symbol with spaces round it", replace(`"XYZQ"`, `" XYZQ"`), "symbol"},
+		{"a dividend of nothing", replace(`100.0`, `0.0`), "amount"},
+		{"no amount", replace(`"cash_amount": 100.0, `, ``), "amount"},
+		{"an amount in words", replace(`100.0`, `"100.0"`), "line 1"},
+		{"an amount out of range", replace(`100.0`, `1e999`), "line 1"},
+		{"a currency not three capitals", replace(`"USD"`, `"usd"`), "currency"},
+		{"a part second", strings.ReplaceAll(dividendLine, `04:00:00Z`, `04:00:00.5Z`) + "\n", "whole second"},
+		{"no transaction ID", strings.ReplaceAll(dividendLine, `D1`, ``) + "\n", "line 1"},
+		{"a note on a new dividend", replace(`"type"`, `"note": "restated: was x", "type"`), "note"},
+		{"a restatement before its dividend", restatedDividend("1", "90.0") + "\n", "line 1"},
+		{"a restatement out of turn", dividendLine + "\n" + restatedDividend("2", "90.0") + "\n", "line 2"},
+		{"a restatement with no note", dividendLine + "\n" + strings.Replace(restatedDividend("1", "90.0"), `"note": "restated: was`, `"note": "was`, 1) + "\n", "note"},
+		{"a restatement that states no amount", dividendLine + "\n" + strings.Replace(restatedDividend("1", "90.0"), `"cash_amount": 90.0, `, ``, 1) + "\n", "amount"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			records, err := event.DecodeFlexDividends([]byte(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), tc.want) || records != nil {
+				t.Errorf("got %+v, %v; want a refusal naming %q", records, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestTheFileTheReaderWritesIsRead decodes the file adapter/ibkr's own tests
+// hold the Flex reader's output to, byte for byte (test_flex.py,
+// DividendTests), so the two sides cannot come to mean different things.
+func TestTheFileTheReaderWritesIsRead(t *testing.T) {
+	raw, err := os.ReadFile("../../adapter/ibkr/tests/testdata/flex/dividends.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := decodeDividends(t, string(raw))
+	if len(got) != 3 {
+		t.Fatalf("got %d records, want a dividend, its withholding and a restatement", len(got))
+	}
+	for n, want := range []struct {
+		id, posting string
+		restatement int
+		amount      float64
+	}{
+		{"ibkr-flex:900000301", event.FlexDividendPosting, 0, 100},
+		{"ibkr-flex:900000302", event.FlexWithholdingPosting, 0, -15},
+		{"ibkr-flex:900000301:restated:1", event.FlexDividendPosting, 1, 90},
+	} {
+		r := got[n]
+		if r.ID != want.id || r.Row.Posting != want.posting || r.Restatement != want.restatement || r.Row.CashAmount != want.amount {
+			t.Errorf("record %d: %+v, want %+v", n, r, want)
+		}
+	}
+}

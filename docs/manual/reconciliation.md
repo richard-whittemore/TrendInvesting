@@ -506,6 +506,20 @@ that the saved query's Cash Transactions section exports **Symbol** ("What
 you set up once", step 1), then adding `--dividends` to the `ti-flex@`
 unit's command, after that engine is in.
 
+**The engine's side (the decoder built 2026-12-16, not connected).** The
+engine's code has a strict decoder for the dividends file
+(`internal/event/flex_dividends.go`). It reads each row as its own record,
+the dividend and the tax withheld from it apart, and refuses the whole file,
+naming the line, when one line is not as the reader writes it, when the last
+line is not whole (a reader stopped part way), or when a record's ID is
+written twice, with the same figure or another. A numbered restatement is
+read as its own record. **Nothing calls the decoder yet**: no program turns
+a record into the engine's journalled dividend, so a dividend is still a
+cash difference the engine cannot explain. How it does so is left open by
+ADR 0019 (amended 2026-12-12) and needs its own amendment first: the
+journalled dividend holds only a positive amount, so it cannot hold a
+withholding or a reversal on its own.
+
 **The costs ledger.** Each commission, fee and broker-interest posting not
 already recorded becomes one cost (`account.cost`, version 1) in
 `/var/lib/trend-investing/flex/<instance>/costs.jsonl`, in the same folder as
@@ -1238,7 +1252,8 @@ reading has checked everything, so a stopped reading leaves it as it was.
   what the cash-drift bound has to allow for, since a fee or an interest
   posting is now a recorded posting rather than an unknown one; the bound
   itself is unchanged. Built since, switched off: the dividends file
-  (above, "The dividends file"). Still not read by the engine: the dividends
+  (above, "The dividends file"), and the engine's decoder for it, not
+  connected. Still not read by the engine: the dividends
   and withholding tax, so a dividend is still a cash difference until an
   engine that reads the dividends file is installed and the switch is on.
   An IRA's reader runs only once that IRA's engine runs (its `run.env`)
