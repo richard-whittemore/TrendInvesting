@@ -1160,6 +1160,138 @@ class PostCloseTests(unittest.TestCase):
                 self.assertLogs("ibkr", "INFO") as logs:
             self.assertFalse(loop._send_reconciliation())
         self.assertIn("IBKR had not ended its positions", "\n".join(logs.output), "setup: the reading is cut off")
+
+    # -- the wall clock is judged at every step while an episode is open (ADR 0025, amended 2026-12-14,
+    # clarification 4: a step back never delays the 60-minute page) --
+    def measured_minutes(self, loop, count, back_at=None):
+        """count turns of the loop a minute apart on both clocks, the server's stepped back 30 minutes after back_at
+        of them. Returns the turn after which the reporter would page, None when none would."""
+        for n in range(1, count + 1):
+            self.wall += timedelta(minutes=1)
+            loop._monotonic.now += 60
+            if n == back_at:
+                self.wall -= timedelta(minutes=30)
+            loop.step()
+            if self.pages_at_60_minutes():
+                return n
+        return None
+
+    def open_episode(self, **settings):
+        """A started adapter whose last reading after the close was cut off now, its link then made again and matched.
+        No heartbeat is due, so the turns a minute apart never drop the link."""
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        loop = self.loop(heartbeat_interval=86400.0, **settings)
+        cut = self.cut_off_after_the_close(loop)
+        loop.start()
+        loop.step()
+        self.assertIsNotNone(self.episode(), "setup: an episode is open")
+        cut.clear()
+        loop.conn.maintain()
+        loop.reconcile()
+        self.assertTrue(loop.ready(), "setup: the link is made again and matched")
+        return loop
+
+    def link_lost(self, loop):
+        loop.conn._apply_error(1100)
+        self.assertFalse(loop.ready(), "setup: the link is down")
+
+    def test_a_clock_step_back_while_the_link_is_down_never_delays_the_page(self):
+        loop = self.open_episode(restore_timeout=86400.0)
+        before = self.episode()
+        self.link_lost(loop)
+        self.assertEqual(self.measured_minutes(loop, 95, back_at=40), 60)
+        self.assertFalse(loop.ready(), "setup: the link was down throughout")
+        self.assertEqual(self.episode(), dict(before, start_known=False), "only the mark: no read is counted")
+
+    def test_a_clock_step_back_while_a_reconciliation_owed_waits_never_delays_the_page(self):
+        loop = self.open_episode()
+        before = self.episode()
+        loop._reconciliation_due = True
+        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True):
+            self.assertEqual(self.measured_minutes(loop, 95, back_at=40), 60)
+        self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: the reconciliation was owed throughout")
+        self.assertEqual(self.episode(), dict(before, start_known=False), "only the mark: no read is counted")
+
+    def owed_after_a_cut_off(self):
+        """An adapter whose reading for the reconciliation owed was cut off, its link then made again and matched, with
+        IBKR finishing every answer from now on."""
+        loop, cut = self.owed_and_cut_off()
+        for _ in range(5):
+            if self.episode() is not None:
+                break
+            loop.step()
+        self.assertIn("the reconciliation owed", self.episode()["reason"], "setup: an episode is open")
+        cut.clear()
+        loop.conn.maintain()
+        loop.reconcile()
+        self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: matched, the reconciliation owed")
+        # No heartbeat falls due, so the turns a minute apart never drop the link.
+        no_heartbeat = mock.patch.object(loop.conn, "check_heartbeat")
+        no_heartbeat.start()
+        self.addCleanup(no_heartbeat.stop)
+        return loop
+
+    def test_a_clock_step_back_after_an_owed_cut_off_while_a_commission_is_awaited_never_delays_the_page(self):
+        loop = self.owed_after_a_cut_off()
+        before = self.episode()
+        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True):
+            self.assertEqual(self.measured_minutes(loop, 95, back_at=40), 60)
+        self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: the reconciliation was owed throughout")
+        self.assertEqual(self.episode(), dict(before, start_known=False), "only the mark: no read is counted")
+
+    def test_a_clock_step_back_after_an_owed_cut_off_while_the_account_keeps_changing_never_delays_the_page(self):
+        loop = self.owed_after_a_cut_off()
+        before = self.episode()
+        with mock.patch.object(loop, "_activity", side_effect=itertools.count()), \
+                self.assertLogs("ibkr", "INFO") as logs:
+            self.assertEqual(self.measured_minutes(loop, 95, back_at=40), 60)
+        self.assertGreaterEqual("\n".join(logs.output).count("an order report or execution arrived during its read"),
+                                59, "setup: every reading was discarded")
+        self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: the reconciliation was owed throughout")
+        self.assertEqual(self.episode(), dict(before, start_known=False), "only the mark: no read is counted")
+
+    def test_a_clock_step_back_in_one_long_wait_to_connect_never_delays_the_page(self):
+        # The nightly restart window is waited out inside one step
+        # (Connection.wait_for_nightly_restart).
+        self.wall = datetime(2026, 10, 17, 3, 20, tzinfo=timezone.utc)  # 20 minutes before the window, which is 80 long
+        loop = self.open_episode()
+        paged = []
+
+        def sleep(seconds):
+            loop._monotonic.now += seconds
+            self.wall += timedelta(seconds=seconds)
+            if not paged and self.pages_at_60_minutes():
+                paged.append(loop._monotonic.now - began)
+        loop.conn._sleep = sleep
+        began = loop._monotonic.now
+        loop._monotonic.now += 50 * 60
+        self.wall += timedelta(minutes=50 - 25)  # stepped back 25 minutes: 03:45, inside the window, after the read
+        loop.conn.drop("synthetic")
+        self.fake.connect_behaviours = ["refused"]
+        loop.step()
+        self.assertGreater(loop._monotonic.now - began, 120 * 60, "setup: one step waited the window out")
+        self.assertTrue(paged, "nothing paged through the wait")
+        self.assertLess(paged[0], 60 * 60 + 5)
+
+    def test_the_clock_judged_at_every_step_writes_and_says_nothing_until_the_mark_is_needed_and_then_once(self):
+        loop = self.open_episode(restore_timeout=86400.0)
+        self.link_lost(loop)
+        with mock.patch("incomplete_read._write_whole", side_effect=AssertionError("written")), \
+                self.assertNoLogs("ibkr", "WARNING"):
+            self.measured_minutes(loop, 30)
+        self.wall -= timedelta(minutes=90)
+        with self.assertLogs("ibkr", "WARNING") as logs:
+            loop.step()
+            self.assertFalse(self.episode()["start_known"], "before the latest read: at once")
+            with mock.patch("incomplete_read._write_whole", side_effect=AssertionError("written again")):
+                self.measured_minutes(loop, 1)
+        self.assertEqual(len(logs.output), 1, logs.output)
+
+    def test_with_no_episode_the_judging_of_the_clock_creates_nothing(self):
+        loop = self.loop(heartbeat_interval=86400.0, restore_timeout=86400.0)
+        loop.start()
+        self.link_lost(loop)
+        self.assertIsNone(self.measured_minutes(loop, 70, back_at=10))
         self.assertIsNone(self.episode())
 
     # -- the final reads (ADR 0019: one cutoff) -------------------------------

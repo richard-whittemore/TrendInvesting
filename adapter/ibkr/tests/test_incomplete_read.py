@@ -473,6 +473,7 @@ class EpisodeRecordTests(unittest.TestCase):
     def test_a_named_wait_writes_nothing_while_the_clock_is_right_nor_once_marked(self):
         for restarted in (False, True):
             with self.subTest(restarted=restarted):
+                self.clock = Clock()  # the last subtest left its clock back, which would mark this one's start
                 wait = self.named_wait()
                 if restarted:
                     wait = self.wait()
@@ -488,6 +489,57 @@ class EpisodeRecordTests(unittest.TestCase):
                         self.clock.advance(60)
                         wait.no_reading("the batch is held")
                     self.wait().no_reading("the batch is held")
+                wait.complete()
+
+    def test_the_clock_judged_marks_any_open_episode_and_a_refused_mark_is_said_once_and_tried_again(self):
+        for after_close in (True, False):
+            with self.subTest(after_close=after_close):
+                self.clock = Clock()
+                wait = self.wait()
+                if after_close:
+                    wait.cut_off("at C was cut off")
+                else:
+                    wait.incomplete("positions unread")
+                before = read_episode(self.path)
+                self.clock.advance(40 * 60)
+                self.clock.wall -= timedelta(minutes=30)
+                wait.judge_clock()
+                self.assertEqual(read_episode(self.path), before, "measured 40 minutes: not yet")
+                self.clock.advance(20 * 60)
+                with self.refused() as replace, self.assertLogs("ibkr", "WARNING") as logs:
+                    for _ in range(3):
+                        wait.judge_clock()
+                self.assertEqual(replace.call_count, 3, "every step tries again")
+                self.assertEqual(len(logs.output), 2, "the step back and the refusal, each said once")
+                self.assertEqual(read_episode(self.path), before)
+                wait.judge_clock()
+                self.assertEqual(read_episode(self.path), dict(before, start_known=False))
+                wait.complete()
+
+    def test_the_clock_judged_with_no_record_or_an_unreadable_one_writes_nothing(self):
+        wait = self.wait()
+        wait.judge_clock()
+        self.assertFalse(os.path.exists(self.path))
+        Path(self.path).write_text("{part")
+        with self.assertNoLogs("ibkr", "INFO"):
+            wait.judge_clock()
+        self.assertEqual(Path(self.path).read_text(), "{part")
+
+    def test_the_clock_judged_after_a_restart_leaves_the_back_off_as_it_was(self):
+        for step_back in (False, True):
+            with self.subTest(step_back=step_back):
+                self.clock = Clock()
+                wait = self.wait()
+                for _ in range(3):
+                    wait.cut_off("at C was cut off")
+                wait = self.wait()
+                if step_back:
+                    self.clock.wall -= timedelta(minutes=5)
+                wait.judge_clock()
+                self.assertEqual(read_episode(self.path)["start_known"], not step_back)
+                wait.incomplete("positions unread")
+                self.assertEqual(wait.remaining(), 60, "a resumed after-close episode starts its back-off afresh")
+                self.assertEqual(read_episode(self.path)["attempts"], 4)
                 wait.complete()
 
     def test_a_wait_whose_folder_cannot_be_synced_leaves_a_whole_record_and_says_no_more(self):

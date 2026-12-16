@@ -725,7 +725,8 @@ class AdapterLoop:
         """Take the pending file's lock, connect, reconcile, and settle any input left awaiting its reply."""
         cfg = self.config
         self.conn = Connection(self._api, cfg, self._status, sleep=self._sleep, monotonic=self._monotonic,
-                               wall_clock=self._now, maintenance=self._maintenance, stop_event=self._stop_event)
+                               wall_clock=self._now, maintenance=self._maintenance, stop_event=self._stop_event,
+                               while_waiting=self._incomplete.judge_clock)
         sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today)
         # The relay takes the adapter's exclusive lock first; the report
         # journal reads its held file only while that lock is held.
@@ -787,6 +788,7 @@ class AdapterLoop:
                 # No order is due: the wait goes on in step, the link kept and nothing sent (ADR 0025,
                 # amended 2026-12-14).
                 break
+            self._incomplete.judge_clock()
             self.conn.maintain()
             if self.conn.connected and self.conn.needs_reconciliation:
                 self.reconcile()
@@ -1425,6 +1427,9 @@ class AdapterLoop:
         # First, whatever the link does: a margin reading is never sent late,
         # nor counted as a delivery waiting (_waiting_deliveries).
         self.margin.drop_unsent()
+        # Nor does an open episode's page wait for a link or a reading
+        # (ADR 0025, amended 2026-12-14, clarification 4).
+        self._incomplete.judge_clock()
         self.conn.maintain()
         if self.conn.connected and self.conn.needs_reconciliation:
             self.reconcile()
