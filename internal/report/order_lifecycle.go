@@ -67,6 +67,7 @@ type Order struct {
 	RetiredAt        time.Time
 
 	committedIn string // the input whose group holds its release
+	retiredIn   string // the retirement input the engine read
 }
 
 // OrderLifecycles returns every released order in the log, in the order
@@ -435,6 +436,7 @@ func retire(e event.Envelope, strategyID string, byID map[string]*Order, reports
 		}
 	}
 	o.State, o.Retirement, o.RetirementDetail, o.RetiredBy, o.RetiredAt = LifecycleRetired, p.Reason, p.Detail, p.RetiredBy, p.RetiredAt
+	o.retiredIn = e.ID
 }
 
 // released is the order's identity as its release recorded it, for

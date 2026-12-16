@@ -1,0 +1,33 @@
+{
+  "id": "risk-order-refused:tw-3963f281ca5794a3b89e7ea2",
+  "type": "risk.order.refused",
+  "schema_version": 2,
+  "event_time": "2025-03-03T14:34:00Z",
+  "causation_id": "fill:tw-4d0d3befc82f7fecd44a2666",
+  "payload": {
+    "account_id": "DUIRA",
+    "plan_id": "order-planned:tw-3963f281ca5794a3b89e7ea2",
+    "tag": "targets-decided:DUIRA:2025-02-28T21:00:00Z",
+    "client_order_id": "tw-3963f281ca5794a3b89e7ea2",
+    "instrument_id": "BBB",
+    "side": "buy",
+    "quantity": 1,
+    "limit_price": 110.77,
+    "reason": "missing-mark",
+    "detail": "no mark recorded for BBB at or after the session's close",
+    "figures": {
+      "net_liquidation": 10059.78,
+      "reference_price": 105.5,
+      "exposure_before": 0.24808693629482947,
+      "exposure_after": 0.258574243174304,
+      "order_fraction": 0.0104873068794745,
+      "mark": 0,
+      "mark_set": false,
+      "mark_deviation": 0,
+      "orders_in_decision": 3,
+      "cash_checked": true,
+      "buy_cost": 111.77,
+      "cash_available": 532.2799999999997
+    }
+  }
+}

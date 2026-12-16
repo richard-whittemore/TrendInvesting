@@ -73,7 +73,7 @@ func TestAForgottenAlertClosesItsIssue(t *testing.T) {
 	a.Key, a.Repeat = prefix+"7", false
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
 	senders := []sender{pager, s}
-	if err := deliver(senders, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }); err != nil {
+	if err := deliver(senders, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	forget(prefix, seen, sent, repeats)
@@ -86,7 +86,7 @@ func TestAForgottenAlertClosesItsIssue(t *testing.T) {
 	if len(seen) != 0 {
 		t.Fatalf("records left after the close: %v", seen)
 	}
-	if err := deliver(senders, a, seen, sent, repeats, t0.Add(time.Hour), time.Minute, func() error { return nil }); err != nil {
+	if err := deliver(senders, a, seen, sent, repeats, t0.Add(time.Hour), time.Minute, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(tr.issues) != 2 || !tr.issues[1].open {
@@ -102,7 +102,7 @@ func TestAForgottenAlertWhoseCloseFailsIsKept(t *testing.T) {
 	a := haltAlert()
 	a.Key, a.Repeat = prefix+"7", false
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	forget(prefix, seen, sent, repeats)
@@ -315,7 +315,7 @@ func TestAForgottenAlertWhoseCloseKeepsFailingOpensAFreshIssue(t *testing.T) {
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
 	s.records = repeats
 	record := func() error { return nil }
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, record); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, record, nil); err != nil {
 		t.Fatal(err)
 	}
 	forget(prefix, seen, sent, repeats)
@@ -325,7 +325,7 @@ func TestAForgottenAlertWhoseCloseKeepsFailingOpensAFreshIssue(t *testing.T) {
 	}
 	// The fault is back: the run forgets nothing, yet the close is tried.
 	for n := 1; n < maxCloseTries; n++ {
-		if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(time.Duration(n)*time.Hour), time.Minute, record); err != nil {
+		if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(time.Duration(n)*time.Hour), time.Minute, record, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := closeForgotten([]sender{s}, nil, seen, sent, repeats); err == nil {
@@ -335,7 +335,7 @@ func TestAForgottenAlertWhoseCloseKeepsFailingOpensAFreshIssue(t *testing.T) {
 	if seen[channelKey(issuesChannel, a.Key)] {
 		t.Fatal("the record of the cleared incident is kept after every try failed")
 	}
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(10*time.Hour), time.Minute, record); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(10*time.Hour), time.Minute, record, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(tr.issues) != 2 || !tr.issues[1].open || !strings.Contains(tr.issues[1].body, "#1") || !strings.Contains(tr.issues[1].body, "left open earlier") || strings.Contains(tr.issues[1].body, "could not be closed") {
@@ -354,7 +354,7 @@ func TestAForgottenAlertsCloseIsRetriedWhileTheFaultIsBack(t *testing.T) {
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
 	s.records = repeats
 	record := func() error { return nil }
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, record); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, record, nil); err != nil {
 		t.Fatal(err)
 	}
 	forget(prefix, seen, sent, repeats)
@@ -367,7 +367,7 @@ func TestAForgottenAlertsCloseIsRetriedWhileTheFaultIsBack(t *testing.T) {
 	if tr.issues[0].open || seen[channelKey(issuesChannel, a.Key)] || repeats[closeTriesKey(a.Key)] != 0 || len(repeats) > 1 {
 		t.Fatalf("open=%v seen=%v repeats=%v: the retried close must close and drop its records", tr.issues[0].open, seen, repeats)
 	}
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(time.Hour), time.Minute, record); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(time.Hour), time.Minute, record, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(tr.issues) != 2 || !tr.issues[1].open {
@@ -548,14 +548,14 @@ func giveUp(t *testing.T, s *issuesSender, tr *fakeTracker, a report.Alert) (see
 	seen, sent, repeats = map[string]bool{}, map[string]time.Time{}, map[string]int{}
 	s.records = repeats
 	record := func() error { return nil }
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, record); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, record, nil); err != nil {
 		t.Fatal(err)
 	}
 	forget(prefix, seen, sent, repeats)
 	tr.closeFailing = fmt.Errorf("GitHub answered 422")
 	_ = closeForgotten([]sender{s}, []string{prefix}, seen, sent, repeats)
 	for n := 1; n < maxCloseTries; n++ {
-		if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(time.Duration(n)*time.Hour), time.Minute, record); err != nil {
+		if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(time.Duration(n)*time.Hour), time.Minute, record, nil); err != nil {
 			t.Fatal(err)
 		}
 		_ = closeForgotten([]sender{s}, nil, seen, sent, repeats)
@@ -580,7 +580,7 @@ func TestAnAbandonedIssueNeverSuppressesALaterIncident(t *testing.T) {
 	a := forgottenAlert()
 	seen, sent, repeats := giveUp(t, s, tr, a)
 	record := func() error { return nil }
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(10*time.Hour), time.Minute, record); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(10*time.Hour), time.Minute, record, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(tr.issues) != 2 {
@@ -594,7 +594,7 @@ func TestAnAbandonedIssueNeverSuppressesALaterIncident(t *testing.T) {
 	if tr.issues[1].open || tr.issues[1].labelled() {
 		t.Fatalf("the replacement is open=%v labelled=%v, want resolved", tr.issues[1].open, tr.issues[1].labelled())
 	}
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(20*time.Hour), time.Minute, record); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(20*time.Hour), time.Minute, record, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(tr.issues) != 3 || !tr.issues[2].open {
@@ -611,13 +611,13 @@ func TestACrashAfterTheReplacementOpensNoSecondOne(t *testing.T) {
 	a := forgottenAlert()
 	seen, sent, repeats := giveUp(t, s, tr, a)
 	savedSeen, savedRepeats := maps.Clone(seen), maps.Clone(repeats)
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(10*time.Hour), time.Minute, func() error { return nil }); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(10*time.Hour), time.Minute, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The process died before the state was saved: the run restarts from it.
 	s2 := newIssues(tr)
 	s2.records = savedRepeats
-	if err := deliver([]sender{s2}, a, savedSeen, map[string]time.Time{}, savedRepeats, t0.Add(10*time.Hour), time.Minute, func() error { return nil }); err != nil {
+	if err := deliver([]sender{s2}, a, savedSeen, map[string]time.Time{}, savedRepeats, t0.Add(10*time.Hour), time.Minute, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(tr.issues) != 2 {
@@ -642,7 +642,7 @@ func TestAnUntriedCloseIsNotCounted(t *testing.T) {
 			a := forgottenAlert()
 			seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
 			s.records = repeats
-			if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }); err != nil {
+			if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }, nil); err != nil {
 				t.Fatal(err)
 			}
 			forget(prefix, seen, sent, repeats)
@@ -688,7 +688,7 @@ func TestOnlyARefusedCloseRequestIsCounted(t *testing.T) {
 			a := forgottenAlert()
 			seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
 			s.records = repeats
-			if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }); err != nil {
+			if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }, nil); err != nil {
 				t.Fatal(err)
 			}
 			forget(prefix, seen, sent, repeats)
@@ -721,7 +721,7 @@ func TestAnUnclosedRecordLeavesWithItsIssue(t *testing.T) {
 	a := forgottenAlert()
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
 	s.records = repeats
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	forget(prefix, seen, sent, repeats)
@@ -770,7 +770,7 @@ func TestALabelRemovedAndRestoredStillLetsTheNextIncidentOpen(t *testing.T) {
 	a := forgottenAlert()
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
 	s.records = repeats
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0, time.Minute, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	forget(prefix, seen, sent, repeats)
@@ -796,7 +796,7 @@ func TestALabelRemovedAndRestoredStillLetsTheNextIncidentOpen(t *testing.T) {
 	forget(prefix, seen, sent, repeats)
 	s = newIssues(tr)
 	s.records = repeats
-	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(20*time.Hour), time.Minute, func() error { return nil }); err != nil {
+	if err := deliver([]sender{s}, a, seen, sent, repeats, t0.Add(20*time.Hour), time.Minute, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The second issue is the other alert's; the next incident of a is the

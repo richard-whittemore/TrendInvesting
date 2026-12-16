@@ -1,0 +1,147 @@
+{
+  "id": "targets-decided:DUIRA:2025-02-28T21:00:00Z",
+  "type": "strategy.targets.decided",
+  "schema_version": 10,
+  "event_time": "2025-02-28T21:00:00Z",
+  "causation_id": "session:2025-02-28",
+  "payload": {
+    "account_id": "DUIRA",
+    "strategy_id": "momentum",
+    "decision_time": "2025-02-28T21:00:00Z",
+    "session_period_end": "2025-02-28T21:00:00Z",
+    "outcome": "decided",
+    "targets": [
+      {
+        "instrument_id": "BBB",
+        "weight": 0.24359175206397174,
+        "shares": [
+          {
+            "sleeve": "momentum",
+            "weight": 0.24359175206397174
+          }
+        ]
+      },
+      {
+        "instrument_id": "CCC",
+        "weight": 0.24640824793602822,
+        "shares": [
+          {
+            "sleeve": "momentum",
+            "weight": 0.24640824793602822
+          }
+        ]
+      },
+      {
+        "instrument_id": "IEF",
+        "weight": 0.49,
+        "shares": [
+          {
+            "sleeve": "momentum",
+            "weight": 0.49
+          }
+        ]
+      }
+    ],
+    "withheld_picks": [
+      {
+        "instrument_id": "BBB",
+        "reason": "missing-mark",
+        "detail": "no mark recorded for BBB at or after the session's close; no adapter failure detail recorded",
+        "failure": "unknown"
+      }
+    ],
+    "momentum": {
+      "close_session": "2025-02-28",
+      "trend_instrument": "SPY",
+      "trend_closes": 42,
+      "trend_close": 448.44,
+      "trend_mean": 477.08000000000004,
+      "risk_off": true,
+      "universe_rows": 11,
+      "universe_listing_type": 7,
+      "universe_at_or_above_floor": 6,
+      "universe_members": 5,
+      "names": [
+        {
+          "instrument_id": "GGG",
+          "universe_rank": 1,
+          "dollar_volume": 1781160000,
+          "sector": "Utilities",
+          "sector_source": "gics",
+          "status": "short-history",
+          "closes": 4,
+          "score": 0,
+          "volatility": 0,
+          "score_rank": 0,
+          "weight": 0,
+          "backtest_would_pick": false
+        },
+        {
+          "instrument_id": "BBB",
+          "universe_rank": 2,
+          "dollar_volume": 211000000,
+          "sector": "Tech",
+          "sector_source": "gics",
+          "status": "picked",
+          "closes": 42,
+          "score": 0.1593181818181817,
+          "volatility": 0.0051424452447157674,
+          "score_rank": 1,
+          "weight": 0.24359175206397174,
+          "backtest_would_pick": true
+        },
+        {
+          "instrument_id": "AAA",
+          "universe_rank": 3,
+          "dollar_volume": 152400000,
+          "sector": "Tech",
+          "sector_source": "gics",
+          "status": "beyond-top-n",
+          "closes": 42,
+          "score": -0.09595517422517941,
+          "volatility": 0.004917511906416048,
+          "score_rank": 4,
+          "weight": 0,
+          "backtest_would_pick": false
+        },
+        {
+          "instrument_id": "HHH",
+          "universe_rank": 4,
+          "dollar_volume": 128050000,
+          "sector": "",
+          "sector_source": "",
+          "status": "beyond-top-n",
+          "closes": 42,
+          "score": 0.00512820512820511,
+          "volatility": 0.005089091474153096,
+          "score_rank": 3,
+          "weight": 0,
+          "backtest_would_pick": false
+        },
+        {
+          "instrument_id": "CCC",
+          "universe_rank": 5,
+          "dollar_volume": 83190000,
+          "sector": "Health",
+          "sector_source": "screener",
+          "status": "picked",
+          "closes": 42,
+          "score": 0.07719714964370539,
+          "volatility": 0.005083666060474424,
+          "score_rank": 2,
+          "weight": 0.24640824793602822,
+          "backtest_would_pick": true
+        }
+      ],
+      "minimum_lot": {
+        "net_liquidation": 10059.78,
+        "momentum_scale": 1
+      }
+    },
+    "glide": {
+      "rebalance_session": "2025-03-03",
+      "age_months": 357,
+      "bond_share": 0
+    }
+  }
+}

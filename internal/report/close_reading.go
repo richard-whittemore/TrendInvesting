@@ -46,7 +46,7 @@ type closeReadings struct {
 	// latest the account's broker snapshots have had.
 	accountAsOf, last time.Time
 	// accountUnread holds from an account snapshot that does not read until
-	// the account's next broker snapshot.
+	// the account's next broker snapshot, or an account snapshot that reads.
 	accountUnread bool
 	// failed is the failed reading not yet paged, if any: its envelope and
 	// reason, whether its batch's marks have come, and its last close.

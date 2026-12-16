@@ -1,0 +1,22 @@
+{
+  "id": "order-skipped:tw-e42396be844d3d946f271d5f",
+  "type": "strategy.order.skipped",
+  "schema_version": 1,
+  "event_time": "2025-03-03T14:34:00Z",
+  "causation_id": "fill:tw-4d0d3befc82f7fecd44a2666",
+  "payload": {
+    "account_id": "DUIRA",
+    "tag": "targets-decided:DUIRA:2025-02-28T21:00:00Z",
+    "client_order_id": "tw-e42396be844d3d946f271d5f",
+    "instrument_id": "IEF",
+    "side": "buy",
+    "phase": "buy",
+    "reason": "scaled-below-one-share",
+    "shares": 0.08018185077450772,
+    "scale": 0.08018185077450772,
+    "target_weight": 0.49,
+    "net_liquidation": 10059.78,
+    "held_quantity": 0,
+    "reference_price": 3894
+  }
+}

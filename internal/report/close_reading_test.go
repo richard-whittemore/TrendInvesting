@@ -248,6 +248,22 @@ func TestASnapshotDuringTheSessionIsNoCheckOfTheClose(t *testing.T) {
 	}
 }
 
+// TestAnAccountSnapshotThatReadsEndsTheDoubtOfOneThatDoesNot: the doubt an
+// unread account snapshot leaves does not reach a broker snapshot taken during
+// the session once a later account snapshot reads.
+func TestAnAccountSnapshotThatReadsEndsTheDoubtOfOneThatDoesNot(t *testing.T) {
+	s := newIRAStream(t)
+	s.batch(0, "", "")
+	s.accountSnapshot("account:unread", day(1))
+	s.out[len(s.out)-1].SchemaVersion = 99
+	s.accountSnapshot("account:read", day(1).Add(time.Hour))
+	s.duringSession("broker:extra:1", day(2).Add(-time.Hour))
+	s.batch(2, "", "")
+	if got := closeReadingPages(t, s); len(got) != 0 {
+		t.Fatalf("pages = %+v, want none", got)
+	}
+}
+
 // TestBoostsFailedReadingPagesOnlyAsItsWithheldSession: the joint account
 // decides at every session, so its withheld session is the page.
 func TestBoostsFailedReadingPagesOnlyAsItsWithheldSession(t *testing.T) {

@@ -374,7 +374,7 @@ func emergency(t *testing.T) (ps *pushoverSender, seen map[string]bool, po *push
 	seen = map[string]bool{}
 	sent, repeats := map[string]time.Time{}, map[string]int{}
 	a := report.Alert{Key: "clock-drift:host", Severity: report.Urgent, Title: "t", Body: "b"}
-	if err := deliver([]sender{ps}, a, seen, sent, repeats, t0, time.Hour, func() error { return nil }); err != nil {
+	if err := deliver([]sender{ps}, a, seen, sent, repeats, t0, time.Hour, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	return ps, seen, po, server.Close
@@ -449,7 +449,7 @@ func TestAnAlertThatIsNotAnEmergencyRecordsNoReceipt(t *testing.T) {
 	ps := &pushoverSender{url: server.URL, token: "t", user: "u", client: server.Client()}
 	seen := map[string]bool{}
 	a := report.Alert{Key: "k", Severity: report.Routine, Title: "t", Body: "b"}
-	if err := deliver([]sender{ps}, a, seen, map[string]time.Time{}, map[string]int{}, t0, time.Hour, func() error { return nil }); err != nil {
+	if err := deliver([]sender{ps}, a, seen, map[string]time.Time{}, map[string]int{}, t0, time.Hour, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(seen) != 1 {
@@ -607,7 +607,7 @@ func TestAnEmergencyAnsweredWithoutAUsableReceiptIsStillDeliveredButWarnsAndCann
 		ps := &pushoverSender{url: server.URL + "/1/messages.json", token: "app-token-secret-3", user: "user-key-secret-8", client: server.Client(), warn: &warn}
 		seen := map[string]bool{}
 		a := report.Alert{Key: "clock-drift:host", Severity: report.Urgent, Title: "t", Body: "b"}
-		if err := deliver([]sender{ps}, a, seen, map[string]time.Time{}, map[string]int{}, t0, time.Hour, func() error { return nil }); err != nil {
+		if err := deliver([]sender{ps}, a, seen, map[string]time.Time{}, map[string]int{}, t0, time.Hour, func() error { return nil }, nil); err != nil {
 			t.Fatalf("%s: an emergency the phone rings for is a delivery: %v", name, err)
 		}
 		if !seen[channelKey("pushover", "clock-drift:host")] {

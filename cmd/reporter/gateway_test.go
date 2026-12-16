@@ -139,6 +139,11 @@ func gatewayRunEnv(t *testing.T, r http.RoundTripper, dir, check, account string
 	return run(args, env(environment), func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r})
 }
 
+// gatewayStep is the joint Gateway's step (gatewayTarget's empty instance).
+func gatewayStep(path string, check gatewayChecker, sample func() (gatewayUnitSample, error), host string, sched gatewaySchedule, window func() time.Time, unitState string, note func(string), senders []sender, setAside []channelFault, clock func() time.Time, policy *pagingPolicy) (retErr error) {
+	return (gatewayTarget{}).step(path, check, sample, host, sched, window, unitState, note, senders, setAside, clock, policy)
+}
+
 func gatewayPages(r *relay) int {
 	n := 0
 	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
@@ -1125,12 +1130,15 @@ func TestASystemctlFailureDoesNotSuppressAJournalEvidencedPage(t *testing.T) {
 	}
 }
 
-// A unit file written for the previous build still passes -gateway-marker,
-// which is accepted and ignored, so a binary installed alone still runs.
-func TestAnOldUnitFilesMarkerFlagIsAcceptedAndIgnored(t *testing.T) {
+// The retired marker flag is refused like any unknown flag, so a unit file
+// that still names it fails its firing visibly rather than being half obeyed
+// (ADR 0019, "Alerting").
+func TestTheRetiredGatewayMarkerFlagIsRefused(t *testing.T) {
 	g := newStandInGateway(t)
-	if err := gatewayRun(t, &relay{sent: map[string][]string{}}, t.TempDir(), g.path(), "boost", tuesday(14, 0), "-gateway-marker", "/var/lib/ti-gateway/last-start-failure"); err != nil {
-		t.Fatalf("the old argv was refused: %v", err)
+	r := &relay{sent: map[string][]string{}}
+	err := gatewayRun(t, r, t.TempDir(), g.path(), "boost", tuesday(14, 0), "-gateway-marker", "/var/lib/ti-gateway/last-start-failure")
+	if err == nil || !strings.Contains(err.Error(), "flag provided but not defined: -gateway-marker") {
+		t.Fatalf("got %v, want the retired flag refused", err)
 	}
 }
 

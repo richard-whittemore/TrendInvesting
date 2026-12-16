@@ -46,7 +46,7 @@ func TestAMultipartNtfyMessageHasOneDeadlineForAllItsParts(t *testing.T) {
 	a := report.Alert{Key: "k", Title: "joint: engine degraded", Body: strings.Repeat("x", 8*4096), Severity: report.Urgent}
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
 	begun := time.Now()
-	err := deliver(senders, a, seen, sent, repeats, begun, time.Hour, func() error { return nil })
+	err := deliver(senders, a, seen, sent, repeats, begun, time.Hour, func() error { return nil }, nil)
 	took := time.Since(begun)
 	if err == nil || !strings.Contains(err.Error(), "ntfy") {
 		t.Errorf("a message not sent within the send timeout must fail the ntfy channel: %v", err)
