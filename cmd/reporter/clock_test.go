@@ -558,7 +558,6 @@ func TestAHungClockCheckIsStoppedAtItsBoundEvenWhenItsChildrenHoldTheOutput(t *t
 }
 
 func TestAClockCheckThatCannotRunSaysWhy(t *testing.T) {
-	withClockBounds(t, 300*time.Millisecond, 300*time.Millisecond)
 	dir := t.TempDir()
 	notExecutable := filepath.Join(dir, "not-executable.sh")
 	if err := os.WriteFile(notExecutable, []byte("#!/bin/sh\nexit 0\n"), 0o600); err != nil {
@@ -572,15 +571,22 @@ func TestAClockCheckThatCannotRunSaysWhy(t *testing.T) {
 	if err := os.WriteFile(quietHang, []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for command, want := range map[string]string{
-		filepath.Join(dir, "missing.sh"): "is missing",
-		notExecutable:                    "not executable",
-		silent:                           "said nothing (exit status 3)",
-		quietHang:                        "timed out",
+	// Only the script meant to hang gets a short bound. The others must run
+	// to their own end, so their bound is generous: a loaded host can take
+	// longer than a short one just to start a script.
+	for _, tc := range []struct {
+		command, want string
+		bound         time.Duration
+	}{
+		{filepath.Join(dir, "missing.sh"), "is missing", 30 * time.Second},
+		{notExecutable, "not executable", 30 * time.Second},
+		{silent, "said nothing (exit status 3)", 30 * time.Second},
+		{quietHang, "timed out", 300 * time.Millisecond},
 	} {
-		c := runClockCheck(command, t0)
-		if c.Passed || !strings.Contains(c.Output, want) {
-			t.Errorf("%s: got %+v, want a failure saying %q", filepath.Base(command), c, want)
+		withClockBounds(t, tc.bound, tc.bound)
+		c := runClockCheck(tc.command, t0)
+		if c.Passed || !strings.Contains(c.Output, tc.want) {
+			t.Errorf("%s: got %+v, want a failure saying %q", filepath.Base(tc.command), c, tc.want)
 		}
 	}
 }

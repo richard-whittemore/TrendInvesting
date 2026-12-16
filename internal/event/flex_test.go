@@ -270,6 +270,41 @@ func TestACostsLineNotAsTheReaderWritesItRefusesTheCostsLedger(t *testing.T) {
 	}
 }
 
+// TestACostThatStatesNoAmountRefusesTheCostsLedger holds a missing amount
+// apart from a stated 0, which on a restatement reverses the cost: a line
+// that states none would otherwise cancel a real cost unsaid (ADR 0019,
+// "Explained means").
+func TestACostThatStatesNoAmountRefusesTheCostsLedger(t *testing.T) {
+	t.Parallel()
+
+	restated := restatedLine("1", "10.0")
+	for _, tc := range []struct{ name, raw, line string }{
+		{"a restatement with no amount", costLine + "\n" + strings.Replace(restated, `"amount": 10.0, `, ``, 1) + "\n", "line 2"},
+		{"a restatement of amount null", costLine + "\n" + strings.Replace(restated, `"amount": 10.0`, `"amount": null`, 1) + "\n", "line 2"},
+		{"a restatement whose amount is under another name", costLine + "\n" + strings.Replace(restated, `"amount": 10.0`, `"Amount": 10.0`, 1) + "\n", "line 2"},
+		{"a new cost with no amount", strings.Replace(costLine, `"amount": 12.34, `, ``, 1) + "\n", "line 1"},
+		{"a new cost of amount null", strings.Replace(costLine, `"amount": 12.34`, `"amount": null`, 1) + "\n", "line 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			records, err := event.DecodeFlexCosts([]byte(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), tc.line) || !strings.Contains(err.Error(), "states no amount") {
+				t.Fatalf("DecodeFlexCosts = %+v, %v; want an error naming %s and that it states no amount", records, err, tc.line)
+			}
+			if records != nil {
+				t.Errorf("a refused costs ledger gave %d records, want none", len(records))
+			}
+		})
+	}
+
+	for _, zero := range []string{"0", "0.0", "-0.0"} {
+		records, err := event.DecodeFlexCosts([]byte(costLine + "\n" + restatedLine("1", zero) + "\n"))
+		if err != nil || len(records) != 2 || records[1].Restatement != 1 || records[1].Payload.Amount != 0 {
+			t.Errorf("a restatement to a stated %s = %+v, %v; want a reversal", zero, records, err)
+		}
+	}
+}
+
 func TestACostRecordIsCheckedAgainstItsLedgerID(t *testing.T) {
 	t.Parallel()
 

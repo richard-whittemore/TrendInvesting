@@ -41,8 +41,8 @@ while IFS= read -r program; do
   printf '\076\000new-%s' "$program" >>"$work/dist/$program"
 done <"$work/programs"
 printf '\000new-build\000' >>"$work/dist/ti-engine"
-# The reporter knows the network watchdog its unit file names.
-printf 'ti-network-watchdog' >>"$work/dist/ti-reporter"
+# The reporter knows the host watch units its unit file names.
+printf 'ti-cpu-steal|ti-network-watchdog' >>"$work/dist/ti-reporter"
 printf 'staged data\n' >"$work/dist/ti-data"
 printf 'override data\n' >"$work/override/ti-data"
 mkdir -p "$work/source/dist"
@@ -172,7 +172,7 @@ export TI_DIST=$work/dist
 while IFS= read -r program; do
   printf 'installed %s\n' "$program" >"$bin/$program"
 done <"$work/programs"
-printf 'ti-network-watchdog\n' >>"$bin/ti-reporter"
+printf 'ti-cpu-steal|ti-network-watchdog\n' >>"$bin/ti-reporter"
 printf 'installed data\n' >"$bin/ti-data"
 printf 'installed-build\n' >"$bin/BUILD"
 cp -R "$bin" "$work/managed-bin"
@@ -199,15 +199,17 @@ for staged_engine in present absent; do
   check_units
   if test "$staged_engine" = absent; then mv "$work/staged-engine" "$work/dist/ti-engine"; fi
 done
-# The reporter unit names the network watchdog, and a reporter that refuses the
+# The reporter unit names the host watch units, and a reporter that refuses a
 # name fails every firing, so services installs nothing beside an installed one
-# that does not know it (docs/manual/server.md, "The network watchdog").
-rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
-printf 'installed ti-reporter\n' >"$bin/ti-reporter"
-run_scenario
-test "$status" != 0 || fail "services installed units an installed reporter refuses"
-grep -Fq 'does not know' "$work/out" || fail "missing older-reporter diagnostic: $(cat "$work/out")"
-if grep -q '^install ' "$work/calls"; then fail 'services wrote files beside an older reporter'; fi
+# that does not know both (docs/manual/server.md, "The network watchdog").
+for known in '' ti-cpu-steal ti-network-watchdog; do
+  rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
+  printf 'installed ti-reporter %s\n' "$known" >"$bin/ti-reporter"
+  run_scenario
+  test "$status" != 0 || fail "services installed units an installed reporter (knows '$known') refuses"
+  grep -Fq 'does not know' "$work/out" || fail "missing older-reporter diagnostic: $(cat "$work/out")"
+  if grep -q '^install ' "$work/calls"; then fail 'services wrote files beside an older reporter'; fi
+done
 rm -rf "$bin"; cp -R "$work/managed-bin" "$bin"
 # A release-managed installation installs no staged Go program, so a staged
 # build for another machine does not stop services (ti-release checks the

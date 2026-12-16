@@ -26,10 +26,11 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from config import is_paper_account
-from quantities import quantity_scale, shares, units, valid_scale
+from quantities import INT64_MAX, quantity_scale, shares, units, valid_scale
 from connection import NotConnected
 from spelling import ibkr_symbol
 from values import to_decimal
+from wire import marketdata_module
 
 ACTIONS = ("BUY", "SELL")
 PRICED_ORDER_TYPES = ("LMT",)
@@ -167,12 +168,10 @@ def _regular_close(session):
     """The New York instant session's regular hours end, or None on a day with no session (a weekend, a holiday).
 
     The close is 4 p.m. New York, 1 p.m. on an early close, from the NYSE
-    calendar the data job and the adapter share (relay.marketdata_module).
+    calendar the data job and the adapter share (wire.marketdata_module).
     A day outside that calendar's years is refused for a person (fail
     closed), never guessed.
     """
-    # Loaded here, not at import: relay imports this module.
-    from relay import marketdata_module
     calendar = marketdata_module("nyse_calendar")
     try:
         trading = calendar.is_trading_day(session)
@@ -512,7 +511,7 @@ def release_to_request(order, mode, con_ids, session=None, recorded_contracts=No
     con_id = con_ids.get(symbol)
     if recorded is not None:
         if (not isinstance(recorded, dict) or type(recorded.get("con_id")) is not int
-                or not 0 < recorded["con_id"] <= (1 << 63) - 1
+                or not 0 < recorded["con_id"] <= INT64_MAX
                 or recorded.get("exchange") != EXCHANGE or recorded.get("currency") != CURRENCY
                 or not isinstance(recorded.get("primary_exchange"), str) or not recorded["primary_exchange"]):
             raise UnsendableOrder("invalid recorded contract for {!r}: {!r}".format(symbol, recorded))

@@ -42,16 +42,17 @@ func TestMemorySampleIsWordedAsATimerJob(t *testing.T) {
 	}
 }
 
-// TestHostJobsAreWordedByWhatTheirFailureMeans: a network page says
-// what happened in text that a public relay may carry, and names a manual row
-// that exists (docs/manual/server.md, "The network watchdog"; ADR 0019,
-// "Alerting").
+// TestHostJobsAreWordedByWhatTheirFailureMeans: a steal page and a network
+// page say what happened in text that a public relay may carry, and name a
+// manual row that exists (docs/manual/server.md, "CPU steal" and "The network
+// watchdog"; ADR 0019, "Alerting").
 func TestHostJobsAreWordedByWhatTheirFailureMeans(t *testing.T) {
 	manual, err := os.ReadFile("../../docs/manual/server.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for unit, want := range map[string][]string{
+		"ti-cpu-steal.service":        {"above 30% for 15 minutes", "its saved readings were corrupt", "CPU steal stays high", "resolved when a run ends well"},
 		"ti-network-watchdog.service": {"restarted networking", "never the machine", "The network failed and was restarted", "resolved when a run ends well"},
 	} {
 		page := report.UnitFailedAlert("lightsail", unit, "0123456789abcdef0123456789abcdef", "synthetic", time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC))
@@ -66,7 +67,7 @@ func TestHostJobsAreWordedByWhatTheirFailureMeans(t *testing.T) {
 			}
 		}
 	}
-	for _, row := range []string{"\n| The network failed and was restarted"} {
+	for _, row := range []string{"\n| CPU steal stays high", "\n| The network failed and was restarted"} {
 		if !strings.Contains(string(manual), row) {
 			t.Errorf("server.md has no row beginning %q", row)
 		}

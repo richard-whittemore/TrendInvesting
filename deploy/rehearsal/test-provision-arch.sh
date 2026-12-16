@@ -125,8 +125,8 @@ dist() {
   local b
   for b in ti-engine ti-reporter ti-dashboard operator journal-query; do elf "$1/$b" "$2"; done
   printf 'test-build\n' >>"$1/ti-engine"
-  # The reporter knows the network watchdog its unit file names.
-  printf 'ti-network-watchdog\n' >>"$1/ti-reporter"
+  # The reporter knows the host watch units its unit file names.
+  printf 'ti-cpu-steal|ti-network-watchdog\n' >>"$1/ti-reporter"
 }
 
 # --- The TWS API pin each target installs from.
@@ -206,8 +206,8 @@ for u in ti-dashboard.service ti-data.timer ti-reporter@.service; do
   called "install -m 0644 $work/deploy/systemd/$u $work/units/" || fail "the Mac mini skipped installing $u: $(cat "$work/calls")"
 done
 called "systemctl enable ti-dashboard.service" || fail "the Mac mini does not enable the dashboard: $(cat "$work/calls")"
-# The container has no network of its own to watch.
-if grep -E 'systemctl (enable|start).*ti-network-watchdog' "$work/calls" >/dev/null; then fail "the Mac mini enables the network watchdog"; fi
+# The container has no network or CPU credits of its own to watch.
+if grep -E 'systemctl (enable|start).*ti-(network-watchdog|cpu-steal)' "$work/calls" >/dev/null; then fail "the Mac mini enables the host watch timers"; fi
 # A link (what mask leaves) is not a file to delete.
 rm -f "$work/units/ti-gateway.service"
 ln -s /dev/null "$work/units/ti-gateway.service"
@@ -225,11 +225,11 @@ for instance in boost trad-ira roth-ira; do
   called "install -m 0644 $work/deploy/systemd/ti-flex@$instance.timer.d/stagger.conf $work/units/ti-flex@$instance.timer.d/" || fail "missing Flex stagger for $instance"
 done
 called "install -m 0644 $work/deploy/systemd/ti-data@roth-ira.timer.d/stagger.conf $work/units/ti-data@roth-ira.timer.d/" || fail "missing Roth data stagger"
-# The network watchdog runs unattended, so it is enabled
-# (docs/manual/server.md, "The network watchdog").
-called "systemctl enable --now ti-network-watchdog.timer" || fail "the network watchdog is not enabled"
+# The network watchdog and the CPU steal check run unattended, so they are
+# enabled (docs/manual/server.md, "The network watchdog" and "CPU steal").
+called "systemctl enable --now ti-network-watchdog.timer ti-cpu-steal.timer" || fail "the host watch timers are not enabled"
 called "install -m 0755 $work/deploy/network_watchdog.py /usr/local/libexec/trend-investing/" || fail "the network watchdog is not installed"
-for u in ti-network-watchdog.service ti-network-watchdog.timer; do
+for u in ti-network-watchdog.service ti-network-watchdog.timer ti-cpu-steal.service ti-cpu-steal.timer; do
   called "install -m 0644 $work/deploy/systemd/$u $work/units/" || fail "$u is not installed"
 done
 if grep -E 'systemctl (enable|start).*ti-memory' "$work/calls" >/dev/null; then fail "measurement enabled without owner"; fi

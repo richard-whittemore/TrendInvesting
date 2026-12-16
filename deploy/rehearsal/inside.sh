@@ -633,7 +633,7 @@ systemd-analyze verify ti-gateway.service ti-gateway@trad-ira.service ti-data.se
   ti-reporter@boost.service ti-reporter@boost.timer \
   ti-unit-failed@ti-engine@boost.service.service ti-unit-failed@ti-adapter-boost.service.service ti-unit-failed@ti-reporter@boost.service.service \
   ti-unit-failed@ti-data@trad-ira.service.service \
-  ti-dashboard.service ti-adapter-boost.service ti-adapter@trad-ira.service ti-adapter@roth-ira.service ti-memory.service ti-memory.timer ti-network-watchdog.service ti-network-watchdog.timer ti-ntfy.service \
+  ti-dashboard.service ti-adapter-boost.service ti-adapter@trad-ira.service ti-adapter@roth-ira.service ti-memory.service ti-memory.timer ti-cpu-steal.service ti-cpu-steal.timer ti-network-watchdog.service ti-network-watchdog.timer ti-ntfy.service \
   ti-unit-failed@ti-adapter@trad-ira.service.service \
   ti-flex@boost.service ti-flex@boost.timer ti-flex@trad-ira.service ti-flex@trad-ira.timer \
   ti-flex@roth-ira.service ti-flex@roth-ira.timer >"$verify_log" 2>&1 || verify_status=$?

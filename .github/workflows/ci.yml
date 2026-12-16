@@ -18,14 +18,25 @@ env:
   SHELLCHECK_VERSION: "0.11.0"
   SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 
-# Each job that `go` needs has a concurrency group: a push to a pull request
-# (synchronize) cancels the job for the head it replaced, whose result no merge
-# can use. A reopened pull request's jobs are for the same head, so they have
-# groups of their own, as a run on main has: no event cancels a job of the
-# current head, or one on main. The groups are not on the whole workflow, since
-# `go` always runs: a cancelled run would last until `go` got a runner, and the
-# new head would wait for it. Here the replaced run's `go` fails on its own
-# commit (docs/development.md, "Local checks").
+# Runs on main share one group: GitHub keeps one waiting run in a group and
+# drops it when a newer one arrives, so of the merges that wait, only the
+# newest is tested; its commit holds the others' changes. A run on main that
+# has started is never cancelled. A dropped run starts no job, `go` included,
+# so it reports no result. A pull request's run has a group of its own here, so
+# it waits for no other run (docs/development.md, "Local checks").
+concurrency:
+  group: ci-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
+# Each job that `go` needs also has a concurrency group: a push to a pull
+# request (synchronize) cancels the job for the head it replaced, whose result
+# no merge can use. A reopened pull request's jobs are for the same head, so
+# they have groups of their own, as a run on main has: no event cancels a job
+# of the current head, or a started one on main. The groups that cancel are not
+# on the whole workflow, since `go` always runs: a cancelled run would last
+# until `go` got a runner, and the new head would wait for it. Here the
+# replaced run's `go` fails on its own commit (docs/development.md, "Local
+# checks").
 jobs:
   go:
     # The one check the main-branch ruleset requires, so every gating job
