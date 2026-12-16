@@ -1567,7 +1567,7 @@ adapter was stopped for some days), it takes them all, oldest first.
    the Gateway's nightly restart (23:40 to 01:00 New York unless the adapter's
    settings say otherwise) such a read never stops it: it waits until the
    restart is over and then reads again. This
-   wait is built and still to be installed on the server
+   wait is on the server since 2026-12-16
    ([the manual's first page](README.md), "Built today and not built yet");
    an adapter without it stops after three such reads either way
    ([IBKR adapter](ibkr-adapter.md), "A reading of positions or cash that

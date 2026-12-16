@@ -74,14 +74,15 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - The joint account's **margin alarm** watches IBKR's Excess Liquidity. The
   adapter reads it every 5 minutes while the market is open and sends a small
   margin reading, which moves that alarm and nothing else (ADR 0026, note of
-  2026-12-15). It starts on the server once an engine on rules 1.36.0 or
-  later and then this adapter are installed there; until then the alarm sees
-  only the full account reading, normally after the close
+  2026-12-15). This adapter is on the server since 2026-12-16, but it sends
+  no reading until an engine on rules 1.36.0 or later is installed there;
+  until then the alarm sees only the full account reading, normally after the close
   (`docs/manual/states-and-kill-switch.md`). When such a reading turns the
   alarm urgent and the last full snapshot is too old to size the sale back to
   98%, the adapter takes **one extra full snapshot at once**, so the sale can go
   during the session (`docs/manual/ibkr-adapter.md`, "The extra full snapshot
-  for an urgent sale"; built, not yet installed on the server).
+  for an urgent sale"; its adapter part is on the server, and it waits for
+  the next engine, on rules 1.40.0 or later).
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,

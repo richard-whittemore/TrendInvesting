@@ -568,8 +568,9 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   during the session
   ([the extra full snapshot](ibkr-adapter.md#the-extra-full-snapshot-for-an-urgent-sale));
   if that fails, the sale waits for the next scheduled one, normally after the
-  close. (An adapter without this piece always waits for the scheduled one: it
-  is built, not yet installed on the server.) The page
+  close. (The adapter's part is on the server since 2026-12-16; until an engine
+  on rules 1.40.0 or later is installed there too, the sale always waits for
+  the scheduled one.) The page
   says the sale *was withheld to wait for a fresh account reading* and gives
   both cases, since it can reach you after the sale has gone: look
   for "sale back to 98% sent" first. If you do sell by hand, stop the adapter, then the engine,
