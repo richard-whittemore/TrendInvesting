@@ -1,7 +1,7 @@
-"""The first run's Run approval the operator tool writes (cmd/operator/testdata/run-approved.json)
-is read by the IBKR adapter's readers of the engine's log: the run chain, the Flex reader's first-run
-recognition and the book basis (ADR 0015, ADR 0027). Only the first-run form is held here, where
-the previous log and its hash are empty and no incident is in force: a fresh run's values are not. Synthetic data only; no network."""
+"""The Run approvals the operator tool writes for a first run and a fresh run (cmd/operator/testdata/run-approved.json
+and run-approved-fresh.json) are read by the IBKR adapter's readers of the engine's log: the run chain, and, for the
+first run's, the Flex reader's first-run recognition and the book basis (ADR 0015, ADR 0027). The adapter reads no
+incident in force, so none is held here. Synthetic data only; no network."""
 import json
 import re
 import sys
@@ -17,10 +17,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import flex  # noqa: E402
 from book_basis import _book  # noqa: E402
 from engine_double import LoggedEngine  # noqa: E402
-from relay import run_chain  # noqa: E402
+from relay import ResolveRefused, run_chain  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[3]
 FIXTURE = REPO / "cmd" / "operator" / "testdata" / "run-approved.json"
+FRESH = FIXTURE.with_name("run-approved-fresh.json")
 GO_VERSION = int(re.search(r"^const OperatorRunApprovedSchemaVersion uint32 = (\d+)$",
                            (REPO / "internal" / "event" / "operator_run_approved.go").read_text(), re.M).group(1))
 
@@ -40,6 +41,18 @@ class RunApprovedFixture(unittest.TestCase):
             self.assertEqual([self.payload()], [approval for _, _, approval in chain])
             approved_at, snapshots = flex.read_chain(str(path))
             self.assertEqual((datetime(2026, 10, 17, 14, 30, 5, tzinfo=timezone.utc), []), (approved_at, snapshots))
+
+    def test_the_run_chain_reads_the_previous_log_and_hash_a_fresh_runs_approval_names(self):
+        approval = json.loads(FRESH.read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic.log"
+            LoggedEngine(str(Path(directory) / "run-1.log"))  # another log than the approval's, under its name
+            LoggedEngine(str(path), approval=approval, approval_version=GO_VERSION)
+            chain = run_chain(str(path))
+            self.assertEqual(approval, next(chain)[2])
+            with self.assertRaisesRegex(ResolveRefused, "names run-1.log with final record hash "
+                                        "'sha256:12b994854900a224371853978dc0912a7d4d73c9ac7817b1d0194ae194659465', but"):
+                next(chain)
 
 
 if __name__ == "__main__":
