@@ -6,6 +6,39 @@ import (
 	"strings"
 )
 
+// whatToDoEntry is one row of whatToDo: the title's format, the sentence, the
+// clauses by the title's last value, and the byHand mark.
+type whatToDoEntry struct {
+	format, do string
+	by         map[string]string
+	byHand     *byHand
+}
+
+// byHand marks a page whose text may speak of a sale the owner makes by hand,
+// which a program order could cross: each of its clauses carries the guard
+// steps, to stop the adapter, then the engine, and no word of a sale before
+// them (states-and-kill-switch.md, "Selling by hand safely", step 1). A page
+// whose text says sell, sale, "by hand" or "hand sale" and is not marked fails
+// the table's test, so such a page cannot be added without the mark; a clause
+// that only mentions a sale without ordering one is named in exempt, with the
+// reason it needs no guard and the phrases it may keep, and a guarded clause
+// that tells of a sale before its guard names the phrases in describes with
+// the reason. The test checks the words of the text and their order; it
+// cannot tell an order to sell worded without them, which review catches.
+type byHand struct {
+	// exempt and describes map a clause (a key of the entry's by, or "" for
+	// the sentence alone and any value the table does not know).
+	exempt, describes map[string]allowance
+}
+
+// allowance is the reason a clause may keep some words of a sale, and the
+// phrases it keeps; the test fails the clause if it says more, or no longer
+// says a phrase.
+type allowance struct {
+	reason  string
+	phrases []string
+}
+
 // whatToDo pairs each alert title's format with what the owner does now: the
 // first sentence of the "What you do" cell of that title's row in the owner's
 // manual, as a phone shows it (a link's text without its target, no backticks
@@ -17,27 +50,6 @@ import (
 // one; a value by does not know takes the fallback. internal/manualaudit
 // holds every internal/report title to its row's sentence, so a title or a
 // row changed alone fails the audit.
-// whatToDoEntry is one row of whatToDo: the title's format, the sentence, the
-// clauses by the title's last value, and the byHand mark.
-type whatToDoEntry struct {
-	format, do string
-	by         map[string]string
-	byHand     *byHand
-}
-
-// byHand marks a page whose text may tell the owner to do something by hand
-// that a program order could cross: each of its clauses carries the guard
-// steps, to stop the adapter, then the engine, before any hand sale
-// (states-and-kill-switch.md, "Selling by hand safely", step 1), unless the
-// clause is named in exempt with the reason it needs none. A page left
-// unmarked must not speak of a hand sale: the test of this table fails it, so
-// a page cannot reach the owner without the guard or a reasoned exemption.
-type byHand struct {
-	// exempt maps a clause (a key of the entry's by, or "" for the sentence
-	// alone and any value the table does not know) to why it has no guard.
-	exempt map[string]string
-}
-
 var whatToDo = []whatToDoEntry{
 	{"%s: reconciliation %s (%s)",
 		"Follow docs/runbooks/reconciliation.md, \"First, in every case\".", nil, nil},
@@ -74,7 +86,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: %s withheld this month (missing mark: %s — %s)",
 		"Acknowledge the page.", nil, nil},
 	{"%s: the server's clock failed its check",
-		"Run the check by hand and fix the time syncing, or on the Mac mini turn on the Mac's automatic date and time (server, \"The clock\").", nil, &byHand{exempt: map[string]string{"": "the clock check run by hand, not an order"}}},
+		"Run the check by hand and fix the time syncing, or on the Mac mini turn on the Mac's automatic date and time (server, \"The clock\").", nil, &byHand{exempt: map[string]allowance{"": {"the clock check run by hand, not an order", []string{"Run the check by hand"}}}}},
 	{"%s: IB Gateway is logged out",
 		"Check the selected login on IBKR's website, log out of any other session with the paper username, delete /var/lib/ti-gateway/login-failures and run sudo systemctl restart ti-gateway (server, \"The Gateway is logged out\").", nil, nil},
 	{"%s: sell of %s incomplete after the session ending %s (%s shares outstanding)",
@@ -90,24 +102,29 @@ var whatToDo = []whatToDoEntry{
 	{"%s: order %s acknowledged",
 		"Nothing.", nil, nil},
 	{"%s: order %s not acknowledged",
-		"Look in IBKR for an order whose orderRef is the client order ID before placing anything by hand: a second order with the same tag is one reconciliation cannot explain.", nil, &byHand{exempt: map[string]string{"": "it asks for a look in IBKR before any hand order, not a sale"}}},
+		"Look in IBKR for an order whose orderRef is the client order ID before placing anything by hand: a second order with the same tag is one reconciliation cannot explain.", nil, &byHand{exempt: map[string]allowance{"": {"it asks for a look in IBKR before any hand order, not a sale", []string{"placing anything by hand"}}}}},
 	{"%s: IB Gateway reset wait",
 		"Let the bounded reset wait finish.", nil, nil},
 	{"%s: margin cushion %s", "", map[string]string{
 		"warning": "Warning: check the account at IBKR the same day.",
 		"urgent":  "Urgent: the automatic sale may go at once, wait for a fresh account reading, or be left to you, so read this alert's full text and the sale's own alerts; if they say it waits and it matters now, or that you must sell, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand.",
 		"clear":   "Clear: nothing (docs/runbooks/margin-warning.md).",
-	}, &byHand{exempt: map[string]string{
-		"":        "an unknown level takes the fallback, which names no sale",
-		"warning": "it asks for a look at the account the same day, with no sale",
-		"clear":   "the cushion is back, so there is no sale to make",
-	}}},
+	}, &byHand{exempt: map[string]allowance{
+		"":        {"an unknown level takes the fallback, which names no sale", nil},
+		"warning": {"it asks for a look at the account the same day, with no sale", nil},
+		"clear":   {"the cushion is back, so there is no sale to make", nil},
+	},
+		describes: map[string]allowance{
+			"urgent": {"it tells of the program's own sale, which the page cannot say went, waits or is left to the owner, before the guard that any sale by hand waits for", []string{"the automatic sale may go at once", "the sale's own alerts"}},
+		}}},
 	{"%s: sale back to 98%% sent (%s)",
 		"Check IBKR for the order whose order reference is the client order ID in the alert.", nil, nil},
 	{"%s: sale back to 98%% released, not sent (%s)",
 		"If the account really is borrowed and needs it, stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand at IBKR.", nil, &byHand{}},
 	{"%s: sale back to 98%% filled %s of %s (%s)",
-		"Nothing, unless it stops partway: then a sale back to 98% failed alert follows.", nil, nil},
+		"Nothing, unless it stops partway: then a sale back to 98% failed alert follows.", nil, &byHand{exempt: map[string]allowance{
+			"": {"it tells of the alert that follows a stopped sale, and orders no sale", []string{"a sale back to 98% failed alert"}},
+		}}},
 	{"%s: sale back to 98%% failed (%s, %s)",
 		"Check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale (\"Selling by hand safely\", step 1; the kill switch does not stop the sale back to 98%).", nil, &byHand{}},
 	{"%s: sale back to 98%% refused, sell by hand (%s)",
@@ -121,9 +138,13 @@ var whatToDo = []whatToDoEntry{
 	{"%s: sell of %s ended %s, %s shares still held",
 		"Either leave the shares (the next month-end decides afresh from IBKR's holdings) or, if you sell them by hand now, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{}},
 	{"%s: sell of %s ended %s, %s shares unsold at its end; a later rebalance has since been decided",
-		"Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{}},
+		"Check the account's actual position at IBKR first: a later rebalance has since been decided from IBKR's holdings and may already have sold the shares; if shares you do not want remain, first stop the adapter, then the engine (sudo systemctl stop ti-adapter@<instance>, then sudo systemctl stop ti-engine@<instance>), and only then sell as docs/runbooks/missed-rebalance.md, \"A sell that ended without filling in full\", says.", nil, &byHand{describes: map[string]allowance{
+			"": {"it tells that a later rebalance may already have sold the shares, which is why the owner looks at IBKR before the guard", []string{"may already have sold the shares"}},
+		}}},
 	{"%s: sell of %s held back, %s of its %s shares counted as already being sold",
-		"If the engine is Halted, or Degraded on it, clear that incident first (docs/runbooks/halted-account.md), or a fresh run leaves the sell refused; then check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open and the sell ended, start a fresh run to release it, as docs/runbooks/missed-rebalance.md, \"A sell held back\", says.", nil, nil},
+		"If the engine is Halted, or Degraded on it, clear that incident first (docs/runbooks/halted-account.md), or a fresh run leaves the sell refused; then check IBKR for an open sell of it from any client: let one you placed yourself fill, or cancel it; if none is open and the sell ended, start a fresh run to release it, as docs/runbooks/missed-rebalance.md, \"A sell held back\", says.", nil, &byHand{exempt: map[string]allowance{
+			"": {"it clears an incident and starts a fresh run to release the held sell, and orders no sale by hand", []string{"leaves the sell refused", "an open sell of it", "the sell ended", "\"A sell held back\""}},
+		}}},
 	{"%s: state at reporter start: %s",
 		"Read this alert's full text on the reporter's other channels and act on each open alert it lists as you would on its first page; acknowledge each with operator acknowledge and the key it gives (operator, \"Acknowledging an alert\").", nil, nil},
 	{"%s: %s failed",
