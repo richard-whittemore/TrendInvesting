@@ -260,8 +260,9 @@ tokens or enter them.
    Homebrew (`/opt/homebrew/bin/shellcheck`, already on the plist's `PATH`);
    do not `brew upgrade` it past the pin. If the pin moves and Homebrew does
    not offer that version, download the release named in the error message
-   instead and put it on that `PATH`. Check it as the gate user with
-   `sudo -iu ti-triage shellcheck --version`.
+   instead and put it on that `PATH`. Check the version with
+   `/opt/homebrew/bin/shellcheck --version`: the gate runs as
+   `ti-triage-gate` with the plist's `PATH`, not a login shell's.
 5. **Its own clone, outside the synced folders** (read-only `https`, no
    credential):
 
