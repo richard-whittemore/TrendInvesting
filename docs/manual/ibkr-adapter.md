@@ -796,7 +796,7 @@ file you write by hand, and only this way, with the adapter stopped.
 
 1. Keep the bad file:
    `sudo mv /var/lib/trend-investing/adapters/INSTANCE/pending.json.order-id /var/lib/trend-investing/adapters/INSTANCE/pending.json.order-id.bad`
-2. Find the highest number used, in both places below. `CLIENT_ID` is the
+2. Find the highest number used, with both commands below. `CLIENT_ID` is the
    `client_id` in `/etc/trend-investing/adapters/INSTANCE.json`. Each command
    prints one line, the earliest day it found and the highest number:
    `first 2026-11-30T14:31:02Z highest 41`.
@@ -805,9 +805,11 @@ file you write by hand, and only this way, with the adapter stopped.
    included. One line can name several orders, and every one is counted:
 
    ```sh
-   sudo -u ti-trader find /var/lib/trend-investing/engines/INSTANCE -type f -exec grep -ahE '"order:CLIENT_ID:[0-9]+"' {} + |
-     LC_ALL=C awk '{ if (match($0, /"event_time":"[^"]*"/)) { t = substr($0, RSTART + 14, RLENGTH - 15); if (!f || t < f) f = t }
-       while (match($0, /"order:CLIENT_ID:[0-9]+"/)) { split(substr($0, RSTART + 1, RLENGTH - 2), p, ":"); if (p[3] + 0 > h) h = p[3] + 0; $0 = substr($0, RSTART + RLENGTH) } }
+   sudo -u ti-trader find /var/lib/trend-investing/engines/INSTANCE -type f -exec grep -ahE '"order:[0-9]+:[0-9]+"' {} + |
+     LC_ALL=C awk -v c=CLIENT_ID 'BEGIN { id = "\"order:" c ":[0-9]+\"" }
+       { s = $0; n = 0
+         while (match(s, id)) { split(substr(s, RSTART + 1, RLENGTH - 2), p, ":"); if (p[3] + 0 > h) h = p[3] + 0; n++; s = substr(s, RSTART + RLENGTH) }
+         if (n && match($0, /"event_time":"[^"]*"/)) { t = substr($0, RSTART + 14, RLENGTH - 15); if (!f || t < f) f = t } }
        END { print "first", f, "highest", h }'
    ```
 
@@ -820,10 +822,21 @@ file you write by hand, and only this way, with the adapter stopped.
      awk '{ if (!f || $1 < f) f = $1; if ($2 + 0 > h) h = $2 + 0 } END { print "first", f, "highest", h }'
    ```
 
-   At least one `first` must be no later than the day of the account's first
-   paper order (2026-11-30 for `boost`, 2026-12-01 for `trad-ira`). If neither
-   is, or both print no number, a higher number may be missing: leave the
-   adapter stopped and ask. Do not guess.
+   Go on only if all three hold. If one does not, a higher number may be
+   missing: leave the adapter stopped and ask. Do not guess.
+
+   - Neither command printed anything else. An error line, such as one
+     starting `find:`, `grep:` or `journalctl:`, means something was not read,
+     even if a number follows.
+   - At least one command printed both a day after `first` and a number after
+     `highest`. One that left either empty does not count here, but step 3
+     still uses any number it printed.
+   - The earliest `first` among the commands that count is exactly the day of
+     the account's first paper order in this manual: 2026-11-30 for `boost`,
+     2026-12-01 for `trad-ira`. A later day means older records are missing.
+     An earlier day means a send this manual does not record: paper trading
+     had begun, with sending on, before those days (2026-11-20 for `boost`,
+     2026-11-30 for `trad-ira`).
 3. Take the larger `highest`, or any larger `order_id` still readable in the
    bad file, and add 1000. A number too high is harmless; one too low can be
    used twice.

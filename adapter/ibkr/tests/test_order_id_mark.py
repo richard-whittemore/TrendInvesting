@@ -176,9 +176,29 @@ class RepairCommandTests(unittest.TestCase):
     def run_shell(self, command, given=""):
         return subprocess.run(["sh", "-c", command], input=given, capture_output=True, text=True, check=True).stdout
 
-    def test_the_engine_log_command_reads_every_runs_order_ids(self):
+    def engine_command(self, engines, client_id):
+        """The engine-log command on the folder engines, each placeholder replaced where it first stands, as a person would."""
         folder = "/var/lib/trend-investing/engines/INSTANCE"
-        command = self.printed("sudo -u ti-trader find " + folder)
+        command = self.printed("sudo -u ti-trader find " + folder).replace("sudo -u ti-trader ", "")
+        return command.replace(folder, engines, 1).replace("CLIENT_ID", client_id, 1)
+
+    def engine_log(self, *lines):
+        """A folder holding one run's log of lines; its name."""
+        engines = tempfile.TemporaryDirectory()
+        self.addCleanup(engines.cleanup)
+        Path(engines.name, "run-1.log").write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+        return engines.name
+
+    def test_each_command_names_each_placeholder_once(self):
+        # One left unreplaced could hide numbers behind a line that looks right.
+        for holding, named in (("sudo -u ti-trader find", {"INSTANCE": 1, "CLIENT_ID": 1, "UNIT": 0}),
+                               ("journalctl -u UNIT", {"INSTANCE": 0, "CLIENT_ID": 0, "UNIT": 1})):
+            command = self.printed(holding)
+            for placeholder, times in named.items():
+                with self.subTest(holding=holding, placeholder=placeholder):
+                    self.assertEqual(command.count(placeholder), times)
+
+    def test_the_engine_log_command_reads_every_runs_order_ids(self):
         line = (Path(__file__).resolve().parent / "testdata/engine_log.jsonl").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as engines:
             # A run set aside, its numbers higher and its day earlier; one under another client ID.
@@ -187,15 +207,11 @@ class RepairCommandTests(unittest.TestCase):
             Path(engines, "quarantine/run-1.log").write_text(
                 line.replace("order:11:7", "order:11:120").replace("2026-10-17T", "2026-10-02T")
                 + line.replace("order:11:7", "order:12:900"), encoding="utf-8")
-            command = command.replace("sudo -u ti-trader ", "").replace(folder, engines).replace("CLIENT_ID", "11")
-            self.assertEqual(self.run_shell(command), "first 2026-10-02T13:30:01Z highest 120\n")
+            self.assertEqual(self.run_shell(self.engine_command(engines, "11")), "first 2026-10-02T13:30:01Z highest 120\n")
 
     def test_the_engine_log_command_counts_every_order_id_on_a_line(self):
         # A broker snapshot lists every open order on one line, each under
         # broker_order_id (internal/event BrokerOrder).
-        folder = "/var/lib/trend-investing/engines/INSTANCE"
-        command = self.printed("sudo -u ti-trader find " + folder)
-        command = command.replace("sudo -u ti-trader ", "").replace("CLIENT_ID", "12")
         for key in ("order_id", "broker_order_id"):
             orders = ",".join('{{"{}":"order:{}"}}'.format(key, n) for n in ("12:90", "11:700", "12:41"))
             with self.subTest(key=key), tempfile.TemporaryDirectory() as engines:
@@ -206,8 +222,25 @@ class RepairCommandTests(unittest.TestCase):
                 Path(engines, "run-2.log").write_text(
                     '{"envelope":{"event_time":"2026-12-02T21:00:00Z","payload":{"open_orders":[' + orders + "]}}}\n",
                     encoding="utf-8")
-                self.assertEqual(self.run_shell(command.replace(folder, engines)),
+                self.assertEqual(self.run_shell(self.engine_command(engines, "12")),
                                  "first 2026-12-01T21:00:00Z highest 90\n")
+
+    def test_the_engine_log_command_takes_neither_day_nor_number_from_another_client_id(self):
+        line = '{{"event_time":"2026-12-0{}T14:30:00Z","payload":{{"order_id":"order:{}"}}}}'
+        others = [line.format(1, n) for n in ("112:900", "12:800", "1:700", "211:600")]
+        own = [line.format(3, "11:5"), line.format(2, "11:4")]
+        self.assertEqual(self.run_shell(self.engine_command(self.engine_log(*others, *own), "11")),
+                         "first 2026-12-02T14:30:00Z highest 5\n")
+        # No order ID of this client: no day either, so the line cannot pass for a result.
+        self.assertEqual(self.run_shell(self.engine_command(self.engine_log(*others), "11")), "first  highest \n")
+
+    def test_the_engine_log_command_counts_an_order_id_on_a_line_with_no_event_time(self):
+        timeless = '{"payload":{"order_id":"order:11:90"}}'
+        timed = '{"event_time":"2026-12-02T14:30:00Z","payload":{"order_id":"order:11:4"}}'
+        self.assertEqual(self.run_shell(self.engine_command(self.engine_log(timeless, timed), "11")),
+                         "first 2026-12-02T14:30:00Z highest 90\n")
+        # An empty first, which the manual's step does not accept.
+        self.assertEqual(self.run_shell(self.engine_command(self.engine_log(timeless), "11")), "first  highest 90\n")
 
     def test_the_adapter_log_command_reads_every_send(self):
         command = self.printed("journalctl -u UNIT").replace("sudo journalctl -u UNIT -o cat --no-pager", "cat")
