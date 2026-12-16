@@ -21,11 +21,11 @@ recorder execution, while the session is still running. The engine serves
 at line 292 and writes the completed journal after serving ends.
 
 The Python publisher already hashes compact payloads:
-[`adapter/lean/publisher.py:98`](../../adapter/lean/publisher.py#L98)
+[`adapter/lean/publisher.py:229`](https://github.com/richard-whittemore/TrendInvesting/blob/turtle-final/adapter/lean/publisher.py#L229)
 uses `json.dumps(payload, separators=(",", ":"), allow_nan=False).encode()`.
 The wire client also uses compact separators:
-[`adapter/lean/client.py:8`](../../adapter/lean/client.py#L8) defines
-`_SEPARATORS = (",", ":")`, used by `json.dumps` at line 94.
+[`adapter/lean/client.py:8`](https://github.com/richard-whittemore/TrendInvesting/blob/turtle-final/adapter/lean/client.py#L8) defines
+`_SEPARATORS = (",", ":")`, used by `json.dumps` at line 107.
 No adapter changes are required.
 
 ## Judgments
