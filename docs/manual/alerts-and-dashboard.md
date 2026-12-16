@@ -2375,7 +2375,12 @@ page you for an IRA, and one does not:
   clear it carries it in force, so the count is released but the sell still
   does not go. One fresh run can do both. Degraded on other instruments only,
   or on cash only, the engine refuses the month's buys but not this sell, and
-  the fresh run alone releases it.
+  the fresh run alone releases it; until that incident is cleared, the sell
+  goes only when IBKR's latest snapshot, its holdings and open orders both
+  readable, sizes it. The page is read from the run's own log, so a fresh run
+  stops its repeats whether or not its approval clears the incident. If a later
+  month-end holds the sell back again, a new page names the state that run is
+  in.
 - A **decided rebalance** whose sells complete pages nothing; the daily summary
   and the dashboard show it.
 

@@ -135,8 +135,10 @@ was sent; the dashboard shows the state now.
   runbook's *Recover*, and at step 5 add `-clear-incident <incident id>`.
 - **Degraded on other instruments only, or on cash only**: the gate refuses
   the month's buys and the frozen instruments' orders, not this sell. The
-  steps below release it as they stand; the buys wait for that incident to be
-  cleared.
+  steps below release it as they stand, but until that incident is cleared the
+  sell goes only when IBKR's latest snapshot, its holdings and open orders both
+  readable, sizes it: without one the gate refuses it (`broker-holding`). The
+  buys wait for the incident to be cleared.
 
 1. **Check IBKR** for an open sell of the instrument from any client,
    cancel-pending included, and the shares held.
@@ -154,7 +156,10 @@ was sent; the dashboard shows the state now.
    this instrument, as above.
 
 Acknowledge the page with the key it ends with. That stops the repeats; it
-does not release the count.
+does not release the count. The page belongs to the run's own log, so a fresh
+run stops its repeats too, even one that carries the incident in force. If a
+later month-end holds the sell back again, a new page comes, and it names the
+state that run is in.
 
 ## A restart mid-rebalance
 

@@ -1441,7 +1441,9 @@ func plannedHeldBack(p event.OrderPlannedPayload) (s heldBackSell, ok bool) {
 // 2026-09-24, "The state survives a restart"), so the text puts clearing it
 // first. A Degraded state that freezes other instruments, or cash alone,
 // refuses only the buys and those instruments' orders (ADR 0026, point 3),
-// so the fresh run still releases this sell.
+// so the fresh run still releases this sell, which the gate then lets go
+// only when a readable broker snapshot sizes it (ADR 0019, amended
+// 2026-09-24).
 //
 // Invariant: no order of the run is working when a rebalance is planned,
 // since one withholds it (ADR 0026, point 5), so every held-back sell in the
@@ -1471,7 +1473,7 @@ func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSel
 			effect = fmt.Sprintf(", but the engine is %s: %s Clear that incident first, as %s says: a fresh run whose approval does not clear it carries it in force, so it releases the count and the sell still does not go.", inForce.name(), refuses, runbook)
 			approve = fmt.Sprintf("once the incident's cause is found and the account reconciled, start a fresh run approved with the book as it then is and with the incident cleared (operator approve -clear-incident <incident id>; %s, \"Recover\", and docs/runbooks/missed-rebalance.md, 'A sell held back'): that one fresh run clears the incident and releases the count", runbook)
 		default:
-			effect = fmt.Sprintf(", but the engine is %s: while it stands the gate refuses every buy and every order of an instrument it freezes. It does not freeze %s, so the steps below still release this sell, and this holding stays until the next month-end decides afresh. The buys wait for that incident to be cleared (%s).", inForce.name(), s.instrumentID, runbook)
+			effect = fmt.Sprintf(", but the engine is %s: while it stands the gate refuses every buy and every order of an instrument it freezes. It does not freeze %s, so the steps below still release this sell, but until the incident is cleared the gate lets it go only when IBKR's latest snapshot, its holdings and open orders both readable, sizes it; this holding stays until the next month-end decides afresh. The buys wait for that incident to be cleared (%s).", inForce.name(), s.instrumentID, runbook)
 		}
 	}
 	return Alert{

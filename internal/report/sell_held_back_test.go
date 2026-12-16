@@ -170,7 +170,8 @@ func approveHeldBack(s *stream, n int, in *event.IncidentInForce) {
 // run carries the incident in force unless its approval clears it (ADR 0019,
 // amended 2026-09-24), so while one freezes the holding the page says to
 // clear it first. Degraded elsewhere refuses only buys and the frozen
-// instruments' orders, so the fresh run alone still releases the sell. The
+// instruments' orders, so the fresh run alone still releases the sell, which
+// then goes only sized from a readable broker snapshot. The
 // state named is the one at the journal's end, whether the incident came
 // before or after the held-back sell, and the key and title never change
 // with it.
@@ -192,8 +193,9 @@ func TestASellHeldBackNamesTheIncidentInForce(t *testing.T) {
 		clears    = "-clear-incident"
 		elsewhere = "does not freeze HHH"
 		goAhead   = "the month's other sells and its buys go ahead"
+		sized     = "only when IBKR's latest snapshot, its holdings and open orders both readable, sizes it"
 	)
-	frozen, free := []string{first, carries, clears, "docs/runbooks/halted-account.md"}, []string{elsewhere, "refuses every buy", "start a fresh run to release it"}
+	frozen, free := []string{first, carries, clears, "docs/runbooks/halted-account.md"}, []string{elsewhere, "refuses every buy", "start a fresh run to release it", sized}
 	for name, c := range map[string]struct {
 		journal    []func(*stream)
 		want, deny []string
