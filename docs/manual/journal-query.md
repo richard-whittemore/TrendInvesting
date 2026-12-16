@@ -138,7 +138,7 @@ a dry-run engine's own report on an order it never sent
 but did not order (`skipped`, below). It prints no `working` or `pending` value, and it never shows an order you
 placed by hand. A released sell has ended only once it has a
 `lifecycle-canceled` or `lifecycle-invalid` row, or `fills` shows it filled
-in full (or the adapter retired it unsent, which this tool does not show); `lifecycle-cancel-pending` may still fill. And with the adapter
+in full (or it was retired without being sent, which this tool does not show); `lifecycle-cancel-pending` may still fill. And with the adapter
 stopped, nothing IBKR does reaches the journal. So the check before any sale
 by hand is IBKR's own list of open orders, in its app; use `orders` to see
 which sells the program released and what IBKR last said of them
@@ -278,7 +278,7 @@ reports disagreements or fills no snapshot covers yet.
 | `...: refused, the journal does not verify: ...` | The journal's header or a line cannot be read (not a chain break). | As above. |
 | `...: refused, the durable log does not verify: ...` | A durable log (the engine's crash-safe log, ADR 0027) is damaged, not merely torn, and is refused whole. Only committed groups are ever reported: the uncommitted tail a crash can leave is left out silently. | Keep it as evidence; see `docs/runbooks/durable-log.md`, "An unrecoverable log". |
 | `... and ... overlap: over the sequences both hold they record the same history ...` | Refuses: a resumed run's log begins with every record of the log it resumed, and a second copy of a journal holds all its records again, so naming both would count that history twice. | Name one file per run ("Running it"). |
-| `...: record N: ... at schema version V, which this build does not read (it reads [...])` | Refuses a record from a newer or older build rather than guess at a figure. | The file was usually written by a newer engine than this `journal-query`. `ti-release --status` shows both builds. Use a `journal-query` from the engine's commit or a later one. |
+| `...: record N: ... at schema version V, which this build does not read (it reads [...])` | Refuses a record from a newer or older build rather than guess at a figure. | Your `journal-query` is older than the engine that wrote the file. That can happen with an old copy on the Mac, or on the server after a rollback of the other programs. On the server, `ti-release --status` shows both builds. Use a `journal-query` from the engine's commit or a later one. |
 | `...: record N: ...` naming a value (a fill with a negative quantity or an unknown kind, say) | The chain only proves the file was not altered, so each record's values are checked too; the file is refused before any figure is printed. | Keep the file; open an issue with the record named. |
 | `...: record N: fill "..." conflicts with record M, which used the same fill id differently` | Refuses. The same fill id with the same execution (an absent and an empty unit list are the same, and one instant is the same in any UTC offset) is one execution, counted once; with different content it is a conflict. | Open an issue with both records. |
 | `...: record N: the fill cannot be attributed to an account: the journal names K accounts and a fill names none` | `positions` and `reconcile` refuse rather than guess which account a Turtle fill belongs to. | Nothing for Boost or the IRAs: their fills name their account. |
@@ -330,7 +330,7 @@ cash), 5 (fractional positions), 6 (fractional positions and cash) and 7
 positions, is passed over by design, but aggregations refuse a nonzero
 `quantity_scale` on that schema.
 
-It does not report an order the adapter retired without sending
+It does not report an order retired without being sent, by the adapter or by you
 (`execution.order.retired`): `orders` shows it as released, with nothing after
 it. The routine message `<account>: order <id> retired (...)` tells you
 ([order lifecycle](order-lifecycle.md)). Nor does it report the broker

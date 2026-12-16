@@ -35,7 +35,10 @@ See [IBKR adapter](ibkr-adapter.md).
 **Alert.** A message from the reporter. An **urgent** one pages you; a
 **routine** one only informs. Most are sent once. Some repeat every 30 minutes
 until you **acknowledge** them: reconciliation and engine-state alerts and, for
-an IRA, a withheld month, a withheld pick and a sell held back. A page about
+an IRA, a withheld month, a withheld pick and a sell held back. A logged-out
+Gateway is reminded about while it lasts, at most once an hour. A Gateway
+waiting out IBKR's reset hour after a refused login sends one notice, with no
+reminder during the wait. A page about
 the machinery rather than your money (a logged-out Gateway, a failed data job)
 reaches Pushover only when a session is near; ntfy has it at once.
 See [alerts and dashboard](alerts-and-dashboard.md).
@@ -421,7 +424,7 @@ adapter hands to the engine in order, each input once, behind a fresh
 **broker snapshot**. See [market data](market-data.md).
 
 **Strategy version.** `<strategy>/<rules version>+<build>`, carried on every
-record, for example `boost/1.38.0+<commit>`.
+record, for example `boost/<rules version>+<commit>`.
 
 **Synthetic report.** In dry-run only, the engine's own "never sent,
 cancelled" record for each order it releases, Boost's included, so an IRA's
