@@ -63,7 +63,7 @@ stop being checked without a word. It also fails when a module of
 begins "on the send path" marks a module that sending depends on and the
 run does not mutate: today `loop.py`, `real_client.py`, `connection.py`,
 `config.py`, `snapshot.py`, `account.py` and `margin_reading.py`, and the
-small `quantities.py`, `spelling.py` and `values.py`. Three things the check cannot see:
+small `quantities.py`, `spelling.py`, `values.py` and `wire.py`. Three things the check cannot see:
 
 - a new function in `relay.py`, which must be added to `RELAY_FUNCTIONS` by
   hand;
