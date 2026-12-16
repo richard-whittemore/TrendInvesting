@@ -250,6 +250,10 @@ class CommandTests(unittest.TestCase):
         # Not exit 3, so the Gateway healer never starts it again: a step may
         # still be in flight (docs/manual/ibkr-adapter.md, "Scheduled
         # interruptions"). The journal still names the expiry.
+        # ADR 0025 gives a scheduled expiry exit 3 and does not cover a close
+        # that fails. Exit 1 is the fail-safe choice while the close runs on
+        # the thread that runs the steps, where no step can be in flight: any
+        # change that moves steps onto another thread must reopen it.
         with self.unclean_close():
             self.assertEqual(self.run_to_scheduled_expiry(), 1, self.err.getvalue())
         self.assertIn("adapter stopped: RelayCloseTimeout: synthetic", self.err.getvalue())
