@@ -96,12 +96,13 @@ def steal(record, *, proc=Path("/proc"), say=print):
     L8: a failed reading is visible, never a zero).
     """
     record, proc = Path(record), Path(proc)
+    corrupt = ""
     try:
         last, high, low, episode = steal_state(record.read_text())
     except FileNotFoundError:
         last, high, low, episode = None, 0, 0, False
     except ValueError:
-        say("cpu-steal: the saved readings are corrupt; an episode may have been open, so it is taken as open")
+        corrupt = "the saved readings were corrupt, so an episode is taken as open; "
         last, high, low, episode = None, 0, 0, True
     try:
         reading = dict(cpu_ticks(proc), uptime=float((proc / "uptime").read_text().split()[0]),
@@ -109,7 +110,7 @@ def steal(record, *, proc=Path("/proc"), say=print):
     except (OSError, ValueError, IndexError) as err:
         if not episode:
             raise ValueError(f"CPU steal could not be read: {err}") from None
-        say(f"cpu-steal: unknown reading during an episode of high steal: {err}")
+        say(f"cpu-steal: {corrupt}unknown reading while an episode is open: {err}")
         return True
     known = last is not None and last["boot"] == reading["boot"] and all(
         reading[key] >= last[key] for key in ("uptime", "total_ticks", "steal_ticks"))
@@ -130,7 +131,7 @@ def steal(record, *, proc=Path("/proc"), say=print):
             episode = False
         said = f"cpu-steal: {percent:.1f}% over {seconds:.0f} s"
     else:
-        said = "cpu-steal: unknown reading, no earlier counters from this boot to compare"
+        said = f"cpu-steal: {corrupt}unknown reading, no earlier counters from this boot to compare"
     part = record.with_name(record.name + ".new")
     part.write_text(json.dumps(dict(last=reading, high_seconds=high, low_seconds=low, episode=episode), sort_keys=True))
     os.replace(part, record)

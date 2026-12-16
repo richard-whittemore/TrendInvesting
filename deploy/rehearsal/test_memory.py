@@ -210,8 +210,8 @@ class CpuStealTests(unittest.TestCase):
                 self.said.clear()
                 self.state.write_text(json.dumps(record))
                 self.assertTrue(self.read(5), "an episode may have been open, so it is taken as open")
-                self.assertIn("corrupt", self.said[0])
-                self.assertNotIn("stayed above", self.said[-1], "no high reading is claimed")
+                # The page carries the run's last line, so that line names the cause.
+                self.assertIn("corrupt", self.said[-1])
                 self.assertEqual([self.read(5) for _ in range(3)], [True, True, False])
 
     def test_a_record_emptied_during_an_episode_does_not_end_it(self):
@@ -219,6 +219,14 @@ class CpuStealTests(unittest.TestCase):
         self.assertTrue(self.read(58))
         self.state.write_text("")
         self.assertEqual([self.read(58) for _ in range(5)], [True] * 5)
+
+    def test_a_corrupt_record_with_unreadable_counters_names_both(self):
+        self.state.write_text("")
+        (self.proc / "stat").write_text("")
+        self.assertTrue(self.check())
+        self.assertIn("corrupt", self.said[-1])
+        self.assertIn("unavailable", self.said[-1])
+        self.assertNotIn("episode of high steal", self.said[-1], "no high reading was taken")
 
     def run_main(self):
         """memory.py steal through main(): the exit status is the page."""

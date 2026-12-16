@@ -89,7 +89,7 @@ func restartSentence(unit string) string {
 		return "The memory sampler is run again by its timer at the next firing; fix the cause and retry to avoid gaps in the measurement week."
 	}
 	if unit == cpuStealUnit {
-		return "CPU steal stayed above 30% for 15 minutes, or could not be read: the server is being given less CPU than it asks for, usually because its CPU credits have run out. The check is run again by its timer every five minutes."
+		return "CPU steal stayed above 30% for 15 minutes, or could not be read, or its saved readings were corrupt: the last journal line says which. High steal means the server is being given less CPU than it asks for, usually because its CPU credits have run out. The check is run again by its timer every five minutes."
 	}
 	if unit == networkWatchdogUnit {
 		return "The watchdog restarted networking (never the machine) because the primary interface had failed or lost its address, or the watchdog itself failed: its last journal line says which. It is run again by its timer every minute."

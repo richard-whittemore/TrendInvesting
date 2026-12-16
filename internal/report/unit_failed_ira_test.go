@@ -52,7 +52,7 @@ func TestHostJobsAreWordedByWhatTheirFailureMeans(t *testing.T) {
 		t.Fatal(err)
 	}
 	for unit, want := range map[string][]string{
-		"ti-cpu-steal.service":        {"above 30% for 15 minutes", "CPU steal stays high", "resolved when a run ends well"},
+		"ti-cpu-steal.service":        {"above 30% for 15 minutes", "its saved readings were corrupt", "CPU steal stays high", "resolved when a run ends well"},
 		"ti-network-watchdog.service": {"restarted networking", "never the machine", "The network failed and was restarted", "resolved when a run ends well"},
 	} {
 		page := report.UnitFailedAlert("lightsail", unit, "0123456789abcdef0123456789abcdef", "synthetic", time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC))
