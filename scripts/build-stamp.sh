@@ -8,6 +8,9 @@
 # index and working tree are left as they were; the tree's objects are
 # written to the repository's object store. Outside a git checkout it
 # prints "dev", the unstamped build, which the engine refuses in every mode.
+# A tree whose untracked files git cannot list exits 1 and prints no stamp, in
+# both forms below. make ignores that exit status, so the Makefile would link
+# an empty stamp, which the engine refuses in every mode too.
 #
 #   scripts/build-stamp.sh                  prints the stamp
 #   scripts/build-stamp.sh --require-clean  the same, but a dirty tree is
