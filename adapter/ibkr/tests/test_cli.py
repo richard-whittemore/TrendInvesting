@@ -739,7 +739,8 @@ class DeployTests(unittest.TestCase):
         provision = (repo / "deploy" / "provision.sh").read_text()
         body = provision[provision.index("step_twsapi() {"):]
         body = body[:body.index("\n}\n")]
-        runs = [l.strip() for l in body.splitlines()
+        commands = re.sub(r"\\\n\s*", "", body)  # a command continued over lines is one command
+        runs = [l.strip() for l in commands.splitlines()
                 if re.search(r'\bsh "[^"]*installer[^"]*" -q', l) and not l.strip().startswith("#")]
         self.assertEqual(len(runs), 1, runs)
         self.assertTrue(runs[0].startswith("(cd / && runuser -u "), "the vendor installer never runs as root: " + runs[0])
