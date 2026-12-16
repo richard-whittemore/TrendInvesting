@@ -19,9 +19,9 @@ relay.EngineUnavailable: the relay keeps the input on disk and asks for it
 again under its ID (ADR 0027 section 4). An error the engine states about
 the input raises EngineRejected, which is its answer, not a lost one: the
 adapter stops. An input above the frame limit raises InputTooLarge before
-anything is sent, and one JSON cannot carry (NaN or an infinity) raises
-InputNotEncodable: neither is an answer, and asking again cannot succeed, so
-the adapter stops.
+anything is sent, and one JSON cannot carry (for example NaN or an infinity)
+raises InputNotEncodable: neither is an answer, and asking again cannot
+succeed, so the adapter stops.
 """
 import hashlib
 import json
@@ -55,7 +55,7 @@ class InputTooLarge(Exception):
 
 
 class InputNotEncodable(Exception):
-    """The input cannot be written as JSON (it holds NaN or an infinity), so it was never sent.
+    """The input cannot be written as JSON (for example, it holds NaN or an infinity), so it was never sent.
 
     The engine has decided nothing on it and the connection is left as it
     was. Asking again would fail the same way, so the relay never retries
