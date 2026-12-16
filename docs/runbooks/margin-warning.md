@@ -55,10 +55,13 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    waits for a fresh account reading; sell by hand if it matters now*, nothing
    has been sold: the alarm came from a reading during the day, and the latest
    full IBKR snapshot is too old to size the sale. The program decides it
-   again at the next full snapshot, normally after the close, if the alarm is
-   still urgent. If you cannot wait for that, sell by hand now, and **stop the
-   adapter, then the engine, first** (the manual's "Selling by hand safely"):
-   the attempt is unspent, so the program could sell beside you.
+   again at the next full snapshot read at or after the reading that raised
+   the alarm, normally after the close, if the alarm is still urgent. A full
+   snapshot read before that reading is passed over, and nothing records or
+   alerts that: the journal shows the snapshot and no sale, and the sale is
+   still waiting. If you cannot wait, sell by hand now, and **stop
+   the adapter, then the engine, first** (the manual's "Selling by hand
+   safely"): the attempt is unspent, so the program could sell beside you.
    **Otherwise the program sells back to 98%** from the latest IBKR snapshot,
    once for this alarm. Watch for the alert that it was sent ("sale back to 98%
    sent"), one for each fill ("filled N of M", which says how many are left),
@@ -74,7 +77,8 @@ reporter checks every 5 minutes, around the clock, seven days a week).
      the adapter, then the engine, cancel and confirm nothing is working in
      IBKR's app, then sell).
    - `stale-broker-snapshot` or `non-positive-broker-values`: the program
-     decides it again from the next good snapshot while the alarm is urgent.
+     decides it again from the next good snapshot while the alarm is urgent
+     (a stale one, from the next read at or after the alarm's reading).
      The first stale one of an outage alerts (once per stale episode), and the
      urgent alarm's own page says its sale waits; a
      non-positive one pages "sale withheld, sell by hand" once per sale,

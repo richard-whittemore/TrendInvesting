@@ -539,3 +539,18 @@ func TestRulesVersionDeclaresTheJointAccountsCash(t *testing.T) {
 		}
 	}
 }
+
+// TestRulesVersionDeclaresTheMarginSalesSnapshot pins ADR 0016's
+// same-rules-version replay guarantee for a margin-alarm sale withheld as
+// stale (ADR 0019, amended 2026-12-15): a journal where the next snapshot was
+// read before the alarm's reading released that sale under 1.39.0 and holds
+// it here, so the build must not claim 1.39.0 or earlier.
+func TestRulesVersionDeclaresTheMarginSalesSnapshot(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.37.0", "1.38.0", "1.39.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.40.0 or later once a stale margin sale waits for a snapshot read at or after the alarm's reading", targetweight.RulesVersion)
+		}
+	}
+}
