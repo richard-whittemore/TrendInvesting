@@ -1,0 +1,34 @@
+[
+  {
+    "name": "a basket that costs exactly its cash: 2,794.89 + 3,371.60 = 6,166.49",
+    "cash": 6166.49, "sells": [], "max_fees": 2,
+    "buys": [{"quantity": 23, "limit_price": 121.43}, {"quantity": 18, "limit_price": 187.20}],
+    "fits": [true, true]
+  },
+  {
+    "name": "the same basket with one cent less cash",
+    "cash": 6166.48, "sells": [], "max_fees": 2,
+    "buys": [{"quantity": 23, "limit_price": 121.43}, {"quantity": 18, "limit_price": 187.20}],
+    "fits": [true, false]
+  },
+  {
+    "name": "a sum that lands a hair above the cash: 9.21 + 82.34 is 91.55000000000001",
+    "cash": 91.55, "sells": [], "max_fees": 2,
+    "buys": [{"quantity": 7, "limit_price": 1.03}, {"quantity": 26, "limit_price": 3.09}],
+    "fits": [true, false]
+  },
+  {
+    "name": "one buy that costs exactly the cash and two sells' proceeds, summed before they join it: 7,371.11",
+    "cash": 4723.73, "max_fees": 2,
+    "sells": [{"quantity": 18, "price": 88.11, "commission": 1}, {"quantity": 20, "price": 53.17, "commission": 1}],
+    "buys": [{"quantity": 49, "limit_price": 150.39}],
+    "fits": [true]
+  },
+  {
+    "name": "the same buy with one cent more commission on a sell",
+    "cash": 4723.73, "max_fees": 2,
+    "sells": [{"quantity": 18, "price": 88.11, "commission": 1}, {"quantity": 20, "price": 53.17, "commission": 1.01}],
+    "buys": [{"quantity": 49, "limit_price": 150.39}],
+    "fits": [false]
+  }
+]

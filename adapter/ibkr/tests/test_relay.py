@@ -520,6 +520,59 @@ class RelayTests(unittest.TestCase):
         self.assertIn("adapter-limit:price-band", self.pending.refusal()["reason"])
         self.assertNotIn("tw-1", self.pending.handovers())
 
+    def test_a_restart_part_way_through_a_basket_holds_the_rest_to_the_same_cash_sum(self):
+        # ADR 0026 point 3: the adapter stops after the first buy of an IRA
+        # basket is handed over, and a restart asks the engine for the same
+        # reply. The sum is rebuilt from every release of that reply in its
+        # order, the one already sent included, against the cash of the
+        # snapshot the basket was decided on; the first buy's fill and a
+        # later snapshot without its cost, journalled before the restart,
+        # count it no second time. Synthetic figures: 23 x 121.43 + 2 and
+        # 18 x 187.20 + 2 sum to 6166.49.
+        import test_limits as figures
+
+        def basket_release(cid, instrument, quantity, limit):
+            payload = figures.release(cid, instrument=instrument, quantity=quantity, reference=limit / 1.05)
+            return {"type": "risk.order.released", "payload": dict(payload, limit_price=limit)}
+
+        releases = [basket_release("tw-1", "AAA", 23, 121.43), basket_release("tw-2", "BBB", 18, 187.20)]
+        close = dict(envelope(0), sequence=4, event_time=figures.TRIGGER_AT, recorded_at=figures.TRIGGER_AT)
+        limit_values = figures.ira_limits(max_order_fraction=1.0, max_fees_per_order=2.0, cash_rule="total-cash")
+        for cash, sent_after in ((6166.49, ["tw-1", "tw-2"]), (6166.48, ["tw-1"])):
+            with self.subTest(cash=cash):
+                self.sent.clear()
+                self.pending.clear()
+                inputs = [figures.snapshot_input(1, figures.AT, net=1e7, total=cash),
+                          figures.mark_input(2, "AAA", 121.43 / 1.05, figures.AT),
+                          figures.mark_input(3, "BBB", 187.20 / 1.05, figures.AT)]
+                check = figures.limit_check(limit_values, inputs)
+
+                def stops_at_the_second(order, replied, trigger):
+                    if order["client_order_id"] == "tw-2":
+                        raise ConnectionError("adapter stopped part-way through the basket")
+                    check(order, replied, trigger)
+
+                connect = Restarts({}, {"session:0": releases})
+                relay = self.relay(connect, limit_check=stops_at_the_second)
+                with self.assertRaises(ConnectionError):
+                    relay.exchange(close)
+                relay.close()
+                self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"])
+
+                inputs += [figures.fill_input(5, "tw-1", "AAA", 23, 121.43, 2.0, figures.TRIGGER_AT, side="buy"),
+                           figures.snapshot_input(6, figures.AT, net=1e7, positions=[("AAA", 23)], total=cash - 2794.89)]
+                relay = self.relay(connect, broker=holding(executions=["tw-1"]),
+                                   limit_check=figures.limit_check(limit_values, inputs))
+                try:
+                    if len(sent_after) == 2:
+                        relay.exchange(close)
+                    else:
+                        with self.assertRaisesRegex(OrderUnsendable, "adapter-limit:cash"):
+                            relay.exchange(close)
+                finally:
+                    relay.close()
+                self.assertEqual([r.client_order_id for r in self.sent], sent_after)
+
     def test_a_reports_release_the_limit_check_refused_still_stops_a_restart_after_its_session(self):
         # ADR 0026 point 3 (docs/manual/operator.md, "Retiring an order the
         # adapter can never send"): an order the limit check refused stops the

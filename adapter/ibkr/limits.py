@@ -15,9 +15,12 @@ account's 150% for an order that increases exposure) and the release's
 risk-reducing flag against the adapter's own classification. As the
 engine's gate does (risklimit.Gate.Check), each order released earlier in
 the same reply moves the book the next is checked against: its shares, at
-its reference price, and an IRA buy's worst-case cost out of the cash. Every
-other holding is valued at its session's raw close, the engine's reference
-price, never IBKR's last price, which only the price band compares.
+its reference price, and an IRA buy's worst-case cost committed against the
+cash: the costs are added in release order and their sum compared with the
+cash the reply started from, this module's own making of the engine's sum
+(orderplan.Committed). Every other holding is valued at its session's raw
+close, the engine's reference price, never IBKR's last price, which only
+the price band compares.
 
 The order is valued the way the engine valued it: from the newest account
 snapshot and IBKR marks journalled at or before the input whose reply
@@ -128,6 +131,11 @@ class Account:
     net_liquidation or cash is None when the snapshot does not carry a
     finite one. marks are what the price band compares; closes, each
     instrument's latest raw close, are what a holding is valued at.
+    committed is the worst-case cost of the IRA buys the reply released
+    before the order being checked, added in release order. cash is never
+    reduced by it: counting the cash down rounds differently in the last
+    bits from the engine's sum (orderplan.Committed), and would refuse the
+    last buy of a basket that costs exactly its cash.
     """
     net_liquidation: Optional[float]
     cash: Optional[float]
@@ -135,6 +143,7 @@ class Account:
     marks: Mapping[str, float] = field(default_factory=dict)
     as_of: Optional[datetime] = None
     closes: Mapping[str, float] = field(default_factory=dict)
+    committed: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -197,13 +206,24 @@ def _after(account, order, limits):
     holdings = dict(account.holdings)
     held = Decimal(holdings.get(order.instrument_id, 0))
     holdings[order.instrument_id] = held - order.quantity if order.side == "sell" else held + order.quantity
-    closes, cash = dict(account.closes), account.cash
+    closes, committed = dict(account.closes), account.committed
     if _positive(order.reference_price):
         closes[order.instrument_id] = order.reference_price
-    if order.side == "buy" and limits.cash_account and cash is not None:
-        # A buy with no limit price to cost it at leaves no known cash (fail closed).
-        cash = cash - _cost(order, limits) if _positive(order.limit_price) else None
-    return replace(account, holdings=holdings, closes=closes, cash=cash)
+    if order.side == "buy" and limits.cash_account:
+        # A buy with no limit price to cost it at leaves room for no other (fail closed).
+        committed += _cost(order, limits) if _positive(order.limit_price) else math.inf
+    return replace(account, holdings=holdings, closes=closes, committed=committed)
+
+
+def _within_cash(account, cost):
+    """Whether a buy of this worst-case cost, added to what is committed, is within the cash (ADR 0026 point 3: "buy cost <= cash available under D5").
+
+    The comparison is exact, with no tolerance. Cash, a cost or a sum that
+    is unknown, NaN or infinite is never within it (fail closed).
+    """
+    total = account.committed + cost
+    return (account.cash is not None and math.isfinite(account.cash) and math.isfinite(total)
+            and total <= account.cash)
 
 
 def check(order, limits, account, orders_in_decision, at, prior=()):
@@ -281,8 +301,11 @@ def check(order, limits, account, orders_in_decision, at, prior=()):
             raise LimitRefused(MAX_EXPOSURE, "exposure after the order is {:.6f}, above {}".format(after, limits.max_exposure))
         if limits.cash_account:
             cost = _cost(order, limits)
-            if account.cash is None or not math.isfinite(account.cash) or cost > account.cash:
-                raise LimitRefused(CASH, "buy cost {} is above the cash available {}".format(cost, account.cash))
+            if not _within_cash(account, cost):
+                earlier = (" with the {} of the buys released before it".format(account.committed)
+                           if account.committed else "")
+                raise LimitRefused(CASH, "buy cost {}{} is above the cash available {}".format(
+                    cost, earlier, account.cash))
 
 
 # A rebalance's tag, "targets-decided:<account>:<decision time>"
@@ -371,7 +394,10 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
     plus their proceeds, quantity times price rounded down to cents for a
     fractional quantity, less commission (event.SaleProceeds); settled cash
     counts no proceeds, as the engine's budget does (momentumRun.applyFill;
-    ADR 0026 point 2, D5).
+    ADR 0026 point 2, D5). The proceeds are summed in the order journalled
+    and their sum added to the snapshot's cash, as orderplan.Budget does:
+    adding each to the cash rounds differently in the last bits, and would
+    refuse a buy that costs exactly the cash.
 
     Each execution counts once, as event.OrderReports.Fill counts it: a fill
     ID read before, for the same execution, is a redelivery and adds
@@ -434,7 +460,7 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
     after, scale = snapshot.sequence, snapshot.payload.get("quantity_scale", 0)
     match = _DECISION_TAG.match(tag)
     owner = match.group(1) if match else None
-    holdings, cash = dict(account.holdings), account.cash
+    holdings, proceeds = dict(account.holdings), 0.0
     seen, ended, filled = {}, set(), {}
     ordered, unnamed_report = _lifecycle_quantities(inputs, through)
     unnamed_retirement = False
@@ -499,9 +525,9 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
             raise LimitRefused(SELL_FILLS, "fill {} of {} takes it past its lifecycle report's quantity: the engine "
                                "refuses it".format(fill_id, cid))
         holdings[instrument] = left
-        if cash is not None and cash_rule == "total-cash":
-            cash += _proceeds(quantity, scale, price, commission)
-    return replace(account, holdings=holdings, cash=cash)
+        if cash_rule == "total-cash":
+            proceeds += _proceeds(quantity, scale, price, commission)
+    return replace(account, holdings=holdings, cash=None if account.cash is None else account.cash + proceeds)
 
 
 def released_quantities(released, through):
