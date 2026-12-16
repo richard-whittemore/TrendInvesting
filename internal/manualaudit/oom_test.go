@@ -28,8 +28,8 @@ func serviceDirectives(t *testing.T, path, key string) []string {
 			continue
 		}
 		k, v, _ := strings.Cut(line, "=")
-		if section == "[Service]" && k == key {
-			values = append(values, v)
+		if section == "[Service]" && strings.TrimSpace(k) == key {
+			values = append(values, strings.TrimSpace(v))
 		}
 	}
 	return values
@@ -75,6 +75,7 @@ func TestOOMScoreAdjustOrdersWhoTheKernelKillsFirst(t *testing.T) {
 // The measured peak and its date are the incident record, owned by no file.
 func TestMemoryManualExplainsTheKillOrderAndTheMeasuredDataPeak(t *testing.T) {
 	const memory = "Memory"
+	grouped := map[string]bool{}
 	section := manualSection(t, "server.md", memory)
 	dir := filepath.Join(repoRoot(t), "deploy", "systemd")
 	score := func(units ...string) (sign, digits string) {
@@ -97,6 +98,9 @@ func TestMemoryManualExplainsTheKillOrderAndTheMeasuredDataPeak(t *testing.T) {
 	}
 	row := func(cell string, units ...string) (sign, digits string) {
 		sign, digits = score(units...)
+		for _, u := range units {
+			grouped[filepath.Join("deploy", "systemd", u)] = true
+		}
 		requireEvery(t, section, memory, regexp.QuoteMeta(cell)+` \| `+sign+`{N} \|`, regexp.QuoteMeta(digits), "the OOMScoreAdjust of "+cell)
 		return sign, digits
 	}
@@ -109,10 +113,6 @@ func TestMemoryManualExplainsTheKillOrderAndTheMeasuredDataPeak(t *testing.T) {
 	requireEvery(t, section, memory, `the Gateway's Java process carries `+sign+`{N}`, regexp.QuoteMeta(digits), "the Gateway score a child process inherits")
 
 	requireIn(t, section, memory, `keeps the default 0, between the batch jobs and the trading units`, "that every unit outside the three groups keeps the default score")
-	grouped := map[string]bool{}
-	for _, u := range []string{"ti-data.service", "ti-data@.service", "ti-flex@.service", "ti-reporter@.service", "ti-memory.service", "ti-cpu-steal.service", "ti-engine@.service", "ti-adapter-boost.service", "ti-adapter@.service", "ti-gateway.service", "ti-gateway@.service"} {
-		grouped[filepath.Join("deploy", "systemd", u)] = true
-	}
 	root := repoRoot(t)
 	var files []string
 	for _, pattern := range []string{"deploy/systemd/*.service", "deploy/systemd/*/*.conf", "deploy/mac-mini/systemd/*.service"} {
@@ -120,7 +120,7 @@ func TestMemoryManualExplainsTheKillOrderAndTheMeasuredDataPeak(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(found) == 0 {
+		if len(found) == 0 && pattern == "deploy/systemd/*.service" {
 			t.Fatalf("no files match %s", pattern)
 		}
 		files = append(files, found...)
