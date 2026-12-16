@@ -404,8 +404,8 @@ next attempt's client order ID ([re-delivery](redelivery.md), "An order
 an ended run left unsent"). A sale the adapter may have sent (marked about
 to be sent, sent or allowed to be sent again, or one IBKR reported on) is
 never settled so, and stays attempted. A report from IBKR on the sale that the
-engine refused does not free it either, while the adapter's pending file is in
-place: the adapter stops at that report for you
+engine refused and kept in its log does not free it either: the adapter stops
+at that report for you, and the engine refuses the sale's retirement
 ([order lifecycle](order-lifecycle.md), "After a refused report"). A retirement frees only an attempt the program made in this run or the run
 it restarted from: an attempt the approval says an earlier run made stays
 attempted.
@@ -625,7 +625,7 @@ refused, because working sells could not be checked.
 
 The thresholds are in the configuration. They were introduced in version 5 of
 `strategy.target-weight.configuration`, carried unchanged since, and read
-from rules version 1.5.0 on. This build (rules version 1.41.0) reads version
+from rules version 1.5.0 on. This build (rules version 1.42.0) reads version
 7 and, for an IRA sized as the Traditional IRA is (`fractional`, in steps of
 one share), version 8; a journal written under an earlier rules version will
 not replay. Only the margin account has them: an IRA has no margin cushion,

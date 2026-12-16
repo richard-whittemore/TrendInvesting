@@ -149,6 +149,20 @@ func TestARetirementTheEngineRefusesNeverSaysAnOrderWasNotSent(t *testing.T) {
 					Side: o.Side, Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at})
 			s.retired(sessionOver(o, at.Add(time.Minute)))
 		},
+		"named by a fill the engine refuses": func(s *stream, o event.OrderReleasedPayload) {
+			s.add(event.FillEventType, 99, "refused", at, map[string]any{"client_order_id": o.ClientOrderID})
+			s.retired(sessionOver(o, at.Add(time.Minute)))
+		},
+		"after a status report naming no order": func(s *stream, o event.OrderReleasedPayload) {
+			s.add(event.OrderLifecycleEventType, 99, "refused", at, map[string]any{})
+			s.retired(sessionOver(o, at.Add(time.Minute)))
+		},
+		"after a status report on an order never released": func(s *stream, o event.OrderReleasedPayload) {
+			s.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "stray", at,
+				event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: "tw-", OrderID: "7", InstrumentID: o.InstrumentID,
+					Side: o.Side, Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at})
+			s.retired(sessionOver(o, at.Add(time.Minute)))
+		},
 		"another quantity": func(s *stream, o event.OrderReleasedPayload) {
 			o.Quantity++
 			s.retired(sessionOver(o, at))

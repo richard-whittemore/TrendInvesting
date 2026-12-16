@@ -38,20 +38,27 @@ func paperIRA(t *testing.T) (string, event.TargetWeightConfigurationPayload) {
 	return writeJSON(t, "paper-ira.json", cfg), cfg
 }
 
+// paperMomentumOptions is a paper IRA's first run, approved, writing into dir.
+func paperMomentumOptions(t *testing.T, dir string) (options, event.TargetWeightConfigurationPayload) {
+	t.Helper()
+	path, cfg := paperIRA(t)
+	opts := momentumOptions(t, dir)
+	opts.mode, opts.configPath = modePaper, path
+	opts.approvalPath = writeJSON(t, "first-run.json", event.OperatorRunApprovedPayload{
+		AccountID: cfg.AccountID, ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 2, 13, 0, 0, 0, time.UTC),
+		Momentum:     &event.MomentumStateInForce{},
+		StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"},
+	})
+	return opts, cfg
+}
+
 // runPaperMonthMidRebalance runs a paper IRA's first run over the synthetic
 // month with no venue reporting on its orders, so it ends with the month's
 // buys working, and returns the log directory and the log.
 func runPaperMonthMidRebalance(t *testing.T) (dir, log string, cfg event.TargetWeightConfigurationPayload, path string) {
 	t.Helper()
 	dir = t.TempDir()
-	path, cfg = paperIRA(t)
-	opts := momentumOptions(t, dir)
-	opts.mode, opts.configPath = modePaper, path
-	opts.approvalPath = writeJSON(t, "first-run.json", event.OperatorRunApprovedPayload{
-		AccountID: "DUIRA", ApprovedBy: "owner", ApprovedAt: time.Date(2025, time.January, 2, 13, 0, 0, 0, time.UTC),
-		Momentum:     &event.MomentumStateInForce{},
-		StartingBook: &event.StartingBook{Positions: []event.AccountPosition{}, TotalCash: 10000, Currency: "USD"},
-	})
+	opts, cfg := paperMomentumOptions(t, dir)
 	stop := startEngine(t, opts)
 	feed := newMomentumFeed(t, opts.socketPath, cfg, "test-build", approvalSequence+1)
 	for _, in := range readMonth(t, momentumMonthPath) {
@@ -61,7 +68,7 @@ func runPaperMonthMidRebalance(t *testing.T) (dir, log string, cfg event.TargetW
 	if err := stop(); err != nil {
 		t.Fatalf("stop the first run: %v", err)
 	}
-	return dir, opts.logPath, cfg, path
+	return dir, opts.logPath, cfg, opts.configPath
 }
 
 // TestAFreshIRARunStartsOnlyFromTheRebalanceItsPreviousLogEndsWith: a fresh

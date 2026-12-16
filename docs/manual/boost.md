@@ -195,7 +195,9 @@ Which orders stay on `undecided_orders`, and when they leave:
   again (`replan` cause `unfilled`, naming the order), as for an order that
   expired unfilled (`TestARetiredOrderIsReplannedAtTheNextDecision`,
   `TestARetiredSellIsNoLongerCountedAsBeingSold`). A retirement of an order
-  IBKR has named or listed is refused, and so is an IBKR report on a
+  IBKR has named or listed is refused, even when the engine refused the report
+  that named it ([engine](engine.md), "A refused report from IBKR, and the
+  order it names"), and so is an IBKR report on a
   retired order afterwards, which stops the program. A dry-run refuses
   every retirement.
 - An order the adapter **never sent** for any other reason gets no word

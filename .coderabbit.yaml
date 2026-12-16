@@ -3,6 +3,9 @@
 # Only settings that differ from CodeRabbit's defaults are set, plus the two
 # kept explicit below.
 reviews:
+  # No status comment ("Draft PR not reviewed", "review paused") on every
+  # PR: the factory opens many drafts and each notice emailed the owner.
+  review_status: false
   # Explicit (also the default): no auto-approve on resolution; the merge gate decides.
   request_changes_workflow: false
   # Skip the long PR summary to shorten output.

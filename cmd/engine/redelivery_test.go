@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,8 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
 // paperBoostOptions is a paper Boost invocation writing into dir, whose
@@ -303,5 +306,151 @@ func TestTheLogRecordsAnOrderCommittedThenReleasedThenAcknowledged(t *testing.T)
 	_ = feed.client.Close()
 	if err := stop(); err != nil {
 		t.Fatalf("stop the engine: %v", err)
+	}
+}
+
+// releasingRun is a strategy's first paper run as the test of a refused
+// record needs it: its options, its identity, and release, which feeds the
+// started engine until it releases an order and returns the connection, the
+// next sequence, that order and an instant after its release.
+type releasingRun struct {
+	opts          options
+	version, hash string
+	release       func(socketPath string) (*transport.Client, uint64, event.OrderReleasedPayload, time.Time)
+}
+
+func newReleasingRun(t *testing.T, strategy, dir string) releasingRun {
+	t.Helper()
+	if strategy == event.TargetWeightStrategyBoost {
+		opts, cfg := paperBoostOptions(t, dir)
+		return releasingRun{opts, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build"), event.TargetWeightConfigurationHash(cfg),
+			func(socketPath string) (*transport.Client, uint64, event.OrderReleasedPayload, time.Time) {
+				feed := newBoostFeed(t, socketPath, cfg, "test-build", paperFirstInput)
+				session := feedUntilReleased(t, feed)
+				return feed.client, feed.sequence, feed.released[0], boostSession(session).Add(time.Minute)
+			}}
+	}
+	opts, cfg := paperMomentumOptions(t, dir)
+	return releasingRun{opts, event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, "test-build"), event.TargetWeightConfigurationHash(cfg),
+		func(socketPath string) (*transport.Client, uint64, event.OrderReleasedPayload, time.Time) {
+			feed := newMomentumFeed(t, socketPath, cfg, "test-build", approvalSequence+1)
+			month := readMonth(t, momentumMonthPath)
+			for _, in := range month {
+				feed.send(in)
+			}
+			for _, d := range feed.decisions {
+				if d.Type == event.OrderReleasedEventType {
+					var order event.OrderReleasedPayload
+					if err := json.Unmarshal(d.Payload, &order); err != nil {
+						t.Fatal(err)
+					}
+					return feed.client, feed.sequence, order, month[len(month)-1].EventTime.Add(time.Minute)
+				}
+			}
+			t.Fatal("setup: the month released no order")
+			return nil, 0, event.OrderReleasedPayload{}, time.Time{}
+		}}
+}
+
+// dialEngine connects to the engine at socketPath.
+func dialEngine(t *testing.T, socketPath string) *transport.Client {
+	t.Helper()
+	client, err := transport.Dial(socketPath)
+	if err != nil {
+		t.Fatalf("dial the engine: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
+}
+
+// TestAResumedEngineRefusesTheRetirementARefusedRecordForbids: the log
+// commits a refused venue record like any other input (ADR 0027, section 6:
+// replay goes on past a refused input), so an engine resumed from its log
+// refuses the retirement of the order the record names with the same words
+// as the engine that never stopped, for a Boost run and a Momentum one alike
+// (ADR 0026, point 2, "Boost", amended 2026-10-22; fail closed, AGENTS.md).
+func TestAResumedEngineRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
+	for name, record := range map[string]struct {
+		typ     string
+		version uint32
+		payload func(o event.OrderReleasedPayload, at time.Time) any
+	}{
+		"a fill past the order's shares": {event.FillEventType, event.FillTargetWeightVersion, func(o event.OrderReleasedPayload, at time.Time) any {
+			return event.TargetWeightFillPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, FillID: "past", InstrumentID: o.InstrumentID,
+				Side: o.Side, Quantity: o.Quantity + 1, Price: o.LimitPrice, FilledAt: at}
+		}},
+		"a fill at an unknown version": {event.FillEventType, 99, func(o event.OrderReleasedPayload, _ time.Time) any {
+			return map[string]any{"client_order_id": o.ClientOrderID}
+		}},
+		"a status report at an unknown version": {event.OrderLifecycleEventType, 99, func(o event.OrderReleasedPayload, _ time.Time) any {
+			return map[string]any{"client_order_id": o.ClientOrderID}
+		}},
+	} {
+		// Each strategy's refusal of a retirement of an order a venue named.
+		for strategy, want := range map[string]string{event.TargetWeightStrategyBoost: "a venue has named", event.TargetWeightStrategyMomentum: "a venue record names"} {
+			t.Run(strategy+", "+name, func(t *testing.T) {
+				// answers runs an engine that refuses the record and is then asked
+				// for the retirement, crashes times over: once the record is in
+				// its log, and again once the retirement's refusal is. It returns
+				// every answer to the retirement.
+				answers := func(crashes int) []string {
+					dir := t.TempDir()
+					run := newReleasingRun(t, strategy, dir)
+					opts := run.opts
+					opts.logPath, opts.outPath = filepath.Join(dir, "run-1.log"), filepath.Join(dir, "run-1.journal")
+					stop := startEngine(t, opts)
+					client, next, order, at := run.release(opts.socketPath)
+					refused := func(typ string, version uint32, id string, sequence uint64, payload any) string {
+						t.Helper()
+						raw, err := json.Marshal(payload)
+						if err != nil {
+							t.Fatal(err)
+						}
+						_, err = client.Decide(context.Background(), event.Envelope{
+							ID: id, Type: typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: version,
+							EventTime: at, RecordedAt: at, Sequence: sequence, Source: event.AdapterIBKR,
+							StrategyVersion: run.version, ConfigurationHash: run.hash, PayloadHash: event.HashPayload(raw), Payload: raw,
+						})
+						if err == nil {
+							t.Fatalf("%s was read, want it refused", id)
+						}
+						return err.Error()
+					}
+					halt := func() {
+						t.Helper()
+						_ = client.Close()
+						if err := stop(); err != nil {
+							t.Fatalf("stop the engine: %v", err)
+						}
+					}
+					refused(record.typ, record.version, "bad-record", next, record.payload(order, at))
+					var out []string
+					for n := 0; ; n++ {
+						if n > 0 || crashes == 0 {
+							out = append(out, refused(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:late", next+1, event.OrderRetiredPayload{
+								AccountID: order.AccountID, ClientOrderID: order.ClientOrderID, InstrumentID: order.InstrumentID, Side: order.Side,
+								Quantity: order.Quantity, LimitPrice: order.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over",
+								RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}))
+						}
+						halt()
+						if n == crashes {
+							return out
+						}
+						asCrashed(t, opts.logPath)
+						opts.resumePath, opts.approvalPath = opts.logPath, "" // a crash resumes from its log, its approval included
+						opts.logPath, opts.outPath = filepath.Join(dir, fmt.Sprintf("run-%d.log", n+2)), filepath.Join(dir, fmt.Sprintf("run-%d.journal", n+2))
+						stop = startEngine(t, opts)
+						client = dialEngine(t, opts.socketPath)
+					}
+				}
+				never, resumed := answers(0), answers(2)
+				if len(never) != 1 || !strings.Contains(never[0], want) {
+					t.Fatalf("the engine that never stopped answers the retirement %q, want it refused as an order a venue named", never)
+				}
+				if len(resumed) != 2 || resumed[0] != never[0] || resumed[1] != never[0] {
+					t.Errorf("the resumed engines answer the retirement %q, want the never-stopped engine's %q each time", resumed, never[0])
+				}
+			})
+		}
 	}
 }

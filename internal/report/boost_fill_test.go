@@ -178,10 +178,10 @@ func TestEveryFillTheBoostEngineRefusesPagesOnce(t *testing.T) {
 			fill(r, "big", "f1", 10)
 			fill(r, "whole", "f2", 9)
 		}, report.LifecycleAcknowledged, []page{{"big", past}}},
-		"refused before the retirement": {paper, func(r *logRun) {
+		"refused before the retirement, which the engine then refuses": {paper, func(r *logRun) {
 			fill(r, "big", "f1", 10)
 			retire(r)
-		}, report.LifecycleRetired, []page{{"big", past}}},
+		}, report.LifecycleReleased, []page{{"big", past}}},
 		"refused after the acknowledgement": {paper, func(r *logRun) {
 			acknowledge(r)
 			fill(r, "big", "f1", 10)
@@ -204,11 +204,11 @@ func TestEveryFillTheBoostEngineRefusesPagesOnce(t *testing.T) {
 			fill(r, "big", "f1", 10)
 			fill(r, "big:again", "f1", 10)
 		}, report.LifecycleReleased, []page{{"big", past}}},
-		"one refused execution delivered again after the retirement": {paper, func(r *logRun) {
+		"one refused execution delivered again after the refused retirement": {paper, func(r *logRun) {
 			fill(r, "big", "f1", 10)
 			retire(r)
 			fill(r, "big:again", "f1", 10)
-		}, report.LifecycleRetired, []page{{"big", past}}},
+		}, report.LifecycleReleased, []page{{"big", past}}},
 		"two refused executions": {paper, func(r *logRun) {
 			fill(r, "big", "f1", 10)
 			fill(r, "bigger", "f2", 11)
