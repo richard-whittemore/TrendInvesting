@@ -293,9 +293,12 @@ class ServiceTests(unittest.TestCase):
 
 
 def damaged_lines(line, amount, again):
-    """(name, line) for each way line, a ledger line as the reader writes it, can state a field twice, in another
-    case, or a version that is not a whole number though Python counts it equal to one; amount is its amount field as written, again another value of it. Go's decoder matches a name in any case
-    and keeps the last of two, so its costs and dividends decoders refuse each (internal/event decodeFlexObject)."""
+    """(name, line) for each way line, a ledger line as the reader writes it, can be damaged and still read as the
+    same record in Python: a field twice or in another case, a version that only equals the whole number, a time
+    without its leading zeros. amount is its amount field as written, again another value of it.
+
+    Go's decoder matches a name in any case and keeps the last of two, so its costs and dividends decoders refuse
+    those (internal/event decodeFlexObject); its integer schema_version and its times refuse the rest."""
     name, value = amount.split(":")
     version = re.search(r'"schema_version":(\d+)', line).group(0)
     other = '"' + name[1].upper() + name[2:]
@@ -307,11 +310,13 @@ def damaged_lines(line, amount, again):
             ("the record's ID twice", '"id":', '"id":"ibkr-flex:1","id":'),
             ("the record's ID again in another case", '"id":', '"ID":"ibkr-flex:1","id":'),
             ("the payload twice", '"payload":', '"payload":{},"payload":'),
+            ("its times without their leading zeros", "T05:00:00Z", "T5:0:0Z"),
             ("the version as a decimal", version, version + ".0"),
             ("the version with an exponent", version, version + "e0"),
             # true equals 1 alone: at version 2 it is refused with or without the type check.
             ("the version as true", version, '"schema_version":true')):
-        assert line.count(old) == 1, (what, line)
+        # Both of a line's times are the same text, so they still agree with each other once damaged.
+        assert line.count(old) == (2 if what.startswith("its times") else 1), (what, line)
         yield what, line.replace(old, new)
 
 

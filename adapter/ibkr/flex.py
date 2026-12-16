@@ -182,9 +182,10 @@ line, beside its status file (STATUS_SUFFIX). The costs ledger follows the
 same conventions (one JSON record a line, a record's ID ID_PREFIX and the
 transaction ID, a restated posting recorded as its restatement, a torn or
 foreign line refusing it before anything is appended, the cash ledger's lock,
-and its own status and period files beside it saying how far it covers); the engine
-does not read it, and nothing it holds can place an order. It is the seen-IDs state: a
-record's ID is ID_PREFIX and IBKR's transaction ID, so a transfer already
+and its own status and period files beside it saying how far it covers). The
+engine reads it too and journals each cost as an input (ADR 0019, amended
+2026-12-04), and nothing it holds can place an order. The cash ledger is the
+seen-IDs state: a record's ID is ID_PREFIX and IBKR's transaction ID, so a transfer already
 in it is never written again, however often its statement is read, and one
 IBKR restates with another amount, date or currency refuses the reading
 rather than being written twice or silently changed. It is not the engine's
@@ -847,6 +848,13 @@ def _parse_stamp(text):
         return None
 
 
+def _stamp_as_written(text):
+    """Whether text is a time exactly as _stamp writes it: strptime also takes one without its leading zeros, which
+    the engine refuses."""
+    moment = _parse_stamp(text)
+    return moment is not None and _stamp(moment) == text
+
+
 def _strict_stamp(text):
     moment = _parse_stamp(text)
     if not isinstance(text, str) or moment is None:
@@ -1028,7 +1036,7 @@ def _payload_as_written(payload):
         return False
     amount, equity = payload["amount"], payload["equity_before"]
     return (isinstance(payload["transaction_id"], str) and bool(payload["transaction_id"])
-            and _parse_stamp(payload["as_of"]) is not None
+            and _stamp_as_written(payload["as_of"])
             and _number(amount) and amount != 0 and _number(equity) and equity > 0 and equity + amount > 0
             and isinstance(payload["currency"], str) and re.fullmatch(r"[A-Z]{3}", payload["currency"]) is not None
             and payload.get("equity_before_basis", BASES[0]) in BASES)
@@ -1225,7 +1233,7 @@ def _cost_as_written(payload, restatement=False):
     return (set(payload) == set(COST_PAYLOAD_FIELDS) and payload["kind"] in COST_KINDS
             and _number(payload["amount"]) and (restatement or payload["amount"] != 0)
             and isinstance(payload["currency"], str) and re.fullmatch(r"[A-Z]{3}", payload["currency"]) is not None
-            and _parse_stamp(payload["as_of"]) is not None
+            and _stamp_as_written(payload["as_of"])
             and _own_transaction_id(payload["transaction_id"]))
 
 
@@ -1816,7 +1824,7 @@ def _dividend_as_written(payload, restatement=False):
             and payload["posting"] in DIVIDEND_POSTINGS
             and isinstance(payload["symbol"], str) and bool(payload["symbol"])
             and payload["symbol"] == payload["symbol"].strip()
-            and _parse_stamp(payload["effective_at"]) is not None
+            and _stamp_as_written(payload["effective_at"])
             and _number(payload["cash_amount"]) and (restatement or payload["cash_amount"] != 0)
             and isinstance(payload["currency"], str) and re.fullmatch(r"[A-Z]{3}", payload["currency"]) is not None
             and _own_transaction_id(payload["transaction_id"]))
