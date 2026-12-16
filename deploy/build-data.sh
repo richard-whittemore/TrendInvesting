@@ -24,15 +24,7 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=${1:-$repo/dist/ti-data}
-stamp=$(cd "$repo" && scripts/build-stamp.sh)
-case $stamp in
-  *-dirty*)
-    if test "${TI_ALLOW_DIRTY:-0}" != 1; then
-      printf 'build-data: the working tree is dirty (%s); commit first\n' "$stamp" >&2
-      exit 1
-    fi
-    ;;
-esac
+stamp=$(cd "$repo" && scripts/build-stamp.sh --require-clean)
 mkdir -p "$(dirname "$out")"
 python3 - "$repo/adapter/marketdata" "$stamp" "$out" <<'PY'
 import os

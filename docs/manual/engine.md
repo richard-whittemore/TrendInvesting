@@ -169,7 +169,8 @@ because two different unstamped builds would look like one, and the rule
 that a run never continues on a different build (ADR 0027, amendment of
 2026-10-16) could not work. For the same reason a build stamped only
 "-dirty" may run but is never resumed. `deploy/build-engine.sh` refuses a
-dirty tree outright: the server only ever runs a committed build.
+dirty tree outright (`scripts/build-stamp.sh --require-clean`): the server
+only ever runs a committed build.
 
 ## How it is started
 

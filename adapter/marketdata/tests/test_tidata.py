@@ -1552,6 +1552,15 @@ class PackageTest(unittest.TestCase):
             self.assertEqual(self.build(root, out).returncode, 1)
             self.assertFalse(out.exists())
 
+    def test_a_clean_tag_that_only_contains_dirty_is_built(self):
+        # The tree's state is refused, not the stamp's text (docs/manual/server.md, "Installing a build").
+        with tempfile.TemporaryDirectory() as d:
+            root = self.checkout(d)
+            git(root, "-c", "tag.gpgsign=false", "tag", "-a", "-m", "clean", "v1-dirtyfix")
+            result = self.build(root, Path(d, "ti-data"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("stamped v1-dirtyfix", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,7 +8,24 @@
 # index and working tree are left as they were; the tree's objects are
 # written to the repository's object store. Outside a git checkout it
 # prints "dev", the unstamped build, which the engine refuses in every mode.
+#
+#   scripts/build-stamp.sh                  prints the stamp
+#   scripts/build-stamp.sh --require-clean  the same, but a dirty tree is
+#                                           refused and no stamp printed: it
+#                                           names a commit the build would not
+#                                           be made from (docs/manual/server.md,
+#                                           "Installing a build").
+#                                           TI_ALLOW_DIRTY=1 overrides that for
+#                                           a local experiment; never install
+#                                           such a build.
 set -euo pipefail
+
+require_clean=0
+case $#:${1-} in
+  0:) ;;
+  1:--require-clean) require_clean=1 ;;
+  *) echo "usage: scripts/build-stamp.sh [--require-clean]" >&2; exit 1 ;;
+esac
 
 if ! stamp=$(git describe --always --dirty 2>/dev/null); then
   echo dev
@@ -28,6 +45,10 @@ case $stamp in
     GIT_INDEX_FILE=$index git add -A
     tree=$(GIT_INDEX_FILE=$index git write-tree)
     stamp=$stamp-${tree:0:12}
+    if test "$require_clean" = 1 && test "${TI_ALLOW_DIRTY:-0}" != 1; then
+      printf 'build-stamp: the working tree is dirty (%s); commit first\n' "$stamp" >&2
+      exit 1
+    fi
     ;;
 esac
 echo "$stamp"

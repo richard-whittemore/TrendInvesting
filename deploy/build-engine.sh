@@ -58,15 +58,7 @@ case $goarch in
   amd64 | arm64) ;;
   *) printf 'build-engine: unsupported architecture %s (amd64 or arm64)\n' "$goarch" >&2; exit 1 ;;
 esac
-stamp=$(cd "$repo" && scripts/build-stamp.sh)
-case $stamp in
-  *-dirty-*)
-    if test "${TI_ALLOW_DIRTY:-0}" != 1; then
-      printf 'build-engine: the working tree is dirty (%s); commit first\n' "$stamp" >&2
-      exit 1
-    fi
-    ;;
-esac
+stamp=$(cd "$repo" && scripts/build-stamp.sh --require-clean)
 # BUILD carries the stamp, and the services step accepts only this form
 # (docs/manual/server.md, "Installing a build").
 if ! printf '%s\n' "$stamp" | LC_ALL=C grep -qx '[A-Za-z0-9._-]\{1,64\}'; then
