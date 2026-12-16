@@ -63,7 +63,8 @@ type Systemctl interface {
 }
 
 // Guard excludes every relay until release, including other accounts sharing
-// Gateway (ADR 0026 point 8; adapter/ibkr/relay.py's lifetime pending lock).
+// Gateway (server.md, Gateway healer: every recovery takes every adapter's
+// pending.json.lock; adapter/ibkr/relay.py's lifetime pending lock).
 type Guard interface {
 	Acquire() (release func(), err error)
 }
@@ -73,8 +74,9 @@ type Guard interface {
 var ErrAnotherHealer = errors.New("another healer is running")
 
 // ErrOrderBusy is the guard's report that an adapter holds its hand-over lock
-// or has a hand-over without its journal record (ADR 0026 point 8). Any other
-// guard error means the check itself could not be made; both stop recovery.
+// or has a hand-over without its journal record (server.md, Gateway healer, the
+// order-busy row and the invariant below the table). Any other guard error
+// means the check itself could not be made; both stop recovery.
 var ErrOrderBusy = errors.New("an order is between hand-over and its journal record")
 
 type healer struct{ log func(string) error }
@@ -87,191 +89,296 @@ func (h healer) say(row, step string) error {
 // reservation, including after a failed command (server.md, Gateway healer).
 // Store.Lock serializes recovery across accounts and Gateways, including
 // adapter starts: every healer takes the one server-wide lock.
+//
+// Each step that can stand down logs its own row and returns ok=false; Run
+// then stops with no further effect but releasing what it holds.
 func Run(unit string, clock Clock, reader Reader, store Store, journal Journal, ctl Systemctl, guard Guard, log func(string) error) error {
-	h := healer{log: log}
-	if !AllowedAdapter(unit) {
-		return h.say("other-exit", "unknown-unit")
-	}
-	failed, err := ctl.Status(unit)
-	if err != nil {
+	r := recovery{healer: healer{log: log}, actionChecks: actionChecks{clock: clock, reader: reader, journal: journal, ctl: ctl}, store: store, guard: guard, unit: unit}
+	if ok, err := r.findFailure(); err != nil || !ok {
 		return err
 	}
-	if !eligibleFailure(failed) {
-		return h.say("other-exit", "no-action")
-	}
-	lines, err := journal.Lines(unit, failed.Invocation)
-	if err != nil {
+	if err := r.waitOutWindow(); err != nil {
 		return err
-	}
-	if !hasRemedy(lines) {
-		return h.say("no-remedy", "no-action")
-	}
-	input, err := reader.Read()
-	if err != nil {
-		return err
-	}
-	end, err := input.windowEnd(clock.Now())
-	if err != nil {
-		return err
-	}
-	if !end.IsZero() {
-		if err := h.say("window", "wait-until="+end.UTC().Format(time.RFC3339)); err != nil {
-			return err
-		}
-		if err := clock.Wait(end.Sub(clock.Now())); err != nil {
-			return err
-		}
 	}
 	// Maintenance waits may span days; serialization and recovery share one
 	// ten-minute budget after that wait (server.md, Gateway healer).
-	deadline := clock.Now().Add(RecoveryBudget)
+	r.deadline = clock.Now().Add(RecoveryBudget)
 	if bounded, ok := ctl.(interface{ SetDeadline(time.Time) }); ok {
-		bounded.SetDeadline(deadline)
+		bounded.SetDeadline(r.deadline)
 	}
-	unlock, err := h.serialize(clock, store, deadline)
-	if err != nil {
+	unlock, err := r.serialize(clock, store, r.deadline)
+	if err != nil || unlock == nil {
 		return err
-	}
-	if unlock == nil {
-		return nil
 	}
 	defer unlock()
-	prior, err := store.Load()
-	if err != nil {
+	loss, ok, err := r.readIncident()
+	if err != nil || !ok {
 		return err
 	}
-	gateway, err := ctl.Status(gatewayForAdapter(unit))
-	if err != nil {
-		return err
-	}
-	loss, err := journal.Loss(unit, failed.Invocation)
-	if err != nil {
-		return err
-	}
-	if loss.IsZero() || !failed.Finished.After(loss) {
-		return h.say("no-remedy", "missing-incident-loss")
-	}
-	checks := actionChecks{clock: clock, reader: reader, journal: journal, ctl: ctl, deadline: deadline}
 	// A newer, logged-in invocation can recover this account even while another
 	// account is already running. Only a restart needs relay exclusion and the
 	// two-hour allowance (server.md, Gateway healer).
-	if gateway.Started.After(loss) {
-		return checks.startAdapter(h, "already-restarted", unit, failed, gateway)
+	if r.gateway.Started.After(loss) {
+		return r.startAdapter(r.healer, "already-restarted", unit, r.failed, r.gateway)
 	}
-	if prior.Incident == failed.Invocation || (!prior.LastRestart.IsZero() && !failed.Finished.After(prior.LastRestart)) {
-		return h.say("same-incident", "no-action")
+	if row := r.restartRefusal(); row != "" {
+		return r.say(row, "no-action")
 	}
-	if !prior.LastRestart.IsZero() && clock.Now().Sub(prior.LastRestart) < RestartInterval {
-		return h.say("rate-limit", "no-action")
+	return r.restartThenStart()
+}
+
+// recovery is one run of the healer for one adapter's failure. Run's steps
+// fill in failed, then deadline, then prior and gateway, in that order.
+type recovery struct {
+	healer
+	actionChecks
+	store   Store
+	guard   Guard
+	unit    string
+	failed  Status // the adapter invocation that stopped
+	prior   State  // the reservation found under the server-wide lock
+	gateway Status // the Gateway invocation found under the server-wide lock
+}
+
+// findFailure accepts only an allowed adapter whose failed invocation itself
+// reported the remedy (server.md, Gateway healer).
+func (r *recovery) findFailure() (ok bool, err error) {
+	if !AllowedAdapter(r.unit) {
+		return false, r.say("other-exit", "unknown-unit")
 	}
-	checks.priorRestart = prior.LastRestart
-	release, err := guard.Acquire()
-	if errors.Is(err, ErrOrderBusy) {
-		return h.say("order-busy", "no-action")
-	}
+	r.failed, err = r.ctl.Status(r.unit)
 	if err != nil {
-		return h.say("guard-unreadable", "no-action: "+strings.ReplaceAll(err.Error(), "\n", " "))
+		return false, err
+	}
+	if !eligibleFailure(r.failed) {
+		return false, r.say("other-exit", "no-action")
+	}
+	lines, err := r.journal.Lines(r.unit, r.failed.Invocation)
+	if err != nil {
+		return false, err
+	}
+	if !hasRemedy(lines) {
+		return false, r.say("no-remedy", "no-action")
+	}
+	return true, nil
+}
+
+// waitOutWindow waits once for the end of any scheduled or reset window in
+// progress (ADR 0025; server.md, Gateway healer).
+func (r *recovery) waitOutWindow() error {
+	input, err := r.reader.Read()
+	if err != nil {
+		return err
+	}
+	end, err := input.windowEnd(r.clock.Now())
+	if err != nil || end.IsZero() {
+		return err
+	}
+	if err := r.say("window", "wait-until="+end.UTC().Format(time.RFC3339)); err != nil {
+		return err
+	}
+	return r.clock.Wait(end.Sub(r.clock.Now()))
+}
+
+// readIncident loads the reservation, the Gateway's identity and the time
+// connectivity was lost, which must precede the adapter's failure (server.md,
+// Gateway healer). The caller holds the server-wide lock, so a peer's restart
+// is visible here.
+func (r *recovery) readIncident() (loss time.Time, ok bool, err error) {
+	r.prior, err = r.store.Load()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	r.gateway, err = r.ctl.Status(gatewayForAdapter(r.unit))
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	loss, err = r.journal.Loss(r.unit, r.failed.Invocation)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if loss.IsZero() || !r.failed.Finished.After(loss) {
+		return time.Time{}, false, r.say("no-remedy", "missing-incident-loss")
+	}
+	return loss, true, nil
+}
+
+// restartRefusal names the row that refuses a restart: one per incident and
+// one per RestartInterval (server.md, Gateway healer). Empty allows it.
+func (r *recovery) restartRefusal() string {
+	if r.prior.Incident == r.failed.Invocation || (!r.prior.LastRestart.IsZero() && !r.failed.Finished.After(r.prior.LastRestart)) {
+		return "same-incident"
+	}
+	if !r.prior.LastRestart.IsZero() && r.clock.Now().Sub(r.prior.LastRestart) < RestartInterval {
+		return "rate-limit"
+	}
+	return ""
+}
+
+// restartThenStart restarts the Gateway with every relay excluded, and starts
+// the adapter only after the login completes and the relays are released
+// (server.md, Gateway healer: no restart between order hand-over and its
+// journal record, and relay locks are released before the adapter starts).
+func (r *recovery) restartThenStart() error {
+	r.priorRestart = r.prior.LastRestart
+	release, ok, err := r.excludeRelays()
+	if err != nil || !ok {
+		return err
 	}
 	defer func() {
 		if release != nil {
 			release()
 		}
 	}()
-	row, err := checks.check(unit, failed, gateway)
-	if err != nil {
+	reserved, ok, err := r.reserveRestart()
+	if err != nil || !ok {
 		return err
+	}
+	if ok, err := r.restartGateway(reserved); err != nil || !ok {
+		return err
+	}
+	restarted, ok, err := r.confirmRestart(reserved)
+	if err != nil || !ok {
+		return err
+	}
+	if ok, err := r.awaitLogin(restarted); err != nil || !ok {
+		return err
+	}
+	release()
+	release = nil
+	// The allowance was spent on this restart; it does not gate the start.
+	r.priorRestart = time.Time{}
+	return r.startAdapter(r.healer, "eligible", r.unit, r.failed, restarted)
+}
+
+// excludeRelays takes the hand-over guard. A busy order and a guard that can't
+// be checked both stand down, under different rows (ErrOrderBusy).
+func (r *recovery) excludeRelays() (release func(), ok bool, err error) {
+	release, err = r.guard.Acquire()
+	if errors.Is(err, ErrOrderBusy) {
+		return nil, false, r.say("order-busy", "no-action")
+	}
+	if err != nil {
+		return nil, false, r.say("guard-unreadable", "no-action: "+strings.ReplaceAll(err.Error(), "\n", " "))
+	}
+	return release, true, nil
+}
+
+// reserveRestart checks the gates, then saves the reservation before any
+// restart is issued, and returns its time (server.md, Gateway healer).
+func (r *recovery) reserveRestart() (reserved time.Time, ok bool, err error) {
+	row, err := r.check(r.unit, r.failed, r.gateway)
+	if err != nil {
+		return time.Time{}, false, err
 	}
 	if row != "" {
-		return h.say(row, "no-action")
+		return time.Time{}, false, r.say(row, "no-action")
 	}
-	started := clock.Now()
-	if err := h.say("eligible", "reserve-restart"); err != nil {
-		return err
+	reserved = r.clock.Now()
+	if err := r.say("eligible", "reserve-restart"); err != nil {
+		return time.Time{}, false, err
 	}
-	if err := store.Save(State{LastRestart: started, Incident: failed.Invocation}); err != nil {
-		return err
+	if err := r.store.Save(State{LastRestart: reserved, Incident: r.failed.Invocation}); err != nil {
+		return time.Time{}, false, err
 	}
-	if err := h.say("eligible", "restart"); err != nil {
-		return err
+	if err := r.say("eligible", "restart"); err != nil {
+		return time.Time{}, false, err
 	}
-	// Durable accounting and audit output may block. Re-read the gates after
-	// both, immediately before mutation (server.md, Gateway healer invariant).
-	row, err = checks.check(unit, failed, gateway)
+	return reserved, true, nil
+}
+
+// restartGateway re-reads the gates, issues the one restart and records its
+// completion. Durable accounting and audit output may block, so the gates are
+// read after both and nothing may come between them and the restart
+// (server.md, Gateway healer invariant).
+func (r *recovery) restartGateway(reserved time.Time) (ok bool, err error) {
+	row, err := r.check(r.unit, r.failed, r.gateway)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if row != "" {
 		// No restart was issued, so release the reservation: a peer healer must
 		// not stand down as same-incident for a restart that never happened
 		// (server.md, Gateway healer).
-		if err := store.Save(prior); err != nil {
-			return err
+		if err := r.store.Save(r.prior); err != nil {
+			return false, err
 		}
-		return h.say(row, "before-restart")
+		return false, r.say(row, "before-restart")
 	}
-	restartErr := ctl.Act("restart", gatewayForAdapter(unit))
+	restartErr := r.ctl.Act("restart", gatewayForAdapter(r.unit))
 	// Keep the durable reservation and advance it after either command result;
 	// the two-hour limit uses the later time (server.md, Gateway healer).
-	completed := clock.Now()
-	if completed.Before(started) {
-		completed = started
+	completed := r.clock.Now()
+	if completed.Before(reserved) {
+		completed = reserved
 	}
-	if err := errors.Join(restartErr, store.Save(State{LastRestart: completed, Incident: failed.Invocation})); err != nil {
-		return err
+	if err := errors.Join(restartErr, r.store.Save(State{LastRestart: completed, Incident: r.failed.Invocation})); err != nil {
+		return false, err
 	}
-	restarted, err := ctl.Status(gatewayForAdapter(unit))
+	return true, nil
+}
+
+// confirmRestart returns the new Gateway invocation, which must differ from
+// the old one and have started no earlier than the reservation, to systemd's
+// whole second (server.md, Gateway healer).
+func (r *recovery) confirmRestart(reserved time.Time) (restarted Status, ok bool, err error) {
+	restarted, err = r.ctl.Status(gatewayForAdapter(r.unit))
 	if err != nil {
-		return err
+		return Status{}, false, err
 	}
-	if restarted.Invocation == "" || restarted.Invocation == gateway.Invocation || restarted.Started.Before(started.Truncate(time.Second)) {
-		return h.say("logged-out", "restart-identity-unconfirmed")
+	if restarted.Invocation == "" || restarted.Invocation == r.gateway.Invocation || restarted.Started.Before(reserved.Truncate(time.Second)) {
+		return Status{}, false, r.say("logged-out", "restart-identity-unconfirmed")
 	}
-	if err := h.say("eligible", "wait-login"); err != nil {
-		return err
+	return restarted, true, nil
+}
+
+// awaitLogin polls until the restarted invocation completes its login, or
+// stands down on a login problem, another Gateway change or the recovery
+// deadline (server.md, Gateway healer).
+func (r *recovery) awaitLogin(restarted Status) (ok bool, err error) {
+	if err := r.say("eligible", "wait-login"); err != nil {
+		return false, err
 	}
-	for clock.Now().Before(checks.deadline) {
-		current, err := ctl.Status(gatewayForAdapter(unit))
+	for r.clock.Now().Before(r.deadline) {
+		current, err := r.ctl.Status(gatewayForAdapter(r.unit))
 		if err != nil {
-			return err
+			return false, err
 		}
 		if current.Invocation != restarted.Invocation || current.Started != restarted.Started {
-			return h.say("logged-out", "gateway-changed")
+			return false, r.say("logged-out", "gateway-changed")
 		}
-		lines, err := journal.Lines(gatewayForAdapter(unit), restarted.Invocation)
+		lines, err := r.journal.Lines(gatewayForAdapter(r.unit), restarted.Invocation)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if !clock.Now().Before(checks.deadline) {
+		if !r.clock.Now().Before(r.deadline) {
 			break
 		}
 		if loginProblem(lines) {
-			return h.say("login-problem", "after-restart")
+			return false, r.say("login-problem", "after-restart")
 		}
-		input, err = reader.Read()
+		input, err := r.reader.Read()
 		if err != nil {
-			return err
+			return false, err
 		}
 		// gateway-start settles its provisional count before forwarding accepted
 		// login output. A lagging observation never authorizes a start; poll within
 		// the same deadline (server.md, Gateway healer; gateway-start main.go).
 		if current.Active == "active" && LoggedIn(lines) && len(input.Counter) == 0 {
-			if err := h.say("eligible", "login-completed"); err != nil {
-				return err
+			if err := r.say("eligible", "login-completed"); err != nil {
+				return false, err
 			}
-			release()
-			release = nil
-			checks.priorRestart = time.Time{}
-			return checks.startAdapter(h, "eligible", unit, failed, restarted)
+			return true, nil
 		}
-		remaining := checks.deadline.Sub(clock.Now())
+		remaining := r.deadline.Sub(r.clock.Now())
 		if remaining <= 0 {
 			break
 		}
-		if err := clock.Wait(min(5*time.Second, remaining)); err != nil {
-			return err
+		if err := r.clock.Wait(min(5*time.Second, remaining)); err != nil {
+			return false, err
 		}
 	}
-	return h.say("login-timeout", "stop-existing-page-stands")
+	return false, r.say("login-timeout", "stop-existing-page-stands")
 }
 
 func eligibleFailure(s Status) bool {
@@ -297,7 +404,7 @@ type actionChecks struct {
 
 // check refreshes the evidence and identities for each named mutation. No
 // durable save or audit write may intervene before the systemctl action
-// (server.md, Gateway healer; ADR 0026 point 8).
+// (server.md, Gateway healer, "What the checks cannot close").
 func (c actionChecks) check(unit string, failed, gateway Status) (string, error) {
 	if gateway.Active != "active" || gateway.Invocation == "" {
 		return "logged-out", nil
