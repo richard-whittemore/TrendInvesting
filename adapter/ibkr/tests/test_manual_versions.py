@@ -140,7 +140,14 @@ class ManualVersionsTable(unittest.TestCase):
         self.assertEqual(expected["trad"], example_snapshot_version("trad-ira"))
         self.assertEqual(expected["roth"], example_snapshot_version("roth-ira"))
         self.assertIsNone(example_snapshot_version("boost"))
-        self.assertEqual(positions, re.search(r"^ACCOUNT_SNAPSHOT = \(\"account.snapshot\", (\d+)\)", (repo / "adapter/marketdata/kinds.py").read_text(), re.M).group(1))
+        config = (repo / "adapter/ibkr/config.py").read_text()
+        self.assertEqual(1, config.count('"account_snapshot_version": kinds.ACCOUNT_SNAPSHOT[1],'), "the adapter's default")
+        written = (repo / "adapter/marketdata/kinds.py").read_text()
+        for name, version in (("ACCOUNT_SNAPSHOT", positions),
+                              ("ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH", expected["trad_no_settled"])):
+            m = re.search(r"^" + name + r" = \(\"account\.snapshot\", (\d+)\)", written, re.M)
+            self.assertTrue(m, name)
+            self.assertEqual(version, m.group(1), name)
         # Boost's engine reads the cash version as well as the positions version.
         handler = (repo / "internal/targetweight/handler.go").read_text()
         self.assertRegex(handler, r"var boostSnapshotVersions = \[\]uint32\{event\.AccountSnapshotPositionsVersion, event\.AccountSnapshotCashVersion\}")
