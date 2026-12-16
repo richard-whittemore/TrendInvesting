@@ -16,11 +16,27 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 from collections import namedtuple
 
 import build_variants
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _additions_only(test, original, derived):
+    """Every code line of ``original`` is kept, in order, in ``derived``;
+    only comment lines may change."""
+    with open(os.path.join(HERE, original)) as f:
+        old = f.read().splitlines()
+    with open(os.path.join(HERE, derived)) as f:
+        new = f.read().splitlines()
+    matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
+    removed = [line for tag, i1, i2, _, _ in matcher.get_opcodes() if tag in ("replace", "delete")
+               for line in old[i1:i2]]
+    test.assertEqual([line for line in removed if not line.lstrip().startswith("#")], [])
+
+
 TB3MS_ROWS = ["observation_date,TB3MS", "1991-12-01,4.00", "1992-01-01,3.00", "1992-02-01,.", "1992-03-01,2.00"]
 
 
@@ -788,6 +804,55 @@ class CarryTest(unittest.TestCase):
         self.assertEqual(self._carry().carry_series(rows), [])
 
 
+class FuturesLocalPathsTest(unittest.TestCase):
+    """carry.py and blend.py name their Pinnacle files and rate series through
+    required environment variables, with no default under anyone's home folder."""
+
+    def _module(self, name):
+        sys.path.insert(0, os.path.join(HERE, "futures"))
+        self.addCleanup(sys.path.remove, os.path.join(HERE, "futures"))
+        spec = importlib.util.spec_from_file_location(name + "_under_test", os.path.join(HERE, "futures", name + ".py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def _env(self, **values):
+        env = {k: v for k, v in os.environ.items() if k not in ("PINNACLE_DIR", "TB3MS_CSV")}
+        env.update(values)
+        patcher = unittest.mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_neither_script_defaults_to_a_personal_path(self):
+        for name in ("carry", "blend"):
+            with open(os.path.join(HERE, "futures", name + ".py")) as f:
+                source = f.read()
+            self.assertNotIn("expanduser", source, name)
+            self.assertNotIn("Desktop", source, name)
+
+    def test_the_pinnacle_directory_is_required(self):
+        self._env()
+        for name, call in (("carry", lambda m: m.load(_dt.date(2000, 1, 1))),
+                           ("blend", lambda m: m.run(_dt.date(2000, 1, 1), _dt.date(2001, 1, 1), False))):
+            module = self._module(name)
+            with self.assertRaises(SystemExit) as caught:
+                call(module)
+            self.assertIn("PINNACLE_DIR", str(caught.exception), name)
+
+    def test_the_rate_file_is_required(self):
+        empty = tempfile.mkdtemp()
+        self.addCleanup(os.rmdir, empty)
+        self._env(PINNACLE_DIR=empty)
+        blend = self._module("blend")
+        with self.assertRaises(SystemExit) as caught:
+            blend.run(_dt.date(2000, 1, 1), _dt.date(2001, 1, 1), False)
+        self.assertIn("TB3MS_CSV", str(caught.exception))
+        carry = self._module("carry")
+        with self.assertRaises(SystemExit) as caught:
+            carry.run(_dt.date(2000, 1, 1), _dt.date(2001, 1, 1), False, "carry")
+        self.assertIn("TB3MS_CSV", str(caught.exception))
+
+
 class _Clock:
     """A Securities stand-in whose SPY price the test sets."""
 
@@ -1092,14 +1157,7 @@ class MomentumExecutionTest(unittest.TestCase):
         # Every code line of defensive_v2.py is kept, in order; only comment
         # lines may change. With EXEC_DELAY 0 the added branch passes the book
         # straight to _trade, as defensive_v2 does.
-        with open(os.path.join(HERE, "momentum", "defensive_v2.py")) as f:
-            old = f.read().splitlines()
-        with open(os.path.join(HERE, "momentum", "execution.py")) as f:
-            new = f.read().splitlines()
-        matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
-        removed = [line for tag, i1, i2, _, _ in matcher.get_opcodes() if tag in ("replace", "delete")
-                   for line in old[i1:i2]]
-        self.assertEqual([line for line in removed if not line.lstrip().startswith("#")], [])
+        _additions_only(self, "momentum/defensive_v2.py", "momentum/execution.py")
 
 
 def _multi(module, sleeves, mode="boost"):
@@ -1403,14 +1461,7 @@ class UniverseParityTest(unittest.TestCase):
         # Every code line of defensive_v2.py is kept, in order; only comment
         # lines may change, so with UNIVERSE_SOURCE "coarse" it trades as
         # defensive_v2 does.
-        with open(os.path.join(HERE, "momentum", "defensive_v2.py")) as f:
-            old = f.read().splitlines()
-        with open(os.path.join(HERE, "momentum", "universe_parity.py")) as f:
-            new = f.read().splitlines()
-        matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
-        removed = [line for tag, i1, i2, _, _ in matcher.get_opcodes() if tag in ("replace", "delete")
-                   for line in old[i1:i2]]
-        self.assertEqual([line for line in removed if not line.lstrip().startswith("#")], [])
+        _additions_only(self, "momentum/defensive_v2.py", "momentum/universe_parity.py")
 
     def _fine_row(self, ticker, sector):
         sym = namedtuple("Sym", "Value")(ticker)
@@ -1652,14 +1703,7 @@ class GlidePathTest(unittest.TestCase):
         self.assertIs(algo._glide_targets(book), book)
 
     def test_the_template_only_adds_to_defensive_v2(self):
-        with open(os.path.join(HERE, "momentum", "defensive_v2.py")) as f:
-            old = f.read().splitlines()
-        with open(os.path.join(HERE, "momentum", "glide_path.py")) as f:
-            new = f.read().splitlines()
-        matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
-        removed = [line for tag, i1, i2, _, _ in matcher.get_opcodes() if tag in ("replace", "delete")
-                   for line in old[i1:i2]]
-        self.assertEqual([line for line in removed if not line.lstrip().startswith("#")], [])
+        _additions_only(self, "momentum/defensive_v2.py", "momentum/glide_path.py")
 
     def test_the_glide_runs_keep_the_combinations_settings_and_name_their_windows(self):
         combo = _class_constants(*build_variants.VARIANTS["F_COMBO"])
@@ -1760,14 +1804,7 @@ class GoldenLogTest(unittest.TestCase):
         self.assertFalse(algo._golden_month())
 
     def test_the_template_only_adds_to_defensive_v2(self):
-        with open(os.path.join(HERE, "momentum", "defensive_v2.py")) as f:
-            old = f.read().splitlines()
-        with open(os.path.join(HERE, "momentum", "golden_log.py")) as f:
-            new = f.read().splitlines()
-        matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
-        removed = [line for tag, i1, i2, _, _ in matcher.get_opcodes() if tag in ("replace", "delete")
-                   for line in old[i1:i2]]
-        self.assertEqual([line for line in removed if not line.lstrip().startswith("#")], [])
+        _additions_only(self, "momentum/defensive_v2.py", "momentum/golden_log.py")
 
     def test_the_golden_runs_keep_the_combinations_settings_and_end_after_their_month(self):
         import calendar
@@ -1856,14 +1893,7 @@ class FreshSelectionTest(unittest.TestCase):
         self.assertEqual((algo.last_month, algo.early_selections), ((2025, 10), 0))
 
     def test_the_template_only_adds_to_defensive_v2(self):
-        with open(os.path.join(HERE, "momentum", "defensive_v2.py")) as f:
-            old = f.read().splitlines()
-        with open(os.path.join(HERE, "momentum", "fresh_universe.py")) as f:
-            new = f.read().splitlines()
-        matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
-        removed = [line for tag, i1, i2, _, _ in matcher.get_opcodes() if tag in ("replace", "delete")
-                   for line in old[i1:i2]]
-        self.assertEqual([line for line in removed if not line.lstrip().startswith("#")], [])
+        _additions_only(self, "momentum/defensive_v2.py", "momentum/fresh_universe.py")
 
     def test_the_runs_are_the_combination_plus_the_switch(self):
         for name, base in (("FU_COMBO", "F_COMBO"), ("OOS_FU_COMBO", "OOS_F_COMBO")):
@@ -1948,14 +1978,7 @@ class BoostGoldenLogTest(unittest.TestCase):
         self.assertTrue(algo._golden_day(first=True))
 
     def test_the_template_only_adds_to_template_py(self):
-        with open(os.path.join(HERE, "boost", "template.py")) as f:
-            old = f.read().splitlines()
-        with open(os.path.join(HERE, "boost", "golden_log.py")) as f:
-            new = f.read().splitlines()
-        matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
-        removed = [line for tag, i1, i2, _, _ in matcher.get_opcodes() if tag in ("replace", "delete")
-                   for line in old[i1:i2]]
-        self.assertEqual([line for line in removed if not line.lstrip().startswith("#")], [])
+        _additions_only(self, "boost/template.py", "boost/golden_log.py")
 
     def test_the_golden_runs_keep_bx_spys_settings(self):
         for name in ("BX_GOLD", "BX_GOLD_2"):
@@ -1969,19 +1992,6 @@ class BoostGoldenLogTest(unittest.TestCase):
         # 2023-10-02/03 and 2024-07-23/24; BX_GOLD's months hold none.
         months = _class_constants(*build_variants.VARIANTS["BX_GOLD_2"])["GOLDEN_MONTHS"]
         self.assertEqual(tuple(map(tuple, months)), ((2023, 10), (2024, 7)))
-
-
-def _additions_only(test, original, derived):
-    """Every code line of ``original`` is kept, in order, in ``derived``;
-    only comment lines may change."""
-    with open(os.path.join(HERE, original)) as f:
-        old = f.read().splitlines()
-    with open(os.path.join(HERE, derived)) as f:
-        new = f.read().splitlines()
-    matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
-    removed = [line for tag, i1, i2, _, _ in matcher.get_opcodes() if tag in ("replace", "delete")
-               for line in old[i1:i2]]
-    test.assertEqual([line for line in removed if not line.lstrip().startswith("#")], [])
 
 
 class _Ticket:
