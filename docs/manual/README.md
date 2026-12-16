@@ -60,7 +60,7 @@ are what this build runs):
 
 | What | Version |
 | --- | --- |
-| Target-weight rules (Boost and momentum), `RulesVersion` | 1.40.0 (the margin alarm's sale, withheld as stale, goes only from a full snapshot read at or after the reading that raised the alarm) |
+| Target-weight rules (Boost and momentum), `RulesVersion` | 1.41.0 (an IRA's buys are fitted to the cash and released by one shared sum, so the risk gate never refuses for cash a buy the planner fitted) |
 | Margin reading (`account.margin.reading`) the adapter sends and Boost's engine reads | 1 |
 | IBKR broker snapshot (`account.broker.snapshot`) and mark (`market.mark.recorded`) the adapter writes | 2 (an IRA's marks: 3, with their IBKR contract) |
 | Account snapshot (`account.snapshot`) the adapter writes | 3 for Boost. An IRA's, by its example configuration: 6 for the Traditional IRA (total and settled cash, fractional shares; 7 when IBKR gives no settled cash), 4 for the Roth IRA (total and settled cash, whole shares). Boost's engine also reads 4, which its adapter is not yet set to write |

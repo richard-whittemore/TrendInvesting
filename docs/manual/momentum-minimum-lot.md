@@ -121,6 +121,8 @@ and the dashboard list the day's skipped trades under "Trades skipped", and
   stock not held has no band.
 - `scaled-below-one-share`: a buy was scaled down to fit the budget (the cash
   available, less the cash buffer and fees) and is left with less than one share.
+  It records 0 shares when the scaled buys were still a hair over the cash
+  and this, the last buy, gave up its only share ([momentum](momentum.md), step 9).
 - `held-by-working-sells`: a sell finds its whole holding already committed to
   sells that are working.
 

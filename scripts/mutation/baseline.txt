@@ -31,8 +31,6 @@ internal/orderplan/ira.go | PlanIRA | CONDITIONALS_NEGATION@13 | case held == 0:
 internal/orderplan/ira.go | PlanIRA | CONDITIONALS_BOUNDARY@22 | if math.Abs(delta) >= math.MaxInt64 { | untriaged
 internal/orderplan/ira.go | PlanIRA | CONDITIONALS_BOUNDARY@13 | if shares < 0 { | equivalent: shares is never exactly 0 here (a zero target held is negative, an entry positive, a holding at its target is inside the band and skipped above)
 internal/orderplan/ira.go | PlanIRA | INVERT_LOGICAL@35 | if side == event.OrderSideSell && delta != 0 { | untriaged
-internal/orderplan/ira.go | ScaleBuys | CONDITIONALS_BOUNDARY@11 | if total <= budget { | equivalent: at total == budget the scale is budget/total = 1, which keeps every buy whole, as the early return does
-internal/orderplan/ira.go | ScaleBuys | CONDITIONALS_BOUNDARY@10 | if cost > budget { | untriaged
 internal/orderplan/ira.go | Budget.Remaining | CONDITIONALS_BOUNDARY@18 | if b.cashBuffer > 0 { | untriaged
 internal/orderplan/ira.go | Budget.Remaining | CONDITIONALS_BOUNDARY@18 | if b.cashBuffer > 0 { #2 | untriaged
 internal/orderplan/ira.go | planFractionalIRA | CONDITIONALS_BOUNDARY@13 | if target > 0 && held > 0 { | untriaged
@@ -61,10 +59,9 @@ internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@23 | if 
 internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@41 | if ratio.Cmp(new(big.Rat).SetInt64(1)) > 0 { | untriaged
 internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@20 | if cost.Cmp(cash) > 0 { | untriaged
 internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_NEGATION@20 | if cost.Cmp(cash) > 0 { | untriaged
-internal/orderplan/ira.go | scaleFractionalBuys | INVERT_LOGICAL@24 | if cost.Cmp(cash) > 0 || monetaryCost > budget || !fractionalRunningCashFits(kept, budget, maxFees) { | untriaged
-internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@23 | if exact.Cmp(cash) <= 0 && monetary <= budget && fractionalRunningCashFits(candidate, budget, maxFees) { | untriaged
-internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@40 | if exact.Cmp(cash) <= 0 && monetary <= budget && fractionalRunningCashFits(candidate, budget, maxFees) { | untriaged
-internal/orderplan/ira.go | scaleFractionalBuys | INVERT_LOGICAL@28 | if exact.Cmp(cash) <= 0 && monetary <= budget && fractionalRunningCashFits(candidate, budget, maxFees) { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | INVERT_LOGICAL@24 | if cost.Cmp(cash) > 0 || !fractionalRunningCashFits(kept, budget, maxFees) { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | CONDITIONALS_BOUNDARY@23 | if exact.Cmp(cash) <= 0 && fractionalRunningCashFits(candidate, budget, maxFees) { | untriaged
+internal/orderplan/ira.go | scaleFractionalBuys | INVERT_LOGICAL@28 | if exact.Cmp(cash) <= 0 && fractionalRunningCashFits(candidate, budget, maxFees) { | untriaged
 internal/orderplan/ira.go | fractionalFeeScale | CONDITIONALS_BOUNDARY@22 | if remaining.Sign() < 0 { | untriaged
 internal/orderplan/ira.go | fractionalFeeScale | CONDITIONALS_BOUNDARY@45 | if remaining.Cmp(new(big.Rat).SetInt64(1)) > 0 { | untriaged
 internal/orderplan/orderplan.go | PlanBoost | CONDITIONALS_BOUNDARY@21 | if math.Abs(delta) >= math.MaxInt64 { | untriaged
@@ -261,9 +258,7 @@ internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@59 | case increas
 internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@36 | case increases && f.ExposureAfter > g.limits.MaxExposure: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
 internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@36 | case increases && f.ExposureAfter > g.limits.MaxExposure: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
 internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@17 | case increases && f.ExposureAfter > g.limits.MaxExposure: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
-internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_BOUNDARY@34 | case f.CashChecked && f.BuyCost > f.CashAvailable: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
-internal/risklimit/risklimit.go | Gate.breach | CONDITIONALS_NEGATION@34 | case f.CashChecked && f.BuyCost > f.CashAvailable: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
-internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@21 | case f.CashChecked && f.BuyCost > f.CashAvailable: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
+internal/risklimit/risklimit.go | Gate.breach | INVERT_LOGICAL@21 | case f.CashChecked && !book.committed.Fits(f.BuyCost): | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
 internal/risklimit/risklimit.go | Gate.figures | CONDITIONALS_NEGATION@11 | case id == p.InstrumentID || book.Holdings[id] == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
 internal/risklimit/risklimit.go | Gate.figures | CONDITIONALS_NEGATION@50 | case id == p.InstrumentID || book.Holdings[id] == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
 internal/risklimit/risklimit.go | Gate.figures | INVERT_LOGICAL@29 | case id == p.InstrumentID || book.Holdings[id] == 0: | not-run: gremlins reads no coverage for a switch case's condition, so it reports the mutant without running it
