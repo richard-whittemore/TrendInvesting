@@ -501,8 +501,18 @@ all_are "--engine of a tag whose operator alone differs" v1.1.0
 
 # An older ti-release moved operator with every release. A kept build with the
 # installed engine puts the right one back; without one, it is said.
+# stamped PROGRAM TEXT STAMP...: PROGRAM in bin, with each STAMP embedded the
+# way the Go linker flag leaves it in a real build.
+stamped() {
+  local p=$1 text=$2 s body=
+  shift 2
+  for s in "$@"; do body+="buildinfo.Version=$s"$'\n'; done
+  fake_program "$TI_PREFIX/bin/$p" "${body}echo $p $text"
+}
 older_install() { # TAG: what the older script left: TAG's operator on the hand engine
   fresh_server
+  stamped ti-engine hand hand-build
+  stamped operator hand hand-build
   run v1.0.0 >/dev/null
   if test "$1" != v1.0.0; then run "$1" >/dev/null; fi
   cp "$work/rel/$1/operator" "$TI_PREFIX/bin/operator"
@@ -567,6 +577,39 @@ for at in ti-engine operator BUILD; do
     if grep -q UNFINISHED "$work/out"; then fail "status says UNFINISHED after --engine $remedy completed"; fi
   done
 done
+
+# An operator put right by hand is never replaced by the hand-installed copy
+# of another build's, and equal build stamps prove the match even once no kept
+# build has the engine (docs/manual/server.md, "Installing a release").
+for next in v1.0.0 v1.3.0 --rollback; do
+  fresh_server
+  stamped ti-engine hand hand-build
+  stamped operator v1.1.0 v1.1.0
+  run v1.0.0 >/dev/null
+  says "a plain release over a mismatched hand build" "UNPROVED"
+  stamped operator hand hand-build
+  expect "$next after the owner put operator right" 0 "$(run "$next")"
+  pair "$next after the owner put operator right" hand hand
+done
+run v1.0.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "status with equal stamps and no kept build of the engine" 0 "$(run --status)"
+says "status with equal stamps and no kept build of the engine" "operator: held back on the engine's build (hand-build), not v1.3.0's"
+# A stamp that is missing, given twice, or not the engine's and BUILD's proves nothing.
+for stamps in "" "v1.1.0" "hand-build v1.1.0"; do
+  # shellcheck disable=SC2086  # one argument per stamp
+  stamped operator hand $stamps
+  run --status >/dev/null
+  says "status with operator stamps '$stamps'" "operator: WARNING: UNPROVED"
+done
+stamped ti-engine hand
+stamped operator hand
+run --status >/dev/null
+says "status with no stamps" "operator: WARNING: UNPROVED"
+stamped ti-engine hand v1.1.0
+stamped operator hand v1.1.0
+run --status >/dev/null
+says "status with stamps that are not BUILD's" "operator: WARNING: UNPROVED"
 
 # A hand-installed build without both programs cannot move the pair back.
 for lacks in ti-engine operator; do

@@ -251,18 +251,36 @@ same_engine() {
 
 # operator_source [DIR IDENTITY]: the folder that holds the installed engine's
 # own operator, matching its checksum: DIR (a fetched release), else the
-# current or the previous build. Fails when none does.
+# current or the previous build. The hand-installed build (initial) is a copy
+# of whatever was in bin, so its operator counts only when its build stamp is
+# the engine's. Fails when none does.
 operator_source() {
   local d name
   if test "$#" -eq 2 && same_engine "$1" "$2" && operator_intact "$1"; then printf '%s\n' "$1"; return 0; fi
   for name in current previous; do
     d=$(cat "$releases/$name" 2>/dev/null) && test -n "$d" || continue
     d=$releases/$d
+    if test "${d##*/}" = initial && ! same_stamp "$d/operator"; then continue; fi
     if same_engine "$d" && operator_intact "$d"; then printf '%s\n' "$d"; return 0; fi
   done
   return 1
 }
 operator_intact() { test -f "$1/operator" && test "$(sha "$1/operator")" = "$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt")"; }
+
+# build_stamp FILE: the build identity the linker put in FILE
+# (deploy/build-engine.sh). Fails unless FILE holds exactly one.
+build_stamp() {
+  local s
+  s=$(LC_ALL=C grep -aoE 'buildinfo\.Version=[A-Za-z0-9._-]+' "$1" 2>/dev/null | sort -u) || return 1
+  case $s in "" | *$'\n'*) return 1 ;; esac
+  printf '%s\n' "${s#*=}"
+}
+# same_stamp OPERATOR: OPERATOR, the installed engine and BUILD are one build.
+same_stamp() {
+  local op eng
+  op=$(build_stamp "$1") && eng=$(build_stamp "$bin/ti-engine") && test "$op" = "$eng" &&
+    valid_build_identity "$bin/BUILD" && test "$eng" = "$(cat "$bin/BUILD")"
+}
 
 # engine_set_changed: the installed engine, operator or BUILD differs from the
 # copy keep_engine made before the last --engine install.
@@ -276,10 +294,19 @@ engine_set_changed() {
   return 1
 }
 
+# say_proved ENGINE CURRENT SOURCE: operator matches the engine; it is held back
+# unless the current build is the one that has both.
+say_proved() {
+  case $2 in
+    "" | initial | "$3") echo "$1, in step with the engine" ;;
+    *) echo "held back on the engine's build ($1), not $2's" ;;
+  esac
+}
+
 # operator_state: one line on which build operator is on, for --status and the
-# end of an install. It claims the engine's build only when a kept release
-# proves it, and warns otherwise. The hand-installed build (initial) proves
-# nothing: it is a copy of whatever was in bin. An unfinished --engine install
+# end of an install. It claims the engine's build only when a kept build or, with
+# none to compare, the two programs' build stamps prove it, and warns
+# otherwise. An unfinished --engine install
 # that replaced something comes first, since BUILD is then not to be believed
 # (docs/manual/server.md, "Installing a release").
 operator_state() {
@@ -292,15 +319,9 @@ operator_state() {
   cur=$(cat "$releases/current" 2>/dev/null || true)
   if test ! -f "$bin/operator"; then echo "no operator is installed; --engine installs it with its engine"; return 0; fi
   hand="installed by hand beside the engine ($eng), UNPROVED: its own build is not recorded; compare the two before approving a fresh run $see"
-  if test -z "$cur"; then echo "$hand"; return 0; fi
-  if src=$(operator_source) && cmp -s "$bin/operator" "$src/operator"; then
-    if test "${src##*/}" = initial; then
-      if test "$cur" = initial; then echo "$hand"; else echo "held back, not $cur's: $hand"; fi
-    elif test "${src##*/}" = "$cur"; then
-      echo "$eng, in step with the engine"
-    else
-      echo "held back on the engine's build ($eng), not $cur's"
-    fi
+  src=$(operator_source) || src=
+  if test -n "$src" && cmp -s "$bin/operator" "$src/operator"; then
+    say_proved "$eng" "$cur" "${src##*/}"
     return 0
   fi
   for name in current previous; do
@@ -310,6 +331,12 @@ operator_state() {
       return 0
     fi
   done
+  if test -z "$src" && same_stamp "$bin/operator"; then say_proved "$eng" "$cur" ""; return 0; fi
+  if test -z "$cur"; then echo "$hand"; return 0; fi
+  if cmp -s "$bin/operator" "$releases/initial/operator" && cmp -s "$bin/ti-engine" "$releases/initial/ti-engine"; then
+    if test "$cur" = initial; then echo "$hand"; else echo "held back, not $cur's: $hand"; fi
+    return 0
+  fi
   echo "WARNING: UNPROVED: no kept build holds this operator with the engine ($eng); compare the two before approving a fresh run $see"
 }
 
