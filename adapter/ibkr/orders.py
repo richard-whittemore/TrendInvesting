@@ -258,7 +258,8 @@ def _price(value, what):
 
 
 def _fill_price(value, what):
-    """A fill price IBKR reports as an exact Decimal (ADR 0019), or None (absent) for ibapi's unset marker alone.
+    """A fill price IBKR reports as an exact Decimal (ADR 0019), or None (absent) for ibapi's unset marker alone,
+    read as any finite float of _UNSET_PRICE or more.
 
     ValueError for anything else that is not a finite number, None included: ibapi gives these fields as floats, so
     neither None nor an infinity is IBKR saying it has no price (AGENTS.md: fail closed). Whoever needs the price must
