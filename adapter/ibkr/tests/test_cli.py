@@ -247,13 +247,13 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn(ACCOUNT, self.err.getvalue())
 
     def test_a_scheduled_expiry_whose_relay_does_not_close_is_left_for_a_person(self):
-        # Not exit 3, so the Gateway healer never starts it again: a step may
-        # still be in flight (docs/manual/ibkr-adapter.md, "Scheduled
-        # interruptions"). The journal still names the expiry.
-        # ADR 0025 gives a scheduled expiry exit 3 and does not cover a close
-        # that fails. Exit 1 is the fail-safe choice while the close runs on
-        # the thread that runs the steps, where no step can be in flight: any
-        # change that moves steps onto another thread must reopen it.
+        # Not exit 3, so the Gateway healer never starts it again
+        # (docs/manual/ibkr-adapter.md, "Scheduled interruptions"). The journal
+        # still names the expiry. ADR 0025 gives a scheduled expiry exit 3 and
+        # does not cover a close that fails. Today the close runs on the thread
+        # that runs the steps, so it never waits for one in flight and this is
+        # only a guard. A change that moves steps onto another thread makes the
+        # case reachable, and must settle its exit status in the ADR.
         with self.unclean_close():
             self.assertEqual(self.run_to_scheduled_expiry(), 1, self.err.getvalue())
         self.assertIn("adapter stopped: RelayCloseTimeout: synthetic", self.err.getvalue())
