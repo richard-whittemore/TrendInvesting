@@ -1622,9 +1622,9 @@ adapter (`sudo systemctl start ti-adapter-boost`).
 adapter's message says to. That job keeps a list of the files it published
 (`manifest.json`) and never writes one again: with the file gone it stops
 too ("... is missing: the job published it"). With the adapter stopped,
-start `ti-data@trad-ira`; it checks every file against the list, and its
-message says whether the file "changed since it was published" or is as the
-job wrote it. Either way **there is no step here that repairs it**: leave the
+start `ti-data@trad-ira`; it checks every file against the list, and refuses
+with "changed since it was published" if the file is not as the job wrote it.
+With or without that message, **there is no step here that repairs it**: leave the
 file where it is, leave the adapter stopped, keep both messages and get help
 before doing anything more. Until it is settled the account gets no new
 prices and orders nothing, and over a month-end that month's rebalance can be
