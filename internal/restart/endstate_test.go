@@ -393,6 +393,57 @@ func TestALaterAttemptShowsTheEarlierSaleWasRetired(t *testing.T) {
 	}
 }
 
+// TestALaterWithholdShowsTheEarlierSaleWasRetired: while the incident's one
+// attempt is spent the engine decides its sale no further, so a withhold
+// under a later attempt's client order ID shows, as a later plan does, that
+// it retired the sale before (risklimit.Gate.Sale and RetireSale), even where
+// a venue record the engine refused names that sale. The later attempt is
+// spent only when the sale was withheld for a person
+// (event.SaleWithheldPayload.Attempted). A withhold under the sale's own ID
+// shows nothing, and nor does a lapse, which restates an earlier withhold: the
+// sale stays attempted (fail closed, AGENTS.md; ADR 0019, amended 2026-10-15).
+func TestALaterWithholdShowsTheEarlierSaleWasRetired(t *testing.T) {
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+	fill := fillOf(t, "joint-sale-1", "joint")
+	fill.Envelope.SchemaVersion = 99
+	withheld := func(id, tag, reason string) journal.Entry {
+		return edited(t, saleWithheldEntry(t, tag, reason), event.SaleWithheldSchemaVersion, func(keys map[string]any) { keys["client_order_id"] = id })
+	}
+	stale := withheld("joint-sale-2", incidentID, event.SaleWithheldStaleBrokerSnapshot)
+	for _, c := range []struct {
+		name      string
+		after     []journal.Entry
+		attempted bool
+		id        string
+		retired   int
+	}{
+		{"stale", []journal.Entry{stale}, false, "", 1},
+		{"not positive", []journal.Entry{withheld("joint-sale-2", incidentID, event.SaleWithheldNotPositive)}, false, "", 1},
+		{"nothing to sell", []journal.Entry{withheld("joint-sale-2", incidentID, event.SaleWithheldNothingToSell)}, false, "", 1},
+		{"unreadable, for a person", []journal.Entry{withheld("joint-sale-2", incidentID, event.SaleWithheldUnreadable)}, true, "", 1},
+		{"an unknown working sell, for a person", []journal.Entry{withheld("joint-sale-2", incidentID, event.SaleWithheldUnknownWorkingSell)}, true, "", 1},
+		{"stale twice, then planned", []journal.Entry{stale, stale, incidentSaleAgain(t, incidentID)}, true, "joint-sale-2", 1},
+		{"stale, then lapsed", []journal.Entry{stale, withheld("joint-sale-2", incidentID, event.SaleWithheldLapsed)}, false, "", 1},
+		{"stale under the sale's own ID", []journal.Entry{withheld("joint-sale-1", incidentID, event.SaleWithheldStaleBrokerSnapshot)}, true, "joint-sale-1", 0},
+		{"unreadable under the sale's own ID", []journal.Entry{withheld("joint-sale-1", incidentID, event.SaleWithheldUnreadable)}, true, "joint-sale-1", 0},
+		{"a lapse alone", []journal.Entry{withheld("joint-sale-2", incidentID, event.SaleWithheldLapsed)}, true, "joint-sale-1", 0},
+		{"stale under another tag", []journal.Entry{withheld("joint-sale-2", "k1", event.SaleWithheldStaleBrokerSnapshot)}, true, "joint-sale-1", 0},
+	} {
+		entries := slices.Concat([]journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), fill, retiredEntry(t, "joint-sale-1")}, c.after)
+		end, err := restart.ReadEndState(entries, "joint", "run-1.log")
+		if err != nil || end.SaleAttempted != c.attempted || end.SaleClientOrderID != c.id || end.SaleRetiredAttempts != c.retired {
+			t.Errorf("%s: ReadEndState = attempted %t, %q, %d retired, %v; want %t, %q, %d", c.name, end.SaleAttempted, end.SaleClientOrderID, end.SaleRetiredAttempts, err, c.attempted, c.id, c.retired)
+		}
+		for stated := range 2 {
+			err := restart.CheckSaleAttempt(entries, event.OperatorRunApprovedPayload{AccountID: "joint", IncidentInForce: &event.IncidentInForce{
+				IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false), SaleRetiredAttempts: stated}}, "run-1.log")
+			if want := c.attempted || stated < c.retired; (err != nil) != want {
+				t.Errorf("%s: CheckSaleAttempt of an approval stating no attempt and %d retired = %v, want refused %t", c.name, stated, err, want)
+			}
+		}
+	}
+}
+
 // TestCheckSaleAttemptRefusesAnUnreadableInheritedApproval: the approved
 // log's own approval may carry the incident's sale as attempted, so one that
 // cannot be read refuses by its ID, with no other check before this one,

@@ -76,9 +76,13 @@ runbook has the template; the file must also hold the key `starting_book`,
   incident (ADR 0019), so a new run told "attempted" never tries it again.
   It also states how many of the incident's sales were retired as never sent,
   so the next attempt gets a client order ID of its own. A later attempt in
-  the log counts the one before it as retired, even if the engine refused a
-  report from IBKR that names that one: the engine plans the sale again only
-  after it has retired the attempt before;
+  the log, planned or withheld under its own client order ID, counts the one
+  before it as retired, even if the engine refused a report from IBKR that
+  names that one: the engine decides the sale again only after it has retired
+  the attempt before. A later attempt withheld for you to act by hand
+  (`broker-values-unreadable` or `unknown-working-sell`) still counts as
+  attempted; one withheld for another reason does not. A record that a
+  withheld sale lapsed proves no retirement;
 - the **starting book**, or `null`: the holdings and total cash you checked
   in IBKR. A fresh run's approval states it after a change no fill the
   program recorded explains: you moved shares or cash in or out, or you
@@ -324,6 +328,7 @@ Degraded and Halted; one sale back to 98% per incident). Tests:
 `TestAReconciliationResultThatCannotBeReadRefusesTheFreshRun`,
 `TestAKillSwitchAtAnUnknownVersionRefusesTheReading`,
 `TestALaterAttemptShowsTheEarlierSaleWasRetired`,
+`TestALaterWithholdShowsTheEarlierSaleWasRetired`,
 `TestACashReadingAtAnUnknownVersionRefusesTheReading`,
 `TestAnApprovalNeverUnderstatesTheSaleAttempt`,
 `TestALogDirectoryIsClassifiedIntoRunsAttemptsAndEmptyStarts`,

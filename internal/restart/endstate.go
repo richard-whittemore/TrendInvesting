@@ -233,10 +233,12 @@ type saleAttempt struct {
 // and how many of the incident's sales were retired, counting those the
 // log's own approval carried, so the next attempt's client order ID is never
 // a retired order's (ADR 0026, point 2, "Order identity"), with the
-// settlements that retired the incident's sales. A later attempt planned
-// counts the one before as retired, even where a venue record the engine
-// refused names it: the engine plans the sale again only once it has applied
-// that retirement (risklimit.Gate.RetireSale). A log that ended Normal has
+// settlements that retired the incident's sales. A later attempt planned or
+// withheld under a client order ID of its own counts the one before as
+// retired, even where a venue record the engine refused names it: the engine
+// decides the sale again only once it has applied that retirement
+// (risklimit.Gate.Sale, RetireSale). A lapse, which decides nothing, and a
+// withhold under that sale's own ID count none. A log that ended Normal has
 // no incident and no attempt; its settlements are still checked.
 func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName string, settlements []event.NeverSentSettlement) (saleAttempt, error) {
 	if incident == "" && len(settlements) == 0 {
@@ -256,6 +258,16 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	sales := map[string]bool{} // the incident's planned sales, by client order ID
 	input := ""                // the input whose decisions the entry is among
 	r := newRetirements(accountID)
+	// decidedAgain reads the engine deciding the incident's sale under client
+	// order ID id, planned or withheld. It decides none while an attempt is
+	// spent, so an ID no sale planned before carries shows that it retired the
+	// latest one, whatever this reading made of that retirement.
+	decidedAgain := func(id string) {
+		if before := a.clientOrderID; sales[before] && !sales[id] {
+			r.retired[before] = true
+			a.retireSale(before)
+		}
+	}
 	for _, entry := range entries {
 		env := entry.Envelope
 		if entry.Kind == journal.KindInput {
@@ -276,12 +288,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				return saleAttempt{}, err
 			}
 			if p.Sale != (event.SaleFigures{}) && incident != "" && p.Tag == incident {
-				// The engine plans the sale again only once it has retired the
-				// attempt before, whatever this reading made of that.
-				if before := a.clientOrderID; sales[before] && before != p.ClientOrderID {
-					r.retired[before] = true
-					a.retireSale(before)
-				}
+				decidedAgain(p.ClientOrderID)
 				a.attempted, a.clientOrderID = true, p.ClientOrderID
 				sales[p.ClientOrderID] = true
 			}
@@ -290,8 +297,14 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 			if err != nil {
 				return saleAttempt{}, err
 			}
-			if incident != "" && p.Tag == incident && p.Attempted() {
-				a.attempted = true
+			if incident != "" && p.Tag == incident {
+				// A lapse restates an earlier withhold and decides nothing.
+				if p.Reason != event.SaleWithheldLapsed {
+					decidedAgain(p.ClientOrderID)
+				}
+				if p.Attempted() {
+					a.attempted = true
+				}
 			}
 		case entry.Kind == journal.KindInput && env.Type == event.OrderRetiredEventType:
 			var p event.OrderRetiredPayload
