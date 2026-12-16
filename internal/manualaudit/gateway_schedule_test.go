@@ -2,9 +2,11 @@ package manualaudit
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +18,8 @@ import (
 // provision.sh's settings files, which the reporter and the IBC render
 // default the joint Gateway to; the IBKR schedule is the shipped example the
 // adapters, the reporter and the healer read; the reporter's window lead and
-// tails are its own constants.
+// tails are its own constants, and the "by default" window spans the manual
+// gives are the joint Gateway's.
 
 func readRepoFile(t *testing.T, rel string) string {
 	t.Helper()
@@ -40,15 +43,16 @@ func provisionedSetting(t *testing.T, marker, key string) string {
 	if !ok {
 		t.Fatalf("deploy/provision.sh: the settings after %q do not end in CONF", marker)
 	}
-	m := regexp.MustCompile(`(?m)^` + key + `=(.+)$`).FindStringSubmatch(body)
-	if m == nil {
-		t.Fatalf("deploy/provision.sh: no %s after %q", key, marker)
+	found := regexp.MustCompile(`(?m)^`+key+`=(.+)$`).FindAllStringSubmatch(body, -1)
+	if len(found) != 1 {
+		t.Fatalf("deploy/provision.sh: %d lines set %s after %q; want exactly one", len(found), key, marker)
 	}
-	return strings.TrimSpace(m[1])
+	return strings.TrimSpace(found[0][1])
 }
 
 // requireEveryMatch fails unless the pattern, which has one capture group,
-// matches somewhere in the section and every match captures want exactly.
+// matches somewhere in the section and every match captures want exactly. The
+// pattern is case-sensitive, unlike requireIn and requireEvery.
 func requireEveryMatch(t *testing.T, section, sectionName, pattern, want, what string) {
 	t.Helper()
 	matches := regexp.MustCompile(pattern).FindAllStringSubmatch(section, -1)
@@ -183,8 +187,12 @@ func TestServerManualStatesTheShippedIBKRSchedule(t *testing.T) {
 	if daily.Days[0] != "daily" || sat.Days[0] != "Sat" || sun.Days[0] != "Sun" {
 		t.Fatalf("the shipped IBKR schedule is not daily, Saturday, Sunday in that order")
 	}
-	// The daily window's end meets Saturday's start, so Friday's window, the
-	// whole of Saturday and Sunday's window are one weekend window.
+	// The daily window crosses midnight, so its end meets Saturday's start and
+	// Friday's window, the whole of Saturday and Sunday's window are one weekend
+	// window.
+	if !(minutesOf(t, daily.Start) > minutesOf(t, daily.End) && minutesOf(t, daily.End) > 0) {
+		t.Fatalf("the shipped daily IBKR window %s–%s does not cross midnight; the manual's weekend window needs it to", daily.Start, daily.End)
+	}
 	if sat.Start != "00:00" || sat.End != "24:00" || sun.Start != "00:00" {
 		t.Fatalf("the shipped IBKR schedule no longer makes one weekend window from Friday's daily start; the manual says it does")
 	}
@@ -195,15 +203,89 @@ func TestServerManualStatesTheShippedIBKRSchedule(t *testing.T) {
 	logout := manualSection(t, "server.md", out)
 	requireIn(t, logout, out, regexp.QuoteMeta("The shipped example gives "+schedule+", merged into one weekend window "+weekend), "the shipped IBKR schedule")
 
-	// The daily window is the nightly reset the start program, the reporter and
-	// the healer all apply (cmd/gateway-start, cmd/reporter/gatewayjournal.go);
-	// the manual states it as the reset window wherever it explains them.
+	// The daily window is the nightly reset the manual calls the reset window.
+	// The start program and the reporter apply it from literals of their own,
+	// not from the schedule file, so each is checked against the shipped daily
+	// window; only the healer's "adapter schedule" sentence follows the file.
 	reset := daily.Start + "–" + daily.End
+	requireResetLiteralsAgree(t, daily.Start, daily.End)
 	const ira = "The Traditional IRA's Gateway"
 	requireEveryMatch(t, manualSection(t, "server.md", ira), ira, `reset window, \*\*([0-9:–]+) ET\*\*`, reset, "the joint Gateway's IBKR reset window")
 	requireEveryMatch(t, logout, out, `Between \*\*([0-9:]+ and [0-9:]+) America/New_York\*\*`, daily.Start+" and "+daily.End, "the nightly session reset hours")
 	requireEveryMatch(t, logout, out, `refusal lies in a ([0-9:–]+) ET night`, reset, "the night a persisted reset wait must lie in")
+	requireEveryMatch(t, logout, out, `from ([0-9:]+ to that night’s first [0-9:]+) ET`, daily.Start+" to that night’s first "+daily.End, "the night a reset-wait notice is quiet")
+	requireEveryMatch(t, logout, out, `capped at ([0-9:]+) ET`, daily.End, "the cutoff of the reset wait")
 	requireEveryMatch(t, logout, out, `Inside the adapter schedule, ([0-9:–]+) ET,`, reset, "the adapter schedule the healer waits out")
 	const wrong = "What can go wrong, and what happens then"
 	requireEveryMatch(t, manualSection(t, "server.md", wrong), wrong, `Outside the nightly reset window \(([0-9:]+ to [0-9:]+) ET\)`, daily.Start+" to "+daily.End, "the nightly reset window of a wrong password")
+	requireEveryMatch(t, manualSection(t, "server.md", wrong), wrong, `During the nightly reset window \(([0-9:]+ to [0-9:]+) ET\)`, daily.Start+" to "+daily.End, "the nightly reset window of a refused login")
+	requireEveryMatch(t, manualSection(t, "server.md", wrong), wrong, `capped at ([0-9:]+) ET`, daily.End, "the cutoff of the reset wait")
+	requireEveryMatch(t, manualSection(t, "server.md", wrong), wrong, `between ([0-9:]+ and the first [0-9:]+) ET`, daily.Start+" and the first "+daily.End, "the night a reset-wait notice is quiet")
+}
+
+func minutesOf(t *testing.T, clock string) int {
+	t.Helper()
+	h, m, ok := strings.Cut(clock, ":")
+	hh, err1 := strconv.Atoi(h)
+	mm, err2 := strconv.Atoi(m)
+	if !ok || err1 != nil || err2 != nil {
+		t.Fatalf("%q is not HH:MM", clock)
+	}
+	return hh*60 + mm
+}
+
+func clockOf(mins int) string { return fmt.Sprintf("%02d:%02d", mins/60, mins%60) }
+
+// requireResetLiteralsAgree reads the New York reset hours out of the three
+// places that apply them as literals and fails unless each is the shipped
+// daily window (server.md, "The Gateway is logged out"), or when an
+// expression's shape is gone, so a changed literal is reconciled with the
+// schedule and the manual together.
+func requireResetLiteralsAgree(t *testing.T, start, end string) {
+	t.Helper()
+	// The start program and the reporter's night bound read "minute >= 60 &&
+	// minute < 23*60+40": the end is the first number, the start the rest.
+	inNight := regexp.MustCompile(`(?:minute|mins) >= (\d+) && (?:minute|mins) < (\d+)\*60\+(\d+)`)
+	for _, file := range []string{"cmd/gateway-start/main.go", "cmd/reporter/gatewayjournal.go"} {
+		m := inNight.FindStringSubmatch(readRepoFile(t, file))
+		if m == nil {
+			t.Fatalf("%s no longer has the reset night's literal bounds; reconcile the manual's reset window with it and update this test", file)
+		}
+		endMin, _ := strconv.Atoi(m[1])
+		h, _ := strconv.Atoi(m[2])
+		min, _ := strconv.Atoi(m[3])
+		if got := clockOf(endMin); got != end {
+			t.Errorf("%s ends the reset night at %s; the shipped schedule and the manual say %s, so reconcile them", file, got, end)
+		}
+		if got := clockOf(h*60 + min); got != start {
+			t.Errorf("%s starts the reset night at %s; the shipped schedule and the manual say %s, so reconcile them", file, got, start)
+		}
+	}
+	journal := readRepoFile(t, "cmd/reporter/gatewayjournal.go")
+	if !regexp.MustCompile(`mins >= (\d+)\*60\+(\d+) \{\s*day\+\+`).MatchString(journal) {
+		t.Fatalf("cmd/reporter/gatewayjournal.go no longer moves a night's end to the next day from its start literal; reconcile the manual's reset window with it and update this test")
+	}
+	if m := regexp.MustCompile(`mins >= (\d+)\*60\+(\d+) \{\s*day\+\+`).FindStringSubmatch(journal); m != nil {
+		h, _ := strconv.Atoi(m[1])
+		min, _ := strconv.Atoi(m[2])
+		if got := clockOf(h*60 + min); got != start {
+			t.Errorf("cmd/reporter/gatewayjournal.go moves the night to the next day from %s; the shipped schedule says %s, so reconcile them", got, start)
+		}
+	}
+	// The cutoff, in the start program, is an hour past midnight.
+	cut := readRepoFile(t, "cmd/gateway-start/reset.go")
+	m := regexp.MustCompile(`midnight\.Add\((\d*) ?\*? ?time\.(Hour|Minute)\)`).FindStringSubmatch(cut)
+	if m == nil {
+		t.Fatalf("cmd/gateway-start/reset.go no longer sets the cutoff as midnight plus a duration; reconcile the manual's reset window with it and update this test")
+	}
+	n := 1
+	if m[1] != "" {
+		n, _ = strconv.Atoi(m[1])
+	}
+	if m[2] == "Hour" {
+		n *= 60
+	}
+	if got := clockOf(n); got != end {
+		t.Errorf("cmd/gateway-start/reset.go cuts the reset night off at %s; the shipped schedule and the manual say %s, so reconcile them", got, end)
+	}
 }
