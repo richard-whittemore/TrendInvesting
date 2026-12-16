@@ -96,8 +96,9 @@ package strategy
 // and every Campaign after the first could be declined for cash the account
 // in fact held. No decision this package makes from a given input changes:
 // this reducer, fed a 1.7.0 journal's inputs, produces its decisions
-// byte for byte, as with 1.4.0 under 1.5.0. cmd/backtest's -replay
-// nonetheless refuses that journal, because it compares on the rules
+// byte for byte, as with 1.4.0 under 1.5.0. The retired backtest command's
+// replay (kept at the turtle-final tag, ADR 0029) nonetheless refuses that
+// journal, because it compares on the rules
 // version alone (ADR 0016). But the snapshots are part of what a
 // backtest feeds this package: every journal gains one per Session, the
 // opening one moves to after the first Session, and a run whose Campaign

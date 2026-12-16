@@ -9,9 +9,8 @@ import (
 // This file is the arithmetic seam of the equity-native Golden Scenario: the
 // Baseline's sizing and ladder rules worked at a contract multiplier of ONE
 // (CONTEXT.md: "Unit"; ADR 0003; ADR 0008). Its event-seam counterpart, the
-// same numbers driven through the real reducer and the real fill simulator,
-// is internal/fills/equity_golden_test.go, and every constant below is
-// repeated there so the two seams cannot drift apart silently.
+// same numbers driven through the real reducer and the retired fill
+// simulator, is kept at the turtle-final tag (ADR 0029).
 //
 // Faith's own worked examples are futures: Heating Oil carries a 42,000
 // multiplier (The Turtle Rules p.15), so they prove the arithmetic without
