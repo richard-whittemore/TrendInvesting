@@ -1947,7 +1947,9 @@ recorded day), and one row each for:
 
 Under the table, one sentence says what the net cost since the start is as a
 share of your **average net liquidation** (the mean of the account's recorded
-net liquidations from its first day to the summary's day), and a second says
+net liquidations from its first day to the summary's day, one a day; a day
+whose reading after the close could not stand for the close is left out, not
+filled with another day's figure), and a second says
 exactly what is counted and what may be missing. The reporter's daily summary
 carries one line, "Costs this month: commissions X, fees Y, interest Z", where
 Z is the interest paid less the interest received. The dashboard's
@@ -2184,16 +2186,43 @@ account or does not follow the last accepted snapshot replaces none of them.
   same list.
 - When the reporter set a channel aside, the summary it sends on the others
   ends with "Channels not delivering:" and each such channel and why.
-- With the IBKR adapter, the summary shows the cash checks of the latest
-  reading after the close (ADR 0019, amended 2026-10-18): "Cash drift since
+- With the IBKR adapter, the summary shows the cash checks of **that
+  session's own** reading after the close, though it is usually taken the
+  next morning (ADR 0019, amended 2026-10-18): "Cash drift since
   the previous close", the day's difference the adapter accepted (at most 1%
   of net liquidation), and "unexplained cash since the cash was last
   explained", that difference added up since a reconciliation the engine
   explained, or since the latest starting book you approved (for Boost
   always that starting book, since its book carries no cash; approving a
   fresh run with a new starting book starts the figure again from it). A figure that keeps growing is a posting no trade
-  explains: check the account in IBKR. When the latest reading was stamped
-  at its read time it says "Cash drift: not checked".
+  explains: check the account in IBKR.
+- When that reading could not stand for the close, the summary says "Cash
+  drift: not checked" and the reason, from the first failure on. The net
+  liquidation, cash and holdings it shows are then that failed reading's, at
+  the read time stated beside the net liquidation; they enter no return and
+  no average net liquidation, of that day or a later one.
+- When no reading in the log counts for that session, the summary says "Cash
+  drift: not checked (the log holds no reading that counts for this session
+  yet ...)", and never repeats an earlier session's check. Go by the time
+  stated with the net liquidation for how old its account figures are. The
+  cases: the session was caught up on in one batch with a later one, and the
+  batch is read once, for its last session ([market data](market-data.md));
+  the adapter sent only its reconciliation, since it could not check the
+  reading against any book; the engine refused the reading, as no later than
+  the last one; or the record does not read ("Inputs not read" then counts
+  it, when it is dated by that day).
+- If a batch ever held no mark, the log would not show which of its sessions
+  a failed reading was taken for. The summary then says so, "the log does not
+  show which session it was taken for", with the reason, and does not guess.
+  The adapter marks every instrument with a bar, held or not, so an account
+  holding nothing is not such a case.
+- `/api/summary.json` gives the same check (`CashChecked`, `CashUnchecked`,
+  `CashUncheckedReason`, `CashNotRead`, `CashDrift`, `UnexplainedCash`) for
+  the latest closed session, named in `CashSession`.
+- A reading is tied to its session by the log's order, not by its date, so one
+  taken after a weekend or a holiday, or the same evening, is still the
+  closed session's. A snapshot taken while the market is open is no
+  session's check.
 
 ## Which chapter explains each alert
 
@@ -2559,7 +2588,8 @@ nor that nothing was analysed ("Its log", above).
   `TestANonPositiveWithheldSalePagesSellByHand`,
   `TestASaleRefusedAsBrokerHoldingPagesSellByHand`,
   `TestAChannelTheReporterCannotUseIsAnUrgentAlertOnTheOthers` and
-  `TestTheSummaryListsTheDaysSkippedTrades`; for an order never sent,
+  `TestTheSummaryListsTheDaysSkippedTrades`; for a session's own reading,
+  `TestASessionsSummaryShowsItsOwnReading`; for an order never sent,
   `TestTheSummarySaysARetiredOrderWasNeverSent`,
   `TestARetirementOnALaterDayIsListedOnTheDayItIsRecorded`,
   `TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent` and

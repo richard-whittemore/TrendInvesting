@@ -111,3 +111,42 @@ func TestAFailedReadingPagesTheIRAOnceAcrossFiringsAndRuns(t *testing.T) {
 		}
 	}
 }
+
+// TestTheSummarySentAfterAFailedReadingSaysSoOnce: the reporter's summary for
+// the latest closed session states that session's own failed reading, taken
+// the next morning, with its reason; it is sent once, and the next session's
+// good reading brings that session's summary and no second one of the day
+// before (docs/manual/alerts-and-dashboard.md, "What the summary shows, and
+// its limits").
+func TestTheSummarySentAfterAFailedReadingSaysSoOnce(t *testing.T) {
+	const why = "IBKR's executions could not be read in full"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ira.journal")
+	add := iraReadings(t, path)
+	fakeEnv, fakeClient := acceptingNtfy(t)
+	for n, reason := range []string{"", why, ""} {
+		end := t0.AddDate(0, 0, n)
+		add("broker:"+string(rune('0'+n)), end, reason)
+		args := []string{"-journal", path, "-account", "trad-ira", "-state", filepath.Join(dir, "s.json"), "-channel", "stdout,ntfy", "-summary"}
+		for firing := range 2 {
+			var out bytes.Buffer
+			if err := run(args, fakeEnv, func() time.Time { return end.Add(13 * time.Hour) }, &out, fakeClient); err != nil {
+				t.Fatal(err)
+			}
+			sent := strings.Count(out.String(), "daily summary, ")
+			if firing == 1 {
+				if sent != 0 {
+					t.Errorf("session %d's summary repeated:\n%s", n, out.String())
+				}
+				continue
+			}
+			if sent != 1 || !strings.Contains(out.String(), "daily summary, "+end.Format(time.DateOnly)) {
+				t.Fatalf("session %d: %d summaries:\n%s", n, sent, out.String())
+			}
+			failed := strings.Contains(out.String(), "Cash drift: not checked (the reading after this session's close could not stand for the close: "+why+")")
+			if good := strings.Contains(out.String(), "Cash drift since the previous close"); failed != (reason != "") || good != (reason == "") {
+				t.Errorf("session %d, reading %q: wrong cash line:\n%s", n, reason, out.String())
+			}
+		}
+	}
+}
