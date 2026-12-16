@@ -182,6 +182,25 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(SnapshotInvalid):
             read_snapshot(h.conn)
 
+    def test_a_position_row_naming_no_account_is_invalid_whatever_its_numbers(self):
+        # ADR 0019: nobody can tell whose the holding is, so the positions are never taken as read in full.
+        for account in ("", None, " ", 7):
+            for quantity in (Decimal("9"), Decimal("0"), None):
+                with self.subTest(account=account, quantity=quantity):
+                    h = connected()
+                    h.fake.summary = full_summary()
+                    h.fake.positions = [(account, contract(), quantity, 1.0)]
+                    with self.assertRaises(SnapshotInvalid) as caught:
+                        read_snapshot(h.conn)
+                    self.assertIn("names no account", str(caught.exception))
+                    self.assertIn("SPY", str(caught.exception))
+
+    def test_a_position_row_of_another_account_is_skipped_bad_numbers_included(self):
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.positions = [(OTHER_ACCOUNT, contract(), None, None)]
+        self.assertEqual(read_snapshot(h.conn).positions, ())
+
     def test_a_read_that_gives_up_unsubscribes_and_the_next_waits_for_the_late_end_first(self):
         # Rule: ADR 0025 point 5 (a late answer must not complete a later
         # read) and ADR 0019 (one cutoff): the late end of a download the

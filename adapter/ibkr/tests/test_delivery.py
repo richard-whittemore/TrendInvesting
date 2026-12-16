@@ -1121,6 +1121,22 @@ class DeliveryTests(unittest.TestCase):
         self.assertGreaterEqual(took, 50)
         self.assertIn("over {:.0f} seconds".format(took), str(caught.exception))
 
+    def test_a_position_naming_no_account_after_the_close_delivers_nothing_and_stops_for_a_person(self):
+        # ADR 0019: the positions are a component IBKR did not give, so the attempts are bounded and the stop says why.
+        for account in ("", None):
+            with self.subTest(account=account):
+                self.setUp()
+                write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+                loop = self.loop()
+                loop.start()
+                self.fake.positions = list(self.fake.positions) + [(account, contract(con_id=8314, symbol="IEF"),
+                                                                    Decimal("9"), 1.0)]
+                with self.assertRaises(SnapshotRefused) as caught:
+                    self.settle(loop)
+                self.assertIn("in 4 attempts", str(caught.exception))
+                self.assertIn("names no account", str(caught.exception))
+                self.assertEqual((self.types(), loop.outbox.load()), ([], []))
+
     # -- the broker's reports and the stream --------------------------------
     def place_the_days_order(self):
         """FRIDAY's close releases the paper order; IBKR accepts it."""
