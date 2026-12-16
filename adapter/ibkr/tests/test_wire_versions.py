@@ -1,8 +1,9 @@
 """The adapter's event types and versions are the engine's (ADR 0015).
 
-Each name in adapter/marketdata/kinds.py, and each other wire constant the
-adapter holds, is compared with the Go constant that defines it, read from
-the Go source. A Go <Type>SchemaVersion is the version of an ordinary
+Each name in adapter/marketdata/kinds.py, and each other wire constant this
+module lists, is compared with the Go constant that defines it, read from
+the Go source. The versions account.py, cli.py and loop.py hold themselves,
+and event types written in place, are not compared. A Go <Type>SchemaVersion is the version of an ordinary
 whole-share payload, not the newest one, so every pair names the exact Go
 constant it means.
 """

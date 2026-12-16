@@ -172,7 +172,6 @@ def _regular_close(session):
     A day outside that calendar's years is refused for a person (fail
     closed), never guessed.
     """
-    # Loaded here, not at import: relay imports this module.
     calendar = marketdata_module("nyse_calendar")
     try:
         trading = calendar.is_trading_day(session)
