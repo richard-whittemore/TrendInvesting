@@ -186,7 +186,10 @@ Before pushing, run the tests for what you changed and `make lint`. CI runs the
 full suite on every push to a pull request, and it gates the merge (`AGENTS.md`,
 rule 2). A new push cancels the unfinished jobs of the head it replaced, whose
 `go` check then fails; the merge reads only the current head's result. No other
-event cancels a job, and a run on `main` is never cancelled. To run the same checks locally:
+event cancels a job, and a run on `main` is never cancelled. Don't re-run a
+replaced head's run by hand while the current head's is going: it would cancel
+the current head's jobs, whose `go` would then fail until they are run again.
+To run the same checks locally:
 
 ```sh
 make check
