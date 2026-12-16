@@ -75,7 +75,7 @@ subject to the paper gate, and live sending remains disabled.
 | Market-data delivery (`delivery.py`) | Picks up each file the data job writes for the run (`--streams`), oldest first, and hands it to the engine through the outbox behind one fresh account reading: the account snapshot, the broker snapshot, a run's first reconciliation, then the file's lines with SPY's mark (the bar's official close) just before the last session's close; each input once, with the engine's own input numbers; refuses a file not as the data job writes it, not this run's, or older than one delivered ([market data](market-data.md), "What happens to the file"). An IRA's data job makes the same checks of a new file, with the same code, before it lists it, so the adapter should not meet a listed file it refuses ([market data](market-data.md), "A file the adapter would refuse"). **No decision after a close needs IBKR market-data permissions**: nothing in it is sized from IBKR's last price; the price band compares with it when it is set. The urgent sale during the session does need that price ("The extra full snapshot for an urgent sale", below). Every file carries a reconciliation of the same reading, ahead of its snapshots once the engine holds a book; in a run's first file it goes behind them when the reading matched the previous close or your starting book; when it did not it goes alone, the snapshots withheld, so the engine, holding no book, halts rather than take the difference as the book | Built, against a stand-in for IB Gateway and the engine, and rehearsed with the real engine |
 | Engine link (`engine_client.py`) | The adapter's side of the engine's socket: one input at a time, and a reply is used only if it is the answer to that input from the run now running. An input above the 1 MiB frame limit is never sent: the adapter stops at once | Built, against a stand-in engine |
 | `ibapi` pin (`ibapi_pin.py`) | Refuses to start unless the `ibapi` installed (`provision.sh twsapi`) is the version pinned with the adapter's code | Built |
-| Start command (`cli.py`) | `python3 -m adapter.ibkr run ...`, what `ti-adapter-boost.service` runs, and for an IRA `ti-adapter@<instance>.service` (`--client-id` refuses a configuration naming another client ID than the instance's settings); reads the account number from the adapter's own account file and never logs it ([paper trading](paper-trading.md), "Starting the adapter") | Built; not yet run on the server |
+| Start command (`cli.py`) | `python3 -m adapter.ibkr run ...`, what `ti-adapter-boost.service` runs, and for an IRA `ti-adapter@<instance>.service` (`--client-id` refuses a configuration naming another client ID than the instance's settings); reads the account number from the adapter's own account file and never logs it ([paper trading](paper-trading.md), "Starting the adapter") | Built; runs on the server for Boost and the Traditional IRA |
 
 ### "Reconciled": what the adapter means by it
 
@@ -746,7 +746,9 @@ again for this alarm`. If you see one of the last two while the alarm is still
 urgent, the sale has not gone: follow the
 [margin warning runbook](../runbooks/margin-warning.md), "An urgent alarm".
 
-Nothing changes on the server until this adapter is installed there. Roll it
+This adapter is on the server since 2026-12-16, but the extra snapshot is not
+taken there until an engine on rules 1.40.0 or later is installed; until then
+the alarm sees only the full account reading, normally after the close. Roll it
 back like any adapter; the small file can stay, since an older adapter ignores
 it.
 
