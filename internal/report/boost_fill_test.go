@@ -1,11 +1,15 @@
 package report_test
 
 import (
+	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -14,11 +18,10 @@ import (
 // a fill the order's release describes whatever the lifecycle reports said
 // before it, so the reporter counts a Boost order whose only report is such
 // a fill as acknowledged and does not page it as unacknowledged. A fill the
-// gate refuses acknowledges nothing, and on an order already acknowledged,
-// where no unacknowledged page would follow, it is a venue report the engine
-// did not read, as in a momentum run (ADR 0022; ADR 0019, "Alerting"). A
-// fill that cannot be read at all is such a report whatever order it names,
-// as in a momentum run.
+// gate refuses acknowledges nothing and is a venue report the engine did not
+// read, whether or not its order is acknowledged yet, as in a momentum run
+// (ADR 0022; ADR 0019, "Alerting"). A fill that cannot be read at all is
+// such a report whatever order it names, as in a momentum run.
 func TestABoostFillAcknowledgesAnOrderByTheGatesRule(t *testing.T) {
 	order := releasedOrder("tw-1", event.TradingModePaper)
 	at := day(0).Add(time.Minute)
@@ -55,13 +58,13 @@ func TestABoostFillAcknowledgesAnOrderByTheGatesRule(t *testing.T) {
 		}, true, "fill", 0},
 		"a fill past the order's quantity": {func(r *logRun) {
 			r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "fill:big", at, fill("f1", 10, nil))
-		}, false, "", 0},
+		}, false, "", 1},
 		"a fill of the wrong side": {func(r *logRun) {
 			r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "fill:side", at, fill("f1", 4, func(p *event.TargetWeightFillPayload) { p.Side = event.OrderSideSell }))
-		}, false, "", 0},
+		}, false, "", 1},
 		"a fill for another account": {func(r *logRun) {
 			r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "fill:account", at, fill("f1", 4, func(p *event.TargetWeightFillPayload) { p.AccountID = "ira" }))
-		}, false, "", 0},
+		}, false, "", 1},
 		"a fill that does not validate": {func(r *logRun) {
 			r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "fill:zero", at, fill("f1", 0, nil))
 		}, false, "", 1},
@@ -93,7 +96,7 @@ func TestABoostFillAcknowledgesAnOrderByTheGatesRule(t *testing.T) {
 				t.Fatal(err)
 			}
 			if len(unread) != c.unread {
-				t.Errorf("unread %+v, want %d: a fill that cannot be read, or one the gate refuses on an order already acknowledged, is a report the engine did not read", unread, c.unread)
+				t.Errorf("unread %+v, want %d: a fill that cannot be read, or one the gate refuses, is a report the engine did not read", unread, c.unread)
 			}
 			got := stateOf(t, orders, "tw-1")
 			if (got.State == report.LifecycleAcknowledged) != c.acknowledged || got.Acknowledgement != c.by {
@@ -131,5 +134,125 @@ func TestAnUnreadableBoostFillPagesByItsInputID(t *testing.T) {
 	alerts := report.UnreadReportAlerts("joint", unread)
 	if len(alerts) != 1 || alerts[0].Key != "venue-report-unread:fill:future@joint" || alerts[0].Severity != report.Urgent {
 		t.Fatalf("an unreadable Boost fill raised %+v, want one urgent page keyed by its input ID", alerts)
+	}
+}
+
+// TestEveryFillTheBoostEngineRefusesPagesOnce: each execution the Boost
+// engine refuses raises one urgent page naming its order and the reason,
+// whatever becomes of the order before or after it, and a fill the engine
+// accepts raises none. A log read again, as after a restart, raises the same
+// incident (docs/manual/order-lifecycle.md; ADR 0019, "Alerting").
+func TestEveryFillTheBoostEngineRefusesPagesOnce(t *testing.T) {
+	// The engine's own client order ID, which a clearance is checked against.
+	id := orderplan.ClientOrderID("targets", "SPY", event.OrderSideBuy)
+	at := day(0).Add(time.Minute)
+	fill := func(r *logRun, input, fillID string, quantity int64) {
+		r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, input, at,
+			event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: id, FillID: fillID, InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: quantity, Price: 100, FilledAt: at})
+	}
+	paper, dry := releasedOrder(id, event.TradingModePaper), releasedOrder(id, event.TradingModeDryRun)
+	acknowledge := func(r *logRun) { r.acknowledge(paper, at) }
+	retire := func(r *logRun) {
+		r.add(journal.KindInput, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired", at,
+			event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: id, InstrumentID: "SPY", Side: paper.Side, Quantity: paper.Quantity, LimitPrice: paper.LimitPrice,
+				Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at})
+	}
+	clearOrder := func(r *logRun) {
+		r.add(journal.KindInput, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, "cleared", at,
+			event.RebalanceClearedPayload{AccountID: "joint", DecisionID: paper.Tag, ClientOrderIDs: []string{id}, AsOf: at, Operator: "owner", Detail: "never sent"})
+	}
+	const past = "past its 9 shares"
+	type page struct{ input, reason string }
+	for name, c := range map[string]struct {
+		order event.OrderReleasedPayload
+		add   func(*logRun)
+		state report.OrderState
+		pages []page
+	}{
+		"refused before the acknowledgement": {paper, func(r *logRun) {
+			fill(r, "big", "f1", 10)
+			acknowledge(r)
+		}, report.LifecycleAcknowledged, []page{{"big", past}}},
+		"refused before a valid fill acknowledges the order": {paper, func(r *logRun) {
+			fill(r, "big", "f1", 10)
+			fill(r, "whole", "f2", 9)
+		}, report.LifecycleAcknowledged, []page{{"big", past}}},
+		"refused before the retirement": {paper, func(r *logRun) {
+			fill(r, "big", "f1", 10)
+			retire(r)
+		}, report.LifecycleRetired, []page{{"big", past}}},
+		"refused after the acknowledgement": {paper, func(r *logRun) {
+			acknowledge(r)
+			fill(r, "big", "f1", 10)
+		}, report.LifecycleAcknowledged, []page{{"big", past}}},
+		"refused after the retirement": {paper, func(r *logRun) {
+			retire(r)
+			fill(r, "big", "f1", 10)
+		}, report.LifecycleRetired, []page{{"big", "retired as never sent"}}},
+		"refused on an order never acknowledged": {paper, func(r *logRun) {
+			fill(r, "big", "f1", 10)
+		}, report.LifecycleReleased, []page{{"big", past}}},
+		"refused on an order the owner cleared as never sent": {paper, func(r *logRun) {
+			clearOrder(r)
+			fill(r, "whole", "f1", 9)
+		}, report.LifecycleReleased, []page{{"whole", "cleared as never sent"}}},
+		"refused on an order a dry-run never sent": {dry, func(r *logRun) {
+			fill(r, "whole", "f1", 9)
+		}, report.LifecycleReleased, []page{{"whole", "dry-run"}}},
+		"one refused execution delivered twice": {paper, func(r *logRun) {
+			fill(r, "big", "f1", 10)
+			fill(r, "big:again", "f1", 10)
+		}, report.LifecycleReleased, []page{{"big", past}}},
+		"one refused execution delivered again after the retirement": {paper, func(r *logRun) {
+			fill(r, "big", "f1", 10)
+			retire(r)
+			fill(r, "big:again", "f1", 10)
+		}, report.LifecycleRetired, []page{{"big", past}}},
+		"two refused executions": {paper, func(r *logRun) {
+			fill(r, "big", "f1", 10)
+			fill(r, "bigger", "f2", 11)
+		}, report.LifecycleReleased, []page{{"big", past}, {"bigger", past}}},
+		"two refused executions under one fill id": {paper, func(r *logRun) {
+			fill(r, "big", "f1", 10)
+			fill(r, "bigger", "f1", 11)
+		}, report.LifecycleReleased, []page{{"big", past}, {"bigger", past}}},
+		"accepted in two parts, one delivered twice": {paper, func(r *logRun) {
+			fill(r, "part", "f1", 4)
+			fill(r, "part:again", "f1", 4)
+			fill(r, "rest", "f2", 5)
+		}, report.LifecycleAcknowledged, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &logRun{t: t}
+			boostDecisionOf(r, c.order.Tag)
+			r.session(0)
+			r.release(0, c.order)
+			c.add(r)
+			read := func() []report.Alert {
+				t.Helper()
+				orders, unread, err := report.OrderLifecycles(r.out, event.TargetWeightStrategyBoost)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if o := stateOf(t, orders, id); o.State != c.state {
+					t.Errorf("state %s, want %s", o.State, c.state)
+				}
+				return report.UnreadReportAlerts("joint", unread)
+			}
+			pages := read()
+			if len(pages) != len(c.pages) {
+				t.Fatalf("pages %+v, want %d", pages, len(c.pages))
+			}
+			for i, want := range c.pages {
+				got := pages[i]
+				if got.Key != "venue-report-unread:"+want.input+"@joint" || got.Severity != report.Urgent || !strings.Contains(got.Body, strconv.Quote(id)) || !strings.Contains(got.Body, want.reason) {
+					t.Errorf("page %+v, want one urgent page for input %s naming order %s and %q", got, want.input, id, want.reason)
+				}
+			}
+			r.session(1)
+			if again := read(); !reflect.DeepEqual(again, pages) {
+				t.Errorf("read again: %+v, want the same incidents %+v", again, pages)
+			}
+		})
 	}
 }
