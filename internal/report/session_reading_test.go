@@ -338,10 +338,13 @@ func TestTheLatestCashCheckIsTheLatestClosedSessions(t *testing.T) {
 	})
 }
 
-// TestACloseThisBuildDoesNotReadTakesNoReading: such a record closes no day
-// (ClosedSessionDate), so the failed reading before it stays untied until a
-// close that reads, whose it then is.
-func TestACloseThisBuildDoesNotReadTakesNoReading(t *testing.T) {
+// TestAFailedReadingOfACloseThisBuildDoesNotReadIsNoLaterSessions: the mark
+// before a close this build does not read ties the failed reading to that
+// close, which closes no day (ClosedSessionDate). No session's summary takes
+// the reading for its own check: the close's own day and a later session with
+// no reading each say that none counts for them yet, and neither looks
+// checked (manual, "Reading the figures").
+func TestAFailedReadingOfACloseThisBuildDoesNotReadIsNoLaterSessions(t *testing.T) {
 	bothAccounts(t, func(t *testing.T, s *stream) {
 		s.session(0, "")
 		s.reading("broker:1", openOrder, day(1))
@@ -349,8 +352,53 @@ func TestACloseThisBuildDoesNotReadTakesNoReading(t *testing.T) {
 		s.add(event.SessionClosedEventType, 9, "session:future", day(1), event.SessionClosedPayload{PeriodEnd: day(1), InstrumentIDs: []string{"SPY"}})
 		_, text := summaryOn(t, s, day(1))
 		wantText(t, text, []string{driftNotYet}, openOrder, driftShown)
+
+		s.mark(day(2))
+		s.closed(day(2), "")
+		for _, n := range []int{1, 2} {
+			got, text := summaryOn(t, s, day(n))
+			wantText(t, text, []string{driftNotYet}, openOrder, driftShown)
+			if !got.CashNotRead || got.CashChecked || got.CashUnchecked {
+				t.Errorf("day %d: %+v", n, got)
+			}
+		}
+		got, _ := summaryOn(t, s, day(3))
+		got.LatestCashCheck(s.out)
+		if got.CashSession != day(2).Format(time.DateOnly) || !got.CashNotRead || got.CashChecked || got.CashUnchecked || got.CashUncheckedReason != "" {
+			t.Errorf("the latest session's check: session %s, not read %v, checked %v, unchecked %v, reason %q; want %s with no reading",
+				got.CashSession, got.CashNotRead, got.CashChecked, got.CashUnchecked, got.CashUncheckedReason, day(2).Format(time.DateOnly))
+		}
+
+		s.session(3, "")
+		_, text = summaryOn(t, s, day(3))
+		wantText(t, text, []string{driftShown + " 3.25;"}, "not checked")
+	})
+}
+
+// TestAMarkTiesAnUnclearReadingToACloseThisBuildDoesNotRead: the mark that
+// comes later settles whose the reading is, also when the close after it does
+// not read, so the earlier session is no longer told it may be its own.
+func TestAMarkTiesAnUnclearReadingToACloseThisBuildDoesNotRead(t *testing.T) {
+	bothAccounts(t, func(t *testing.T, s *stream) {
+		unread := func(n int) {
+			s.add(event.SessionClosedEventType, 9, fmt.Sprintf("session:future:%d", n), day(n), event.SessionClosedPayload{PeriodEnd: day(n), InstrumentIDs: []string{"SPY"}})
+		}
+		s.session(0, "")
+		s.reading("broker:1", openOrder, day(1))
 		s.closed(day(1), "")
-		_, text = summaryOn(t, s, day(1))
-		wantText(t, text, []string{driftNotChecked + openOrder}, driftShown)
+		unread(2) // with no mark before it, it takes nothing
+		_, text := summaryOn(t, s, day(1))
+		wantText(t, text, []string{driftUnclear + openOrder}, driftShown)
+		_, text = summaryOn(t, s, day(2))
+		wantText(t, text, []string{driftNotYet}, openOrder, driftShown)
+
+		s.mark(day(3))
+		unread(3)
+		s.mark(day(4))
+		s.closed(day(4), "")
+		for _, n := range []int{1, 3, 4} {
+			_, text = summaryOn(t, s, day(n))
+			wantText(t, text, []string{driftNotYet}, openOrder, driftShown)
+		}
 	})
 }

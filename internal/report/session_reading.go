@@ -129,8 +129,11 @@ func (s *Summary) LatestCashCheck(envelopes []event.Envelope) {
 // bar for, held or not (delivery.py, last_session), so a batch without marks
 // is not one it writes today; were there one, a close in it could be its last
 // or an earlier session's, so the reading is returned as unclear for each. A
-// mark that comes later settles it: the reading is the next close's. A reading that stands for a close but is no later than the
-// last is refused by the engine, so it is no session's.
+// mark that comes later settles it: the reading is the next close's. When this
+// build does not read that close, which then closes no day (ClosedSessionDate),
+// the reading is still that close's, so no session's here, and never a later
+// one's. A reading that stands for a close but is no later than the last is
+// refused by the engine, so it is no session's.
 func readingOfSession(envelopes []event.Envelope, account, strategy, date string) (found, unclear *sessionReading, expected bool) {
 	var failed *sessionReading
 	var readings afterClose
@@ -165,10 +168,7 @@ func readingOfSession(envelopes []event.Envelope, account, strategy, date string
 		case event.MarkRecordedEventType, event.MarkUnavailableEventType:
 			marked = true
 		case event.SessionClosedEventType:
-			if !closesSession(e) {
-				continue
-			}
-			on := dateOf(e.EventTime) == date
+			on := closesSession(e) && dateOf(e.EventTime) == date
 			expected = expected || on
 			switch {
 			case failed == nil:
