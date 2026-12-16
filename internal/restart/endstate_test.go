@@ -707,3 +707,82 @@ func TestACashReadingAtAnUnknownVersionRefusesTheReading(t *testing.T) {
 		}
 	}
 }
+
+// TestTheReportersReadingOfARetirementIsTheApprovals: SaleRetirements applies
+// a retirement of the incident's sale exactly when ReadEndState, which the
+// approval is proposed from, takes the same log's sale as retired, and never
+// one it cannot show the engine applied: a venue named the order, or the log
+// holds no readable release of it (ADR 0019, amended 2026-10-17, reading 4;
+// fail closed, AGENTS.md).
+func TestTheReportersReadingOfARetirementIsTheApprovals(t *testing.T) {
+	const sale = "joint-sale-1"
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+	for name, tc := range map[string]struct {
+		between []journal.Entry // recorded between the plan and the retirement
+		account string          // the retirement's
+		shares  int64
+		applied bool
+	}{
+		"released and named by no venue":           {[]journal.Entry{saleReleased(t, sale)}, "joint", 5, true},
+		"never released":                           {nil, "joint", 5, false},
+		"reported by the venue":                    {[]journal.Entry{saleReleased(t, sale), saleReported(t, sale)}, "joint", 5, false},
+		"executed":                                 {[]journal.Entry{saleReleased(t, sale), fillOf(t, sale, "joint")}, "joint", 5, false},
+		"listed open at IBKR":                      {[]journal.Entry{saleReleased(t, sale), saleListed(t, sale)}, "joint", 5, false},
+		"executed for another account":             {[]journal.Entry{saleReleased(t, sale), fillOf(t, sale, "other")}, "joint", 5, true},
+		"retired for another account":              {[]journal.Entry{saleReleased(t, sale)}, "other", 5, false},
+		"retired in other shares than it released": {[]journal.Entry{saleReleased(t, sale)}, "joint", 4, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			retired := otherRetiredEntry(t, sale, tc.account, tc.shares)
+			log := append([]journal.Entry{halted, incidentSale(t, incidentID)}, tc.between...)
+			end, err := restart.ReadEndState(append(log, retired), "joint", "run-1.log")
+			if err != nil || (end.SaleRetiredAttempts == 1) != tc.applied || end.SaleAttempted == tc.applied {
+				t.Fatalf("ReadEndState = %+v, %v, want the sale retired: %v", end, err, tc.applied)
+			}
+
+			r := restart.NewSaleRetirements("joint")
+			for _, entry := range log {
+				r.Observe(entry.Envelope)
+			}
+			var p event.OrderRetiredPayload
+			if err := json.Unmarshal(retired.Envelope.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Retire(retired.Envelope.ID, p); got != tc.applied {
+				t.Errorf("Retire = %v, want %v as the approval reads it", got, tc.applied)
+			}
+			if r.Retire("retired:again", p) {
+				t.Error("a second retirement of the order was applied: the engine refuses one of an order retired already")
+			}
+		})
+	}
+}
+
+// TestARecordTheReporterCannotDecodeNamesNoOrder: a record that does not
+// decode changes nothing SaleRetirements holds, where the approval's own
+// reading refuses the log over it. A release it cannot read leaves the
+// order's retirement not applied (fail closed, AGENTS.md).
+func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
+	const sale = "joint-sale-1"
+	var p event.OrderRetiredPayload
+	if err := json.Unmarshal(retiredEntry(t, sale).Envelope.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	broken := func(e journal.Entry) event.Envelope {
+		e.Envelope.Payload = json.RawMessage(`[]`)
+		return e.Envelope
+	}
+
+	r := restart.NewSaleRetirements("joint")
+	r.Observe(broken(saleReleased(t, sale)))
+	if r.Retire("retired:1", p) {
+		t.Error("a retirement of an order whose release does not decode was applied")
+	}
+	r.Observe(saleReleased(t, sale).Envelope)
+	r.Observe(broken(saleReported(t, sale)))
+	r.Observe(broken(fillOf(t, sale, "joint")))
+	r.Observe(broken(saleListed(t, sale)))
+	if !r.Retire("retired:2", p) {
+		t.Error("a retirement of a released order no readable record names was not applied")
+	}
+}
