@@ -1279,7 +1279,8 @@ class Relay:
     name only, leaves the check out; None or no value is a TypeError. Each relay takes its own exclusive lock on the pending file at
     construction and holds it until close (PendingInUse if another relay or
     resolve has it, in this process or another); once closed it raises
-    PendingInUse rather than edit the record or send. close_timeout (a finite
+    PendingInUse rather than connect to the engine, ask it, edit the record
+    or send (a sender's own HandoverUnconfirmed still reaches the caller). close_timeout (a finite
     number of seconds greater than zero and at most MAX_CLOSE_TIMEOUT (24
     hours); other values raise ValueError) bounds how long close waits for
     the step in flight; a close that times out raises
@@ -1347,9 +1348,7 @@ class Relay:
 
     def connect_engine(self):
         """Open the connection to the engine now, as the first exchange would; EngineUnavailable if none listens."""
-        self._require_held()
-        if self._engine is None:
-            self._engine = self._connect()
+        self._connected()
 
     def holds(self):
         """Whether this relay still holds the adapter's exclusive lock on the pending file (until close)."""
@@ -1513,8 +1512,12 @@ class Relay:
                 except HandoverUnconfirmed as err:
                     # The sender's own word that nothing reached the broker:
                     # recorded so the owner can settle the order truthfully on
-                    # a later day, when a resend is refused.
-                    if err.handed_over is False:
+                    # a later day, when a resend is refused. A send that
+                    # closed its own relay released the lock, so nothing is
+                    # recorded: the mark stays, and the sender's error, which
+                    # names the order to check, is what is raised either way
+                    # (docs/manual/redelivery.md).
+                    if err.handed_over is False and self.holds():
                         self._pending.record_not_handed_over(envelope.get("id"), cid, str(err))
                     raise
                 self._require_held()
@@ -1527,12 +1530,32 @@ class Relay:
             self._pending.clear()
         return reply
 
+    def _connected(self):
+        """The connection to the engine, opened if there is none; PendingInUse, with none left open, once closed.
+
+        Opened outside the step, so close never waits on the engine: one
+        opened while the relay was being closed is closed here, since close
+        could not see it and the engine takes one at a time (cmd/engine).
+        """
+        with self._step:
+            self._require_held()
+            if self._engine is not None:
+                return self._engine
+        engine = self._connect()
+        with self._step:
+            if self._held is None and hasattr(engine, "close"):
+                engine.close()
+            self._require_held()
+            self._engine = engine
+        return engine
+
     def _ask(self, envelope):
         for attempt in range(self._reconnects + 1):
-            if self._engine is None:
-                self._engine = self._connect()
+            # Outside the try: a closed relay's PendingInUse is no failure of
+            # the engine's, so it is never answered by a reconnect.
+            engine = self._connected()
             try:
-                return self._engine.decide(envelope)
+                return engine.decide(envelope)
             except EngineUnavailable:
                 self._engine = None
                 if attempt == self._reconnects:
