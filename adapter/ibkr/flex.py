@@ -838,7 +838,9 @@ def fetch_statement(token, query_id, get=_get, sleep=time.sleep, period=None, mo
 
 
 def _stamp(moment):
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    utc = moment.astimezone(timezone.utc)
+    # Not %Y: Linux before Python 3.13 leaves off a year's leading zeros.
+    return f"{utc.year:04d}" + utc.strftime("-%m-%dT%H:%M:%SZ")
 
 
 def _parse_stamp(text):

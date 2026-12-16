@@ -1360,6 +1360,15 @@ class ReadOnceTests(ReadOnceHarness):
                 self.costs_ledger.write_text(good[0] + "\n" + json.dumps(record) + "\n")
                 self.assert_costs_set_aside(fixture("statement.xml"), "line 2")
 
+    def test_a_year_before_1000_is_written_with_four_digits_on_every_platform(self):
+        # Linux's strftime before Python 3.13 writes %Y unpadded, a form the engine refuses (internal/event
+        # parseFlexStamp, which accepts both times here).
+        for moment, text in ((datetime(1, 1, 1, 0, 0, 1, tzinfo=timezone.utc), "0001-01-01T00:00:01Z"),
+                             (datetime(999, 6, 1, tzinfo=timezone.utc), "0999-06-01T00:00:00Z")):
+            with self.subTest(text):
+                self.assertEqual(flex._stamp(moment), text)
+                self.assertTrue(flex._stamp_as_written(text))
+
     def test_a_costs_line_at_the_first_second_of_the_year_1_is_never_appended_to(self):
         # Go's zero time, which the engine's decoder refuses (internal/event parseFlexStamp).
         self.read(FakeFlex())
