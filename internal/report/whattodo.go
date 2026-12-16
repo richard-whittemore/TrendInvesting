@@ -56,7 +56,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: order refused (%s)",
 		"Look the reason up in \"Which chapter explains each alert\" in the alerts chapter; that chapter's table says what to do.", nil, nil},
 	{"%s: no recorded mark for %s",
-		"Check the adapter is receiving prices (journalctl -u ti-adapter-boost); then the runbook.", nil, nil},
+		"Check the adapter is receiving prices (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA); then the runbook.", nil, nil},
 	{"%s: sale of %s withheld (%s)",
 		"Check the Gateway and the adapter; if snapshots stay old and you must sell by hand, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), or the sale decided from the next good snapshot can go out beside yours.", nil, &byHand{}},
 	{"%s: engine %s (%s)",

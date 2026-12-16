@@ -548,8 +548,8 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   if that fails, the sale waits for the next scheduled one, normally after the
   close. (An adapter without this piece always waits for the scheduled one: it
   is built, not yet installed on the server.) The page
-  still says *the automatic sale waits for a fresh account reading; sell by
-  hand if it matters now*, and it can reach you after the sale has gone: look
+  says the sale *was withheld to wait for a fresh account reading* and gives
+  both cases, since it can reach you after the sale has gone: look
   for "sale back to 98% sent" first. If you do sell by hand, stop the adapter, then the engine,
   first ("Selling by hand safely").
 - **If the latest full snapshot could not be read**, or the run has none yet,
@@ -683,6 +683,10 @@ account (for the Traditional IRA, see the end of this section):
    - **You are clearing the incident** (`-clear-incident`): leave the flag
      out; the tool refuses the two together.
 
+   Each page that gives these steps says which case it is, from the log as it
+   stood then. If the tool refuses the flag, the log has recorded an attempt
+   since: leave it out.
+
    If your sale was not the incident's (an instrument outside a Degraded
    incident's scope, or an engagement's or an alarm's sale), leave the flag
    out: stating it would spend the incident's one sale back to 98% and it
@@ -778,7 +782,7 @@ account's name; an IRA's alerts carry its own.
 | `order-count`. Alerts: `joint: order refused (order-count)` and `joint: engine degraded (risk-limit-breached)` | More orders that are not risk-reducing were planned at one decision than the limit allows. The buys are refused and the instrument is added to the Degraded scope; risk-reducing sells are never counted | Check the plan in `journal-query orders`; then the [halted-account runbook](../runbooks/halted-account.md) |
 | `order-size`. Alerts: `joint: order refused (order-size)` and the Degraded alert | The order was a larger share of net liquidation than the limit. Refused, not cut down; the instrument is frozen (Degraded) | Check the order and the account's value at IBKR; then the runbook |
 | `price-band`. Alerts: `joint: order refused (price-band)` and the Degraded alert | The order's price was further from the latest mark than the band allows (5% for Boost). Refused; the instrument is frozen | Check the price data (a bad bar or a bad mark); then the runbook |
-| `missing-mark`. Alerts: `joint: order refused (missing-mark)`, `<account>: no recorded mark for <instrument>` and the Degraded alert | No mark was recorded for the instrument at or after the session's close, so the price band could not be checked. Refused; the instrument is frozen. A risk-reducing sell needs no mark and is never refused for this. **An IRA's buy is different**: only that stock is withheld for the month, its money stays in cash, the account is not Degraded, and the one alert is `<account>: <instrument> withheld this month (missing mark: ...)` (ADR 0026, amended 2026-10-29; [momentum](momentum.md)) | Check the adapter is receiving prices (`journalctl -u ti-adapter-boost`); then the runbook. For an IRA's withheld buy, acknowledge the page; there is no state to clear |
+| `missing-mark`. Alerts: `joint: order refused (missing-mark)`, `<account>: no recorded mark for <instrument>` and the Degraded alert | No mark was recorded for the instrument at or after the session's close, so the price band could not be checked. Refused; the instrument is frozen. A risk-reducing sell needs no mark and is never refused for this. **An IRA's buy is different**: only that stock is withheld for the month, its money stays in cash, the account is not Degraded, and the one alert is `<account>: <instrument> withheld this month (missing mark: ...)` (ADR 0026, amended 2026-10-29; [momentum](momentum.md)) | Check the adapter is receiving prices (`journalctl -u ti-adapter-boost`, or `ti-adapter@<instance>` for an IRA); then the runbook. For an IRA's withheld buy, acknowledge the page; there is no state to clear |
 | `unvalued-holding`. Alerts: `joint: order refused (unvalued-holding)` and the Degraded alert | An order that adds exposure, while a holding has no price, so the account's exposure cannot be worked out. Refused; the instrument is frozen | Check the holding named in the detail has prices; then the runbook |
 | `sell-exceeds-holding`. Alerts: `joint: order refused (sell-exceeds-holding)` and the Degraded alert | A sell larger than the account's recorded holding, net of the sells already working. Refused, never cut down; the instrument is frozen | Compare the holding at IBKR with `journal-query positions`; then the runbook |
 | `broker-holding`. Alert: `joint: order refused (broker-holding)` | Three cases. (1) A sell larger than IBKR's latest holding net of working sells: refused, and the instrument is frozen (Degraded alert too); in the joint account the sale back to 98% is then decided at once. (2) While Degraded, a sell with no readable IBKR snapshot to size it from: refused, no state change. (3) The sale back to 98% itself, larger than IBKR's holding when checked: refused, no state change, and its one attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm; you are also paged `<account>: sale back to 98% refused, sell by hand (<instrument>)` (the row below) | (1) and (2): check IBKR is connected and its positions match; then the runbook. (3): check the account at IBKR and, if it is still above 98%, sell back to 98% by hand, following "Selling by hand safely" (stop the adapter, then the engine, first: step 1) |
