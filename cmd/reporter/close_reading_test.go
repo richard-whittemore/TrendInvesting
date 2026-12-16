@@ -18,9 +18,20 @@ import (
 // session's batch, its reading after the close failed with why unless empty.
 func iraReadings(t *testing.T, path string) func(id string, end time.Time, why string) {
 	t.Helper()
+	add := iraBatches(t, path)
+	return func(id string, end time.Time, why string) {
+		t.Helper()
+		add(id, end, why, true)
+	}
+}
+
+// iraBatches is iraReadings for batches that may stop: one not finished
+// holds its two snapshots alone, with no mark and no close after them.
+func iraBatches(t *testing.T, path string) func(id string, end time.Time, why string, finished bool) {
+	t.Helper()
 	entries := iraEntries(t, "trad-ira")[:1]
 	latest := t0
-	return func(id string, end time.Time, why string) {
+	return func(id string, end time.Time, why string, finished bool) {
 		t.Helper()
 		readAt := end.Add(12 * time.Hour)
 		asOf := end
@@ -40,8 +51,10 @@ func iraReadings(t *testing.T, path string) func(id string, end time.Time, why s
 		add(event.BrokerSnapshotEventType, event.BrokerSnapshotReadAtVersion, id, asOf, event.BrokerSnapshotPayload{
 			AccountID: "trad-ira", AsOf: asOf, ReadAt: readAt, AsOfClose: why == "", NotAsOfClose: why, NetLiquidation: 4000, ReadNetLiquidation: 4000,
 			Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}})
-		add(event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, id+":mark", end, event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: end, Price: 100, Source: "test"})
-		add(event.SessionClosedEventType, event.SessionClosedSchemaVersion, id+":close", end, event.SessionClosedPayload{PeriodEnd: end, InstrumentIDs: []string{"SPY"}})
+		if finished {
+			add(event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, id+":mark", end, event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: end, Price: 100, Source: "test"})
+			add(event.SessionClosedEventType, event.SessionClosedSchemaVersion, id+":close", end, event.SessionClosedPayload{PeriodEnd: end, InstrumentIDs: []string{"SPY"}})
+		}
 		var buf bytes.Buffer
 		if err := journal.Write(&buf, journal.NewHeader("h", "v", t0.Add(-time.Hour), latest), entries); err != nil {
 			t.Fatal(err)
@@ -175,6 +188,61 @@ func TestOnlyAnOpenRunPagesWhenTheReporterFirstReadsAnOldLog(t *testing.T) {
 				if got := fire(state); len(got) != 0 {
 					t.Errorf("%s: paged again: %q", state, got)
 				}
+			}
+		})
+	}
+}
+
+// TestTheOwnerIsNotPagedForAnUnfinishedBatchsFailureThatTheNextReadingEnds
+// pins a page the owner does not get, though every channel works: a failed
+// reading whose batch never reached its last close sends nothing while it is
+// the latest, since whether it withheld a rebalance is not known, and nothing
+// once the next reading stands for the close, since its run is over. A next
+// reading that fails too pages, naming the first (docs/manual/market-data.md,
+// "When a failed reading pages you").
+func TestTheOwnerIsNotPagedForAnUnfinishedBatchsFailureThatTheNextReadingEnds(t *testing.T) {
+	withBaseline(t)
+	const why = "IBKR's executions could not be read in full"
+	for name, c := range map[string]struct {
+		next  string // why the next reading failed, or "" when it stands
+		pages int
+	}{
+		"the next reading stands": {"", 0},
+		"the next fails too":      {why, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "ira.journal")
+			day := func(n int) time.Time { return t0.Add(time.Duration(n) * 24 * time.Hour) }
+			r := &relay{sent: map[string][]string{}}
+			fire := func(now time.Time) (pages []string) {
+				t.Helper()
+				before := len(r.to("ntfy.test"))
+				args := []string{"-journal", path, "-account", "trad-ira", "-state", filepath.Join(dir, "state.json"), "-channel", "ntfy"}
+				if err := run(args, env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.test"}),
+					func() time.Time { return now }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+					t.Fatal(err)
+				}
+				for _, body := range r.to("ntfy.test")[before:] {
+					if title, _, _ := strings.Cut(body, "\n"); strings.Contains(title, "reading after the close could not stand for the close") {
+						pages = append(pages, body)
+					}
+				}
+				return pages
+			}
+			add := iraBatches(t, path)
+			add("broker:0", day(0), "", true)
+			fire(day(0).Add(13 * time.Hour)) // the channel's baseline
+			add("broker:1", day(1), why, false)
+			for _, later := range []time.Duration{13 * time.Hour, 20 * time.Hour} {
+				if got := fire(day(1).Add(later)); len(got) != 0 {
+					t.Errorf("paged %q before the batch's last close", got)
+				}
+			}
+			add("broker:2", day(2), c.next, true)
+			got := fire(day(2).Add(13 * time.Hour))
+			if len(got) != c.pages || c.pages == 1 && !strings.Contains(got[0], "broker snapshot broker:1,") {
+				t.Errorf("paged %q after the next reading, want %d naming broker:1", got, c.pages)
 			}
 		})
 	}

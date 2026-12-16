@@ -136,9 +136,9 @@ type Alert struct {
 	// new (ADR 0019, "Alerting").
 	History bool
 	// Ended marks a History alert whose condition is over with nothing left
-	// for the owner to do: no channel is sent it, whether or not one took it
-	// while it lasted (docs/manual/market-data.md, "When a failed reading
-	// pages you"). It is never set while the condition may still hold.
+	// for the owner to do: no channel is sent it, even if none took it while
+	// it lasted, or none could (docs/manual/market-data.md, "When a failed
+	// reading pages you"). It is never set while the condition may still hold.
 	Ended bool
 }
 

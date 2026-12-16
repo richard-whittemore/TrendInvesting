@@ -26,8 +26,9 @@ const KindCloseReadingFailed Kind = "close-reading-failed"
 //
 // The page waits for the batch's last close, which the batch's marks
 // precede, and for what that close decided: only then is it known whether a
-// withheld rebalance is the page. A batch that never got that far pages at
-// the next reading.
+// withheld rebalance is the page. A batch that never got that far pages only
+// if the next reading fails too, naming the first failure; if the next
+// stands for the close, the run opens and ends at once and is no page.
 //
 // A reading no later than the last can page but never end a run: the engine
 // refuses such a snapshot (risklimit.Gate.ObserveBroker), though the log

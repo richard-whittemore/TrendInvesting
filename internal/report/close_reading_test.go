@@ -334,15 +334,23 @@ func TestAReadingThatIsNotTheAccountsOrNotLaterEndsNoRun(t *testing.T) {
 	}
 }
 
-// TestAFailedReadingWhoseBatchNeverFinishedPagesAtTheNextReading: the page
+// TestAnUnfinishedBatchsFailedReadingPagesOnlyIfTheNextFailsToo: the page
 // waits for the batch's last close, to know whether a rebalance was
-// withheld; a batch that never reached it is not lost.
-func TestAFailedReadingWhoseBatchNeverFinishedPagesAtTheNextReading(t *testing.T) {
+// withheld. For a batch that never reached it, a next reading that fails
+// opens the page, which names the first failure; one that stands for the
+// close leaves it ended, which no channel is sent.
+func TestAnUnfinishedBatchsFailedReadingPagesOnlyIfTheNextFailsToo(t *testing.T) {
 	s := newIRAStream(t)
 	s.reading("broker:0", openOrder, day(0))
 	if got := closeReadingPages(t, s); len(got) != 0 {
 		t.Fatalf("paged before the batch's last close: %+v", got)
 	}
+	s.batch(1, openOrder, "")
+	if got := onlyCloseReadingPage(t, s); got.Ended || !got.Standing || !strings.Contains(got.Body, "broker:0") {
+		t.Errorf("page = %+v, want broker:0's, still standing", got)
+	}
+	s = newIRAStream(t)
+	s.reading("broker:0", openOrder, day(0))
 	s.batch(1, "", "")
 	if got := closeReadingPages(t, s); len(got) != 1 || !got[0].Ended || !strings.Contains(got[0].Body, "broker:0") {
 		t.Errorf("pages = %+v, want broker:0's, ended", got)
