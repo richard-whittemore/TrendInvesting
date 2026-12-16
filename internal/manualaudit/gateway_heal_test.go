@@ -6,34 +6,59 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/gatewayheal"
 )
 
-func TestGatewayHealerManualStatesGatesAndInstallConsent(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", "server.md"))
-	if err != nil {
-		t.Fatal(err)
+// The healer's numbers are owned by internal/gatewayheal; the manual must state
+// them where the healer is explained (server.md, "The units and timers" for the
+// one-line summary, "The Gateway is logged out" for the cases).
+func TestGatewayHealerManualStatesCodeBounds(t *testing.T) {
+	units := manualSection(t, "server.md", "The units and timers")
+	logout := manualSection(t, "server.md", "The Gateway is logged out")
+	restart := durationForm(t, gatewayheal.RestartInterval)
+	const sec = "The Gateway is logged out"
+	requireIn(t, units, "The units and timers", `no more than once in`+restart, "the healer's restart interval")
+	requireIn(t, logout, sec, `one occurred in the last`+restart, "the healer's restart interval")
+	hours := bare(wholeUnits(t, gatewayheal.RestartInterval, time.Hour))
+	mins := bare(wholeUnits(t, gatewayheal.RecoveryBudget, time.Minute))
+	margins := bare(wholeUnits(t, gatewayheal.ColdRestartMargin, time.Minute))
+	requireEvery(t, logout, sec, `{N}-hour limit`, hours, "the restart interval")
+	requireEvery(t, logout, sec, `even after {N} hours`, hours, "the restart interval")
+	requireEvery(t, logout, sec, `wait at most {N} minutes for`, mins, "the login wait")
+	requireEvery(t, logout, sec, `no login within {N} minutes`, mins, "the login timeout")
+	for _, shape := range []string{`{N}-minute recovery deadline`, `{N}-minute bound`, `{N}-minute deadline`} {
+		requireEvery(t, logout, sec, shape, mins, "the recovery deadline")
 	}
-	text := strings.Join(strings.Fields(string(raw)), " ")
-	for _, want := range []string{"ti-gateway-heal@.service", "gateway-heal:", "two hours", "ten minutes", "pending.json.lock", "deploy/provision.sh services", "owner's yes", "last-restart.json", "once per incident"} {
+	requireEvery(t, logout, sec, `with a {N}[ -]minute margin`, margins, "the Sunday cold-restart margin")
+}
+
+// The healer is root-owned and restarts the Gateway on a trading server. These
+// pins guard the owner's consent to install it ("owner's yes", the
+// provision.sh step) and the one-restart-per-incident rule, which keeps it from
+// restarting the Gateway again unasked.
+func TestGatewayHealerManualStatesGatesAndInstallConsent(t *testing.T) {
+	text := manualSection(t, "server.md", "The Gateway is logged out")
+	for _, want := range []string{"ti-gateway-heal@.service", "gateway-heal:", "pending.json.lock", "deploy/provision.sh services", "owner's yes", "last-restart.json", "once per incident"} {
 		if !strings.Contains(text, want) {
-			t.Errorf("manual lacks %q", want)
+			t.Errorf("manual section \"The Gateway is logged out\" lacks %q", want)
 		}
 	}
 }
 
+// These pins guard the instructions for when the healer stands down: the veto
+// and refusal reasons, and the login contract, tell the owner when to leave the
+// Gateway alone and what to do if IBKR asks for phone approval.
 func TestGatewayHealerVetoRecoveryAndLoginContract(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", "server.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := strings.Join(strings.Fields(string(raw)), " ")
+	text := manualSection(t, "server.md", "The Gateway is logged out")
 	for _, want := range []string{
 		"contains the exact", "sudo systemctl reset-failed <adapter>", "owner-stopped", "another-healer", "evidence-error",
 		"only its own adapter", "already-restarted", "same unattended login", "every nightly and Sunday restart", "phone approval", "existing page stands",
-		"10-minute margin", "/etc/trend-investing/gateway.env", "/var/lib/ti-gateway-heal/last-restart.json", "provisional attempt", "before publishing",
+		"/etc/trend-investing/gateway.env", "/var/lib/ti-gateway-heal/last-restart.json", "provisional attempt", "before publishing",
 	} {
 		if !strings.Contains(text, want) {
-			t.Errorf("manual lacks %q", want)
+			t.Errorf("manual section \"The Gateway is logged out\" lacks %q", want)
 		}
 	}
 	for _, path := range []string{"docs/manual/server.md", "deploy/systemd/ti-adapter-boost.service", "deploy/systemd/ti-adapter@.service"} {

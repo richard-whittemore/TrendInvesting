@@ -66,7 +66,7 @@ func TestCashBufferBuyPhase(t *testing.T) {
 					if err := json.Unmarshal(e.Payload, &p); err != nil {
 						t.Fatal(err)
 					}
-					if cost := orderplan.BuyCost(p, 2); cost > tc.want {
+					if cost := orderplan.BuyReservation(p, 2); cost > tc.want {
 						t.Errorf("planned cost %v exceeds buffered budget %v", cost, tc.want)
 					}
 					if tc.name == "exact_fit" && p.Quantity != o.Quantity {

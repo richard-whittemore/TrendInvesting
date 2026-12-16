@@ -234,14 +234,15 @@ func SellHeldBack(o event.OrderPlannedPayload) (counted int64, cut bool) {
 	return o.HeldQuantity - o.Quantity, true
 }
 
-// BuyCost is a buy's worst-case cost: quantity at the band's limit price,
+// BuyReservation is event.BuyReservation for o, as the float the budget is
+// kept in: a buy's worst-case cost, quantity at the band's limit price,
 // rounded up to cents for fractional orders, plus maximum fees and the order's
 // explicit rounding slack (ADR 0026, "Per-execution rounding reserve").
 // Whole-share orders retain their original float arithmetic. Invalid costs
 // return +Inf so budget comparisons fail closed.
 // Buys worth $980 at the previous close cost
 // $1,029 at a 5% band before fees.
-func BuyCost(o event.OrderPlannedPayload, maxFees float64) float64 {
+func BuyReservation(o event.OrderPlannedPayload, maxFees float64) float64 {
 	cost, err := event.BuyReservation(o.Quantity, o.QuantityScale, o.LimitPrice, maxFees, o.RoundingSlack)
 	if err != nil {
 		return math.Inf(1)
@@ -287,7 +288,7 @@ func ScaleBuys(buys []event.OrderPlannedPayload, budget, maxFees float64) (kept 
 	}
 	total, atLimit := 0.0, 0.0
 	for _, b := range buys {
-		total += BuyCost(b, maxFees)
+		total += BuyReservation(b, maxFees)
 		atLimit += event.QuantityValue(b.Quantity, b.QuantityScale, b.LimitPrice)
 	}
 	if total <= budget {
@@ -319,7 +320,7 @@ func scaled(buys []event.OrderPlannedPayload, scale, maxFees float64) (kept []ev
 		b.Quantity = int64(math.Floor(float64(b.Quantity) * scale))
 		if b.Quantity > 0 {
 			kept = append(kept, b)
-			total += BuyCost(b, maxFees)
+			total += BuyReservation(b, maxFees)
 		}
 	}
 	return kept, total
@@ -665,7 +666,7 @@ func fractionalOrdersAtScale(buys []event.OrderPlannedPayload, increments []int6
 				return nil, nil, 0, err
 			}
 			exactCost.Add(exactCost, cost)
-			monetaryCost += BuyCost(b, maxFees)
+			monetaryCost += BuyReservation(b, maxFees)
 		}
 	}
 	return kept, exactCost, monetaryCost, nil
@@ -676,7 +677,7 @@ func fractionalOrdersAtScale(buys []event.OrderPlannedPayload, increments []int6
 // prove that every individual order passes the insufficient-cash check.
 func fractionalRunningCashFits(buys []event.OrderPlannedPayload, cash, fees float64) bool {
 	for _, buy := range buys {
-		cost := BuyCost(buy, fees)
+		cost := BuyReservation(buy, fees)
 		if cost > cash {
 			return false
 		}
