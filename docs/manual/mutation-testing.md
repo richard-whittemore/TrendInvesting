@@ -25,7 +25,8 @@ blocks a merge.
 | Part | Files | Tester |
 | --- | --- | --- |
 | The adapter's sending and session-date rules | `adapter/ibkr/sender.py` | mutmut |
-| The relay's send, retire and resend rules and its session dates: the relay's settling of each released order, the write-ahead record's marks, resolving, retiring, and the session-date helpers (`RELAY_FUNCTIONS` in `scripts/mutation/run.py`); the rest of `relay.py` reads and records the engine's log and is left out, since its mutants would take hours | `adapter/ibkr/relay.py` | mutmut |
+| The adapter's own check of the hard limits before an order goes to IBKR ([ADR 0026](../adr/0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md) point 3) | `adapter/ibkr/limits.py` | mutmut |
+| The relay's send, retire and resend rules and its session dates: the relay's settling of each released order, the write-ahead record's marks, resolving, retiring, the session-date helpers, which session a released order belongs to, and whether a limit refusal was recorded (`RELAY_FUNCTIONS` in `scripts/mutation/run.py`); the rest of `relay.py` reads and records the engine's log and is left out, since its mutants would take hours | `adapter/ibkr/relay.py` | mutmut |
 | Order mapping between the engine and IBKR | `adapter/ibkr/orders.py` | mutmut |
 | The engine's order planning (Boost, the IRAs, the sale back to 98%) | `internal/orderplan` | gremlins |
 | The risk gate that releases or refuses each order | `internal/risklimit` | gremlins |
@@ -36,7 +37,7 @@ blocks a merge.
 Both testers are free and pinned ([dependency policy](../dependency-policy.md),
 "Mutation testers"). gremlins runs each package's own tests against each
 mutant. mutmut runs, for each mutant, only the adapter tests that reach the
-mutated function, from the suites that import one of the three files; the
+mutated function, from the suites that import one of the four files; the
 whole-day scenarios are left out (they start the real engine for every
 test, far too slow per mutant; they stay in `make check`). mutmut does not
 mutate a line that only raises an error, logs or prints: the wording of a
@@ -45,6 +46,17 @@ that are. gremlins cannot skip a line, so a Go survivor that only changes
 arithmetic inside an error or message (`fmt.Errorf`, `fmt.Sprintf`,
 `errors.New`) is counted in the report as "message only" and kept out of
 the baseline and the issue.
+
+**Keeping the list true.** `make mutation-test`, part of `make check`, fails
+when a file, package or `relay.py` name the run lists no longer exists:
+mutmut ignores a name it cannot find, so a renamed function would otherwise
+stop being checked without a word. It also fails when a module of
+`adapter/ibkr` is neither mutated nor listed in `PY_NOT_COVERED`
+(`scripts/mutation/run.py`) with the reason it is left out. Some modules on
+the send path are on that list today, `loop.py` and `real_client.py` among
+them; the list says so for each. Two things it cannot see: a new function in
+`relay.py`, which must be added to `RELAY_FUNCTIONS` by hand, and a new Go
+package.
 
 ## When it runs
 
@@ -58,11 +70,18 @@ the baseline and the issue.
   the first time. The first run took about 5 minutes for Go and 98 minutes for Python on
   the Mac mini, shared with other work at the time; mutmut's timeout has
   since been cut to five times the tests' own time (it was fifteen), which
-  shortens the Python part. The weekly job allows four hours.
+  shortens the Python part. The weekly job allows four hours. On 2026-12-12
+it took 1 hour 54 minutes, 102 of them for Python. The limit check and the
+released-order session code, added 2026-12-15, bring 1,129 Python mutants
+to the 2,327 already there. Most are quick to check: a timed sample of 208
+took two minutes, its start included. Even if each new one took as long as
+the average old one, the run would grow by about 50 minutes, to 2 hours
+45 minutes, so nothing had to be left out. That total is an estimate, not a
+full run.
 
 It is not part of `make check`. `make mutation-test`, which is, tests only
 the program that reads the testers' results and compares them with the
-baseline.
+baseline, and that what the run lists still exists.
 
 ## Reading the report
 

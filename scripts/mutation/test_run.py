@@ -133,6 +133,18 @@ class Python(unittest.TestCase):
         self.assertFalse(run.in_scope("relay.x_journalled_fills__mutmut_1"))
         self.assertFalse(run.in_scope("relay.xǁOutboxǁsave__mutmut_1"))
 
+    def test_the_limit_check_and_the_released_order_sessions_are_mutated(self):
+        self.assertTrue(run.in_scope("limits.x_check__mutmut_1"))
+        self.assertTrue(run.in_scope("limits.xǁLimitCheckǁ__call____mutmut_1"))
+        for name in ("_working_session", "_reported_order", "_released_sessions", "_limit_refusal_recorded"):
+            self.assertTrue(run.in_scope("relay.x_{}__mutmut_1".format(name)), name)
+
+    def test_a_listed_class_is_mutated_in_every_method(self):
+        # mutmut names a mutant by its class and method, never by the class alone.
+        for method in ("__init__", "__call__"):
+            self.assertTrue(run.in_scope("relay.xǁReleasedSessionsǁ{}__mutmut_2".format(method)), method)
+        self.assertFalse(run.in_scope("relay.xǁReleasedContractsǁ__call____mutmut_2"))
+
     def test_results_lines(self):
         text = "    sender.x_validate__mutmut_4: survived\n    sender.x_f__mutmut_1: no tests\nnoise\n"
         self.assertEqual(run.parse_results(text), [("sender.x_validate__mutmut_4", "survived"),
@@ -192,6 +204,44 @@ class Python(unittest.TestCase):
         # A mutant that makes a test wait is stopped at five times the
         # tests' own time, not mutmut's fifteen.
         self.assertIn("timeout_multiplier=5\n", cfg)
+
+
+class Targets(unittest.TestCase):
+    """What the run covers still exists, and an adapter module is never left out silently."""
+
+    ADAPTER = run.ROOT / "adapter" / "ibkr"
+
+    def test_unmatched_names_a_listed_function_class_or_method_the_source_lacks(self):
+        source = "def f():\n    pass\nclass C:\n    def m(self):\n        pass\n"
+        self.assertEqual(run.unmatched(["x_f", "xǁCǁm", "xǁCǁ*"], source), [])
+        self.assertEqual(run.unmatched(["x_f", "x_gone", "xǁCǁgone", "xǁGoneǁ*", "x_m"], source),
+                         ["x_gone", "xǁCǁgone", "xǁGoneǁ*", "x_m"])
+
+    def test_every_listed_relay_name_exists(self):
+        self.assertEqual(run.unmatched(run.RELAY_FUNCTIONS, (self.ADAPTER / "relay.py").read_text()), [],
+                         "RELAY_FUNCTIONS names something relay.py no longer has: renamed code is no longer mutated")
+
+    def test_every_listed_file_and_package_exists(self):
+        for name in run.PY_SOURCES:
+            self.assertTrue((self.ADAPTER / name).is_file(), name)
+        for name in run.PY_EXCLUDED_TESTS:
+            self.assertTrue((self.ADAPTER / "tests" / name).is_file(), name)
+        for package, excluded in run.GO_TARGETS:
+            self.assertTrue(list((run.ROOT / package).glob("*.go")), package)
+            for name in excluded:
+                self.assertTrue((run.ROOT / package / name).is_file(), package + "/" + name)
+
+    def test_every_adapter_module_is_covered_or_left_out_with_a_reason(self):
+        modules = {p.name for p in self.ADAPTER.glob("*.py")}
+        self.assertEqual(modules, set(run.PY_SOURCES) | set(run.PY_NOT_COVERED),
+                         "a new adapter module goes in PY_SOURCES, or in PY_NOT_COVERED with its reason; a removed one leaves")
+        self.assertEqual(set(run.PY_SOURCES) & set(run.PY_NOT_COVERED), set())
+        for name, reason in run.PY_NOT_COVERED.items():
+            self.assertTrue(reason.strip(), name)
+
+    def test_every_covered_module_has_mutants_in_scope(self):
+        for name in run.PY_SOURCES:
+            self.assertTrue(any(p.startswith(name[:-3] + ".") for p in run.PY_MUTANTS), name)
 
 
 if __name__ == "__main__":
