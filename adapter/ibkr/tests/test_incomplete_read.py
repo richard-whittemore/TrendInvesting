@@ -392,6 +392,39 @@ class EpisodeRecordTests(unittest.TestCase):
             wait.judge_clock()
         self.assertEqual(Path(self.path).read_text(), "{part")
 
+    def test_a_record_that_is_not_utf_8_is_unreadable_and_fails_closed(self):
+        raw = b'{"version": 1, "reason": "\xff"}'
+        Path(self.path).write_bytes(raw)
+        with self.assertRaises(EpisodeInvalid):
+            read_episode(self.path)
+        wait = self.wait()
+        self.assertFalse(wait.judge_clock(), "no step, start or wait to connect stops for it")
+        wait.no_reading("the batch is held")
+        wait.reconciled()
+        self.assertEqual(Path(self.path).read_bytes(), raw, "kept: the reporter says it cannot be read")
+        wait.cut_off("at C was cut off")
+        self.assertFalse(read_episode(self.path)["start_known"], "the reporter pages at once")
+
+    def test_a_finished_episode_whose_record_stays_is_neither_marked_nor_named_until_the_next_one(self):
+        for end in ("finished", "stopped"):
+            with self.subTest(end=end):
+                self.clock = Clock()
+                wait = self.wait()
+                wait.cut_off("at C was cut off")
+                before = read_episode(self.path)
+                with mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")), \
+                        self.assertLogs("ibkr", "ERROR") as logs:
+                    getattr(wait, end)()
+                self.assertIn("could not be removed", logs.output[0])
+                self.clock.wall -= timedelta(minutes=5)
+                self.assertFalse(wait.judge_clock(), "no episode is open")
+                wait.no_reading("the batch is held")
+                self.assertEqual(read_episode(self.path), before, "a step back brings no page forward")
+                wait.cut_off("at D was cut off")
+                self.assertFalse(read_episode(self.path)["start_known"], "a new cut-off is judged as ever")
+                self.assertTrue(wait.judge_clock(), "an episode is open again")
+                wait.complete()
+
     def test_the_clock_judged_after_a_restart_leaves_the_back_off_as_it_was(self):
         for step_back in (False, True):
             with self.subTest(step_back=step_back):

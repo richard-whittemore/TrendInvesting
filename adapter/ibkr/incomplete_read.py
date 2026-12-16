@@ -137,6 +137,8 @@ def read_episode(path):
         return None
     except OSError as err:
         raise EpisodeInvalid("unreadable ({})".format(type(err).__name__)) from None
+    except UnicodeDecodeError:
+        raise EpisodeInvalid("not UTF-8 text") from None
     try:
         record = json.loads(text)
     except ValueError:
@@ -198,6 +200,8 @@ class IncompleteReadWait:
         self._stepped_back = False
         # The refused writes of waits already logged, since a write worked.
         self._refusals_said = set()
+        # Whether the record on disk is one this run ended and could not remove: no open episode's.
+        self._left_over = False
 
     def waiting(self):
         """Whether a read is postponed now: an incomplete read was taken and its back-off has not passed."""
@@ -246,6 +250,8 @@ class IncompleteReadWait:
         write, so it never runs ahead of the disk and the next step of the
         wait tries again.
         """
+        if self._left_over:
+            return
         try:
             record = self._record if self._record is not None else read_episode(self._path)
         except EpisodeInvalid:
@@ -280,9 +286,12 @@ class IncompleteReadWait:
         whatever the link does, so a step back never waits for a read to be
         seen. It writes only a mark the record does not say yet; it counts no
         read and changes no back-off. A failed write is logged once, never
-        raised, and tried again at the next call. With no record, or one that
-        cannot be read, it does nothing.
+        raised, and tried again at the next call. With no record, one that
+        cannot be read, or one whose episode this run ended and could not
+        remove, it does nothing.
         """
+        if self._left_over:
+            return False
         held = self._record
         try:
             record = held if held is not None else read_episode(self._path)
@@ -376,6 +385,7 @@ class IncompleteReadWait:
             if _instant(record["last_read"], "last_read") < _instant(floor, "last_read"):
                 record = dict(record, last_read=floor)
         self._record = record  # first, so a failed write loses neither the start nor the count
+        self._left_over = False
         _write_whole(self._path, json.dumps(record, sort_keys=True, allow_nan=False))
         self._refusals_said.clear()
         return record
@@ -436,8 +446,11 @@ class IncompleteReadWait:
         self._record, self._next_read, self._measured_start, self._uncounted = None, None, None, 0
         self._stepped_back = False
         self._refusals_said.clear()
+        self._left_over = True
         try:
             os.remove(self._path)
         except FileNotFoundError:
+            self._left_over = False
             return
+        self._left_over = False
         _sync_directory(os.path.dirname(os.path.abspath(self._path)))
