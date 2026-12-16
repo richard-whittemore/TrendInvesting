@@ -39,6 +39,9 @@ procedure. An upgrade is always a new run.
    which lets the engine write its journal. If the first fails, stop there and
    read the adapter's journal. Stopping only the engine is not enough: an
    order it has released waits in the adapter.
+   Step 5 refuses while any account's engine is running or has failed, so do
+   this for every account with an engine, each adapter before its engine. Each
+   account then needs its own reconciled fresh run.
 4. **Keep the old durable log and journal.** They are recorded evidence and
    are never edited or deleted (ADR 0018).
 5. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs. It refuses a release

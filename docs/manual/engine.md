@@ -29,7 +29,7 @@ account) and the Traditional IRA each have a configuration and run in
 adapter sends each order to IBKR's paper account (since 2026-11-20 for Boost
 and 2026-11-30 for the IRA; [paper trading](paper-trading.md)). The Roth IRA
 is on hold: its configuration is only a template, with a placeholder for your
-birth month that the engine refuses, and nothing runs for it. In **dry-run**,
+birth month that the engine refuses, and no engine or adapter runs for it. In **dry-run**,
 which the demo uses, the engine marks every order "do not send".
 
 ## What it does, step by step
@@ -390,7 +390,7 @@ it sells again, sized from the 14 shares held.
   ones at every start, reconnect and delivery are built
   ([reconciliation](reconciliation.md), "What is not built yet").
 - The Roth IRA: it is on hold (owner decision of 2026-11-03). Its
-  configuration is only a template with placeholders, and nothing runs for it. The Traditional IRA's engine runs in paper on
+  configuration is only a template with placeholders, and no engine or adapter runs for it. The Traditional IRA's engine runs in paper on
   the server from `trad-ira.config`, fed by its own daily stream and
   adapter, and its first month-end rebalance filled on 2026-12-01
   ([momentum](momentum.md), "Where this stands"). Still open for it:
