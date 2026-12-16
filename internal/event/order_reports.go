@@ -30,6 +30,10 @@ var ErrNotReleased = errors.New("which this run never released")
 // terminal (cancelled or invalid; LimitOrderLifecyclePayload's Terminal), on
 // the fill that completes its quantity, on the owner's clearance (Clear), or
 // on its retirement as an order no venue received (Retire).
+//
+// CheckLifecycle, CheckRetire and CheckFill are the rule alone, changing
+// nothing: a caller with another book to ask reads a report here only once
+// both accept it, and a report the check accepts is always read.
 type OrderReports struct {
 	orders map[string]*ReportedOrder
 	fills  map[string]TargetWeightFillPayload
@@ -107,9 +111,9 @@ func (r *OrderReports) Clear(p RebalanceClearedPayload) error {
 	return nil
 }
 
-// Lifecycle reads a lifecycle report, or says why it is not read. The
-// returned order's Terminal says whether the report made it terminal.
-func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, error) {
+// CheckLifecycle returns the released order a lifecycle report names, or
+// says why the report is not read. It changes nothing.
+func (r *OrderReports) CheckLifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, error) {
 	o, err := r.open(p.ClientOrderID)
 	if err != nil {
 		return nil, err
@@ -118,6 +122,17 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 		q := o.Released
 		return nil, fmt.Errorf("reports %s %s %s %s at %v, which describes no order %s as released (%s %s %s %s at %v)",
 			p.AccountID, p.Side, FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.LimitPrice, q.ClientOrderID, q.AccountID, q.Side, FormatQuantity(q.Quantity, q.QuantityScale), q.InstrumentID, q.LimitPrice)
+	}
+	return o, nil
+}
+
+// Lifecycle reads a lifecycle report, or says why it is not read
+// (CheckLifecycle). The returned order's Terminal says whether the report
+// made it terminal.
+func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, error) {
+	o, err := r.CheckLifecycle(p)
+	if err != nil {
+		return nil, err
 	}
 	o.Venue = true
 	if p.Terminal() {
@@ -136,6 +151,17 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 // received it, so it was sent. Once read the order is terminal with nothing
 // filled, so a later venue report on it is refused as on any terminal order.
 func (r *OrderReports) Retire(p OrderRetiredPayload) (*ReportedOrder, error) {
+	o, err := r.CheckRetire(p)
+	if err != nil {
+		return nil, err
+	}
+	o.Terminal = true
+	return o, nil
+}
+
+// CheckRetire returns the released order a retirement names, or says why
+// Retire would not read it. It changes nothing.
+func (r *OrderReports) CheckRetire(p OrderRetiredPayload) (*ReportedOrder, error) {
 	o, err := r.open(p.ClientOrderID)
 	if err != nil {
 		return nil, err
@@ -148,14 +174,13 @@ func (r *OrderReports) Retire(p OrderRetiredPayload) (*ReportedOrder, error) {
 	case o.Venue:
 		return nil, fmt.Errorf("retires order %s, which the venue has reported on, so it was sent: only an order no venue received is retired", q.ClientOrderID)
 	}
-	o.Terminal = true
 	return o, nil
 }
 
-// Fill reads a fill, or says why it is not read. redelivery is true for the
-// same execution read before, which changes nothing; otherwise the returned
-// order's Terminal says whether the fill completed it.
-func (r *OrderReports) Fill(p TargetWeightFillPayload) (o *ReportedOrder, redelivery bool, err error) {
+// CheckFill returns the released order a fill names, or says why the fill is
+// not read. redelivery is true for the same execution read before. It
+// changes nothing.
+func (r *OrderReports) CheckFill(p TargetWeightFillPayload) (o *ReportedOrder, redelivery bool, err error) {
 	if seen, dup := r.fills[p.FillID]; dup {
 		if seen.SameExecution(p) {
 			return r.orders[seen.ClientOrderID], true, nil
@@ -184,11 +209,21 @@ func (r *OrderReports) Fill(p TargetWeightFillPayload) (o *ReportedOrder, redeli
 			return nil, false, err
 		}
 	}
+	return o, false, nil
+}
+
+// Fill reads a fill, or says why it is not read (CheckFill). A redelivery
+// changes nothing; otherwise the returned order's Terminal says whether the
+// fill completed it.
+func (r *OrderReports) Fill(p TargetWeightFillPayload) (o *ReportedOrder, redelivery bool, err error) {
+	if o, redelivery, err = r.CheckFill(p); err != nil || redelivery {
+		return o, redelivery, err
+	}
 	r.fills[p.FillID] = p
 	o.Venue = true
 	o.Fills[p.FillID] = p
 	o.Filled += p.Quantity
-	o.Terminal = o.Filled == q.Quantity
+	o.Terminal = o.Filled == o.Released.Quantity
 	return o, false, nil
 }
 

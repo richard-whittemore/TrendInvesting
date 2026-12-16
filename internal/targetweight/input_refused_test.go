@@ -71,6 +71,22 @@ func TestARefusedVenueReportIsRecordedWithItsReason(t *testing.T) {
 				}
 			})
 		}
+		// One for another account, whose refusal names both accounts.
+		for _, in := range refusedReports(t, c.s, "DU0000001", sessionEnd(0)) {
+			t.Run(name+"/another account/"+in.Type, func(t *testing.T) {
+				out, err := c.h.Apply(context.Background(), in)
+				if err == nil {
+					t.Fatal("the report was read")
+				}
+				want := event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: err.Error()}
+				if got := refusalOf(t, out); got != want {
+					t.Errorf("recorded %+v, want %+v", got, want)
+				}
+				if in.Type == event.FillEventType && (!strings.Contains(err.Error(), "DU0000001") || !strings.Contains(err.Error(), c.account)) {
+					t.Errorf("refused with %q, want both accounts named", err)
+				}
+			})
+		}
 	}
 }
 

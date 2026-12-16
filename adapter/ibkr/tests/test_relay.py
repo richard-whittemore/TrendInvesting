@@ -2264,7 +2264,9 @@ class RelayTests(unittest.TestCase):
         path = Path(self.dir.name) / "journal.jsonl"
         for version, records in (("boost/1.41.0+x", True), ("momentum/1.41.0+x", True), ("boost/1.100.0+x", True),
                                  ("boost/2.0.0+x", True), ("boost/1.40.0+x", False), ("momentum/1.9.9+x", False),
-                                 ("boost/1.41+x", False), ("boost/1.41.0", False), ("boost", False)):
+                                 ("boost/1.41+x", False), ("boost/1.41.0", False), ("boost", False),
+                                 ("momentum", False), ("turtle/1.41.0+x", False), ("target-weight-ira/1.41.0+x", False),
+                                 ("Boost/1.41.0+x", False), ("/1.41.0+x", False), ("1.41.0+x", False)):
             with self.subTest(version):
                 reports = journalled_reports(write_refused_journal(path, version, marked=False))
                 self.assertEqual((reports.fills, reports.refused, reports.records_refusals),
@@ -2306,6 +2308,21 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("nothing to acknowledge", said)
         self.assertNotIn("does not record refusals", said)
+
+    def test_a_refusal_is_told_with_its_account_numbers_masked(self):
+        # A refusal for another account names both (ADR 0028: account numbers are secrets).
+        journal = Path(self.dir.name) / "journal.jsonl"
+        write_refused_journal(journal, "momentum/1.41.0+test", marked=False)
+        reason = 'is for account "DU0000001"; this run decides "DU0000002"'
+        with open(journal, "a", encoding="utf-8") as f:
+            f.write("".join(log_group(6, [("input", "execution.fill", 5, fill_payload("e.6.01")),
+                                          refusal("e:6", reason=reason)])))
+        code, said = self.acknowledge(str(journal), "e.6.01")
+        self.assertEqual(code, 1)
+        self.assertIn('is for account "<account>"; this run decides "<account>"', said)
+        self.assertNotIn("DU000000", said)
+        # What the log holds is read as it is.
+        self.assertEqual(journalled_reports(str(journal)).refused, {"e.6.01": reason})
 
     def test_a_log_of_older_rules_is_said_not_to_record_refusals(self):
         # It holds the refused fill as it holds a counted one, so which it

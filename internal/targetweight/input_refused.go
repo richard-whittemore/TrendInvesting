@@ -14,6 +14,11 @@ import (
 // handler makes the record, never the recorder around it, so a replay of
 // the inputs makes it again (ADR 0017). A refused approval records nothing
 // (ADR 0027).
+//
+// Invariant: a handler changes its own books only once every check, the
+// gate's included, has passed, so a report recorded as refused is counted in
+// none. The one exception is an error in planning the buys that a counted
+// report on the last sell starts, which is a defect of the engine.
 func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
 	out, err := h.apply(in)
 	if err == nil || !event.RecordsRefusal(in.Type) {

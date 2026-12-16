@@ -312,6 +312,17 @@ which still stops, and the engine refuses exactly what it refused before.
 
 - **A refused trade is in no book, but IBKR may well have made it.** Your
   account then differs from the engine's book by its shares.
+- **A refused report changes nothing the engine counts.** The strategy's own
+  record of its orders and the risk gate's each check a report, and neither
+  changes until both have accepted it. So an order stays working after a
+  cancellation or a retirement the engine refused. One error is recorded
+  although the report was counted: if the last sale of a Momentum rebalance
+  ends and the engine then fails to plan the buys. That is a defect in the
+  engine, not a refusal of the report; its reason speaks of planning, not of
+  the report.
+- **The reason may name account numbers**, when the report was for another
+  account. The log is private and keeps them; `acknowledge-late-fill` masks
+  them in what it prints.
 - **A refused approval is not recorded this way** (ADR 0027), nor is any
   other refused input.
 - **A log written under earlier rules holds no such record whatever it
@@ -324,7 +335,9 @@ which still stops, and the engine refuses exactly what it refused before.
 
 `TestARefusedVenueReportIsRecordedWithItsReason` and
 `TestOnlyAVenueReportsRefusalIsRecorded` (`internal/targetweight`) check what
-is recorded, `TestALogHoldingARefusedFillResumesUnderTheSameBuild`
+is recorded, `TestAReportOnlyTheGateRefusesLeavesTheHandlerAsItWas` that a
+refused report changes no book,
+`TestALogHoldingARefusedFillResumesUnderTheSameBuild`
 (`cmd/engine`) that a log holding a refusal resumes, and
 `test_a_trade_the_engine_refused_is_said_to_be_in_no_book_and_is_never_acknowledged`
 (`adapter/ibkr`) what the command says.

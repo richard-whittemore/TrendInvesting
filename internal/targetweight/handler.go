@@ -1883,11 +1883,6 @@ func (h *Handler) applyRetired(in event.Envelope) error {
 	if err != nil {
 		return err
 	}
-	if held {
-		if err := h.verdicts.Retire(in.ID, id); err != nil {
-			return err
-		}
-	}
 	o := h.released[id]
 	// The gate ends the order as a cancellation with nothing filled would.
 	// The report is the engine's own and is never journalled: it is marked
@@ -1900,6 +1895,12 @@ func (h *Handler) applyRetired(in event.Envelope) error {
 	}
 	if err := h.gate.ObserveLifecycle(end); err != nil {
 		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
+	}
+	// Only once the gate has read it, so a refused one changes no count.
+	if held {
+		if err := h.verdicts.Retire(in.ID, id); err != nil {
+			return err
+		}
 	}
 	r := event.BoostRetiredOrder{ClientOrderID: id, Side: o.Side, Released: o.Quantity, LimitPrice: o.LimitPrice, RetiredAt: p.RetiredAt.UTC()}
 	if !held {

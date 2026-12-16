@@ -158,6 +158,7 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from masking import mask_account_numbers
 from sender import SessionOver, UnsendableOrder
 from quantities import INT64_MAX, shares, valid_scale
 from wire import kinds, marketdata_module
@@ -360,6 +361,9 @@ LATE_FILL_FIELDS = ("after", "at", "exec_id", "reason")
 REFUSED_TYPE, REFUSED_VERSION = kinds.INPUT_REFUSED
 REFUSED_FIELDS = ("input_id", "input_type", "reason")
 REFUSALS_FROM_RULES = (1, 41, 0)
+
+# The strategies those engines run (internal/event, TargetWeightStrategyBoost and TargetWeightStrategyMomentum).
+REFUSALS_FROM_STRATEGIES = ("boost", "momentum")
 # What the engine's durable log holds of the venue's reports: the fill IDs of
 # its committed fills but those it records as refused, the client order IDs
 # of the orders a committed lifecycle input ended, the fill ID of each fill
@@ -2853,12 +2857,14 @@ def _refusal_reason(path, group):
 def _records_refusals(strategy_version):
     """Whether the engine stamping strategy_version ("<strategy>/<rules>+<build>", ADR 0016) records what it refuses.
 
-    A version that cannot be read does not say so, and is taken as one that
-    does not (fail closed, AGENTS.md).
+    A version that cannot be read, or of a strategy that is not Boost or
+    Momentum, does not say so, and is taken as one that does not (fail
+    closed, AGENTS.md).
     """
-    rules, built, _ = strategy_version.partition("/")[2].partition("+")
+    strategy, _, rest = strategy_version.partition("/")
+    rules, built, _ = rest.partition("+")
     parts = rules.split(".")
-    return (bool(built) and len(parts) == 3 and all(p.isascii() and p.isdigit() for p in parts)
+    return (strategy in REFUSALS_FROM_STRATEGIES and bool(built) and len(parts) == 3 and all(p.isascii() and p.isdigit() for p in parts)
             and tuple(int(p) for p in parts) >= REFUSALS_FROM_RULES)
 
 
@@ -3497,7 +3503,8 @@ def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused
     log holds (journalled_reports). A trade the engine refused is never
     acknowledged: the stop is the engine refusing the saved input again at
     every start, which no acknowledgement ends, so the person is told it is
-    in no book and what does end it; in a log whose rules do not record
+    in no book and what does end it, with the engine's reason, its account
+    numbers masked (ADR 0028); in a log whose rules do not record
     refusals, only that the log cannot say (docs/manual/redelivery.md).
     Refuses (ResolveRefused, nothing changed) while an
     adapter holds the pending file, an empty reason, an execId without the
@@ -3527,7 +3534,7 @@ def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused
             "the engine refused execution {} ({}): it is in no book, and acknowledging it would not help, since the "
             "engine refuses it again at every start, so nothing is acknowledged. Check the trade in IBKR, settle the "
             "ended run (relay.py settle-ended-run) and start an approved fresh run "
-            "(docs/manual/redelivery.md)".format(exec_id, refused[exec_id]))
+            "(docs/manual/redelivery.md)".format(exec_id, mask_account_numbers(refused[exec_id])))
     if exec_id in fills and not records_refusals:
         raise ResolveRefused(
             "execution {} is recorded as a fill in the engine's durable log, but this log does not record refusals "
