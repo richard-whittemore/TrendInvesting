@@ -528,13 +528,19 @@ and nobody is told.
 - When a wait's name cannot be recorded, the adapter tries again while the
   wait lasts. A whole record stays with the episode's start and still pages,
   with or without the wait's name.
-- The clock is judged at every step of such a wait. A step back marks the
-  start unknown as soon as the clock is before the latest read, or the
-  measured time reaches 60 minutes and the clock does not.
+- While an episode of either kind is open, the clock is judged at every step
+  of the adapter, and about every second of a long wait to connect (the
+  nightly restart window, a retry), whether or not there is a link or a
+  reading. A step back marks the start unknown as soon as the clock is before
+  the latest read, or the measured time reaches 60 minutes and the clock does
+  not. Only that mark is written: no read is counted and no back-off changes.
+  A single exchange with IB Gateway or the engine is not interrupted for it,
+  so the mark can come later by as long as that takes.
 - **Known limit: the page can be late after a clock step back.** While the
-  adapter runs, this needs a refused write: if the record cannot be written
-  during a wait, the step back cannot be marked, and the page may be late by
-  that step until a write succeeds. The step is remembered, and time is
+  adapter runs, but for the single exchange above, this needs a refused
+  write: if the record cannot be written when the mark is needed, the step
+  back cannot be marked, and the page may be late by that step until a write
+  succeeds. The step is remembered, and time is
   measured, only by the running process. So if the adapter restarts before
   the mark is on disk, because a write was refused or because the step did
   not show yet, the page may be late by that step. In these cases this

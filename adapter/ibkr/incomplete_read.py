@@ -63,11 +63,12 @@ reading is lost, and without the record nobody would be told. A wait whose
 name cannot be written is logged as an error, once, and the adapter goes on
 and tries again at each step of the wait: a whole record stays on disk
 (written whole, then put in place) and keeps the episode's start, so its
-page still comes, with or without the wait's name. The wall clock is judged
-at every step of a wait too, and a step back marks the start unknown. One
-whose mark cannot be written is remembered by this run of the adapter until a
-record on disk says it; until then the page may be late by that step. Only
-the running adapter measures time, so after a restart before the mark is on
+page still comes, with or without the wait's name. While an episode is open
+the wall clock is judged at every step of the adapter, and through each long
+wait to connect, with or without a link (judge_clock), and a step back marks
+the start unknown. One whose mark cannot be written is remembered by this run
+of the adapter until a record on disk says it; until then the page may be
+late by that step. Only the running adapter measures time, so after a restart before the mark is on
 disk the page may be late by the step too. A record that cannot be removed is
 logged as an error and decides nothing else: a finished reading goes on, and
 a stop keeps its own reason.
@@ -270,6 +271,36 @@ class IncompleteReadWait:
                           "adapter goes on and tries again at each step: a whole record stays, with the episode's "
                           "start, so its page still comes, with or without the wait's name", self._path,
                           type(err).__name__, why, mark)
+
+    def judge_clock(self):
+        """Mark the start of the open episode, of either kind, unknown if the wall clock stepped back (clarification 4).
+
+        The adapter calls it at every step and through its long waits,
+        whatever the link does, so a step back never waits for a read to be
+        seen. It writes only a mark the record does not say yet; it counts no
+        read and changes no back-off. A failed write is logged once, never
+        raised, and tried again at the next call. With no record, or one that
+        cannot be read, it does nothing.
+        """
+        held = self._record
+        try:
+            record = held if held is not None else read_episode(self._path)
+        except EpisodeInvalid:
+            return  # the reporter says it cannot be read
+        if record is None or not self._clock_stepped_back(record):
+            return
+        try:
+            self._write(record)
+        except OSError as err:
+            self._record = held
+            refusal = ("the clock", type(err).__name__)
+            if refusal not in self._refusals_said:
+                self._refusals_said.add(refusal)
+                log.error("ibkr incomplete-read record %s could not be written (%s) to mark its start unknown; the "
+                          "adapter goes on and tries again at each step: until a write works the page may be late by "
+                          "the wall clock's step back", self._path, type(err).__name__)
+        if held is None:
+            self._record = None  # still an earlier run's record: record() starts its back-off afresh
 
     def record(self, reason, deliveries, order_due):
         """Write the episode record for one incomplete start-up or reconnect read, durably, and return it.
