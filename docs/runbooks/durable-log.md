@@ -153,11 +153,33 @@ The engine reads its settings from
     "previous_log_final_hash": "sha256:<64 hex digits>",
     "incident_id": "", "approved_by": "owner",
     "approved_at": "2026-10-21T13:00:00Z", "boost": {"latched": false},
-    "incident_in_force": null}
+    "incident_in_force": null, "starting_book": null}
    ```
 
    Every key is required (`null` where there is none); one left out, or one
-   the engine does not know, is refused. `boost.latched` is the state in
+   the engine does not know, is refused. `starting_book` is `null` when the
+   fresh run carries on from the previous run's last close: that log's latest
+   account snapshot has its total cash read, and nothing but recorded fills
+   has changed the account since. State the book you checked in IBKR,
+   `{"positions": [{"instrument_id": "SPY", "quantity": 100}], "total_cash":
+   10000.00, "currency": "USD"}`, when you moved shares or cash or sold by
+   hand, when that cash was not read, or when the log ends with a pending
+   cash difference that a transfer you made explains. With a book,
+   `approved_at` is the moment you read it in IBKR: it is the book's cutoff,
+   so a fill before it is taken as in the book and a later one as a change
+   since. `positions` is `[]` when nothing is held, else the instruments in
+   ascending order, each once and none with quantity 0. `quantity` is in
+   **whole shares for every account, the Traditional IRA included**: 50 shares
+   is `50`, never the ten-thousandths of a share that IRA's log records
+   (`500000`). A book can't state a fraction of a share. This program's orders
+   are whole shares today, but a fraction could still reach the account from
+   outside, such as a corporate action. If IBKR shows one, don't round it:
+   stop and raise it, because no book you can state would match the first
+   reading. The engine itself
+   refuses `null` only for the pending difference (and for a paper or live
+   account whose only start was cut short); in the other cases it starts and
+   then halts on its first reading, so prefer `operator approve`, which also
+   checks the cash. `boost.latched` is the state in
    force: the `latched_after` of the latest `strategy.targets.decided` in the
    previous log, or, if that run decided nothing, the latch its own approval
    stated; the engine refuses any other value. An IRA's approval states
