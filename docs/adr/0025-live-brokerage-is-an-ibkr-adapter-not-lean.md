@@ -481,3 +481,107 @@ decides that, for every account, a reading taken after that open still
 stands for the close when all five conditions it lists hold. The rule is
 stated there once, and that text governs. It supersedes "before the next
 open" here for that case only; the earlier text is not edited.
+
+## Clarification (2026-12-15): an episode also covers a reading after the close that IBKR does not finish
+
+**Status: ratified by the owner on 2026-12-16**, except "How it is built",
+which is build detail. To clarification 3
+("Episode") of the 2026-12-14 amendment above, which names start-up and
+reconnect reads only. The earlier text is not edited, so the evidence stays.
+
+**Why.** When IBKR does not finish the reading taken after the close for the
+day's stream, or the link goes during it, the adapter makes the link again,
+reconciles it and takes the reading again, with no limit. Every reconcile can
+succeed while every such reading is cut off: the session is never delivered
+and nobody is told.
+
+**The clarification (the ratified text).**
+
+- An episode also covers a post-close reading that IBKR keeps cutting off,
+  with the same 60-minute page.
+- A good reconcile does not end such an episode.
+- A post-close reading cut off that cannot be recorded stops the adapter, so
+  its exit pages. A wait whose name cannot be recorded does not: the failure
+  is logged, and the adapter goes on.
+- **Not judged yet: an order due.** The adapter does not judge whether an
+  order is due (clarification 1) at such a cut-off, and the record's empty
+  `order_due` does not say that none is. So it does not stop after three
+  tries there: it reads again without limit, and the 60-minute page is what
+  tells a person. That stop is separate work.
+
+**How it is built.** This is build detail, not ratified text.
+
+- The episode starts at the first such reading cut off, or goes on with the
+  episode already open, in the same record. Only a finished post-close
+  reading, or a stop of the adapter for a person, ends it; a good reconcile
+  does not, after a restart either.
+- An adapter that takes no post-close readings cannot have one finish, so
+  there a good reconcile ends any episode, as before.
+- The episode goes on through a wait in which no reading is taken (the next
+  session's closes file, the executions proof, or a commission), since such a
+  wait does not show that IBKR answers in full. The record's reason names the
+  wait while it lasts. It sends no second page.
+- The record of a post-close cut-off names no waiting delivery, though the
+  session's batch waits behind the reading. So it pages at 60 minutes, and
+  not at once as clarification 3 has it for a delivery waiting behind a
+  start-up or reconnect read.
+- When a wait's name cannot be recorded, the adapter tries again while the
+  wait lasts. A whole record stays with the episode's start and still pages,
+  with or without the wait's name.
+- While an episode of either kind is open, the clock is judged at every step
+  of the adapter, and about every second of a long wait to connect (the
+  nightly restart window, a retry), whether or not there is a link or a
+  reading. A step back marks the start unknown as soon as the clock is before
+  the latest read, or the measured time reaches 60 minutes and the clock does
+  not. Only that mark is written: no read is counted and no back-off changes.
+  The clock is judged once, at the top of a step, and the step is not
+  interrupted for it. So the mark can come later by as long as the rest of
+  that step takes, which can hold a whole reconcile, a delivery with its
+  readings, and several inputs sent to the engine one after another. At a
+  start it can come later by what the start does between two judgings, such
+  as the reconcile. There is no fixed limit on that time.
+- **Known limit: the page can be late after a clock step back.** While the
+  adapter runs, but for the rest of a step or start above, this needs a
+  refused write: if the record cannot be written when the mark is needed, the step
+  back cannot be marked, and the page may be late by that step until a write
+  succeeds. The step is remembered, and time is
+  measured, only by the running process. So if the adapter restarts before
+  the mark is on disk, because a write was refused or because the step did
+  not show yet, the page may be late by that step. In these cases this
+  departs from the 2026-12-14 clock rule (clarification 4), under which a
+  step back never delays the page. The first follows from the ratified rule
+  that a failed write of a wait's name is only logged. Both are kept as a
+  known limit, outside the ratified text, and the owner has not been asked
+  about them by name.
+- A failure to remove the record is logged. It never discards a finished
+  reading, never replaces a stop's own reason, and never stops the adapter at
+  a good reconcile.
+  The same run tries the removal again at each good reconcile and at each
+  post-close reading that finishes. A removal that fails again is logged and
+  stops nothing. If an incomplete read comes first, it starts an episode of
+  its own, with its own start and page, in place of the left-over record.
+- **Known limit: a restart can take a finished episode for an open one.** Only
+  the running process knows that a left-over record is of an episode that is
+  over. The record does not say so, and at a start it looks the same as an
+  open episode's. So a start never removes a post-close record on a guess:
+  that would start an open episode's 60 minutes again and delay its page. The
+  limit is left when the adapter restarts before a removal has worked or an
+  incomplete read has replaced the record: the removal kept failing, or no
+  good reconcile or finished post-close reading came before the restart. After
+  a stop for a person there is no later try in that run. The restarted adapter
+  then keeps the record's old start. So if that start has already paged, the
+  60-minute page does not come again for any read left incomplete after the
+  restart, whether at a start, at a reconnect or after the close. A good
+  reconcile does not end this, since it does not show that a post-close
+  episode is over. The first post-close reading that finishes does, or a stop
+  of the adapter for a person: the record is then removed, or, if that fails
+  too, tried again as above while that run goes on. A newly waiting delivery
+  still pages. The owner has not been asked about this limit by name.
+- In an adapter that takes post-close readings, a record it cannot read is
+  kept through a good reconcile, since it may be such an episode's. It stays
+  until a post-close reading finishes or an incomplete read replaces it, or
+  the adapter stops for a person.
+
+**What does not change.** It adds a page. It changes no order, sale or
+reconciliation rule: nothing reaches the engine from a reading that is not
+complete, and an unavailable balance is not zero (ADR 0019).

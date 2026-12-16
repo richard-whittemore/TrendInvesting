@@ -99,11 +99,12 @@ from decimal import Decimal
 from orders import CommissionReport, ExecutionReport, OpenOrderRecord, OrderStatusReport
 from snapshot import Record
 from quantities import INT64_MAX, shares, units, valid_scale
+from wire import kinds
 
-LIFECYCLE_TYPE = "execution.order.lifecycle"
-LIFECYCLE_VERSION = 2
-FILL_TYPE = "execution.fill"
-FILL_VERSION = 5
+LIFECYCLE_TYPE, LIFECYCLE_VERSION = kinds.ORDER_LIFECYCLE_LIMIT
+LIFECYCLE_FRACTIONAL_VERSION = kinds.ORDER_LIFECYCLE_FRACTIONAL[1]
+FILL_TYPE, FILL_VERSION = kinds.TARGET_WEIGHT_FILL
+FILL_FRACTIONAL_VERSION = kinds.TARGET_WEIGHT_FILL_FRACTIONAL[1]
 # The engine's balances and fills are in US dollars.
 BASE_CURRENCY = "USD"
 SIDES = {"BUY": "buy", "SELL": "sell"}
@@ -112,7 +113,7 @@ EXECUTION_SIDES = {"BOT": "buy", "SLD": "sell"}
 # figure this large is that marker, never a price or a commission.
 UNSET_FIGURE = Decimal("1.7E308")
 # The ADR 0022 statuses that end an order.
-TERMINAL = ("canceled", "invalid")
+TERMINAL = kinds.LIFECYCLE_TERMINAL
 # The fields of one held report in the held reports file.
 HELD_FIELDS = ("awaits", "client_id", "order_id", "record", "status")
 RECORD_FIELDS = ("event_type", "payload", "schema_version")
@@ -315,8 +316,8 @@ class OrderReportJournal:
             return
         if record.event_type in (LIFECYCLE_TYPE, FILL_TYPE):
             scale = payload.get("quantity_scale", 0)
-            expected = (4 if scale else LIFECYCLE_VERSION) if record.event_type == LIFECYCLE_TYPE else (
-                6 if scale else FILL_VERSION)
+            expected = (LIFECYCLE_FRACTIONAL_VERSION if scale else LIFECYCLE_VERSION) if record.event_type == LIFECYCLE_TYPE else (
+                FILL_FRACTIONAL_VERSION if scale else FILL_VERSION)
             if not valid_scale(scale) or type(record.schema_version) is not int or record.schema_version != expected:
                 raise UnreportableOrder("journalled {} schema and quantity scale disagree".format(record.event_type))
         if record.event_type == LIFECYCLE_TYPE:
@@ -384,7 +385,8 @@ class OrderReportJournal:
                 or not all(isinstance(a, str) and a for a in awaits)
                 or not isinstance(record, dict) or tuple(sorted(record)) != RECORD_FIELDS
                 or record["event_type"] != LIFECYCLE_TYPE or type(record["schema_version"]) is not int
-                or record["schema_version"] != (4 if self.quantity_scale else LIFECYCLE_VERSION)
+                or record["schema_version"] != (
+                    LIFECYCLE_FRACTIONAL_VERSION if self.quantity_scale else LIFECYCLE_VERSION)
                 or not isinstance(record["payload"], dict)):
             return None
         key = (entry["client_id"], entry["order_id"])

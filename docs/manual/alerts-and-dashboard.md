@@ -35,7 +35,7 @@ missing mark, and a failed trading unit while a session is near. The outside
 Healthchecks heartbeat is capital-safety and remains outside the reporter.
 
 **Operational** incidents include failed units outside that trading exception,
-Gateway logout, reset waits, data jobs, Flex, memory and the network watchdog. The rule is **a page only when it makes sense**: the orchestrator acts on operational alerts first.
+Gateway logout, reset waits, data jobs, Flex, memory, CPU steal and the network watchdog. The rule is **a page only when it makes sense**: the orchestrator acts on operational alerts first.
 With `TI_ESCALATE_AFTER` at its default `session`, an operational incident reaches
 Pushover only when a session is near: weekdays 05:30–16:00 ET on an NYSE session
 day. Outside that period it stays on the alerts repository and ntfy. An incident
@@ -244,7 +244,8 @@ account.
 
 - A file that does not verify, a configuration that fails, or a record of
   what the engine decided (targets, orders planned or released, refusals, engine state) that
-  fails is a sign of a damaged or mismatched file. The reporter then sends an
+  fails, or a fresh run's approval the engine would refuse (a key left out, or
+  one it does not know), is a sign of a damaged or mismatched file. The reporter then sends an
   urgent "the reporter cannot read the journal" alert naming the problem,
   still checks the heartbeat (unless the file is missing altogether or the calendar cannot answer, and then the alert says "The heartbeat is NOT checked" and why), sends nothing else from the file, and exits
   with the error. The dashboard says "journal does not verify" when the file's fingerprints fail, and
@@ -268,7 +269,8 @@ account.
   a transfer is counted once however it is also recorded.
 - The reporter also reads the account adapter's
   incomplete-read record (`-incomplete-read`, below): the adapter writes it
-  while a start-up or reconnect read stays without positions or cash, and
+  while a start-up or reconnect read stays without positions or cash, or a
+  reading after the close keeps being cut off, and
   the reporter pages from it once after 60 minutes, and at once for each
   delivery waiting behind the read, each once per episode, keeping what it
   has paged in its own state file. No record is no episode. A record that is
@@ -957,7 +959,7 @@ the editor and save:
 ```
 [Service]
 ExecStart=
-ExecStart=/opt/trend-investing/bin/ti-reporter -run-env /var/lib/trend-investing/engines/%i/run.env -journal ${TI_STATE_DIR}/${TI_RUN}.log -state ${TI_REPORTS_DIR}/%i.reporter.json -secrets-file %d/secrets -channel ntfy,pushover -summary -account %i -clock-check /usr/local/libexec/trend-investing/clock-check.sh -clock-state ${TI_REPORTS_DIR}/host-clock.json -gateway-owner boost -gateway-adapters ti-adapter-boost.service -gateway-instance-env /etc/trend-investing/gateway-%i.env -gateway-state ${TI_REPORTS_DIR}/host-gateway.json -cash-ledger /var/lib/trend-investing/flex/%i/cash-movements.jsonl -incomplete-read /var/lib/trend-investing/adapters/%i/pending.json.incomplete-read -units ti-engine@boost.service,ti-engine@trad-ira.service,ti-engine@roth-ira.service,ti-adapter-boost.service,ti-adapter@trad-ira.service,ti-adapter@roth-ira.service,ti-gateway.service,ti-gateway@trad-ira.service -resolve-units ti-data.service,ti-data@trad-ira.service,ti-data@roth-ira.service,ti-flex@boost.service,ti-flex@trad-ira.service,ti-flex@roth-ira.service,ti-memory.service,ti-gateway-guard.service,ti-network-watchdog.service -self-unit ti-reporter@%i.service
+ExecStart=/opt/trend-investing/bin/ti-reporter -run-env /var/lib/trend-investing/engines/%i/run.env -journal ${TI_STATE_DIR}/${TI_RUN}.log -state ${TI_REPORTS_DIR}/%i.reporter.json -secrets-file %d/secrets -channel ntfy,pushover -summary -account %i -clock-check /usr/local/libexec/trend-investing/clock-check.sh -clock-state ${TI_REPORTS_DIR}/host-clock.json -gateway-owner boost -gateway-adapters ti-adapter-boost.service -gateway-instance-env /etc/trend-investing/gateway-%i.env -gateway-state ${TI_REPORTS_DIR}/host-gateway.json -cash-ledger /var/lib/trend-investing/flex/%i/cash-movements.jsonl -incomplete-read /var/lib/trend-investing/adapters/%i/pending.json.incomplete-read -units ti-engine@boost.service,ti-engine@trad-ira.service,ti-engine@roth-ira.service,ti-adapter-boost.service,ti-adapter@trad-ira.service,ti-adapter@roth-ira.service,ti-gateway.service,ti-gateway@trad-ira.service -resolve-units ti-data.service,ti-data@trad-ira.service,ti-data@roth-ira.service,ti-flex@boost.service,ti-flex@trad-ira.service,ti-flex@roth-ira.service,ti-memory.service,ti-gateway-guard.service,ti-cpu-steal.service,ti-network-watchdog.service -self-unit ti-reporter@%i.service
 ```
 
 then run `sudo systemctl edit --drop-in=no-github-issues.conf ti-unit-failed@.service`

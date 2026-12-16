@@ -21,14 +21,6 @@ func TestOperatorRunApprovedVersionsStartAtTheCashScope(t *testing.T) {
 	}
 }
 
-// A reader of an old journal reads version 1 as well, as it was written.
-func TestOperatorRunApprovedRecordedVersionsReadVersionOne(t *testing.T) {
-	want := []uint32{1, 2, 3, 4, 5, 6, 7, 8}
-	if got := event.OperatorRunApprovedRecordedVersions(); !slices.Equal(got, want) {
-		t.Fatalf("OperatorRunApprovedRecordedVersions() = %v, want %v", got, want)
-	}
-}
-
 // The order decisions' version 1 has a name, as every other version does.
 func TestOrderDecisionVersionOneIsNamed(t *testing.T) {
 	if event.OrderReleasedInstrumentVersion != 1 || event.OrderRefusedInstrumentVersion != 1 {

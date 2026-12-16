@@ -969,15 +969,18 @@ keep_engine() {
   : >"$releases/.engine-before/pending" || die "could not mark the engine copy; nothing installed"
 }
 
-# unknown_unit DIR: the network watchdog's unit name when the installed
-# reporter unit names it and the ti-reporter in DIR does not know it, else
-# nothing. Such a reporter fails every firing (docs/manual/server.md, "The
-# network watchdog"). Its names are compiled in.
+# unknown_unit DIR: the first host watch unit that the installed reporter unit
+# names and the ti-reporter in DIR does not know, else nothing. Such a reporter
+# fails every firing (docs/manual/server.md, "The network watchdog"). Its names
+# are compiled in.
 unknown_unit() {
-  local watch=ti-network-watchdog
-  if grep -qsF -- "$watch.service" "$unit_dir/ti-reporter@.service" && ! LC_ALL=C grep -aqF -- "$watch" "$1/ti-reporter"; then
-    printf '%s\n' "$watch"
-  fi
+  local watch
+  for watch in ti-cpu-steal ti-network-watchdog; do
+    if grep -qsF -- "$watch.service" "$unit_dir/ti-reporter@.service" && ! LC_ALL=C grep -aqF -- "$watch" "$1/ti-reporter"; then
+      printf '%s\n' "$watch"
+      return 0
+    fi
+  done
 }
 
 before=$(hashes)

@@ -30,12 +30,15 @@ replayed execution's fill is recorded.
 
 Synthetic figures only; nothing here reaches IBKR.
 """
+import itertools
 import json
 import logging
+import os
 import sys
 import tempfile
+import threading
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,11 +54,12 @@ from test_connection import Clock, config
 from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, commit, session_envelopes, write_stream
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
 from book_basis import Basis
-from delivery import nyse_calendar
+from delivery import SnapshotRefused, nyse_calendar
 from incomplete_read import read_episode
 import loop as loop_module
 from loop import UNCHECKED, AdapterLoop, ReconcileIncomplete
-from relay import RELEASED
+from orders import BrokerOrdersIncomplete
+from relay import OUTBOX_SUFFIX, RELEASED
 from reports import FILL_TYPE, FILL_VERSION
 from snapshot import BROKER_SNAPSHOT_TYPE
 from sender import SESSION_ZONE
@@ -125,7 +129,7 @@ class PostCloseTests(unittest.TestCase):
         Path(self.engine_log).unlink()
         self.engine = LoggedEngine(self.engine_log, approval=approval)
 
-    def loop(self, engine=None, **settings):
+    def loop(self, engine=None, streams_folder=True, **settings):
         clock = Clock()
 
         def sleep(seconds):
@@ -136,7 +140,8 @@ class PostCloseTests(unittest.TestCase):
                            self.fake, engine or self.engine, self.pending, self.engine_log,
                            now=lambda: self.wall, today=lambda: loop._now().astimezone(SESSION_ZONE).date(),
                            sleep=sleep, monotonic=clock, poll=0,
-                           new_id=self.new_id, streams=str(self.streams), cash_ledger=getattr(self, "ledger", None), engine_config=UNCHECKED)
+                           new_id=self.new_id, streams=str(self.streams) if streams_folder else None,
+                           cash_ledger=getattr(self, "ledger", None), engine_config=UNCHECKED)
         self.addCleanup(loop.close)
         return loop
 
@@ -649,6 +654,503 @@ class PostCloseTests(unittest.TestCase):
         self.assertIn("order is due", str(caught.exception))
         self.assertIn("total-cash", str(caught.exception))
         self.assertEqual(len(self.sent(RECONCILIATION)), 1)
+
+    # -- a reading after the close that IBKR never finishes (docs/manual/ibkr-adapter.md, "What can go wrong") --
+    def cut_off_after_the_close(self, loop, knob="end_positions"):
+        """IBKR leaves the answer knob names unfinished in every reading after the close, and finishes it in every
+        other read, so each reconcile succeeds. Returns the switch: clear() it and IBKR finishes the reading too."""
+        cut = threading.Event()
+        cut.set()
+        read = loop._post_close_reading
+
+        def reading(close, closes):
+            setattr(self.fake, knob, not cut.is_set())
+            try:
+                return read(close, closes)
+            finally:
+                setattr(self.fake, knob, True)
+        loop._post_close_reading = reading
+        return cut
+
+    def steps(self, loop, count, minutes=1):
+        """count turns of the loop, the server's clock minutes on after each."""
+        for _ in range(count):
+            loop.step()
+            self.wall += timedelta(minutes=minutes)
+
+    def episode(self):
+        return read_episode(self.pending + ".incomplete-read")
+
+    def pages_at_60_minutes(self):
+        """Whether the reporter pages from the record now (internal/report/incomplete_read.go)."""
+        record = self.episode()
+        return record is not None and (not record["start_known"] or self.wall - datetime.fromisoformat(
+            record["started"]) >= timedelta(minutes=60))
+
+    def started(self, knob="end_positions"):
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        loop = self.loop()
+        cut = self.cut_off_after_the_close(loop, knob)
+        loop.start()
+        return loop, cut
+
+    def test_a_reading_after_the_close_cut_off_for_ever_pages_though_every_reconcile_succeeds(self):
+        # AGENTS.md (fail closed and tell a person): the session is not
+        # delivered, the link is made again and reconciled each time, and
+        # only the episode record can make the reporter page.
+        loop, _ = self.started()
+        first = self.wall
+        with self.assertLogs("ibkr", "INFO") as logs:
+            self.steps(loop, 6, minutes=9)
+            self.assertFalse(self.pages_at_60_minutes(), "not before 60 minutes")
+            self.steps(loop, 2, minutes=9)
+        said = "\n".join(logs.output)
+        self.assertGreater(said.count("ibkr reconciled client_id="), 5, "setup: every reconcile succeeds")
+        self.assertGreater(said.count("IBKR had not ended its positions"), 5, "setup: every reading is cut off")
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [], "the session is not delivered")
+        self.assertTrue(self.pages_at_60_minutes(), "70 minutes of readings cut off and nothing pages")
+        record = self.episode()
+        self.assertEqual(datetime.fromisoformat(record["started"]), first)
+        self.assertIn("after the close", record["reason"])
+        self.assertIn("positions", record["reason"])
+        self.assertEqual((record["deliveries_waiting"], record["order_due"]), ([], ""), "only the 60-minute page")
+
+    def test_the_record_names_each_answer_ibkr_did_not_finish(self):
+        for knob, named in (("end_open_orders", "open-orders"), ("end_summary", "account-values")):
+            with self.subTest(knob=knob):
+                self.setUp()
+                loop, _ = self.started(knob)
+                self.steps(loop, 2)
+                self.assertIn("IBKR did not finish its " + named, self.episode()["reason"])
+
+    def test_a_last_open_order_list_never_finished_is_recorded_too(self):
+        loop, _ = self.started()
+        loop._post_close_reading = type(loop)._post_close_reading.__get__(loop)  # the account reads are finished
+        with mock.patch.object(loop_module, "collect_broker_orders",
+                               side_effect=BrokerOrdersIncomplete(["open-orders"])):
+            self.steps(loop, 2)
+        self.assertIn("IBKR did not finish its open-orders", self.episode()["reason"])
+
+    def test_a_link_that_goes_during_every_reading_after_the_close_is_recorded_too(self):
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        loop = self.loop()
+        marks = loop_module.read_marks
+
+        def dropped(conn, con_ids):
+            self.fake.drop()
+            return marks(conn, con_ids)
+        loop.start()
+        with mock.patch.object(loop_module, "read_marks", side_effect=dropped):
+            self.steps(loop, 4)
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+        self.assertIn("after the close", self.episode()["reason"])
+
+    def test_a_finished_reading_after_the_close_ends_the_episode_and_delivers(self):
+        loop, cut = self.started()
+        self.steps(loop, 3)
+        self.assertIsNotNone(self.episode())
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertIsNone(self.episode())
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "the session is delivered")
+
+    def test_a_restart_keeps_the_episodes_start_through_a_good_reconcile(self):
+        loop, _ = self.started()
+        self.steps(loop, 4, minutes=10)
+        before = self.episode()
+        loop.close()
+        loop = self.loop()
+        cut = self.cut_off_after_the_close(loop)
+        loop.start()
+        self.assertTrue(loop.ready(), "setup: the restart's reconcile succeeds")
+        self.assertEqual(self.episode(), before, "a good reconcile neither ends nor restarts the episode")
+        self.steps(loop, 3, minutes=10)
+        after = self.episode()
+        self.assertEqual((after["started"], after["start_known"]), (before["started"], True),
+                         "one episode: the reporter's page is keyed by its start, so it pages once")
+        self.assertGreater(after["attempts"], before["attempts"])
+        self.assertTrue(self.pages_at_60_minutes(), "the 60 minutes ran on through the restart")
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertIsNone(self.episode())
+
+    def test_an_incomplete_reconnect_read_during_the_episode_neither_ends_nor_restarts_it(self):
+        loop, cut = self.started()
+        self.steps(loop, 5, minutes=1)
+        started = self.episode()["started"]
+        self.fake.drop()
+        self.fake.end_positions = False  # the reconnect's own read now
+        for _ in range(3):
+            loop.conn.maintain()
+            loop.reconcile()
+        record = self.episode()
+        self.assertEqual(record["started"], started)
+        self.assertIn("after the close", record["reason"])
+        self.assertIn("at a start or reconnect", record["reason"])
+        self.assertLessEqual(loop._incomplete.remaining(), 60, "its back-off starts at 1 minute")
+        self.fake.end_positions = True
+        self.steps(loop, 75, minutes=0)
+        record = self.episode()
+        self.assertIsNotNone(record, "the good reconcile after it does not end the episode")
+        self.assertEqual(record["started"], started)
+        self.assertNotIn("at a start or reconnect", record["reason"], "the latest read is one after the close again")
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertIsNone(self.episode())
+
+    def test_the_reconciliation_owed_after_a_reconnect_does_not_end_the_episode(self):
+        # The engine holds a book, so each reconnect owes it a
+        # reconciliation, read in full before the stream's reading.
+        self.two_closes(between=self.cut_off_after_the_close)
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "setup: only THURSDAY is delivered")
+        owed = [e for e in json.loads(Path(self.pending + OUTBOX_SUFFIX).read_text())
+                if e["event_type"] == RECONCILIATION]
+        self.assertGreater(len(owed), 2, "setup: the reconciliations owed are read in full, again and again")
+        self.assertIn(CLOSE, self.episode()["reason"])
+        self.assertGreater(self.episode()["attempts"], 2)
+
+    def test_the_next_session_goes_on_with_the_episode_until_a_reading_is_finished(self):
+        envelopes = session_envelopes([THURSDAY, FRIDAY])
+        write_stream(self.folder, THURSDAY, [dict(e, sequence=n) for n, e in enumerate(envelopes[:2], 1)])
+        loop = self.loop()
+        cut = self.cut_off_after_the_close(loop)
+        loop.start()
+        self.steps(loop, 2)
+        started = self.episode()["started"]
+        self.wall += timedelta(days=1)
+        write_stream(self.folder, FRIDAY, [dict(e, sequence=n) for n, e in enumerate(envelopes[2:], 1)])
+        self.steps(loop, 2)
+        record = self.episode()
+        self.assertEqual(record["started"], started, "one incident, so no second page")
+        self.assertIn(CLOSE, record["reason"], "the batch now goes through the next session")
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertIsNone(self.episode())
+        self.assertEqual(len(self.sent(CLOSED)), 2, "both sessions are delivered")
+        loop._incomplete.cut_off("at a later close was cut off")
+        self.assertGreater(self.episode()["started"], started, "a new episode, so it pages again")
+
+    def test_a_refused_reading_after_the_close_ends_the_episode_as_every_stop_does(self):
+        loop, cut = self.started()
+        self.steps(loop, 2)
+        self.assertIsNotNone(self.episode())
+        cut.clear()
+        with mock.patch.object(loop, "_post_close_reading", side_effect=SnapshotRefused("not read in full")):
+            with self.assertRaises(SnapshotRefused):
+                self.steps(loop, 3)
+        self.assertIsNone(self.episode(), "the exit pages; a later start never resumes the episode")
+
+    def test_a_cut_off_that_cannot_be_recorded_stops_the_adapter(self):
+        # Nothing is lost, the reading was cut off anyway, and the exit
+        # pages where a record that is not there cannot.
+        loop, _ = self.started()
+        with mock.patch("incomplete_read._write_whole", side_effect=OSError(28, "no space")):
+            with self.assertRaises(OSError):
+                self.steps(loop, 2)
+        self.assertEqual(self.sent(ACCOUNT_SNAPSHOT), [])
+
+    def test_a_later_cut_off_that_cannot_be_recorded_stops_and_ends_the_episode(self):
+        # ADR 0025, amended 2026-12-14, clarification 4: a start after a
+        # stop never resumes an episode that may have paged already.
+        loop, _ = self.started()
+        self.steps(loop, 2)
+        self.assertIsNotNone(self.episode())
+        with mock.patch("incomplete_read._write_whole", side_effect=OSError(28, "no space")):
+            with self.assertRaises(OSError):
+                self.steps(loop, 2)
+        self.assertIsNone(self.episode())
+
+    def test_the_stop_for_an_unrecorded_cut_off_keeps_its_reason_when_the_record_cannot_be_removed(self):
+        loop, _ = self.started()
+        self.steps(loop, 2)
+        with mock.patch("incomplete_read._write_whole", side_effect=OSError(28, "no space")), \
+                mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")):
+            with self.assertLogs("ibkr", "ERROR") as logs, self.assertRaises(OSError) as caught:
+                self.steps(loop, 2)
+        self.assertEqual(caught.exception.errno, 28)
+        self.assertIn("could not be removed", "\n".join(logs.output))
+
+    def test_a_record_that_cannot_be_removed_is_logged_and_never_discards_a_finished_reading(self):
+        loop, cut = self.started()
+        self.steps(loop, 2)
+        cut.clear()
+        remove = os.remove
+
+        def stuck(path, *args, **kwargs):
+            if str(path).endswith(".incomplete-read"):
+                raise PermissionError(13, "denied")
+            return remove(path, *args, **kwargs)
+        with mock.patch("incomplete_read.os.remove", side_effect=stuck):
+            with self.assertLogs("ibkr", "ERROR") as logs:
+                self.steps(loop, 3)
+        self.assertIn("could not be removed", "\n".join(logs.output))
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "the session is delivered")
+        self.assertIsNotNone(self.episode(), "setup: the record stayed")
+        self.fake.drop()
+        with mock.patch("incomplete_read.os.remove", side_effect=stuck):
+            with self.assertLogs("ibkr", "INFO") as logs:
+                self.steps(loop, 3)
+        said = "\n".join(logs.output)
+        self.assertIn("ibkr reconciled client_id=", said, "setup: the reconnect's reconcile is good")
+        self.assertIn("could not be removed", said, "tried again, and the adapter goes on")
+        self.fake.drop()
+        self.steps(loop, 3)
+        self.assertIsNone(self.episode(), "the next good reconcile removed it")
+
+    def test_a_record_that_cannot_be_removed_never_replaces_the_refusal(self):
+        loop, cut = self.started()
+        self.steps(loop, 2)
+        with mock.patch.object(loop, "_post_close_reading", side_effect=SnapshotRefused("not read in full")), \
+                mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")):
+            with self.assertLogs("ibkr", "ERROR") as logs, self.assertRaises(SnapshotRefused):
+                self.steps(loop, 3)
+        self.assertIn("could not be removed", "\n".join(logs.output))
+
+    def test_with_no_streams_folder_a_good_reconcile_clears_every_record(self):
+        # No reading after the close is ever taken there, so nothing else could end the episode.
+        loop, _ = self.started()
+        self.steps(loop, 2)
+        left = Path(self.pending + ".incomplete-read").read_text()
+        loop.close()
+        for text in (left, "{part"):
+            with self.subTest(text=text):
+                Path(self.pending + ".incomplete-read").write_text(text)
+                bare = self.loop(streams_folder=None)
+                bare.start()
+                self.assertTrue(bare.ready(), "setup: the reconcile succeeds")
+                self.assertFalse(Path(self.pending + ".incomplete-read").exists())
+                bare.close()
+
+    def changing_holdings(self, each):
+        """loop.read_account with the quantity held changing at every read; each(n) runs before the nth."""
+        read, count = loop_module.read_account, itertools.count(1)
+
+        def changed(conn):
+            n = next(count)
+            each(n)
+            reading = read(conn)
+            return reading if reading.unended else reading._replace(positions={"SPY": n})
+        return mock.patch.object(loop_module, "read_account", side_effect=changed)
+
+    def test_a_reading_ibkr_finished_but_the_adapter_holds_ends_the_episode(self):
+        for held in ("holdings", "stamp"):
+            with self.subTest(held=held):
+                self.setUp()
+                loop, cut = self.started()
+                self.steps(loop, 2)
+                self.assertIsNotNone(self.episode())
+                loop.conn.maintain()
+                loop.reconcile()
+                cut.clear()
+                hold = (self.changing_holdings(lambda n: None) if held == "holdings"
+                        else mock.patch.object(loop, "_not_as_of_close", return_value=None))
+                with hold:
+                    self.assertIsNone(loop._batch_reading(*self.batch()), "setup: the adapter holds the reading")
+                self.assertIsNone(self.episode(), "IBKR answered in full")
+
+    def batch(self):
+        return datetime.fromisoformat(CLOSE), {"SPY": Decimal(str(OFFICIAL))}
+
+    def test_a_reading_cut_off_after_a_finished_attempt_keeps_the_episode(self):
+        # Every attempt but the last is finished and overtaken: ending the
+        # episode at the first would start the 60 minutes again each time.
+        loop, cut = self.started()
+        self.steps(loop, 2)
+        started = self.episode()["started"]
+        loop.conn.maintain()
+        loop.reconcile()
+        cut.clear()
+
+        def each(n):
+            self.fake.end_positions = n < 3  # the second attempt's first read is never ended
+        with self.changing_holdings(each):
+            loop._post_close_reading = type(loop)._post_close_reading.__get__(loop)
+            self.assertIsNone(loop._batch_reading(*self.batch()))
+        self.assertEqual(self.episode()["started"], started)
+        self.assertEqual(self.episode()["attempts"], 3)
+
+    def test_a_wait_with_no_reading_taken_neither_counts_nor_ends_the_episode_and_the_reason_names_it(self):
+        # Nothing shows IBKR answers in full: after each reconnect an
+        # execution it replays can await its commission for a turn.
+        loop, _ = self.started()
+        self.steps(loop, 2)
+        before = self.episode()
+        loop.conn.maintain()
+        loop.reconcile()
+        loop._held_for = date(2027, 1, 19)
+        for wait, named in (
+                (mock.patch.object(loop.reports, "awaiting_commission", return_value=True),
+                 "an execution awaits its commission"),
+                (mock.patch.object(loop, "_held_for_later_close", return_value=True),
+                 "the batch is held for session 2027-01-19's closes file"),
+                (mock.patch.object(loop, "_awaits_proof", return_value=True),
+                 "the batch waits for the Flex reader's executions proof until ")):
+            with wait, self.subTest(named=named):
+                self.assertIsNone(loop._batch_reading(*self.batch()))
+                after = self.episode()
+                self.assertTrue(after["reason"].startswith(before["reason"] + "; no reading is taken now: " + named),
+                                after["reason"])
+                self.assertEqual(dict(after, reason=""), dict(before, reason=""), "no read counted, the start kept")
+        loop._batch_reading(*self.batch())
+        self.assertEqual(self.episode()["reason"], before["reason"], "a reading is taken again, and cut off")
+
+    def test_a_batch_held_for_the_next_session_after_a_cut_off_pages_once_naming_the_hold(self):
+        loop, cut = self.started()
+        self.steps(loop, 2)
+        started = self.episode()["started"]
+        self.wall = datetime(2027, 1, 15, 21, 30, tzinfo=timezone.utc)  # after the next session's close
+        self.steps(loop, 5)
+        record = self.episode()
+        self.assertEqual(record["started"], started)
+        self.assertIn("no reading is taken now: the batch is held for session 2027-01-15's closes file",
+                      record["reason"])
+        self.assertTrue(self.pages_at_60_minutes())
+        loop.close()
+        again = self.loop()
+        self.cut_off_after_the_close(again)
+        again.start()
+        self.steps(again, 2)
+        self.assertEqual(self.episode(), record, "a restart into the same hold changes nothing")
+
+    def test_a_wait_with_no_episode_writes_no_record(self):
+        loop, cut = self.started()
+        cut.clear()
+        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True):
+            self.steps(loop, 2)
+        self.assertIsNone(self.episode())
+
+    def test_a_wait_that_cannot_be_recorded_is_logged_and_the_adapter_goes_on_with_the_earlier_record(self):
+        # The earlier record stays whole, so it still pages at 60 minutes;
+        # a stop would remove it.
+        loop, cut = self.started()
+        self.steps(loop, 2)
+        path = Path(self.pending + ".incomplete-read")
+        before = path.read_bytes()
+        replace = os.replace
+
+        def full(src, dst, *args, **kwargs):
+            if str(dst) == str(path):
+                raise OSError(28, "no space")
+            return replace(src, dst, *args, **kwargs)
+        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True):
+            with mock.patch("os.replace", side_effect=full), self.assertLogs("ibkr", "ERROR") as logs:
+                self.steps(loop, 3)
+            self.assertEqual(path.read_bytes(), before)
+            self.steps(loop, 1)
+            self.assertIn("no reading is taken now: an execution awaits its commission", self.episode()["reason"],
+                          "the disk works again, so the same wait is named")
+        said = [line for line in logs.output if "incomplete-read record" in line]
+        self.assertEqual(len(said), 1, logs.output)
+        self.assertIn("an execution awaits its commission", said[0])
+        self.assertIn("the adapter goes on", said[0])
+        self.assertNotIn("nobody would be told", said[0])
+        self.wall += timedelta(minutes=60)
+        self.assertTrue(self.pages_at_60_minutes())
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "the session is delivered once a reading is finished")
+        self.assertIsNone(self.episode())
+
+    def test_a_cut_off_inside_the_nightly_restart_window_is_not_counted(self):
+        loop, _ = self.started()
+        with mock.patch.object(loop.conn, "in_nightly_restart", return_value=True):
+            loop.step()
+        self.assertIsNone(self.episode())
+
+    # -- the wall clock is judged at every step while an episode is open (ADR 0025, amended 2026-12-14,
+    # clarification 4: a step back never delays the 60-minute page) --
+    def measured_minutes(self, loop, count, back_at=None):
+        """count turns of the loop a minute apart on both clocks, the server's stepped back 30 minutes after back_at
+        of them. Returns the turn after which the reporter would page, None when none would."""
+        for n in range(1, count + 1):
+            self.wall += timedelta(minutes=1)
+            loop._monotonic.now += 60
+            if n == back_at:
+                self.wall -= timedelta(minutes=30)
+            loop.step()
+            if self.pages_at_60_minutes():
+                return n
+        return None
+
+    def open_episode(self, **settings):
+        """A started adapter whose last reading after the close was cut off now, its link then made again and matched.
+        No heartbeat is due, so the turns a minute apart never drop the link."""
+        write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+        loop = self.loop(heartbeat_interval=86400.0, **settings)
+        cut = self.cut_off_after_the_close(loop)
+        loop.start()
+        loop.step()
+        self.assertIsNotNone(self.episode(), "setup: an episode is open")
+        cut.clear()
+        loop.conn.maintain()
+        loop.reconcile()
+        self.assertTrue(loop.ready(), "setup: the link is made again and matched")
+        return loop
+
+    def link_lost(self, loop):
+        loop.conn._apply_error(1100)
+        self.assertFalse(loop.ready(), "setup: the link is down")
+
+    def test_a_clock_step_back_while_the_link_is_down_never_delays_the_page(self):
+        loop = self.open_episode(restore_timeout=86400.0)
+        before = self.episode()
+        self.link_lost(loop)
+        self.assertEqual(self.measured_minutes(loop, 95, back_at=40), 60)
+        self.assertFalse(loop.ready(), "setup: the link was down throughout")
+        self.assertEqual(self.episode(), dict(before, start_known=False), "only the mark: no read is counted")
+
+    def test_a_clock_step_back_while_a_reconciliation_owed_waits_never_delays_the_page(self):
+        loop = self.open_episode()
+        before = self.episode()
+        loop._reconciliation_due = True
+        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True):
+            self.assertEqual(self.measured_minutes(loop, 95, back_at=40), 60)
+        self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: the reconciliation was owed throughout")
+        self.assertEqual(self.episode(), dict(before, start_known=False), "only the mark: no read is counted")
+
+    def test_a_clock_step_back_in_one_long_wait_to_connect_never_delays_the_page(self):
+        # The nightly restart window is waited out inside one step
+        # (Connection.wait_for_nightly_restart).
+        self.wall = datetime(2026, 10, 17, 3, 20, tzinfo=timezone.utc)  # 20 minutes before the window, which is 80 long
+        loop = self.open_episode()
+        paged = []
+
+        def sleep(seconds):
+            loop._monotonic.now += seconds
+            self.wall += timedelta(seconds=seconds)
+            if not paged and self.pages_at_60_minutes():
+                paged.append(loop._monotonic.now - began)
+        loop.conn._sleep = sleep
+        began = loop._monotonic.now
+        loop._monotonic.now += 50 * 60
+        self.wall += timedelta(minutes=50 - 25)  # stepped back 25 minutes: 03:45, inside the window, after the read
+        loop.conn.drop("synthetic")
+        self.fake.connect_behaviours = ["refused"]
+        loop.step()
+        self.assertGreater(loop._monotonic.now - began, 120 * 60, "setup: one step waited the window out")
+        self.assertTrue(paged, "nothing paged through the wait")
+        self.assertLess(paged[0], 60 * 60 + 5)
+
+    def test_the_clock_judged_at_every_step_writes_and_says_nothing_until_the_mark_is_needed_and_then_once(self):
+        loop = self.open_episode(restore_timeout=86400.0)
+        self.link_lost(loop)
+        with mock.patch("incomplete_read._write_whole", side_effect=AssertionError("written")), \
+                self.assertNoLogs("ibkr", "WARNING"):
+            self.measured_minutes(loop, 30)
+        self.wall -= timedelta(minutes=90)
+        with self.assertLogs("ibkr", "WARNING") as logs:
+            loop.step()
+            self.assertFalse(self.episode()["start_known"], "before the latest read: at once")
+            with mock.patch("incomplete_read._write_whole", side_effect=AssertionError("written again")):
+                self.measured_minutes(loop, 1)
+        self.assertEqual(len(logs.output), 1, logs.output)
+
+    def test_with_no_episode_the_judging_of_the_clock_creates_nothing(self):
+        loop = self.loop(heartbeat_interval=86400.0, restore_timeout=86400.0)
+        loop.start()
+        self.link_lost(loop)
+        self.assertIsNone(self.measured_minutes(loop, 70, back_at=10))
+        self.assertIsNone(self.episode())
 
     # -- the final reads (ADR 0019: one cutoff) -------------------------------
     def test_an_order_in_the_last_open_order_list_stamps_the_read_time(self):

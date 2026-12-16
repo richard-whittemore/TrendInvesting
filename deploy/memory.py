@@ -4,12 +4,14 @@
 No account identifiers or credentials are read. Server use is MemTotal minus
 MemAvailable, never a sum of unit peaks. MemoryPeak is the cgroup's lifetime
 high-water mark; sampled_peak_bytes bounds what this week actually observed.
+The steal mode watches CPU steal in any week (docs/manual/server.md, "CPU steal").
 """
 import argparse
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import statistics
@@ -24,6 +26,14 @@ SERVICES |= {f"ti-{kind}@{account}.service" for account in ACCOUNTS[1:] for kind
 TIMERS = {"ti-data.timer", "ti-memory.timer"}
 TIMERS |= {f"ti-{kind}@{account}.timer" for account in ACCOUNTS for kind in ("flex", "reporter")}
 TIMERS |= {f"ti-data@{account}.timer" for account in ACCOUNTS[1:]}
+
+
+# docs/manual/server.md, "CPU steal": above 30% for 15 minutes. The slack is
+# the timer's jitter across three five-minute readings.
+STEAL_PERCENT = 30
+STEAL_SECONDS = 15 * 60 - 30
+# A manual start just after the timer's is too short to be a reading.
+STEAL_SHORTEST_SECONDS = 60
 
 
 def week_bounds(week_start):
@@ -43,7 +53,94 @@ def counter(value):
     return int(value) if value.isdecimal() and int(value) < 2**64 - 1 else None
 
 
-def sample(record, week_start, *, now=None, systemctl=run_systemctl, meminfo=Path("/proc/meminfo")):
+def cpu_ticks(proc=Path("/proc")):
+    """Total and steal ticks since boot; ValueError when they cannot be read.
+
+    The first eight fields add up to all CPU time; the guest fields after them
+    are already counted in user and nice (proc(5)).
+    """
+    lines = (Path(proc) / "stat").read_text().splitlines()
+    fields = lines[0].split() if lines else []
+    if len(fields) < 9 or fields[0] != "cpu" or not all(field.isdecimal() for field in fields[1:9]):
+        raise ValueError("/proc/stat: CPU counters unavailable")
+    ticks = [int(field) for field in fields[1:9]]
+    return dict(total_ticks=sum(ticks), steal_ticks=ticks[7])
+
+
+def steal_state(text):
+    """The saved steal record's four values; ValueError when it is malformed."""
+    def number(value):
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+    state = json.loads(text)
+    if not isinstance(state, dict):
+        raise ValueError("not an object")
+    last, high, low, episode = (state.get(key) for key in ("last", "high_seconds", "low_seconds", "episode"))
+    if not (number(high) and number(low) and type(episode) is bool):
+        raise ValueError("malformed totals")
+    if last is not None and not (isinstance(last, dict) and isinstance(last.get("boot"), str)
+                                 and number(last.get("uptime"))
+                                 and all(valid_bytes(last.get(key)) for key in ("total_ticks", "steal_ticks"))):
+        raise ValueError("malformed last reading")
+    return last, high, low, episode
+
+
+def steal(record, *, proc=Path("/proc"), say=print):
+    """Take one steal reading; True while an episode of high steal is open.
+
+    An episode opens after STEAL_SECONDS of readings above STEAL_PERCENT and
+    ends after as long at or below it. A reset counter (a reboot) starts a new
+    baseline and counts toward neither. An unreadable one changes nothing: it
+    raises, or keeps an open episode open. A corrupt record opens an episode,
+    because it may have held one (docs/live-trading/lessons-2026-10.md
+    L8: a failed reading is visible, never a zero).
+    """
+    record, proc = Path(record), Path(proc)
+    corrupt = ""
+    try:
+        last, high, low, episode = steal_state(record.read_text())
+    except FileNotFoundError:
+        last, high, low, episode = None, 0, 0, False
+    except ValueError:
+        corrupt = "the saved readings were corrupt, so an episode is taken as open; "
+        last, high, low, episode = None, 0, 0, True
+    try:
+        reading = dict(cpu_ticks(proc), uptime=float((proc / "uptime").read_text().split()[0]),
+                       boot=(proc / "sys/kernel/random/boot_id").read_text().strip())
+    except (OSError, ValueError, IndexError) as err:
+        if not episode:
+            raise ValueError(f"CPU steal could not be read: {err}") from None
+        say(f"cpu-steal: {corrupt}unknown reading while an episode is open: {err}")
+        return True
+    known = last is not None and last["boot"] == reading["boot"] and all(
+        reading[key] >= last[key] for key in ("uptime", "total_ticks", "steal_ticks"))
+    if known:
+        seconds = reading["uptime"] - last["uptime"]
+        total = reading["total_ticks"] - last["total_ticks"]
+        if seconds < STEAL_SHORTEST_SECONDS or total <= 0:
+            say("cpu-steal: too soon after the last reading")
+            return episode
+        percent = 100 * (reading["steal_ticks"] - last["steal_ticks"]) / total
+        if percent > STEAL_PERCENT:
+            high, low = high + seconds, 0
+        else:
+            high, low = 0, low + seconds
+        if high >= STEAL_SECONDS:
+            episode = True
+        elif low >= STEAL_SECONDS:
+            episode = False
+        said = f"cpu-steal: {percent:.1f}% over {seconds:.0f} s"
+    else:
+        said = f"cpu-steal: {corrupt}unknown reading, no earlier counters from this boot to compare"
+    part = record.with_name(record.name + ".new")
+    part.write_text(json.dumps(dict(last=reading, high_seconds=high, low_seconds=low, episode=episode), sort_keys=True))
+    os.replace(part, record)
+    say(said + (f"; failing until steal has been at or below {STEAL_PERCENT}% for 15 minutes" if episode else ""))
+    return episode
+
+
+def sample(record, week_start, *, now=None, systemctl=run_systemctl, meminfo=Path("/proc/meminfo"),
+           proc=Path("/proc")):
     """Append one locked observation; outside the week append nothing.
 
     lessons-2026-10.md L1 and ADR 0026 require measured server evidence.
@@ -85,8 +182,13 @@ def sample(record, week_start, *, now=None, systemctl=run_systemctl, meminfo=Pat
     total, available = info["MemTotal"], info["MemAvailable"]
     if not 0 <= available <= total or total <= 0:
         raise ValueError("/proc/meminfo: invalid total or available memory")
+    try:
+        cpu = cpu_ticks(proc)
+    except (OSError, ValueError):
+        # ti-cpu-steal.service fails on this; the memory evidence is still good.
+        cpu = None
     row = dict(schema_version=1, week_start=week_start, at=now.isoformat(), schedule=schedule,
-               units=readings, server=dict(total_bytes=total, available_bytes=available, used_bytes=total-available))
+               units=readings, cpu=cpu, server=dict(total_bytes=total, available_bytes=available, used_bytes=total-available))
     # Append only, never truncate an earlier experiment's evidence (AGENTS.md).
     with Path(record).open("a", encoding="utf-8") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
@@ -175,11 +277,15 @@ def report(record, week_start):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("sample", "report"))
+    parser.add_argument("mode", choices=("sample", "report", "steal"))
     parser.add_argument("--record", type=Path, required=True)
-    parser.add_argument("--week-start", required=True, help="first of seven UTC dates, YYYY-MM-DD")
+    parser.add_argument("--week-start", help="first of seven UTC dates, YYYY-MM-DD (sample and report)")
     args = parser.parse_args()
+    if args.mode != "steal" and not args.week_start:
+        parser.error("--week-start is required")
     try:
+        if args.mode == "steal":
+            return 1 if steal(args.record) else 0
         if args.mode == "sample":
             sample(args.record, args.week_start)
         else:

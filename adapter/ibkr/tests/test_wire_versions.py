@@ -1,0 +1,125 @@
+"""The adapter's event types and versions are the engine's (ADR 0015).
+
+Each name in adapter/marketdata/kinds.py, and each other wire constant this
+module lists, is compared with the Go constant that defines it, read from
+the Go source. The versions account.py, cli.py and loop.py hold themselves,
+and event types written in place, are not compared. A Go <Type>SchemaVersion is the version of an ordinary
+whole-share payload, not the newest one, so every pair names the exact Go
+constant it means.
+"""
+import re
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "adapter" / "ibkr"))
+
+import config  # noqa: E402
+import engine_client  # noqa: E402
+import engine_config  # noqa: E402
+import flex  # noqa: E402
+import quantities  # noqa: E402
+import relay  # noqa: E402
+import reports  # noqa: E402
+from wire import kinds  # noqa: E402
+
+CONST = re.compile(r'^(?:const\s+|\t)(\w+)(?:[ \t]+\w+)?[ \t]+=[ \t]+(?:"([^"]*)"|(\d+))[ \t]*(?://.*)?$', re.M)
+
+# kinds.py's name: the Go event type and version constants it stands for.
+PAIRS = {
+    "CALENDAR": ("SessionCalendarEventType", "SessionCalendarSchemaVersion"),
+    "UNIVERSE": ("UniverseSnapshotEventType", "UniverseSnapshotSchemaVersion"),
+    "BAR": ("CompletedBarEventType", "CompletedBarAdjustedVersion"),
+    "SESSION_CLOSED": ("SessionClosedEventType", "SessionClosedSchemaVersion"),
+    "HISTORY": ("CloseHistoryEventType", "CloseHistorySchemaVersion"),
+    "RETRACTED": ("SessionRetractedEventType", "SessionRetractedSchemaVersion"),
+    "ACCOUNT_SNAPSHOT": ("AccountSnapshotEventType", "AccountSnapshotPositionsVersion"),
+    "ACCOUNT_SNAPSHOT_CASH": ("AccountSnapshotEventType", "AccountSnapshotCashVersion"),
+    "ACCOUNT_SNAPSHOT_FRACTIONAL_CASH": ("AccountSnapshotEventType", "AccountSnapshotFractionalCashVersion"),
+    "ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH": (
+        "AccountSnapshotEventType", "AccountSnapshotFractionalUnavailableSettledCashVersion"),
+    "BROKER_SNAPSHOT": ("BrokerSnapshotEventType", "BrokerSnapshotReadAtVersion"),
+    "BROKER_SNAPSHOT_V1": ("BrokerSnapshotEventType", "BrokerSnapshotSchemaVersion"),
+    "BROKER_SNAPSHOT_FRACTIONAL": ("BrokerSnapshotEventType", "BrokerSnapshotFractionalVersion"),
+    "MARK": ("MarkRecordedEventType", "MarkRecordedEvidenceVersion"),
+    "MARK_V1": ("MarkRecordedEventType", "MarkRecordedSchemaVersion"),
+    "MARK_CONTRACT": ("MarkRecordedEventType", "MarkRecordedContractVersion"),
+    "MARK_UNAVAILABLE": ("MarkUnavailableEventType", "MarkUnavailableSchemaVersion"),
+    "RECONCILIATION": ("ReconciliationEventType", "ReconciliationSchemaVersion"),
+    "RECONCILIATION_FRACTIONAL": ("ReconciliationEventType", "ReconciliationFractionalVersion"),
+    "MARGIN_READING": ("MarginReadingEventType", "MarginReadingSchemaVersion"),
+    "TARGET_WEIGHT_FILL": ("FillEventType", "FillTargetWeightVersion"),
+    "TARGET_WEIGHT_FILL_FRACTIONAL": ("FillEventType", "FillTargetWeightFractionalVersion"),
+    "ORDER_LIFECYCLE_LIMIT": ("OrderLifecycleEventType", "OrderLifecycleLimitVersion"),
+    "ORDER_LIFECYCLE_FRACTIONAL": ("OrderLifecycleEventType", "OrderLifecycleFractionalVersion"),
+    "ORDER_LIFECYCLE_SYNTHETIC": ("OrderLifecycleEventType", "OrderLifecycleSyntheticVersion"),
+    "ORDER_LIFECYCLE_FRACTIONAL_SYNTHETIC": (
+        "OrderLifecycleEventType", "OrderLifecycleFractionalSyntheticVersion"),
+    "ORDER_RETIRED": ("OrderRetiredEventType", "OrderRetiredSchemaVersion"),
+    "ORDER_RETIRED_FRACTIONAL": ("OrderRetiredEventType", "OrderRetiredFractionalVersion"),
+    "CASH_MOVEMENT_TRANSFER": ("CashMovementEventType", "CashMovementTransferVersion"),
+    "COST": ("CostEventType", "CostSchemaVersion"),
+}
+
+
+def go_constants(folder):
+    """Every constant in folder's Go files, tests aside, set to a plain string or whole number: name to value."""
+    found = {}
+    for path in sorted((REPO / folder).glob("*.go")):
+        if path.name.endswith("_test.go"):
+            continue
+        for name, text, number in CONST.findall(path.read_text()):
+            found[name] = int(number) if number else text
+    return found
+
+
+class WireVersionsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.event = go_constants("internal/event")
+
+    def test_every_pair_in_the_table_is_the_engines(self):
+        pairs = {name: value for name, value in vars(kinds).items()
+                 if isinstance(value, tuple) and len(value) == 2
+                 and isinstance(value[0], str) and isinstance(value[1], int)}
+        self.assertEqual(pairs, {name: (self.event[kind], self.event[version])
+                                 for name, (kind, version) in PAIRS.items()})
+
+    def test_the_run_approval_versions_are_the_engines(self):
+        self.assertEqual(kinds.RUN_APPROVED_VERSIONS,
+                         tuple(range(1, self.event["OperatorRunApprovedSchemaVersion"] + 1)))
+        self.assertEqual(kinds.RUN_APPROVED_BOOK_FROM, self.event["startingBookVersion"])
+        self.assertEqual(flex.FIRST_RUN_APPROVAL_VERSIONS, (3, 4, 5, 6, 7, 8))
+        self.assertEqual(relay.RUN_APPROVED, self.event["OperatorRunApprovedEventType"])
+
+    def test_the_envelope_log_and_reply_versions_are_the_engines(self):
+        self.assertEqual(relay.ENVELOPE_VERSION, self.event["CurrentEnvelopeVersion"])
+        self.assertEqual(engine_client.ACCEPTED_ENVELOPE_VERSIONS, (self.event["CurrentEnvelopeVersion"],))
+        self.assertEqual(engine_client.ACCEPTED_SCHEMA_VERSIONS,
+                         (go_constants("cmd/engine")["decisionsSchemaVersion"],))
+        self.assertEqual(relay.LOG_VERSION, go_constants("internal/journal")["LogFormatVersion"])
+
+    def test_the_configuration_versions_and_the_quantity_scale_are_the_engines(self):
+        self.assertEqual(engine_config.SCHEMA_VERSION, self.event["TargetWeightConfigurationSchemaVersion"])
+        self.assertEqual(engine_config.FRACTIONAL_SCHEMA_VERSION,
+                         self.event["TargetWeightConfigurationFractionalVersion"])
+        self.assertEqual(quantities.SCALE, self.event["FractionalQuantityScale"])
+
+    def test_the_relay_and_the_report_journal_share_one_set_of_names(self):
+        for name in ("FILL_TYPE", "FILL_VERSION", "LIFECYCLE_TYPE", "LIFECYCLE_VERSION"):
+            self.assertEqual(getattr(relay, name), getattr(reports, name), name)
+        self.assertIs(relay.LIFECYCLE_TERMINAL, reports.TERMINAL)
+        self.assertEqual(reports.TERMINAL, (self.event["OrderLifecycleStatusCanceled"],
+                                            self.event["OrderLifecycleStatusInvalid"]))
+        self.assertIs(relay.INT64_MAX, quantities.INT64_MAX)
+        self.assertEqual(quantities.INT64_MAX, 9223372036854775807)
+
+    def test_a_configuration_may_ask_for_every_snapshot_version_but_the_one_without_settled_cash(self):
+        self.assertEqual(config.CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS, (3, 4, 6))
+        self.assertEqual(set(flex.ACCOUNT_SNAPSHOT_VERSIONS) - set(config.CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS),
+                         {kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1]})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -553,6 +553,20 @@ that the saved query's Cash Transactions section exports **Symbol** ("What
 you set up once", step 1), then adding `--dividends` to the `ti-flex@`
 unit's command, after that engine is in.
 
+**The engine's side (the decoder built 2026-12-16, not connected).** The
+engine's code has a strict decoder for the dividends file
+(`internal/event/flex_dividends.go`). It reads each row as its own record,
+the dividend and the tax withheld from it apart, and refuses the whole file,
+naming the line, when one line is not as the reader writes it, when the last
+line is not whole (a reader stopped part way), or when a record's ID is
+written twice, with the same figure or another. A numbered restatement is
+read as its own record. **Nothing calls the decoder yet**: no program turns
+a record into the engine's journalled dividend, so a dividend is still a
+cash difference the engine cannot explain. How it does so is left open by
+ADR 0019 (amended 2026-12-12) and needs its own amendment first: the
+journalled dividend holds only a positive amount, so it cannot hold a
+withholding or a reversal on its own.
+
 **The costs ledger.** Each commission, fee and broker-interest posting not
 already recorded becomes one cost (`account.cost`, version 1) in
 `/var/lib/trend-investing/flex/<instance>/costs.jsonl`, in the same folder as
@@ -626,9 +640,11 @@ reconciliation counts each cost in the expected cash as it counts a
 deposit, at its latest value. So IBKR's monthly interest credit, found as a
 pending cash read the morning it posts, is settled `explained` by the
 reader's record of it (target-weight rules 1.33.0). A costs ledger the engine
-cannot read is refused whole, said once in the engine's log, and none of its
-costs is counted: a difference one of them would have explained stays a
-difference. The adapter's cash check after the close subtracts the same
+cannot read is refused whole and said once in the engine's log. A line that
+states no amount (missing, or `null`) is one it cannot read; only a stated 0
+on a restatement is a reversal. While the ledger is refused, no further cost
+is delivered from it, so a difference an undelivered cost would have explained
+stays a difference; a cost the run had already journalled still counts. The adapter's cash check after the close subtracts the same
 costs, with the transfers, before it applies its 1% bound, so the
 `cash drift` and `unexplained cash` it records agree with the engine.
 
@@ -1222,7 +1238,7 @@ reading has checked everything, so a stopped reading leaves it as it was.
 | `pending-cash-read`. Alert: `<account>: reconciliation pending-cash-read (<id>)` | Only the cash differs, on a day the Flex reader has not yet read, so a deposit or withdrawal, or broker interest, a fee or a commission adjustment, it has not recorded yet may explain it. **No state changes.** More cash than the book: buys are not stopped, but are sized without the new cash until it is explained. Less cash: every buy is refused (`pending-cash-decrease`) until it is settled, the first refusal paging once; sells and exits go on. The private text says how far the reader has read. At each later reconciliation the difference is checked against the transfers and costs recorded since (a month's interest credit is the usual one): explained to the cent, it is settled (a result `explained` for it, no alert); once the reader has read its day with the difference still there, or after more than two sessions, the account goes **Degraded** on cash (the `unexplained` row below, same `<id>`). The alert's text says so: the amount and direction, the day, that the account stays in its state (Normal, or the Degraded or Halted state already in force), whether buys continue, and when it becomes Degraded | If you moved money that day, nothing: it clears at the first reconciliation after the reader has covered the day, usually the next morning, sometimes the one after. Acknowledge the alert. If you did not, check IBKR's activity for what moved the cash. Do not approve a fresh run while a cash read is pending: `operator approve` refuses one unless you state the book you checked in IBKR after the transfer |
 | A pending cash read becomes Degraded: the private text says the Flex reader `has covered <day> and its records do not explain it`, or that `<n> sessions have closed since it, more than the 2 sessions a difference may wait for the Flex reader` (the cap is `event.PendingCashReadSessions`) | The difference was not a transfer the reader recorded, or the reader was set aside too long: the account is Degraded on cash, buys stop | Check `ti-flex@<instance>`'s status file; if the reader was set aside, fix it (rows below) and check the ledger now holds the transfer. Then recover as for any unexplained difference (`docs/runbooks/reconciliation.md`) |
 | The private text names `withdrawal ibkr-flex:<id> of <amount> is more than the cash on hand before it, ..., which IBKR refuses` | A recorded withdrawal larger than the account's cash: IBKR would have refused it, so the record and the account disagree. Degraded on cash at once, never pending | Check the withdrawal in IBKR's activity statement and tell the developer; recover as for any unexplained difference |
-| The engine's log says `the Flex costs ledger beside ... is refused, so none of its costs is delivered` (naming the line) | A costs line is not as the reader writes it, so no cost reaches the engine; a cash difference a cost would have explained (a month's interest, a fee) is a difference. Transfers are still delivered. Said once until it changes | As for the cash ledger below: put the line back as the reader wrote it; never edit the costs ledger by hand |
+| The engine's log says `the Flex costs ledger beside ... is refused, so none of its costs is delivered` (naming the line) | A costs line is not as the reader writes it, so no further cost reaches the engine; costs the run had already journalled still count, and a cash difference an undelivered cost would have explained (a month's interest, a fee) is a difference. Transfers are still delivered. Said once until it changes | As for the cash ledger below: put the line back as the reader wrote it; never edit the costs ledger by hand |
 | The engine's log says `the Flex ledger ... is refused, so none of its transfers is delivered` (naming the line) | A ledger line is not as the reader writes it, so no record of that ledger reaches the engine; a cash difference a record would have explained is a difference. Said once until it changes | Put the line back as the reader wrote it (as for the reader's own refusal above); never edit the ledger by hand |
 | The engine will not start: `the Flex ledger ... is instance <a>'s, but this engine's state folder is <b>'s` | `-cash-ledger` names another account's ledger. The records carry no account, so each account's engine reads only its own folder | Correct the unit (`ti-engine@.service` passes `${TI_FLEX_DIR}`, `/var/lib/trend-investing/flex/%i`) |
 | The engine will not start: `the Flex ledger's folder: ... no such file or directory` | The account's Flex folder is missing (the provisioner creates it) | Run the provisioner's services step again (`docs/manual/server.md`) |
@@ -1305,7 +1321,8 @@ reading has checked everything, so a stopped reading leaves it as it was.
   what the cash-drift bound has to allow for, since a fee or an interest
   posting is now a recorded posting rather than an unknown one; the bound
   itself is unchanged. Built since, switched off: the dividends file
-  (above, "The dividends file"). Still not read by the engine: the dividends
+  (above, "The dividends file"), and the engine's decoder for it, not
+  connected. Still not read by the engine: the dividends
   and withholding tax, so a dividend is still a cash difference until an
   engine that reads the dividends file is installed and the switch is on.
   An IRA's reader runs only once that IRA's engine runs (its `run.env`)

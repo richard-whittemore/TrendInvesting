@@ -917,8 +917,8 @@ func TestAnApprovalCannotUnderstateTheIncidentsSaleAttempt(t *testing.T) {
 	sale := event.Envelope{ID: "order-planned:joint-sale-1", Type: event.OrderPlannedEventType, SchemaVersion: event.OrderPlannedSafetyVersion,
 		Payload: encode(event.OrderPlannedPayload{AccountID: "joint", Tag: "engine-state:joint:1", ClientOrderID: "joint-sale-1", InstrumentID: "SPY",
 			Side: event.OrderSideSell, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, Quantity: 1, LimitPrice: 99,
-			NetLiquidation: 4000, HeldQuantity: 10, ReferencePrice: 100, PriceBand: 0.05,
-			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit}})}
+			NetLiquidation: 4000, HeldQuantity: 1, ReferencePrice: 100, PriceBand: 0.05,
+			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, SnapshotID: "broker:1", ToTarget: 1, WithinHolding: 1, NeverBelow: 1}})}
 	previous := craftedLog(t, filepath.Join(dir, "run-1.log"), comp, halted, sale)
 
 	approval := func(attempted bool) string {
@@ -1098,11 +1098,12 @@ func TestAFreshRunApprovedAfterASettledNeverSentSaleSellsUnderTheNextAttemptsID(
 	sale := event.Envelope{ID: "order-planned:" + first, Type: event.OrderPlannedEventType, SchemaVersion: event.OrderPlannedSafetyVersion,
 		Payload: encode(event.OrderPlannedPayload{AccountID: "joint", Tag: incident, ClientOrderID: first, InstrumentID: "SPY",
 			Side: event.OrderSideSell, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, Quantity: 1, LimitPrice: 99,
-			NetLiquidation: 4000, HeldQuantity: 10, ReferencePrice: 100, PriceBand: 0.05,
-			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit}})}
+			NetLiquidation: 4000, HeldQuantity: 1, ReferencePrice: 100, PriceBand: 0.05,
+			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, SnapshotID: "broker:1", ToTarget: 1, WithinHolding: 1, NeverBelow: 1}})}
 	released := event.Envelope{ID: "order-released:" + first, Type: event.OrderReleasedEventType, SchemaVersion: event.OrderReleasedSchemaVersion,
-		Payload: encode(event.OrderReleasedPayload{AccountID: "joint", ClientOrderID: first, InstrumentID: "SPY", Side: event.OrderSideSell,
-			Quantity: 1, LimitPrice: 99, Mode: event.TradingModePaper, Send: true})}
+		Payload: encode(event.OrderReleasedPayload{AccountID: "joint", PlanID: "order-planned:" + first, Tag: incident, ClientOrderID: first, InstrumentID: "SPY", Side: event.OrderSideSell,
+			Quantity: 1, LimitPrice: 99, Mode: event.TradingModePaper, Send: true,
+			Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100, OrdersInDecision: 1}})}
 	previous := craftedLog(t, filepath.Join(dir, "run-1.log"), comp, halted, sale, released)
 
 	settlement := event.NeverSentSettlement{

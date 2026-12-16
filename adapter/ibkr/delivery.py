@@ -118,8 +118,9 @@ from collections import namedtuple
 from datetime import date, datetime, time as clock_time, timedelta, timezone
 
 from relay import (ENVELOPE_VERSION, LOG_INPUT, PAYLOAD_HASH, TIME, ResolveRefused, _committed_groups, _is_count, _is_text,
-                   _is_time, head_identity, marketdata_module, read_engine_log, run_identity)
+                   _is_time, head_identity, read_engine_log, run_identity)
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, reconciliation_record
+from wire import kinds, marketdata_module
 
 log = logging.getLogger("ibkr")
 
@@ -169,7 +170,6 @@ SETTLE = ("with the adapter stopped, move the file out of the run's stream folde
 # The data job's calendar and table of the inputs it writes, loaded by path
 # from the layout the adapter is installed in beside it (provision.sh adapter).
 nyse_calendar = marketdata_module("nyse_calendar")
-kinds = marketdata_module("kinds")
 DELIVERED_KINDS = kinds.DELIVERED_KINDS
 
 

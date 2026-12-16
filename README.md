@@ -59,7 +59,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   the current rules version gate it (`ti-engine shadow-replay`,
   `docs/manual/shadow-replay.md`); any undeclared difference in a log
   recorded under the current rules blocks the install, and logs recorded
-  under older rules versions are reported without blocking it. Every
+  under older rules versions are reported without blocking it, unless one
+  names an account with no session compared, or no account at all. Every
   release replays the Linux program it built against committed synthetic
   logs and publishes the attested result: `ti-release --engine` refuses an
   engine without a PASS, and the other programs install either way; a
@@ -68,9 +69,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - The joint account's **margin alarm** watches IBKR's Excess Liquidity. The
   adapter reads it every 5 minutes while the market is open and sends a small
   margin reading, which moves that alarm and nothing else (ADR 0026, note of
-  2026-12-15). It starts on the server once the 1.36.0 engine and then this
-  adapter are installed there; until then the alarm sees only the full account
-  reading, normally after the close (`docs/manual/states-and-kill-switch.md`).
+  2026-12-15). It starts on the server once an engine on rules 1.36.0 or
+  later and then this adapter are installed there; until then the alarm sees
+  only the full account reading, normally after the close
+  (`docs/manual/states-and-kill-switch.md`).
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,
@@ -89,9 +91,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   cash moves the engine did not make, and so do the interest and fees it
   records. It can also record dividends and withholding tax in a file of
   their own, behind a switch that stays off until an engine that reads them
-  is installed. The IRA's cash is compared to the cent. The joint account's
-  is not yet: its engine can compare it, but its adapter still sends an
-  account snapshot without cash. A bounded difference
+  is installed. The engine has a strict decoder for that file, but it is not
+  connected: no engine input is made from a dividend yet. The IRA's cash is
+  compared to the cent. The joint account's is not yet: its engine can compare
+  it, but its adapter still sends an account snapshot without cash. A bounded
+  difference
   nothing explains makes the account Degraded: it stops buying until the
   owner reviews and clears it. A difference that cannot be checked or
   bounded halts it.
@@ -126,8 +130,8 @@ ntfy server. Alerts go to Pushover (urgent pages: a short page with the title, w
 now and the alert key; the full text is on the reporter's other channels, and the dashboard for an alert it lists), a Healthchecks heartbeat,
 the project's own ntfy (the daily summary) and issues in a private alerts
 repository. Built, not yet installed there: a watchdog that restarts
-networking when the server's network interface fails. When something goes
-wrong, start with `docs/runbooks/halted-account.md`.
+networking when the server's network interface fails, and a page when CPU
+steal stays high. When something goes wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
 `.github/workflows/release.yml`). A merge that changes one of them, or

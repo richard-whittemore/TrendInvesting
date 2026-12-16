@@ -13,7 +13,6 @@ import (
 	"math"
 	"math/big"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -334,12 +333,20 @@ func countedFrom(c Change, from time.Time) time.Time {
 	if c.Kind != ChangeCost {
 		return from
 	}
-	at := c.At.In(nysecalendar.NewYork)
-	if at.Hour() != 0 || at.Minute() != 0 || at.Second() != 0 || at.Nanosecond() != 0 {
+	if !datedByDayAlone(c.At) {
 		return from
 	}
 	y, m, d := from.In(nysecalendar.NewYork).Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, nysecalendar.NewYork)
+}
+
+// datedByDayAlone reports whether at is midnight in New York, exactly: the
+// Flex reader's stamp on a posting IBKR dates by day alone
+// (adapter/ibkr/flex.py, Posting.dated_only; ADR 0019, amended 2026-12-04, "A
+// cost dated by day alone").
+func datedByDayAlone(at time.Time) bool {
+	local := at.In(nysecalendar.NewYork)
+	return local.Hour() == 0 && local.Minute() == 0 && local.Second() == 0 && local.Nanosecond() == 0
 }
 
 // TransfersIn sums, in whole cents, the journalled transfers and costs
@@ -468,10 +475,12 @@ func subCents(a, b int64) (int64, error) {
 	return a - b, nil
 }
 
-// decimal is x's shortest decimal figure, exactly.
+// decimal is event.DecimalRat for a figure already known to be finite: it
+// panics on one that is not, which the payloads refuse, so such a figure is
+// named and never counted.
 func decimal(x float64) *big.Rat {
-	r, ok := new(big.Rat).SetString(strconv.FormatFloat(x, 'f', -1, 64))
-	if !ok {
+	r := event.DecimalRat(x)
+	if r == nil {
 		panic(fmt.Sprintf("reconcile: %v has no decimal figure", x))
 	}
 	return r
@@ -541,13 +550,14 @@ type Outcome struct {
 //     is the fill's, never applied again (fillCommissions; ADR 0019,
 //     amended 2026-12-04).
 func Reconcile(book *Book, changes []Change, inputID string, obs event.ReconciliationPayload) Outcome {
-	r, overdrawn := classify(book, changes, inputID, obs, "; the book states no cash, so cash is not compared")
+	r, overdrawn := classify(book, changes, inputID, obs, "unexplained: ", "; the book states no cash, so cash is not compared")
 	return Outcome{Result: r, Overdrawn: overdrawn}
 }
 
-// classify is Reconcile, with uncompared stating why cash is not compared
-// when the book states none.
-func classify(book *Book, changes []Change, inputID string, obs event.ReconciliationPayload, uncompared string) (event.ReconciliationResultPayload, bool) {
+// classify is Reconcile, with leadIn opening the detail of an unexplained
+// result and uncompared stating why cash is not compared when the book states
+// none.
+func classify(book *Book, changes []Change, inputID string, obs event.ReconciliationPayload, leadIn, uncompared string) (event.ReconciliationResultPayload, bool) {
 	r := event.ReconciliationResultPayload{
 		QuantityScale: obs.QuantityScale,
 		AccountID:     obs.AccountID, ReconciliationID: obs.ReconciliationID, InputID: inputID, Components: []event.ReconciliationComponent{},
@@ -559,12 +569,12 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 	}
 	if book == nil {
 		reasons = append(reasons, "no account snapshot has been recorded, so the journal has no book to compare")
-		return finish(r, reasons, "", nil, uncompared), false
+		return finish(r, reasons, "", nil, leadIn, uncompared), false
 	}
 	r.AnchorID = book.AnchorID
 	if book.QuantityScale != obs.QuantityScale {
 		reasons = append(reasons, "observation and book have different quantity scales")
-		return finish(r, reasons, "", nil, uncompared), false
+		return finish(r, reasons, "", nil, leadIn, uncompared), false
 	}
 	if obs.AsOf.Before(book.AsOf) {
 		reasons = append(reasons, fmt.Sprintf("the observation as of %s precedes the book as of %s", stamp(obs.AsOf), stamp(book.AsOf)))
@@ -701,7 +711,7 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 			})
 		}
 	}
-	r = finish(r, reasons, parts.String(book.Cash), overdrawn, uncompared)
+	r = finish(r, reasons, parts.String(book.Cash), overdrawn, leadIn, uncompared)
 	return r, len(overdrawn) > 0 && r.Classification == event.ReconciliationUnexplained
 }
 
@@ -753,14 +763,10 @@ func overdrawnIn(book int64, applied []Change) []string {
 // of the doubt.
 func overdrawnAt(c Change) time.Time {
 	at := c.At.Truncate(time.Second)
-	if c.Kind != ChangeCashMovement || c.Cash >= 0 {
+	if c.Kind != ChangeCashMovement || c.Cash >= 0 || !datedByDayAlone(at) {
 		return at
 	}
-	local := at.In(nysecalendar.NewYork)
-	y, m, d := local.Date()
-	if start := time.Date(y, m, d, 0, 0, 0, 0, nysecalendar.NewYork); !at.Equal(start) {
-		return at
-	}
+	y, m, d := at.In(nysecalendar.NewYork).Date()
 	return time.Date(y, m, d+1, 0, 0, 0, 0, nysecalendar.NewYork)
 }
 
@@ -834,9 +840,10 @@ const netCashLimit = "; cash is compared as one net total, IBKR's TotalCashValue
 
 // finish classifies r from its components and the unverifiable reasons, and
 // states its detail; parts states the expected cash's journalled parts,
-// overdrawn each withdrawal larger than the cash before it, and uncompared why
-// cash is not compared when it is not.
-func finish(r event.ReconciliationResultPayload, reasons []string, parts string, overdrawn []string, uncompared string) event.ReconciliationResultPayload {
+// overdrawn each withdrawal larger than the cash before it, leadIn the opening
+// of an unexplained detail, and uncompared why cash is not compared when it is
+// not.
+func finish(r event.ReconciliationResultPayload, reasons []string, parts string, overdrawn []string, leadIn, uncompared string) event.ReconciliationResultPayload {
 	var differences []string
 	events := map[string]bool{}
 	for _, c := range r.Components {
@@ -868,7 +875,7 @@ func finish(r event.ReconciliationResultPayload, reasons []string, parts string,
 		r.Detail = "unverifiable: " + strings.Join(reasons, "; ")
 	case len(differences) > 0:
 		r.Classification, r.Action = event.ReconciliationUnexplained, event.ReconciliationActionDegrade
-		r.Detail = "unexplained: " + strings.Join(differences, "; ") + cash
+		r.Detail = leadIn + strings.Join(differences, "; ") + cash
 	case len(events) > 0:
 		r.Classification, r.Action = event.ReconciliationExplained, event.ReconciliationActionContinue
 		r.Detail = fmt.Sprintf("explained by %d journalled event(s) since the book %s%s", len(events), r.AnchorID, cash)

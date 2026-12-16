@@ -7,6 +7,8 @@ from collections import namedtuple
 from collections.abc import Mapping
 from types import MappingProxyType
 
+from wire import kinds
+
 MODES = ("dry-run", "paper", "live")
 # Every IBKR paper trading account ID begins "DU", and no live one does
 # (ADR 0025 point 3; the engine's event.PaperAccountPrefix).
@@ -36,14 +38,16 @@ MARK_TIMEOUT = 15
 # match the no-connection policy window (docs/manual/ibkr-adapter.md,
 # nightly Gateway restart). An older configuration now waits through that
 # window. Nothing is sent while waiting, and validation bounds it to 120 minutes.
-_OPTIONAL = {"paper_sending_enabled": False, "account_snapshot_version": 3, "resolve_contracts": False,
+_OPTIONAL = {"paper_sending_enabled": False, "account_snapshot_version": kinds.ACCOUNT_SNAPSHOT[1], "resolve_contracts": False,
              "gateway_clock_check_interval": 43200, "nightly_restart_start": "23:40",
              "nightly_restart_end": "01:00", "nightly_restart_zone": "America/New_York"}
-# The account.snapshot versions the adapter writes: 3, positions and net
-# liquidation, which Boost reads (internal/event AccountSnapshotPositionsVersion),
-# and 4, with IBKR's settled and total cash, which the momentum engine reads
-# (AccountSnapshotCashVersion); 6 is its D7-F fixed-point form (ADR 0026).
-ACCOUNT_SNAPSHOT_VERSIONS = (3, 4, 6)
+# The account.snapshot versions a configuration may ask for: positions and
+# net liquidation, which Boost reads; with IBKR's settled and total cash,
+# which the momentum engine reads; and that in D7-F's fixed-point form (ADR
+# 0026). The adapter writes one more itself: version 7, when version 6 is
+# asked for and IBKR gave no settled cash (snapshot.account_snapshot_record).
+CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS = (
+    kinds.ACCOUNT_SNAPSHOT[1], kinds.ACCOUNT_SNAPSHOT_CASH[1], kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1])
 
 # Any key containing one of these is refused outright. The adapter never
 # handles the IBKR password: IBC holds it on the server (ADR 0025 point 6).
@@ -80,7 +84,7 @@ class AdapterConfig(namedtuple("AdapterConfig", _FIELDS)):
     snapshot only at the end of its 11-second window, so MARK_TIMEOUT (15
     seconds) is the recommended value; a value at or under 11 seconds can give no mark for a price IBKR did send.
     account_snapshot_version is the account.snapshot version the engine
-    reads (ACCOUNT_SNAPSHOT_VERSIONS): 3 for Boost, 4 for a whole-share IRA,
+    reads (CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS): 3 for Boost, 4 for a whole-share IRA,
     6 for a D7-F IRA (exact ten-thousandths; ADR 0026). The IRA momentum
     engine reads IBKR's TotalCashValue and records SettledCash when available
     in every reading (snapshot.read_account). resolve_contracts, for an IRA,
@@ -191,9 +195,9 @@ class AdapterConfig(namedtuple("AdapterConfig", _FIELDS)):
         if not isinstance(self.paper_sending_enabled, bool):
             raise ConfigError("paper_sending_enabled must be true or false")
         if (not _is_int(self.account_snapshot_version)
-                or self.account_snapshot_version not in ACCOUNT_SNAPSHOT_VERSIONS):
+                or self.account_snapshot_version not in CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS):
             raise ConfigError("account_snapshot_version must be one of {}".format(
-                ", ".join(map(str, ACCOUNT_SNAPSHOT_VERSIONS))))
+                ", ".join(map(str, CONFIGURABLE_ACCOUNT_SNAPSHOT_VERSIONS))))
         if not isinstance(self.resolve_contracts, bool):
             raise ConfigError("resolve_contracts must be true or false")
         if self.paper_sending_enabled and self.mode != "paper":

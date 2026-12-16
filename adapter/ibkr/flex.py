@@ -224,23 +224,27 @@ from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 from masking import mask_account_numbers
-from relay import LOG_INPUT, RUN_APPROVED, ResolveRefused, marketdata_module, run_chain
+from relay import LOG_INPUT, RUN_APPROVED, ResolveRefused, run_chain
+from wire import kinds, marketdata_module
 
 nyse_calendar = marketdata_module("nyse_calendar")
 
-CASH_MOVEMENT = ("account.cash-movement", 2)   # internal/event CashMovementTransferVersion
-COST = ("account.cost", 1)                      # internal/event CostSchemaVersion
+CASH_MOVEMENT = kinds.CASH_MOVEMENT_TRANSFER
+COST = kinds.COST
 # A dividend or its withholding tax in the dividends file: the reader's own record, never ADR 0024's journalled
 # market.corporate-action, which an engine upgrade maps it to (ADR 0019, amended 2026-12-12).
 DIVIDEND_RECORD = ("ibkr-flex.dividend", 1)
-ACCOUNT_SNAPSHOT = ("account.snapshot", 3)      # internal/event AccountSnapshotPositionsVersion
+ACCOUNT_SNAPSHOT = kinds.ACCOUNT_SNAPSHOT
 # The account snapshots whose net liquidation the reader takes the equity before a transfer from: Boost's version 3
 # and an IRA's version 4 (AccountSnapshotCashVersion), version 3's fields with the cash beside them (ADR 0026 point 2).
 # Any other version is refused, never read as if absent (ADR 0015).
 # D7-F changes position units; version 7 omits settled cash. Neither changes
 # the equity or currency this reader uses (ADR 0015; ADR 0026).
-ACCOUNT_SNAPSHOT_VERSIONS = (3, 4, 6, 7)
-FIRST_RUN_APPROVAL_VERSIONS = (3, 4, 5, 6, 7, 8)  # the operator.run.approved versions that state the starting book
+ACCOUNT_SNAPSHOT_VERSIONS = (
+    kinds.ACCOUNT_SNAPSHOT[1], kinds.ACCOUNT_SNAPSHOT_CASH[1], kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1],
+    kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1])
+# The operator.run.approved versions that state the starting book.
+FIRST_RUN_APPROVAL_VERSIONS = tuple(v for v in kinds.RUN_APPROVED_VERSIONS if v >= kinds.RUN_APPROVED_BOOK_FROM)
 # internal/event EquityBeforeNextSnapshotLessAmount and EquityBeforeSameDaySnapshotLessAmount.
 NEXT_SNAPSHOT_LESS_AMOUNT = "next-snapshot-less-amount"
 SAME_DAY_SNAPSHOT_LESS_AMOUNT = "same-day-snapshot-less-amount"

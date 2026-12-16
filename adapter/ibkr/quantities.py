@@ -6,6 +6,7 @@ engine records use signed int64 units, nonnegative for D7-F.
 """
 from decimal import Decimal
 from values import to_decimal
+from wire import kinds
 
 SCALE = 10000
 INT64_MAX = (1 << 63) - 1
@@ -17,7 +18,7 @@ def valid_scale(scale):
 
 def quantity_scale(config):
     """The configured account's input contract selects D7-F, never a reported fraction."""
-    return SCALE if config.account_snapshot_version == 6 else 0
+    return SCALE if config.account_snapshot_version == kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1] else 0
 
 
 def _scale(scale):

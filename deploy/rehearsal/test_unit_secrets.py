@@ -35,6 +35,7 @@ UMASK_OF_UNIT = {
     "ti-adapter-boost.service": "0027",
     "ti-adapter@.service": "0027",
     "ti-clock-check.service": "0077",
+    "ti-cpu-steal.service": "0027",
     "ti-dashboard.service": "0027",
     "ti-data.service": "0027",
     "ti-data@.service": "0027",
