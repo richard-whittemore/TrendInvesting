@@ -101,6 +101,18 @@ reporter checks every 5 minutes, around the clock, seven days a week).
      back to 98% refused, sell by hand" page says so. Check the holding at
      IBKR and, if still above 98%, sell back to 98% by hand, following the
      steps the page gives ("Selling by hand safely").
+   - **The adapter stopped with "the engine refused the input"** after the
+     sale went out: the engine could not accept IBKR's report on it. Treat the
+     sale as sent, and check its order and trades at IBKR before any sale by
+     hand. Look at every stop since, not only the latest
+     (`journalctl -u ti-adapter-boost | grep 'adapter stopped'`). If the first
+     says "schema version ... is not the version ... this build reads", or a
+     later start's says the engine's durable log "cannot be read at line ...",
+     **no working restart exists today**: a fresh run's adapter stops too.
+     Leave the adapter stopped, stop the engine, which is still running
+     (`sudo systemctl stop ti-engine@boost`), and manage the position at IBKR
+     by hand. Otherwise follow the steps in
+     [order lifecycle](../manual/order-lifecycle.md), "After a refused report".
 3. **No reading** (the cause says `no-reading`): the adapter has had no
    Excess Liquidity for the stale period. Check the gateway first
    (`gateway-login.md`).
