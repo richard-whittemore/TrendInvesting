@@ -485,7 +485,11 @@ Lightsail VM (Ubuntu, 4 GB plan, $24/month since 2026-12-10, US East)
   effective 2026-12-10** (IBKR's message to the owner of 2026-12-09 and
   IBKR's FAQ, recorded on #331). The pattern-day-trader rule and its
   $25,000 minimum no longer apply to it, and nobody counts day trades; Reg
-  T's $2,000 minimum still applies to trades on margin. What applies now:
+  T's $2,000 minimum still applies to trades on margin. *(Note, 2026-12-16,
+  owner decision, #821: the day-trade count is retired for Boost, live and
+  paper. None is built or kept by hand, because Boost decides once a day from
+  the close and makes no same-day round trips; the Excess Liquidity alarm is
+  the guard. ADR 0026, amendment of that date.)* What applies now:
   - **An intraday margin deficiency (IMD)** is the largest
     maintenance-margin deficiency at, or immediately after, a transaction
     that reduces excess liquidity (a purchase or sale, an option expiring
@@ -532,6 +536,8 @@ Lightsail VM (Ubuntu, 4 GB plan, $24/month since 2026-12-10, US East)
   to 98%), even if it is a fourth day trade. A broker's pattern-day-trader
   restriction limits new buying, not closing sales, so the cost was that
   Boost stops: no boost buy while the restriction lasts, SPY held at 98%.
+  *(Note, 2026-12-16: the margin runbook no longer counts day trades, for the
+  paper account either; owner decision, #821.)*
 - **Kill switch**: a file or command that stops all new orders, with one
   exception: the margin account's one sale back to 98% (D6; ADR 0019's
   2026-10-15 and 2026-10-16 amendments) still goes, so leverage is never
