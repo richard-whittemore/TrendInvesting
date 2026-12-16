@@ -61,7 +61,8 @@ reading after the close nothing else could end it, so there a complete
 reconcile does. An incomplete reconnect read during it belongs to the same
 episode, with its own back-off from 1 minute. A cut-off names no delivery
 waiting, so it pages at 60 minutes and not at once: one on its own passes
-with the next reading (ADR 0025, clarification of 2026-12-15).
+with the next reading (build detail, not ratified text: ADR 0025,
+clarification of 2026-12-15, "How it is built").
 
 A reading for the reconciliation owed after a start or reconnect
 (AdapterLoop._read_reconciliation) that is cut off the same way is an
@@ -76,7 +77,9 @@ Only a recorded reconciliation or the episode's end breaks the row: a read
 that left positions or cash unread has already named its deliveries, and a
 cut-off after it keeps naming them. After a restart the record decides: one
 that shows such a cut-off or read, or that cannot be read, counts as the
-first of the row, so the next cut-off names them (fail closed, AGENTS.md). The adapter does not yet stop after three tries on this
+first of the row, so the next cut-off names them (fail closed, AGENTS.md;
+what breaks the row and the restart are build detail, not ratified text: the
+same clarification, "How it is built"). The adapter does not yet stop after three tries on this
 path, since no cut-off judges whether an order is due.
 
 A cut-off that cannot be recorded stops the adapter, whose exit pages: no

@@ -484,7 +484,8 @@ open" here for that case only; the earlier text is not edited.
 
 ## Clarification (2026-12-15): an episode also covers a reading after the close, or for a reconciliation owed, that IBKR does not finish
 
-**Status: ratified by the owner on 2026-12-16.** To clarification 3
+**Status: ratified by the owner on 2026-12-16**, except "How it is built",
+which is build detail. To clarification 3
 ("Episode") of the 2026-12-14 amendment above, which names start-up and
 reconnect reads only and does not say whether one that IBKR cuts off counts.
 The point "Departure" below also changes one point of two earlier texts, for
@@ -501,69 +502,98 @@ succeed while every such reading is cut off: the session is never delivered
 and nobody is told. The reading for the reconciliation owed after a start or
 reconnect can be cut off every time in the same way.
 
-**The clarification.**
+**The clarification (the ratified text).**
 
-- An episode also covers a post-close reading that IBKR does not finish. It
-  starts at the first such reading cut off, or goes on with the episode
-  already open, under the same record and the same 60-minute page. The record
-  of such a cut-off never names a waiting delivery, so the waiting-delivery
-  page does not come from it.
-- A good reconcile does not end such an episode, after a restart either. Only
-  a finished post-close reading, or a stop of the adapter for a person, does.
-  An adapter that takes no post-close readings cannot have one finish, so
-  there a good reconcile ends any episode, as before, unless a reconciliation
-  is still owed (below).
-- The episode goes on through a wait in which no reading is taken (the next
-  session's closes file, the executions proof, or a commission), since such a
-  wait does not show that IBKR answers in full. The record's reason names the
-  wait while it lasts. It sends no second page.
-- A post-close reading cut off that cannot be recorded stops the adapter, so
+- An episode also covers a post-close reading that IBKR keeps cutting off,
+  with the same 60-minute page.
+- A good reconcile does not end such an episode.
+- An episode also covers the reading for the reconciliation owed after a
+  reconnect that IBKR keeps cutting off, with the same 60-minute page.
+- **Departure from the 2026-12-14 amendment and its clarification 3.** The
+  amendment, ratified by the owner, pages "at once when a delivery is waiting
+  for it", and clarification 3 sends the waiting-delivery page "at once
+  whenever a delivery starts waiting behind the read". For a reconciliation
+  owed that is cut off, a delivery waiting behind the reading is named, and
+  so paged, only from the second cut-off in a row, so one brief cut-off that
+  recovers pages nobody at once. For every other incomplete start-up or
+  reconnect read both texts stand.
+- A cut-off of either reading that cannot be recorded stops the adapter, so
   its exit pages. A wait whose name cannot be recorded does not: the failure
-  is logged, and the adapter goes on and tries again while the wait lasts,
-  since a whole record stays with the episode's start and still pages, with or
-  without the wait's name. If the wall clock also stepped back, the page may
-  be late by that step until a write succeeds. A failure to remove the record
-  never discards a finished reading and never replaces a stop's own reason.
-- An episode also covers the reading for the reconciliation owed after a start
-  or reconnect when IBKR does not finish it or the link goes during it, though
-  each reconcile before it succeeds.
-  - It starts at the first such reading cut off, or goes on with the episode
-    already open, under the same record and the same 60-minute page. The
-    reading is taken again after the next good reconcile, with no back-off.
-  - It ends when that reconciliation is read in full and recorded for the
-    engine, or when the adapter stops for a person; an episode that a
-    post-close reading began ends only as above. A cut-off that cannot be
-    recorded stops the adapter, so its exit pages. None is counted inside the
-    nightly restart window.
-  - **Departure from the 2026-12-14 amendment and its clarification 3.** The
-    amendment, ratified by the owner, pages "at once when a delivery is
-    waiting for it", and clarification 3 sends the waiting-delivery page "at
-    once whenever a delivery starts waiting behind the read". Here a delivery
-    waiting behind the reading is named, and so paged, only from the second
-    cut-off in a row, so one brief cut-off that recovers pages nobody at once.
-    For every other incomplete start-up or reconnect read both texts stand.
-  - The 60 minutes still run from the first cut-off. Until a second cut-off
-    comes the delivery is not named, and the 60-minute page is the one that
-    comes: when the link does not come back, say, or the next reading is held
-    while an execution awaits its commission, or is discarded because an order
-    report or execution arrived during it.
-  - Only a recorded reconciliation or the episode's end breaks the row. A read
-    that left positions or cash unread names its deliveries at once, as
-    before, and a cut-off after it keeps naming them. After a
-    restart the record decides, failing toward a page: one that shows such a
-    cut-off or unread read, or that cannot be read, counts as the first in the
-    row. In an episode that a post-close reading
-    began, the record goes on showing one after the reconciliation is
-    recorded, so the first cut-off after a restart can then name the
-    deliveries, and page, at once.
+  is logged, and the adapter goes on.
 - **Not judged yet: an order due.** The adapter does not judge whether an
   order is due (clarification 1) at either kind of cut-off, and the record's
   empty `order_due` does not say that none is. So it does not stop after
   three tries there: it reads again without limit, and the 60-minute page is
   what tells a person. That stop is separate work.
 
+**How it is built.** This is build detail, not ratified text.
+
+For the reading after the close:
+
+- The episode starts at the first such reading cut off, or goes on with the
+  episode already open, in the same record. Only a finished post-close
+  reading, or a stop of the adapter for a person, ends it; a good reconcile
+  does not, after a restart either.
+- An adapter that takes no post-close readings cannot have one finish, so
+  there a good reconcile ends any episode, as before, unless a reconciliation
+  is still owed (below).
+- The episode goes on through a wait in which no reading is taken (the next
+  session's closes file, the executions proof, or a commission), since such a
+  wait does not show that IBKR answers in full. The record's reason names the
+  wait while it lasts. It sends no second page.
+- The record of a post-close cut-off names no waiting delivery, though the
+  session's batch waits behind the reading. So it pages at 60 minutes, and
+  not at once as clarification 3 has it for a delivery waiting behind a
+  start-up or reconnect read.
+- When a wait's name cannot be recorded, the adapter tries again while the
+  wait lasts. A whole record stays with the episode's start and still pages,
+  with or without the wait's name.
+- **Known limit: the page can be late after a clock step back.** If the wall
+  clock also stepped back while a wait's name cannot be recorded, the page
+  may be late by that step until a write succeeds. In that one case this
+  departs from the 2026-12-14 clock rule (clarification 4), under which a
+  step back never delays the page. The owner has not been asked about this
+  departure by name.
+- A failure to remove the record never discards a finished reading and never
+  replaces a stop's own reason.
+- In an adapter that takes post-close readings, a record it cannot read is
+  kept through a good reconcile, since it may be such an episode's. It stays
+  until a post-close reading finishes or an incomplete read replaces it, or
+  the adapter stops for a person.
+
+For the reading for the reconciliation owed after a start or reconnect:
+
+- It counts as cut off when IBKR does not finish it or the link goes during
+  it, though each reconcile before it succeeds. The episode starts at the
+  first such reading cut off, or goes on with the episode already open, in
+  the same record. The reading is taken again after the next good reconcile,
+  with no back-off.
+- The episode ends when that reconciliation is read in full and recorded for
+  the engine, or when the adapter stops for a person; an episode that a
+  post-close reading began ends only as above.
+- No cut-off is counted inside the nightly restart window.
+- The 60 minutes run from the first cut-off. Until a second cut-off comes the
+  delivery is not named, and the 60-minute page is the one that comes: when
+  the link does not come back, say, or the next reading is held while an
+  execution awaits its commission, or is discarded because an order report or
+  execution arrived during it.
+- Only a recorded reconciliation or the episode's end breaks the row. A read
+  that left positions or cash unread names its deliveries at once, as before,
+  and a cut-off after it keeps naming them.
+- After a restart the record decides, failing toward a page: one that shows
+  such a cut-off or unread read, or that cannot be read, counts as the first
+  in the row.
+- **Known limit: the first cut-off after a restart can name the deliveries,
+  and page, at once.** In an episode that a post-close reading began, the
+  record goes on showing such a cut-off or unread read after the
+  reconciliation is recorded; and a record that cannot be read counts as
+  showing one. In those cases the first cut-off after a restart is taken as
+  the second in a row. This departs from the ratified point above, only by
+  adding a page. The owner has not been asked about it by name.
+
 **What changes, and what does not.** It adds the 60-minute page for both
 readings, and makes the waiting-delivery page for a reconciliation owed that
-is cut off wait for a second cut-off. It changes no order, sale or
-reconciliation rule: nothing reaches the engine from a reading that is not
-complete, and an unavailable balance is not zero (ADR 0019).
+is cut off wait for a second cut-off, but for the known limit above. It
+changes no order, sale or reconciliation rule: nothing reaches the engine
+from a reading that is not complete, and an unavailable balance is not zero
+(ADR 0019).
