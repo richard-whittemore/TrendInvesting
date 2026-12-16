@@ -82,6 +82,7 @@ var wireCoverage = map[string]wireEntry{
 	"account.reconciliation":    {fixture: adapterFixtures + "reconciliation.json", test: adapterPayloadTest, payload: func() any { return new(event.ReconciliationPayload) }, version: event.ReconciliationSchemaVersion},
 	"account.cash-movement":     {fixture: adapterFixtures + "cash_movement.json", test: adapterPayloadTest, payload: func() any { return new(event.CashMovementPayload) }, version: event.CashMovementTransferVersion},
 	"account.cost":              {fixture: adapterFixtures + "cost.json", test: adapterPayloadTest, payload: func() any { return new(event.CostPayload) }, version: event.CostSchemaVersion},
+	"account.margin.reading":    {fixture: adapterFixtures + "margin_reading.json", test: adapterPayloadTest, payload: func() any { return new(event.MarginReadingPayload) }, version: event.MarginReadingSchemaVersion},
 	"market.mark.recorded":      {fixture: adapterFixtures + "mark.json", test: adapterPayloadTest, payload: func() any { return new(event.MarkRecordedPayload) }, version: event.MarkRecordedEvidenceVersion},
 	"execution.fill":            {fixture: adapterFixtures + "paper_reports.json", test: adapterReportsTest, payload: func() any { return new(event.TargetWeightFillPayload) }},
 	"execution.order.lifecycle": {fixture: adapterFixtures + "paper_reports.json", test: adapterReportsTest, payload: func() any { return new(event.LimitOrderLifecyclePayload) }},
@@ -103,7 +104,7 @@ var wireCoverage = map[string]wireEntry{
 	"strategy.order.planned":               {fixture: decisionJournal, test: decisionJournalTest, payload: func() any { return new(event.OrderPlannedPayload) }},
 	// Known gaps: sent between live programs, with no fixture that both
 	// sides are held to.
-	"strategy.targets.decided":       {knownGap: "the engine logs it; the reporter reads it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and no reader's test decodes it"},
+	"strategy.targets.decided":       {knownGap: "the engine logs it; the reporter and the IBKR adapter's probe read it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and no reader's test decodes it"},
 	"market.mark.unavailable":        {knownGap: "the IBKR adapter (snapshot.py) sends it to the engine"},
 	"account.flex-status":            {knownGap: "the Flex reader (flex.py) writes the status file the engine reads it from"},
 	"operator.kill-switch":           {knownGap: "the operator tool writes it to the engine's inbox"},
@@ -117,7 +118,6 @@ var wireCoverage = map[string]wireEntry{
 	"risk.margin.alarm":              {knownGap: "the engine logs it; the reporter reads it"},
 	"risk.reconciliation.result":     {knownGap: "the engine logs it; the reporter and the IBKR adapter (book_basis.py) read it"},
 	// No live program sends these to another.
-	"account.margin.reading":                  {noBoundary: "no program sends one yet: the engine only reads it (docs/manual/README.md, \"Built today and not built yet\")"},
 	"market.corporate-action":                 {noBoundary: "no live program writes one: the Flex reader keeps dividends in a file of its own (ADR 0019)"},
 	"market.instrument-classification":        {noBoundary: "no program writes one: only the retired Turtle reducer reads it (ADR 0009, ADR 0029)"},
 	"adapter.run.stopped":                     {noBoundary: "no program writes one: the LEAN adapter that did is retired (ADR 0012, ADR 0029)"},
