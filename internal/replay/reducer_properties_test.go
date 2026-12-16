@@ -11,8 +11,9 @@ package replay_test
 // deliberate: a journal's inputs include fills the simulator produced, so
 // this is the reducer's own determinism, which is what replay equivalence
 // actually tests (the simulator's determinism is a separate, stronger
-// property, exercised in internal/fills' composed-run tests). The fills below are hand-authored fixture inputs standing
-// in for what that simulator would have delivered — the same discipline
+// property, exercised in the retired simulator's own composed-run tests,
+// kept at the turtle-final tag). The fills below are hand-authored fixture
+// inputs standing in for what that simulator would have delivered — the same discipline
 // internal/strategy's own event-seam fixtures (campaign_test.go) already
 // follow.
 //

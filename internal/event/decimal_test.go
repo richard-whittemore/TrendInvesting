@@ -1,0 +1,108 @@
+package event_test
+
+import (
+	"math"
+	"math/big"
+	"strconv"
+	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+)
+
+func TestDecimalRatIsTheShortestDecimalExactly(t *testing.T) {
+	for _, tt := range []struct {
+		value float64
+		want  *big.Rat
+	}{
+		{0, new(big.Rat)},
+		{math.Copysign(0, -1), new(big.Rat)},
+		{0.1, big.NewRat(1, 10)},
+		{-0.1, big.NewRat(-1, 10)},
+		{0.0001, big.NewRat(1, 10000)},
+		{10.10, big.NewRat(101, 10)},
+		{1234567.89, big.NewRat(123456789, 100)},
+		{1e-7, big.NewRat(1, 10000000)},
+		{1e18, big.NewRat(1000000000000000000, 1)},
+		{1 << 53, big.NewRat(1<<53, 1)},
+	} {
+		got := event.DecimalRat(tt.value)
+		if got == nil || got.Cmp(tt.want) != 0 {
+			t.Errorf("DecimalRat(%v) = %v, want %v", tt.value, got, tt.want)
+		}
+	}
+}
+
+func TestDecimalRatReturnsAFreshValue(t *testing.T) {
+	first := event.DecimalRat(0.1)
+	first.Add(first, big.NewRat(1, 1))
+	if got := event.DecimalRat(0.1); got.Cmp(big.NewRat(1, 10)) != 0 {
+		t.Errorf("DecimalRat(0.1) = %v after a caller changed an earlier result, want 1/10", got)
+	}
+}
+
+func TestDecimalRatIsNilForAFigureThatIsNotFinite(t *testing.T) {
+	for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if got := event.DecimalRat(value); got != nil {
+			t.Errorf("DecimalRat(%v) = %v, want nil", value, got)
+		}
+	}
+}
+
+// TestDecimalRatIsTheSameFigureInEitherNotation covers every finite binary
+// exponent, both signs: the shortest decimal denotes one exact figure whether
+// it is written in plain ('f') or exponent ('g') notation, and that figure
+// reads back as the same float.
+func TestDecimalRatIsTheSameFigureInEitherNotation(t *testing.T) {
+	check := func(value float64) {
+		t.Helper()
+		plain, ok := new(big.Rat).SetString(strconv.FormatFloat(value, 'f', -1, 64))
+		if !ok {
+			t.Fatalf("%v has no plain decimal", value)
+		}
+		got := event.DecimalRat(value)
+		if got == nil || got.Cmp(plain) != 0 {
+			t.Fatalf("DecimalRat(%v) = %v, want the plain notation's %v", value, got, plain)
+		}
+		if back, _ := got.Float64(); back != value {
+			t.Fatalf("DecimalRat(%v) reads back as %v", value, back)
+		}
+	}
+	for _, value := range []float64{
+		0, 0.01, 0.05, 0.0001, 0.98, 1, 99.99, 100.005, 4000, 123456.78, 999999.99, 1e6, 1e20, 1e21, 1e22, 1e-4, 1e-5,
+		math.MaxFloat64, math.SmallestNonzeroFloat64, math.Nextafter(1, 0), math.Nextafter(1, 2),
+	} {
+		check(value)
+		check(-value)
+	}
+	const mantissaBits, maxFiniteExponent = 52, 2046
+	for exponent := uint64(0); exponent <= maxFiniteExponent; exponent++ {
+		for _, mantissa := range []uint64{0, 1, 0x5555555555555, 0x9e3779b97f4a7, 1<<mantissaBits - 1} {
+			value := math.Float64frombits(exponent<<mantissaBits | mantissa)
+			check(value)
+			check(-value)
+		}
+	}
+}
+
+func TestDefaultFractionalIncrement(t *testing.T) {
+	if event.DefaultFractionalIncrement != "0.0001" {
+		t.Errorf("default increment = %q, want ADR 0026's 0.0001", event.DefaultFractionalIncrement)
+	}
+	unset, err := event.FractionalIncrementTicks("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stated, err := event.FractionalIncrementTicks(event.DefaultFractionalIncrement)
+	if err != nil || unset != stated || stated != 1 {
+		t.Errorf("unset increment = %d ticks, stated default = %d (%v), want 1 each", unset, stated, err)
+	}
+
+	p := validMomentumConfiguration()
+	p.Execution.ShareQuantity = event.ShareQuantityFractional
+	p.Execution.FractionalIncrement = ""
+	before := event.TargetWeightConfigurationHash(p)
+	p.Execution.FractionalIncrement = event.DefaultFractionalIncrement
+	if after := event.TargetWeightConfigurationHash(p); after != before {
+		t.Errorf("stating the default increment changed the configuration hash: %s, want %s", after, before)
+	}
+}
