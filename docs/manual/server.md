@@ -38,8 +38,11 @@ the build directory defaults to `dist/` beside `deploy/`.
 
 When the build directory contains `ti-engine`, it must also contain `BUILD`.
 `deploy/build-engine.sh` writes the build stamp of a clean, committed tree
-there. A dirty tree is refused. `TI_ALLOW_DIRTY=1` is for local experiments
-only and must never be used for a server build. The identity must be one
+there. A dirty tree is refused, by `scripts/build-stamp.sh --require-clean`,
+which `deploy/build-data.sh` uses too. `TI_ALLOW_DIRTY=1` is for local experiments
+only and must never be used for a server build. A tree git cannot describe
+(not a git checkout, or a broken one) is refused too, and `TI_ALLOW_DIRTY=1`
+does not change that. The identity must be one
 non-empty ASCII line, contain only letters, digits, dots, underscores or
 hyphens, and be at most 64 characters, with an optional final newline.
 The services step checks this and any installed `bin/BUILD`, and requires

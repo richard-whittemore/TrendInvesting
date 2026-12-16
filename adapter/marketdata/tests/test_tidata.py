@@ -1496,7 +1496,7 @@ class PackageTest(unittest.TestCase):
 
     def build(self, root, out, **env):
         return subprocess.run([str(root / "deploy/build-data.sh"), str(out)], cwd=root, capture_output=True, text=True,
-                              env=dict(os.environ, **env))
+                              env={**os.environ, "TI_ALLOW_DIRTY": "", **env})
 
     def test_the_built_file_runs_the_job(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1551,6 +1551,39 @@ class PackageTest(unittest.TestCase):
             Path(root, "adapter/marketdata/untracked.py").write_text("")
             self.assertEqual(self.build(root, out).returncode, 1)
             self.assertFalse(out.exists())
+
+    def test_a_clean_tag_that_only_contains_dirty_is_built(self):
+        # Only a tag that ends in "-dirty" reads as a dirty tree's stamp (docs/manual/server.md, "Installing a build").
+        with tempfile.TemporaryDirectory() as d:
+            root = self.checkout(d)
+            git(root, "-c", "tag.gpgsign=false", "tag", "-a", "-m", "clean", "v1-dirtyfix")
+            result = self.build(root, Path(d, "ti-data"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("stamped v1-dirtyfix", result.stdout)
+
+    def test_allow_dirty_builds_a_dirty_tree_with_its_dirty_stamp(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.checkout(d)
+            commit = git(root, "describe", "--always")
+            Path(root, "adapter/marketdata/untracked.py").write_text("")
+            out = Path(d, "ti-data")
+            result = self.build(root, out)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("the working tree is dirty ({}-dirty-".format(commit), result.stderr)
+            result = self.build(root, out, TI_ALLOW_DIRTY="1")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("stamped {}-dirty-".format(commit), result.stdout)
+
+    def test_a_tree_git_cannot_describe_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = self.checkout(d)
+            out = Path(d, "ti-data")
+            for allow in ("", "1"):
+                with self.subTest(allow=allow):
+                    result = self.build(root, out, TI_ALLOW_DIRTY=allow, GIT_DIR=str(Path(d, "none")))
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn("git cannot describe", result.stderr)
+                    self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

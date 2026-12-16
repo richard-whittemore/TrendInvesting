@@ -415,10 +415,10 @@ step_gateway() {
   fi
 
   log "IB Gateway ${GATEWAY_BUILD}"
-  local target=/var/lib/ti-gateway/Jts/ibgateway/${GATEWAY_MAJOR} sha
+  local gateway_dir=/var/lib/ti-gateway/Jts/ibgateway/${GATEWAY_MAJOR} sha
   installer_sha GATEWAY "$GATEWAY_SHA256" "the Gateway installer"
   sha=$installer_sha
-  if ! test -f "$target/.installed-${sha}"; then
+  if ! test -f "$gateway_dir/.installed-${sha}"; then
     local installer="$dl_cache/ibgateway-${GATEWAY_BUILD}.sh"
     fetch "$GATEWAY_URL" "$sha" "$installer"
     install -d -o ti-gateway -g ti-gateway -m 0750 /var/lib/ti-gateway/Jts
@@ -429,10 +429,10 @@ step_gateway() {
       log "rehearsal: checksum verified, installer not executed (not x86_64)"
       return 0
     fi
-    (cd / && runuser -u ti-gateway -- env HOME=/var/lib/ti-gateway sh "$installer" -q -dir "$target" >/dev/null)
-    test -x "$target/ibgateway" || die "Gateway installer finished but $target/ibgateway is missing"
-    touch "$target/.installed-${sha}"
-    chown ti-gateway:ti-gateway "$target/.installed-${sha}"
+    (cd / && runuser -u ti-gateway -- env HOME=/var/lib/ti-gateway sh "$installer" -q -dir "$gateway_dir" >/dev/null)
+    test -x "$gateway_dir/ibgateway" || die "Gateway installer finished but $gateway_dir/ibgateway is missing"
+    touch "$gateway_dir/.installed-${sha}"
+    chown ti-gateway:ti-gateway "$gateway_dir/.installed-${sha}"
   fi
 }
 
