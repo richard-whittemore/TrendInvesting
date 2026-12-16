@@ -587,11 +587,10 @@ its hold: session <next> closes file had not come by the next open
 (<time>), so the batch is read now; ...` (only when this process held it),
 and the batch is read as before the hold. After a reading stamped at its
 read time the engine withholds any decision due (`stale-account-snapshot`)
-and the reporter pages urgently: `decision withheld` for the joint account,
-at every session (runbook D15), and `rebalance withheld` for the Traditional
-IRA, only when the batch holds a month's last session. On any other day the
-IRA sends no page for it ([market data](market-data.md), "What happens to
-the file"). While the batch is held, before that open, no page
+and the reporter pages as in [market data](market-data.md), "When a failed
+reading pages you" (runbook D15): for the joint account once for a run of
+withheld sessions, for the Traditional IRA only when the batch holds a
+month's last session. While the batch is held, before that open, no page
 comes from the hold itself: for a resumed run each start and reconnect
 reconciliation (the Gateway's nightly restart included) still writes the
 engine's log, so the reporter's `<account>: no engine heartbeat` does not
@@ -600,7 +599,7 @@ sessions have closed. A failed data job pages meanwhile as `<host>:
 ti-data.service failed`; a data job that writes no file without failing is
 seen in the adapter's log (the hold line, and the batch's
 `outcome=waiting`) until the release at the next open, which pages only as
-above.
+that rule says.
 
 ## The margin reading during the day
 
@@ -958,7 +957,7 @@ the remedy. Fixtures are synthetic; no real Gateway was used.
 | `ibkr engine log ... read whole again: it is another file than the one read before`, `... it is shorter than the part read before` or `... its earlier bytes are not the ones read before` | The engine's durable log was replaced, got shorter, or changed in a part the adapter had already read, while the adapter ran. The engine only ever adds to its log, so something else wrote it. The adapter read the whole log again and goes on only if that whole read is one it accepts at start; otherwise it stops with the same "cannot be read" message as at start | Find out what wrote the log (a restore, a copy, a hand edit). Never edit the log; keep it as evidence and follow `docs/runbooks/durable-log.md` |
 | The engine restarts after a crash | On reconnect the adapter asks for its waiting input's reply again and receives the order decided before the crash, once | Nothing ([re-delivery](redelivery.md)) |
 | IBKR refuses the order | Records the refusal with IBKR's reason; the engine reads the order as ended | Read the reason (`journal-query orders`). In paper it is usually an account setting |
-| A sell order the program did not send (a sale you placed by hand) is working | The broker snapshot lists it among the open orders, and the reading after the close cannot stand for the close while it works (the session is withheld); at the adapter's next start or reconnect it stops on it ("no order the engine released explains"). The engine counts it as being sold, and the joint account's sale back to 98% is withheld (`unknown-working-sell`, CONTAINMENT REQUIRED) | Do not trade by hand while a program order is working ([states-and-kill-switch](states-and-kill-switch.md)) |
+| A sell order the program did not send (a sale you placed by hand) is working | The broker snapshot lists it among the open orders, and the reading after the close cannot stand for the close while it works (any decision due is withheld); at the adapter's next start or reconnect it stops on it ("no order the engine released explains"). The engine counts it as being sold, and the joint account's sale back to 98% is withheld (`unknown-working-sell`, CONTAINMENT REQUIRED) | Do not trade by hand while a program order is working ([states-and-kill-switch](states-and-kill-switch.md)) |
 
 ## What backs this
 

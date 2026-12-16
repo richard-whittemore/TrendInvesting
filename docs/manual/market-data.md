@@ -479,8 +479,8 @@ Flex reader's executions proof (your decision of 2026-10-27): IBKR's Trade
 Confirmation statement, read each weekday morning before the job, showing
 no execution from the close to midnight
 ([reconciliation](reconciliation.md), "The executions proof"). Without the
-proof by 09:00 New York the session is withheld (`stale-account-snapshot`)
-and places no order.
+proof by 09:00 New York any decision due is withheld
+(`stale-account-snapshot`) and no order is placed.
 
 What the job does with that answer:
 
@@ -1322,23 +1322,40 @@ days), it takes them all, oldest first.
    evidence. If any of that fails, both are stamped with the real read time
    and the broker snapshot says every condition that failed
    (`not_as_of_close`). The engine then has no
-   account snapshot as of the close, so it withholds that session's
-   decision (`stale-account-snapshot`) and orders nothing, and the reporter
-   pages you with the reason. The joint account decides every session, so
-   it always pages (once for a run of sessions withheld for the same
-   reason). The Traditional IRA decides only at the last session of a
-   month: **on any other day nothing is withheld and this failure sends no
-   page of its own.** The reason is then only in the broker snapshot and
-   the adapter's log. The daily summary's "Cash drift: not checked" gives
-   no reason, and with the reading taken the next morning, as both accounts
-   run today, it first shows after a second failed reading in a row. Two
-   related faults do page on any day: holdings or cash the engine's
-   reconciliation cannot explain ([reconciliation](reconciliation.md)), and
-   a ledger the Flex reader itself finds damaged (`ti-flex@trad-ira`
-   failed). A batch of several files (the adapter was stopped
+   account snapshot as of the close, so it withholds any decision
+   due (`stale-account-snapshot`) and orders nothing.
+
+   **When a failed reading pages you.** Only a withheld decision pages,
+   with the reading's reason:
+
+   - **The joint account** decides at every session from the run's declared
+     start: `decision withheld (stale-account-snapshot)`, at the first
+     session withheld. Later ones withheld in a row under that title send no
+     further page, even if the reading fails for a different cause. So
+     silence does not mean the next reading passed.
+   - **The Traditional IRA** decides only at a month's last session:
+     `rebalance withheld (stale-account-snapshot)`, repeated until you
+     acknowledge it. **When the files read hold no month's last session,
+     nothing is withheld and no page comes from this failure.** The reason
+     is then only in the broker snapshot and the adapter's log. The daily
+     summary's "Cash drift: not checked" gives no reason, and with the
+     reading taken the next morning, as both accounts run today, it first
+     shows after a second failed reading in a row.
+
+   Two related faults page whether or not a decision is due: holdings
+   (and for the Traditional IRA, cash) the engine's reconciliation cannot
+   explain, and a damaged cash or
+   costs ledger, which fails the Flex reader (`ti-flex@<instance>`) at its
+   next weekday-morning run and pages once ([reconciliation](reconciliation.md),
+   "What can go wrong").
+
+   A batch of several files (the adapter was stopped
    for some days) is read once, after the last session's close, so only
-   that last session can be decided; the earlier ones are withheld the same
-   way.
+   that last session can be decided. A decision due at an earlier one is
+   withheld and paged too, even when the reading passes, because the
+   reading is after that close: for the Traditional IRA, a month's last
+   session followed by another in the same batch loses that month's
+   rebalance.
 
    **One price basis: a reading as of the close is valued at the close**
    (ADR 0019, amended 2026-10-18). Each holding's mark in the broker
@@ -1587,11 +1604,8 @@ which writes the sessions again from its recordings, and start the adapter
   ([reconciliation](reconciliation.md), "What can go wrong"). Otherwise
   the file goes, with both snapshots stamped at the read time and the
   reason in the broker snapshot (`not_as_of_close`); the engine withholds
-  that session's decision
-  (`stale-account-snapshot`) and you are paged with the reason
-  ([paper trading](paper-trading.md), "What can go wrong"). On a day with
-  no decision, the Traditional IRA sends no page for it ("As of the close",
-  above).
+  any decision due (`stale-account-snapshot`), and that is what pages you
+  ("When a failed reading pages you", above).
 - **IBKR cannot give the whole account three times running** (the message
   begins "the account could not be read in full for the broker snapshot"
   and names what could not be read): nothing is written down or sent, and
@@ -1782,7 +1796,7 @@ for the recording and encoding steps.
 | `ti-data refused:` "has more than one stream folder", "cannot be matched to any run", "names this run in its first records but cannot be read", "does not follow its record hash chain", or "a second start of a first run" | No file is written | Restore or move aside as "A crash resume" says; never run a warm-up for a resumed run's new name |
 | The adapter stops: "the stream file ... is refused", "the run's stream folder ... does not exist", the same folder and log messages as the row above, or "the delivery record ... cannot be read" | Nothing from any file is sent | "What happens to the file", "What can go wrong, and what the adapter does" |
 | The adapter stops: "could not be read in full for the broker snapshot", or "the reconciliation owed ... could not be read" | Nothing is written down or sent; the file stays | Check IB Gateway's link and the account's currency, then start the adapter again |
-| You are paged: a decision withheld as stale-account-snapshot, "The adapter's reading after the close could not stand for the close" | Both snapshots are stamped at the read time with the reason; the engine orders nothing for that session. A run's first reading that is not your starting book instead halts the account as unverifiable | "The reading cannot stand for the close" under "What happens to the file" |
+| You are paged: `decision withheld (stale-account-snapshot)`, or for the Traditional IRA `rebalance withheld (stale-account-snapshot)`, "The adapter's reading after the close could not stand for the close" | Both snapshots are stamped at the read time with the reason; the engine orders nothing for that session. A run's first reading that is not your starting book instead halts the account as unverifiable | "The reading cannot stand for the close" under "What happens to the file" |
 
 **The recording and encoding steps.** Every failure writes nothing and
 exits with status 1 and a message on stderr, for the scheduler to alert on.
