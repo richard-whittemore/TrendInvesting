@@ -555,6 +555,13 @@ and nobody is told.
   about them by name.
 - A failure to remove the record never discards a finished reading and never
   replaces a stop's own reason.
+  The next incomplete read of the same run then starts an episode of its own,
+  with its own start and page. **Known limit:** only the running process knows
+  that the record is of an episode that is over. An adapter restarted before
+  the record is replaced or removed takes it for an open episode and keeps its
+  start. So if that start has already paged, the 60-minute page does not come
+  again for readings cut off after the restart, until a post-close reading
+  finishes and the record is removed.
 - In an adapter that takes post-close readings, a record it cannot read is
   kept through a good reconcile, since it may be such an episode's. It stays
   until a post-close reading finishes or an incomplete read replaces it, or

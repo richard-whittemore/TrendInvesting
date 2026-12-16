@@ -71,7 +71,10 @@ of the adapter until a record on disk says it; until then the page may be
 late by that step. Only the running adapter measures time, so after a restart before the mark is on
 disk the page may be late by the step too. A record that cannot be removed is
 logged as an error and decides nothing else: a finished reading goes on, and
-a stop keeps its own reason.
+a stop keeps its own reason. The next incomplete read of the same run starts
+an episode of its own; a restarted adapter cannot tell and resumes the record,
+so a page already sent for its start is not sent again (ADR 0025, "How it is
+built").
 
 Invariant: nothing here sends anything to the engine or IBKR; a wait only
 postpones a read (ADR 0019: an unavailable balance is not zero).
@@ -407,7 +410,8 @@ class IncompleteReadWait:
         if record is None or not _after_close(record):
             self.complete()
             return
-        self._uncounted, self._next_read = record["attempts"], None
+        # A record left over counts for no later episode (_resume).
+        self._uncounted, self._next_read = 0 if self._left_over else record["attempts"], None
 
     def complete(self):
         """End the episode: the read it waits for is complete (and, at a start or reconnect, reconciled)."""
@@ -434,6 +438,8 @@ class IncompleteReadWait:
     def _resume(self):
         if self._record is not None:
             return self._record
+        if self._left_over:
+            return None  # a new episode: the reporter pages once per start, and may have paged for that one
         try:
             return read_episode(self._path)
         except EpisodeInvalid as err:
