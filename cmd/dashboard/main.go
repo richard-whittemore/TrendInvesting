@@ -27,7 +27,6 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
-	"github.com/richard-whittemore/TrendInvesting/internal/journalquery"
 	"github.com/richard-whittemore/TrendInvesting/internal/maintenance"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
@@ -531,13 +530,13 @@ func loadOne(path, warning, ledger, ledgerInstance, instance, benchmark string, 
 // currentLogIn returns the path of the current run in an engine's log
 // directory: the head of its chain of runs, the log no other log's approval
 // names as its previous log, ties broken by the engine's own latest-run rule
-// (restart.ChainHead over the engine's listing, journalquery.ListLogs). Each
+// (restart.ChainHead over the engine's listing, restart.ListLogs). Each
 // log's first records are all the head is found by. warning names a log the
 // chain names that is newer by modification time than the head, a log
 // restored without its time, which the engine would take for the latest run
 // at its next start; it is "" when there is none.
 func currentLogIn(dir string, logs *logCache) (path, warning string, err error) {
-	files, err := journalquery.ListLogs(dir, ".log")
+	files, err := restart.ListLogs(dir, ".log")
 	if err != nil {
 		return "", "", errors.New("read the engine directory")
 	}

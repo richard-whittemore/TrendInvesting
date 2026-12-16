@@ -519,6 +519,13 @@ func Verify(r io.Reader) (Verification, error) {
 	if err != nil {
 		return Verification{}, err
 	}
+	return VerifyRecords(header, records)
+}
+
+// VerifyRecords is Verify of a header and records already read with Read, so
+// a caller that wants the records as well parses the journal once. It makes
+// every check Verify makes, in the same order.
+func VerifyRecords(header Header, records []Record) (Verification, error) {
 	if len(records) == 0 {
 		return Verification{}, errors.New("journal: the journal records no events at all")
 	}
