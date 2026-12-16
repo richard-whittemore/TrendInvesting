@@ -46,8 +46,9 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 		requireIn(t, section, logout, regexp.QuoteMeta(want), "the link-only remedy "+want)
 	}
 	// A healer that stood down for a login problem, an order mid-hand-over or the
-	// owner's veto must not be overridden by a hand restart. The three reasons are
-	// the ones the healer says (internal/gatewayheal/heal.go).
+	// owner's veto must not be overridden by a hand restart. The check below proves
+	// only that each reason is still a string in the healer's source
+	// (internal/gatewayheal/heal.go), not that the healer says it on every path.
 	const wrong = "What can go wrong, and what the adapter does then"
 	row := manualSection(t, "ibkr-adapter.md", wrong)
 	src, err := os.ReadFile(filepath.Join(repoRoot(t), "internal", "gatewayheal", "heal.go"))

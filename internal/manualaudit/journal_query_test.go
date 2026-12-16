@@ -8,16 +8,55 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// versionList writes schema versions the way the manual does: "1 and 2" for two,
-// and "1, 2 and 3" or "1 through 3" for a run from 1.
-func versionList(vs []uint32) string {
-	switch len(vs) {
-	case 2:
-		return fmt.Sprintf("%d and %d", vs[0], vs[1])
-	case 3:
-		return fmt.Sprintf("%d, %d and %d|1 through 3", vs[0], vs[1], vs[2])
+// versionPhrases returns the ways the manual writes a list of schema versions
+// that runs 1..N without a gap: "1 and 2" for two, "1, 2 and 3" or
+// "1 through 3" for three, "1 through N" beyond. A list with a gap, not
+// starting at 1, or shorter than two is an error.
+func versionPhrases(vs []uint32) (string, error) {
+	if len(vs) < 2 {
+		return "", fmt.Errorf("version list %v has fewer than two versions", vs)
 	}
-	return fmt.Sprintf("1 through %d", vs[len(vs)-1])
+	for i, v := range vs {
+		if v != uint32(i+1) {
+			return "", fmt.Errorf("version list %v is not 1 to %d without gaps", vs, len(vs))
+		}
+	}
+	n := len(vs)
+	switch n {
+	case 2:
+		return "1 and 2", nil
+	case 3:
+		return "1, 2 and 3|1 through 3", nil
+	}
+	return fmt.Sprintf("1 through %d", n), nil
+}
+
+func versionList(t *testing.T, vs []uint32) string {
+	t.Helper()
+	got, err := versionPhrases(vs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestVersionPhrasesRefusesIrregularLists(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		vs   []uint32
+		ok   bool
+	}{
+		{"gap", []uint32{1, 2, 3, 4, 6}, false},
+		{"not from one", []uint32{2, 3, 4}, false},
+		{"empty", nil, false},
+		{"one element", []uint32{1}, false},
+		{"two", []uint32{1, 2}, true},
+		{"five", []uint32{1, 2, 3, 4, 5}, true},
+	} {
+		if _, err := versionPhrases(c.vs); (err == nil) != c.ok {
+			t.Errorf("%s: err = %v, want ok=%v", c.name, err, c.ok)
+		}
+	}
 }
 
 // TestJournalQueryManualListsFractionalSchemas guards the reader's inventory
@@ -49,7 +88,7 @@ func TestJournalQueryManualListsFractionalSchemas(t *testing.T) {
 		{"skipped trades of versions", event.OrderSkippedVersions()},
 		{"retired orders of versions", event.OrderRetiredVersions()},
 	} {
-		requireIn(t, manual, reads, c.kind+` (?:`+versionList(c.versions)+`)\b`, c.kind+" the build reads")
+		requireIn(t, manual, reads, c.kind+` (?:`+versionList(t, c.versions)+`)\b`, c.kind+" the build reads")
 	}
 }
 
@@ -64,7 +103,7 @@ func TestJournalQueryManualExplainsScaleCutoverAndRefusals(t *testing.T) {
 		"legacy whole-share records are upcast to ticks with overflow checked",
 		"refuse negative legacy holdings during upcast",
 		"fractional record followed by a whole-share record",
-		"two different nonzero scales",
+		"two different nonzero scales, naming the account",
 		"before applying filters",
 	} {
 		requireIn(t, manual, running, regexp.QuoteMeta(want), "the scale behavior "+want)

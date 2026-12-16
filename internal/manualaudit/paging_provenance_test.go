@@ -12,7 +12,15 @@ import (
 )
 
 func TestPagingRuleCommentsCiteADR(t *testing.T) {
-	for file, names := range map[string][]string{"internal/report/paging.go": {"GatewayResetWaitAlert"}, "cmd/reporter/gatewayjournal.go": {"resetNightEnd"}, "cmd/reporter/receipts.go": {"keepReceipt", "queueReceiptCancellations", "retryReceiptCancellations", "discardUnscopedCancellations"}} {
+	for _, c := range []struct {
+		file  string
+		names []string
+	}{
+		{"internal/report/paging.go", []string{"GatewayResetWaitAlert"}},
+		{"cmd/reporter/gatewayjournal.go", []string{"resetNightEnd"}},
+		{"cmd/reporter/receipts.go", []string{"keepReceipt", "queueReceiptCancellations", "retryReceiptCancellations", "discardUnscopedCancellations"}},
+	} {
+		file, names := c.file, c.names
 		f, err := parser.ParseFile(token.NewFileSet(), filepath.Join(repoRoot(t), file), nil, parser.ParseComments)
 		if err != nil {
 			t.Fatal(err)
@@ -55,6 +63,8 @@ func TestPagingManualSessionAndCancellationContract(t *testing.T) {
 	def := escalateDefault(t)
 	requireIn(t, text, invariant, regexp.QuoteMeta("`TI_ESCALATE_AFTER` at its default `"+def+"`"), "the escalation default the reporter uses")
 	requireIn(t, text, invariant, `cancels only the receipts captured for that incident`, "that a retry cancels only that incident's receipts")
+	requireIn(t, text, invariant, `retried when that incident's delivery or recovery processing runs and its channel is configured and available`, "that failed cancellations are retried only while the channel is configured and available")
+	requireIn(t, text, invariant, `An explicit maintenance hold on the Gateway returns before its delivery routing`, "that a Gateway maintenance hold returns before delivery routing")
 	requireIn(t, text, invariant, `a new incident's emergency is never added to an older request`, "that a new incident's emergency is never added to an older cancellation")
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "deploy", "etc", "reporter.env.example"))
 	if err != nil {
@@ -86,22 +96,25 @@ func TestPagingServerManualUsesSessionDefault(t *testing.T) {
 // cancelled except on recovery, so that pin stays and is scoped to its section.
 func TestPagingManualReceiptClassAndChapterIndex(t *testing.T) {
 	const invariant, index = "Paging invariant", "Which chapter explains each alert"
-	for section, phrases := range map[string][]string{
-		invariant: {
+	for _, c := range []struct {
+		section string
+		phrases []string
+	}{
+		{invariant, []string{
 			"On entry to a quiet IBKR window, the reporter cancels only outstanding Pushover emergencies that were operational when sent; on recovery, it cancels all outstanding emergencies for that incident.",
 			"The class is recorded with each receipt at send time; a capital-safety receipt is never cancelled except on recovery.",
 			"Only a channel's first delivery inside a window carries the marking; a channel already told before the window opened gets no further message about the incident until the window closes, when its reminders resume.",
-		},
-		index: {
+		}},
+		{index, []string{
 			"| `<host>: IB Gateway is logged out` (the server's name) | Class: operational. urgent, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible |",
 			"| `<host>: IB Gateway is logged in but IBKR's servers are unreachable` | Class: operational; same Gateway incident, reminded under the paging policy (no more than hourly; per escalation period if longer) while eligible.",
 			"| `<host>: <unit> failed` (the server's name and the failed unit's, such as `ti-adapter-boost.service`) | Class: operational; capital-safety for an engine, adapter or Gateway failure near a session. urgent |",
-		},
+		}},
 	} {
-		text := manualSection(t, "alerts-and-dashboard.md", section)
-		for _, phrase := range phrases {
+		text := manualSection(t, "alerts-and-dashboard.md", c.section)
+		for _, phrase := range c.phrases {
 			if !strings.Contains(text, phrase) {
-				t.Errorf("manual section %q missing receipt/class contract: %s", section, phrase)
+				t.Errorf("manual section %q missing receipt/class contract: %s", c.section, phrase)
 			}
 		}
 	}
