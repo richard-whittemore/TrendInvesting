@@ -570,13 +570,17 @@ first, whether the run ended normal or in an incident:
 ```
 CHECK IBKR FIRST: the engine refused report(s) from IBKR that may be about a sale, so it may have filled or may still be working, and the fresh run knows nothing of what they say:
   sale <client order ID> (20 SPY): execution.fill <input ID>, refused: <why>
-before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the sale's ID above), cancel what is still working, and read the holdings and cash; if it sold anything, approve again, to a new -out file, with the book after it: -positions, -cash and -currency
+before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the ID above), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash; if it sold anything, approve again, to a new -out file, with the book after it: -positions, -cash and -currency
 ```
 
 Do that before you start the engine. If you stated the book already, the
 message says instead that it must be the one after that. A report that names no order the log
-released, and cannot be read, is listed too, since it may be about a sale;
-one on a buy is not. The approval is written as before, and the message
+released, and cannot be read, is listed too, since it may be about a sale.
+One on a buy is not, unless the report itself says sell. One refused report
+on a sale is left out: a status that repeats, but for its time, one the
+engine had read, when the fills it read are the whole sale and it refused
+none. Such a report says nothing new, and nothing more of the sale can fill.
+Any other late status is still listed, even on a sale filled in full. The approval is written as before, and the message
 changes nothing in it. If it says the log `could not be read for reports`,
 an order record is at a version this tool does not read: check IBKR's
 orders, trades and holdings against everything the run released. The tool
@@ -600,11 +604,19 @@ below 98%:
   sized, and the engine halts.
 
 *Limit.* The fresh run does not count the first sale itself, as the run that
-made it did. If the book **you** approve with leaves out what the sale sold,
-and IBKR's reading also still shows the old holding with no working order,
-both checks pass and the second sale sells too much: below 98%, and into a
-short if the holding was above about 196% of net liquidation. So state the
-book only after the sale shows as filled or cancelled in IBKR.
+made it did. Both checks pass, and the second sale sells too much, when
+IBKR's reading still shows the old holding with no working order and the
+book it is compared with leaves the sale out too. That happens in two ways:
+
+- **You stated a book** from before the sale filled.
+- **You stated no book**, and the log has no fill of the sale to count: the
+  refused report was a status, not a fill. The last close is then the old
+  holding.
+
+The account would end below 98%, and short if the holding was above about
+196% of net liquidation. So **don't start the fresh run until IBKR shows the
+sale filled or cancelled, whether or not you state a book.** If it sold
+anything, state the book you read after that.
 
 **An account's first run** is approved too, with the book it starts from,
 since there is no previous log to read. Check the paper account's holdings
@@ -789,6 +801,8 @@ Tests: `TestTheKillSwitchIsRecordedInTheInbox`,
 `TestTheApprovalWarnsOfAKillSwitchLeftEngaged`,
 `TestTheApprovalWarnsOfTheSwitchThisAccountLeftEngaged`,
 `TestTheApprovalNamesARefusedReportOnASale`,
+`TestTheApprovalNamesAFillPastItsSharesTheEngineRefused`,
+`TestARepeatedStatusOfASaleFilledInFullIsNotNamed`,
 `TestAnIRAsRefusedReportIsReadByItsOwnRule`,
 `TestTheApprovalSaysWhenItCannotReadTheSalesReports`,
 `TestAFreshRunSizesAnUrgentSaleFromWhatIBKRShowsOfTheRefusedOne`,

@@ -128,14 +128,14 @@ func (r *saleRun) broker(n int, read reading, cushion float64) (sold []event.Ord
 	return sold, withheld
 }
 
-// refuseFill feeds an execution of shares of sale at a schema version the
-// engine does not read, which it must refuse.
-func (r *saleRun) refuseFill(sale event.OrderPlannedPayload, shares int64) {
+// refuseFill feeds an execution of shares of sale at schema version, which
+// the real handler must refuse, saying why.
+func (r *saleRun) refuseFill(sale event.OrderPlannedPayload, shares int64, version uint32, why string) {
 	r.t.Helper()
 	f := event.TargetWeightFillPayload{AccountID: saleAccount, ClientOrderID: sale.ClientOrderID, FillID: "exec-1", InstrumentID: "SPY",
 		Side: event.OrderSideSell, Quantity: shares, Price: 100, FilledAt: saleClock(2)}
-	if _, err := r.apply("fill:exec-1", event.FillEventType, 99, f.FilledAt, f); err == nil {
-		r.t.Fatal("the engine must refuse the fill")
+	if _, err := r.apply("fill:exec-1", event.FillEventType, version, f.FilledAt, f); err == nil || !strings.Contains(err.Error(), why) {
+		r.t.Fatalf("the engine read the fill as %v, want it refused: %s", err, why)
 	}
 }
 
@@ -225,7 +225,7 @@ func soldInNormal(t *testing.T, before reading, executed int64) (*saleRun, event
 	if len(sold) != 1 || sold[0].Sale.Kind != event.SaleKindUrgent {
 		t.Fatalf("setup: sold %+v, want the urgent alarm's one sale", sold)
 	}
-	r.refuseFill(sold[0], executed)
+	r.refuseFill(sold[0], executed, 99, "schema version 99")
 	return r, sold[0]
 }
 
@@ -310,12 +310,31 @@ func TestTheRunThatSoldStillCountsTheRefusedSale(t *testing.T) {
 	}
 }
 
+// TestTheApprovalNamesAFillPastItsSharesTheEngineRefused: the real handler
+// refuses a fill taking the sale past its shares, at a version it reads, and
+// the tool names it from that run's own log.
+func TestTheApprovalNamesAFillPastItsSharesTheEngineRefused(t *testing.T) {
+	run := newSaleRun(t, false)
+	sold, _ := run.urgent(1, reading{held: 60, cash: -2000})
+	if len(sold) != 1 {
+		t.Fatalf("setup: sold %+v, want one sale", sold)
+	}
+	run.refuseFill(sold[0], 21, event.FillTargetWeightVersion, "past its 20 shares")
+	_, said := run.approvedRun()
+	for _, want := range []string{"CHECK IBKR FIRST", "sale " + sold[0].ClientOrderID + " (20 SPY): execution.fill fill:exec-1, refused: ", "past its 20 shares"} {
+		if !strings.Contains(said, want) {
+			t.Errorf("printed %q, want %q in it", said, want)
+		}
+	}
+}
+
 // TestTheApprovalNamesARefusedReportOnASale: a report from IBKR the engine
 // refused moves nothing in its log, so neither the approval nor the fresh run
 // holds what it says. The tool names the sale and what was refused, and says
 // to check IBKR before the fresh run starts, with the account Normal or in
-// an incident (docs/manual/operator.md, "A refused report on a sale"). What
-// it approves is the same with or without the report.
+// an incident (docs/manual/operator.md, "A refused report on a sale"). The
+// approval is byte for byte the one of the same log without the report, but
+// for previous_log_final_hash, which names the log's last record.
 func TestTheApprovalNamesARefusedReportOnASale(t *testing.T) {
 	sale := event.OrderReleasedPayload{AccountID: "joint", ClientOrderID: "tw-sale-1", Tag: "margin-alarm:joint:broker:1", InstrumentID: "SPY",
 		Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95, Mode: event.TradingModePaper, Send: true,
@@ -332,7 +351,9 @@ func TestTheApprovalNamesARefusedReportOnASale(t *testing.T) {
 	}
 	halted := event.Envelope{ID: "engine-state:joint:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
 		Payload: encoded(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})}
-	const first = "CHECK IBKR FIRST"
+	soldUnderABuysID := fill("e1", buy.ClientOrderID, 20)
+	soldUnderABuysID.Side = event.OrderSideSell
+	const first, wait = "CHECK IBKR FIRST", "wait until IBKR shows it filled or cancelled"
 	for name, c := range map[string]struct {
 		incident bool
 		version  uint32
@@ -341,16 +362,20 @@ func TestTheApprovalNamesARefusedReportOnASale(t *testing.T) {
 		want     []string // nil for no warning
 	}{
 		"normal, a fill past its shares": {false, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 21), nil,
-			[]string{"sale tw-sale-1 (20 SPY)", "execution.fill report:1", "past its 20 shares", "approve again", "it ended normal"}},
+			[]string{"sale tw-sale-1 (20 SPY)", "execution.fill report:1", "past its 20 shares", "approve again", wait, "it ended normal"}},
 		"an incident, a fill past its shares": {true, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 21), nil,
 			[]string{"sale tw-sale-1 (20 SPY)", "past its 20 shares", "in force, halted"}},
 		"normal, with the book stated": {false, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 21),
 			[]string{"-positions", "SPY=40", "-cash", "0", "-currency", "USD"},
-			[]string{"sale tw-sale-1 (20 SPY)", "the book you stated"}},
+			[]string{"sale tw-sale-1 (20 SPY)", "the book you stated", wait}},
 		"a version the engine does not read, on the sale": {false, 99, fill("e1", sale.ClientOrderID, 20), nil,
 			[]string{"sale tw-sale-1 (20 SPY)", "schema version 99"}},
 		"a version the engine does not read, naming no order": {false, 99, map[string]int{"order": 7}, nil,
 			[]string{"an order the log does not name", "schema version 99"}},
+		"a sale under a released buy's ID": {false, event.FillTargetWeightVersion, soldUnderABuysID, nil,
+			[]string{"tw-buy-1 (20 SPY), released as a buy, which the report calls a sale: execution.fill report:1"}},
+		"a sale under a released buy's ID, at a version the engine does not read": {false, 99, soldUnderABuysID, nil,
+			[]string{"tw-buy-1 (20 SPY), released as a buy, which the report calls a sale", "schema version 99"}},
 		"a fill the engine applied":                    {false, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 20), nil, nil},
 		"a refused fill on a buy":                      {false, event.FillTargetWeightVersion, fill("e1", buy.ClientOrderID, 21), nil, nil},
 		"a version the engine does not read, on a buy": {false, 99, fill("e1", buy.ClientOrderID, 20), nil, nil},
@@ -382,8 +407,95 @@ func TestTheApprovalNamesARefusedReportOnASale(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bytes.Contains(raw, []byte("report:1")) || bytes.Contains(raw, []byte(sale.ClientOrderID)) {
-				t.Errorf("the approval holds the report: %s", raw)
+			// The same log, its last input one that is no report from IBKR.
+			bare := t.TempDir()
+			barePath, bareOut := filepath.Join(bare, "run-1.log"), filepath.Join(bare, "approval.json")
+			reportLog(t, barePath, decisions, event.Envelope{ID: "session:2", Type: event.SessionClosedEventType, SchemaVersion: 1, Payload: encoded(t, map[string]string{"x": "y"})})
+			if _, err := invoke(t, append([]string{"approve", "-log", barePath, "-account", "joint", "-by", "owner", "-out", bareOut, "-at", at}, c.args...)...); err != nil {
+				t.Fatal(err)
+			}
+			without, err := os.ReadFile(bareOut)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hash, bareHash := finalHash(t, raw), finalHash(t, without)
+			if hash == bareHash {
+				t.Fatal("setup: the two logs must end in different records")
+			}
+			if want := bytes.Replace(without, []byte(bareHash), []byte(hash), 1); !bytes.Equal(raw, want) {
+				t.Errorf("with the report the approval is\n%s\nwant, but for previous_log_final_hash, the one without it\n%s", raw, want)
+			}
+		})
+	}
+}
+
+// finalHash is the previous_log_final_hash approval raw states.
+func finalHash(t *testing.T, raw []byte) string {
+	t.Helper()
+	var p event.OperatorRunApprovedPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p.PreviousLogFinalHash
+}
+
+// TestARepeatedStatusOfASaleFilledInFullIsNotNamed: an IRA's engine refuses
+// any report on an order its fills completed. One that repeats, but for its
+// time, a report the engine had read says nothing new of a sale whose every
+// share the log counts, so there is nothing to check. Anything else refused
+// on that sale is named, and so is the same repeat while a share is not
+// counted: the log then does not prove the sale ended with its fills read.
+func TestARepeatedStatusOfASaleFilledInFullIsNotNamed(t *testing.T) {
+	sale := event.OrderReleasedPayload{AccountID: "DUIRA", ClientOrderID: "tw-sale-1", InstrumentID: "SYN", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
+		PlanID: "planned:1", Tag: "targets-decided:1", Mode: event.TradingModePaper, Send: true, Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100}}
+	entry := func(kind, id, eventType string, version uint32, payload any) journal.Entry {
+		return journal.Entry{Kind: kind, Envelope: event.Envelope{ID: id, Type: eventType, SchemaVersion: version, Payload: encoded(t, payload)}}
+	}
+	status := func(id string, version uint32, change func(*event.LimitOrderLifecyclePayload)) journal.Entry {
+		p := event.LimitOrderLifecyclePayload{AccountID: "DUIRA", ClientOrderID: sale.ClientOrderID, OrderID: "ib-1", InstrumentID: "SYN",
+			Side: sale.Side, Status: event.OrderLifecycleStatusSubmitted, Quantity: 20, LimitPrice: 95, OccurredAt: saleClock(1)}
+		if change != nil {
+			change(&p)
+		}
+		return entry(journal.KindInput, id, event.OrderLifecycleEventType, version, p)
+	}
+	fill := func(id string, shares int64) journal.Entry {
+		return entry(journal.KindInput, id, event.FillEventType, event.FillTargetWeightVersion, event.TargetWeightFillPayload{AccountID: "DUIRA",
+			ClientOrderID: sale.ClientOrderID, FillID: id, InstrumentID: "SYN", Side: sale.Side, Quantity: shares, Price: 100, FilledAt: saleClock(2)})
+	}
+	const known = event.OrderLifecycleLimitVersion
+	later := func(p *event.LimitOrderLifecyclePayload) { p.OccurredAt = saleClock(3) }
+	released := entry(journal.KindDecision, "released", event.OrderReleasedEventType, sale.SchemaVersion(), sale)
+	read := status("ack", known, nil)
+	cancel := func(p *event.LimitOrderLifecyclePayload) {
+		p.Status, p.Message = event.OrderLifecycleStatusCanceled, "canceled"
+	}
+	for name, c := range map[string]struct {
+		entries []journal.Entry
+		named   []string // the refused reports named, nil for nothing printed
+	}{
+		"a repeat after the whole fill":            {[]journal.Entry{read, fill("e1", 8), fill("e2", 12), status("again", known, later)}, nil},
+		"two repeats":                              {[]journal.Entry{read, fill("e1", 20), status("again", known, later), status("more", known, later)}, nil},
+		"a status never read before":               {[]journal.Entry{fill("e1", 20), status("again", known, later)}, []string{"again"}},
+		"a cancel after the whole fill":            {[]journal.Entry{read, fill("e1", 20), status("again", known, cancel)}, []string{"again"}},
+		"another venue order ID":                   {[]journal.Entry{read, fill("e1", 20), status("again", known, func(p *event.LimitOrderLifecyclePayload) { p.OrderID = "ib-2" })}, []string{"again"}},
+		"a quantity that disagrees":                {[]journal.Entry{read, fill("e1", 20), status("again", known, func(p *event.LimitOrderLifecyclePayload) { p.Quantity = 21 })}, []string{"again"}},
+		"an unknown version":                       {[]journal.Entry{read, fill("e1", 20), status("again", 99, later)}, []string{"again"}},
+		"another fill":                             {[]journal.Entry{read, fill("e1", 20), fill("e2", 1)}, []string{"e2"}},
+		"another fill, then a repeat":              {[]journal.Entry{read, fill("e1", 20), fill("e2", 1), status("again", known, later)}, []string{"e2", "again"}},
+		"part filled then canceled, a repeat":      {[]journal.Entry{read, fill("e1", 8), status("end", known, cancel), status("again", known, later)}, []string{"again"}},
+		"part filled then canceled, cancel repeat": {[]journal.Entry{read, fill("e1", 8), status("end", known, cancel), status("again", known, cancel)}, []string{"again"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var b strings.Builder
+			writeRefusedSaleReports(&b, "run-1.log", append([]journal.Entry{released}, c.entries...), restart.EndState{Momentum: true}, false)
+			if got := strings.Count(b.String(), ", refused: "); got != len(c.named) || (b.Len() > 0) != (len(c.named) > 0) {
+				t.Fatalf("printed %q, want the refused reports %v named", b.String(), c.named)
+			}
+			for _, id := range c.named {
+				if !strings.Contains(b.String(), " "+id+", refused: ") {
+					t.Errorf("printed %q, want %s named", b.String(), id)
+				}
 			}
 		})
 	}
