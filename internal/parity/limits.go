@@ -524,7 +524,7 @@ func (c *monthLimits) book(phase, session string, held map[string]int64, prior i
 	book := risklimit.Book{QuantityScale: c.cfg.Execution.QuantityScale(), Holdings: map[string]int64{}, WorkingSells: map[string]int64{},
 		Prices: c.m.Prices, PriorOrders: prior, CashAvailable: c.m.Budget, At: at}
 	for _, q := range []struct{ from, to map[string]int64 }{{held, book.Holdings}, {c.m.Working, book.WorkingSells}} {
-		for _, n := range unionKeys(q.from, nil) {
+		for _, n := range slices.Sorted(maps.Keys(q.from)) {
 			if q.to[n], err = c.units(q.from[n]); err != nil {
 				return risklimit.Book{}, fmt.Errorf("%s: %w", n, err)
 			}

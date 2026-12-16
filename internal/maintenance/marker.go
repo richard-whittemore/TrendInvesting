@@ -19,12 +19,8 @@ import (
 	"time"
 )
 
-// Max is the longest a window may be, and Default the length of one opened
-// without a duration.
-const (
-	Max     = 30 * time.Minute
-	Default = 15 * time.Minute
-)
+// Max is the longest a window may be.
+const Max = 30 * time.Minute
 
 // Marker is the file's content.
 type Marker struct {
