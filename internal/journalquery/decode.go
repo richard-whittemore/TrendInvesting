@@ -138,7 +138,7 @@ func decode(j Journal) ([]item, error) {
 			err = read(env, []uint32{event.InstrumentSymbolChangedSchemaVersion}, it.renamed)
 		case event.EngineStateEventType:
 			it.engine = new(event.EngineStatePayload)
-			err = read(env, []uint32{event.EngineStateSchemaVersion, event.EngineStateScopedVersion}, it.engine)
+			err = read(env, event.EngineStateVersions(), it.engine)
 		case event.KillSwitchEventType:
 			it.killed = new(event.KillSwitchPayload)
 			err = read(env, []uint32{event.KillSwitchSchemaVersion}, it.killed)

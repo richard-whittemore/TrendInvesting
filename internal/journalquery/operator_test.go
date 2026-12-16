@@ -139,7 +139,8 @@ func TestAnApprovalIsReadAtTheVersionItWasRecordedAt(t *testing.T) {
 // account Degraded on a cash component alone (ADR 0019, amended
 // 2026-09-24), so the approval's incident in force is shown with its whole
 // scope, instruments then cash components, as the operator tool describes it,
-// then the orders it names, which freeze every instrument while one is named
+// then the orders it names and what they freeze: each its own instrument,
+// or every one when an order's is not stated or the orders are unknown
 // (risklimit.Gate.frozen; ADR 0019, amended 2026-09-24).
 func TestAnIncidentInForceShowsItsCashScope(t *testing.T) {
 	d := at(time.March, 2)
@@ -156,10 +157,18 @@ func TestAnIncidentInForceShowsItsCashScope(t *testing.T) {
 	ordered := *approval.IncidentInForce
 	ordered.ScopeOrderIDs = []string{"tw-1"}
 	withOrders.IncidentInForce = &ordered
+	placed, unknown := approval, approval
+	on, lost := ordered, *approval.IncidentInForce
+	on.ScopeOrderInstruments, lost.OrdersUnknown = []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "SPY"}}, true
+	placed.IncidentInForce, unknown.IncidentInForce = &on, &lost
 	table, err := journalquery.Operator([]journalquery.Journal{load(t, "run.journal", build(t,
 		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, approval},
 		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, both},
-		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, withOrders}))}, journalquery.Filter{})
+		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, withOrders},
+		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, placed},
+		rec{journal.KindInput, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, d, unknown},
+		dec(event.EngineStateEventType, 3, d, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x",
+			ScopeOrderIDs: []string{"tw-1"}, ScopeOrderInstruments: on.ScopeOrderInstruments})))}, journalquery.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,6 +176,8 @@ func TestAnIncidentInForceShowsItsCashScope(t *testing.T) {
 		"after run-1.log, latched false; incident engine-state:A:1 in force, degraded on " + event.ReconciliationComponentCash + ", sale attempted false",
 		"after run-1.log, latched false; incident engine-state:A:1 in force, degraded on SPY;" + event.ReconciliationComponentCash + ", sale attempted false",
 		"after run-1.log, latched false; incident engine-state:A:1 in force, degraded on " + event.ReconciliationComponentCash + ", orders tw-1 (every instrument frozen while one is named), sale attempted false",
+		"after run-1.log, latched false; incident engine-state:A:1 in force, degraded on " + event.ReconciliationComponentCash + ", orders tw-1 (SPY) (each freezing its instrument), sale attempted false",
+		"after run-1.log, latched false; incident engine-state:A:1 in force, degraded on " + event.ReconciliationComponentCash + ", orders no record states (every instrument frozen), sale attempted false",
 	} {
 		if got := cell(table, i, "action"); got != want {
 			t.Errorf("row %d: %s, want %s", i, got, want)
@@ -200,5 +211,18 @@ func TestAnIRAApprovalListsItsRebalanceInProgress(t *testing.T) {
 		if len(table.Rows) != 2 || cell(table, i, "action") != want {
 			t.Errorf("rows %v, want row %d: %s", table.Rows, i, want)
 		}
+	}
+}
+
+// TestAnEngineStateIsReadUnderItsVersionsRules: journal-query refuses a
+// strategy.engine.state record stating what its schema version cannot, as
+// the engine does (ADR 0015).
+func TestAnEngineStateIsReadUnderItsVersionsRules(t *testing.T) {
+	d := at(time.March, 2)
+	p := event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x",
+		ScopeOrderIDs: []string{"tw-1"}, ScopeOrderInstruments: []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "SPY"}}}
+	_, err := journalquery.Operator([]journalquery.Journal{load(t, "run.journal", build(t, snap(d), dec(event.EngineStateEventType, 2, d, p), snap(at(time.March, 3))))}, journalquery.Filter{})
+	if err == nil || !strings.Contains(err.Error(), "scope_order_instruments") {
+		t.Errorf("a version 2 record stating an order's instrument: %v", err)
 	}
 }

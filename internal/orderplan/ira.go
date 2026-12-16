@@ -6,7 +6,6 @@ import (
 	"math"
 	"math/big"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -423,7 +422,7 @@ func (b *Budget) find(clientOrderID string) *committedBuy {
 // Quantities stay integer ticks; only monetary band comparisons are floats.
 func planFractionalIRA(in IRAInput, targets map[string]float64, union []string) (IRAPlan, error) {
 	if in.FractionalIncrement == "" {
-		in.FractionalIncrement = "0.0001"
+		in.FractionalIncrement = event.DefaultFractionalIncrement
 	}
 	increment, err := event.FractionalIncrementTicks(in.FractionalIncrement)
 	if err != nil {
@@ -488,22 +487,15 @@ func planFractionalIRA(in IRAInput, targets map[string]float64, union []string) 
 // fractionalValue is the exact money value of the trade that takes held ticks to
 // target of net liquidation v at price, negative for a sell (ADR 0026, D7-F).
 func fractionalValue(held, scale int64, target, v, price float64) *big.Rat {
-	value := new(big.Rat).Mul(moneyRat(target), moneyRat(v))
-	return value.Sub(value, new(big.Rat).Mul(new(big.Rat).SetFrac64(held, scale), moneyRat(price)))
+	value := new(big.Rat).Mul(event.DecimalRat(target), event.DecimalRat(v))
+	return value.Sub(value, new(big.Rat).Mul(new(big.Rat).SetFrac64(held, scale), event.DecimalRat(price)))
 }
 
 // fractionalTicks is the ticks of a positive value at price, rounded down to
 // the increment; ok is false when they overflow (floorIncrement).
 func fractionalTicks(value *big.Rat, price float64, scale, increment int64) (ticks int64, ok bool) {
-	exact := new(big.Rat).Quo(value, moneyRat(price))
+	exact := new(big.Rat).Quo(value, event.DecimalRat(price))
 	return floorIncrement(exact.Mul(exact, new(big.Rat).SetInt64(scale)), increment)
-}
-
-// moneyRat interprets a validated monetary float's shortest decimal exactly
-// for ADR 0026 D7-F sizing; it never converts a quantity to floating point.
-func moneyRat(value float64) *big.Rat {
-	r, _ := new(big.Rat).SetString(strconv.FormatFloat(value, 'g', -1, 64))
-	return r
 }
 
 // floorIncrement rounds positive ticks down to the D7-F increment, refusing
@@ -563,19 +555,19 @@ func scaleFractionalBuys(buys []event.OrderPlannedPayload, budget, maxFees float
 		if b.RoundingSlack != 0 && !event.ValidRoundingSlack(b.RoundingSlack) {
 			return nil, nil, 0
 		}
-		slack.Add(slack, moneyRat(b.RoundingSlack))
+		slack.Add(slack, event.DecimalRat(b.RoundingSlack))
 		cost, err := event.BuyReservation(b.Quantity, b.QuantityScale, b.LimitPrice, maxFees, b.RoundingSlack)
 		if err != nil {
 			return nil, nil, 0
 		}
-		cost.Sub(cost, moneyRat(maxFees))
-		cost.Sub(cost, moneyRat(b.RoundingSlack))
+		cost.Sub(cost, event.DecimalRat(maxFees))
+		cost.Sub(cost, event.DecimalRat(b.RoundingSlack))
 		atLimit.Add(atLimit, cost)
 	}
-	fees := new(big.Rat).Mul(new(big.Rat).SetInt64(int64(len(buys))), moneyRat(maxFees))
+	fees := new(big.Rat).Mul(new(big.Rat).SetInt64(int64(len(buys))), event.DecimalRat(maxFees))
 	total := new(big.Rat).Add(atLimit, fees)
 	ceiling := max(budget, 0)
-	cash := moneyRat(ceiling)
+	cash := event.DecimalRat(ceiling)
 	sizingCash := new(big.Rat).Sub(cash, slack)
 	if sizingCash.Sign() < 0 {
 		sizingCash.SetInt64(0)
@@ -639,7 +631,7 @@ func scaleFractionalBuys(buys []event.OrderPlannedPayload, budget, maxFees float
 // fractionalOrderValue is quantity times limit price as an exact decimal
 // monetary value under ADR 0026 D7-F.
 func fractionalOrderValue(order event.OrderPlannedPayload) *big.Rat {
-	return new(big.Rat).Mul(new(big.Rat).SetFrac64(order.Quantity, order.QuantityScale), moneyRat(order.LimitPrice))
+	return new(big.Rat).Mul(new(big.Rat).SetFrac64(order.Quantity, order.QuantityScale), event.DecimalRat(order.LimitPrice))
 }
 
 // fractionalFeeScale reserves every original order's fee before sharing

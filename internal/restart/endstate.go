@@ -44,6 +44,12 @@ type EndState struct {
 	// freezing its instrument (ADR 0019, amended 2026-09-24), strictly
 	// ascending; empty otherwise.
 	ScopeOrders []string
+	// ScopeOrderInstruments is the instrument of each of those orders the log
+	// states, and OrdersUnknown whether the incident may name orders no
+	// record states (event.IncidentInForce): an order left out, and unknown
+	// orders, freeze every instrument (risklimit.Gate).
+	ScopeOrderInstruments []event.OrderInstrument
+	OrdersUnknown         bool
 	// SaleAttempted is whether that incident's one sale back to 98% was
 	// attempted, and SaleClientOrderID the attempt's order when it was sent
 	// (ADR 0019, amended 2026-10-15; saleAttemptAtEnd).
@@ -114,6 +120,7 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 	end.Scope = slices.Sorted(slices.Values(scope.instruments))
 	end.ScopeCash = slices.Sorted(slices.Values(scope.cash))
 	end.ScopeOrders = slices.Sorted(slices.Values(scope.orders))
+	end.ScopeOrderInstruments, end.OrdersUnknown = scope.orderInstruments(), scope.unknown
 	var own []event.NeverSentSettlement
 	for _, s := range settlements {
 		if s.Log == logName {
@@ -517,6 +524,7 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 	case end.IncidentID != "":
 		p.IncidentInForce = &event.IncidentInForce{
 			IncidentID: end.IncidentID, State: end.State, ScopeInstrumentIDs: end.Scope, ScopeCashComponents: end.ScopeCash, ScopeOrderIDs: end.ScopeOrders,
+			ScopeOrderInstruments: end.ScopeOrderInstruments, OrdersUnknown: end.OrdersUnknown,
 			SaleAttempted: new(end.SaleAttempted || req.SaleAttempted), SaleClientOrderID: end.SaleClientOrderID,
 			SaleRetiredAttempts: end.SaleRetiredAttempts, SaleSettlements: end.SaleSettlements,
 		}

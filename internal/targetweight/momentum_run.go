@@ -971,7 +971,7 @@ func (r *momentumRun) applyApproval(in event.Envelope) ([]event.Envelope, error)
 		return nil, fmt.Errorf("targetweight: approval %s is Boost-shaped (it states Boost's latch and no momentum state), so it says nothing of a rebalance in progress: an IRA run is approved with the rebalance its earlier run ended with in progress, or none (ADR 0026, point 5)", in.ID)
 	}
 	if incident := p.IncidentInForce; incident != nil {
-		if err := h.gate.RestoreIncidentState(incident.IncidentID, incident.State, incident.ScopeInstrumentIDs, incident.ScopeCashComponents, incident.ScopeOrderIDs); err != nil {
+		if err := h.gate.RestoreIncident(*incident); err != nil {
 			return nil, fmt.Errorf("targetweight: approval %s: %w", in.ID, err)
 		}
 	}

@@ -36,6 +36,10 @@ OOMScoreAdjust=-500
 Type=simple
 User=ti-trader
 Group=ti-trader
+# Files it writes are closed to other users; its group keeps read, as
+# the units that read them share it (docs/manual/server.md, "Who can read
+# what a unit writes").
+UMask=0027
 Environment=TZ=America/New_York
 # TI_ADAPTER_CLIENT_ID and TI_ADAPTER_ACCOUNT_KEY: the instance's repo-managed
 # settings (deploy/etc/engines/<instance>.env), no secret. The adapter refuses

@@ -13,7 +13,7 @@ OnFailure=ti-unit-failed@%n.service
 # from there. Until then systemd refuses to start it ("Assertion failed")
 # (ADR 0028; docs/manual/server.md, "Unlocking the
 # secrets after a boot").
-AssertPathExists=/run/trend-investing/secrets/secrets.env
+AssertPathExists=/run/trend-investing/secrets/units/reporter.env
 
 [Service]
 # docs/manual/server.md, "Memory": a batch job is the first thing the kernel kills when memory runs out.
@@ -28,6 +28,10 @@ Type=oneshot
 TimeoutStartSec=4min
 User=ti-trader
 Group=ti-trader
+# Files it writes are closed to other users; its group keeps read, as
+# the units that read them share it (docs/manual/server.md, "Who can read
+# what a unit writes").
+UMask=0027
 Environment=TZ=America/New_York
 Environment=TI_STATE_DIR=/var/lib/trend-investing/engines/%i
 Environment=TI_REPORTS_DIR=/var/lib/trend-investing/reports
@@ -43,7 +47,10 @@ EnvironmentFile=-/var/lib/trend-investing/engines/%i/run.env
 # TI_NTFY_TOPIC, TI_NTFY_SERVER, TI_PUSHOVER_APP_TOKEN, TI_PUSHOVER_USER_KEY,
 # TI_GITHUB_ISSUES_TOKEN, TI_GITHUB_ISSUES_REPO and TI_HEARTBEAT_URL are read
 # from %d/secrets and never printed.
-LoadCredential=secrets:/run/trend-investing/secrets/secrets.env
+# Only the keys this program reads: ti-secrets writes this view of
+# secrets.env beside it at unlock (docs/manual/server.md, "Where the
+# secrets live").
+LoadCredential=secrets:/run/trend-investing/secrets/units/reporter.env
 # The clock check is run at every firing, after the incident alerts: two
 # failing checks in a row page once for the whole host, a passing check
 # resolves it, and the daily summary shows the last check (ADR 0019,

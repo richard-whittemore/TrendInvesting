@@ -46,7 +46,7 @@ Single-context: `CONTEXT.md` at the root, ADRs in `docs/adr/`. See `docs/agents/
 - `docs/architecture.md` — the adapter ↔ Go boundary and safety invariants (its LEAN parts are retired, ADR 0029)
 - `docs/manual/` — the owner's manual: what each live piece does, and what to do when it goes wrong
 - `docs/development.md` — engineering principles, package boundaries, source comment standard, PR expectations
-- `docs/running-a-backtest.md` — running a Turtle fixture end to end (retired, ADR 0029)
+- `docs/running-a-backtest.md` — where the retired Turtle backtest command is kept and how to run it there (ADR 0029)
 - `docs/dependency-policy.md` — when a runtime dependency is acceptable
 - `docs/methodology/` — the Turtle and Sublime source analysis, plan and backlog review (retired, ADR 0029). Third-party source material (the recording, its transcript, vendor PDFs) is deliberately **not** in this repository; the analysis names where it lives.
 - `CONTRIBUTING.md` — toolchain and local workflow

@@ -28,6 +28,11 @@ const durableLogSuffix = ".log"
 // owner's -approval, a file holding an operator.run.approved payload naming
 // the latest earlier log and its final record hash, is recorded as its input.
 //
+// A run stopped cleanly leaves a mark at the end of its log (ADR 0027,
+// amended 2026-12-15). It did not crash, so it is never resumed, whatever
+// the mode or the approval, and no refusal here suggests resuming it
+// (stoppedRefusal).
+//
 // A log holding nothing past its configuration decided nothing and records
 // no state, so the state an approval of it is checked against is the latest
 // earlier log holding more (stateBefore); the approval still names the
@@ -86,6 +91,16 @@ const durableLogSuffix = ".log"
 // new behind.
 func freshRunApproval(opts options, comp composition) (*event.OperatorRunApprovedPayload, error) {
 	if opts.mode == modeBacktest {
+		// A backtest has no latest-run check, so this refusal comes first.
+		if opts.resumePath != "" {
+			recovery, err := recoverLogFile(opts.resumePath)
+			if err != nil {
+				return nil, err
+			}
+			if recovery.Stopped {
+				return nil, stoppedRefusal(opts)
+			}
+		}
 		if opts.approvalPath != "" {
 			return nil, errors.New("engine: -approval applies to a run that can reach a broker; a backtest is never approved")
 		}
@@ -95,7 +110,7 @@ func freshRunApproval(opts options, comp composition) (*event.OperatorRunApprove
 		return resumeApproval(opts, comp)
 	}
 	dir, _ := journal.SplitAsSpelled(opts.logPath)
-	latest, _, err := latestLog(opts)
+	latest, found, err := latestLog(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -103,8 +118,12 @@ func freshRunApproval(opts options, comp composition) (*event.OperatorRunApprove
 		return firstRunApproval(opts, comp, dir)
 	}
 	if opts.approvalPath == "" {
-		return nil, fmt.Errorf("engine: %s already holds an earlier run's durable log, %s, so this is a fresh run, and a fresh run decides nothing until the owner's approval is recorded: pass -approval with an operator.run.approved file naming %s and its final record hash (docs/runbooks/durable-log.md, \"Restarting an engine\"); after a crash, -resume that log instead",
-			dir, latest, latest)
+		after := "after a crash, -resume that log instead"
+		if found.LatestStopped {
+			after = "that run was stopped cleanly, so it is not resumed"
+		}
+		return nil, fmt.Errorf("engine: %s already holds an earlier run's durable log, %s, so this is a fresh run, and a fresh run decides nothing until the owner's approval is recorded: pass -approval with an operator.run.approved file naming %s and its final record hash (docs/runbooks/durable-log.md, \"Restarting an engine\"); %s",
+			dir, latest, latest, after)
 	}
 	approval, err := checkApproval(opts, comp, dir, latest)
 	if err != nil {
@@ -206,6 +225,18 @@ func runBeforeStart(opts options, comp composition, resumed string) (string, err
 	return "", nil
 }
 
+// stoppedRefusal refuses a -resume of a log whose run was stopped cleanly:
+// only a crash resumes, and every other restart is a fresh run the owner
+// approves. Nothing overrides it (ADR 0027, amended 2026-12-15).
+func stoppedRefusal(opts options) error {
+	note := ""
+	if opts.mode == modeBacktest {
+		note = "; a backtest takes no -approval, so its fresh run needs only the new -log and -as-of"
+	}
+	return fmt.Errorf("engine: -resume names %s, whose run was stopped cleanly and did not crash, so it is not resumed (ADR 0027, amended 2026-12-15): start a fresh run with a new -log, a new -as-of and -approval naming this log, written with `operator approve -log %s` (docs/runbooks/durable-log.md, \"Start a fresh run after an earlier one\")%s",
+		opts.resumePath, opts.resumePath, note)
+}
+
 // resumeApproval checks a -resume and returns the approval it records: nil,
 // unless the resumed log's start was cut short before its approval was
 // recorded.
@@ -216,6 +247,11 @@ func resumeApproval(opts options, comp composition) (*event.OperatorRunApprovedP
 	recovery, err := recoverLogFile(opts.resumePath)
 	if err != nil {
 		return nil, err
+	}
+	// Before the checks of the approval and, in run, of the build, the
+	// configuration and -as-of, which advise resuming with other settings.
+	if recovery.Stopped {
+		return nil, stoppedRefusal(opts)
 	}
 	dir, _ := journal.SplitAsSpelled(opts.logPath)
 	before := ""
@@ -377,6 +413,9 @@ func checkResumesLatest(opts options) error {
 			continue
 		}
 		step := fmt.Sprintf("start the fresh run again, with its -as-of and -approval naming the latest run, %q; only if %q itself crashed, resume that log instead", latest, latest)
+		if found.LatestStopped {
+			step = fmt.Sprintf("start the fresh run again, with its -as-of and -approval naming the latest run, %q, which was stopped cleanly and is not resumed", latest)
+		}
 		if latest == "" {
 			step = fmt.Sprintf("start the fresh run again; %s holds no earlier run, so it needs no approval", dir)
 		}
@@ -385,13 +424,21 @@ func checkResumesLatest(opts options) error {
 	}
 	for attempt, source := range found.Abandoned {
 		if samePath(opts.resumePath, prefix+attempt) {
-			return fmt.Errorf("engine: -resume names %s, a resume of %s abandoned partway: its committed records are a prefix of that log's, so it is not a run (ADR 0027 §6, the restart model); resume the latest run, %q, and keep %s as evidence",
-				opts.resumePath, source, latest, attempt)
+			step := fmt.Sprintf("resume the latest run, %q,", latest)
+			if found.LatestStopped {
+				step = fmt.Sprintf("start a fresh run with -approval naming the latest run, %q, which was stopped cleanly and is not resumed,", latest)
+			}
+			return fmt.Errorf("engine: -resume names %s, a resume of %s abandoned partway: its committed records are a prefix of that log's, so it is not a run (ADR 0027 §6, the restart model); %s and keep %s as evidence",
+				opts.resumePath, source, step, attempt)
 		}
 	}
 	if latest == "" || !samePath(opts.resumePath, prefix+latest) {
-		return fmt.Errorf("engine: -resume names %s, but the latest run in %s, the directory of -log, is %q: only a crash is resumed, and the crashed run is the latest one (ADR 0027, the restart model); resume that log, or start a fresh run with -approval",
-			opts.resumePath, dir, latest)
+		step := "resume that log, or start a fresh run with -approval"
+		if found.LatestStopped {
+			step = "that run was stopped cleanly and is not resumed, so start a fresh run with -approval naming it"
+		}
+		return fmt.Errorf("engine: -resume names %s, but the latest run in %s, the directory of -log, is %q: only a crash is resumed, and the crashed run is the latest one (ADR 0027, the restart model); %s",
+			opts.resumePath, dir, latest, step)
 	}
 	return nil
 }

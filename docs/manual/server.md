@@ -223,7 +223,7 @@ the same disk as the files, and a snapshot would carry both.
 | File | What it holds | Who reads it |
 | --- | --- | --- |
 | `ibkr-login-joint.env`, `ibkr-login-trad-ira.env`, `ibkr-login-roth-ira.env`, `ibkr-login-live.env` | one file per IBKR login, holding the IBKR username and password, the trading mode (`paper`, or `live` for the real login), optional second-factor device (`IB Key` for live), and the read-only switch (`TWS_READONLY_API=yes`). Read-only means the Gateway refuses every order from the adapter, paper included; you set it to `no` yourself, as a step of the first-paper-order runbook | only the selected login is staged by a root pre-start into `ti-gateway.service`'s runtime directory. IBC's settings file is written from it into memory on each start, never to disk beside the code |
-| `secrets.env` | `IBKR_ACCOUNT_TRAD_IRA`, `IBKR_ACCOUNT_ROTH_IRA`, `MASSIVE_API_KEY`, `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN`, `TI_PUSHOVER_USER_KEY`, `TI_PAGERDUTY_ROUTING_KEY` (unused: the server pages through Pushover), `TI_GITHUB_ISSUES_TOKEN`, `TI_GITHUB_ISSUES_REPO`, `TI_HEARTBEAT_URL`, and the Flex reader's `TI_IBKR_FLEX_TOKEN`, `TI_IBKR_FLEX_QUERY_ID` and `TI_IBKR_FLEX_TRADES_QUERY_ID` | handed as a private credential file (`LoadCredential`) to the data job, the engines, the reporter and the Flex readers; the dashboard is given none |
+| `secrets.env` | `IBKR_ACCOUNT_TRAD_IRA`, `IBKR_ACCOUNT_ROTH_IRA`, `MASSIVE_API_KEY`, `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN`, `TI_PUSHOVER_USER_KEY`, `TI_PAGERDUTY_ROUTING_KEY` (unused: the server pages through Pushover), `TI_GITHUB_ISSUES_TOKEN`, `TI_GITHUB_ISSUES_REPO`, `TI_HEARTBEAT_URL`, and the Flex reader's `TI_IBKR_FLEX_TOKEN`, `TI_IBKR_FLEX_QUERY_ID` and `TI_IBKR_FLEX_TRADES_QUERY_ID` | never handed whole to a unit: each is handed a view holding only the keys it reads (below). The engines and the dashboard are given none |
 | `accounts/boost.env` | `IBKR_ACCOUNT_BOOST`: the Boost account's number, alone | handed as a private copy to the Boost adapter (`ti-adapter-boost.service`) and to the Boost account's Flex reader (`ti-flex@boost.service`) |
 | `accounts/trad-ira.env` | `IBKR_ACCOUNT_TRAD_IRA`: the Traditional IRA's number, alone | handed as a private copy to that account's adapter (`ti-adapter@trad-ira.service`) and its Flex reader (`ti-flex@trad-ira.service`) |
 | `accounts/roth-ira.env` | `IBKR_ACCOUNT_ROTH_IRA`: the Roth IRA's number, alone | handed as a private copy to its adapter (`ti-adapter@roth-ira.service`, client ID 13) and Flex reader (`ti-flex@roth-ira.service`) |
@@ -261,6 +261,44 @@ with `TWS_SECOND_FACTOR_DEVICE=IB Key`; never remove the explicit
 `TWS_READONLY_API=yes` line from a live file. See the
 [login selection runbook](../runbooks/gateway-login.md#login-files-and-selection)
 for the exact commands and file mapping.
+
+**Each unit gets only its own keys.** When the secrets are unlocked,
+`ti-secrets` writes beside the decrypted `secrets.env` one view of it per
+kind of unit, in `/run/trend-investing/secrets/units/` (root only, 0600, in
+the same in-memory file system), and each unit is handed its view as its
+private credential file (`LoadCredential`), never the whole file:
+
+| View | Handed to | Keys it holds |
+| --- | --- | --- |
+| `units/data.env` | the data jobs (`ti-data.service`, `ti-data@<account>.service`) | `MASSIVE_API_KEY` |
+| `units/flex.env` | the Flex readers (`ti-flex@<account>.service`) | `TI_IBKR_FLEX_TOKEN`, `TI_IBKR_FLEX_QUERY_ID`, `TI_IBKR_FLEX_TRADES_QUERY_ID` (the IRAs read their own from their account file) |
+| `units/reporter.env` | the reporter (`ti-reporter@<account>.service`) and the failed-unit page (`ti-unit-failed@`) | the channel and heartbeat settings it reads: `TI_NTFY_*`, `TI_PUSHOVER_*`, `TI_PAGERDUTY_*`, `TI_HEARTBEAT_URL`, `TI_HEARTBEAT`, `TI_GITHUB_ISSUES_TOKEN`, `TI_GITHUB_ISSUES_REPO`, `TI_GITHUB_API_*`, and the settings it would also take from the file (`TI_REPORTER_CONFIG`, `TI_ESCALATE_AFTER`, `TI_IBKR_MAINTENANCE_FILE`, `TI_GATEWAY_RESTART_TIME`, `TI_GATEWAY_COLD_RESTART`) |
+
+A line goes into a view unchanged when its key is one of the view's;
+comments, blank lines and every other key are left out. A line that is not
+`KEY=VALUE` (a space or a colon where the `=` belongs, say, or anything but
+one name of letters, digits and underscores before the `=`, so
+`export KEY=VALUE` too) stops no unit, but it is reported: the reporter's view keeps every line's number and holds
+the word `malformed` in that line's place, none of your text, so every
+firing fails with "the secrets file's line N is not KEY=VALUE", where N is
+the line in `secrets.env`
+([alerts and dashboard](alerts-and-dashboard.md), "What can go wrong"). The
+reporter removes the values it holds from what it sends, so it can no longer
+recognise another unit's key (the Massive key, the Flex token) by its value:
+those programs never print theirs, and addresses and account numbers are
+still taken out of a page by their shape. The
+views are made at `sudo ti-unlock`, again at every `sudo ti-secrets edit
+secrets.env`, and by `sudo ti-secrets migrate` (which `provision.sh services`
+runs) from an already unlocked copy, asking for nothing; `sudo ti-secrets
+lock` removes them with the rest. A unit asserts its view, so while it is
+missing systemd refuses the start, as it does while locked. The engines read
+no secret and are handed none; they still wait for the unlock. A new key a
+program reads must be added to its view in `deploy/secrets.sh`
+(`view_keys`). `deploy/rehearsal/test_unit_secrets.py` reads the data job's,
+the Flex reader's and the reporter's code and fails until every setting's
+name written out there (upper case, with an underscore) is either in the
+view or listed in the test as not coming from this file; a name built from
+parts it cannot see.
 
 An existing server's `secrets.env` keeps the layout it was provisioned with, because provisioning never overwrites it, so the owner may tidy it by hand to match `deploy/etc/secrets.env.example`.
 
@@ -692,6 +730,19 @@ The logs are the evidence: never edit or delete one (ADR 0018). An IRA's
 configuration holds your birth month, and the first record of every IRA log
 repeats it, so IRA logs stay on the server and are never committed.
 
+## Who can read what a unit writes
+
+Every `ti-*` service sets `UMask=`, so what it writes is never readable by
+other users of the server (or of the Mac mini's container). The `ti-trader` units (the engines, the adapters,
+the data jobs, the Flex readers, the reporter, the failed-unit page, the
+dashboard and the memory sampler) and the Gateways use `0027`: a file they
+make is the owner's to write and its group's to read (the units that read
+each other's logs share `ti-trader`, and `ti-operator` is in that group),
+and no one else's. `ti-ntfy`, the port guard, the Gateway healer and
+the Mac mini's clock check use `0077`: no one else reads what they write. Files made before this setting
+keep their modes; it applies to files made from the next start on. To read
+a record by hand, use `sudo` (for example `sudo -u ti-trader`).
+
 ## Automatic security updates
 
 Ubuntu installs security updates by itself each night and never reboots for
@@ -719,7 +770,8 @@ a data file), that is what it means today.
 
 **Not built yet**: the nightly copy of the logs and journals off the server
 that plan section 7 describes. The gap is tracked in the open issue on server
-secrets per unit, IBC trusted IPs, UMask and backups.
+secrets per unit, IBC trusted IPs, UMask and backups; of those, only the
+backups remain.
 
 ## Memory
 
@@ -1987,7 +2039,7 @@ stop, not after two sessions of silence.
 | What you see | What the program does | What you do |
 | --- | --- | --- |
 | The server has rebooted | The secrets are locked: every unit that needs one refuses to start; the dashboard starts; every engine and the adapter stay stopped | `sudo ti-unlock`; approve the Gateway's phone prompt; start each engine as a fresh run you approve, then the adapter ([restart](restart.md)) |
-| `sudo systemctl start <unit>` says "Assertion failed on job for <unit>", or its journal says "Starting requested but asserts failed"; or Healthchecks pages that the reporter's check is down soon after a boot | The secrets have not been unlocked since the boot. systemd refuses to start the Gateway, the engines, the adapter, the data job, the reporter, the Flex reader and the failed-unit page; the timers keep firing and are refused each time; nothing reaches IBKR | `sudo ti-unlock` ("Unlocking the secrets after a boot"); then start what you start by hand |
+| `sudo systemctl start <unit>` says "Assertion failed on job for <unit>", or its journal says "Starting requested but asserts failed"; or Healthchecks pages that the reporter's check is down soon after a boot | The secrets have not been unlocked since the boot. systemd refuses to start the Gateway, the engines, the adapter, the data job, the reporter, the Flex reader and the failed-unit page; the timers keep firing and are refused each time; nothing reaches IBKR | `sudo ti-unlock` ("Unlocking the secrets after a boot"); then start what you start by hand. If only a unit's view is missing (`/run/trend-investing/secrets/units/`) while the rest is unlocked, `sudo ti-secrets migrate` makes the views again without the passphrase |
 | `ti-unlock` (or `ti-secrets`) says "the passphrase is wrong, or ... is damaged; nothing changed" | Nothing is unlocked or changed | Type it again from your password manager. If the right one is refused, the file is damaged: restore it from a snapshot taken after the move to encrypted files |
 | `ti-unlock` (or `ti-secrets`) says "swap is on (...)" or "cannot read /proc/swaps" | Nothing is read, decrypted or changed | Turn swap off and keep it off ("Swap must stay off", in "Unlocking the secrets after a boot"), then run it again |
 | `ti-secrets passphrase` says "an encrypted temporary file left by a command cut short is still there" | Nothing is changed | Remove the file it names (`sudo rm -r <file>`), then run it again |

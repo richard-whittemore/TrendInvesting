@@ -19,7 +19,7 @@ import urllib.request
 import zipfile
 import zlib
 
-from . import kinds, record
+from . import kinds, nyse_calendar, record
 from .massive import HostOnlyRedirect, MarketDataError, https_on, read_bounded
 from .steps import MissingData
 
@@ -89,24 +89,9 @@ def parse(text, allow_empty=False):
         raise MissingData('malformed ECB history: {}'.format(e)) from None
 
 
-def easter(year):
-    """Western Easter by Gregorian computus (manual, Dividend currencies)."""
-    a = year % 19
-    b, c = divmod(year, 100)
-    d, e = divmod(b, 4)
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i, k = divmod(c, 4)
-    l = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * l) // 451
-    month, day = divmod(h + l - 7 * m + 114, 31)
-    return dt.date(year, month, day + 1)
-
-
 def target_closed(day):
     """TARGET closing days used for freshness (manual, Dividend currencies)."""
-    sunday = easter(day.year)
+    sunday = nyse_calendar.easter(day.year)
     return (day.weekday() >= 5 or (day.month, day.day) in
             {(1, 1), (5, 1), (12, 25), (12, 26)} or
             day in {sunday - dt.timedelta(days=2), sunday + dt.timedelta(days=1)})

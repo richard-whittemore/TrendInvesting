@@ -491,8 +491,8 @@ func TestAStateRecordAfterAnApprovedIncidentKeepsItsOrdersUnknown(t *testing.T) 
 // (event.IncidentInForce.ScopeOrderIDs), and the gate restores them
 // (risklimit.Gate.RestoreIncidentState), so the orders are known: an order
 // freezes its instrument (ADR 0019, amended 2026-09-24, "An affected order
-// freezes its instrument"), and the gate, unable to tell an order's
-// instrument, freezes every instrument while one is named
+// freezes its instrument"), and version 7 does not state the order's
+// instrument, so the gate freezes every instrument while it is named
 // (risklimit.Gate.frozen): the page says so, never that other instruments'
 // sells continue or that the orders are unknown, and a cash-only
 // reconciliation never says every sell continues.
@@ -505,5 +505,82 @@ func TestACarriedIncidentsOrdersAreNamedFrozen(t *testing.T) {
 		if !contains(body, "every instrument is frozen while an order is named") || contains(body, "sells of other instruments") || contains(body, unknownOrdersHead) || contains(body, "any orders the incident in force named") || contains(body, "every sell continues") {
 			t.Errorf("%s =\n%s\nwant every instrument frozen, never other instruments' sells continuing, the orders unknown or every sell continuing", name, body)
 		}
+	}
+}
+
+// TestThePageSaysWhatAnIncidentsOrdersFreeze: "an affected order freezes
+// its instrument" (ADR 0019, amended 2026-09-24), so the pages say that the
+// orders' instruments alone are frozen when every order's is stated (from
+// approval version 8 and engine-state version 3), and that every instrument
+// is when one is not or the orders are stated unknown (risklimit.Gate.frozen),
+// whether the state came from the approval or from the run's own record.
+func TestThePageSaysWhatAnIncidentsOrdersFreeze(t *testing.T) {
+	spy := []event.OrderInstrument{{OrderID: "tw-1", InstrumentID: "SPY"}}
+	for name, c := range map[string]struct {
+		on      []string
+		orders  []string
+		placed  []event.OrderInstrument
+		unknown bool
+		want    []string
+		not     []string
+	}{
+		"stated": {nil, []string{"tw-1"}, spy, false,
+			[]string{"orders [tw-1 (SPY)]", "the instruments of the named orders are frozen", "ells of other instruments"}, []string{"every instrument is frozen", "no other sell"}},
+		"stated, with an instrument": {[]string{"IEF"}, []string{"tw-1"}, spy, false,
+			[]string{"orders [tw-1 (SPY)]", "the named instruments and the instruments of the named orders", "ells of other instruments"}, []string{"every instrument is frozen", "no other sell"}},
+		"one not stated": {nil, []string{"tw-1", "tw-2"}, spy, false,
+			[]string{"orders [tw-1 (SPY),tw-2]", "no other sell"}, []string{"sells of other instruments"}},
+		"unknown": {nil, nil, nil, true,
+			[]string{"orders no record states", "no other sell"}, []string{"sells of other instruments", "very sell continues", "every sell,"}},
+	} {
+		cash := []string{event.ReconciliationComponentCash}
+		approved := newStream(t)
+		approved.add(event.OperatorRunApprovedEventType, 8, "operator-run-approved:x", day(0), event.OperatorRunApprovedPayload{
+			AccountID: "joint", PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+			ApprovedBy: "owner", ApprovedAt: day(0), Boost: event.BoostStateInForce{Latched: new(false)},
+			IncidentInForce: &event.IncidentInForce{IncidentID: "engine-state:joint:0", State: event.EngineStateDegraded, SaleAttempted: new(true),
+				ScopeInstrumentIDs: c.on, ScopeCashComponents: cash, ScopeOrderIDs: c.orders, ScopeOrderInstruments: c.placed, OrdersUnknown: c.unknown},
+		})
+		start, ok, err := report.StateAtStartAlert(approved.out, nil)
+		if err != nil || !ok || !strings.Contains(start.Body, c.want[0]) {
+			t.Errorf("%s: the state at the start %q, %v, want it to name %q", name, start.Body, err, c.want[0])
+		}
+		approved.cashOnlyResult(1, "r")
+		state := event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x",
+			ScopeInstrumentIDs: c.on, ScopeCashComponents: cash, ScopeOrderIDs: c.orders, ScopeOrderInstruments: c.placed, OrdersUnknown: c.unknown}
+		recorded := newStream(t)
+		recorded.add(event.EngineStateEventType, 3, "state:0", day(0), state)
+		widened := newStream(t)
+		widened.add(event.EngineStateEventType, 3, "state:0", day(0), state)
+		widened.cashOnlyResult(1, "r")
+		for how, a := range map[string]report.Alert{
+			"approved": stateAlert(t, approved, "boost"), "recorded": stateAlert(t, recorded, "boost"), "reconciled": reconciliationAlerts(t, widened)[0],
+		} {
+			for _, want := range c.want {
+				if how == "recorded" && strings.HasPrefix(want, "the instruments of") {
+					want = "instruments of the named orders"
+				}
+				if !contains(a.Body, want) {
+					t.Errorf("%s, %s: body =\n%s\nwant it to contain %q", name, how, a.Body, want)
+				}
+			}
+			for _, not := range append(c.not, unknownOrdersHead) {
+				if contains(a.Body, not) {
+					t.Errorf("%s, %s: body =\n%s\nwant it without %q", name, how, a.Body, not)
+				}
+			}
+		}
+	}
+}
+
+// TestTheReporterReadsAStateUnderItsVersionsRules: a strategy.engine.state
+// record stating what its schema version cannot is refused, as the engine
+// refuses it (ADR 0015).
+func TestTheReporterReadsAStateUnderItsVersionsRules(t *testing.T) {
+	s := newStream(t)
+	s.add(event.EngineStateEventType, event.EngineStateScopedVersion, "state:0", day(0), event.EngineStatePayload{State: event.EngineStateDegraded,
+		Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x", ScopeInstrumentIDs: []string{"SPY"}, OrdersUnknown: true})
+	if _, err := report.Alerts(s.out, "boost"); err == nil || !strings.Contains(err.Error(), "orders_unknown") {
+		t.Errorf("a version 2 record stating its orders unknown: %v", err)
 	}
 }
