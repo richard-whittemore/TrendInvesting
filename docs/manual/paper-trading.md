@@ -531,7 +531,8 @@ and matched.
 
 - the after-fill, pre-order and scheduled reconciliations (ADR 0019): only
   the start, reconnect and daily-delivery ones are sent;
-- the Roth IRA's inputs: it has no configuration and nothing runs for it.
+- the Roth IRA's inputs: it is on hold, its configuration is only a template
+  with placeholders, and nothing runs for it.
   Boost's and the Traditional IRA's streams are both delivered, each to
   its own adapter.
 

@@ -802,7 +802,8 @@ the owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
 
 ## Not built yet
 
-- The Roth IRA: it has no configuration and nothing runs for it. The
+- The Roth IRA: it is on hold, its configuration is only a template with
+  placeholders, and nothing runs for it. The
   Traditional IRA's engine has run in paper since 2026-11-30, fed by its
   own stream and adapter ([momentum](momentum.md), "Where this stands").
   A rebalance clearance acts on an IRA run today, including a rebalance a

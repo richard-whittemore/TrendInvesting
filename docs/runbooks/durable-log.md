@@ -33,7 +33,12 @@ procedure. An upgrade is always a new run.
 2. **Wait for the end of a session.** Do not upgrade with a session in
    progress or an order working that the old engine placed and has not seen
    settle.
-3. **Stop the old engine** with SIGINT or SIGTERM, so it writes its journal.
+3. **Stop the adapter, then the old engine**, as two commands:
+   `sudo systemctl stop ti-adapter-boost` (an IRA's is
+   `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`,
+   which lets the engine write its journal. If the first fails, stop there and
+   read the adapter's journal. Stopping only the engine is not enough: an
+   order it has released waits in the adapter.
 4. **Keep the old durable log and journal.** They are recorded evidence and
    are never edited or deleted (ADR 0018).
 5. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs. It refuses a release
@@ -136,7 +141,9 @@ The engine reads its settings from
 ### Start a fresh run after an earlier one
 
 1. Wait for the end of a session; reconcile under ADR 0019's recovery
-   procedure (`reconciliation.md`, *Recover*).
+   procedure (`reconciliation.md`, *Recover*). If they still run, stop the
+   adapter, then the engine, as in "Upgrading the build", step 3. Start the
+   adapter again only after the fresh run's engine is running.
 2. Find the latest log and its final record hash: the `record_hash` of the
    last commit line, `grep '"commit"' <latest>.log | tail -n 1`.
 3. Write the approval, for example `approval-<new TI_RUN>.json` in the
