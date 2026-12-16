@@ -623,6 +623,29 @@ class ReadOnceTests(ReadOnceHarness):
         Path(str(self.ledger) + flex.RESOLUTIONS_SUFFIX).write_text('{"900000230": "maybe"}\n')
         self.assert_set_aside(fixture("statement.xml"), "resolutions")
 
+    def test_a_resolutions_file_not_utf8_is_refused_by_name_and_nothing_is_written(self):
+        statement = self.set_aside_as_ambiguous()
+        resolutions = Path(str(self.ledger) + flex.RESOLUTIONS_SUFFIX)
+        flex.record_resolutions(str(self.ledger), {"900000230": flex.IN_FIRST_BOOK})
+        good = resolutions.read_bytes()
+        refusal = "the resolutions file {} is not UTF-8 text".format(resolutions)
+        for name, raw in (("no text at all", b"\xff\xfe\n"), ("a byte in an ID", good.replace(b"900000230", b"9000\xff0230")),
+                          ("half a character", good + b"\xc3")):
+            with self.subTest(name):
+                resolutions.write_bytes(raw)
+                with self.assertRaises(flex.StatementRefused) as refused:
+                    flex.read_resolutions(str(resolutions))
+                self.assertIn(refusal, str(refused.exception))
+                self.assertFalse(self.read(FakeFlex(statements=(statement,))))
+                self.assertEqual(self.status()["state"], "set-aside")
+                self.assertIn(refusal, self.status()["reason"])
+                self.assertFalse(self.ledger.exists())
+                self.assertFalse(Path(str(self.ledger) + flex.COVERAGE_SUFFIX).exists())
+                self.assertEqual(resolutions.read_bytes(), raw, "the file is left as it was")
+        resolutions.write_bytes(good)
+        self.assertTrue(self.read(FakeFlex(statements=(statement,))), "put back, the decision is honoured")
+        self.assertEqual(self.status()["resolved"], 1)
+
     def test_two_transfers_before_the_first_snapshot_each_take_it_less_those_up_to_it(self):
         # Approved 08:00 New York; +2500 at 10:00 and -300 at 14:00; the first close snapshot, 9030, holds both.
         self.chain("2027-01-14T13:00:00Z", (("s1", "2027-01-14T21:00:00Z", 9030.0),))
@@ -2087,6 +2110,18 @@ class CommandTests(unittest.TestCase):
         self.assertEqual((code, service.calls), (0, []), err.getvalue())
         self.assertEqual(flex.read_resolutions(str(self.ledger) + flex.RESOLUTIONS_SUFFIX),
                          {"900000230": "after-approval", "900000231": "in-first-book"})
+
+    def test_resolve_refuses_a_resolutions_file_not_utf8_in_one_line_and_leaves_it(self):
+        Path(str(self.ledger) + flex.STATUS_SUFFIX).write_text(json.dumps(
+            {"state": "ambiguous-transfer", "ambiguous": ["900000230"]}))
+        resolutions = Path(str(self.ledger) + flex.RESOLUTIONS_SUFFIX)
+        resolutions.write_bytes(b'{"9000\xff0231": "in-first-book"}\n')
+        err = io.StringIO()
+        self.assertEqual(main(["flex", "--ledger", str(self.ledger), "--resolve", "900000230=after-approval"],
+                              err=err), 1)
+        (line,) = err.getvalue().splitlines()
+        self.assertTrue(line.startswith("refused: the resolutions file {} is not UTF-8 text".format(resolutions)), line)
+        self.assertEqual(resolutions.read_bytes(), b'{"9000\xff0231": "in-first-book"}\n')
 
     def test_resolve_refuses_a_decision_it_does_not_know(self):
         for bad in ("900000230", "900000230=maybe", "=after-approval"):
