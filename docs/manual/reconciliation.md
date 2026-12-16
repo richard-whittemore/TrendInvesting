@@ -299,8 +299,14 @@ sometimes a day later, and the strategy invests it at the next decision after
 the reader has recorded it (until then buys are sized without it). A deposit
 of more than 1% of the account's value (a typical IRA contribution is), if
 the reader has not recorded it before the session's morning reading, makes
-that reading stamped at its read time, so the engine skips that session's
-decision and you get that page too; that is expected, and it is still nothing to do. A
+that reading stamped at its read time, so the engine withholds any decision
+due. The joint account has one due every session, so it pages `decision
+withheld`. The Traditional IRA has one due only at a month's last session: that
+day the page is `rebalance withheld`; on any other day nothing is withheld, and
+the page says the reading after the close could not stand for the close
+([market data](market-data.md), "When a failed reading pages you"). Either is
+expected, and it is still nothing to do, except that a withheld rebalance is
+skipped for the month ([the runbook](../runbooks/missed-rebalance.md)). A
 withdrawal is the same, except that buys wait until the reader has recorded it
 (sells and exits go on); the next decision then sizes from what is left. (Keep
 a withdrawal within the account's cash: IBKR refuses one larger, and the
@@ -621,6 +627,11 @@ escapes half a character (a JSON surrogate such as `\ud800` without its other
 half), naming the line: the engine would read it as another character, and so
 as another transaction ID than the Flex reader does. Accented and other valid
 text is read as written.
+
+The file of your recorded decisions on ambiguous transfers
+(`cash-movements.jsonl.resolutions.json`) is refused the same way when it is
+not UTF-8 text: the reading is set aside, or `--resolve` says "refused", naming
+the file, and nothing is written. Only the Flex reader reads that file.
 
 **A transaction ID holding `:restated:` (built 2026-12-16).** The reader adds
 that mark to a record's ID when IBKR restates a cost or a dividend (below), so
@@ -1324,7 +1335,7 @@ reading has checked everything, so a stopped reading leaves it as it was.
 | `ti-flex@<instance>` failed; its status file says `"state": "coverage-gap"`: **the Flex statement ends on D1, but a current one ends on D2 or the session before** (the period was left as a custom range, or is not Last 30 Calendar Days) | Nothing written, the coverage file not moved on: transfers after D1 are in no statement, and every later reading would return the same window. D2 is the last NYSE session before the reading's New York day; a statement ending on D2, the session before it, or yesterday's date is read, so a weekend or a market holiday never trips it | In Client Portal, check the Flex query's period and set it back to *Last 30 Calendar Days*, run `sudo systemctl start ti-flex@<instance>` and check it read. If the period already is Last 30 Calendar Days (IBKR ended it earlier than expected after several closed days), the next reading clears it; tell the developer if it repeats |
 | `ti-flex@<instance>` failed; its status file says `"state": "ambiguous-transfer"`: **the first run was approved at T, after that session's close, and IBKR dates transfer N of AMOUNT by that day alone** | IBKR gives no time for the transfer, and you approved after the day's close, so the reader cannot tell whether the book you stated holds it. Nothing written, the account number never shown; every reading stops the same way until you decide. Trading is unaffected | Check in IBKR's activity when the transfer reached the account against when you read the book. Then record it, once: `sudo -u ti-trader env -C /opt/trend-investing/adapter /opt/trend-investing/adapter-venv/bin/python3 -m adapter.ibkr flex --ledger /var/lib/trend-investing/flex/<instance>/cash-movements.jsonl --resolve N=in-first-book` if the book you read already held it, or `--resolve N=after-approval` if it came after; then `sudo systemctl start ti-flex@<instance>` and check it read. The decision is kept in `cash-movements.jsonl.resolutions.json` and never changed (a second, different `--resolve` for the same transfer is refused). `--resolve` also refuses a transfer already in the ledger ("already journalled as ...") and any transfer the last reading did not name as ambiguous, saying what the reader is waiting on; and if a reading is running it waits up to 10 seconds, then says "a reading is running, try again in a few minutes" (try again once it has finished). Avoid it: move no money on the day you approve a first run |
 | `ti-flex@<instance>` failed; its status file says **the snapshot as of ... is in a year the NYSE calendar does not hold** (or the first run's approval is), or **the reading's day, D, is in a year the NYSE calendar does not hold** (D as `yyyymmdd`) | Refused rather than guess whether the snapshot is a session's close, or whether the statement is current. Nothing written. The snapshot case: from the first close snapshot past the calendar's last year (2030), every reading that has a new transfer is refused this way. The reading's-day case: the reader looks up the last session before its own day, so from 2 January 2031 every reading is refused this way, whether or not it has a new transfer. Until the calendar is extended; the market-data job stops at the same year | Tell the developer to extend `adapter/marketdata/nyse_calendar.py` (checked against NYSE's published holidays and early closes) and install the new build; the next reading then writes the transfers, none lost while they are within the query's window (or a custom-period reading reaches back) |
-| `ti-flex@<instance>` failed; its status file says **the resolutions file ... is not as this reader writes it** | Refused: your recorded decisions on ambiguous transfers are not known | Put the file back from a backup or the server's snapshot; never edit it by hand. Without one, record each decision again with `--resolve` (above) |
+| `ti-flex@<instance>` failed; its status file says **the resolutions file ... is not as this reader writes it** or **is not UTF-8 text** | Refused: your recorded decisions on ambiguous transfers are not known | Put the file back from a backup or the server's snapshot; never edit it by hand. Without one, record each decision again with `--resolve` (above) |
 | `ti-flex@<instance>` failed; its status file says the Flex statement **does not state its period** | Refused: without its first and last day the reader cannot check that no day was skipped | Keep the query's date format at the default (`yyyyMMdd`); tell the developer if it is |
 | `ti-flex@<instance>` failed; its status file says **the coverage file ... is not as this reader writes it** | Refused: the days the last reading covered are not known, so no day can be checked | Put the file back from a backup or the server's snapshot; never edit it by hand. Without one, tell the developer |
 | A ledger record has a `note` that a later (or earlier) transfer in the same interval was written first; the status file's `out_of_order` is above 0 | Information only: the transfer reached IBKR's report a day late. It is written, with the right figure; the record written before it keeps an `equity_before` that leaves this transfer out, and is not rewritten | Nothing; keep it in mind when reading that record's `equity_before` |

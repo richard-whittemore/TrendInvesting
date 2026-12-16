@@ -1459,6 +1459,9 @@ def read_resolutions(path):
         return {}
     except OSError as err:
         raise StatementRefused("the resolutions file {} cannot be read: {}".format(path, err.strerror or err)) from None
+    except UnicodeDecodeError:
+        raise StatementRefused("the resolutions file {} is not UTF-8 text, so the owner's decisions on ambiguous "
+                               "transfers are not known; put it back from a backup".format(path)) from None
     try:
         resolutions = json.loads(text)
     except ValueError:
