@@ -257,33 +257,61 @@ retirement of that order. For the sale back to 98% that would allow a second
 sale in the same incident, although the refused report may mean the first one
 reached IBKR (ADR 0019 allows one attempt).
 
-**The adapter stops first, so no retirement can follow without you.**
+**The adapter stops first, and its pending file is what holds it there.** While
+that file is in place, no retirement of the order reaches the engine:
 
 - The adapter stops at the refusal (`adapter stopped: EngineRejected: the
-  engine refused the input: ...`) and keeps the report as the input awaiting
-  its reply. Nothing behind it is sent, a retirement included.
-- Started again on the same run, it stops again, however often you start it
-  and on a later day too: either it asks for the same report and gets the
-  same refusal, or, for a report at an unknown version, it cannot read the
-  engine's log ("cannot be read at line ..."). A lost link changes nothing:
-  it reconnects, sends the report, and stops.
+  engine refused the input: ...`) and keeps the report in its pending file as
+  the input awaiting its reply. Nothing behind it is sent, a retirement
+  included.
+- Started again on the same run, it stops again, on a later day too, and
+  also after the engine crashed and resumed. Either it asks for the same
+  report and gets the same refusal, or, for a report at an unknown version, it
+  cannot read the engine's log ("cannot be read at line ..."). After a lost
+  link it reconnects, sends the report, and stops.
 - It retires by itself only an order it has not yet marked as about to be
   sent, while it acts on the reply that released it. An order it has sent is
   never one of those.
 - `relay.py retire` and `relay.py resolve --never-sent` refuse the order:
   "the adapter has recorded no refused order for the input awaiting its
-  reply". `relay.py settle-ended-run` counts it as sent, so its sale stays
-  attempted in a fresh run.
+  reply". `relay.py settle-ended-run` counts it as sent, so it writes no
+  never-sent settlement for it.
+
+*Limit.* The engine has no guard of its own here: it would still accept the
+retirement. If the pending file is lost or deleted (by hand, or by restoring
+the server from an older copy), that protection is gone. Never delete or edit
+it to get past the report.
 
 **What tells you.** The failed adapter unit pages you, and the reporter
 raises its urgent "venue report … not read". Neither the adapter's stop nor
-those `relay.py` refusals warn you that the order may be at IBKR, and for a report
-at an unknown version the adapter's stop does not name the order. So **treat
-the order as sent**: look in IBKR for its `orderRef`, in the open orders and
-in the trades, before you do anything else. Then stop the engine, reconcile,
-and start a fresh run ([operator](operator.md), "A report on a cleared
-order", has the same steps). Never delete or edit the adapter's pending file
-to get past the report: that file is what holds the adapter there.
+those `relay.py` refusals warn you that the order may be at IBKR, and for a
+report at an unknown version the adapter's stop does not name the order. So
+**treat the order as sent**: look in IBKR for its `orderRef`, in the open
+orders and in the trades, before you do anything else.
+
+**What to do next depends on the report.**
+
+- **A report at a version the program reads** (for example a fill for too
+  many shares; the stop names the order): stop the engine, cancel at IBKR
+  anything still working, and reconcile. Start a fresh run with the book you
+  read in IBKR, settle the held report with `relay.py resolve --run-ended`,
+  and start the adapter ([operator](operator.md), "A report on a cleared
+  order", has the steps).
+- **A report at an unknown version** ("schema version ... is not the version
+  ... this build reads"): **no working restart exists today.** The adapter
+  cannot read the ended run's log, so a fresh run's adapter stops at every
+  start ("cannot be read at line ..."), and `resolve --run-ended` refuses for
+  the same reason. Leave the adapter stopped, stop the engine, and manage the
+  position at IBKR by hand until the program is fixed. Don't edit the log or
+  the pending file.
+
+**Before you approve a fresh run**, know that a sale back to 98% made for the
+margin alarm while the account was Normal belongs to no incident. The
+approval then says only that the run "ended normal": it does not mention the
+sale, and the fresh run does not know of it. If the alarm turns urgent again
+there, the fresh run can sell again, sized from a new IBKR reading. So make
+sure the first sale is filled or cancelled at IBKR, and that the book you
+state includes it.
 
 ## Why
 
@@ -456,9 +484,11 @@ incident reach a person; an order IBKR never acknowledged is one.
 - `adapter/ibkr`, `RefusedVenueRecordTests`, with the real engine: after it
   refuses the first report on a sale back to 98% (a fill past its shares, or a
   fill or status report at an unknown version), the adapter stops, and stops
-  again at a restart the same day and the next; a lost link, a retirement
-  already queued behind the report, and the owner's commands send no
-  retirement either.
+  again at a restart the same day and the next, and after the engine crashed
+  and resumed; a lost link, a retirement already queued behind the report, and
+  the owner's commands send no retirement either. A fresh run starts the
+  adapter again after the fill past its shares, and not after either report
+  at an unknown version.
 - `cmd/engine`, `TestABoostEngineRecordsTheAcknowledgementOfAnOrderItReleased`
   and `TestTheLogRecordsAnOrderCommittedThenReleasedThenAcknowledged`: a real
   paper engine, fed over its socket, records the order and its states.

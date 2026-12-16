@@ -6,13 +6,21 @@ the order never left the adapter, so it frees the attempt (ADR 0026, point
 IBKR. So no retirement of that sale may follow the refusal unless a person
 steps in (docs/manual/order-lifecycle.md, "After a refused report").
 
+That protection is the adapter's one pending file: the engine itself would
+still accept the retirement.
+
 The real engine (cmd/engine, built by the harness), its real refusal over
 its socket and the adapter's real start command, on one clock against the
 fake IB Gateway (docs/manual/scenario-tests.md). Synthetic figures only.
 """
 import contextlib
+import functools
 import io
+import json
+import os
+import subprocess
 import sys
+import time
 import unittest
 from datetime import date
 from decimal import Decimal
@@ -27,6 +35,7 @@ if str(tests_dir) not in sys.path:
 from scenario_harness import FILL, LIFECYCLE, RELEASED, RETIRED, SPY_CON_ID  # noqa: E402
 import scenario_harness  # noqa: E402
 from test_scenarios import ScenarioTest  # noqa: E402
+import engine_client  # noqa: E402
 import relay  # noqa: E402
 import reports  # noqa: E402
 
@@ -40,6 +49,63 @@ class LeveragedScenario(scenario_harness.Scenario):
     """The Boost paper account holding about 130% of its net liquidation, so an urgent margin alarm sells back to 98%."""
 
     START_CASH, START_HELD = Decimal("-450000.00"), 3000
+
+    def engine_ends(self, crashed=False):
+        """The one engine process this scenario started stops cleanly, or crashes."""
+        process = self.engine_process
+        (process.kill if crashed else process.terminate)()
+        process.wait(timeout=scenario_harness.ENGINE_TIMEOUT)
+
+    def start_again(self, run, *options):
+        """The engine started on a new durable log named run, with options (-resume or -approval and its file)."""
+        self.run, self.engine_log = run, self.engines / (run + ".log")
+        out = self.work / (run + ".out")
+        with open(out, "w") as sink:
+            self.engine_process = subprocess.Popen(
+                [scenario_harness.engine_binary(), "-mode", "paper", "-config", str(self.config), "-as-of",
+                 scenario_harness.stamp(self.as_of), "-socket", self.socket, "-log", str(self.engine_log), "-out",
+                 str(self.work / (run + ".journal")), *options], stdout=sink, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + scenario_harness.ENGINE_TIMEOUT
+        while "listening on" not in out.read_text():
+            if self.engine_process.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError("the engine did not start: " + out.read_text())
+            time.sleep(0.02)
+
+    def start_engine(self, first_decided):
+        self.as_of = self.clock.now()
+        super().start_engine(first_decided)
+
+    def start_fresh_run(self, run):
+        """The owner's approval of a fresh run after the ended one, with the book read at IBKR, then that run's engine."""
+        approval = self.work / (run + "-approval.json")
+        self.as_of = self.clock.now()
+        approved = subprocess.run(
+            ["go", "run", "./cmd/operator", "approve", "-log", str(self.engine_log), "-account",
+             scenario_harness.ACCOUNT, "-by", "owner", "-out", str(approval), "-at",
+             scenario_harness.stamp(self.clock.now())], cwd=str(scenario_harness.repo), capture_output=True, text=True,
+            env=dict(os.environ, GOTOOLCHAIN="local"))
+        if approved.returncode:
+            raise AssertionError("the approval was refused: " + approved.stderr)
+        # The tool refuses a starting book read later than the real now, and the scenario's days are: the book is added.
+        stated = dict(json.loads(approval.read_text()), starting_book=self.approval_state()["starting_book"])
+        approval.write_text(json.dumps(stated))
+        self.approval_said = approved.stdout
+        (self.streams / self.INSTANCE / run).mkdir(parents=True)
+        self.start_again(run, "-approval", str(approval))
+        return json.loads(approval.read_text())
+
+
+def each_record(test):
+    """Run test once for each kind of refused record, given IBKR's report and the versions it is recorded at."""
+    @functools.wraps(test)
+    def run(self):
+        for name, report, versions in (
+                ("a fill past its shares", self.fill_past_its_shares, {}),
+                ("a fill at an unknown version", self.fill, {"FILL_VERSION": UNKNOWN_VERSION}),
+                ("a status report at an unknown version", self.cancel, {"LIFECYCLE_VERSION": UNKNOWN_VERSION})):
+            with self.subTest(name):
+                test(self, report, versions)
+    return run
 
 
 class RefusedVenueRecordTests(ScenarioTest):
@@ -120,18 +186,67 @@ class RefusedVenueRecordTests(ScenarioTest):
         self.assertEqual(len(s.gateway.placed), 1, "the sale is sent once")
         self.assertEqual(relay.PendingInput(str(s.pending)).load()["id"], refused_id)
 
-    def test_no_restart_retires_the_sale_after_a_refused_fill_or_status_report(self):
+    @each_record
+    def test_no_restart_retires_the_sale_after_a_refused_fill_or_status_report(self, report, versions):
         """The same run, a restart the same day and one after the sale's session each stop at the same refused record."""
-        for name, report, versions in (
-                ("a fill past its shares", self.fill_past_its_shares, {}),
-                ("a fill at an unknown version", self.fill, {"FILL_VERSION": UNKNOWN_VERSION}),
-                ("a status report at an unknown version", self.cancel, {"LIFECYCLE_VERSION": UNKNOWN_VERSION})):
-            with self.subTest(name):
-                _, refused_id = self.refused(report, **versions)
-                for day, hour in ((MONDAY, 11), (TUESDAY, 6)):
-                    self.s.at(day, hour)
-                    self.assert_stopped(self.s.adapter(self.retirement_sent), refused_id)
-                    self.assertEqual(self.queued_retirements(), [])
+        _, refused_id = self.refused(report, **versions)
+        for day, hour in ((MONDAY, 11), (TUESDAY, 6)):
+            self.s.at(day, hour)
+            self.assert_stopped(self.s.adapter(self.retirement_sent), refused_id)
+            self.assertEqual(self.queued_retirements(), [])
+
+    @each_record
+    def test_an_engine_resumed_after_a_crash_repeats_the_refusal(self, report, versions):
+        """The engine crashes and resumes the same run in a new log: the refusal stands, and the adapter stops again."""
+        _, refused_id = self.refused(report, **versions)
+        s = self.s
+        crashed = s.engine_log
+        s.engine_ends(crashed=True)
+        s.start_again("run-resumed", "-resume", str(crashed))
+        self.assert_stopped(s.adapter(self.retirement_sent), refused_id)
+        if not versions:
+            self.assertIn("the engine refused the input: decider_failed: targetweight: ", s.log_tail(1))
+        with self.assertRaises(engine_client.EngineRejected) as raised:
+            client = engine_client.EngineClient(s.socket, 5)
+            self.addCleanup(client.close)
+            client.decide(relay.PendingInput(str(s.pending)).load())
+        self.assertEqual(raised.exception.code, "decider_failed")
+
+    @each_record
+    def test_a_fresh_run_starts_the_adapter_again_only_after_a_fill_past_its_shares(self, report, versions):
+        """The owner's steps: the engine stopped, a fresh run approved, the held record settled, the adapter started.
+
+        They work for a record the adapter can read in the ended run's log. One at an unknown version stops the
+        fresh run's adapter and the settlement of the held record alike: the ended run's log is read strictly, so no
+        order's end is guessed (fail closed, AGENTS.md).
+        """
+        _, refused_id = self.refused(report, **versions)
+        s = self.s
+        s.engine_ends()
+        s.at(MONDAY, 12)
+        s.start_fresh_run("run-fresh")
+        readable = not versions
+        self.assertEqual(s.adapter(self.retirement_sent), 1, s.log_tail())
+        self.assertIn("EarlierRunInput" if readable else "run-scenario.log cannot be read at line", s.log_tail(1))
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            status = relay.main(["resolve", str(s.pending), refused_id, "--run-ended", "--journal", str(s.engine_log),
+                                 "--reason", "synthetic"], today=MONDAY)
+        if readable:
+            self.assertEqual(status, 0, err.getvalue())
+            self.assertIsNone(relay.PendingInput(str(s.pending)).load())
+        else:
+            self.assertNotEqual(status, 0)
+            self.assertIn("run-scenario.log cannot be read at line", err.getvalue())
+            self.assertEqual(relay.PendingInput(str(s.pending)).load()["id"], refused_id)
+        steps = [0]
+
+        def until():
+            steps[0] += 1
+            return steps[0] > 30
+        self.assertEqual(s.adapter(until), 0 if readable else 1, s.log_tail())
+        self.assertEqual(s.of(RETIRED), [])
+        self.assertEqual(len(s.gateway.placed), 1, "the fresh run sends no order of the ended run")
 
     def retirement_sent(self):
         return bool(self.s.of(RETIRED))
@@ -152,13 +267,14 @@ class RefusedVenueRecordTests(ScenarioTest):
         self.assertEqual(len(self.s.gateway.called("connect")), connects[0] + 1, "reconnected once")
         self.assertEqual(self.queued_retirements(), [])
 
-    def test_a_retirement_already_queued_behind_the_refused_record_is_never_sent(self):
+    @each_record
+    def test_a_retirement_already_queued_behind_the_refused_record_is_never_sent(self, report, versions):
         """The worst saved state: the outbox holds the sale's retirement, as the relay queues one, behind the record.
 
         The relay queues none for an order it sent, so one is written here by hand; the adapter never gets past the
         refused record to send it.
         """
-        sale, refused_id = self.refused(self.fill_past_its_shares)
+        sale, refused_id = self.refused(report, **versions)
         relay.retire_order(relay.PendingInput(str(self.s.pending)), sale, relay.RETIRED_SESSION_OVER,
                            "its session is over", relay.RETIRED_BY_ADAPTER, self.s.clock.now(), MONDAY, refused_id)
         for day, hour in ((MONDAY, 11), (TUESDAY, 6)):
@@ -166,9 +282,10 @@ class RefusedVenueRecordTests(ScenarioTest):
             self.assert_stopped(self.s.adapter(self.retirement_sent), refused_id)
             self.assertEqual(self.queued_retirements(), [relay.RETIRED_ID + sale["client_order_id"]])
 
-    def test_no_owner_command_retires_the_sale_after_the_refusal(self):
+    @each_record
+    def test_no_owner_command_retires_the_sale_after_the_refusal(self, report, versions):
         """relay.py retire and resolve --never-sent refuse the sale and change nothing; nor does settling the ended run."""
-        sale, refused_id = self.refused(self.fill_past_its_shares)
+        sale, refused_id = self.refused(report, **versions)
         s, cid = self.s, sale["client_order_id"]
         folder = Path(s.pending).parent
         before = {p.name: p.read_bytes() for p in folder.iterdir()}
@@ -181,8 +298,7 @@ class RefusedVenueRecordTests(ScenarioTest):
                 self.assertIn("recorded no refused order for the input awaiting its reply ({})".format(refused_id),
                               err.getvalue())
                 self.assertEqual({p.name: p.read_bytes() for p in folder.iterdir()}, before)
-        s.engine_process.terminate()
-        s.engine_process.wait(timeout=scenario_harness.ENGINE_TIMEOUT)
+        s.engine_ends()
         settled = relay.settle_ended_run(relay.PendingInput(str(s.pending)), str(s.engine_log), "owner", "synthetic",
                                          now=s.clock.now)
         self.assertEqual((settled.settled, settled.kept, settled.sent), ((), (), (cid,)))
