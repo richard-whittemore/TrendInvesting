@@ -112,10 +112,12 @@ func (s sales) release(account string, e event.Envelope, p event.OrderReleasedPa
 
 // fill returns the alert for one execution of a released sale (execution.fill
 // versions 5 and 6), once per fill ID: a redelivered fill is the same execution.
-// Units must match the release (ADR 0026 D7-F); owner text shows shares.
+// Owner text shows shares (ADR 0026 D7-F). The caller must pass only a fill the
+// engine reads (boostRejections.readsFill): one it refused would tell a sale
+// as filled that is not, and silence the failed page (lifecycle).
 func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPayload) (Alert, bool) {
 	sl, ok := s[p.ClientOrderID]
-	if !ok || sl.released == nil || p.AccountID != account || p.QuantityScale != sl.released.QuantityScale || sl.fills[p.FillID] {
+	if !ok || sl.released == nil || sl.fills[p.FillID] {
 		return Alert{}, false
 	}
 	sl.fills[p.FillID] = true

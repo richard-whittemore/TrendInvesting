@@ -304,6 +304,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
 	pending := sales{}
+	// engine reads each fill as the engine does, so one it refused counts
+	// nothing toward a sale.
+	engine := newBoostRejections(account, strategy)
 	// paged holds the by-hand, withheld-pick and held-back pages already
 	// raised: a sale withheld again for values that are not positive is the
 	// same incident, as is a decision's record repeated in the journal.
@@ -338,6 +341,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	for _, e := range envelopes {
 		out = readings.settle(out, &e)
 		incident.retirements.Observe(e)
+		engineReads := engine.readsFill(e)
 		switch e.Type {
 		case event.AccountSnapshotEventType:
 			p, _, err := readSnapshot(e, strategy)
@@ -501,10 +505,11 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			}
 		case event.FillEventType:
 			// A venue's report is an input the log keeps even when the
-			// engine refused it, so one that does not read raises no sale
-			// alert; the order's other alerts are unaffected.
+			// engine refused it, so one the engine did not read raises no
+			// sale alert; UnreadReportAlerts pages it (ADR 0019,
+			// "Alerting").
 			var p event.TargetWeightFillPayload
-			if read(e, targetWeightFillVersions, &p) != nil {
+			if !engineReads || read(e, targetWeightFillVersions, &p) != nil {
 				continue
 			}
 			if a, ok := pending.fill(account, e, p); ok {
