@@ -185,7 +185,7 @@ deploy-test:
 
 # Mutation testing of the order path (docs/manual/mutation-testing.md):
 # gremlins over the engine's order packages and mutmut over the adapter's
-# sending, relay and order-mapping files, both pinned
+# sending, limit-check, relay and order-mapping files, both pinned
 # (docs/dependency-policy.md, "Mutation testers"). Slow, so it is not part
 # of check: the weekly workflow (.github/workflows/mutation.yml) runs it.
 # Writes .mutation/report.md. MUTATION_PYTHON names a Python 3.12 for
