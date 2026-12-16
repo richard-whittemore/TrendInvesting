@@ -16,7 +16,8 @@ const KindCloseReadingFailed Kind = "close-reading-failed"
 // failed one withholds the decision due, whose page states the reason; such
 // an account decides only at a month's last session (ADR 0026, point 1), so
 // on any other day this is the only page. A run of failures pages once, at
-// its first, and ends at the first reading that stands for the close
+// its first, and ends at the first reading that stands for the close; only a
+// run still open is sent to a channel, so its page is Ended from then on
 // (docs/manual/market-data.md, "When a failed reading pages you"). The joint
 // account decides at every session and is not followed.
 //
@@ -25,8 +26,9 @@ const KindCloseReadingFailed Kind = "close-reading-failed"
 //
 // The page waits for the batch's last close, which the batch's marks
 // precede, and for what that close decided: only then is it known whether a
-// withheld rebalance is the page. A batch that never got that far pages at
-// the next reading.
+// withheld rebalance is the page. A batch that never got that far pages only
+// if the next reading fails too, naming the first failure; if the next
+// stands for the close, the run opens and ends at once and is no page.
 //
 // A reading no later than the last can page but never end a run: the engine
 // refuses such a snapshot (risklimit.Gate.ObserveBroker), though the log
@@ -91,7 +93,7 @@ func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSna
 		c.failed = &failedReading{envelope: e, readAt: p.ReadAt, reason: p.NotAsOfClose}
 	case p.AsOfClose && follows && c.open:
 		if c.page >= 0 {
-			out[c.page].History, out[c.page].Standing = true, false
+			out[c.page].History, out[c.page].Ended, out[c.page].Standing = true, true, false
 			ended := fmt.Sprintf(" This has ended: broker snapshot %s stands for its close.", e.ID)
 			out[c.page].Body += ended
 			out[c.page].PublicBody += ended
