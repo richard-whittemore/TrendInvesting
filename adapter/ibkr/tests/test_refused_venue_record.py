@@ -327,7 +327,9 @@ class RefusedVenueRecordTests(RefusedRecords):
         """The owner's steps: the engine stopped, a fresh run approved with the book after the sale, the held
         record settled, the adapter started.
 
-        The approval says the run ended normal and nothing of the sale, which belongs to no incident.
+        `operator approve` says the run ended normal, and tells the owner to check IBKR first, naming the sale and
+        the refused record. The approval itself still states nothing of the sale, which belongs to no incident
+        (docs/manual/operator.md, "A refused report on a sale").
 
         They work for a record the adapter can read in the ended run's log. One at an unknown version stops the
         fresh run's adapter and the settlement of the held record alike: the ended run's log is read strictly, so no
@@ -346,8 +348,10 @@ class RefusedVenueRecordTests(RefusedRecords):
         self.assertEqual([(p["instrument_id"], p["quantity"]) for p in approval["starting_book"]["positions"]],
                          [("SPY", s.held)])
         self.assertIn("; it ended normal\n", s.approval_said)
-        for stated in (s.approval_said, json.dumps(approval)):
-            self.assertNotIn(sale["client_order_id"], stated, "the approval does not mention the sale")
+        self.assertIn("CHECK IBKR FIRST: ", s.approval_said)
+        self.assertIn("  sale {} (".format(sale["client_order_id"]), s.approval_said)
+        self.assertIn(" {}, refused: ".format(refused_id), s.approval_said)
+        self.assertNotIn(sale["client_order_id"], json.dumps(approval), "the approval states nothing of the sale")
         readable = not versions
         self.assertEqual(s.adapter(self.retirement_sent), 1, s.log_tail())
         self.assertIn("EarlierRunInput" if readable else "run-scenario.log cannot be read at line", s.log_tail(1))

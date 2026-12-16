@@ -8,7 +8,7 @@ start command are built and tested against a stand-in for IB Gateway (a
 "fake gateway" that answers like IBKR, with invented accounts and prices),
 and the whole paper day is rehearsed with the real engine deciding Boost
 ("The rehearsal", below). Orders have been sent to IBKR's real paper
-servers and filled: Boost's first paper order on 2026-11-30 (the hand-run test
+servers and filled: Boost's first paper order on 2026-11-24 (the hand-run test
 in `docs/runbooks/first-paper-order.md`) and the Traditional IRA's first
 month-end rebalance on 2026-12-01 (`docs/manual/README.md`, "What this program
 is"). The real IBKR client places an order only when the adapter's
@@ -849,7 +849,7 @@ and matched.
 Not covered by any automated test: sending to IBKR's real paper servers,
 the installed `ibapi`, and the pinned Gateway and API together. They are the
 hand-run test in `docs/runbooks/first-paper-order.md`, whose first order was
-Boost's on 2026-11-30. Whenever you run it, also confirm from IBKR's own view of the order (its order window in Client
+Boost's on 2026-11-24. Whenever you run it, also confirm from IBKR's own view of the order (its order window in Client
 Portal) that it is a plain DAY limit order: no display size (iceberg),
 minimum quantity, percent offset, discretion, sweep, block, "not held" or
 cash quantity. Those are the defaults the paper test confirms; `ibapi`'s

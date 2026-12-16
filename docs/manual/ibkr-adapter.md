@@ -798,8 +798,12 @@ file you write by hand, and only this way, with the adapter stopped.
    `sudo mv /var/lib/trend-investing/adapters/INSTANCE/pending.json.order-id /var/lib/trend-investing/adapters/INSTANCE/pending.json.order-id.bad`
 2. Find the highest number used, with both commands below. `CLIENT_ID` is the
    `client_id` in `/etc/trend-investing/adapters/INSTANCE.json`. Each command
-   prints one line, the earliest day it found and the highest number:
-   `first 2026-11-30T14:31:02Z highest 41`.
+   prints one line, the earliest day it found and the highest number, for
+   example `first 2026-12-01T14:31:02Z highest 41`.
+
+   Run both from `/`, so start with `cd /`. From ubuntu's home folder `find`
+   cannot read the current folder: it prints a permission error and the
+   summary comes out empty.
 
    The engine's logs hold IBKR's reports, in every run's log, set-aside ones
    included. One line can name several orders, and every one is counted:
@@ -832,11 +836,15 @@ file you write by hand, and only this way, with the adapter stopped.
      `highest`. One that left either empty does not count here, but step 3
      still uses any number it printed.
    - The earliest `first` among the commands that count is exactly the day of
-     the account's first paper order in this manual: 2026-11-30 for `boost`,
+     the account's first paper order in this manual: 2026-11-24 for `boost`,
      2026-12-01 for `trad-ira`. A later day means older records are missing.
      An earlier day means a send this manual does not record: paper trading
      had begun, with sending on, before those days (2026-11-20 for `boost`,
      2026-11-30 for `trad-ira`).
+
+   No date check can see a log missing from the middle of the history.
+   Running both commands, and adding 1000 in step 3, makes that less of a
+   risk but does not rule it out.
 3. Take the larger `highest`, or any larger `order_id` still readable in the
    bad file, and add 1000. A number too high is harmless; one too low can be
    used twice.
