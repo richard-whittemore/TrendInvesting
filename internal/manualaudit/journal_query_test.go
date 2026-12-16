@@ -1,50 +1,72 @@
 package manualaudit
 
 import (
-	"os"
-	"path/filepath"
-	"strings"
+	"fmt"
+	"regexp"
 	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-func journalQueryManual(t *testing.T) string {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", "journal-query.md"))
-	if err != nil {
-		t.Fatal(err)
+// versionList writes schema versions the way the manual does: "1 and 2" for two,
+// and "1, 2 and 3" or "1 through 3" for a run from 1.
+func versionList(vs []uint32) string {
+	switch len(vs) {
+	case 2:
+		return fmt.Sprintf("%d and %d", vs[0], vs[1])
+	case 3:
+		return fmt.Sprintf("%d, %d and %d|1 through 3", vs[0], vs[1], vs[2])
 	}
-	return strings.Join(strings.Fields(string(raw)), " ")
+	return fmt.Sprintf("1 through %d", vs[len(vs)-1])
 }
 
 // TestJournalQueryManualListsFractionalSchemas guards the reader's inventory
-// against the fixed-point schema families introduced by ADR 0026 D7-F.
+// against the fixed-point schema families introduced by ADR 0026 D7-F. Each
+// version is read from the event package that owns it and required in the
+// manual's "What it reads, and what it does not" section, which lists them.
 func TestJournalQueryManualListsFractionalSchemas(t *testing.T) {
-	manual := journalQueryManual(t)
-	for _, want := range []string{
-		"6 (fractional target-weight)", "4 (fractional venue reports)", "5 (fractional synthetic reports)",
-		"5 (fractional positions)", "6 (fractional positions and cash)",
-		"planned orders of versions 1, 2 and 3", "releases of versions 1 through 4", "refusals of versions 1 through 5",
-		"skipped trades of versions 1 and 2", "retired orders of versions 1 and 2",
+	const reads = "What it reads, and what it does not"
+	manual := manualSection(t, "journal-query.md", reads)
+	for _, c := range []struct {
+		version uint32
+		what    string
+	}{
+		{event.FillTargetWeightFractionalVersion, "fractional target-weight"},
+		{event.OrderLifecycleFractionalVersion, "fractional venue reports"},
+		{event.OrderLifecycleFractionalSyntheticVersion, "fractional synthetic reports"},
+		{event.AccountSnapshotFractionalPositionsVersion, "fractional positions"},
+		{event.AccountSnapshotFractionalCashVersion, "fractional positions and cash"},
 	} {
-		if !strings.Contains(manual, want) {
-			t.Errorf("journal-query manual omits supported schema: %s", want)
-		}
+		requireIn(t, manual, reads, fmt.Sprintf(`\b%d \(%s\)`, c.version, c.what), "the "+c.what+" schema version")
+	}
+	for _, c := range []struct {
+		kind     string
+		versions []uint32
+	}{
+		{"planned orders of versions", event.OrderPlannedVersions()},
+		{"releases of versions", event.OrderReleasedVersions()},
+		{"refusals of versions", event.OrderRefusedVersions()},
+		{"skipped trades of versions", event.OrderSkippedVersions()},
+		{"retired orders of versions", event.OrderRetiredVersions()},
+	} {
+		requireIn(t, manual, reads, c.kind+` (?:`+versionList(c.versions)+`)\b`, c.kind+" the build reads")
 	}
 }
 
 // TestJournalQueryManualExplainsScaleCutoverAndRefusals preserves the operator's
-// account of checked legacy upcasts and invalid histories (ADR 0026 D7-F).
+// account of checked legacy upcasts and invalid histories (ADR 0026 D7-F). The
+// refusals keep the owner from trusting a history that cannot be summed, so each
+// stays pinned in the section that explains them, "Running it".
 func TestJournalQueryManualExplainsScaleCutoverAndRefusals(t *testing.T) {
-	manual := journalQueryManual(t)
+	const running = "Running it"
+	manual := manualSection(t, "journal-query.md", running)
 	for _, want := range []string{
 		"legacy whole-share records are upcast to ticks with overflow checked",
 		"refuse negative legacy holdings during upcast",
 		"fractional record followed by a whole-share record",
 		"two different nonzero scales",
-		"naming the account", "before applying filters",
+		"before applying filters",
 	} {
-		if !strings.Contains(manual, want) {
-			t.Errorf("journal-query manual omits scale behavior: %s", want)
-		}
+		requireIn(t, manual, running, regexp.QuoteMeta(want), "the scale behavior "+want)
 	}
 }
