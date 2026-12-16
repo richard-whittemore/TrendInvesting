@@ -7,6 +7,7 @@ version bumped without the table fails here. A row with no check, or a label
 that repeats, also fails. The words around a version (the history in a label,
 a parenthetical) are not compared.
 """
+import json
 import re
 import unittest
 from pathlib import Path
@@ -51,6 +52,12 @@ def pin(name):
     if not m:
         raise AssertionError("{} not in deploy/versions.env".format(name))
     return m.group(1)
+
+
+def example_snapshot_version(name):
+    """account_snapshot_version in deploy/etc/adapters/<name>.json.example as text, or None when the key is absent."""
+    config = json.loads((repo / "deploy/etc/adapters/{}.json.example".format(name)).read_text())
+    return None if "account_snapshot_version" not in config else str(config["account_snapshot_version"])
 
 
 def parse_table(text):
@@ -113,10 +120,30 @@ class ManualVersionsTable(unittest.TestCase):
                          row(self.rows, "Margin reading"))
 
     def test_account_snapshot(self):
+        """Every version the cell states is derived from code: the Go constants, the example configurations, Boost's read list."""
         cell = row(self.rows, "Account snapshot")
-        boost = go_const("internal/event/target_weight_inputs.go", "AccountSnapshotPositionsVersion")
-        ira = go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotCashVersion")
-        self.assertTrue(cell.startswith("{} for Boost; {} for an IRA".format(boost, ira)), cell)
+        m = re.match(r"(\d+) for Boost\. .*?: (\d+) for the Traditional IRA .*?; (\d+) when IBKR gives no settled cash\), "
+                     r"(\d+) for the Roth IRA .*?Boost's engine also reads (\d+),", cell)
+        self.assertTrue(m, cell)
+        stated = dict(zip(("boost", "trad", "trad_no_settled", "roth", "boost_engine_also"), m.groups()))
+        positions = go_const("internal/event/target_weight_inputs.go", "AccountSnapshotPositionsVersion")
+        cash = go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotCashVersion")
+        expected = {
+            "boost": positions,
+            "trad": go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotFractionalCashVersion"),
+            "trad_no_settled": go_const("internal/event/target_weight_ira_inputs.go", "AccountSnapshotFractionalUnavailableSettledCashVersion"),
+            "roth": cash,
+            "boost_engine_also": cash,
+        }
+        self.assertEqual(expected, stated)
+        # The example configurations set what the cell says each account writes; Boost's sets none, so the adapter's default.
+        self.assertEqual(expected["trad"], example_snapshot_version("trad-ira"))
+        self.assertEqual(expected["roth"], example_snapshot_version("roth-ira"))
+        self.assertIsNone(example_snapshot_version("boost"))
+        self.assertEqual(positions, re.search(r"^ACCOUNT_SNAPSHOT = \(\"account.snapshot\", (\d+)\)", (repo / "adapter/marketdata/kinds.py").read_text(), re.M).group(1))
+        # Boost's engine reads the cash version as well as the positions version.
+        handler = (repo / "internal/targetweight/handler.go").read_text()
+        self.assertRegex(handler, r"var boostSnapshotVersions = \[\]uint32\{event\.AccountSnapshotPositionsVersion, event\.AccountSnapshotCashVersion\}")
 
     def test_configuration_schema(self):
         code = go_const("internal/event/target_weight_configuration.go", "TargetWeightConfigurationSchemaVersion")
