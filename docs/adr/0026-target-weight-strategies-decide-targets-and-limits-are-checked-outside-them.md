@@ -2354,9 +2354,7 @@ owner's decisions.
    the server's recorded readings, how often a normal IRA reading lacks a
    last price for at least one instrument. If that is more than rare, the
    number goes to the supervisor before that PR merges, because it would mean
-   many withheld sessions. The build is split: the rule itself comes first,
-   with nothing calling it, so the measurement belongs to the PR that
-   connects it.
+   many withheld sessions.
 2. **How old: the price's own time must be at or after that session's
    open**, the open of the session the reading is taken in. When that time
    is unknown, the reading does not stand.
