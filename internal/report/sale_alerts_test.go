@@ -373,12 +373,12 @@ func TestAVenueReportThatDoesNotReadRaisesNoSaleAlert(t *testing.T) {
 
 // TestAnUrgentAlarmWhoseSaleWaitsSaysSo: an urgent alarm whose sale back to
 // 98% was withheld as stale, as an intraday margin reading's normally is, is
-// not told as a sale on its way: the page says the automatic sale waits for
-// a fresh account reading and to sell by hand if it matters now, with the
+// not told as a sale on its way: the page says the automatic sale was withheld
+// to wait for a fresh account reading, and gives any sale by hand with the
 // hand-sale steps, since the attempt is unspent (ADR 0026, point 6, note of
 // 2026-12-15). It names the margin reading as one.
 func TestAnUrgentAlarmWhoseSaleWaitsSaysSo(t *testing.T) {
-	const waits = "The automatic sale waits for a fresh account reading; sell by hand if it matters now"
+	const waits = "the automatic sale was withheld to wait for a fresh account reading"
 	s := newStream(t)
 	s.add(event.MarginReadingEventType, event.MarginReadingSchemaVersion, "broker:u", day(0),
 		event.MarginReadingPayload{AccountID: "joint", AsOf: day(0), Currency: "USD", NetLiquidation: 4000, ExcessLiquidity: 400})
@@ -390,7 +390,7 @@ func TestAnUrgentAlarmWhoseSaleWaitsSaysSo(t *testing.T) {
 	if len(got) != 1 || got[0].Severity != report.Urgent {
 		t.Fatalf("alerts = %+v, want one urgent page", got)
 	}
-	for _, want := range []string{waits, "margin reading broker:u", "its one attempt is not spent", "ti-adapter-boost"} {
+	for _, want := range []string{waits, "margin reading broker:u", "without spending its one attempt", "ti-adapter-boost"} {
 		if !contains(got[0].Body, want) {
 			t.Errorf("the page does not say %q: %q", want, got[0].Body)
 		}
