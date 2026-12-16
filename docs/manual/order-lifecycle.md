@@ -102,7 +102,7 @@ a Boost run that can be read raises this alert on an order already retired,
 whatever it says. On any other order it is judged by the risk gate's own rule,
 and one the rule refuses raises this alert only when the order is already
 acknowledged. Before that, the order's "not acknowledged" alert covers it,
-unless the order is acknowledged or retired before that alert is due: then no
+unless the order is acknowledged or retired before that alert is sent: then no
 page names that fill. The
 reporter's other alerts keep coming: one bad report in the log does not stop the
 reporter reading the rest of it.
