@@ -15,7 +15,7 @@ const sessionDialog = "host ibc[1]: 2026-11-20 13:05:45:805 IBC: detected dialog
 
 func sessionPages(r *relay) int {
 	n := 0
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"trigger"`) && strings.Contains(m, "another login") {
 			n++
 		}
@@ -56,7 +56,7 @@ func TestGatewaySessionNotice(t *testing.T) {
 			lines = append(lines, stamp(tuesday(10, 6), sessionDialog))
 			runAt(tuesday(10, 10), 2)
 			runAt(tuesday(10, 15), 2)
-			if got := count(r.to("events.pagerduty.test"), `"event_action":"resolve"`); got != 2 {
+			if got := count(r.to("incidents.test"), `"event_action":"resolve"`); got != 2 {
 				t.Errorf("resolutions=%d want=2", got)
 			}
 			joined := strings.Join(r.to("ntfy.private.test"), "\n")
@@ -135,7 +135,7 @@ func TestGatewaySessionNoticeResolutionRetry(t *testing.T) {
 	if sessionPages(r) != 0 {
 		t.Fatal("resolution retry re-paged notice")
 	}
-	if count(r.to("events.pagerduty.test"), `"event_action":"resolve"`) != 1 {
+	if count(r.to("incidents.test"), `"event_action":"resolve"`) != 1 {
 		t.Fatal("notice resolution not retried")
 	}
 }
@@ -157,7 +157,7 @@ func TestGatewaySessionAllowsLogoutResolution(t *testing.T) {
 	if gatewayPages(r) != 2 || sessionPages(r) != 1 {
 		t.Fatalf("outage and notice pages: %v", r.sent)
 	}
-	if count(r.to("events.pagerduty.test"), `"event_action":"resolve"`) != 2 {
+	if count(r.to("incidents.test"), `"event_action":"resolve"`) != 2 {
 		t.Fatal("notice prevented logout resolution")
 	}
 }
@@ -228,7 +228,7 @@ func TestGatewaySessionSetAsideResolvesHealthyChannels(t *testing.T) {
 	target := gatewayTarget{}
 	h := &hostGateway{}
 	seen, sent, repeats := map[string]bool{}, map[string]time.Time{}, map[string]int{}
-	healthy := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "pagerduty"}}
+	healthy := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "incidents"}}
 	returning := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "ntfy"}}
 	record := func() error {
 		if len(h.SessionNotices) > 0 && h.SessionNotices[0].Resolving && len(returning.alerts) == 0 {
@@ -274,7 +274,7 @@ func TestGatewaySessionReadFaultAllowsLogoutRecovery(t *testing.T) {
 	if err := gatewayRun(t, r, dir, g.path(), "boost", tuesday(10, 15)); err == nil || !strings.Contains(err.Error(), "Session query failed") {
 		t.Fatalf("session read fault lost: %v", err)
 	}
-	if count(r.to("events.pagerduty.test"), `"event_action":"resolve"`) != 1 {
+	if count(r.to("incidents.test"), `"event_action":"resolve"`) != 1 {
 		t.Fatal("session read fault blocked logout resolution")
 	}
 	h, err := loadHostGateway(filepath.Join(dir, "host-gateway.json"))
@@ -293,7 +293,7 @@ func TestGatewaySessionSkippedFirstFiringDefersCursor(t *testing.T) {
 	at := tuesday(10, 0)
 	skipped := true
 	checks := 0
-	p := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "pagerduty"}}
+	p := &gatewayIntentSender{policyRecorder: policyRecorder{channel: "incidents"}}
 	check := func(time.Time) (gatewayEvidence, error) {
 		checks++
 		return gatewayEvidence{sessions: []time.Time{tuesday(10, 1)}, recoveredAt: at}, nil

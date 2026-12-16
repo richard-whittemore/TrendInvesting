@@ -4,7 +4,6 @@ import (
 	"errors"
 	"math"
 	"math/big"
-	"strconv"
 )
 
 // DefaultRoundingSlack covers up to ten partial executions at one cent each
@@ -43,7 +42,7 @@ func BuyReservation(quantity, scale int64, price, fees, slack float64) (*big.Rat
 		return nil, err
 	}
 	if scale != 0 {
-		cost.Add(cost, decimalMoney(slack))
+		cost.Add(cost, DecimalRat(slack))
 	}
 	return finiteBuyMoney(cost)
 }
@@ -67,7 +66,7 @@ func BuyCost(quantity, scale int64, price, fees float64) (*big.Rat, error) {
 		}
 		return cost, nil
 	}
-	return finiteBuyMoney(new(big.Rat).Add(quantityCents(quantity, scale, price, true), decimalMoney(fees)))
+	return finiteBuyMoney(new(big.Rat).Add(quantityCents(quantity, scale, price, true), DecimalRat(fees)))
 }
 
 // finiteBuyMoney keeps ADR 0026's exact cent arithmetic within the account's
@@ -88,7 +87,7 @@ func SaleProceeds(quantity, scale int64, price, commission float64) float64 {
 	if scale == 0 {
 		return QuantityValue(quantity, 0, price) - commission
 	}
-	proceeds := new(big.Rat).Sub(quantityCents(quantity, scale, price, false), decimalMoney(commission))
+	proceeds := new(big.Rat).Sub(quantityCents(quantity, scale, price, false), DecimalRat(commission))
 	value, _ := proceeds.Float64()
 	return value
 }
@@ -97,7 +96,7 @@ func SaleProceeds(quantity, scale int64, price, commission float64) float64 {
 // direction required by ADR 0026's no-borrowing invariant, not reconciliation's
 // nearest-cent convention (ADR 0019). Inputs must be validated and nonnegative.
 func quantityCents(quantity, scale int64, price float64, up bool) *big.Rat {
-	value := new(big.Rat).Mul(decimalMoney(price), new(big.Rat).SetFrac64(quantity, QuantityUnits(scale)))
+	value := new(big.Rat).Mul(DecimalRat(price), new(big.Rat).SetFrac64(quantity, QuantityUnits(scale)))
 	value.Mul(value, big.NewRat(100, 1))
 	cents, remainder := new(big.Int), new(big.Int)
 	cents.QuoRem(value.Num(), value.Denom(), remainder)
@@ -105,11 +104,4 @@ func quantityCents(quantity, scale int64, price float64, up bool) *big.Rat {
 		cents.Add(cents, big.NewInt(1))
 	}
 	return new(big.Rat).SetFrac(cents, big.NewInt(100))
-}
-
-// decimalMoney preserves a validated monetary input's decimal meaning for
-// ADR 0026 capital arithmetic; it must not receive NaN or infinity.
-func decimalMoney(value float64) *big.Rat {
-	result, _ := new(big.Rat).SetString(strconv.FormatFloat(value, 'g', -1, 64))
-	return result
 }

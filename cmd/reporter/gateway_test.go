@@ -128,12 +128,12 @@ func gatewayRunEnv(t *testing.T, r http.RoundTripper, dir, check, account string
 	t.Helper()
 	environment := map[string]string{
 		"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.private.test",
-		"TI_PAGERDUTY_ROUTING_KEY": "k", "TI_PAGERDUTY_URL": "https://events.pagerduty.test/v2/enqueue",
+		"TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": "https://incidents.test",
 	}
 	for k, v := range more {
 		environment[k] = v
 	}
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-repeat-interval", "30m",
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-repeat-interval", "30m",
 		"-account", account, "-journalctl", check, "-systemctl", filepath.Join(filepath.Dir(check), "systemctl"), "-gateway-adapters", "ti-adapter-boost.service", "-gateway-owner", "boost"}
 	args = append(args, extra...)
 	return run(args, env(environment), func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r})
@@ -141,7 +141,7 @@ func gatewayRunEnv(t *testing.T, r http.RoundTripper, dir, check, account string
 
 func gatewayPages(r *relay) int {
 	n := 0
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		for _, m := range r.to(host) {
 			if (strings.Contains(m, "IB Gateway is logged out") || strings.Contains(m, "IB Gateway is logged in but IBKR")) && !strings.Contains(m, `"event_action":"resolve"`) {
 				n++
@@ -167,7 +167,7 @@ func TestAGatewayLoggedOutPastTheThresholdPagesOnBothChannelsOnce(t *testing.T) 
 	if got := gatewayPages(r); got != 2 {
 		t.Fatalf("%d gateway pages, want 1 per channel: %v", got, r.sent)
 	}
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		joined := strings.Join(r.to(host), "\n")
 		if !strings.Contains(joined, "Unrecognized Username or Password") || !strings.Contains(joined, "paper login") {
 			t.Errorf("%s: the page lacks what the check said or the remedy: %v", host, r.to(host))
@@ -227,7 +227,7 @@ func TestAGatewayThatLogsInAgainResolvesAndAFreshOutagePagesAnew(t *testing.T) {
 		t.Fatal(err)
 	}
 	var resolved []string
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) && strings.Contains(m, "gateway-logged-out:") {
 			resolved = append(resolved, m)
 		}
@@ -533,9 +533,9 @@ func TestNoJournalEvidenceKeepsAnOpenOutageOpenAndPagesNothingWhenNoneIsOpen(t *
 			t.Fatal(err)
 		}
 	}
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
-			t.Fatalf("an outage was resolved on no evidence: %v", r.to("events.pagerduty.test"))
+			t.Fatalf("an outage was resolved on no evidence: %v", r.to("incidents.test"))
 		}
 	}
 	if gatewayPages(r) != 2 {
@@ -645,7 +645,7 @@ func TestAnOutageIsNotResolvedByAnOlderLoginOnceItsEvidenceRotatesAway(t *testin
 			t.Fatal(err)
 		}
 	}
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
 			t.Fatal("an outage was resolved by a login older than its start")
 		}
@@ -655,7 +655,7 @@ func TestAnOutageIsNotResolvedByAnOlderLoginOnceItsEvidenceRotatesAway(t *testin
 		t.Fatal(err)
 	}
 	resolved := 0
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
 			resolved++
 		}
@@ -734,7 +734,7 @@ func TestAFailedResolveIsRetriedAndNeverReopensTheOutage(t *testing.T) {
 		}
 	}
 	resolved := 0
-	for _, m := range f.to("events.pagerduty.test") {
+	for _, m := range f.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
 			resolved++
 		}
@@ -769,7 +769,7 @@ func TestALoginInTheSameSecondAsTheFiringThatSawTheOutageResolvesIt(t *testing.T
 		t.Fatal(err)
 	}
 	resolved := 0
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
 			resolved++
 		}
@@ -816,7 +816,7 @@ func TestANewOutageWhileAResolveIsPendingPagesEveryChannelAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		n := 0
 		for _, m := range f.to(host) {
 			if strings.Contains(m, "IB Gateway is logged out") && !strings.Contains(m, `"event_action":"resolve"`) {
@@ -855,7 +855,7 @@ func TestABriefSecondOutageDoesNotDiscardAPendingResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolved := 0
-	for _, m := range f.to("events.pagerduty.test") {
+	for _, m := range f.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
 			resolved++
 		}
@@ -915,7 +915,7 @@ func TestARisingRestartCountPagesWhenTheJournalShowsNothingNew(t *testing.T) {
 	if gatewayPages(r) != 2 {
 		t.Fatalf("%d pages for a unit restarting ten times between firings, want 1 per channel", gatewayPages(r))
 	}
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		if !strings.Contains(strings.Join(r.to(host), "\n"), "restart count") {
 			t.Errorf("%s: the page does not say the unit keeps failing to start", host)
 		}
@@ -980,7 +980,7 @@ func TestTheRestartLoopClearsWhenTheUnitIsActiveWithNoNewRestarts(t *testing.T) 
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 20)) // the last restart's count, no new ones
 	_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, 25))
 	resolved := 0
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
 			resolved++
 		}
@@ -1014,7 +1014,7 @@ func TestALoopThatEndsPartwayStillClosesAfterTwoQuietFirings(t *testing.T) {
 	}
 	resolves := func() int {
 		n := 0
-		for _, m := range r.to("events.pagerduty.test") {
+		for _, m := range r.to("incidents.test") {
 			if strings.Contains(m, `"event_action":"resolve"`) {
 				n++
 			}
@@ -1079,7 +1079,7 @@ func TestAnActiveUnitDoesNotResolveAnOutageTheJournalEvidenced(t *testing.T) {
 	for _, min := range []int{30, 35, 40, 45} {
 		_ = gatewayRun(t, r, dir, g.path(), "boost", tuesday(14, min))
 	}
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
 			t.Fatal("an outage the journal had evidenced was resolved by an active unit with no new restarts")
 		}
@@ -1136,7 +1136,7 @@ func TestAnOldUnitFilesMarkerFlagIsAcceptedAndIgnored(t *testing.T) {
 
 func resolvesOf(r *relay) int {
 	n := 0
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"resolve"`) {
 			n++
 		}

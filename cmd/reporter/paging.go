@@ -130,7 +130,7 @@ func (p *pagingPolicy) route(senders []sender, a report.Alert, sent map[string]t
 	escalated := near || !p.session && !quiet && now.Sub(sent[key]) >= p.after
 	var allowed []sender
 	for _, s := range senders {
-		if (s.name() == "pushover" || s.name() == "pagerduty") && !escalated {
+		if s.name() == "pushover" && !escalated {
 			continue
 		}
 		allowed = append(allowed, s)

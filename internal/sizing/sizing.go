@@ -231,8 +231,8 @@ func RealisedRiskAtStop(quantity int64, stopMultiple, n, dollarsPerPoint, notion
 // Use it wherever a product feeds an addition or subtraction — most
 // importantly an accumulator, where the divergence compounds with every term
 // rather than appearing once. `a*b*c` with no addition is NOT fusible and
-// needs nothing. internal/indicator and internal/fills state the same
-// barrier inline (`float64(a*b)`), because neither imports this package.
+// needs nothing. internal/indicator states the same barrier inline
+// (`float64(a*b)`), because it does not import this package.
 //
 // It is deliberately the one exported function here that reports no
 // representability flag: a barrier is not a derivation. Rounding a product

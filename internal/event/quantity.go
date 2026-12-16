@@ -13,6 +13,11 @@ import (
 // D7-F). A zero scale denotes legacy whole shares; no other scale is valid.
 const FractionalQuantityScale int64 = 10000
 
+// DefaultFractionalIncrement is the order increment, in shares, of a
+// fractional configuration that states none (ADR 0026, D7-F). It is part of
+// that configuration's hash (ADR 0016) and is recorded on planned orders.
+const DefaultFractionalIncrement = "0.0001"
+
 // QuantityUnits returns integer units per raw share (ADR 0026, D7-F).
 // Callers validate scale before arithmetic.
 func QuantityUnits(scale int64) int64 {
@@ -54,10 +59,11 @@ func ParseQuantity(s string) (int64, error) {
 }
 
 // FractionalIncrementTicks validates D7-F's configured increment: at most one
-// share, dividing one share exactly; its default is 0.0001 (ADR 0026, D7-F).
+// share, dividing one share exactly; an empty one is DefaultFractionalIncrement
+// (ADR 0026, D7-F).
 func FractionalIncrementTicks(s string) (int64, error) {
 	if s == "" {
-		s = "0.0001"
+		s = DefaultFractionalIncrement
 	}
 	n, err := ParseQuantity(s)
 	if err != nil {
@@ -79,7 +85,7 @@ func QuantityValue(quantity, scale int64, price float64) float64 {
 	if math.IsNaN(price) || math.IsInf(price, 0) {
 		return math.NaN()
 	}
-	p, _ := new(big.Rat).SetString(strconv.FormatFloat(price, 'g', -1, 64))
+	p := DecimalRat(price)
 	p.Mul(p, new(big.Rat).SetFrac64(quantity, QuantityUnits(scale)))
 	value, _ := p.Float64()
 	return value

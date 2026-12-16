@@ -395,14 +395,12 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 						t.Errorf("account-change note carries restore advice or previous account: %s", a.Body)
 					}
 					for _, policy := range []*pagingPolicy{nil, {bypass: true}, {after: 0}} {
-						for _, channel := range []string{"pagerduty", "pushover"} {
-							pager := &policyRecorder{channel: channel}
-							if err := deliver([]sender{pager}, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, t0, time.Hour, func() error { return nil }, policy); err != nil {
-								t.Fatal(err)
-							}
-							if len(pager.alerts) != 0 {
-								t.Errorf("account-change note reached %s with policy %+v", channel, policy)
-							}
+						pager := &policyRecorder{channel: "pushover"}
+						if err := deliver([]sender{pager}, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, t0, time.Hour, func() error { return nil }, policy); err != nil {
+							t.Fatal(err)
+						}
+						if len(pager.alerts) != 0 {
+							t.Errorf("account-change note reached pushover with policy %+v", policy)
 						}
 					}
 				}
@@ -418,10 +416,10 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 				t.Errorf("history alerts = %d, account-change notes = %d; want %d, %d", historyCount, changeCount, wantHistory, wantChange)
 			}
 			r := &relay{sent: map[string][]string{}}
-			args := []string{"-journal", current, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-summary"}
+			args := []string{"-journal", current, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pushover", "-summary"}
 			for i := 0; i < 3; i++ {
 				var out bytes.Buffer
-				if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Duration(i+1) * time.Hour) }, &out, &http.Client{Transport: r}); err != nil {
+				if err := run(args, withPushover, func() time.Time { return t0.Add(time.Duration(i+1) * time.Hour) }, &out, &http.Client{Transport: r}); err != nil {
 					t.Fatal(err)
 				}
 				if tc.accountChange && (strings.Contains(out.String(), "history unavailable") || strings.Contains(out.String(), "history of earlier runs")) {
@@ -440,7 +438,11 @@ func TestHistoryNoticeCaseTable(t *testing.T) {
 			if got := strings.Count(own, "joint: account changed"); got != wantChange {
 				t.Errorf("delivered account-change notes = %d, want %d: %s", got, wantChange, own)
 			}
-			if strings.Contains(strings.Join(r.to("events.pagerduty.test"), "\n"), note) {
+			paged := strings.Join(r.to("api.pushover.net"), "\n")
+			if tc.accountChange && !strings.Contains(paged, "halted") {
+				t.Errorf("pushover did not take the engine's halt: %s", paged)
+			}
+			if strings.Contains(paged, "changed") {
 				t.Error("account change paged")
 			}
 		})

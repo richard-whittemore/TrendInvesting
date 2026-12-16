@@ -1,0 +1,38 @@
+[Unit]
+Description=Restart networking when the primary interface has failed
+# docs/manual/server.md, "The network watchdog". A run fails, and so pages
+# once (ADR 0019, "Alerting"), when the network is back after a restart.
+OnFailure=ti-unit-failed@%n.service
+
+[Service]
+Type=oneshot
+# Root only to ask systemd for the restart; it holds no capability.
+User=root
+Group=root
+UMask=0077
+# -u: each line reaches the journal as it happens, even if the run is stopped.
+ExecStart=/usr/bin/python3 -u /usr/local/libexec/trend-investing/network_watchdog.py --state /run/ti-network-watchdog/state.json
+# One restart (60 seconds), the wait for the network (60) and the readings,
+# each of them bounded.
+TimeoutStartSec=5min
+Restart=no
+# Cleared by a boot, kept between runs: the backoff is counted from boot.
+RuntimeDirectory=ti-network-watchdog
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+InaccessiblePaths=-/var/lib/trend-investing -/run/trend-investing
+CapabilityBoundingSet=
+ProtectKernelModules=true
+ProtectKernelLogs=true
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true

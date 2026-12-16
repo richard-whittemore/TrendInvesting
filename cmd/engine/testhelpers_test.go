@@ -38,8 +38,8 @@ func testConfiguration(t *testing.T) event.ConfigurationPayload {
 // internal/strategy.Reducer's breakout rule is a strict ">" over the
 // preceding EntryChannelLength highs, and a series that never changes can
 // never satisfy it. That keeps every test in this package independent of
-// internal/fills entirely (never composed here — see decider.go's decision
-// 1 comment) and of whether an account.snapshot was ever supplied
+// a fill simulator entirely (none is composed here — see decider.go's
+// decision 1 comment) and of whether an account.snapshot was ever supplied
 // (cashAtPreviousClose is read only when a Signal is sized, and a flat
 // series never raises one). Boost adds its adjusted view in boostBarEnvelope.
 func flatBar(instrument string, dayOffset int) event.CompletedBarPayload {

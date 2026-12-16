@@ -1,0 +1,15 @@
+[Unit]
+Description=Check the primary network interface every minute
+
+[Timer]
+# The program itself does nothing in the first three minutes after a boot,
+# which OnActiveSec= below also fires in.
+OnBootSec=3min
+OnUnitInactiveSec=1min
+# An enable on a running server starts the first check.
+OnActiveSec=1min
+AccuracySec=5s
+Unit=ti-network-watchdog.service
+
+[Install]
+WantedBy=timers.target
