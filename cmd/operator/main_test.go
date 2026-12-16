@@ -1110,7 +1110,7 @@ func TestASettledSaleTheLogKeepsAttemptedIsNotCalledStatedByTheFlag(t *testing.T
 		approval := event.OperatorRunApprovedPayload{IncidentInForce: &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted,
 			SaleAttempted: new(true), SaleRetiredAttempts: 2, SaleSettlements: settled}}
 		var out strings.Builder
-		if err := describe(&out, "run-1.log", nil, end, approval, "a.json"); err != nil {
+		if err := describe(&out, "run-1.log", "", end, approval, "a.json"); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(out.String(), want) {

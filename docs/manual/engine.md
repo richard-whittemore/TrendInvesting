@@ -316,9 +316,8 @@ have reached IBKR. So from then on the engine refuses the **retirement** of
 that order as never sent: a retirement would let the order, or the one sale
 back to 98%, be planned a second time while the first may have been filled
 (ADR 0026, the amendment of 2026-10-22; rules version 1.42.0). That a refused
-report counts as naming an order is this program's cautious reading: the ADR
-holds it as a proposed clarification of 2026-12-16, which the owner has not
-ratified.
+report counts as naming an order is stated in the ADR's clarification of
+2026-12-16 (point 2).
 
 - It holds for every fill or status report the engine refuses and keeps in its
   log, for Boost and for the Traditional IRA, and whatever account the report
