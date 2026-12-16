@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -238,11 +239,15 @@ func TestARefusedSaleHidesNoOtherRefusal(t *testing.T) {
 		decisions []event.Envelope
 		inputs    []event.Envelope
 		args      []string
-		also      string
+		also      []string
 	}{
-		"the last close's cash not recorded": {nil, []event.Envelope{approvalReading(t, "a", false), refused}, nil, "its total cash is not recorded"},
-		"a pending cash difference":          {[]event.Envelope{pending}, []event.Envelope{refused}, nil, "cash difference pending a reading of IBKR's statement"},
-		"an incident that is not the log's":  {nil, []event.Envelope{refused}, []string{"-clear-incident", "other"}, "records no incident, so there is none to clear"},
+		"the last close's cash not recorded": {nil, []event.Envelope{approvalReading(t, "a", false), refused}, nil, []string{"its total cash is not recorded"}},
+		"the last close's cash not recorded and a pending cash difference": {[]event.Envelope{pending}, []event.Envelope{approvalReading(t, "a", false), refused}, nil,
+			[]string{"its total cash is not recorded", "cash difference pending a reading of IBKR's statement"}},
+		"both cash refusals and no refused report": {[]event.Envelope{pending}, []event.Envelope{approvalReading(t, "a", false)}, nil,
+			[]string{"its total cash is not recorded", "cash difference pending a reading of IBKR's statement"}},
+		"a pending cash difference":         {[]event.Envelope{pending}, []event.Envelope{refused}, nil, []string{"cash difference pending a reading of IBKR's statement"}},
+		"an incident that is not the log's": {nil, []event.Envelope{refused}, []string{"-clear-incident", "other"}, []string{"records no incident, so there is none to clear"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -253,7 +258,11 @@ func TestARefusedSaleHidesNoOtherRefusal(t *testing.T) {
 			if err == nil {
 				t.Fatal("approved with no stated book, want it refused")
 			}
-			for _, want := range []string{"no approval is written without a stated book", "CHECK IBKR FIRST", c.also} {
+			wants := c.also
+			if slices.ContainsFunc(c.inputs, func(e event.Envelope) bool { return e.ID == refused.ID }) {
+				wants = append([]string{"no approval is written without a stated book", "CHECK IBKR FIRST"}, wants...)
+			}
+			for _, want := range wants {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("refusal %q does not contain %q", err, want)
 				}

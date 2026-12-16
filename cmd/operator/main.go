@@ -421,14 +421,15 @@ func approve(args []string, out io.Writer) error {
 	if writeRefusedSaleReports(&refusedSales, name, recovery.Entries, end, book != nil) && book == nil {
 		blind = fmt.Errorf("operator: no approval is written without a stated book: %s may hold a sale its last close does not show\n%s", name, strings.TrimSuffix(refusedSales.String(), "\n"))
 	}
+	var uncashed error
 	if end.LatestSnapshotMissingCash && book == nil {
-		return errors.Join(blind, fmt.Errorf("operator: the adapter would refuse the latest account snapshot in %s as the previous close because its total cash is not recorded (no reconciliation of the same reading, or its cash unread), so the fresh run would hold no book and halt on its first reading; read the account in IBKR and state it with -positions SYM=shares,... (empty when none) -cash <TotalCashValue> -currency USD (docs/manual/reconciliation.md)", name))
+		uncashed = fmt.Errorf("operator: the adapter would refuse the latest account snapshot in %s as the previous close because its total cash is not recorded (no reconciliation of the same reading, or its cash unread), so the fresh run would hold no book and halt on its first reading; read the account in IBKR and state it with -positions SYM=shares,... (empty when none) -cash <TotalCashValue> -currency USD (docs/manual/reconciliation.md)", name)
 	}
 	approval, err := restart.ProposeApproval(end, restart.ApprovalRequest{
 		AccountID: *account, PreviousLog: name, PreviousLogFinalHash: recovery.FinalRecordHash,
 		ApprovedBy: *by, ApprovedAt: at, ClearIncident: *clearIncident, SaleAttempted: *saleAttempted, StartingBook: book != nil,
 	})
-	if err := errors.Join(blind, err); err != nil {
+	if err := errors.Join(blind, uncashed, err); err != nil {
 		return err
 	}
 	if book != nil {
