@@ -301,21 +301,22 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 ### What CI runs
 
-CI runs all of `make check` on amd64, in two jobs at once so that the merge
-waits for the longer one, not for their sum:
+CI runs all of `make check` on amd64, in three jobs at once so that the merge
+waits for the longest one, not for their sum:
 
 | Job | Runs |
 |---|---|
-| `go-amd64` | `make check-main`: every check of `make check` but the deploy tests |
+| `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
+| `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
 | `deploy-amd64` | `make deploy-test`: the shell and Python tests of `deploy/` |
 | `go-arm64` | the race-enabled Go tests and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
-Both amd64 jobs use the same wrapper and `TMPDIR` rule as a local
-`make check`, whose `check-run` is `check-main` and then `deploy-test`. The
-main-branch ruleset requires only the job `go`, which needs all five and
-fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
+The three amd64 jobs use the same wrapper and `TMPDIR` rule as a local
+`make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
+then `deploy-test`. The main-branch ruleset requires only the job `go`, which
+needs all six and fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
 the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
 job that `go` needs, when a check in the test's own list is gone from
 `check-run`, when a step that runs one has a condition or may fail

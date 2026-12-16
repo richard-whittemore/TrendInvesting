@@ -111,13 +111,28 @@ deps:
 # the run fails unless every discovered test ran (docs/development.md,
 # "Parallel Python suites"). An --alone module asserts bounds of about a
 # second or less on real elapsed time, so nothing runs beside it.
-adapter-test: research-test
+.PHONY: adapter-lint ibkr-test marketdata-test marketdata-full-test
+adapter-test: research-test adapter-lint ibkr-test marketdata-test
+
+adapter-lint:
 	./scripts/ruff/test-ruff.sh
 	./scripts/ruff/ruff.sh
+
+ibkr-test:
 	cd adapter/ibkr && python3 ../../scripts/parallel-tests/run.py -s tests --split test_ira --split test_rehearsal \
 		--alone test_maintenance --alone test_real_client --alone test_shutdown
+
+marketdata-test:
 	cd adapter && python3 ../scripts/parallel-tests/run.py -s marketdata/tests -t . \
 		--split test_memory --split test_memory.MomentumMemoryBudgetTest --alone test_bounded_read
+
+# The market-data suite with the momentum memory-budget tests on their
+# two-year fixture, as make check and CI's marketdata-amd64 job run it. It has
+# a recipe of its own so that the fourteen-month run (go-arm64's) is not
+# taken for it by ci-jobs-test.
+marketdata-full-test: export TI_MOMENTUM_MEMORY_FULL = 1
+marketdata-full-test:
+	$(MAKE) marketdata-test
 
 # The whole-day scenarios alone: the data job, the adapter's start command
 # and the real engine (built once) on one clock, against the fake gateway
@@ -226,16 +241,15 @@ ci-jobs-test:
 check:
 	./scripts/isolated-tmp/run.sh $(MAKE) check-run
 
-# The momentum memory-budget test (adapter/marketdata/tests/test_memory.py)
-# runs its two-year fixture under make check (TI_MOMENTUM_MEMORY_FULL=1, as
-# make check sets it, in check-main below), so a local run checks
+# The momentum memory-budget tests (adapter/marketdata/tests/test_memory.py)
+# run their two-year fixture under make check (TI_MOMENTUM_MEMORY_FULL=1, set
+# on marketdata-full-test above and on check-run), so a local run checks
 # the same bound CI does; a plain make adapter-test runs its fourteen-month
 # fixture in about half the time. Those tests are single-threaded Python
-# traced by tracemalloc, so their time grows with every other run sharing the
-# machine's cores.
-# check-run is everything; CI runs its two parts in two jobs at once
+# traced by tracemalloc, which makes them several times slower, and their time
+# grows with every other run sharing the machine's cores.
+# check-run is everything; CI runs its three parts in three jobs at once
 # (docs/development.md, "What CI runs").
 check-run: export TI_MOMENTUM_MEMORY_FULL = 1
-check-main: export TI_MOMENTUM_MEMORY_FULL = 1
-check-main: deps lint coverage vuln build adapter-test research-test mutation-test release-tag-test shadow-replay-test isolated-tmp-test parallel-tests-test ci-jobs-test
-check-run: check-main deploy-test
+check-main: deps lint coverage vuln build adapter-lint ibkr-test research-test mutation-test release-tag-test shadow-replay-test isolated-tmp-test parallel-tests-test ci-jobs-test
+check-run: check-main marketdata-full-test deploy-test

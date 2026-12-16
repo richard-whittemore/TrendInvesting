@@ -9,8 +9,9 @@ ROOT = Path(__file__).resolve().parents[2]
 # What make check must run (AGENTS.md, rule 2; docs/development.md, "What CI runs"): a check removed from the
 # Makefile's lists fails here, and is removed from this one only on purpose.
 CHECKS = ("deps", "fmt-check", "vet", "staticcheck", "golangci", "comment-refs", "shellcheck", "shellcheck-test",
-          "test", "coverage", "vuln", "build", "adapter-test", "research-test", "deploy-test", "mutation-test",
-          "release-tag-test", "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test", "ci-jobs-test")
+          "test", "coverage", "vuln", "build", "adapter-lint", "ibkr-test", "marketdata-full-test",
+          "research-test", "deploy-test", "mutation-test", "release-tag-test",
+          "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test", "ci-jobs-test")
 RUN = re.compile(r"(?:\./scripts/isolated-tmp/run\.sh )?make ([a-z0-9-]+)")
 
 
@@ -80,8 +81,9 @@ def unrun(makefile, workflow):
 
 
 # Each job the required check needs, and the variable its result is tested in.
-RESULTS = {"go-amd64": "AMD64_RESULT", "go-arm64": "ARM64_RESULT", "deploy-amd64": "DEPLOY_RESULT",
-           "workflow-and-shell-lint": "LINT_RESULT", "rule-surface-append-only": "RULE_SURFACE_RESULT"}
+RESULTS = {"go-amd64": "AMD64_RESULT", "go-arm64": "ARM64_RESULT", "marketdata-amd64": "MARKETDATA_RESULT",
+           "deploy-amd64": "DEPLOY_RESULT", "workflow-and-shell-lint": "LINT_RESULT",
+           "rule-surface-append-only": "RULE_SURFACE_RESULT"}
 # The one job that runs only on a pull request: its result must be success there, and skipped on main.
 ON_PULL_REQUESTS = "rule-surface-append-only"
 GATE = """    if: always()
@@ -123,9 +125,12 @@ ADAPTER_SUITES = {("adapter/ibkr", "tests"), ("adapter", "marketdata/tests")}
 
 
 def adapter_suites(makefile):
-    """The suites adapter-test's recipe runs through the parallel runner."""
-    recipe = re.search(r"(?m)^adapter-test:.*\n((?:\t.*\n)+)", makefile).group(1)
-    return set(re.findall(r"(?m)^\tcd (\S+) && python3 \S+/parallel-tests/run\.py -s (\S+)", recipe))
+    """The suites adapter-test's targets run through the parallel runner."""
+    found = set()
+    for target in checks(makefile, "adapter-test"):
+        for recipe in re.findall(r"(?m)^{}:.*\n((?:\t.*\n)+)".format(re.escape(target)), makefile):
+            found.update(re.findall(r"(?m)^\tcd (\S+) && python3 \S+/parallel-tests/run\.py -s (\S+)", recipe))
+    return found
 
 
 class CIJobsTest(unittest.TestCase):
@@ -178,8 +183,15 @@ class CIJobsTest(unittest.TestCase):
                     "        if: false\n" + run, "        continue-on-error: true\n" + run, ""):
             with self.subTest(new=new):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, run, new)), {"deploy-test"})
-        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "go-arm64, deploy-amd64,", "go-arm64,")),
-                         {"deploy-test"})
+        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "marketdata-amd64, deploy-amd64,",
+                                                           "marketdata-amd64,")), {"deploy-test"})
+
+    def test_the_fourteen_month_run_is_not_taken_for_the_two_year_one(self):
+        # go-arm64 runs the same suite on the shorter fixture.
+        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "marketdata-amd64, deploy-amd64,",
+                                                           "deploy-amd64,")), {"marketdata-full-test"})
+        self.assertIn("\nmarketdata-full-test: export TI_MOMENTUM_MEMORY_FULL = 1\n"
+                      "marketdata-full-test:\n\t$(MAKE) marketdata-test\n", self.makefile)
 
     def test_a_setting_that_could_hide_a_failed_make_is_found(self):
         job = "  deploy-amd64:\n"

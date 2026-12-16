@@ -33,13 +33,14 @@ jobs:
     # rule-surface-append-only runs only on a pull request and is skipped on
     # a push to main, where there is no base to compare against.
     if: always()
-    needs: [go-amd64, go-arm64, deploy-amd64, workflow-and-shell-lint, rule-surface-append-only]
+    needs: [go-amd64, go-arm64, marketdata-amd64, deploy-amd64, workflow-and-shell-lint, rule-surface-append-only]
     runs-on: ubuntu-latest
     steps:
       - name: Require every gating job
         env:
           AMD64_RESULT: ${{ needs.go-amd64.result }}
           ARM64_RESULT: ${{ needs.go-arm64.result }}
+          MARKETDATA_RESULT: ${{ needs.marketdata-amd64.result }}
           DEPLOY_RESULT: ${{ needs.deploy-amd64.result }}
           LINT_RESULT: ${{ needs.workflow-and-shell-lint.result }}
           RULE_SURFACE_RESULT: ${{ needs.rule-surface-append-only.result }}
@@ -48,6 +49,7 @@ jobs:
           set -eu
           test "$AMD64_RESULT" = success
           test "$ARM64_RESULT" = success
+          test "$MARKETDATA_RESULT" = success
           test "$DEPLOY_RESULT" = success
           test "$LINT_RESULT" = success
           if test "$EVENT_NAME" = pull_request; then
@@ -176,6 +178,37 @@ jobs:
       - name: Run the adapter suites
         run: make adapter-test
 
+  marketdata-amd64:
+    concurrency:
+      group: ci-marketdata-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+    # make check's market-data suite, with the momentum memory-budget tests on
+    # their two-year fixture: go-amd64 does not run it
+    # (docs/development.md, "What CI runs").
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The branch author controls the tests this job executes, so
+          # checkout must not leave GITHUB_TOKEN in .git/config for them to read.
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          # Three files give this job a cache key of its own, for the reason
+          # given at deploy-amd64's two.
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            Makefile
+
+      - name: Run the market-data suite
+        run: ./scripts/isolated-tmp/run.sh make marketdata-full-test
+
   deploy-amd64:
     concurrency:
       group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
@@ -239,11 +272,9 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Run quality gates
-        # All of make check but the deploy tests, which deploy-amd64 runs, under
-        # the same temporary folder wrapper (Makefile, check-main). The momentum
-        # memory-budget test runs on its two-year fixture.
-        env:
-          TI_MOMENTUM_MEMORY_FULL: "1"
+        # All of make check but the market-data suite, which marketdata-amd64
+        # runs, and the deploy tests, which deploy-amd64 runs, under the same
+        # temporary folder wrapper (Makefile, check-main).
         run: ./scripts/isolated-tmp/run.sh make check-main
 
       - name: Add coverage to job summary
