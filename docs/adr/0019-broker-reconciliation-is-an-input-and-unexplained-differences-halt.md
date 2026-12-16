@@ -1810,8 +1810,9 @@ earlier text is not edited.
 
 ## Amendment (2026-12-15, owner decision): a margin-alarm sale withheld as stale waits for a snapshot read at or after the alarm's reading
 
-**Status: accepted by the owner on 2026-12-15; not built yet.** Nothing
-changes until the code is built and installed.
+**Status: accepted by the owner on 2026-12-15; built in rules version
+1.40.0.** Nothing changes on the server until an engine with those rules is
+installed.
 
 To reading 1 of the amendment of 2026-10-17, "Retry", which says that "while
 the condition that produced the withheld sale is still in force, the next

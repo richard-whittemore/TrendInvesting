@@ -366,7 +366,12 @@ import (
 //     A run's snapshots all state cash or none do. 1.38.0 refuses version 4,
 //     so a Boost journal holding one cannot replay under it; a version 3
 //     journal decides as it did.
-const RulesVersion = "1.39.0"
+//   - 1.40.0 releases a margin-alarm sale withheld as stale only from a
+//     broker snapshot read at or after the reading that raised the alarm
+//     (ADR 0019, amended 2026-12-15). 1.39.0 released it from the next
+//     snapshot that could size it, so a journal where that one was read
+//     before the alarm's reading decides differently under it.
+const RulesVersion = "1.40.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

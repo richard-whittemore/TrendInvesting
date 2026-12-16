@@ -7,10 +7,7 @@ import (
 )
 
 // DirectionLong is the only Direction this package accepts today, mirroring
-// event.DirectionLong (pinned equal by
-// internal/strategy.TestSizingDirectionConstantsMatchTheEventContract, the
-// same seam TestSizingModeConstantsMatchTheEventContract already pins for
-// Mode). internal/sizing deliberately imports nothing from internal/event
+// event.DirectionLong. internal/sizing deliberately imports nothing from internal/event
 // (see the package comment), so it declares its own copy rather than
 // importing the wire contract's.
 const DirectionLong = "long"

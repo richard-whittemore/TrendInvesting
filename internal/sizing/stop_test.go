@@ -261,11 +261,7 @@ func TestProtectiveStopLevelFailsClosed(t *testing.T) {
 // TestProtectiveStopLevelDirectionLongMatchesTheEventContract pins the one
 // seam where this package's own Direction vocabulary could drift from
 // internal/event's: internal/sizing deliberately imports nothing from
-// internal/event (the same rule internal/indicator follows, and the same
-// reasoning TestSizingModeConstantsMatchTheEventContract in internal/strategy
-// records for sizing.Mode), so it declares its own DirectionLong constant.
-// internal/strategy.TestSizingDirectionConstantsMatchTheEventContract pins the
-// string values equal from the other side.
+// internal/event, so it declares its own DirectionLong constant.
 func TestProtectiveStopLevelDirectionLongMatchesTheEventContract(t *testing.T) {
 	t.Parallel()
 

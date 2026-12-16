@@ -149,8 +149,12 @@ type Gate struct {
 	exitRetry        string
 	exitWithheld     *event.SaleWithheldPayload
 
-	alarmLevel string
-	alarmID    string
+	// alarmReadAt is when the record that turned the alarm urgent was read:
+	// a margin reading's time, or a broker snapshot's read time (ADR 0019,
+	// amended 2026-12-15).
+	alarmLevel  string
+	alarmID     string
+	alarmReadAt time.Time
 	// lastReading is the latest time an Excess Liquidity reading is stamped
 	// and lastReadAt the latest time one was read, from a broker snapshot or
 	// a margin reading; marginReadAt is the latest margin reading's time,

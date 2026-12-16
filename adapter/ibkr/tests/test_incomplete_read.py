@@ -221,6 +221,139 @@ class EpisodeRecordTests(unittest.TestCase):
         wait.no_reading("the batch is held")
         self.assertEqual(read_episode(self.path)["reason"], "cash unread")
 
+    def test_a_reconciliation_cut_off_postpones_nothing_and_leaves_the_back_off_as_it_was(self):
+        wait = self.wait()
+        for _ in range(5):
+            wait.owed_cut_off("IBKR did not finish its positions", ["ibkr:wait:1"])
+            self.assertFalse(wait.waiting())
+        self.assertEqual(read_episode(self.path)["attempts"], 5)
+        self.assertEqual(read_episode(self.path)["deliveries_waiting"], ["ibkr:wait:1"])
+        wait.incomplete("cash unread")
+        self.assertEqual(wait.remaining(), 60.0)
+        wait.owed_cut_off("IBKR did not finish its positions", [])
+        wait.incomplete("cash unread")
+        self.assertEqual(wait.remaining(), 300.0)
+        wait.reconciled()
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_restart_never_counts_a_reconciliation_cut_off_in_the_back_off(self):
+        # Before the restart: cut-offs alone, then cut-offs and a read left unread since.
+        owed = "the reconciliation owed after the start or reconnect was cut off: IBKR did not finish its positions"
+        for unread_since in (0, 1):
+            with self.subTest(unread_since=unread_since):
+                wait = self.wait()
+                for _ in range(20):
+                    wait.owed_cut_off("IBKR did not finish its positions")
+                for _ in range(unread_since):
+                    wait.incomplete("cash unread")
+                before = read_episode(self.path)
+                restarted = self.wait()
+                restarted.incomplete("cash unread")
+                self.assertEqual(restarted.remaining(), 60.0)
+                after = read_episode(self.path)
+                self.assertEqual((after["started"], after["attempts"]), (before["started"], before["attempts"] + 1))
+                self.assertEqual(after["reason"], owed + "; since then, at a start or reconnect: cash unread")
+                restarted.owed_cut_off("IBKR did not finish its positions")
+                self.assertEqual(read_episode(self.path)["reason"], owed, "the latest read is a cut-off again")
+                restarted.reconciled()
+                self.assertFalse(os.path.exists(self.path))
+
+    # -- a delivery behind a reconciliation owed, named from the second cut-off in a row
+    # (ADR 0025, clarification of 2026-12-15) --
+    UNENDED = "IBKR did not finish its positions"
+    BEHIND = ["stream file synthetic"]
+
+    def named(self):
+        return read_episode(self.path)["deliveries_waiting"]
+
+    def test_a_delivery_is_named_from_the_second_cut_off_in_a_row(self):
+        wait = self.wait()
+        wait.owed_cut_off(self.UNENDED, self.BEHIND)
+        first = read_episode(self.path)
+        self.assertEqual(first["deliveries_waiting"], [], "one brief cut-off pages nobody at once")
+        self.assertEqual((first["attempts"], first["started"], first["start_known"]),
+                         (1, "2026-10-16T14:00:00Z", True), "the 60 minutes run from the first cut-off")
+        for attempts in (2, 3):
+            self.clock.advance(60)
+            wait.owed_cut_off(self.UNENDED, self.BEHIND)
+            self.assertEqual(self.named(), self.BEHIND)
+            record = read_episode(self.path)
+            self.assertEqual((record["attempts"], record["started"]), (attempts, first["started"]))
+
+    def test_a_good_reading_between_starts_the_count_again(self):
+        for after_close in (False, True):  # a good reconciliation leaves an after-close episode open
+            with self.subTest(after_close=after_close):
+                wait = self.wait()
+                if after_close:
+                    wait.cut_off("at C was cut off")
+                for _ in range(2):
+                    wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait.reconciled()
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), [])
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+
+    def test_a_restart_goes_on_with_the_count_from_the_record(self):
+        for after_close in (False, True):
+            with self.subTest(after_close=after_close):
+                wait = self.wait()
+                if after_close:
+                    wait.cut_off("at C was cut off")
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), [])
+                self.wait().owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND, "the cut-off before the restart is the first in the row")
+                restarted = self.wait()
+                restarted.reconciled()
+                restarted.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), [], "a good reading since the restart")
+                wait.complete()
+
+    def test_after_a_restart_only_a_record_that_shows_no_unfinished_reconnect_read_withholds_the_names(self):
+        self.wait().cut_off("at C was cut off")
+        self.wait().owed_cut_off(self.UNENDED, self.BEHIND)
+        self.assertEqual(self.named(), [], "only the reading after the close was cut off before")
+        Path(self.path).write_text("{part")
+        self.wait().owed_cut_off(self.UNENDED, self.BEHIND)
+        self.assertEqual(self.named(), self.BEHIND, "a record that cannot be read cannot say this is the first")
+
+    def test_a_cut_off_after_a_read_left_unread_keeps_the_delivery_named(self):
+        # Clarification 3 names it at once behind the unread read; the
+        # reporter may not have read the record yet, so no cut-off takes it out.
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                wait = self.wait()
+                wait.incomplete("cash unread", self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait = self.wait() if restart else wait
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait.complete()
+
+    def test_a_read_left_unread_after_a_good_reconciliation_keeps_the_delivery_named_at_the_next_cut_off(self):
+        # In one process, so what it remembers decides and not the record.
+        for due in ("", "an order is working at IBKR"):
+            with self.subTest(due=due):
+                wait = self.wait()
+                wait.cut_off("at C was cut off")
+                wait.reconciled()
+                if due:
+                    wait.record("cash unread", self.BEHIND, due)
+                else:
+                    wait.incomplete("cash unread", self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait.complete()
+
+    def test_a_reading_after_the_close_cut_off_names_no_delivery_however_often(self):
+        wait = self.wait()
+        for _ in range(3):
+            wait.cut_off("at C was cut off")
+            self.assertEqual(self.named(), [])
+
     CUT = "the reading after the close at C was cut off"
     HELD = CUT + "; no reading is taken now: the batch is held"
 
@@ -452,6 +585,32 @@ class EpisodeRecordTests(unittest.TestCase):
                     self.assertNotIn("at C", record["reason"])
                     wait.complete()
 
+    def test_a_reconciliation_cut_off_after_a_record_that_stays_starts_an_episode_of_its_own(self):
+        for begun_by in ("cut_off", "owed_cut_off"):
+            with self.subTest(begun_by=begun_by):
+                self.clock = Clock()
+                wait = self.wait()
+                for _ in range(3):
+                    getattr(wait, begun_by)(self.UNENDED)
+                before = read_episode(self.path)
+                with mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")), \
+                        self.assertLogs("ibkr", "ERROR"):
+                    wait.stopped()
+                self.clock.wall -= timedelta(minutes=5)
+                self.assertFalse(wait.judge_clock(), "no episode is open")
+                self.assertEqual(read_episode(self.path), before, "a step back marks no finished episode")
+                self.clock.advance(24 * 3600)
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                record = read_episode(self.path)
+                self.assertEqual((record["started"], record["attempts"], record["start_known"]),
+                                 ("2026-10-17T13:55:00Z", 1, True))
+                self.assertTrue(record["reason"].startswith("the reconciliation owed"))
+                self.assertEqual(self.named(), [], "the first of its own row")
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait.reconciled()
+                self.assertFalse(os.path.exists(self.path))
+
     def test_a_new_episode_after_a_record_that_stays_keeps_its_own_start_through_a_refused_write(self):
         for end in ("finished", "stopped"):
             with self.subTest(end=end):
@@ -537,6 +696,52 @@ class EpisodeRecordTests(unittest.TestCase):
             restarted.finished()
         restarted.reconciled()
         self.assertFalse(os.path.exists(self.path), "this run knows it is over, so its good reconcile tries again")
+
+    def test_a_recorded_reconciliation_whose_record_stays_stops_nothing_and_is_tried_again(self):
+        # ADR 0025, "How it is built": the two kinds of episode share one record, and a removal that fails is
+        # logged and decides nothing else, whichever kind the record is of.
+        for reads_after_close in (True, False):
+            with self.subTest(reads_after_close=reads_after_close):
+                self.clock = Clock()
+                wait = IncompleteReadWait(self.path, self.clock.now, self.clock.monotonic, reads_after_close)
+                for _ in range(2):
+                    wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                with self.stuck(), self.assertLogs("ibkr", "ERROR") as logs:
+                    wait.reconciled()
+                self.assertIn("could not be removed", logs.output[0])
+                self.assertEqual(self.named(), self.BEHIND, "setup: the record stays")
+                wait.reconciled()
+                self.assertIsNone(read_episode(self.path))
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), [], "the first of a new row")
+                wait.complete()
+
+    def test_a_record_that_stays_never_joins_an_episode_of_the_other_kind(self):
+        # Each way round: the new episode has its own start, count and row, and ends only as its own kind does.
+        for first, then in (("cut_off", "owed_cut_off"), ("owed_cut_off", "cut_off")):
+            with self.subTest(first=first, then=then):
+                self.clock = Clock()
+                wait = self.wait()
+                for _ in range(3):
+                    getattr(wait, first)(self.UNENDED)
+                with self.stuck(), self.assertLogs("ibkr", "ERROR"):
+                    (wait.finished if first == "cut_off" else wait.reconciled)()
+                    wait.reconciled()
+                self.clock.advance(24 * 3600)
+                getattr(wait, then)(self.UNENDED)
+                record = read_episode(self.path)
+                self.assertEqual((record["started"], record["attempts"]), ("2026-10-17T14:00:00Z", 1))
+                self.assertNotIn("; since then", record["reason"])
+                wait.reconciled()
+                if then == "owed_cut_off":
+                    self.assertIsNone(read_episode(self.path), "a recorded reconciliation ends its own kind")
+                else:
+                    self.assertEqual(read_episode(self.path), record, "only a finished reading after the close ends it")
+                    wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                    self.assertEqual(self.named(), [], "the first of its own row")
+                    self.assertEqual(read_episode(self.path)["started"], record["started"])
+                    wait.finished()
+                    self.assertIsNone(read_episode(self.path))
 
     def test_the_clock_judged_after_a_restart_leaves_the_back_off_as_it_was(self):
         for step_back in (False, True):
