@@ -225,10 +225,15 @@ and `journal-query orders` lists every one as `skipped`
 The two D7-F reasons below (`below-increment` and `scaled-below-increment`)
 are the ones the Traditional IRA records. The daily summary, the dashboard and
 `journal-query orders` list them too. Such a record states the money the trade
-was worth, not a number of shares, so those three show that amount to the
-cent and the increment the record states, for example `12.50 (increment 1
-share)`, instead of a share count; if the record names no increment, the
-money is shown alone. A whole-share record keeps its share count.
+was worth, not a number of shares, so those three show that amount, labelled
+`value`, and the increment the record states, for example `value 12.50
+(increment 1 share)`, instead of a share count. Money in whole cents shows two
+decimals; any other amount keeps every recorded digit (`value 12.345`). For
+`scaled-below-increment` the amount is the one before the budget scaled it:
+`value 1500.00 before scaling to the budget (increment 1 share)`. A
+`held-by-working-sells` skip in the Traditional IRA is a fractional record too
+and reads the same way. If the record names no increment, the value is shown
+alone. A whole-share record keeps its share count.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |

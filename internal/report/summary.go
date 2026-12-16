@@ -105,7 +105,7 @@ type SkippedLine struct {
 // WantedText is what the skipped trade wanted, as event.SkippedWantedText
 // states it for the summary, the dashboard and the journal query.
 func (k SkippedLine) WantedText() string {
-	return event.SkippedWantedText(k.Shares, k.QuantityScale, k.RequestedValue, k.FractionalIncrement)
+	return event.SkippedWantedText(k.Shares, k.QuantityScale, k.Reason, k.RequestedValue, k.FractionalIncrement)
 }
 
 // Equity compares the account with a shadow account holding the benchmark

@@ -115,7 +115,7 @@ func TestDashboardShowsAFractionalSkipsMoneyNotZeroShares(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := buf.String()
-	if want := "<td>SPY</td><td>0.40 (increment 0.01 shares)</td><td>below-increment</td>"; !strings.Contains(body, want) {
+	if want := "<td>SPY</td><td>value 0.40 (increment 0.01 shares)</td><td>below-increment</td>"; !strings.Contains(body, want) {
 		t.Errorf("page lacks %q:\n%s", want, body)
 	}
 	if strings.Contains(body, "0 shares") || strings.Contains(body, "tw-f<b>") {

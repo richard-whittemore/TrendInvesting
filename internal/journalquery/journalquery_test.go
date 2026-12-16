@@ -1470,7 +1470,7 @@ func TestFractionalSkippedTradeNoteShowsItsMoney(t *testing.T) {
 	if err != nil || len(o.Rows) != 1 {
 		t.Fatalf("orders: %v %+v", err, o)
 	}
-	if got, want := cell(o, 0, "note"), "below-increment: 0.40 (increment 0.01 shares) wanted"; got != want {
+	if got, want := cell(o, 0, "note"), "below-increment: value 0.40 (increment 0.01 shares) wanted"; got != want {
 		t.Errorf("note = %q, want %q", got, want)
 	}
 }

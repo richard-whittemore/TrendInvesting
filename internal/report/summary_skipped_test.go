@@ -93,7 +93,7 @@ func TestFractionalSkippedTradeShowsItsMoneyNotZeroShares(t *testing.T) {
 		Skipped: []report.SkippedLine{{ClientOrderID: "tw-f", InstrumentID: "SPY", Side: event.OrderSideBuy, Reason: event.OrderSkippedBelowIncrement,
 			QuantityScale: event.FractionalQuantityScale, RequestedValue: "0.4", FractionalIncrement: "0.01"}}}
 	text := report.RenderText(s)
-	if want := "tw-f buy SPY 0.40 (increment 0.01 shares): below-increment"; !contains(text, want) {
+	if want := "tw-f buy SPY value 0.40 (increment 0.01 shares): below-increment"; !contains(text, want) {
 		t.Errorf("summary lacks %q:\n%s", want, text)
 	}
 	if contains(text, "0 shares") {
@@ -144,7 +144,19 @@ func TestSummarizeCarriesTheFractionalSkipsMoneyAndIncrement(t *testing.T) {
 	if err != nil || len(got.Skipped) != 1 {
 		t.Fatalf("summarize: %v %+v", err, got.Skipped)
 	}
-	if line := got.Skipped[0]; line.WantedText() != "0.40 (increment 0.01 shares)" {
+	if line := got.Skipped[0]; line.WantedText() != "value 0.40 (increment 0.01 shares)" {
 		t.Errorf("wanted text = %q", line.WantedText())
+	}
+}
+
+// TestScaledFractionalSkipSaysItsMoneyIsBeforeScaling: a scaled-below-increment
+// record states the request before the budget scaled it (ADR 0026, D7-F and
+// "Scaling"), so the summary line says so.
+func TestScaledFractionalSkipSaysItsMoneyIsBeforeScaling(t *testing.T) {
+	s := report.Summary{AccountID: "joint", Date: "2024-01-02", Benchmark: "SPY",
+		Skipped: []report.SkippedLine{{ClientOrderID: "tw-s", InstrumentID: "SPY", Side: event.OrderSideBuy, Reason: event.OrderSkippedScaledBelowIncrement,
+			QuantityScale: event.FractionalQuantityScale, RequestedValue: "1500", FractionalIncrement: "1"}}}
+	if want := "tw-s buy SPY value 1500.00 before scaling to the budget (increment 1 share): scaled-below-increment"; !contains(report.RenderText(s), want) {
+		t.Errorf("summary lacks %q:\n%s", want, report.RenderText(s))
 	}
 }

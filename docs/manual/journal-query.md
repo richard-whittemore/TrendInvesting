@@ -176,10 +176,15 @@ explained in [momentum minimum lot](momentum-minimum-lot.md)) and the
 shares the rule asked for, to at most six decimals; a smaller size is shown in scientific notation.
 A trade in the fractional shape (the Traditional IRA's `below-increment` and
 `scaled-below-increment`) states the money it was worth and the account's
-increment, not a number of shares, so the note shows that money to the cent
-and the increment, as `12.50 (increment 1 share) wanted`; never "0 shares".
-Money smaller than a cent keeps its recorded digits. If the record names no
-increment, the money is shown alone.
+increment, not a number of shares, so the note shows that money, labelled
+`value`, and the increment, as `value 12.50 (increment 1 share) wanted`; never
+"0 shares". Money in whole cents shows two decimals; any other amount keeps
+every recorded digit (`value 12.345 (increment 1 share) wanted`). For
+`scaled-below-increment` the amount is the one before the budget scaled it
+(`value 1500.00 before scaling to the budget (increment 1 share) wanted`). A
+`held-by-working-sells` skip in the Traditional IRA is also a fractional
+record and reads the same way. If the record names no increment, the value is
+shown alone.
 
 ```
 $ journal-query orders -instrument BBB ira.log
