@@ -201,16 +201,15 @@ func TestAnUrgentReadingBesideAnUnreadableSnapshotIsAnAttempt(t *testing.T) {
 
 // TestAnOlderSnapshotDoesNotMoveTheAlarmBack: a broker snapshot stamped at
 // the last close and read before the latest reading is delivered after it:
-// it is the account's latest snapshot, so it decides the withheld sale
-// again, and the alarm the later reading turned urgent stands. One read
-// after the reading moves the alarm, whatever its stamp.
+// the alarm that reading turned urgent stands, and the sale withheld as stale
+// waits for a snapshot read at or after it (ADR 0019, amended 2026-12-15).
+// One read after the reading moves the alarm, whatever its stamp.
 func TestAnOlderSnapshotDoesNotMoveTheAlarmBack(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		lag    time.Duration // the snapshot's read after the reading
 		alarms int
-		sales  int
-	}{{"read before the reading", -time.Minute, 0, 1}, {"read after the reading", time.Minute, 1, 0}} {
+	}{{"read before the reading", -time.Minute, 0}, {"read after the reading", time.Minute, 1}} {
 		t.Run(c.name, func(t *testing.T) {
 			h, s := configured(t)
 			mustApply(t, h, s.broker(t, "k0", borrowing(sessionEnd(0))))
@@ -219,8 +218,8 @@ func TestAnOlderSnapshotDoesNotMoveTheAlarmBack(t *testing.T) {
 			b := borrowing(sessionEnd(1))
 			b.ReadAt, b.AsOfClose, b.ReadNetLiquidation = at.Add(c.lag), true, b.NetLiquidation
 			out := mustApply(t, h, s.broker(t, "k1", b))
-			if alarms, sold := ofType(out, event.MarginAlarmEventType), sales(t, out); len(alarms) != c.alarms || len(sold) != c.sales {
-				t.Fatalf("%d alarm records and %d sales, want %d and %d: %+v", len(alarms), len(sold), c.alarms, c.sales, out)
+			if alarms, sold := ofType(out, event.MarginAlarmEventType), sales(t, out); len(alarms) != c.alarms || len(sold) != 0 {
+				t.Fatalf("%d alarm records and %d sales, want %d and none: %+v", len(alarms), len(sold), c.alarms, out)
 			}
 			if n := len(ofType(out, event.SaleWithheldEventType)); n != c.alarms {
 				t.Errorf("%d withheld records, want a lapse only when the alarm clears", n)
@@ -311,5 +310,53 @@ func TestReadingsReplayByteIdentically(t *testing.T) {
 	}
 	if d := replay.Equivalent(decisions, replayed); d != nil {
 		t.Fatalf("replay diverged: %+v", d)
+	}
+}
+
+// TestAWaitingMarginSaleSurvivesARestartAtEveryRecord: a run whose stale
+// margin sale is held back by a snapshot read before the alarm's reading and
+// released by one read at it, rebuilt from its recorded inputs after any one
+// of them, emits from there what the uninterrupted run did (ADR 0019,
+// amended 2026-12-15; ADR 0027, section 6).
+func TestAWaitingMarginSaleSurvivesARestartAtEveryRecord(t *testing.T) {
+	_, s := newHandler(t)
+	alarm := sessionEnd(2).Add(-5 * time.Hour)
+	readAt := func(session int, at time.Time) event.BrokerSnapshotPayload {
+		b := borrowing(sessionEnd(session))
+		b.ReadAt, b.AsOfClose, b.ReadNetLiquidation, b.ExcessLiquidity = at, true, b.NetLiquidation, 400
+		return b
+	}
+	first := borrowing(sessionEnd(0))
+	released := readAt(2, sessionEnd(2).Add(time.Minute))
+	inputs := []event.Envelope{
+		s.envelope(t, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "configuration", sessionEnd(0), testConfiguration()),
+		s.broker(t, "k0", first),
+		s.marginReading(t, "margin:0", marginReading(alarm, 0.1)),
+		s.broker(t, "k1", readAt(1, alarm.Add(-time.Second))),
+		s.marginReading(t, "margin:1", marginReading(alarm.Add(5*time.Minute), 0.05)),
+		s.broker(t, "k2", released),
+	}
+	run := func(h *targetweight.Handler, in []event.Envelope) [][]event.Envelope {
+		var out [][]event.Envelope
+		for _, e := range in {
+			out = append(out, mustApply(t, h, e))
+		}
+		return out
+	}
+	h, _ := newHandler(t)
+	full := run(h, inputs)
+	for i, want := range []int{0, 0, 0, 0, 0, 1} {
+		if n := len(sales(t, full[i])); n != want {
+			t.Fatalf("%s planned %d sales, want %d: %+v", inputs[i].ID, n, want, full[i])
+		}
+	}
+	for cut := 1; cut < len(inputs); cut++ {
+		h, _ := newHandler(t)
+		run(h, inputs[:cut])
+		for i, out := range run(h, inputs[cut:]) {
+			if d := replay.Equivalent(full[cut+i], out); d != nil {
+				t.Errorf("restarted after %s, %s diverged: %+v", inputs[cut-1].ID, inputs[cut+i].ID, d)
+			}
+		}
 	}
 }

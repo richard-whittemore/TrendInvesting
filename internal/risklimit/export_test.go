@@ -1,6 +1,8 @@
 package risklimit
 
 import (
+	"time"
+
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 )
@@ -13,4 +15,13 @@ func (g *Gate) ClassifiedStandsFor(b reconcile.Book) bool { return g.classifiedS
 // record a reconciliation's result writes without building its evidence.
 func (g *Gate) Consequence(id string, r event.ReconciliationResultPayload) Reconciliation {
 	return g.consequence(id, r)
+}
+
+// ForgetAlarmTime clears the time of the reading that raised the alarm, a
+// state no input reaches, and returns what restores it, so a test can pin
+// that a missing time releases nothing.
+func (g *Gate) ForgetAlarmTime() (restore func()) {
+	was := g.alarmReadAt
+	g.alarmReadAt = time.Time{}
+	return func() { g.alarmReadAt = was }
 }

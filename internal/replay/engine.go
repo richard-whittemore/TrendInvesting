@@ -69,14 +69,10 @@ func Stamp(input, emission event.Envelope, outputSequence uint64) event.Envelope
 //
 //   - Run checks one BATCH's own sequence for internal contiguity, starting
 //     fresh every call — this is deliberate, pre-existing behaviour a
-//     caller may rely on: internal/strategy's own test suite constructs one
-//     Reducer/Engine and calls Run several times in stages, including
-//     retrying an identical, already-numbered batch after a failure, and
-//     documents that "replay.Engine.Run only requires each CALL's own input
-//     sequence to be internally contiguous... not contiguous against a
-//     PRIOR call" (internal/strategy/stop_ladder_test.go's own comment on
-//     TestPartialStopWithAnInvalidExpiryLeavesCampaignStateCompletelyUnchanged).
-//     That is the right contract for a caller replaying a whole recorded
+//     caller may rely on: it may call Run several times in stages on one
+//     Engine, including retrying an identical, already-numbered batch after
+//     a failure. Only each CALL's own input sequence must be contiguous, not
+//     contiguous against a PRIOR call. That is the right contract for a caller replaying a whole recorded
 //     journal, or retrying one rejected batch, where "the next call" is a
 //     new, independently-numbered attempt, not a continuation of the same
 //     producer's stream.

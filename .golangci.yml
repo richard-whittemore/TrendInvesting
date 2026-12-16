@@ -58,10 +58,8 @@ linters:
           deny:
             - pkg: database/sql
               desc: "cmd/ is composition only; persistence belongs behind an interface."
-            - pkg: github.com/richard-whittemore/TrendInvesting/internal/indicator
-              desc: "cmd/ is composition only and contains no rules: an indicator is computed by the reducer that owns it, never by the composition root."
             - pkg: github.com/richard-whittemore/TrendInvesting/internal/sizing
-              desc: "cmd/ is composition only and contains no rules: position size is decided by internal/strategy, never by the composition root."
+              desc: "cmd/ is composition only and contains no rules: position size is decided by the strategy and the order planner, never by the composition root."
 
     forbidigo:
       # Determinism: a decision must depend only on the ordered event stream and

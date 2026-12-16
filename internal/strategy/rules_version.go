@@ -1,3 +1,10 @@
+// Package strategy holds only the retired Turtle reducer's version record
+// (ADR 0029): the last RulesVersion it declared and the rule surface each
+// released version was built against. The rows are evidence and never change
+// (AGENTS.md rule 6); scripts/rule-surface-append-only.sh refuses a pull
+// request that alters or removes one. The reducer, its tests and its decision
+// corpus are kept at the turtle-final tag, and the comments below that name
+// them describe the code there. No live strategy reads this package.
 package strategy
 
 // RulesVersion is the semantic version of this package's trading rules —

@@ -258,8 +258,8 @@ Delisting Exit (`strategy.campaign.exited` with reason `delisting`, ADR
 0009); the engine's simulated account then holds none of it. `positions`
 shows a `delisting` row taking the whole holding off, so an entry of 100
 followed by a delisting is 0, and a snapshot of nothing agrees. Only the
-Turtle reducer records a Delisting Exit, and it runs only in backtests and
-demos: Boost and the IRAs never record one. Exits for any other reason
+retired Turtle reducer recorded a Delisting Exit (ADR 0029): Boost and the
+IRAs never record one. Exits for any other reason
 follow the fill that closed the holding, so they move nothing more. A
 Campaign exits once: a second copy of its Delisting Exit closes nothing,
 and a second Delisting Exit of the same Campaign stating different
