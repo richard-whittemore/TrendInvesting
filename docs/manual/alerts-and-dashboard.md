@@ -2184,16 +2184,33 @@ account or does not follow the last accepted snapshot replaces none of them.
   same list.
 - When the reporter set a channel aside, the summary it sends on the others
   ends with "Channels not delivering:" and each such channel and why.
-- With the IBKR adapter, the summary shows the cash checks of the latest
-  reading after the close (ADR 0019, amended 2026-10-18): "Cash drift since
+- With the IBKR adapter, the summary shows the cash checks of **that
+  session's own** reading after the close, though it is usually taken the
+  next morning (ADR 0019, amended 2026-10-18): "Cash drift since
   the previous close", the day's difference the adapter accepted (at most 1%
   of net liquidation), and "unexplained cash since the cash was last
   explained", that difference added up since a reconciliation the engine
   explained, or since the latest starting book you approved (for Boost
   always that starting book, since its book carries no cash; approving a
   fresh run with a new starting book starts the figure again from it). A figure that keeps growing is a posting no trade
-  explains: check the account in IBKR. When the latest reading was stamped
-  at its read time it says "Cash drift: not checked".
+  explains: check the account in IBKR.
+- When that reading could not stand for the close, the summary says "Cash
+  drift: not checked" and the reason, from the first failure on. The net
+  liquidation, cash and holdings it shows are then that failed reading's, at
+  the read time stated beside the net liquidation; they enter no return and
+  no average for the day.
+- When the log holds no reading for that session, the summary says "Cash
+  drift: not checked (no reading after this session's close is recorded yet
+  ...)", and never repeats an earlier session's check. Any account figures it
+  shows are older: go by the time stated with the net liquidation. The log
+  records a session's reading before its close, and the summary waits for the
+  close, so in practice this is a session caught up on in one batch with a
+  later one: the batch is read once, for its last session
+  ([market data](market-data.md)).
+- A reading is tied to its session by the log's order, not by its date, so one
+  taken after a weekend or a holiday, or the same evening, is still the
+  closed session's. A snapshot taken while the market is open is no
+  session's check.
 
 ## Which chapter explains each alert
 
@@ -2559,7 +2576,8 @@ nor that nothing was analysed ("Its log", above).
   `TestANonPositiveWithheldSalePagesSellByHand`,
   `TestASaleRefusedAsBrokerHoldingPagesSellByHand`,
   `TestAChannelTheReporterCannotUseIsAnUrgentAlertOnTheOthers` and
-  `TestTheSummaryListsTheDaysSkippedTrades`; for an order never sent,
+  `TestTheSummaryListsTheDaysSkippedTrades`; for a session's own reading,
+  `TestASessionsSummaryShowsItsOwnReading`; for an order never sent,
   `TestTheSummarySaysARetiredOrderWasNeverSent`,
   `TestARetirementOnALaterDayIsListedOnTheDayItIsRecorded`,
   `TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent` and

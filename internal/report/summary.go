@@ -227,8 +227,8 @@ type Summary struct {
 	// Costs is what the account has paid in commissions, fees and broker
 	// interest (Costs).
 	Costs Costs
-	// CashChecked is set when the latest broker snapshot is the IBKR
-	// adapter's reading as of a close (version 2): CashDrift is then the
+	// CashChecked is set when the reading after this session's close
+	// (readingOfSession) stands for that close: CashDrift is then the
 	// cash drift since the previous close it accepted, within its daily
 	// bound, and UnexplainedCash that drift added up since the cash was
 	// last explained: a reconciliation the engine explained, else the
@@ -236,12 +236,17 @@ type Summary struct {
 	// book carries no cash; a run whose chain holds neither (a dry run's
 	// first run, which has no approval) takes the daily basis, so the
 	// figure is the day's drift (ADR 0019, amended 2026-10-18).
-	// CashUnchecked is set instead when that snapshot is a version-2 reading
-	// stamped at its read time, which checked no drift.
-	CashChecked     bool
-	CashUnchecked   bool
-	CashDrift       float64
-	UnexplainedCash float64
+	// CashUnchecked is set instead when that reading could not stand for the
+	// close, so it checked no drift, and CashUncheckedReason is why, as the
+	// adapter recorded it. CashNotRead is set when the log records no reading
+	// for this session: none is taken yet, or its batch was read for a later
+	// session. Another session's check is never shown in its place.
+	CashChecked         bool
+	CashUnchecked       bool
+	CashUncheckedReason string
+	CashNotRead         bool
+	CashDrift           float64
+	UnexplainedCash     float64
 	// RejectedInputs counts the inputs the summary would have read (bars,
 	// snapshots, the day's fills) that are at a schema version this build
 	// does not read or that fail validation. None of them moves a figure.
@@ -257,7 +262,11 @@ type Summary struct {
 // the date's too: it marks the order's line retired, or adds that line when
 // the order was released on an earlier day (markRetired).
 // Events after the date are ignored, so a past day's summary does not change
-// when the journal grows.
+// when the journal grows, except the reading after the session's close: it
+// is the session's own whenever it was taken (readingOfSession), so the cash
+// check, holdings, cash and net liquidation shown are that reading's, at the
+// time it states. One dated after the day is no account point and no part of
+// the costs' average.
 //
 // A journal keeps the inputs the engine refused, so an input that does not
 // read or validate is skipped and counted in RejectedInputs: refusing the
@@ -350,8 +359,18 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	withheld := map[time.Time]bool{}
 	unknown := map[string]bool{}
 	pairEarlier(earlier, end, account, strategy, benchmark, netBy, closeNet, closes, withheld, unknown)
+	reading, expected := readingOfSession(envelopes, account, strategy, date)
+	switch {
+	case reading == nil:
+		s.CashNotRead = expected
+	case reading.broker.AsOfClose:
+		s.CashChecked, s.CashDrift, s.UnexplainedCash = true, reading.broker.CashDrift, reading.broker.UnexplainedCash
+	default:
+		s.CashUnchecked, s.CashUncheckedReason = true, reading.broker.NotAsOfClose
+	}
 	for _, e := range envelopes {
-		if !e.EventTime.Before(end) {
+		later := !e.EventTime.Before(end)
+		if later && (reading == nil || e.Type != event.AccountSnapshotEventType || e.ID != reading.accountSnapshot) {
 			continue
 		}
 		today := dateOf(e.EventTime) == date
@@ -371,17 +390,16 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			s.HaveSnapshot, s.HoldingsAsOf, s.NetLiquidation, s.Holdings = true, p.AsOf, p.NetLiquidation, p.Positions
 			s.QuantityScale = p.QuantityScale
 			s.HaveCash, s.SettledCash, s.TotalCash = cash, p.SettledCash, p.TotalCash
+			if later {
+				continue // the session's own reading, shown at its time
+			}
 			netBy[dateOf(p.AsOf)] = p.NetLiquidation
 			closeNet[p.AsOf.UTC()] = p.NetLiquidation
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
 			if read(e, brokerSnapshotVersions, &p) != nil {
 				s.RejectedInputs++
-				continue
 			}
-			readAt := e.SchemaVersion == event.BrokerSnapshotReadAtVersion || e.SchemaVersion == event.BrokerSnapshotFractionalVersion
-			s.CashChecked, s.CashUnchecked = readAt && p.AsOfClose, readAt && !p.AsOfClose
-			s.CashDrift, s.UnexplainedCash = p.CashDrift, p.UnexplainedCash
 		case event.CompletedBarEventType:
 			p, bar, err := readBar(e)
 			if err != nil {

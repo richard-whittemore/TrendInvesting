@@ -135,11 +135,17 @@ func TestFractionalAdapterRecordsInSummary(t *testing.T) {
 			e.Payload, _ = json.Marshal(p)
 		}
 	}
+	beside := event.AccountCashSnapshotPayload{AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{
+		AccountID: "trad-ira", AsOf: day(0).Add(time.Hour), Currency: "USD", NetLiquidation: 100000, QuantityScale: event.FractionalQuantityScale,
+		Positions: []event.AccountPosition{{InstrumentID: "AAA", Quantity: 123456}}}, SettledCash: new(100000.0), TotalCash: 100000}
+	s.add(event.AccountSnapshotEventType, beside.SchemaVersion(), "broker:account.snapshot", day(0).Add(time.Hour), beside)
 	s.add(event.BrokerSnapshotEventType, event.BrokerSnapshotFractionalVersion, "broker", day(0).Add(time.Hour), event.BrokerSnapshotPayload{
 		AccountID: "trad-ira", AsOf: day(0).Add(time.Hour), ReadAt: day(0).Add(time.Hour), NotAsOfClose: "synthetic open order after close",
 		QuantityScale: event.FractionalQuantityScale, NetLiquidation: 100000, ReadNetLiquidation: 100000, ExcessLiquidity: 100000,
 		Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{},
 	})
+	s.mark(day(0))
+	s.closed(day(0), "")
 	summary, err := report.Summarize(s.out, "2024-01-02", "SPY")
 	if err != nil {
 		t.Fatal(err)
