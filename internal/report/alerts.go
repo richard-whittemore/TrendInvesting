@@ -775,7 +775,7 @@ func pendingCashAlert(account string, e event.Envelope, p event.ReconciliationRe
 	return Alert{
 		Key: key, Kind: KindReconciliation, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title:      fmt.Sprintf("%s: reconciliation %s (%s)", account, p.Classification, p.ReconciliationID),
-		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, cents(abs(residual)), p.Currency, rest, p.ReconciliationID, p.Detail, end),
+		Body:       fmt.Sprintf("%s: cash differs from the book by %s %s %s Reconciliation %s: %s.%s", account, event.FormatCents(abs(residual)), p.Currency, rest, p.ReconciliationID, p.Detail, end),
 		PublicBody: fmt.Sprintf("%s: cash differs from the book %s Figures are in the journal (journal-query) and the dashboard.%s", account, rest, end),
 	}
 }
@@ -907,9 +907,6 @@ func (g gateState) unknownOrdersNote(boost bool) string {
 }
 
 func abs(c int64) int64 { return max(c, -c) }
-
-// cents formats whole cents as dollars and cents.
-func cents(c int64) string { return fmt.Sprintf("%d.%02d", c/100, c%100) }
 
 func slicesConcat(a, b []string) []string { return append(append([]string{}, a...), b...) }
 
