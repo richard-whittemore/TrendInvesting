@@ -16,7 +16,7 @@ import (
 // to end from one that simply ran out of bars (ADR 0012).
 
 // validRunStoppedPayload is the fixture stop: LEAN's untrusted DELISTED,
-// naming AAPL (adapter/lean/algorithm.go's handle_delisting).
+// naming AAPL (the retired LEAN adapter's handle_delisting, at the turtle-final tag).
 func validRunStoppedPayload() event.AdapterRunStoppedPayload {
 	return event.AdapterRunStoppedPayload{
 		Reason:       event.AdapterRunStoppedReasonDelisted,

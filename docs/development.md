@@ -172,7 +172,7 @@ The ticket numbers age the moment those tickets close, and the same fact (which 
 
 ## Python lint
 
-`make adapter-test` (and so `make check` and CI) first runs ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style), and the LEAN algorithm's star import of `AlgorithmImports`. Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
+`make adapter-test` (and so `make check` and CI) first runs ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style). Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
 
 Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file.
 
@@ -491,7 +491,7 @@ folder.
 - `internal/restart/` owns the restart rules (ADR 0019, "The state survives a restart"; ADR 0026, point 5; ADR 0027 §6): which earlier log is the latest run, which logs are abandoned resume attempts or abandoned starts, how a log that cannot be read is classified, and whether a fresh run's approval restores the latch and incident the approved log ended in without loosening them. Its functions are pure over already-recovered records; the commands (`cmd/engine`, `cmd/dashboard`, `cmd/reporter`) list the logs through `internal/journalquery` and read them.
 - `internal/targetweight/momentum/` owns the IRAs' momentum combination rule (ADR 0026 point 1): universe ranking, 12-1 scores, the sector cap, inverse-volatility weights and risk-off, as plain inputs and outputs with no events, sharing nothing with `internal/strategy/` (AGENTS.md rule 4).
 - Future strategy packages must not import LEAN, database, or transport implementations.
-- `adapter/lean/` documents and will contain the deliberately thin Python boundary.
+- `adapter/ibkr/` and `adapter/marketdata/` are the deliberately thin Python boundaries; the LEAN adapter that was `adapter/lean/` is kept at the `turtle-final` tag (ADR 0029).
 
 ## Adding a strategy
 

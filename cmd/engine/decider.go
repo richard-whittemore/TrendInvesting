@@ -356,12 +356,11 @@ func (g *wireGuard) failure() error {
 //
 // Changing transport.Decider to return []event.Envelope was rejected here.
 // It would touch transport/protocol.go's Response shape, transport/client.go's
-// Client.Decide, both existing callers (cmd/transport-spike, transport/spike)
-// and the whole of transport/transport_test.go — the wire shape ADR 0014
-// actually measured round-trip latency for — to solve a problem this
-// composition can avoid creating in the first place: nothing about the
-// newline-delimited frame format needs to change for one reply to carry
-// several decisions.
+// Client.Decide, its callers and the whole of transport/transport_test.go —
+// the wire shape ADR 0014 actually measured round-trip latency for — to solve
+// a problem this composition can avoid creating in the first place: nothing
+// about the newline-delimited frame format needs to change for one reply to
+// carry several decisions.
 //
 // So this Decider returns exactly one envelope, of Type decisionsEventType,
 // whose Payload is decisionsPayload: the reducer's own decisions for this

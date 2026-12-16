@@ -154,7 +154,7 @@ jobs:
       - name: Run Go tests
         run: go test -race -timeout 20m ./...
 
-      - name: Run the LEAN adapter suite
+      - name: Run the adapter suites
         run: make adapter-test
 
   go-amd64:
