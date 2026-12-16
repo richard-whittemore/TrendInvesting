@@ -636,8 +636,15 @@ ADR 0026, note of 2026-12-15). No order is ever sized or valued from it.
   Excess Liquidity thresholds in its configuration. The adapter reads this from
   the run's log. An IRA's engine gets none.
 
-**Install order: the engine first, then the adapter; roll back in the opposite
-order.** An older engine refuses the record, and a refusal stops the adapter,
+**Install order: the engine first, then the adapter, then the reporter that
+pages when readings stop; roll back in the opposite order.** That reporter,
+installed before both others are running, pages urgently at 10:00 New York time
+every trading day, because no reading is being sent
+([alerts](alerts-and-dashboard.md#alerts-this-chapter-explains)). Every
+`ti-release` run installs the release's reporter, with `--engine` too, so when
+one release brings both, start the adapter straight after the engine; if that
+is after 10:00 New York time, expect one page before the first reading. An
+older engine refuses the record, and a refusal stops the adapter,
 so the adapter checks the version and sends an older engine none: the alarm
 then works as before, from full snapshots only. If an engine ever does refuse
 a reading, the adapter stops and the reading stays in the pending file, where
@@ -650,7 +657,8 @@ What the journal says: `ibkr margin reading of HH:MM UTC missed: <why>; the
 next tick tries again` for each one missed. When the reason will still hold at
 the next 5-minute mark, the line says instead `no reading until ...` and what
 ends it. Once per start it says `ibkr margin readings are not sent in this run`
-when the engine reads none. Nothing pages you yet when readings stop. A full
+when the engine reads none. The reporter pages you once none has arrived for 30
+minutes while the market is open. A full
 day adds about 67 KB to the engine's log (78 readings of about 860 bytes).
 
 ## What runs today, and what does not

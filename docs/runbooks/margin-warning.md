@@ -12,7 +12,8 @@ One that fails is simply missing. If IBKR never finishes sending one, they all
 stop until the next full account read makes the connection again, normally
 after the close; the adapter's journal then says `an earlier account-values
 download never ended; no reading until the connection is made again`
-(`journalctl -u ti-adapter-boost`). Nothing pages you yet when they stop:
+(`journalctl -u ti-adapter-boost`). The reporter pages you once they have
+been missing for 30 minutes while the market is open ("No reading", below);
 during a fast fall, look at Excess Liquidity in IBKR's own app too. Its thresholds are in the account's hashed configuration
 (`excess_liquidity_warning`, `excess_liquidity_urgent`,
 `excess_liquidity_stale_minutes`). Each change of level is recorded as a
@@ -91,7 +92,13 @@ reporter checks every 5 minutes, around the clock, seven days a week).
      steps the page gives ("Selling by hand safely").
 3. **No reading** (the cause says `no-reading`): the adapter has had no
    Excess Liquidity for the stale period. Check the gateway first
-   (`gateway-login.md`).
+   (`gateway-login.md`), then the adapter's own reason
+   (`journalctl -u ti-adapter-boost | grep "margin reading"`). If readings and
+   full snapshots both stopped, the engine raises no alarm and sells nothing;
+   the reporter's Pushover page "no Excess Liquidity reading for 30 minutes
+   while the market is open" is then the only signal. Read the cushion in
+   IBKR's app and, if it is below 20%, sell back to 98% by hand ("Selling by
+   hand safely").
 4. **After the sale**, the account stays Normal unless something else
    moved it; the boost may buy again when Boost's rule says so. If you want
    it not to, engage the kill switch or stop the

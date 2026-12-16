@@ -71,6 +71,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   2026-12-15). It starts on the server once the 1.36.0 engine and then this
   adapter are installed there; until then the alarm sees only the full account
   reading, normally after the close (`docs/manual/states-and-kill-switch.md`).
+  The reporter pages when no reading has come for 30 minutes while the market
+  is open; it is to be installed last, after that engine and that adapter, or
+  it pages every trading day (`docs/manual/alerts-and-dashboard.md`).
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,

@@ -491,7 +491,7 @@ figures alone, sent every 5 minutes while the market is open:
 | --- | --- |
 | clear | 40% or more |
 | warning | below 40% |
-| urgent | below 20%, or no reading for 30 minutes while the market is open (judged when a full snapshot arrives, so a total silence is not seen here) |
+| urgent | below 20%, or no reading for 30 minutes while the market is open (judged when a full snapshot arrives, so a total silence is not seen here; the reporter pages for it, below) |
 
 **The adapter sends the margin readings** to a Boost engine on rules version
 1.36.0 or later ([when, and when not](ibkr-adapter.md#the-margin-reading-during-the-day)).
@@ -519,7 +519,8 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   while that snapshot is still fresh but has a holding with no price. The
   price is that the alarm then sees nothing new until the next full snapshot
   that can be used: watch Excess Liquidity in IBKR's own app meanwhile.
-  Nothing pages you about the missing readings themselves yet. The adapter
+  The reporter pages you once the readings have been missing for 30 minutes
+  while the market is open (below). The adapter
   never delivers a full snapshot it could not read whole; what it does
   instead is in [IBKR adapter](ibkr-adapter.md), "What can go wrong". If one
   ever did reach the engine, only unreadable **positions** are confirmed to
@@ -540,6 +541,18 @@ liquidation of zero or less, with Excess Liquidity readable, is a reading,
 and the worst one: there is no ratio, but it is below every threshold, so
 the alarm is urgent at once, market open or not (cause
 `non-positive-net-liquidation`).
+
+The engine decides the alarm only when a margin reading or a full snapshot
+arrives, so if both stop it raises no alarm and fires no sale. The reporter
+covers that gap with a page of its own: at each firing, while the NYSE market
+is open, it pages urgently once the journal has held no Excess Liquidity
+reading of either kind for the same 30 minutes, counted from the session's
+open at the earliest, whenever the run started ("no Excess Liquidity reading for 30 minutes while the
+market is open", [alerts](alerts-and-dashboard.md#alerts-this-chapter-explains)).
+That page is not a `risk.margin.alarm` and sells nothing; check the cushion
+in IBKR's app and sell by hand if it is below 20%. A recorded clock that
+would let the engine itself turn the alarm urgent without a reading is not
+built; it would need an ADR first.
 
 Every IBKR snapshot must say whether the market was open and list its open
 orders; a snapshot that leaves either out is refused as invalid. "No open

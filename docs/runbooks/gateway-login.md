@@ -135,9 +135,9 @@ broker snapshots, the engines cannot decide: a session without its bar or
 snapshot is withheld (`missing-bars`, `stale-account-snapshot`), a sell
 checked against an old broker snapshot is refused (`stale-broker-snapshot`,
 one urgent alert per outage), and with no Excess Liquidity reading for the
-stale period while the market is open the margin alarm turns urgent. The
-sale that alarm fires is withheld until a good snapshot arrives
-(`margin-warning.md`). Nothing is sent that was not checked against a fresh
+stale period while the market is open the reporter pages for the margin
+account: the engine's margin alarm moves only when a reading arrives, and
+sells nothing meanwhile (`margin-warning.md`). Nothing is sent that was not checked against a fresh
 IBKR view.
 
 ## Steps

@@ -786,6 +786,14 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 	alerts = append(alerts, report.IncompleteSellAlerts(instance, entries, strategy)...)
 	alerts = append(alerts, report.SellEndedAlerts(instance, entries, strategy)...)
 	alerts = append(alerts, report.UnacknowledgedAlerts(orders, now, ackWithin, func(key string) bool { return deliveredAnywhere(seen, key) })...)
+	// The margin alarm's stale reading, checked by the reporter's clock so a
+	// feed of readings that stops still pages (ADR 0026, point 6; manual,
+	// alerts-and-dashboard.md, "Alerts this chapter explains").
+	if stale, ok, err := report.MarginReadingStaleAlert(envelopes, instance, now); err != nil {
+		alerts = append(alerts, report.MarginReadingUncheckedAlert(instance, err, now))
+	} else if ok {
+		alerts = append(alerts, stale)
+	}
 	var notice *report.Alert
 	history, notice = reporterHistory(path, recovery, account, now)
 	if notice != nil {
