@@ -207,7 +207,10 @@ func clockStep(path, command, host string, senders []sender, setAside []channelF
 		}
 		return h.Last, resolveErr
 	case !h.Last.Passed && h.Failures >= clockPagesAfter:
-		return h.Last, deliver(senders, report.ClockDriftAlert(host, *h.Last, h.Failures), seen, sent, repeats, now, every, record)
+		// No paging policy: a clock fault is capital-safety, which the policy
+		// sends to every channel at once (alerts-and-dashboard.md, "Paging
+		// invariant").
+		return h.Last, deliver(senders, report.ClockDriftAlert(host, *h.Last, h.Failures), seen, sent, repeats, now, every, record, nil)
 	}
 	return h.Last, nil
 }

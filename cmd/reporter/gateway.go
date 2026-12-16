@@ -156,7 +156,7 @@ func loadHostGateway(path string) (hostGateway, error) {
 	return h, nil
 }
 
-// gatewayStep checks the Gateway under an exclusive lock on the host's
+// step checks the Gateway under an exclusive lock on the host's
 // gateway state, so a check is made by one reporter at a time (the caller
 // runs it only for the owning instance; a firing that finds the lock held
 // says so and leaves the check to the next). A logged-out Gateway is timed
@@ -167,11 +167,7 @@ func loadHostGateway(path string) (hostGateway, error) {
 // (or its escalation period, if longer). A completed login newer than the
 // outage's start resolves the page and forgets it, so the next outage pages
 // anew (docs/manual/server.md, "The Gateway is logged out").
-func gatewayStep(path string, check gatewayChecker, sample func() (gatewayUnitSample, error), host string, sched gatewaySchedule, window func() time.Time, unitState string, note func(string), senders []sender, setAside []channelFault, clock func() time.Time, policies ...*pagingPolicy) (retErr error) {
-	return (gatewayTarget{}).step(path, check, sample, host, sched, window, unitState, note, senders, setAside, clock, policies...)
-}
-
-func (target gatewayTarget) step(path string, check gatewayChecker, sample func() (gatewayUnitSample, error), host string, sched gatewaySchedule, window func() time.Time, unitState string, note func(string), senders []sender, setAside []channelFault, clock func() time.Time, policies ...*pagingPolicy) (retErr error) {
+func (target gatewayTarget) step(path string, check gatewayChecker, sample func() (gatewayUnitSample, error), host string, sched gatewaySchedule, window func() time.Time, unitState string, note func(string), senders []sender, setAside []channelFault, clock func() time.Time, policy *pagingPolicy) (retErr error) {
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return fmt.Errorf("reporter: the gateway state's lock: %w", err)
@@ -424,8 +420,8 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		grace = ev.resetEnd
 	}
 	if !ev.resetWait && (sched.inWindow(now) || now.Sub(grace) < gatewayPagesAfter) {
-		if p := policyOf(policies); p != nil {
-			_, _, _, policyErr := p.routeAndCancel(senders, a, seen, sent, now, gatewayRemindEvery)
+		if policy != nil {
+			_, _, _, policyErr := policy.routeAndCancel(senders, a, seen, sent, now, gatewayRemindEvery)
 			retErr = errors.Join(retErr, policyErr)
 		}
 		return errors.Join(retErr, record())
@@ -453,7 +449,7 @@ func (target gatewayTarget) step(path string, check gatewayChecker, sample func(
 		forgetAlert(key, keep, seen, sent, repeats)
 		h.Resolving = false
 	}
-	err = deliver(senders, a, seen, sent, repeats, now, gatewayRemindEvery, record, policies...)
+	err = deliver(senders, a, seen, sent, repeats, now, gatewayRemindEvery, record, policy)
 	return errors.Join(retErr, err, record())
 }
 

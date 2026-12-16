@@ -263,7 +263,9 @@ func channelKey(channel, alertKey string) string { return channel + "|" + alertK
 // channel can tell a repeat from the first delivery. After each success,
 // record saves the state, so a run stopped midway has saved every delivery
 // it made. The error joins every channel failure and every failed save.
-func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policies ...*pagingPolicy) error {
+// policy routes the alert (alerts-and-dashboard.md, "Paging invariant"); a nil
+// policy sends it to every channel due at once, and the caller says why.
+func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, now time.Time, every time.Duration, record func() error, policy *pagingPolicy) error {
 	// Account changes are routine notices, never pages, even when the
 	// paging delay is bypassed (manual, "The history across restarts").
 	if a.Kind == kindAccountChanged {
@@ -276,12 +278,12 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		senders = routine
 	}
 	var policyErr error
-	if p := policyOf(policies); p != nil {
+	if policy != nil {
 		key := channelKey("escalation", a.Key)
 		before := sent[key]
 		observed := sent[channelKey("observed", a.Key)]
 		receiptsBefore := len(seen)
-		senders, a, every, policyErr = p.routeAndCancel(senders, a, seen, sent, now, every)
+		senders, a, every, policyErr = policy.routeAndCancel(senders, a, seen, sent, now, every)
 		if !before.Equal(sent[key]) || !observed.Equal(sent[channelKey("observed", a.Key)]) || receiptsBefore != len(seen) {
 			policyErr = errors.Join(policyErr, record())
 		}
@@ -328,7 +330,7 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 		}
 		keepReceipt(s, a, seen, now)
 		seen[key] = true
-		if a.Repeat || policyOf(policies) != nil {
+		if a.Repeat || policy != nil {
 			sent[key] = now
 		}
 		if repeat > 0 {

@@ -301,7 +301,7 @@ func TestAnAcknowledgedAlertClosesItsIssueOnce(t *testing.T) {
 	s := newIssues(tr)
 	a := haltAlert()
 	seen := map[string]bool{}
-	if err := deliver([]sender{s}, a, seen, map[string]time.Time{}, map[string]int{}, t0, time.Minute, func() error { return nil }); err != nil {
+	if err := deliver([]sender{s}, a, seen, map[string]time.Time{}, map[string]int{}, t0, time.Minute, func() error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
 	a.Acknowledged = true
@@ -314,7 +314,7 @@ func TestAnAcknowledgedAlertClosesItsIssueOnce(t *testing.T) {
 		t.Fatalf("open=%v writes=%d comments=%d labels=%v, want closed with one create, one closing comment, one close and the label taken off", tr.issues[0].open, tr.writes, len(tr.issues[0].comments), tr.issues[0].labels)
 	}
 	// The record stops the alert being delivered again: it would reopen.
-	if err := deliver([]sender{s}, a, seen, map[string]time.Time{}, map[string]int{}, t0.Add(time.Hour), time.Minute, func() error { return nil }); err != nil || len(tr.issues) != 1 {
+	if err := deliver([]sender{s}, a, seen, map[string]time.Time{}, map[string]int{}, t0.Add(time.Hour), time.Minute, func() error { return nil }, nil); err != nil || len(tr.issues) != 1 {
 		t.Fatalf("an acknowledged alert is sent again: %v, %d issues", err, len(tr.issues))
 	}
 }
@@ -704,7 +704,7 @@ func TestTheDailySummaryNeverGoesToGitHubIssues(t *testing.T) {
 	}
 	tr := &fakeTracker{}
 	a := report.Alert{Key: "summary:x", Kind: kindSummary, Severity: report.Routine, Title: "summary", Body: "equity 100"}
-	if err := deliver([]sender{newIssues(tr)}, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, t0, time.Minute, func() error { return nil }); err != nil || len(tr.issues) != 0 {
+	if err := deliver([]sender{newIssues(tr)}, a, map[string]bool{}, map[string]time.Time{}, map[string]int{}, t0, time.Minute, func() error { return nil }, nil); err != nil || len(tr.issues) != 0 {
 		t.Fatalf("summary reached the tracker: %v %d", err, len(tr.issues))
 	}
 }
