@@ -22,7 +22,8 @@
 #   ti-release --programs      print the programs a release carries and
 #                              each one's install class; read-only
 #   ti-release --status        print the programs and engine builds separately,
-#                              whether operator is in step with the engine,
+#                              an --engine install that did not finish,
+#                              whether operator is shown to match the engine,
 #                              the previous programs tag, and whether a
 #                              kept build (.replaced or .rescue-*) is waiting;
 #                              read-only, takes no lock, needs no root; run it
@@ -263,17 +264,39 @@ operator_source() {
 }
 operator_intact() { test -f "$1/operator" && test "$(sha "$1/operator")" = "$(awk '$2 == "operator" { print $1 }' "$1/checksums.txt")"; }
 
+# engine_set_changed: the installed engine, operator or BUILD differs from the
+# copy keep_engine made before the last --engine install.
+engine_set_changed() {
+  local f a b
+  for f in ti-engine operator BUILD; do
+    a=$bin/$f b=$releases/.engine-before/initial/$f
+    if test ! -e "$a" && test ! -e "$b"; then continue; fi
+    cmp -s "$a" "$b" || return 0
+  done
+  return 1
+}
+
 # operator_state: one line on which build operator is on, for --status and the
-# end of an install. It claims the engine's build only when a kept build proves
-# it, and warns when a kept build proves operator is another engine's.
+# end of an install. It claims the engine's build only when a kept release
+# proves it, and warns otherwise. The hand-installed build (initial) proves
+# nothing: it is a copy of whatever was in bin. An unfinished --engine install
+# that replaced something comes first, since BUILD is then not to be believed
+# (docs/manual/server.md, "Installing a release").
 operator_state() {
-  local eng=unknown cur src name d
+  local eng=unknown cur src name d hand see="(docs/manual/server.md, Installing a release)"
+  if test -f "$releases/.engine-before/pending" && engine_set_changed; then
+    echo "WARNING: an --engine install did not finish (or is running now), so ti-engine, operator and BUILD may be from different builds; do not approve a fresh run until sudo ti-release --engine <tag> completes $see"
+    return 0
+  fi
   if valid_build_identity "$bin/BUILD"; then eng=$(cat "$bin/BUILD"); fi
   cur=$(cat "$releases/current" 2>/dev/null || true)
   if test ! -f "$bin/operator"; then echo "no operator is installed; --engine installs it with its engine"; return 0; fi
-  if test -z "$cur"; then echo "installed by hand, beside the engine ($eng)"; return 0; fi
+  hand="installed by hand beside the engine ($eng), UNPROVED: its own build is not recorded; compare the two before approving a fresh run $see"
+  if test -z "$cur"; then echo "$hand"; return 0; fi
   if src=$(operator_source) && cmp -s "$bin/operator" "$src/operator"; then
-    if test "${src##*/}" = "$cur"; then
+    if test "${src##*/}" = initial; then
+      if test "$cur" = initial; then echo "$hand"; else echo "held back, not $cur's: $hand"; fi
+    elif test "${src##*/}" = "$cur"; then
       echo "$eng, in step with the engine"
     else
       echo "held back on the engine's build ($eng), not $cur's"
@@ -283,11 +306,11 @@ operator_state() {
   for name in current previous; do
     d=$(cat "$releases/$name" 2>/dev/null || true)
     if test -n "$d" && cmp -s "$bin/operator" "$releases/$d/operator" && ! cmp -s "$bin/ti-engine" "$releases/$d/ti-engine"; then
-      echo "WARNING: $d's, but the engine is $eng; do not approve a fresh run with it until they match (docs/manual/server.md, Installing a release)"
+      echo "WARNING: $d's, but the engine is $eng; do not approve a fresh run with it until they match $see"
       return 0
     fi
   done
-  echo "held back with the engine ($eng), not $cur's; no kept build has that engine to compare it with"
+  echo "WARNING: UNPROVED: no kept build holds this operator with the engine ($eng); compare the two before approving a fresh run $see"
 }
 
 if test "$mode" = status; then
@@ -303,6 +326,9 @@ if test "$mode" = status; then
     fi
   else
     echo "engine before last --engine: none"
+  fi
+  if test -f "$releases/.engine-before/pending"; then
+    echo "engine install: UNFINISHED (or running now, if the lock below is held by a live run); run sudo ti-release --engine <tag> again at the approved fresh run (docs/manual/server.md, If a release fails part way)"
   fi
   echo "operator: $(operator_state)"
   lock_stale=0

@@ -154,7 +154,9 @@ STUB
 # The stand-in curl and mv: each records its arguments and runs the real one;
 # mv fails the first FAKE_MV_FAIL_N (default 1) times it would rename onto the
 # path in FAKE_MV_FAIL; every rename onto a path starting with FAKE_MV_FAIL2
-# fails.
+# fails. One that would rename onto the path in FAKE_MV_KILL kills the
+# ti-release that called it instead (only that one process, checked by name),
+# as a power cut would.
 real_curl=$(command -v curl)
 real_mv=$(command -v mv)
 mkdir -p "$work/path"
@@ -166,6 +168,10 @@ STUB
 cat >"$work/path/mv" <<STUB
 #!/bin/bash
 last=\${*: -1}
+if test -n "\${FAKE_MV_KILL:-}" && test "\$last" = "\$FAKE_MV_KILL"; then
+  case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -9 "\$PPID" ;; esac
+  exit 1
+fi
 if test -n "\${FAKE_MV_FAIL2:-}" && [[ "\$last" == "\$FAKE_MV_FAIL2"* ]]; then
   echo "mv: No space left on device" >&2
   exit 1
@@ -413,20 +419,22 @@ fresh_server
 expect "a plain release over another engine build" 0 "$(run v1.0.0)"
 pair "a plain release over another engine build" hand hand
 expect "a plain release installs the others" "echo journal-query v1.0.0" "$(installed journal-query)"
-says "a plain release" "operator was held back on the engine's build (hand-build)"
+# Nothing shows which build a hand-installed operator came from.
+by_hand="installed by hand beside the engine (hand-build), UNPROVED"
+says "a plain release" "operator was held back, not v1.0.0's: $by_hand"
 expect "status with operator held back" 0 "$(run --status)"
-says "status" "operator: held back on the engine's build (hand-build), not v1.0.0's"
+says "status" "operator: held back, not v1.0.0's: $by_hand"
 expect "the same tag again" 0 "$(run v1.0.0)"
 says "the same tag again" "already installed"
-says "the same tag again" "operator was held back on the engine's build (hand-build)"
+says "the same tag again" "operator was held back, not v1.0.0's: $by_hand"
 pair "the same tag again" hand hand
 expect "a second plain release" 0 "$(run v1.1.0)"
 pair "a second plain release" hand hand
 expect "status once no kept build has the engine" 0 "$(run --status)"
-says "status once no kept build has the engine" "operator: held back with the engine (hand-build), not v1.1.0's"
+says "status once no kept build has the engine" "operator: WARNING: UNPROVED: no kept build holds this operator with the engine (hand-build)"
 expect "a plain rollback" 0 "$(run --rollback)"
 pair "a plain rollback" hand hand
-says "a plain rollback" "operator was held back"
+says "a plain rollback" "operator: WARNING: UNPROVED"
 expect "--engine of the tag already installed" 0 "$(run --engine v1.0.0)"
 pair "--engine of the tag already installed" v1.0.0 v1.0.0
 expect "status with the pair on the current build" 0 "$(run --status)"
@@ -435,6 +443,15 @@ expect "--engine --rollback" 0 "$(run --engine --rollback)"
 pair "--engine --rollback" v1.1.0 v1.1.0
 expect "a plain rollback of a moved pair" 0 "$(run --rollback)"
 pair "a plain rollback of a moved pair" v1.1.0 v1.1.0
+says "a plain rollback of a moved pair" "operator was held back on the engine's build (v1.1.0), not v1.0.0's"
+fresh_server
+expect "status before any release" 0 "$(run --status)"
+says "status before any release" "operator: $by_hand"
+fresh_server
+run --engine v1.0.0 >/dev/null
+expect "--engine --rollback to the hand-installed build" 0 "$(run --engine --rollback)"
+expect "status on the hand-installed build put back" 0 "$(run --status)"
+says "status on the hand-installed build put back" "operator: $by_hand"
 
 # The release whose engine build is the installed one brings its operator.
 same_engine_server() {
@@ -456,7 +473,7 @@ for wrong in missing invalid other bytes; do
   esac
   expect "a plain release with $wrong engine identity" 0 "$(run v1.0.0)"
   expect "operator with $wrong engine identity" "echo operator hand" "$(installed operator)"
-  says "a plain release with $wrong engine identity" "operator was held back"
+  says "a plain release with $wrong engine identity" "UNPROVED"
 done
 fresh_server
 rm "$TI_PREFIX/bin/ti-engine" "$TI_PREFIX/bin/operator" "$TI_PREFIX/bin/BUILD"
@@ -504,6 +521,10 @@ pair "a plain rollback over an operator out of step" hand hand
 older_install v1.1.0
 expect "a plain release with no operator for the engine" 0 "$(run v1.1.0)"
 says "a plain release with no operator for the engine" "WARNING: v1.1.0's, but the engine is hand-build"
+run v1.3.0 >/dev/null
+run v1.0.0 >/dev/null
+expect "status once the build of an operator out of step is pruned" 0 "$(run --status)"
+says "status once the build of an operator out of step is pruned" "operator: WARNING: UNPROVED"
 # The unfinished --engine install of an older script kept no operator: a kept
 # build with the engine gives it back, else the install says it may not match.
 for tag in v1.0.0 v1.1.0; do
@@ -518,7 +539,33 @@ for tag in v1.0.0 v1.1.0; do
   else
     expect "a failed retry restores the engine" "echo ti-engine hand" "$(installed ti-engine)"
     says "a failed retry without the engine's build" "ALERT: no operator was kept"
+    expect "a failed retry leaves the newer operator" "echo operator v1.2.0" "$(installed operator)"
+    expect "status after a failed retry without the engine's build" 0 "$(run --status)"
+    says "status after a failed retry without the engine's build" "operator: WARNING: UNPROVED"
   fi
+done
+
+# An --engine install killed partway says so until --engine completes, and the
+# remedy works (docs/manual/server.md, "If a release fails part way").
+for at in ti-engine operator BUILD; do
+  for remedy in v1.1.0 v1.0.0 v1.3.0; do
+    fresh_server
+    run --engine v1.0.0 >/dev/null
+    expect "--engine killed at $at" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/$at run --engine v1.1.0 2>/dev/null)"
+    expect "status after a kill at $at" 0 "$(run --status)"
+    says "status after a kill at $at" "engine install: UNFINISHED"
+    if test "$at" = ti-engine; then mixed="v1.0.0, in step with the engine"; else mixed="WARNING: an --engine install did not finish"; fi
+    says "status after a kill at $at" "operator: $mixed"
+    rm -r "$TI_PREFIX/releases/.lock"
+    expect "the same tag after a kill at $at" 0 "$(run v1.0.0)"
+    says "the same tag after a kill at $at" "operator: $mixed"
+    expect "--engine $remedy after a kill at $at" 0 "$(run --engine "$remedy")"
+    pair "--engine $remedy after a kill at $at" "$remedy" "$remedy"
+    expect "BUILD of --engine $remedy after a kill at $at" "$remedy" "$(cat "$TI_PREFIX/bin/BUILD")"
+    expect "status once --engine $remedy completes" 0 "$(run --status)"
+    says "status once --engine $remedy completes" "operator: $remedy, in step with the engine"
+    if grep -q UNFINISHED "$work/out"; then fail "status says UNFINISHED after --engine $remedy completed"; fi
+  done
 done
 
 # A hand-installed build without both programs cannot move the pair back.
