@@ -51,7 +51,7 @@ Reports:
 
 | Report | Answers |
 | --- | --- |
-| `orders` | orders planned, released and refused, trades skipped (sized but not ordered), and order lifecycle changes |
+| `orders` | orders planned, released and refused, trades skipped (sized but not ordered), order lifecycle changes, and orders retired without being sent |
 | `fills` | each fill with quantity (a sell's is shown negative), price and commission |
 | `refusals` | refused orders, withheld sales back to 98% and engine-state changes (degraded, halted) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
@@ -134,11 +134,12 @@ sent) and refused (`refused`), and each report IBKR sent back on an order
 [order lifecycle](order-lifecycle.md): `lifecycle-submitted`,
 `lifecycle-cancel-pending`, `lifecycle-canceled` or `lifecycle-invalid`), and
 a dry-run engine's own report on an order it never sent
-(`synthetic-lifecycle-canceled`, below), and each trade the program sized
+(`synthetic-lifecycle-canceled`, below), each order retired without being
+sent (`retired`, below), and each trade the program sized
 but did not order (`skipped`, below). It prints no `working` or `pending` value, and it never shows an order you
 placed by hand. A released sell has ended only once it has a
-`lifecycle-canceled` or `lifecycle-invalid` row, or `fills` shows it filled
-in full (or it was retired without being sent, which this tool does not show); `lifecycle-cancel-pending` may still fill. And with the adapter
+`lifecycle-canceled`, `lifecycle-invalid` or `retired` row, or `fills` shows it filled
+in full; `lifecycle-cancel-pending` may still fill. And with the adapter
 stopped, nothing IBKR does reaches the journal. So the check before any sale
 by hand is IBKR's own list of open orders, in its app; use `orders` to see
 which sells the program released and what IBKR last said of them
@@ -152,6 +153,28 @@ boost.log 41   2026-03-02  joint    SPY         planned                   sell  
 boost.log 42   2026-03-02  joint    SPY         released                  sell  54        85.50  mode=live,send=true
 boost.log 43   2026-03-02  joint    SPY         lifecycle-submitted       sell  54        85.50  tw-1f2e3d4c5b6a79880a1b2c3d
 boost.log 47   2026-03-02  joint    SPY         lifecycle-canceled        sell  54        85.50  tw-1f2e3d4c5b6a79880a1b2c3d
+```
+
+Why does a released order have nothing from IBKR after it?
+
+It may have been retired: the adapter never sent it, because its day ended
+first (`session over`), or you retired it because IBKR could never accept it
+(`owner retired`). `orders` then lists it as `retired`, after its release,
+with the order's side, quantity and limit price. The note gives its client
+order ID, the recorded reason, who retired it, when (UTC), and the detail
+recorded with it. Nothing was sent, so nothing was filled. If a `lifecycle-`
+row or a fill also names that order, IBKR did receive it and the retirement
+was wrong: the program refuses the contradiction and stops
+([order lifecycle](order-lifecycle.md)). A released order that was to be sent
+(`send=true`) and has no row after it is not known to have ended: check
+IBKR's list.
+
+```
+$ journal-query orders -instrument BBB ira.log
+journal  seq  time        account  instrument  event     side  quantity  price  note
+ira.log  21   2026-03-02  A1       BBB         planned   sell  40        80.00  targets-decided:A1:2026-03-02T21:00:00Z
+ira.log  22   2026-03-02  A1       BBB         released  sell  40        80.00  mode=paper,send=true
+ira.log  23   2026-03-03  A1       BBB         retired   sell  40        80.00  tw-2a3b4c5d6e7f8091a2b3c4d5: session over, by adapter at 2026-03-03T21:05:00Z: released for the session of 2026-03-03, which is over
 ```
 
 Do my fills explain the positions the broker reported?
@@ -248,8 +271,8 @@ snapshot`.
 
 An account is Turtle when the journal holds its Turtle fills, cash-in-lieu
 decisions, Delisting Exits or stop-order changes, and target-weight when it holds any of its
-target-weight records: fills, planned, released, refused, skipped or
-withheld orders, or limit-order changes. A split of a holding in an account the journal
+target-weight records: fills, planned, released, refused, skipped, withheld or
+retired orders, or limit-order changes. A split of a holding in an account the journal
 shows as neither, or as both, is refused by record rather than guessed. A
 corporate action recorded twice under one id is applied once, whatever
 offset its time was written in. A split or cash in lieu recorded after an
@@ -321,6 +344,9 @@ adds the pending-cash-decrease reason, and release 4 and refusal 5 use fractiona
 withheld sales back to 98% (`risk.sale.withheld`, listed by `refusals` with
 their reason, `lapsed` included), skipped trades of versions 1 and 2
 (`strategy.order.skipped`, whole-share and fractional, listed by `orders`),
+retired orders of versions 1 and 2 (`execution.order.retired`, whole-share and
+fractional, listed by `orders`; one it cannot read is an error, as for every
+type here),
 engine-state changes of versions 1 to 3 (version 1, which the retired Turtle
 engine wrote, knows only a halt of the whole engine for a missing protective
 stop; a version-1 record that says degraded, names a scope or gives any other
@@ -339,11 +365,7 @@ cash), 5 (fractional positions), 6 (fractional positions and cash) and 7
 positions, is passed over by design, but aggregations refuse a nonzero
 `quantity_scale` on that schema.
 
-It does not report an order retired without being sent, by the adapter or by you
-(`execution.order.retired`): `orders` shows it as released, with nothing after
-it. The routine message `<account>: order <id> retired (...)` tells you
-([order lifecycle](order-lifecycle.md)). Nor does it report the broker
-snapshots, the margin readings and alarms, the marks, the bars, deposits,
+It does not report the broker snapshots, the margin readings and alarms, the marks, the bars, deposits,
 withdrawals and costs, withheld decisions, the morning reconciliation's results (`risk.reconciliation.result`;
 the engine-state change one causes does show in `refusals`) or alert
 acknowledgements. For those, read the alert, the dashboard, or the file
@@ -360,6 +382,9 @@ itself.
   date and account filters, CSV and JSON, and a deliberate position
   disagreement. `internal/journalquery/journalquery_test.go` covers the query
   logic itself, among them `TestSkippedTradesAreListedWithTheOrders`.
+  `internal/journalquery/retired_test.go` covers retired orders:
+  `TestARetiredOrderIsListedAfterItsRelease`, and
+  `TestAnUnreadableRetirementIsRefusedByRecord`.
   `internal/journalquery/splits_test.go` covers splits and cash in lieu:
   `TestASplitsCashInLieuThenAFullExitLeavesNothing` (100 shares, 1 lost,
   99 exited: position 0, the empty snapshot agrees), the target-weight

@@ -81,6 +81,8 @@ func (f Filter) keepQuantity(it item) bool {
 		return f.keep(it, it.refused.InstrumentID)
 	case it.lifecycle != nil:
 		return f.keep(it, it.lifecycle.InstrumentID)
+	case it.retired != nil:
+		return f.keep(it, it.retired.InstrumentID)
 	case it.skipped != nil:
 		return f.keep(it, it.skipped.InstrumentID)
 	default:
