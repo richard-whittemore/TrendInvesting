@@ -106,9 +106,12 @@ every fill, so every fill raises it. The alert names the order and the reason. I
 per refused fill, even if the log holds the same fill twice. If the order is
 then never acknowledged, its own "not acknowledged" alert comes as well: two
 urgent pages for one order. The first check after you install the reporter that
-does this pages once for each refused fill already in the Boost run's current
-log, however old. That can include a fill an earlier reporter paged: one
-refused before its order was retired and recorded again afterwards. The
+does this also pages once for each refused fill already in the Boost run's
+current log that has not been paged. A channel is not sent one recorded before
+that channel began receiving alerts, so no page does not prove the log holds no
+refused fill. A fill refused before its order was retired and recorded again
+afterwards can page a second time, if an earlier reporter paged the later
+record. The
 reporter's other alerts keep coming: one bad report in the log does not stop the
 reporter reading the rest of it.
 
