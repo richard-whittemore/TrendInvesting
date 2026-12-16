@@ -177,7 +177,7 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 
 ## Shell lint
 
-`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check-main`, whose lint this is). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check-main`, and that the same workflow cancels only the jobs of a pull request's replaced head.
+`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check-main`, whose lint this is). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check-main`, and that the same workflow cancels only the jobs of a pull request's replaced head, and on `main` only a waiting run that a newer one replaces.
 
 ## Local checks
 
@@ -185,9 +185,21 @@ Before pushing, run the tests for what you changed and `make lint`. CI runs the
 full suite on every push to a pull request, and it gates the merge (`AGENTS.md`,
 rule 2). A new push cancels the unfinished jobs of the head it replaced, whose
 `go` check then fails; the merge reads only the current head's result. No other
-event cancels a job, and a run on `main` is never cancelled. Don't re-run a
-replaced head's run by hand while the current head's is going: it would cancel
-the current head's jobs, whose `go` would then fail until they are run again.
+event cancels a job. Don't re-run a replaced head's run by hand while the
+current head's is going: it would cancel the current head's jobs, whose `go`
+would then fail until they are run again.
+
+On `main`, one CI run goes at a time and one waits. A run that has started is
+never cancelled; a waiting one is dropped when a newer merge's run arrives. So
+a merge followed closely by another may have no CI result of its own: the
+newest run tests its changes together with the later ones. A dropped run shows
+as cancelled, starts no job and never reports `go` as passed. If a run on
+`main` fails, the cause may be any merge since the last commit whose run
+passed. GitHub does not promise the order of runs that start at nearly the same
+moment, so check that the newest commit on `main` has a run; if it was dropped,
+re-run it. Don't re-run an older commit's run while a newer one waits: it would
+take the newer one's place.
+
 To run the same checks locally:
 
 ```sh
