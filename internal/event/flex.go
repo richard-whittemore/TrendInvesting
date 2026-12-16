@@ -173,10 +173,7 @@ func decodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 	}
 	// A missing or null amount decodes as 0, which on a restatement reverses the cost.
 	var stated map[string]any
-	if err := json.Unmarshal(l.Payload, &stated); err != nil {
-		return FlexCostRecord{}, fmt.Errorf("its payload: %w", err)
-	}
-	if stated["amount"] == nil {
+	if err := json.Unmarshal(l.Payload, &stated); err != nil || stated["amount"] == nil {
 		return FlexCostRecord{}, errors.New("its payload states no amount")
 	}
 	if err := p.ValidateRecord(l.ID); err != nil {
