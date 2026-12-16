@@ -603,7 +603,11 @@ it fails rather than count one of the two values. The engine, the reporter and
 the dashboard read the cash ledger by the same rule too, and refuse the whole
 ledger, naming the line: the engine delivers none of its transfers, and the
 daily summary and the dashboard say the deposits and withdrawals are not
-readable and that the comparison assumes none.
+readable and that the comparison assumes none. They also refuse, in the cash
+and costs ledgers, a time in any form but the reader's own
+(`2026-06-02T04:00:00Z`: no offset, no part second) and a currency that is not
+three capital letters; and, in the cash ledger, a note or an equity before
+basis stated with no value.
 
 **A transaction ID holding `:restated:` (built 2026-12-16).** The reader adds
 that mark to a record's ID when IBKR restates a cost or a dividend (below), so

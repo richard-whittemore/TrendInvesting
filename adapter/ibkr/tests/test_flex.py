@@ -298,7 +298,8 @@ def damaged_lines(line, amount, again):
     without its leading zeros. amount is its amount field as written, again another value of it.
 
     Go's decoder matches a name in any case and keeps the last of two, so its three ledger decoders refuse those
-    (internal/event decodeFlexObject); its integer schema_version and its times refuse the rest."""
+    (internal/event decodeFlexObject); its integer schema_version and its times, read only as _stamp writes them
+    (parseFlexStamp), refuse the rest."""
     name, value = amount.split(":")
     version = re.search(r'"schema_version":(\d+)', line).group(0)
     other = '"' + name[1].upper() + name[2:]
@@ -1032,6 +1033,25 @@ class ReadOnceTests(ReadOnceHarness):
         for suffix in (":restated:1", ":restated:x", ":restated:"):
             with self.subTest(suffix):
                 self.ledger.write_text(good.replace("900000101", "900000101" + suffix))
+                self.assert_set_aside(fixture("statement.xml"), "line 1 is not a cash movement")
+
+    def test_a_ledger_value_not_written_as_the_reader_writes_it_is_never_appended_to(self):
+        # The engine's decoder refuses the same lines (internal/event DecodeFlexLedgerLine).
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_text()
+        for old, new in (('"source":', '"note":null,"source":'), ('"source":', '"note":"","source":'),
+                         ('"currency":', '"equity_before_basis":null,"currency":'),
+                         ('"currency":', '"equity_before_basis":"","currency":'),
+                         ('"USD"', '"usd"'), ('"USD"', '"USDT"'),
+                         ("T05:00:00Z", "T00:00:00-05:00"), ("T05:00:00Z", "T05:00:00+00:00"),
+                         ("T05:00:00Z", "T05:00:00.000Z")):
+            with self.subTest(new):
+                self.assertIn(old, good)
+                if "basis" in new:  # this ledger may state one already
+                    good_line = re.sub(r',"equity_before_basis":"[^"]*"', "", good)
+                else:
+                    good_line = good
+                self.ledger.write_text(good_line.replace(old, new))
                 self.assert_set_aside(fixture("statement.xml"), "line 1 is not a cash movement")
 
     def test_every_form_of_line_is_byte_for_byte_the_one_the_engines_decoder_is_tested_on(self):
