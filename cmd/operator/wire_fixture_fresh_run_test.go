@@ -14,7 +14,7 @@ var updateWireFixtures = flag.Bool("update-wire-fixtures", false, "rewrite testd
 
 // TestTheOperatorToolWritesTheFreshRunApprovalFixture: the approval the tool
 // writes after a run that ended latched and Degraded, with its incident's
-// sale sent, is the synthetic fixture the engine, journal-query, the data job
+// sale planned, is the synthetic fixture the engine, journal-query, the data job
 // and the IBKR adapter's tests read. It names the previous log, its final
 // hash and the incident in force with its whole scope (ADR 0015, ADR 0027;
 // ADR 0019, amended 2026-09-24, "The state survives a restart").

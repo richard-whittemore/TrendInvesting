@@ -34,7 +34,9 @@ func engineWireFixture(t *testing.T, name string) journal.Entry {
 // 2026-10-15 and 2026-10-17).
 func TestTheRestartCheckReadsTheEnginesWithheldSaleFixture(t *testing.T) {
 	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "synthetic"})
-	halted.Envelope.ID = "engine-state:joint:recorded"
+	halted.Envelope.ID = "engine-state:joint:recorded" // the tag the fixture's sale carries
+	other := halted
+	other.Envelope.ID = "engine-state:joint:other"
 	for _, c := range []struct {
 		name      string
 		entries   []journal.Entry
@@ -43,10 +45,12 @@ func TestTheRestartCheckReadsTheEnginesWithheldSaleFixture(t *testing.T) {
 		{"nothing withheld", []journal.Entry{halted}, false},
 		{"the fixture", []journal.Entry{halted, engineWireFixture(t, "sale-withheld-incident.json")}, true},
 		{"the fixture of another sale", []journal.Entry{halted, engineWireFixture(t, "sale-withheld.json")}, false},
+		{"the fixture's sale under another incident", []journal.Entry{other, engineWireFixture(t, "sale-withheld-incident.json")}, false},
 	} {
 		end, err := restart.ReadEndState(c.entries, "joint", "run-1.log")
-		if err != nil || end.IncidentID != halted.Envelope.ID || end.SaleAttempted != c.attempted || end.SaleClientOrderID != "" {
-			t.Errorf("%s: read %+v, %v; want incident %s with its sale attempted %t and none sent", c.name, end, err, halted.Envelope.ID, c.attempted)
+		incident := c.entries[0].Envelope.ID
+		if err != nil || end.IncidentID != incident || end.SaleAttempted != c.attempted || end.SaleClientOrderID != "" {
+			t.Errorf("%s: read %+v, %v; want incident %s with its sale attempted %t and none sent", c.name, end, err, incident, c.attempted)
 		}
 	}
 }
