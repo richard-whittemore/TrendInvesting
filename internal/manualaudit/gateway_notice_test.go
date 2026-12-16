@@ -3,8 +3,11 @@ package manualaudit
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/gatewayheal"
 )
 
 // The link-only notice's remedy lives in one place, the server manual's
@@ -35,16 +38,30 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 			t.Errorf("alerts-and-dashboard.md lacks conditional overview remedy %q", want)
 		}
 	}
-	for _, want := range []string{"Inside a scheduled IBKR window", "outside a window, check IBKR's system status", "only when an adapter stops at the end of a scheduled window", "sudo systemctl restart ti-gateway"} {
-		if !strings.Contains(server, want) {
-			t.Errorf("server.md lacks link-only remedy %q", want)
-		}
+	// The command is the Gateway unit the healer restarts (gatewayheal.GatewayUnit).
+	restart := "sudo systemctl restart " + strings.TrimSuffix(gatewayheal.GatewayUnit, ".service")
+	const logout = "The Gateway is logged out"
+	section := manualSection(t, "server.md", logout)
+	for _, want := range []string{"Inside a scheduled IBKR window", "outside a window, check IBKR's system status", "only when an adapter stops at the end of a scheduled window", restart} {
+		requireIn(t, section, logout, regexp.QuoteMeta(want), "the link-only remedy "+want)
 	}
 	// A healer that stood down for a login problem, an order mid-hand-over or the
-	// owner's veto must not be overridden by a hand restart.
-	if adapter := read("ibkr-adapter.md"); !strings.Contains(adapter, "never restart the Gateway by hand while that row is `login-problem`, `order-busy` or `owner-stopped`") {
-		t.Error("ibkr-adapter.md lets a hand restart override the healer's refusals")
+	// owner's veto must not be overridden by a hand restart. The check below proves
+	// only that each reason is still a string in the healer's source
+	// (internal/gatewayheal/heal.go), not that the healer says it on every path.
+	const wrong = "What can go wrong, and what the adapter does then"
+	row := manualSection(t, "ibkr-adapter.md", wrong)
+	src, err := os.ReadFile(filepath.Join(repoRoot(t), "internal", "gatewayheal", "heal.go"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	reasons := []string{"login-problem", "order-busy", "owner-stopped"}
+	for _, r := range reasons {
+		if !strings.Contains(string(src), `"`+r+`"`) {
+			t.Fatalf("the healer no longer says %q; update the manual's hand-restart warning", r)
+		}
+	}
+	requireIn(t, row, wrong, regexp.QuoteMeta("never restart the Gateway by hand while that row is `"+reasons[0]+"`, `"+reasons[1]+"` or `"+reasons[2]+"`"), "that a hand restart must not override the healer's refusals")
 	for _, file := range []string{"server.md", "ibkr-adapter.md", "alerts-and-dashboard.md"} {
 		text := read(file)
 		if file != "server.md" && !strings.Contains(text, "Gateway healer") {
