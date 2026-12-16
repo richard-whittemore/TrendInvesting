@@ -484,7 +484,8 @@ open" here for that case only; the earlier text is not edited.
 
 ## Clarification (2026-12-15): an episode also covers a reading after the close that IBKR does not finish
 
-**Status: ratified by the owner on 2026-12-16.** To clarification 3
+**Status: ratified by the owner on 2026-12-16**, except "How it is built",
+which is build detail. To clarification 3
 ("Episode") of the 2026-12-14 amendment above, which names start-up and
 reconnect reads only. The earlier text is not edited, so the evidence stays.
 
