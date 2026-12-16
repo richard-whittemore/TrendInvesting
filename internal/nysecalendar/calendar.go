@@ -2,8 +2,9 @@
 // and when each closes. It is the Go reading of
 // adapter/marketdata/nyse_calendar.py, which dates the sessions the engine
 // records, and follows the same published rules (NYSE "Holidays & Trading
-// Hours"); calendar_test.go checks the same days that file's tests do, so the
-// two cannot drift apart unnoticed.
+// Hours"); calendar_test.go and that file's tests compare every day 2022 to 2030 with
+// one committed fixture (adapter/marketdata/tests/testdata/nyse_sessions.json),
+// so the two cannot drift apart unnoticed.
 //
 // Full-day closures: New Year's Day, Martin Luther King Jr. Day (3rd Monday
 // of January), Washington's Birthday (3rd Monday of February), Good Friday,

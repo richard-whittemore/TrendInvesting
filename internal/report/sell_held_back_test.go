@@ -155,3 +155,112 @@ func TestAnUnreadableSkippedTradeRefusesTheAlerts(t *testing.T) {
 		t.Fatal("Alerts accepted a corrupt skipped trade")
 	}
 }
+
+// approveHeldBack journals a fresh run's approval carrying in in force, or
+// none when in is nil: the owner cleared the incident, or there was none.
+func approveHeldBack(s *stream, n int, in *event.IncidentInForce) {
+	s.add(event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", day(n), event.OperatorRunApprovedPayload{
+		AccountID: iraInstance, PreviousLog: "run-0.log", PreviousLogFinalHash: "sha256:" + strings.Repeat("0", 64),
+		ApprovedBy: "owner", ApprovedAt: day(n), Momentum: &event.MomentumStateInForce{}, IncidentInForce: in,
+	})
+}
+
+// TestASellHeldBackNamesTheIncidentInForce: the gate refuses every order
+// while Halted and an instrument's sells while Degraded on it, and a fresh
+// run carries the incident in force unless its approval clears it (ADR 0019,
+// amended 2026-09-24), so while one freezes the holding the page says to
+// clear it first. Degraded elsewhere refuses only buys and the frozen
+// instruments' orders, so the fresh run alone still releases the sell, which
+// then goes only sized from a readable broker snapshot. The
+// state named is the one at the journal's end, whether the incident came
+// before or after the held-back sell, and the key and title never change
+// with it.
+func TestASellHeldBackNamesTheIncidentInForce(t *testing.T) {
+	skip := func(s *stream) { iraSkip(s, 2, event.OrderSkippedHeldByWorkingSells) }
+	state := func(state string, scope ...string) func(*stream) {
+		return func(s *stream) { s.engineState(1, state, event.EngineStateReasonRiskLimitBreached, scope...) }
+	}
+	carried := func(in event.IncidentInForce) func(*stream) {
+		in.IncidentID, in.SaleAttempted = "engine-state:0", new(false)
+		return func(s *stream) { approveHeldBack(s, 1, &in) }
+	}
+	cleared := func(s *stream) { approveHeldBack(s, 2, nil) }
+	degraded, halted := event.EngineStateDegraded, event.EngineStateHalted
+	order := []string{"tw-other"}
+	const (
+		first     = "Clear that incident first"
+		carries   = "carries it in force"
+		clears    = "-clear-incident"
+		elsewhere = "does not freeze HHH"
+		goAhead   = "the month's other sells and its buys go ahead"
+		sized     = "only when IBKR's latest snapshot, its holdings and open orders both readable, sizes it"
+	)
+	frozen, free := []string{first, carries, clears, "docs/runbooks/halted-account.md"}, []string{elsewhere, "refuses every buy", "start a fresh run to release it", sized}
+	for name, c := range map[string]struct {
+		journal    []func(*stream)
+		want, deny []string
+	}{
+		"degraded on it before":       {[]func(*stream){state(degraded, "HHH"), skip}, append(frozen, "Degraded on instruments [HHH]"), []string{elsewhere, goAhead}},
+		"degraded on it after":        {[]func(*stream){skip, state(degraded, "HHH")}, append(frozen, "Degraded on instruments [HHH]"), []string{elsewhere, goAhead}},
+		"degraded elsewhere before":   {[]func(*stream){state(degraded, "OTHER"), skip}, append(free, "Degraded on instruments [OTHER]"), []string{first, goAhead}},
+		"degraded elsewhere after":    {[]func(*stream){skip, state(degraded, "OTHER")}, append(free, "Degraded on instruments [OTHER]"), []string{first, goAhead}},
+		"halted before":               {[]func(*stream){state(halted), skip}, append(frozen, "Halted", "refuses every order"), []string{elsewhere, goAhead}},
+		"halted after":                {[]func(*stream){skip, state(halted)}, append(frozen, "Halted", "refuses every order"), []string{elsewhere, goAhead}},
+		"widened to it":               {[]func(*stream){state(degraded, "OTHER"), skip, state(degraded, "HHH", "OTHER")}, frozen, []string{elsewhere, goAhead}},
+		"cleared by a fresh run":      {[]func(*stream){state(halted), skip, cleared}, []string{goAhead, "start a fresh run to release it"}, []string{first, elsewhere}},
+		"cleared before the sell":     {[]func(*stream){state(degraded, "HHH"), cleared, skip}, []string{goAhead}, []string{first, elsewhere}},
+		"carried on it":               {[]func(*stream){carried(event.IncidentInForce{State: degraded, ScopeInstrumentIDs: []string{"HHH"}}), skip}, frozen, []string{elsewhere}},
+		"carried, halted":             {[]func(*stream){carried(event.IncidentInForce{State: halted}), skip}, frozen, []string{elsewhere}},
+		"carried, cash only":          {[]func(*stream){carried(event.IncidentInForce{State: degraded, ScopeCashComponents: []string{"cash"}}), skip}, free, []string{first}},
+		"carried, its own order":      {[]func(*stream){carried(event.IncidentInForce{State: degraded, ScopeOrderIDs: order, ScopeOrderInstruments: []event.OrderInstrument{{OrderID: order[0], InstrumentID: "HHH"}}}), skip}, frozen, []string{elsewhere}},
+		"carried, another's order":    {[]func(*stream){carried(event.IncidentInForce{State: degraded, ScopeOrderIDs: order, ScopeOrderInstruments: []event.OrderInstrument{{OrderID: order[0], InstrumentID: "OTHER"}}}), skip}, free, []string{first}},
+		"carried, order on none":      {[]func(*stream){carried(event.IncidentInForce{State: degraded, ScopeOrderIDs: order}), skip}, frozen, []string{elsewhere}},
+		"carried, its orders unknown": {[]func(*stream){carried(event.IncidentInForce{State: degraded, ScopeInstrumentIDs: []string{"OTHER"}, OrdersUnknown: true}), skip}, frozen, []string{elsewhere}},
+		"carried by an older approval": {[]func(*stream){func(s *stream) {
+			s.approveIncident(1, "approval", degraded, []string{"OTHER"}, nil)
+		}, skip}, append(frozen, "treat"), []string{elsewhere}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			normal, s := newIRAStream(t), newIRAStream(t)
+			skip(normal)
+			for _, journal := range c.journal {
+				journal(s)
+			}
+			got, plain := heldBack(t, s), heldBack(t, normal)
+			if len(got) != 1 || len(plain) != 1 {
+				t.Fatalf("pages = %+v, want one", got)
+			}
+			if got[0].Key != plain[0].Key || got[0].Title != plain[0].Title {
+				t.Errorf("key %q, title %q: want them unchanged by the state, %q and %q", got[0].Key, got[0].Title, plain[0].Key, plain[0].Title)
+			}
+			for _, want := range c.want {
+				if !strings.Contains(got[0].Body, want) {
+					t.Errorf("the page does not say %q:\n%s", want, got[0].Body)
+				}
+			}
+			for _, deny := range c.deny {
+				if strings.Contains(got[0].Body, deny) {
+					t.Errorf("the page says %q:\n%s", deny, got[0].Body)
+				}
+			}
+		})
+	}
+}
+
+// TestASellHeldBackShortInstructionPutsTheIncidentFirst: the phone's one
+// sentence cannot see the engine's state, so it names the incident before
+// the fresh run, as does the page sent while the engine is Normal, for an
+// incident raised after it was read (ADR 0019, amended 2026-09-24).
+func TestASellHeldBackShortInstructionPutsTheIncidentFirst(t *testing.T) {
+	s := newIRAStream(t)
+	iraSkip(s, 2, event.OrderSkippedHeldByWorkingSells)
+	a := heldBack(t, s)[0]
+	do := report.WhatToDo(a.Title)
+	incident, fresh := strings.Index(do, "If the engine is Halted, or Degraded on it, clear that incident first"), strings.Index(do, "start a fresh run")
+	if incident != 0 || fresh < 0 {
+		t.Errorf("the short instruction does not put the incident first: %q", do)
+	}
+	if !strings.Contains(a.Body, "If the engine is Halted, or Degraded on HHH, by then") {
+		t.Errorf("the page does not cover a later incident:\n%s", a.Body)
+	}
+}

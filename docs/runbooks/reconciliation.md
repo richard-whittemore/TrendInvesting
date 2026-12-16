@@ -96,8 +96,9 @@ signature:
 
 Two things the morning check never sees, so check them yourself:
 
-- **The joint account's cash.** Boost's book carries no cash yet, so its
-  cash is not compared, and **margin interest on the joint account is never
+- **The joint account's cash.** Its adapter still sends an account snapshot
+  without cash (`docs/manual/reconciliation.md`, "The joint account's cash"),
+  so its cash is not compared, and **margin interest on the joint account is never
   compared**. Nothing will tell you about an unexpected charge: read the
   joint account's monthly statement.
 - **A difference that arises during a session** (a fill report lost while
@@ -223,7 +224,9 @@ tell you.
 
 - The reconciliations after each fill, before each order and on a timer
   (ADR 0019); the start, reconnect and daily-delivery ones are built.
-- The comparison of open orders, and of the joint account's cash.
+- Running the comparison of open orders (it is written, but the engine does not
+  run it), and the joint account's cash on the server (the engine compares it,
+  but the adapter is not switched to it).
 - Any command that records a missed fill, dividend, fee, interest charge or
   corporate action.
 - Matching each cash item with IBKR's own activity rows, rather than one net

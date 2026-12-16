@@ -112,11 +112,12 @@ var (
 )
 
 // readSnapshot reads the account's own snapshot shape (ADR 0015; ADR 0026
-// point 2): Boost has positions and net liquidation, an IRA also has cash.
+// point 2): Boost has positions and net liquidation, and cash at version 4
+// (ADR 0019); an IRA always has cash.
 // Validating the cash shape in full prevents an invalid cash figure from
 // replacing the holdings (Boost lessons L9).
 func readSnapshot(e event.Envelope, strategy string) (event.AccountCashSnapshotPayload, bool, error) {
-	if isMomentum(strategy) {
+	if isMomentum(strategy) || e.SchemaVersion == event.AccountSnapshotCashVersion {
 		var p event.AccountCashSnapshotPayload
 		if e.SchemaVersion != event.AccountSnapshotCashVersion && e.SchemaVersion != event.AccountSnapshotFractionalCashVersion && e.SchemaVersion != event.AccountSnapshotFractionalUnavailableSettledCashVersion {
 			return p, false, fmt.Errorf("report: momentum snapshot must be version %d, %d or %d", event.AccountSnapshotCashVersion, event.AccountSnapshotFractionalCashVersion, event.AccountSnapshotFractionalUnavailableSettledCashVersion)

@@ -1,12 +1,11 @@
 // Command engine is the Go decision engine ADR 0014 puts behind a
 // Unix-domain socket: it composes the live strategy its configuration's
 // strategy_id names in the registry (liveStrategies, compose.go; ADR 0029,
-// point 2), journal.Recorder and transport.Listen. Only -mode backtest also
-// composes the retired Turtle reducer, for a configuration naming no live
-// strategy (ADR 0029, point 4). It is composition only and contains no
-// rules (cmd-is-composition-only, .golangci.yml; AGENTS.md rule 7).
+// point 2), journal.Recorder and transport.Listen. It is composition only and
+// contains no rules (cmd-is-composition-only, .golangci.yml; AGENTS.md
+// rule 7).
 //
-//	engine -socket <path> -config <configuration.json> -out <journal.jsonl> -as-of <RFC3339> [-mode backtest|dry-run|paper|live] [-log <durable.log> [-resume <previous.log>]] [-approval <approval.json>] [-operator <inbox>] [-cash-ledger <cash-movements.jsonl>]
+//	engine -socket <path> -config <configuration.json> -out <journal.jsonl> -as-of <RFC3339> -mode dry-run|paper|live -log <durable.log> [-resume <previous.log>] [-approval <approval.json>] [-operator <inbox>] [-cash-ledger <cash-movements.jsonl>]
 //	engine shadow-replay [-expected <declarations.json>] [-repo <candidate tree>] <durable log or folder>...
 //
 // The second form re-decides copied durable logs with this build and
@@ -76,10 +75,10 @@
 //
 // # Wire contract: only the configured adapter is served
 //
-// In dry-run, paper and live, every envelope names as its source the adapter
-// the configuration names, or "marketdata", the data job whose envelopes that
-// adapter forwards. Any other is refused without being recorded, and the run
-// stops (ADR 0025, point 3; adapter_identity.go).
+// Every envelope names as its source the adapter the configuration names, or
+// "marketdata", the data job whose envelopes that adapter forwards. Any
+// other is refused without being recorded, and the run stops (ADR 0025,
+// point 3; adapter_identity.go).
 //
 // The reducer's decisions are received over that socket and written to a
 // journal; that is the whole of this command's job. Four design decisions
@@ -93,7 +92,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -121,8 +119,7 @@ var rfc3339DateTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2
 // returns over the wire (event.Envelope.Source's own doc comment: "Source
 // names the component that emitted the event"). It never appears on a
 // decision: every decision this command journals or returns is the
-// reducer's own emission, and carries the reducer's own Source ("reducer",
-// internal/strategy/reducer.go's sourceReducer), unchanged.
+// strategy's own emission, and carries the strategy's own Source unchanged.
 const sourceEngine = "engine"
 
 // options is one invocation of the engine.
@@ -150,24 +147,21 @@ type options struct {
 	cashLedger string
 	asOf       string
 	// mode is required and is what the adapter on the socket does with the
-	// decisions: modeBacktest (decisions are simulated), or a mode that can reach a
-	// broker. A mode other than backtest requires logPath (ADR 0027).
+	// decisions. Every mode requires logPath (ADR 0027).
 	mode            string
 	build           string
 	maxFrameBytes   int
 	decisionTimeout time.Duration
 }
 
-// The run modes. Only backtest may run without a durable log: every other
-// mode serves an adapter whose orders can reach a broker, or rehearses
-// doing so, and so must hold journal-before-send (ADR 0019 amended
-// 2026-09-24; ADR 0026 §3; ADR 0027). There is no default: an empty mode is refused, so forgetting -mode
-// can never run a live engine without the log.
+// The run modes. Each serves an adapter whose orders can reach a broker, or
+// rehearses doing so, and so must hold journal-before-send: none runs
+// without a durable log (ADR 0019 amended 2026-09-24; ADR 0026 §3; ADR
+// 0027). There is no default: an empty mode is refused.
 const (
-	modeBacktest = "backtest"
-	modeDryRun   = "dry-run"
-	modePaper    = "paper"
-	modeLive     = "live"
+	modeDryRun = "dry-run"
+	modePaper  = "paper"
+	modeLive   = "live"
 )
 
 // run performs one invocation: read and validate the configuration, compose
@@ -193,9 +187,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		missing = append(missing, errors.New("the running build must be identified; it is part of every envelope's strategy version (ADR 0016)"))
 	}
 	switch opts.mode {
-	case modeBacktest:
 	case "":
-		missing = append(missing, fmt.Errorf("-mode is required: %s, %s, %s or %s; there is no default, so a live run cannot start without the durable log by forgetting it (owner decision 2026-10-16)", modeBacktest, modeDryRun, modePaper, modeLive))
+		missing = append(missing, fmt.Errorf("-mode is required: %s, %s or %s; there is no default (owner decision 2026-10-16)", modeDryRun, modePaper, modeLive))
 	case modeDryRun, modePaper, modeLive:
 		if opts.build == buildinfo.Unstamped {
 			missing = append(missing, fmt.Errorf("-mode %s refuses an unstamped build (%q): a run's build is part of every envelope's strategy version (ADR 0016) and a run never resumes across builds (ADR 0027), so it must be identified; build the engine with `make engine`, which stamps it from `git describe --always --dirty`", opts.mode, opts.build))
@@ -204,13 +197,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 			missing = append(missing, fmt.Errorf("-log is required in -mode %s: orders that can reach a broker are sent only after they are flushed to a durable log (ADR 0027; owner decision 2026-10-16)", opts.mode))
 		}
 	default:
-		missing = append(missing, fmt.Errorf("-mode must be one of %s, %s, %s or %s, not %q", modeBacktest, modeDryRun, modePaper, modeLive, opts.mode))
-	}
-	if opts.operatorDir != "" && opts.mode == modeBacktest {
-		missing = append(missing, errors.New("-operator applies to a run that can reach a broker; a backtest takes no operator input"))
-	}
-	if opts.cashLedger != "" && opts.mode == modeBacktest {
-		missing = append(missing, errors.New("-cash-ledger applies to a run that can reach a broker; a backtest takes no Flex input"))
+		missing = append(missing, fmt.Errorf("-mode must be one of %s, %s or %s, not %q", modeDryRun, modePaper, modeLive, opts.mode))
 	}
 	if opts.resumePath != "" && opts.logPath == "" {
 		missing = append(missing, errors.New("-resume requires -log: a resumed run streams its own durable log, which begins with the records it resumes (ADR 0027)"))
@@ -246,36 +233,34 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	}
 	// A log created at the journal's own path would hold that path for the
 	// whole run, and the journal could then not be installed at shutdown.
-	if opts.logPath != "" && samePath(opts.logPath, opts.outPath) {
+	if samePath(opts.logPath, opts.outPath) {
 		return fmt.Errorf("engine: -log and -out both name %s: the durable log is streamed during the run and the journal is installed when it stops, so they must be two files", opts.outPath)
 	}
 	// The instance lock is a fixed name in the folder of -log, held for the
 	// whole run: neither the log nor the journal may be that file, or the
 	// run would start only to fail to install its journal when it stops
 	// (ADR 0018; ADR 0019, amended 2026-10-22).
-	if opts.logPath != "" {
-		lock := instanceLockPath(opts.logPath)
-		for _, named := range []struct{ flag, path string }{{"-log", opts.logPath}, {"-out", opts.outPath}} {
-			if samePath(named.path, lock) {
-				return fmt.Errorf("engine: %s names %s, the instance lock an engine holds in the folder of -log for as long as it runs (ADR 0019, amended 2026-10-22): choose another file name", named.flag, named.path)
-			}
+	lock := instanceLockPath(opts.logPath)
+	for _, named := range []struct{ flag, path string }{{"-log", opts.logPath}, {"-out", opts.outPath}} {
+		if samePath(named.path, lock) {
+			return fmt.Errorf("engine: %s names %s, the instance lock an engine holds in the folder of -log for as long as it runs (ADR 0019, amended 2026-10-22): choose another file name", named.flag, named.path)
 		}
-		// Taken before the approval is read or validated and before any of
-		// the instance's run history is read (freshRunApproval, the resume),
-		// so the history the approval is checked against is the one that
-		// holds while this run runs: no other engine of the instance can
-		// start, run and end between the check and the start (ADR 0019,
-		// amended 2026-10-22; ADR 0027; fail closed, AGENTS.md).
-		instance, err := lockInstance(opts.logPath)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = instance.Close() }()
 	}
+	// Taken before the approval is read or validated and before any of
+	// the instance's run history is read (freshRunApproval, the resume),
+	// so the history the approval is checked against is the one that
+	// holds while this run runs: no other engine of the instance can
+	// start, run and end between the check and the start (ADR 0019,
+	// amended 2026-10-22; ADR 0027; fail closed, AGENTS.md).
+	instance, err := lockInstance(opts.logPath)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = instance.Close() }()
 
 	// The configuration names its strategy, selected from the registry of
 	// live strategies (compose.go; ADR 0029, point 2).
-	comp, err := composeForMode(opts.configPath, opts.build, opts.mode, asOf.UTC())
+	comp, err := compose(opts.configPath, opts.build, asOf.UTC())
 	if err != nil {
 		return err
 	}
@@ -303,14 +288,13 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 
 	// # Durability: journal-before-send
 	//
-	// With -log, every input's records are streamed to a durable log and
+	// Every input's records are streamed to a durable log and
 	// flushed before any of its decisions is returned towards the adapter
 	// (ADR 0019, amended 2026-09-24; ADR 0026 §3; ADR 0027), so a crash
 	// loses at most the one input whose write it interrupted, none of whose
 	// decisions was released. With -resume, this process first rebuilds its
 	// state from a previous process's log (ADR 0026 §5). The end-of-run
 	// journal below is written exactly as before either way.
-	recorder := journal.NewRecorder(reducer)
 	logHeader := journal.NewLogHeader(configurationHash, strategyVersion)
 	var recovery journal.Recovery
 	if opts.resumePath != "" {
@@ -327,18 +311,16 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 			return err
 		}
 	}
-	var log *journal.LogWriter
-	if opts.logPath != "" {
-		logFile, err := createLogFile(opts.logPath, opts.mode)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = logFile.Close() }()
-		if log, err = journal.CreateLog(durableLogSink(logFile), logHeader); err != nil {
-			return fmt.Errorf("engine: %w", err)
-		}
-		recorder = journal.NewDurableRecorder(reducer, log, durableRecordLimit)
+	logFile, err := createLogFile(opts.logPath)
+	if err != nil {
+		return err
 	}
+	defer func() { _ = logFile.Close() }()
+	log, err := journal.CreateLog(durableLogSink(logFile), logHeader)
+	if err != nil {
+		return fmt.Errorf("engine: %w", err)
+	}
+	recorder := journal.NewDurableRecorder(reducer, log, durableRecordLimit)
 	if inbox != nil {
 		inbox.recorder = recorder
 	}
@@ -374,13 +356,10 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 
 	// # Decision 2: where the configuration comes from
 	//
-	// The reducer needs a configuration before it can accept anything
-	// (internal/strategy.Reducer.Apply fails closed on a bar that arrives
-	// first: "received a completed bar before a configuration event"), and
-	// strategy.NewReducer itself already needs a full configuration payload
-	// before it can even be constructed. A live engine has no stream until
-	// this command decides what will be on it, so the configuration has to be
-	// read before the socket exists at all. -config names that file.
+	// The strategy needs a configuration before it can accept anything, and
+	// before it can even be constructed (compose.go). A live engine has no
+	// stream until this command decides what will be on it, so the configuration
+	// has to be read before the socket exists at all. -config names that file.
 	//
 	// The SAME payload is then delivered to the reducer as its required
 	// first input — never merely held as Go state — so that the
@@ -424,16 +403,11 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 			return err
 		}
 	} else if _, err := wireEngine.Apply(ctx, configEnvelope); err != nil {
-		// Unreachable in practice: cfg has already passed Validate() above,
-		// and strategy.NewReducer computed configurationHash from the same
-		// cfg configEnvelope carries, so applyConfiguration's own checks
-		// (schema version, matching configuration hash, "reducer is already
-		// configured") cannot fail here, wireEngine's own contiguity check
-		// cannot fail on the very first call it ever receives (any starting
-		// Sequence is accepted), and configurationEnvelope always builds a
-		// valid envelope. Guarded anyway, matching this project's
-		// fail-closed style (see internal/strategy/reducer.go's own such
-		// guards).
+		// The configuration already passed Validate, and the handler
+		// computed configurationHash from the same configuration
+		// configEnvelope carries (compose.go), so the handler has nothing
+		// to refuse; wireEngine's contiguity check accepts any starting
+		// Sequence. A failed write of the durable log still ends here.
 		return fmt.Errorf("engine: apply the configuration input: %w", err)
 	}
 	if approval != nil {
@@ -523,12 +497,12 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// operator's shutdown) exactly as before. Nothing about the journal
 	// changes until this process itself is asked to stop.
 	//
-	// Without -log, a SIGKILL, a panic, or a power loss between the last
-	// accepted input and this process's own shutdown loses every decision
-	// this run made, because ADR 0017's in-memory buffer is not durable
-	// until Write runs. With -log, the durable log (ADR 0027) bounds that
-	// loss to the one input whose write the crash interrupted, none of whose
-	// decisions was released, and -resume rebuilds the run from it.
+	// A SIGKILL, a panic, or a power loss between the last accepted input and
+	// this process's own shutdown loses this journal, because ADR 0017's
+	// in-memory buffer is not durable until Write runs. The durable log (ADR
+	// 0027) bounds the loss of decisions to the one input whose write the crash
+	// interrupted, none of whose decisions was released, and -resume rebuilds
+	// the run from it.
 	serveErr := server.ServeContext(serveCtx)
 
 	// ServeContext waits for every accepted CONNECTION's own goroutine, but
@@ -577,31 +551,13 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// resumed (ADR 0027, amended 2026-12-15). Only a run asked to stop, and
 	// ending with no error, is marked; one holding nothing past its
 	// configuration decided nothing and is restarted as a start cut short.
-	if serveErr != nil || ctx.Err() == nil || log == nil || len(entries) <= 1 {
+	if serveErr != nil || ctx.Err() == nil || len(entries) <= 1 {
 		return serveErr
 	}
 	if err := log.MarkStopped(); err != nil {
 		return fmt.Errorf("engine: the journal was written, but the durable log %s may not be marked as stopped cleanly, so it may read as a crashed run's; it is complete either way, and the next start is still a fresh run with -approval (ADR 0027, amended 2026-12-15): %w", opts.logPath, err)
 	}
 	return nil
-}
-
-// readConfiguration loads and validates the declared configuration.
-// ConfigurationPayload.Validate already rejects a nonpositive SlippageN (ADR 0013), so nothing here
-// duplicates that check.
-func readConfiguration(path string) (event.ConfigurationPayload, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return event.ConfigurationPayload{}, fmt.Errorf("engine: read the configuration: %w", err)
-	}
-	var cfg event.ConfigurationPayload
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return event.ConfigurationPayload{}, fmt.Errorf("engine: decode the configuration in %s: %w", path, err)
-	}
-	if err := cfg.Validate(); err != nil {
-		return event.ConfigurationPayload{}, fmt.Errorf("engine: the configuration in %s is invalid: %w", path, err)
-	}
-	return cfg, nil
 }
 
 // configurationSequence is the Sequence this command always stamps its own
@@ -615,36 +571,6 @@ func readConfiguration(path string) (event.ConfigurationPayload, error) {
 // — see run's own doc comment on why, and cmd/engine's package doc comment,
 // which is where an adapter author is expected to read this.
 const configurationSequence uint64 = 1
-
-// configurationEnvelope wraps cfg as the event.ConfigurationEventType input
-// this command delivers to the reducer before it opens its socket (decision
-// 2, above), at Sequence configurationSequence.
-//
-// EventTime and RecordedAt equal the nonzero declared run start, preserving
-// comparable evidence (ADR 0012) and a repeatable journal chain (ADR 0017).
-// The reducer ignores configuration time; warm-up bars may precede it, and
-// the journal span includes those earlier inputs under ADR 0017.
-func configurationEnvelope(cfg event.ConfigurationPayload, strategyVersion string, asOf time.Time) (event.Envelope, error) {
-	encoded, err := json.Marshal(cfg)
-	if err != nil {
-		return event.Envelope{}, fmt.Errorf("engine: encode the configuration payload: %w", err)
-	}
-	hash := event.ConfigurationHash(cfg)
-	return event.Envelope{
-		ID:                "configuration:" + hash,
-		Type:              event.ConfigurationEventType,
-		SchemaVersion:     event.ConfigurationSchemaVersion,
-		EnvelopeVersion:   event.CurrentEnvelopeVersion,
-		EventTime:         asOf,
-		RecordedAt:        asOf,
-		Sequence:          configurationSequence,
-		Source:            sourceEngine,
-		StrategyVersion:   strategyVersion,
-		ConfigurationHash: hash,
-		PayloadHash:       event.HashPayload(encoded),
-		Payload:           encoded,
-	}, nil
-}
 
 // checkJournalPathFree reports whether anything already occupies path.
 func checkJournalPathFree(path string) error {

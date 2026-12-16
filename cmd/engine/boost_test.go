@@ -263,8 +263,7 @@ func TestADryRunEngineRunsBoostAndSendsNothing(t *testing.T) {
 }
 
 // TestTheDeclaredModeMustBeTheConfiguredMode: the mode is hashed with the
-// configuration (ADR 0026, point 6), so -mode must name it; a Turtle
-// configuration declares none and runs only as a backtest.
+// configuration (ADR 0026, point 6), so -mode must name it.
 func TestTheDeclaredModeMustBeTheConfiguredMode(t *testing.T) {
 	dir := t.TempDir()
 	for name, tc := range map[string]struct {
@@ -272,9 +271,6 @@ func TestTheDeclaredModeMustBeTheConfiguredMode(t *testing.T) {
 	}{
 		"a dry-run configuration started as paper": {modePaper, boostConfigPath, `does not match the configuration's mode "dry-run"`},
 		"a dry-run configuration started as live":  {modeLive, boostConfigPath, `does not match the configuration's mode "dry-run"`},
-		"a dry-run configuration as a backtest":    {modeBacktest, boostConfigPath, `does not match the configuration's mode "dry-run"`},
-		// Covers the retired Turtle reducer (ADR 0002): it runs only as a backtest.
-		"a Turtle configuration in dry-run": {modeDryRun, testConfigPath, "runs only in -mode backtest"},
 	} {
 		opts := boostOptions(t, filepath.Join(dir, name))
 		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {

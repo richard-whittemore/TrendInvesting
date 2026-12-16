@@ -15,9 +15,11 @@ import (
 
 // The Flex reader's dividends-file record (adapter/ibkr/flex.py
 // DIVIDEND_RECORD): its own shape and never an engine event, so neither is an
-// Envelope's type or version (ADR 0019, amended 2026-12-12).
+// Envelope's type or version (ADR 0019, amended 2026-12-12). The type has an
+// event type's name because the record crosses from one program to another,
+// so its wire form needs a fixture too (ADR 0015).
 const (
-	flexDividendType                 = "ibkr-flex.dividend"
+	flexDividendEventType            = "ibkr-flex.dividend"
 	flexDividendSchemaVersion uint32 = 1
 	flexDividendKind                 = "dividend"
 )
@@ -161,8 +163,8 @@ func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
 	if err != nil {
 		return FlexDividendRecord{}, err
 	}
-	if l.Type != flexDividendType || l.SchemaVersion != flexDividendSchemaVersion || l.Source != FlexSource {
-		return FlexDividendRecord{}, fmt.Errorf("it is %s version %d from %q, not %s version %d from %s", l.Type, l.SchemaVersion, l.Source, flexDividendType, flexDividendSchemaVersion, FlexSource)
+	if l.Type != flexDividendEventType || l.SchemaVersion != flexDividendSchemaVersion || l.Source != FlexSource {
+		return FlexDividendRecord{}, fmt.Errorf("it is %s version %d from %q, not %s version %d from %s", l.Type, l.SchemaVersion, l.Source, flexDividendEventType, flexDividendSchemaVersion, FlexSource)
 	}
 	var p flexDividendLineRow
 	if _, err := decodeFlexDividendObject(l.Payload, flexDividendPayloadFields, &p); err != nil {

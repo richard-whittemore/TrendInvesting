@@ -48,8 +48,9 @@ if str(tests_dir) not in sys.path:
 from engine_double import LoggedEngine, final_hash, run_approval
 from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
-from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, session_envelopes, write_stream
+from test_delivery import BAR, CLOSED, FRIDAY, RUN, SPY_CON_ID, commit, session_envelopes, write_stream
 from test_loop import COMMISSION_WAIT, RECEIVED, SUMMARY, Ids
+from book_basis import Basis
 from delivery import nyse_calendar
 from incomplete_read import read_episode
 import loop as loop_module
@@ -129,6 +130,7 @@ class PostCloseTests(unittest.TestCase):
 
         def sleep(seconds):
             clock.now += seconds
+        settings.setdefault("account_snapshot_version", getattr(self, "snapshot_version", 3))
         loop = AdapterLoop(config(mode="paper", paper_sending_enabled=True, commission_wait=COMMISSION_WAIT,
                                   **settings),
                            self.fake, engine or self.engine, self.pending, self.engine_log,
@@ -487,6 +489,68 @@ class PostCloseTests(unittest.TestCase):
             lambda: setattr(self.fake, "positions", [(ACCOUNT, contract(), Decimal("197"), 312.5)])),
             "SPY 197", "SPY 147")
         self.assertIn(RUN + ".log", why, "names the earlier run whose close it was compared with")
+
+    # -- a book that first states cash (ADR 0019, "Explained means", condition 1) --
+    def with_cash(self):
+        """From here the adapter writes account.snapshot version 4, with IBKR's settled cash."""
+        self.snapshot_version = 4
+        self.fake.summary = list(self.fake.summary) + [(ACCOUNT, "SettledCash", "100000.00", "USD")]
+
+    def test_a_first_cash_book_after_a_book_without_cash_needs_cash_the_chain_verifies(self):
+        # The owner's starting cash is 10 less than IBKR's: while the book
+        # stated no cash the engine never compared it, so a fresh run's first
+        # version 4 snapshot would adopt it. Its reconciliation goes alone.
+        self.restart_engine(run_approval(ACCOUNT, starting_book=({"SPY": 147}, 99990.0)))
+        self.withheld(lambda: self.fresh_run(self.with_cash), "states no cash", "10.00", "-cash")
+
+    def test_a_cash_book_the_engine_refused_in_the_run_before_verifies_no_cash(self):
+        # account_snapshot_version was set to 4 during a version 3 run: the
+        # engine refuses the snapshot but its log keeps it, the newest of the
+        # run. The next fresh run, with no cash stated, still withholds.
+        self.restart_engine(run_approval(ACCOUNT, starting_book=({"SPY": 147}, 99990.0)))
+
+        def refused():
+            for kind, version, more in ((RECONCILIATION, 1, {"unreadable": []}), (ACCOUNT_SNAPSHOT, 4, {"settled_cash": 100000.0})):
+                commit(self.engine, "refused:" + kind, kind=kind, version=version, payload=dict(
+                    more, account_id=ACCOUNT, as_of="2027-01-14T21:30:00Z", total_cash=100000.0, currency="USD",
+                    positions=[{"instrument_id": "SPY", "quantity": 147}]))
+            self.with_cash()
+        self.withheld(lambda: self.fresh_run(refused), "states no cash", "10.00", "-cash")
+
+    def test_a_version_changed_during_a_run_is_told_to_be_put_back(self):
+        # The run holds its own version 3 book, so nothing is withheld here;
+        # the reason names both remedies, after the check at IBKR.
+        self.restart_engine(run_approval(ACCOUNT, starting_book=({"SPY": 147}, 99990.0)))
+        envelopes = session_envelopes([THURSDAY, FRIDAY])
+        for day, server_time, lines, act in ((THURSDAY, EVENING - 86400, envelopes[:2], lambda: None),
+                                             (FRIDAY, EVENING, envelopes[2:], self.with_cash)):
+            act()
+            self.fake.server_time = server_time
+            write_stream(self.folder, day, [dict(e, sequence=n) for n, e in enumerate(lines, 1)])
+            loop = self.loop()
+            loop.start()
+            for _ in range(40):
+                loop.step()
+            loop.close()
+        self.assertEqual([e["schema_version"] for e in self.sent(ACCOUNT_SNAPSHOT)], [3, 4])
+        self.assert_stamped_at_read_time("states no cash", "10.00", "Check the cash in IBKR first",
+                                         "If account_snapshot_version was changed during this run, put it back",
+                                         "approve a fresh run", "-cash")
+
+    def test_a_first_cash_book_is_sent_when_the_chain_verifies_its_cash_to_the_cent(self):
+        self.fresh_run(self.with_cash)
+        snapshots = self.sent(ACCOUNT_SNAPSHOT)
+        self.assertEqual([(e["schema_version"], e["payload"]["total_cash"]) for e in snapshots], [(4, 100000.0)])
+
+    def test_a_first_cash_book_with_no_starting_book_behind_it_is_never_adopted(self):
+        # The cash matches the earlier close's reading, but that reading was
+        # never verified: no approval states a book and no result explained it.
+        daily = Basis({"SPY": Decimal(147)}, Decimal("100000.00"), [], "an earlier close", False, cashless=True,
+                      as_of=datetime(2027, 1, 13, 21, tzinfo=timezone.utc))
+        with mock.patch("loop.previous_close", return_value=(daily, daily._replace(positions={}))):
+            self.with_cash()
+            self.withheld(self.deliver, "states no cash", "no starting book or explained reconciliation",
+                          "Check the cash in IBKR first", "put it back", "approve a fresh run", "-cash")
 
     def test_a_first_runs_first_batch_is_compared_with_the_owners_starting_book(self):
         self.restart_engine(run_approval(ACCOUNT, starting_book=({"SPY": 100}, 100000.0)))

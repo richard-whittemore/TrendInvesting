@@ -7,7 +7,7 @@
 # never resumes across builds (ADR 0027, owner decision 2026-10-16). The
 # index and working tree are left as they were; the tree's objects are
 # written to the repository's object store. Outside a git checkout it
-# prints "dev", the unstamped build, which every mode but backtest refuses.
+# prints "dev", the unstamped build, which the engine refuses in every mode.
 set -euo pipefail
 
 if ! stamp=$(git describe --always --dirty 2>/dev/null); then

@@ -119,8 +119,27 @@ counted as already being sold` means the month-end wanted to sell or trim a
 holding, but counts those shares as already being sold and never sells a share
 twice (ADR 0026, point 2.5). No order of the run is known to be working, so
 the count is a sell you placed by hand that IBKR lists as open, or a sell you
-cleared that IBKR never reported ended. The month's buys went ahead within the
-cash.
+cleared that IBKR never reported ended. With the engine Normal, the month's
+other sells and its buys go ahead within the cash.
+
+**First, is the engine Degraded or Halted?** The page says so as of when it
+was sent; the dashboard shows the state now.
+
+- **Halted, or Degraded on this instrument** (by name, through an order on
+  it, or through an order whose instrument is not known): clear that incident
+  first, with [halted-account](halted-account.md). The gate refuses this sell
+  while the incident stands, and a fresh run whose approval does not clear it
+  carries it in force (ADR 0019): the count is released but the sell still
+  does not go. The fresh run that clears the incident is also the one that
+  releases the count, so one run does both: do steps 1 to 4 below within that
+  runbook's *Recover*, and at step 5 add `-clear-incident <incident id>`.
+- **Degraded on other instruments only, or on cash only**: the gate refuses
+  the month's buys and the frozen instruments' orders, not this sell. The
+  steps below release it as they stand, but until that incident is cleared the
+  sell goes only when IBKR's latest snapshot, its holdings and open orders both
+  readable, sizes it. The gate refuses it as `broker-holding` when the
+  latest snapshot is missing or unreadable, or shows fewer shares free to sell,
+  and as `stale-broker-snapshot` when that snapshot is readable but not fresh. The buys wait for the incident to be cleared.
 
 1. **Check IBKR** for an open sell of the instrument from any client,
    cancel-pending included, and the shares held.
@@ -134,10 +153,18 @@ cash.
    by hand and wait until that order has filled or been cancelled. Otherwise
    the next month-end decides afresh.
 5. **Start a fresh run** with `operator approve -log <the latest log>`, stating
-   the book as it then is.
+   the book as it then is, and clearing a Halted incident, or one Degraded on
+   this instrument, as above.
 
 Acknowledge the page with the key it ends with. That stops the repeats; it
-does not release the count.
+does not release the count. The page belongs to the run's own log, so once the
+reporter reads a fresh run's log it sends no more repeats, even if that run
+carries the incident in force. A Pushover page already ringing is not
+cancelled: it rings every 60 seconds until you acknowledge it in the app or 30
+minutes pass. Its GitHub issue stays open unless the reporter saw your
+acknowledgement in the old run's log; close it yourself. If a later month-end
+holds the sell back again, a new page comes, and it names the state that run is
+in.
 
 ## A restart mid-rebalance
 

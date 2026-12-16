@@ -5,7 +5,10 @@ list (docs/manual/mutation-testing.md), so a key that moved with a line
 number, or a baseline line read wrongly, would open an issue for nothing or
 hide a new survivor.
 """
+import fnmatch
+import tempfile
 import unittest
+from pathlib import Path
 
 import run
 
@@ -133,6 +136,18 @@ class Python(unittest.TestCase):
         self.assertFalse(run.in_scope("relay.x_journalled_fills__mutmut_1"))
         self.assertFalse(run.in_scope("relay.xǁOutboxǁsave__mutmut_1"))
 
+    def test_the_limit_check_and_the_released_order_sessions_are_mutated(self):
+        self.assertTrue(run.in_scope("limits.x_check__mutmut_1"))
+        self.assertTrue(run.in_scope("limits.xǁLimitCheckǁ__call____mutmut_1"))
+        for name in ("_working_session", "_reported_order", "_released_sessions", "_limit_refusal_recorded"):
+            self.assertTrue(run.in_scope("relay.x_{}__mutmut_1".format(name)), name)
+
+    def test_a_listed_class_is_mutated_in_every_method(self):
+        # mutmut names a mutant by its class and method, never by the class alone.
+        for method in ("__init__", "__call__"):
+            self.assertTrue(run.in_scope("relay.xǁReleasedSessionsǁ{}__mutmut_2".format(method)), method)
+        self.assertFalse(run.in_scope("relay.xǁReleasedContractsǁ__call____mutmut_2"))
+
     def test_results_lines(self):
         text = "    sender.x_validate__mutmut_4: survived\n    sender.x_f__mutmut_1: no tests\nnoise\n"
         self.assertEqual(run.parse_results(text), [("sender.x_validate__mutmut_4", "survived"),
@@ -155,6 +170,23 @@ class Python(unittest.TestCase):
         results = [("sender.x_f__mutmut_1", "not checked"), ("sender.x_f__mutmut_2", "killed"),
                    ("relay.x_journalled_fills__mutmut_1", "not checked"), ("orders.x_g__mutmut_3", "timeout")]
         self.assertEqual(run.unchecked(results), ["sender.x_f__mutmut_1"])
+
+    def test_a_pattern_that_matched_no_mutant_is_named(self):
+        # mutmut skips a decorated function, so its name can exist while nothing of it is mutated.
+        results = [("sender.x_f__mutmut_1", "killed"), ("relay.xǁCǁm__mutmut_2", "survived")]
+        patterns = ["sender.*", "relay.xǁCǁ*__mutmut_*", "relay.x__working_session__mutmut_*"]
+        self.assertEqual(run.without_mutants(patterns, results), ["relay.x__working_session__mutmut_*"])
+
+    def test_a_run_with_a_pattern_that_matched_no_mutant_stops(self):
+        results = [(p.replace("*", "1"), "killed") for p in run.PY_MUTANTS]
+        run.require_complete(results)
+        with self.assertRaisesRegex(SystemExit, "x__working_session"):
+            run.require_complete([r for r in results if "x__working_session" not in r[0]])
+        with self.assertRaisesRegex(SystemExit, "not checked"):
+            run.require_complete(results + [("sender.x_f__mutmut_9", "not checked")])
+
+    def test_the_configuration_the_limits_come_from_is_mutated(self):
+        self.assertTrue(run.in_scope("engine_config.x_load_limits__mutmut_1"))
 
     def test_an_interrupted_check_stops_the_run_too(self):
         # mutmut's "check was interrupted by user" is pytest's exit 2, a collection error among them: not a result.
@@ -192,6 +224,61 @@ class Python(unittest.TestCase):
         # A mutant that makes a test wait is stopped at five times the
         # tests' own time, not mutmut's fifteen.
         self.assertIn("timeout_multiplier=5\n", cfg)
+
+
+class Targets(unittest.TestCase):
+    """What the run covers still exists, and an adapter module is never left out silently."""
+
+    ADAPTER = run.ROOT / "adapter" / "ibkr"
+
+    @staticmethod
+    def go_sources(package):
+        """A package's Go files that gremlins can mutate: its tests are not among them."""
+        return [p.name for p in package.glob("*.go") if not p.name.endswith("_test.go")]
+
+    def test_a_go_package_of_tests_alone_has_no_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "a_test.go").write_text("package a\n")
+            self.assertEqual(self.go_sources(Path(tmp)), [])
+            (Path(tmp) / "a.go").write_text("package a\n")
+            self.assertEqual(self.go_sources(Path(tmp)), ["a.go"])
+
+    def test_unmatched_names_a_listed_function_class_or_method_the_source_lacks(self):
+        source = "def f():\n    pass\nclass C:\n    def m(self):\n        pass\n"
+        self.assertEqual(run.unmatched(["x_f", "xǁCǁm", "xǁCǁ*"], source), [])
+        self.assertEqual(run.unmatched(["x_f", "x_gone", "xǁCǁgone", "xǁGoneǁ*", "x_m"], source),
+                         ["x_gone", "xǁCǁgone", "xǁGoneǁ*", "x_m"])
+
+    def test_every_listed_relay_name_exists(self):
+        self.assertEqual(run.unmatched(run.RELAY_FUNCTIONS, (self.ADAPTER / "relay.py").read_text()), [],
+                         "RELAY_FUNCTIONS names something relay.py no longer has: renamed code is no longer mutated")
+
+    def test_every_listed_file_and_package_exists(self):
+        for name in run.PY_SOURCES:
+            self.assertTrue((self.ADAPTER / name).is_file(), name)
+        for name in run.PY_EXCLUDED_TESTS:
+            self.assertTrue((self.ADAPTER / "tests" / name).is_file(), name)
+        for package, excluded in run.GO_TARGETS:
+            self.assertTrue(self.go_sources(run.ROOT / package), package)
+            for name in excluded:
+                self.assertTrue((run.ROOT / package / name).is_file(), package + "/" + name)
+
+    def test_every_adapter_module_is_covered_or_left_out_with_a_reason(self):
+        modules = {p.name for p in self.ADAPTER.glob("*.py")}
+        self.assertEqual(modules, set(run.PY_SOURCES) | set(run.PY_NOT_COVERED),
+                         "a new adapter module goes in PY_SOURCES, or in PY_NOT_COVERED with its reason; a removed one leaves")
+        self.assertEqual(set(run.PY_SOURCES) & set(run.PY_NOT_COVERED), set())
+        for name, reason in run.PY_NOT_COVERED.items():
+            self.assertTrue(reason.strip(), name)
+
+    def test_every_pattern_names_code_that_exists_and_every_covered_module_has_one(self):
+        names = {name[:-3]: ["{}.{}__mutmut_1".format(name[:-3], n)
+                             for n in run.mangled_names((self.ADAPTER / name).read_text())] for name in run.PY_SOURCES}
+        for pattern in run.PY_MUTANTS:
+            module = pattern.split(".", 1)[0]
+            self.assertTrue(any(fnmatch.fnmatchcase(n, pattern) for n in names.get(module, [])), pattern)
+        for module, mutants in names.items():
+            self.assertTrue(any(run.in_scope(n) for n in mutants), module)
 
 
 if __name__ == "__main__":
