@@ -560,8 +560,11 @@ and nobody is told.
   that the record is of an episode that is over. An adapter restarted before
   the record is replaced or removed takes it for an open episode and keeps its
   start. So if that start has already paged, the 60-minute page does not come
-  again for readings cut off after the restart, until a post-close reading
-  finishes and the record is removed.
+  again for any read left incomplete after the restart, whether at a start, at
+  a reconnect or after the close, and a good reconcile does not end this. It
+  lasts until a post-close reading finishes and the record is removed, or the
+  adapter stops for a person. A newly waiting delivery still pages. The
+  owner has not been asked about this limit by name.
 - In an adapter that takes post-close readings, a record it cannot read is
   kept through a good reconcile, since it may be such an episode's. It stays
   until a post-close reading finishes or an incomplete read replaces it, or
