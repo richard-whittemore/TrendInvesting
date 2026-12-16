@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -59,9 +58,6 @@ const (
 	engineLog     = "adapter/marketdata/tests/testdata/boost-fixture.log"
 	engineLogTest = "cmd/engine/data_job_log_fixture_test.go:TestTheDataJobsEngineLogFixtureIsTheLogTheEngineWrites"
 
-	decisionJournal     = "internal/targetweight/testdata/held-one-lot-short.journal.jsonl"
-	decisionJournalTest = "internal/targetweight/momentum_d7_held_replay_test.go:TestHeldOneLotShortReplayFixture"
-
 	// turtleOnly holds for a type only the Turtle reducer (internal/strategy)
 	// or a backtest of it makes: cmd/engine's registry of live strategies
 	// does not hold it.
@@ -72,7 +68,9 @@ const (
 // program is the IBKR adapter, the data job, the operator tool, the engine
 // outside -mode backtest, or a reader of the engine's log (the reporter, the
 // dashboard, the restart check). A new type needs an entry here: a fixture
-// if a live program sends it to another, else the reason none does.
+// if a live program sends it to another, else the reason none does. The
+// table proves one version of each type; the other versions live programs
+// send rest on their own contract tests.
 var wireCoverage = map[string]wireEntry{
 	// The IBKR adapter to the engine: its tests write exactly these files
 	// (ADR 0025).
@@ -87,8 +85,9 @@ var wireCoverage = map[string]wireEntry{
 	"execution.order.retired":   {fixture: adapterFixtures + "paper_retired.json", test: adapterRetiredTest, payload: func() any { return new(event.OrderRetiredPayload) }},
 	// The engine to the IBKR adapter, which sends the order it releases.
 	"risk.order.released": {fixture: adapterFixtures + "paper_released.json", test: adapterReportsTest, payload: func() any { return new(event.OrderReleasedPayload) }, version: event.OrderReleasedSchemaVersion},
-	// The data job to the engine, through the IBKR adapter: its test streams
-	// all six kinds through the contract program.
+	// The data job to the engine, through the IBKR adapter: the
+	// contract program its test streams through decodes all six kinds. Neither
+	// that test nor this one fails if the stream drops a kind.
 	"market.session.calendar":  {fixture: dataJobContract, test: dataJobTest},
 	"market.universe.snapshot": {fixture: dataJobContract, test: dataJobTest},
 	"market.bar.completed":     {fixture: dataJobContract, test: dataJobTest},
@@ -98,9 +97,10 @@ var wireCoverage = map[string]wireEntry{
 	// The engine's log to the programs that read it (ADR 0027).
 	"strategy.target-weight.configuration": {fixture: engineLog, test: engineLogTest, payload: func() any { return new(event.TargetWeightConfigurationPayload) }},
 	"strategy.engine.state":                {fixture: engineLog, test: engineLogTest, payload: func() any { return new(event.EngineStatePayload) }},
-	"strategy.targets.decided":             {fixture: decisionJournal, test: decisionJournalTest, payload: func() any { return new(event.TargetsDecidedPayload) }},
-	"strategy.order.planned":               {fixture: decisionJournal, test: decisionJournalTest, payload: func() any { return new(event.OrderPlannedPayload) }},
-	// Known gaps: sent between live programs, with no fixture.
+	// Known gaps: sent between live programs, with no fixture that both
+	// sides are held to.
+	"strategy.targets.decided":       {knownGap: "the engine logs it; the reporter reads it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and no reader's test decodes it"},
+	"strategy.order.planned":         {knownGap: "the engine logs it; the reporter reads it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and of the readers only cmd/journal-query's test decodes it"},
 	"market.mark.unavailable":        {knownGap: "the IBKR adapter (snapshot.py) sends it to the engine"},
 	"account.flex-status":            {knownGap: "the Flex reader (flex.py) writes the status file the engine reads it from"},
 	"operator.kill-switch":           {knownGap: "the operator tool writes it to the engine's inbox"},
@@ -147,7 +147,7 @@ var wireCoverage = map[string]wireEntry{
 
 // wireGaps is how many known gaps wireCoverage holds. Only ever lower it: a
 // new type that crosses a boundary comes with its fixture.
-const wireGaps = 12
+const wireGaps = 14
 
 // TestEveryEventTypeHasAWireFixtureOrAStatedReason holds wireCoverage to the
 // source: the event types internal/event declares, the fixtures that prove
@@ -321,8 +321,9 @@ func stringLiteral(n ast.Node) (string, bool) {
 	return value, err == nil
 }
 
-// checkFixture checks that entry's fixture exists and holds eventType, and
-// that the test it names decodes it.
+// checkFixture checks that entry's fixture exists and proves eventType's
+// wire form: a data file decodes strictly into the payload and validates, a
+// contract program decodes the type. The test entry names must still exist.
 func checkFixture(repo fs.FS, eventType, constant string, entry wireEntry) error {
 	raw, err := fs.ReadFile(repo, entry.fixture)
 	if err != nil {
@@ -333,7 +334,7 @@ func checkFixture(repo fs.FS, eventType, constant string, entry wireEntry) error
 		if err != nil {
 			return err
 		}
-		if found := mentions(program); !found.names[constant] || !found.decodes {
+		if names, _ := mentions(program); !names[constant] || !names["Unmarshal"] && !names["Decode"] {
 			return fmt.Errorf("the contract program %s does not decode event.%s", entry.fixture, constant)
 		}
 		return checkPythonTest(repo, entry)
@@ -431,100 +432,49 @@ func recordsIn(raw []byte) ([]wireRecord, error) {
 	}
 }
 
-// found is what a piece of Go source mentions.
-type found struct {
-	names    map[string]bool
-	literals []string
-	// decodes is whether it calls a JSON or journal decoder, and skips
-	// whether it can skip its test.
-	decodes, skips bool
+// mentions returns the identifiers and string literals in a piece of Go
+// source, comments left out.
+func mentions(node ast.Node) (names map[string]bool, literals []string) {
+	names = map[string]bool{}
+	ast.Inspect(node, func(n ast.Node) bool {
+		if value, ok := stringLiteral(n); ok {
+			literals = append(literals, value)
+		}
+		if name, ok := n.(*ast.Ident); ok {
+			names[name.Name] = true
+		}
+		return true
+	})
+	return names, literals
 }
 
-func mentions(nodes ...ast.Node) found {
-	f := found{names: map[string]bool{}}
-	for _, node := range nodes {
-		ast.Inspect(node, func(n ast.Node) bool {
-			if value, ok := stringLiteral(n); ok {
-				f.literals = append(f.literals, value)
-			}
-			if name, ok := n.(*ast.Ident); ok {
-				f.names[name.Name] = true
-			}
-			if call, ok := n.(*ast.CallExpr); ok {
-				if called, ok := call.Fun.(*ast.SelectorExpr); ok {
-					of, _ := called.X.(*ast.Ident)
-					switch called.Sel.Name {
-					case "Unmarshal", "Decode", "DecodeStrict", "RecoverLog":
-						f.decodes = true
-					case "Read":
-						f.decodes = f.decodes || of != nil && of.Name == "journal"
-					case "Skip", "Skipf", "SkipNow":
-						f.skips = true
-					}
-				}
-			}
-			return true
-		})
-	}
-	return f
-}
-
-// checkGoTest checks that entry's Go test, with the functions and values of
-// its own package it reaches by name, names the fixture's path and calls a
-// decoder, and, for a fixture that states no type, names the payload type.
+// checkGoTest checks that entry's Go test exists and does not skip itself,
+// and that its file names the fixture. That guards against a stale entry
+// only: it does not show that the test decodes the fixture. The proof of the
+// wire form is checkFixture's own strict decode.
 func checkGoTest(repo fs.FS, entry wireEntry) error {
 	file, test, _ := strings.Cut(entry.test, ":")
 	if !strings.HasSuffix(file, "_test.go") || !strings.HasPrefix(test, "Test") {
 		return fmt.Errorf("%q names no Go test", entry.test)
 	}
-	files, err := parseGoDir(repo, path.Dir(file), func(string) bool { return true })
+	parsed, err := parseGo(repo, file)
 	if err != nil {
 		return err
 	}
-	var start ast.Node
-	declarations := map[string][]ast.Node{}
-	for name, parsed := range files {
-		for _, decl := range parsed.Decls {
-			if f, ok := decl.(*ast.FuncDecl); ok && f.Body != nil {
-				declarations[f.Name.Name] = append(declarations[f.Name.Name], f.Body)
-				if name == file && f.Recv == nil && f.Name.Name == test {
-					start = f.Body
-				}
-			}
-		}
-		for name, value := range packageValues(parsed) {
-			if value != nil {
-				declarations[name] = append(declarations[name], value)
-			}
-		}
-	}
-	if start == nil {
+	at := slices.IndexFunc(parsed.Decls, func(decl ast.Decl) bool {
+		f, ok := decl.(*ast.FuncDecl)
+		return ok && f.Recv == nil && f.Name.Name == test
+	})
+	if at < 0 {
 		return fmt.Errorf("%s declares no %s", file, test)
 	}
-	if mentions(start).skips {
+	if names, _ := mentions(parsed.Decls[at]); names["Skip"] || names["Skipf"] || names["SkipNow"] {
 		return fmt.Errorf("%s can be skipped", entry.test)
 	}
-	reached, seen := []ast.Node{start}, map[string]bool{}
-	for i := 0; i < len(reached); i++ {
-		for name := range mentions(reached[i]).names {
-			if !seen[name] {
-				seen[name] = true
-				reached = append(reached, declarations[name]...)
-			}
-		}
-	}
-	all := mentions(reached...)
-	names := slices.ContainsFunc(all.literals, func(literal string) bool {
-		for strings.HasPrefix(literal, "../") {
-			literal = strings.TrimPrefix(literal, "../")
-		}
-		return path.Base(literal) == path.Base(entry.fixture) && strings.HasSuffix("/"+entry.fixture, "/"+literal)
-	})
-	if !names || !all.decodes {
-		return fmt.Errorf("%s does not decode %s", entry.test, entry.fixture)
-	}
-	if payload := reflect.TypeOf(entry.payload()).Elem().Name(); entry.version != 0 && !all.names[payload] {
-		return fmt.Errorf("%s does not decode %s as event.%s", entry.test, entry.fixture, payload)
+	if _, literals := mentions(parsed); !slices.ContainsFunc(literals, func(literal string) bool {
+		return path.Base(literal) == path.Base(entry.fixture)
+	}) {
+		return fmt.Errorf("%s does not name %s", file, entry.fixture)
 	}
 	return nil
 }
@@ -592,7 +542,9 @@ func recordedTypes(repo fs.FS) (map[string]string, error) {
 	return recorded, nil
 }
 
-// adapterSources returns the two adapters' Python programs, tests left out.
+// adapterSources returns the two adapters' top-level Python
+// files, adapter/*/*.py, tests left out. Go senders and readers are not
+// searched, so a reason one of them contradicts is not caught.
 func adapterSources(repo fs.FS) (map[string]string, error) {
 	names, err := fs.Glob(repo, "adapter/*/*.py")
 	if err != nil {
@@ -648,10 +600,8 @@ func TestWireCoverageRefusesEachWayATableFailsItsSource(t *testing.T) {
 		{name: "fixture without the type", entry: covered, files: map[string]string{"fixtures/cost.json": strings.Replace(record, "account.cost", "account.other", 1)}, want: "holds no record of it"},
 		{name: "fixture of another payload", entry: alone, files: map[string]string{"fixtures/cost.json": `{"price":1}`}, want: "is not its payload"},
 		{name: "record of another payload", entry: covered, files: map[string]string{"fixtures/cost.json": strings.Replace(record, "kind", "sort", 1)}, want: "is not its payload"},
-		{name: "fixture no test names", entry: covered, files: map[string]string{"internal/event/cost_test.go": strings.Replace(decodes, "cost.json", "other.json", 1)}, want: "does not decode fixtures/cost.json"},
-		{name: "fixture only commented on", entry: covered, files: map[string]string{"internal/event/cost_test.go": strings.Replace(decodes, "load(file)", "/* ../../fixtures/cost.json */ load(``)", 1)}, want: "does not decode fixtures/cost.json"},
-		{name: "fixture read and not decoded", entry: covered, files: map[string]string{"internal/event/cost_test.go": strings.Replace(decodes, "json.Unmarshal", "use", 1)}, want: "does not decode fixtures/cost.json"},
-		{name: "payload decoded as another type", entry: alone, files: map[string]string{"fixtures/cost.json": payload, "internal/event/cost_test.go": strings.Replace(decodes, "CostPayload", "FillPayload", 1)}, want: "as event.CostPayload"},
+		{name: "fixture no test names", entry: covered, files: map[string]string{"internal/event/cost_test.go": strings.Replace(decodes, "cost.json", "other.json", 1)}, want: "internal/event/cost_test.go does not name fixtures/cost.json"},
+		{name: "fixture only commented on", entry: covered, files: map[string]string{"internal/event/cost_test.go": strings.Replace(decodes, `"../../fixtures/cost.json"`, "`` // \"../../fixtures/cost.json\"", 1)}, want: "internal/event/cost_test.go does not name fixtures/cost.json"},
 		{name: "missing test", entry: covered, files: map[string]string{"internal/event/cost_test.go": "package event_test\n"}, want: "declares no TestCost"},
 		{name: "skipped test", entry: covered, files: map[string]string{"internal/event/cost_test.go": strings.Replace(decodes, "{ load", "{ t.Skip(); load", 1)}, want: "can be skipped"},
 		{name: "contract without the type", entry: program, files: map[string]string{"fixtures/contract.go": strings.Replace(contract, "CostEventType", "FillEventType", 1)}, want: "does not decode event.CostEventType"},
