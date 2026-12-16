@@ -346,7 +346,20 @@ import (
 //     latest broker snapshot, which sizes that sale, is never one (ADR 0026,
 //     point 6, note of 2026-12-15). 1.35.0 refuses the input, so a journal
 //     holding one cannot replay under it. A momentum run refuses it still.
-const RulesVersion = "1.36.0"
+//   - 1.37.0 nets every sell the gate counts as pending from an IRA's sells,
+//     in the plan and in the gate's book, as Boost's already are: one the
+//     owner placed by hand that IBKR lists, and one the owner cleared that
+//     no IBKR report ended, so such an exit is cut or skipped where 1.36.0
+//     planned it in full (ADR 0026, point 2.5, clarified 2026-12-15).
+//   - 1.38.0 reads operator.run.approved version 8 and strategy.engine.state
+//     version 3, which state the instrument of each order a Degraded scope
+//     names, or that its orders are unknown, both of which 1.37.0 refused:
+//     an order freezes its own instrument alone, and one on no known
+//     instrument, or unknown orders, every instrument (ADR 0019, amended
+//     2026-09-24, "An affected order freezes its instrument"; fail closed,
+//     AGENTS.md). A state naming an order is written at version 3, so a
+//     journal holding either input decides differently under 1.37.0.
+const RulesVersion = "1.38.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -563,9 +576,9 @@ func New(strategyVersion string, cfg event.TargetWeightConfigurationPayload, opt
 	if err != nil {
 		return nil, fmt.Errorf("targetweight: %w", err)
 	}
-	gate, err := risklimit.NewGate(cfg.AccountID, cfg.Limits, cfg.Mode, time.Duration(cfg.Execution.MaxSnapshotAge)*time.Minute)
+	gate, err := NewGate(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("targetweight: %w", err)
+		return nil, err
 	}
 	return &Handler{
 		strategyVersion: strategyVersion,
@@ -979,7 +992,7 @@ func (h *Handler) applyApproval(in event.Envelope) error {
 		if err := h.gate.RestoreSaleAttempt(incident.IncidentID, *incident.SaleAttempted, incident.SaleRetiredAttempts); err != nil {
 			return fmt.Errorf("targetweight: approval %s: %w", in.ID, err)
 		}
-		if err := h.gate.RestoreIncidentState(incident.IncidentID, incident.State, incident.ScopeInstrumentIDs, incident.ScopeCashComponents, incident.ScopeOrderIDs); err != nil {
+		if err := h.gate.RestoreIncident(*incident); err != nil {
 			return fmt.Errorf("targetweight: approval %s: %w", in.ID, err)
 		}
 	}
@@ -1028,7 +1041,7 @@ func (h *Handler) applyRecordedState(in event.Envelope) error {
 	if in.ConfigurationHash != h.hash {
 		return fmt.Errorf("targetweight: recorded %s %s belongs to another configuration", in.Type, in.ID)
 	}
-	if in.SchemaVersion != event.EngineStateSchemaVersion && in.SchemaVersion != event.EngineStateScopedVersion {
+	if !slices.Contains(event.EngineStateVersions(), in.SchemaVersion) {
 		return fmt.Errorf("targetweight: %s schema version %d is not one this build reads (ADR 0015)", in.Type, in.SchemaVersion)
 	}
 	var p event.EngineStatePayload

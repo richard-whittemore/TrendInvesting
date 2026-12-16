@@ -414,7 +414,7 @@ test -s "$engines/run-2026-10-25.log" || fail "the drill's engine did not start:
 # Bounded: systemd stops the warm-up after fifteen minutes and --wait then
 # returns non-zero, which fails the rehearsal.
 systemd-run --quiet --wait --collect --unit=ti-warmup-drill -p RuntimeMaxSec=900 -p User=ti-trader -p Group=ti-trader \
-  -p LoadCredential=secrets:/run/trend-investing/secrets/secrets.env \
+  -p LoadCredential=secrets:/run/trend-investing/secrets/units/data.env \
   /opt/trend-investing/bin/ti-data --data /var/lib/trend-investing/data --config /etc/trend-investing/engines/boost.config \
   --engine-log "$engines/run-2026-10-25.log" --backfill-from 2025-01-02 || fail "the drill's warm-up failed or ran past its 15-minute limit"
 systemctl start ti-adapter-boost.service

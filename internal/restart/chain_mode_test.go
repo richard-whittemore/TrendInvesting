@@ -225,3 +225,26 @@ func TestChainHeadSetsAsideAnAbandonedCopyOfALogAFreshRunNamed(t *testing.T) {
 		t.Fatalf("head = %q, err = %v; want c.log, the fresh run", head, err)
 	}
 }
+
+// TestChainHeadIsAResumedRunStoppedBeforeAnyNewInput: the dashboard and the
+// reporter name the run the engine does: a log ending in a clean stop's mark
+// is a run though its records are exactly the crashed run's (ADR 0027,
+// amended 2026-12-15). Their read of a log's start alone does not see the
+// mark, so the tied logs are read whole.
+func TestChainHeadIsAResumedRunStoppedBeforeAnyNewInput(t *testing.T) {
+	at := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
+	crashed := run(t, "a.log", "")
+	logs := map[string]journal.Recovery{"a.log": crashed, "b.log": crashed}
+	files := []restart.LoggedFile{{Name: "a.log", Modified: at}, {Name: "b.log", Modified: at.Add(time.Minute)}}
+	for stopped, want := range map[bool]string{true: "b.log", false: "a.log"} {
+		full := func(name string) (journal.Recovery, error) {
+			r := logs[name]
+			r.Stopped = stopped && name == "b.log"
+			return r, nil
+		}
+		head, newer, err := restart.ChainHead(files, starts(t, logs, map[string]int{}), full)
+		if err != nil || head != want || newer != "" {
+			t.Errorf("stopped = %t: head = %q, newer = %q, err = %v; want %s", stopped, head, newer, err, want)
+		}
+	}
+}

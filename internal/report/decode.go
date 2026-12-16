@@ -67,7 +67,7 @@ var (
 	barVersions         = []uint32{event.CompletedBarSchemaVersion, event.CompletedBarAdjustedVersion}
 	snapshotVersions    = []uint32{event.AccountSnapshotPositionsVersion, event.AccountSnapshotCashVersion, event.AccountSnapshotFractionalPositionsVersion, event.AccountSnapshotFractionalCashVersion, event.AccountSnapshotFractionalUnavailableSettledCashVersion}
 	fillVersions        = []uint32{event.FillSchemaVersion}
-	engineStateVersions = []uint32{event.EngineStateSchemaVersion, event.EngineStateScopedVersion}
+	engineStateVersions = event.EngineStateVersions()
 	// A decision is read at version 7, which earlier builds wrote, and at
 	// the current version (event.TargetsDecidedVersions).
 	decidedVersions = event.TargetsDecidedVersions()

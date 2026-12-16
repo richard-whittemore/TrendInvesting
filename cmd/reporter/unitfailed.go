@@ -214,7 +214,7 @@ func notifyUnitFailed(args []string, getenv func(string) string, now func() time
 		// Preserve observation before lock contention; eligibility uses the clock
 		// under the lock (alerts-and-dashboard.md, "Paging invariant").
 		routedAt := now()
-		if len(unitRecords(u, unit)) == 0 {
+		if !episodeOpen(u, unit) {
 			u.sent[channelKey("observed", report.UnitFailedKey(unit, run))] = at
 		}
 		return failedRun(u, unit, run, *journalctl, secrets, senders, setAside, routedAt, time.Time{}, *repeat, policy)
@@ -250,11 +250,12 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 // resolved again and the run pages afresh. A run systemd named no invocation
 // for (unnamedRun) joins the open episode uncounted, since it may be the same
 // run, or else begins one under a name of its own, so no two episodes share a
-// key. sampledAt is when the firing sampled systemd (zero for a hook, which
-// names its run itself): a run the sample named joins uncounted when a later
-// run was recorded at or after it, since that run is newer than the sample.
+// key. The incidents of episodes that are over, kept for a channel that has
+// yet to close them, are closed last (closeOver). sampledAt is when the
+// firing sampled systemd (zero for a hook, which names its run itself): a run
+// the sample named joins uncounted when a later run was recorded at or after
+// it, since that run is newer than the sample.
 func failedRun(u *unitState, unit, run, journalctl string, secrets []string, senders []sender, setAside []channelFault, at, sampledAt time.Time, every time.Duration, policies ...*pagingPolicy) error {
-	var errs []error
 	// A run already resolved does not page again, whichever unit and however
 	// old the sample that names it (the Gateway is sampled by every instance,
 	// and one's stale sample can be applied after another resolved the episode).
@@ -262,16 +263,77 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 		return nil
 	}
 	episode, opened := "", time.Time{}
+	var over []string
 	for invocation, recorded := range unitRecords(u, unit) {
-		key := report.UnitFailedKey(unit, invocation)
-		if u.repeats[recoveredKey(key)] > 0 {
-			errs = append(errs, resolveKey(u, key, senders, setAside, at))
+		if episodeOver(u, unit, invocation) {
+			over = append(over, invocation)
 			continue
 		}
 		if episode == "" || recorded.Before(opened) || (recorded.Equal(opened) && invocation < episode) {
 			episode, opened = invocation, recorded
 		}
 	}
+	if episode == "" && slices.Contains(over, run) {
+		reopenRun(u, report.UnitFailedKey(unit, run), setAside)
+		over = slices.DeleteFunc(over, func(invocation string) bool { return invocation == run })
+	}
+	err := pageEpisode(u, unit, episode, run, journalctl, secrets, senders, at, sampledAt, every, policies...)
+	return errors.Join(err, closeOver(u, unit, over, senders, setAside, at))
+}
+
+// episodeOver reports whether the episode begun by invocation is over: its
+// unit was seen well, and its record is kept only for a channel that has yet
+// to close its incident (recoveredKey).
+func episodeOver(u *unitState, unit, invocation string) bool {
+	return u.repeats[recoveredKey(report.UnitFailedKey(unit, invocation))] > 0
+}
+
+// episodeOpen reports whether unit has an episode that is not over.
+func episodeOpen(u *unitState, unit string) bool {
+	for invocation := range unitRecords(u, unit) {
+		if !episodeOver(u, unit, invocation) {
+			return true
+		}
+	}
+	return false
+}
+
+// reopenRun makes the run keyed key, whose episode was over, open again, so
+// that it pages afresh and no close of the old episode ends the new one. Every
+// channel forgets it but one set aside that can close what it opened: its
+// incident is still open there and stands for the run failed again
+// (awaitingResolve). The observation just made is the new failure's.
+func reopenRun(u *unitState, key string, setAside []channelFault) {
+	keep := awaitingResolve(setAside)
+	keep["observed"], keep["escalation"] = true, true
+	forgetAlert(key, keep, u.seen, u.sent, u.repeats)
+}
+
+// closeOver closes the incidents of the episodes over, each begun by the run
+// named. It runs after the page of the failure now open, which no issue
+// tracker may hold back (ADR 0019, "Alerting"), and only once that page is
+// saved: with the record not on disk nothing is closed, and the episodes wait
+// for the next firing, as does one whose close fails.
+func closeOver(u *unitState, unit string, over []string, senders []sender, setAside []channelFault, at time.Time) error {
+	if len(over) == 0 {
+		return nil
+	}
+	if err := u.record(); err != nil {
+		return err
+	}
+	slices.Sort(over)
+	var errs []error
+	for _, invocation := range over {
+		errs = append(errs, resolveKey(u, report.UnitFailedKey(unit, invocation), senders, setAside, at))
+	}
+	return errors.Join(errs...)
+}
+
+// pageEpisode pages run, a failed run of unit, as the first of an episode when
+// episode, the run that began the open one, is empty, and otherwise as a later
+// run of it (failedRun).
+func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []string, senders []sender, at, sampledAt time.Time, every time.Duration, policies ...*pagingPolicy) error {
+	var errs []error
 	if run == unnamedRun {
 		if episode == "" {
 			run = unnamedRun + "-" + at.UTC().Format("20060102T150405.000000000Z")
@@ -283,7 +345,7 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 		run = ""
 	}
 	if episode == "" {
-		return errors.Join(append(errs, pageRun(u, unit, run, journalctl, secrets, senders, at, every, policies...))...)
+		return pageRun(u, unit, run, journalctl, secrets, senders, at, every, policies...)
 	}
 	if episode == run {
 		// The unit is failed under the run that opened the episode: still
@@ -520,7 +582,10 @@ func journalLines(out string) []string {
 
 // secretValues are the values of the secrets the reporter holds, so that a
 // journal line echoing one is cleaned before it is sent: the environment's
-// and every line of the secrets file.
+// and every line of the secrets file. Under systemd that file holds only the
+// reporter's own keys, so another unit's secret is not among them: each
+// program keeps its own out of its journal lines (docs/manual/server.md,
+// "Where the secrets live").
 func secretValues(getenv func(string) string, secretsFile string) []string {
 	var values []string
 	for _, k := range []string{"TI_NTFY_TOPIC", "TI_NTFY_SERVER", "TI_PAGERDUTY_ROUTING_KEY", "TI_PAGERDUTY_URL", "TI_PUSHOVER_APP_TOKEN", "TI_PUSHOVER_USER_KEY", "TI_PUSHOVER_URL", "TI_HEARTBEAT_URL", "TI_GITHUB_ISSUES_TOKEN"} {
@@ -884,24 +949,15 @@ func clearUnit(path, unit, current string, senders []sender, setAside []channelF
 	})
 }
 
-// resolveKey closes a failure episode's incident on each working PagerDuty
-// channel that took it, since PagerDuty folds a trigger into an open incident
-// under its key, then forgets it on every channel; a PagerDuty channel set
-// aside, or whose resolve failed, keeps its record until a run in which it
-// works (as clockStep does), marked over (recoveredKey) so the next failed
+// resolveKey closes a failure episode's incident on each working channel that
+// took it and can close it, then forgets it on every channel; such a channel
+// set aside, or whose resolve failed, keeps its record until a run in which it
+// works (resolveAndForget), marked over (recoveredKey) so the next failed
 // run begins a new episode. Forgetting drops the episode's own bookkeeping
 // too (its runs, reminders and over marker), so an ended episode leaves
 // only the one marker, set afresh, while a channel keeps its record.
 func resolveKey(u *unitState, key string, senders []sender, setAside []channelFault, at time.Time) error {
-	failedNames, resolveErr := resolveAll(senders, key, u.seen, at)
-	keep := map[string]bool{}
-	for _, f := range setAside {
-		keep[f.channel] = f.channel == "pagerduty"
-	}
-	for _, name := range failedNames {
-		keep[name] = true
-	}
-	forgetAlert(key, keep, u.seen, u.sent, u.repeats)
+	resolveErr := resolveAndForget(key, senders, setAside, u.seen, u.sent, u.repeats, at)
 	if deliveredAnywhere(u.seen, key) {
 		u.repeats[recoveredKey(key)] = 1
 	}

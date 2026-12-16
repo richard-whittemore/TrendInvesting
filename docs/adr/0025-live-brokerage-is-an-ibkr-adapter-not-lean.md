@@ -469,9 +469,22 @@ be built"; it now is (`cmd/engine/adapter_identity.go`):
   in `transport/server.go`;
   `TestMaxConnectionsRefusesASecondConnectionWhoseCallsDoNotOverlap`).
 
+## Amendment (2026-12-15, owner decision): a reading after the next open can stand for the close
+
+**Status: accepted by the owner on 2026-12-15; not built yet.** Nothing
+changes until it is built and installed.
+
+To the amendments of 2026-10-18 and 2026-10-27, where they say the reading
+is taken "before the next open". The same-dated amendment of
+[ADR 0026](0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md)
+decides that, for every account, a reading taken after that open still
+stands for the close when all five conditions it lists hold. The rule is
+stated there once, and that text governs. It supersedes "before the next
+open" here for that case only; the earlier text is not edited.
+
 ## Clarification (2026-12-15): an episode also covers a reading after the close that IBKR does not finish
 
-**Status: PROPOSED, awaiting the owner's ratification.** To clarification 3
+**Status: ratified by the owner on 2026-12-16.** To clarification 3
 ("Episode") of the 2026-12-14 amendment above, which names start-up and
 reconnect reads only. The earlier text is not edited, so the evidence stays.
 
@@ -501,6 +514,11 @@ and nobody is told.
   without the wait's name. If the wall clock also stepped back, the page may
   be late by that step until a write succeeds. A failure to remove the record
   never discards a finished reading and never replaces a stop's own reason.
+- **Not judged yet: an order due.** The adapter does not judge whether an
+  order is due (clarification 1) at such a cut-off, and the record's empty
+  `order_due` does not say that none is. So it does not stop after three
+  tries there: it reads again without limit, and the 60-minute page is what
+  tells a person. That stop is separate work.
 
 **What does not change.** It adds a page. It changes no order, sale or
 reconciliation rule: nothing reaches the engine from a reading that is not

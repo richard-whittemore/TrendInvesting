@@ -422,7 +422,7 @@ func TestEngineStateScopes(t *testing.T) {
 	if err := d.ValidateSchema(event.EngineStateSchemaVersion); err == nil {
 		t.Error("schema 1 knows only halted with no scope; degraded must be refused")
 	}
-	if err := d.ValidateSchema(3); err == nil {
+	if err := d.ValidateSchema(event.EngineStateOrderInstrumentsVersion + 1); err == nil {
 		t.Error("an unknown schema version must be refused")
 	}
 	halted := P{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "untagged order"}

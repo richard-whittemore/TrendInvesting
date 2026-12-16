@@ -425,7 +425,7 @@ printf 'TI_NTFY_TOPIC=rehearsal\nTI_NTFY_SERVER=http://127.0.0.1:8099\nTI_PUSHOV
 EDITOR=/root/ti-editor.sh with_pass ti-secrets edit secrets.env >/dev/null || fail "ti-secrets edit could not set the reporter's channels"
 rm -rf /dev/shm/ti-edit
 source=$(sed -n 's/^LoadCredential=secrets://p' /etc/systemd/system/ti-reporter@.service)
-test "$source" = "$unlocked/secrets.env" || fail "the reporter's unit loads its secrets from $source, not the unlocked copy"
+test "$source" = "$unlocked/units/reporter.env" || fail "the reporter's unit loads its secrets from $source, not its view of the unlocked copy"
 install -o ti-trader -g ti-trader -m 0400 "$source" "$rep/creds/secrets"
 # Secrets reach the reporter only through its private credential.
 if grep -qx "EnvironmentFile=$source" /etc/systemd/system/ti-reporter@.service; then

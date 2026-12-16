@@ -20,8 +20,9 @@ source-verified **Turtle** control adapted to stocks, a rules-based
 **Sublime** control and futures tests, found no edge and are kept as history
 in `research/history` (its README gives each one's result). Turtle and the
 LEAN backtest path built for it are retired (ADR 0029): the git tag
-`turtle-final` keeps all of it, and its code will be taken out of the live
-tree in later changes (ADR 0029, point 4).
+`turtle-final` keeps all of it. The LEAN adapter, the backtest command and
+its run registry have left the live tree; the Turtle reducer leaves in later
+changes (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table
@@ -42,7 +43,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   (`docs/development.md`, "Adding a strategy").
 - Every consequential input and output is an ordered, versioned event. Each
   engine streams its inputs to a hash-chained durable log before answering,
-  and a crash resumes from that log (ADR 0027). Projections are rebuilt
+  and a crash resumes from that log; a run that was stopped is never
+  resumed, only followed by a fresh run the owner approves (ADR 0027).
+  Projections are rebuilt
   from it; there is no database.
 - One **engine** per account decides; a separate **adapter** carries orders
   to IBKR and answers back; a **reporter** and a **dashboard** say what
@@ -64,9 +67,10 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - The joint account's **margin alarm** watches IBKR's Excess Liquidity. The
   adapter reads it every 5 minutes while the market is open and sends a small
   margin reading, which moves that alarm and nothing else (ADR 0026, note of
-  2026-12-15). It starts on the server once the 1.36.0 engine and then this
-  adapter are installed there; until then the alarm sees only the full account
-  reading, normally after the close (`docs/manual/states-and-kill-switch.md`).
+  2026-12-15). It starts on the server once an engine on rules 1.36.0 or
+  later and then this adapter are installed there; until then the alarm sees
+  only the full account reading, normally after the close
+  (`docs/manual/states-and-kill-switch.md`).
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,
@@ -132,8 +136,8 @@ so a merge whose own run was dropped or failed is released by the next one,
 and re-running a run that tagged but started no release starts it. A file a
 program embeds (`//go:embed`, subdirectories included) counts as a change to
 it. A merge that needs no tag starts the last version tag's release again if
-that release run failed; the manual's "Tagging a release" says what a failed
-"Release" run looks like and what to do. A version
+that release run failed. A failed "Release" run opens or updates one issue in
+this repository; the manual's "When a release fails" says what to do. A version
 tag that is lightweight or not on main stops the tagging, naming it, until
 the owner deletes it.
 Releases are installed on the server with

@@ -272,7 +272,7 @@ class UniverseTest(unittest.TestCase):
     def test_last_session_skips_an_exchange_holiday_without_a_request(self):
         good_friday = dt.date(2026, 4, 3)
         client, opener, _ = make_client(grouped(bar("A")))
-        day, body = steps.last_session(client, good_friday, now=lambda: LATER)
+        day, body = steps.find_session(client, good_friday, now=lambda: LATER)
         self.assertEqual(day, dt.date(2026, 4, 2))
         self.assertEqual(body["results"][0]["T"], "A")
         self.assertIn("2026-04-02", opener.requests[0].full_url)
@@ -280,14 +280,14 @@ class UniverseTest(unittest.TestCase):
 
     def test_last_session_over_a_weekend_starts_at_friday(self):
         client, opener, _ = make_client(grouped(bar("A")))
-        self.assertEqual(steps.last_session(client, dt.date(2026, 3, 29), now=lambda: NOW)[0], DAY)
+        self.assertEqual(steps.find_session(client, dt.date(2026, 3, 29), now=lambda: NOW)[0], DAY)
         self.assertIn("2026-03-27", opener.requests[0].full_url)
 
     def test_an_empty_response_on_a_trading_day_is_missing_data_not_a_skip(self):
         weekday = dt.date(2026, 4, 2)
         client, opener, _ = make_client({"status": "OK", "resultsCount": 0, "results": []}, grouped(bar("A")))
         with self.assertRaises(steps.MissingData):
-            steps.last_session(client, weekday, now=lambda: LATER)
+            steps.find_session(client, weekday, now=lambda: LATER)
         self.assertEqual(len(opener.requests), 1)
 
 
@@ -389,6 +389,20 @@ class BarsTest(unittest.TestCase):
             steps.fetch_bars(client, [], DAY, lookback_days=30, now=lambda: NOW)
 
 
+class CanonicalTest(unittest.TestCase):
+    def test_canonical_is_sorted_compact_json_that_keeps_non_ascii_and_negative_zero_distinct(self):
+        self.assertEqual(record.canonical({"b": [1, {"z": -0.0}], "a": "\u00e9"}),
+                         '{"a":"\\u00e9","b":[1,{"z":-0.0}]}')
+        self.assertEqual(record.canonical({"x": float("nan"), "y": float("inf")}), '{"x":NaN,"y":Infinity}')
+
+
+class UtcStampTest(unittest.TestCase):
+    def test_a_moment_in_any_zone_is_whole_second_utc_text(self):
+        self.assertEqual(steps.utc_stamp(ny(dt.date(2026, 3, 4), 16)()), "2026-03-04T21:00:00Z")
+        self.assertEqual(steps.utc_stamp(dt.datetime(2026, 3, 4, 23, 0, 5, 999999, tzinfo=dt.timezone.utc)),
+                         "2026-03-04T23:00:05Z")
+
+
 class RecordTest(unittest.TestCase):
     def rec(self):
         return {"kind": "universe", "source": "massive", "session": "2026-03-27",
@@ -474,7 +488,7 @@ class RecordTest(unittest.TestCase):
         rec = self.action_rec(2)
         first, last = rec["rows"]
         covered = dict(rec, rows=[last])
-        digest = hashlib.sha256(record._canonical(covered).encode()).hexdigest()
+        digest = hashlib.sha256(record.canonical(covered).encode()).hexdigest()
         head = ", ".join('"{}": {}'.format(k, json.dumps(rec[k])) for k in ("fetched_at", "from", "kind"))
         tail = ", ".join('"{}": {}'.format(k, json.dumps(rec[k])) for k in ("session", "source"))
         text = '{{"record": {{{}, "rows": [{}], "rows": [{}], {}}}, "sha256": "{}"}}'.format(

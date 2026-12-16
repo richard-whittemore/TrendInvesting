@@ -251,7 +251,7 @@ class EpisodeRecordTests(unittest.TestCase):
                     wait.no_reading("an execution awaits its commission")  # said again after a write that worked
                 wait.complete()
 
-    def test_a_clock_step_back_found_at_a_refused_wait_is_never_forgotten(self):
+    def test_a_clock_step_back_found_at_a_refused_wait_is_remembered_by_this_run(self):
         # ADR 0025, amended 2026-12-14, clarification 4: the page comes at
         # once, even if the wall clock is right again before the disk is.
         def same_wait(wait):
@@ -279,7 +279,8 @@ class EpisodeRecordTests(unittest.TestCase):
                     for _ in range(3):
                         wait.no_reading("the batch is held")
                 self.assertEqual(len(logs.output), 2, "the step back and the refusal, each said once")
-                self.assertIn("mark its start unknown", logs.output[1])
+                self.assertIn("mark its start unknown, so until a write works the page may be late by the wall "
+                              "clock's step back", logs.output[1])
                 self.assertTrue(read_episode(self.path)["start_known"], "setup: the disk refused the mark")
                 self.clock.wall += timedelta(hours=2)
                 then(wait)

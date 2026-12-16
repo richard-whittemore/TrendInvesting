@@ -55,7 +55,7 @@ reading after the close nothing else could end it, so there a complete
 reconcile does. An incomplete reconnect read during it belongs to the same
 episode, with its own back-off from 1 minute. A cut-off names no delivery
 waiting, so it pages at 60 minutes and not at once: one on its own passes
-with the next reading (ADR 0025, clarification of 2026-12-15, proposed).
+with the next reading (ADR 0025, clarification of 2026-12-15).
 
 A cut-off that cannot be recorded stops the adapter, whose exit pages: no
 reading is lost, and without the record nobody would be told. A wait whose
@@ -63,10 +63,10 @@ name cannot be written is logged as an error, once, and the adapter goes on
 and tries again at each step of the wait: a whole record stays on disk
 (written whole, then put in place) and keeps the episode's start, so its
 page still comes, with or without the wait's name. A step back of the wall
-clock found at such a write is remembered until a record on disk says it;
-until then the page may be late by that step. A record that cannot be
-removed is logged as an error and decides nothing else: a finished reading
-goes on, and a stop keeps its own reason.
+clock found at such a write is remembered by this run of the adapter until a
+record on disk says it; until then the page may be late by that step. A
+record that cannot be removed is logged as an error and decides nothing else:
+a finished reading goes on, and a stop keeps its own reason.
 
 Invariant: nothing here sends anything to the engine or IBKR; a wait only
 postpones a read (ADR 0019: an unavailable balance is not zero).
@@ -253,7 +253,8 @@ class IncompleteReadWait:
             self._write(dict(record, reason=reason))
         except OSError as err:
             self._record = record
-            mark = (" and mark its start unknown, so until then the page may be late by the wall clock's step back"
+            mark = (" and mark its start unknown, so until a write works the page may be late by the wall clock's step "
+                    "back"
                     if self._stepped_back and record["start_known"] else "")
             refusal = (why, type(err).__name__, mark)
             if refusal not in self._refusals_said:

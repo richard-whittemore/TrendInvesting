@@ -85,15 +85,11 @@ def main(argv):
             print(encode.record_retraction(args.out, args.session, args.reason))
             return 0
         if args.what == "fx":
-            day = args.asof
-            while not nyse_calendar.is_trading_day(day):
-                day -= dt.timedelta(days=1)
+            day = nyse_calendar.on_or_before(args.asof)
             print(steps.run_fx(day, args.out, settle=settle))
             return 0
         if args.what == "sectors":
-            day = args.asof
-            while not nyse_calendar.is_trading_day(day):
-                day -= dt.timedelta(days=1)
+            day = nyse_calendar.on_or_before(args.asof)
             print("\n".join(sectors.record_sectors(args.out, day, settle=settle)))
             return 0
         client = massive.Client(massive.load_key(secrets_file=args.secrets_file))
