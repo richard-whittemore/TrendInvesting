@@ -507,7 +507,7 @@ func (r *momentumRun) applySession(in event.Envelope) ([]event.Envelope, error) 
 		r.pending = nil
 		prev, _ := slices.BinarySearch(r.calendar, pd.session) // the last session closed is on the calendar
 		detail := fmt.Sprintf("a retraction made %s the last session before the rebalance, but %d of the close histories of the %d members ranked from its universe snapshot had arrived when the session closing %s did",
-			pd.session, len(pd.histories), len(pd.ranked), p.PeriodEnd.Format(idTime))
+			pd.session, len(pd.histories), len(pd.ranked), p.PeriodEnd.Format(time.RFC3339))
 		if err := r.withheldAt(b, decisionID(r.h.cfg.AccountID, pd.end), pd.session, pd.end, prev, event.WithheldHistoriesMissing, detail); err != nil {
 			return nil, err
 		}
@@ -596,7 +596,7 @@ func (r *momentumRun) missed(b *emissions, at int) error {
 			continue
 		}
 		detail := fmt.Sprintf("the decision session %s never closed, so no instrument has its final bar; found at the session closing %s",
-			session, end.Format(idTime))
+			session, end.Format(time.RFC3339))
 		if err := r.withheldAt(b, fmt.Sprintf("targets-decided:%s:missed:%s", r.h.cfg.AccountID, session), session, end, k, event.WithheldMissingBars, detail); err != nil {
 			return err
 		}
@@ -632,7 +632,7 @@ func (r *momentumRun) decide(b *emissions, end time.Time, at int, u *event.Unive
 	}
 	figures, err := r.glideFigures(r.calendar[at+1])
 	if err != nil {
-		return nil, fmt.Errorf("targetweight: decision at %s: %w", end.Format(idTime), err)
+		return nil, fmt.Errorf("targetweight: decision at %s: %w", end.Format(time.RFC3339), err)
 	}
 	lot, lotSet := r.minimumLot(end, figures.BondShare)
 	if lotSet {
@@ -873,8 +873,11 @@ func (r *momentumRun) applyGlide(p *event.TargetsDecidedPayload, d momentum.Deci
 	}
 }
 
+// decisionID is the envelope ID of accountID's strategy.targets.decided for
+// the session closing at end. Both strategies' orders carry it as their tag,
+// so its wording is replayed.
 func decisionID(accountID string, end time.Time) string {
-	return fmt.Sprintf("targets-decided:%s:%s", accountID, end.UTC().Format(idTime))
+	return fmt.Sprintf("targets-decided:%s:%s", accountID, end.UTC().Format(time.RFC3339))
 }
 
 // staleSnapshot reports whether the account snapshot is not as of the close
@@ -885,10 +888,10 @@ func (r *momentumRun) staleSnapshot(end time.Time) (stale bool, detail string) {
 	id := r.h.cfg.AccountID
 	switch {
 	case r.snapshot == nil || r.snapshot.AsOf.Before(end):
-		return true, fmt.Sprintf("no account snapshot for %s as of the session closing %s", id, end.Format(idTime))
+		return true, fmt.Sprintf("no account snapshot for %s as of the session closing %s", id, end.Format(time.RFC3339))
 	case r.snapshot.AsOf.After(end):
 		return true, fmt.Sprintf("the account snapshot for %s is as of %s, after the session closing %s; orders are valued at that close",
-			id, r.snapshot.AsOf.Format(idTime), end.Format(idTime))
+			id, r.snapshot.AsOf.Format(time.RFC3339), end.Format(time.RFC3339))
 	}
 	return false, ""
 }
@@ -908,12 +911,12 @@ func (r *momentumRun) withhold(p event.TargetsDecidedPayload, end time.Time) (re
 	slices.Sort(needed)
 	for _, id := range slices.Compact(needed) {
 		if _, ok := r.raw[id]; !ok {
-			return event.WithheldMissingBars, fmt.Sprintf("no %s bar in the session closing %s; it is held or targeted", id, end.Format(idTime))
+			return event.WithheldMissingBars, fmt.Sprintf("no %s bar in the session closing %s; it is held or targeted", id, end.Format(time.RFC3339))
 		}
 	}
 	if c := r.carried; c != nil {
 		return event.WithheldRebalanceInProgress, fmt.Sprintf("the rebalance %s, decided at %s, was in progress when the earlier run ended (%s), with orders %s not terminal; a fresh run sends nothing for it until the owner clears it (ADR 0026, point 5)",
-			c.DecisionID, c.DecisionTime.Format(idTime), c.Phase, strings.Join(c.ClientOrderIDs, ", "))
+			c.DecisionID, c.DecisionTime.Format(time.RFC3339), c.Phase, strings.Join(c.ClientOrderIDs, ", "))
 	}
 	if working := r.orders.Working(); len(working) > 0 {
 		return event.WithheldRebalanceInProgress, fmt.Sprintf("order %s of an earlier rebalance is not terminal", working[0])
