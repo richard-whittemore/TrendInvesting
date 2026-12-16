@@ -272,12 +272,20 @@ func CashBuffer(netLiquidation, fraction float64) float64 {
 // The fees do not scale with the quantity, so with a nonzero fee allowance
 // the ADR's budget / total can still leave the rounded total above the
 // budget. Then the scale is (budget - n x fees) / (sum of quantity x limit)
-// over the n buys, which always fits. With no budget, no buy is kept.
+// over the n buys, which fits but for float error. With no budget, or an
+// unknown (NaN) one, no buy is kept.
+//
+// What fits is decided by Committed, the sum the risk gate checks each
+// release with. A scaled basket that sum still puts over the budget loses one
+// share at a time from its last buy until it fits ("Buy scaling always fits
+// the budget", amendment of 2026-10-17), so the gate never refuses a buy kept
+// here for cash. A share trimmed does not change the scale returned.
 //
 // This scaling is not in the backtest; the parity rerun measures it.
 //
 // A buy scaled to no share is returned in skipped, with the shares it was
-// scaled to, so it is recorded rather than dropped silently.
+// scaled to (0 when the trim took its last one), so it is recorded rather
+// than dropped silently.
 // Fractional buys carry the configured RoundingSlack before this call; the
 // entire original basket's slack is withheld before sizing its quantities.
 func ScaleBuys(buys []event.OrderPlannedPayload, budget, maxFees float64) (kept []event.OrderPlannedPayload, skipped []event.OrderSkippedPayload, scale float64) {
@@ -286,45 +294,99 @@ func ScaleBuys(buys []event.OrderPlannedPayload, budget, maxFees float64) (kept 
 			return scaleFractionalBuys(buys, budget, maxFees)
 		}
 	}
-	total, atLimit := 0.0, 0.0
-	for _, b := range buys {
-		total += BuyReservation(b, maxFees)
-		atLimit += event.QuantityValue(b.Quantity, b.QuantityScale, b.LimitPrice)
+	if math.IsNaN(budget) {
+		budget = 0
 	}
-	if total <= budget {
+	total := commit(buys, budget, maxFees)
+	if total.Fits(0) {
 		return slices.Clone(buys), nil, 1
 	}
-	scale = max(budget/total, 0)
-	kept, cost := scaled(buys, scale, maxFees)
-	if cost > budget {
-		scale = max((budget-float64(float64(len(buys))*maxFees))/atLimit, 0)
-		kept, _ = scaled(buys, scale, maxFees)
-	}
-	for _, b := range buys {
-
-		if shares := float64(b.Quantity) * scale; math.Floor(shares) < 1 {
-			skipped = append(skipped, event.OrderSkippedPayload{
-				AccountID: b.AccountID, Tag: b.Tag, ClientOrderID: b.ClientOrderID, InstrumentID: b.InstrumentID,
-				Side: b.Side, Phase: b.Phase, Reason: event.OrderSkippedScaledBelowOneShare, Shares: shares, Scale: scale,
-				TargetWeight: b.TargetWeight, NetLiquidation: b.NetLiquidation, HeldQuantity: b.HeldQuantity, ReferencePrice: b.ReferencePrice,
-			})
+	scale = max(budget/total.Total(), 0)
+	kept = scaled(buys, scale)
+	if !commit(kept, budget, maxFees).Fits(0) {
+		atLimit := 0.0
+		for _, b := range buys {
+			atLimit += event.QuantityValue(b.Quantity, b.QuantityScale, b.LimitPrice)
 		}
+		scale = max((budget-float64(float64(len(buys))*maxFees))/atLimit, 0)
+		kept = scaled(buys, scale)
+	}
+	for len(kept) > 0 && !commit(kept, budget, maxFees).Fits(0) {
+		last := &kept[len(kept)-1]
+		last.Quantity--
+		if last.Quantity == 0 {
+			kept = kept[:len(kept)-1]
+		}
+	}
+	matched := 0 // of kept, which holds the buys scaled to a share or more, in order
+	for _, b := range buys {
+		shares := float64(b.Quantity) * scale
+		if math.Floor(shares) >= 1 {
+			if matched < len(kept) {
+				matched++
+				continue
+			}
+			shares = 0 // the trim takes whole buys from the end only
+		}
+		skipped = append(skipped, event.OrderSkippedPayload{
+			AccountID: b.AccountID, Tag: b.Tag, ClientOrderID: b.ClientOrderID, InstrumentID: b.InstrumentID,
+			Side: b.Side, Phase: b.Phase, Reason: event.OrderSkippedScaledBelowOneShare, Shares: shares, Scale: scale,
+			TargetWeight: b.TargetWeight, NetLiquidation: b.NetLiquidation, HeldQuantity: b.HeldQuantity, ReferencePrice: b.ReferencePrice,
+		})
 	}
 	return kept, skipped, scale
 }
 
 // scaled returns buys with each quantity scaled by scale and rounded down,
-// dropping those left with no share, and their worst-case total.
-func scaled(buys []event.OrderPlannedPayload, scale, maxFees float64) (kept []event.OrderPlannedPayload, total float64) {
+// dropping those left with no share.
+func scaled(buys []event.OrderPlannedPayload, scale float64) (kept []event.OrderPlannedPayload) {
 	for _, b := range buys {
 		b.Quantity = int64(math.Floor(float64(b.Quantity) * scale))
 		if b.Quantity > 0 {
 			kept = append(kept, b)
-			total += BuyReservation(b, maxFees)
 		}
 	}
-	return kept, total
+	return kept
 }
+
+// commit adds buys' worst-case costs, in order, against budget. The basket
+// fits when nothing more (a cost of 0) still does: no cost is negative, so
+// the sum never falls and every buy before the last fitted too.
+func commit(buys []event.OrderPlannedPayload, budget, maxFees float64) Committed {
+	committed := NewCommitted(budget)
+	for _, b := range buys {
+		committed.Add(BuyReservation(b, maxFees))
+	}
+	return committed
+}
+
+// Committed is the one sum an IRA's buys are held to its cash by (ADR 0026,
+// point 2, "Scaling", and point 3): their worst-case costs, added in release
+// order and compared with the cash the buy phase started from. ScaleBuys fits
+// a basket with it and the risk gate releases each buy with it, so the two
+// make the same additions in the same order and cannot disagree. Counting the
+// cash down instead rounds differently in the last bits. The sum is a float,
+// so a basket costing its cash to the cent fits. Costs are never negative;
+// leaving one out of a basket that fits leaves one that fits.
+type Committed struct {
+	cash, total float64
+}
+
+// NewCommitted returns a sum with nothing committed yet against cash.
+func NewCommitted(cash float64) Committed { return Committed{cash: cash} }
+
+// Fits reports whether cost, added to what is committed, is within the cash.
+// NaN cash or a NaN or infinite cost never fits finite cash (fail closed).
+func (c Committed) Fits(cost float64) bool { return c.total+cost <= c.cash }
+
+// Add commits cost.
+func (c *Committed) Add(cost float64) { c.total += cost }
+
+// Total is what is committed.
+func (c Committed) Total() float64 { return c.total }
+
+// Cash is the cash the sum is held to.
+func (c Committed) Cash() float64 { return c.cash }
 
 // Budget is the cash an IRA's buy phase may still commit (ADR 0026, point 2,
 // "Budget" and "Carried forward"): the starting cash under the D5 rule, plus
@@ -577,33 +639,33 @@ func scaleFractionalBuys(buys []event.OrderPlannedPayload, budget, maxFees float
 	if ratio.Cmp(new(big.Rat).SetInt64(1)) > 0 {
 		ratio.SetInt64(1)
 	}
-	kept, cost, monetaryCost, err := fractionalOrdersAtScale(buys, increments, ratio, maxFees)
+	kept, cost, err := fractionalOrdersAtScale(buys, increments, ratio, maxFees)
 	if err != nil {
 		return nil, nil, 0
 	}
 	if cost.Cmp(cash) > 0 {
 		ratio = fractionalFeeScale(sizingCash, fees, atLimit)
-		kept, cost, monetaryCost, err = fractionalOrdersAtScale(buys, increments, ratio, maxFees)
+		kept, cost, err = fractionalOrdersAtScale(buys, increments, ratio, maxFees)
 		if err != nil {
 			return nil, nil, 0
 		}
 	}
 
-	// ADR 0026, "Scaling": cent ceilings and the gate's sequential float
-	// deductions must both fit. A bounded exact search crosses cent plateaus
-	// without walking adjacent floats or individual quantity ticks. With int64
-	// quantities, 128 bisections resolve even two distinct quantity breakpoints
-	// (their denominators are at most MaxInt64).
-	if cost.Cmp(cash) > 0 || monetaryCost > budget || !fractionalRunningCashFits(kept, budget, maxFees) {
+	// ADR 0026, "Scaling": the exact cent ceilings and the running floats
+	// (fractionalRunningCashFits) must both fit. A bounded exact search crosses
+	// cent plateaus without walking adjacent floats or individual quantity
+	// ticks. With int64 quantities, 128 bisections resolve even two distinct
+	// quantity breakpoints (their denominators are at most MaxInt64).
+	if cost.Cmp(cash) > 0 || !fractionalRunningCashFits(kept, budget, maxFees) {
 		low, high := new(big.Rat), new(big.Rat).Set(ratio)
 		kept = nil
 		for range 128 {
 			mid := new(big.Rat).Quo(new(big.Rat).Add(low, high), big.NewRat(2, 1))
-			candidate, exact, monetary, err := fractionalOrdersAtScale(buys, increments, mid, maxFees)
+			candidate, exact, err := fractionalOrdersAtScale(buys, increments, mid, maxFees)
 			if err != nil {
 				return nil, nil, 0
 			}
-			if exact.Cmp(cash) <= 0 && monetary <= budget && fractionalRunningCashFits(candidate, budget, maxFees) {
+			if exact.Cmp(cash) <= 0 && fractionalRunningCashFits(candidate, budget, maxFees) {
 				low.Set(mid)
 				kept = candidate
 			} else {
@@ -650,12 +712,11 @@ func fractionalFeeScale(cash, fees, atLimit *big.Rat) *big.Rat {
 }
 
 // fractionalOrdersAtScale rounds each exact scaled quantity down and
-// values the kept basket in both the exact and account monetary domains
-// using the conservative cent debit (ADR 0026, "Worst-case cost").
-func fractionalOrdersAtScale(buys []event.OrderPlannedPayload, increments []int64, ratio *big.Rat, maxFees float64) ([]event.OrderPlannedPayload, *big.Rat, float64, error) {
+// values the kept basket exactly, by the conservative cent debit
+// (ADR 0026, "Worst-case cost").
+func fractionalOrdersAtScale(buys []event.OrderPlannedPayload, increments []int64, ratio *big.Rat, maxFees float64) ([]event.OrderPlannedPayload, *big.Rat, error) {
 	var kept []event.OrderPlannedPayload
 	exactCost := new(big.Rat)
-	monetaryCost := 0.0
 	for i, b := range buys {
 		ticks := new(big.Rat).Mul(new(big.Rat).SetInt64(b.Quantity), ratio)
 		b.Quantity, _ = floorIncrement(ticks, increments[i])
@@ -663,19 +724,23 @@ func fractionalOrdersAtScale(buys []event.OrderPlannedPayload, increments []int6
 			kept = append(kept, b)
 			cost, err := event.BuyReservation(b.Quantity, b.QuantityScale, b.LimitPrice, maxFees, b.RoundingSlack)
 			if err != nil {
-				return nil, nil, 0, err
+				return nil, nil, err
 			}
 			exactCost.Add(exactCost, cost)
-			monetaryCost += BuyReservation(b, maxFees)
 		}
 	}
-	return kept, exactCost, monetaryCost, nil
+	return kept, exactCost, nil
 }
 
-// fractionalRunningCashFits mirrors the risk gate's release-order cash
-// deductions (ADR 0026, point 2, "Scaling"). A summed float alone cannot
-// prove that every individual order passes the insufficient-cash check.
+// fractionalRunningCashFits reports whether buys fit cash in release order
+// both by the sum the risk gate releases with (Committed) and with the cash
+// counted down, as it is recorded (ADR 0026, point 2, "Scaling"). Holding the
+// basket to the second as well keeps every recorded cost within its recorded
+// cash.
 func fractionalRunningCashFits(buys []event.OrderPlannedPayload, cash, fees float64) bool {
+	if !commit(buys, cash, fees).Fits(0) {
+		return false
+	}
 	for _, buy := range buys {
 		cost := BuyReservation(buy, fees)
 		if cost > cash {

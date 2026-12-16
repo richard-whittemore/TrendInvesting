@@ -602,7 +602,7 @@ refused, because working sells could not be checked.
 
 The thresholds are in the configuration. They were introduced in version 5 of
 `strategy.target-weight.configuration`, carried unchanged since, and read
-from rules version 1.5.0 on. This build (rules version 1.40.0) reads version
+from rules version 1.5.0 on. This build (rules version 1.41.0) reads version
 7 and, for an IRA sized as the Traditional IRA is (`fractional`, in steps of
 one share), version 8; a journal written under an earlier rules version will
 not replay. Only the margin account has them: an IRA has no margin cushion,

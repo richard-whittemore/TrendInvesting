@@ -137,7 +137,11 @@ the Go rule, ported line for line (`momentum/glide_parity_log.py`,
 the shared code in `momentum/parity_export.py`). So for the minimum lot and
 the IRA orders, parity shows that the backtest that measured the rule
 decided what the Go code decides, given the backtest's own data; it is not
-a check against an older backtest.
+a check against an older backtest. One later step is not in the ported buy
+scaling: since rules version 1.41.0 Go takes a share at a time off the last
+whole-share (D7-L) buy when rounding leaves the scaled buys a hair over the
+cash ([momentum](momentum.md), step 9). A month that needs it would fail
+`ira-scale`; it takes a budget equal to the buys' cost to the cent.
 
 The thresholds:
 
