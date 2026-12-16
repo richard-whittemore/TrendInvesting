@@ -104,7 +104,8 @@ can install it:
   both. The last line is `PASS` only when the replay exited cleanly and its
   report ends in the engine's own PASS line; a replay that could not run, or
   that gave no verdict, is a `FAIL`.
-  **A FAIL blocks the engine and nothing else.** The release is still
+  **A FAIL blocks the engine, and `operator`, which moves with it, and nothing
+  else.** The release is still
   published, and `sudo ti-release <tag>` installs the other programs from it
   whatever the result says: it keeps the two files with the build on the
   server, in `/opt/trend-investing/releases/<tag>/`, and does not judge them. `sudo ti-release --engine <tag>` installs

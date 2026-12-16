@@ -2,7 +2,8 @@
 # Tests for the one list of the Go programs a release carries
 # (`ti-release --programs`; docs/manual/server.md, "Installing a release"):
 # every program has exactly one install class (auto, weekend or engine), the
-# engine's class is engine and no other program's is, and the release
+# class of the engine and of operator, which moves with it, is engine and no
+# other program's is, and the release
 # workflow, the build script, the provisioner and the rehearsal's fake
 # release all take their program list from it, so none of them can carry a
 # list of its own that drifts.
@@ -28,7 +29,7 @@ expect "ti-release --programs succeeds without root" 0 "$s"
 want="ti-engine engine
 ti-reporter auto
 ti-dashboard auto
-operator auto
+operator engine
 journal-query auto
 universe-rank auto
 ti-gateway-start weekend
@@ -36,15 +37,15 @@ ti-gateway-heal weekend"
 expect "the release programs and their install classes" "$want" "$list"
 names=$(printf '%s\n' "$list" | awk '{ print $1 }')
 
-# Exactly one class per program, from the three classes, and the engine alone
-# is class engine.
+# Exactly one class per program, from the three classes, and only the engine
+# and operator are class engine.
 while read -r -a fields; do
   test "${#fields[@]}" -eq 2 || fail "'${fields[*]}' is not one program and one class"
   case ${fields[1]:-} in auto | weekend | engine) ;; *) fail "${fields[0]:-?} has the class '${fields[1]:-}', not auto, weekend or engine" ;; esac
 done <<<"$list"
 expect "no program is listed twice" "" "$(printf '%s\n' "$names" | sort | uniq -d)"
 expect "the engine's class" engine "$(printf '%s\n' "$list" | awk '$1 == "ti-engine" { print $2 }')"
-expect "only the engine has the engine class" ti-engine "$(printf '%s\n' "$list" | awk '$2 == "engine" { print $1 }')"
+expect "only the engine and operator have the engine class" "ti-engine operator" "$(printf '%s\n' "$list" | awk '$2 == "engine" { print $1 }' | xargs)"
 
 # The workflow's list is ti-release's: it reads the list, and names no
 # program itself.
