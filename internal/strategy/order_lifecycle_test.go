@@ -60,7 +60,7 @@ func (s *stream) lifecycle(payload event.OrderLifecyclePayload) *stream {
 // nextSessionOpeningFill is openingFill as a live producer reports it: the
 // proposal made at day(56)'s close rests into the next session and fills
 // there, so the venue stamps it at day(57)'s close and the producer delivers
-// it before day(57)'s bar (adapter/lean/README.md, "Fills").
+// it before day(57)'s bar (the retired LEAN adapter's README, "Fills", at the turtle-final tag).
 func nextSessionOpeningFill() event.FillPayload {
 	fill := openingFill("AAPL")
 	fill.FilledAt = day(57)

@@ -28,7 +28,7 @@ This is a **single-context** repo:
 │   └── dependency-policy.md
 ├── internal/                       ← domain packages (no LEAN, DB, or transport imports)
 ├── cmd/
-└── adapter/lean/                   ← thin Python boundary (reserved)
+└── adapter/                        ← thin Python boundaries (ibkr, marketdata)
 ```
 
 ## Use the glossary's vocabulary
