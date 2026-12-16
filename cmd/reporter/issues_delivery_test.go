@@ -216,14 +216,14 @@ func TestTheSendTimeoutBoundsTheWholeDelivery(t *testing.T) {
 	}
 }
 
-// A GitHub that hangs never holds back a page: PagerDuty and ntfy take every
+// A GitHub that hangs never holds back a page: the incidents channel and ntfy take every
 // alert before GitHub is asked anything, and the failed listing is not tried
 // again for the firing's later alerts.
 func TestAHangingGitHubNeverHoldsBackAPage(t *testing.T) {
 	gh := &fakeGitHub{hang: true}
 	ghURL := fakeGitHubServer(t, gh)
 	var pdTimes []time.Time
-	pd := &pagerDuty{status: http.StatusAccepted, body: `{"status":"success"}`}
+	pd := &incidentsServer{status: http.StatusAccepted, body: `{"status":"success"}`}
 	pdServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		pd.mu.Lock()
 		pdTimes = append(pdTimes, time.Now())
@@ -235,19 +235,19 @@ func TestAHangingGitHubNeverHoldsBackAPage(t *testing.T) {
 	ntfyServer := httptest.NewServer(http.HandlerFunc(ntfy.handler))
 	defer ntfyServer.Close()
 	environment := issuesEnv(ghURL)
-	environment["TI_PAGERDUTY_ROUTING_KEY"], environment["TI_PAGERDUTY_URL"] = "k", pdServer.URL
+	environment["TEST_INCIDENTS_KEY"], environment["TEST_INCIDENTS_URL"] = "k", pdServer.URL
 	environment["TI_NTFY_TOPIC"], environment["TI_NTFY_SERVER"] = "t", ntfyServer.URL
 	dir := t.TempDir()
-	args := []string{"-journal", leakyJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "github-issues,ntfy,pagerduty", "-send-timeout", "300ms"}
+	args := []string{"-journal", leakyJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "github-issues,ntfy,incidents", "-send-timeout", "300ms"}
 	start := time.Now()
 	err := run(args, env(environment), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, http.DefaultClient)
 	took := time.Since(start)
 	if err == nil || !strings.Contains(err.Error(), "github-issues") {
 		t.Fatalf("a hanging GitHub must fail the run naming the channel, got %v", err)
 	}
-	summaries, _ := pagerDutySummaries(pd)
+	summaries, _ := incidentSummaries(pd)
 	if len(summaries) < 2 {
-		t.Fatalf("PagerDuty took %d alerts, want every one: %v", len(summaries), summaries)
+		t.Fatalf("the incidents channel took %d alerts, want every one: %v", len(summaries), summaries)
 	}
 	gh.mu.Lock()
 	ghTimes, ghCalls := append([]time.Time(nil), gh.times...), len(gh.methods)
@@ -358,7 +358,7 @@ func TestTheHookOffersGitHubIssuesWithTheFullRedactor(t *testing.T) {
 	systemd := newStandInSystemd(t)
 	systemd.say("login failed using key zq7 for the unit")
 	environment := issuesEnv(url)
-	environment["TI_PAGERDUTY_ROUTING_KEY"] = "zq7"
+	environment["TI_PUSHOVER_APP_TOKEN"] = "zq7"
 	dir := t.TempDir()
 	args := []string{"notify-unit-failed", "-state", filepath.Join(dir, "unit-failures.json"), "-channel", "github-issues", "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl(), "ti-adapter-boost.service"}
 	if err := run(args, env(environment), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, http.DefaultClient); err != nil {

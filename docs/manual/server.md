@@ -221,7 +221,7 @@ the same disk as the files, and a snapshot would carry both.
 | File | What it holds | Who reads it |
 | --- | --- | --- |
 | `ibkr-login-joint.env`, `ibkr-login-trad-ira.env`, `ibkr-login-roth-ira.env`, `ibkr-login-live.env` | one file per IBKR login, holding the IBKR username and password, the trading mode (`paper`, or `live` for the real login), optional second-factor device (`IB Key` for live), and the read-only switch (`TWS_READONLY_API=yes`). Read-only means the Gateway refuses every order from the adapter, paper included; you set it to `no` yourself, as a step of the first-paper-order runbook | only the selected login is staged by a root pre-start into `ti-gateway.service`'s runtime directory. IBC's settings file is written from it into memory on each start, never to disk beside the code |
-| `secrets.env` | `IBKR_ACCOUNT_TRAD_IRA`, `IBKR_ACCOUNT_ROTH_IRA`, `MASSIVE_API_KEY`, `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN`, `TI_PUSHOVER_USER_KEY`, `TI_PAGERDUTY_ROUTING_KEY` (unused: the server pages through Pushover), `TI_GITHUB_ISSUES_TOKEN`, `TI_GITHUB_ISSUES_REPO`, `TI_HEARTBEAT_URL`, and the Flex reader's `TI_IBKR_FLEX_TOKEN`, `TI_IBKR_FLEX_QUERY_ID` and `TI_IBKR_FLEX_TRADES_QUERY_ID` | handed as a private credential file (`LoadCredential`) to the data job, the engines, the reporter and the Flex readers; the dashboard is given none |
+| `secrets.env` | `IBKR_ACCOUNT_TRAD_IRA`, `IBKR_ACCOUNT_ROTH_IRA`, `MASSIVE_API_KEY`, `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN`, `TI_PUSHOVER_USER_KEY`, `TI_GITHUB_ISSUES_TOKEN`, `TI_GITHUB_ISSUES_REPO`, `TI_HEARTBEAT_URL`, and the Flex reader's `TI_IBKR_FLEX_TOKEN`, `TI_IBKR_FLEX_QUERY_ID` and `TI_IBKR_FLEX_TRADES_QUERY_ID` | handed as a private credential file (`LoadCredential`) to the data job, the engines, the reporter and the Flex readers; the dashboard is given none |
 | `accounts/boost.env` | `IBKR_ACCOUNT_BOOST`: the Boost account's number, alone | handed as a private copy to the Boost adapter (`ti-adapter-boost.service`) and to the Boost account's Flex reader (`ti-flex@boost.service`) |
 | `accounts/trad-ira.env` | `IBKR_ACCOUNT_TRAD_IRA`: the Traditional IRA's number, alone | handed as a private copy to that account's adapter (`ti-adapter@trad-ira.service`) and its Flex reader (`ti-flex@trad-ira.service`) |
 | `accounts/roth-ira.env` | `IBKR_ACCOUNT_ROTH_IRA`: the Roth IRA's number, alone | handed as a private copy to its adapter (`ti-adapter@roth-ira.service`, client ID 13) and Flex reader (`ti-flex@roth-ira.service`) |
@@ -418,7 +418,7 @@ secrets were encrypted** (one whose secret files were once on its disk in
 plain text), delete every Lightsail snapshot taken before the migration,
 since they hold the plain text, and rotate the secrets that were on the disk
 in plain text (the IBKR password, the Massive key, the Pushover token and user key,
-the PagerDuty routing key, the GitHub token, the Flex token), since anyone who later gets the
+the GitHub token, any old PagerDuty routing key, the Flex token), since anyone who later gets the
 volume or a snapshot of it may read the old values. A server provisioned
 after this change never had them in plain text and needs neither step.
 
@@ -517,9 +517,9 @@ Urgent alerts reach your phone through Pushover. It is a one-time purchase of
 the Pushover app (no subscription), and an **emergency** message, which is
 what every page is sent as, rings again every 60 seconds until you
 acknowledge it in the app or 30 minutes pass. It replaced PagerDuty, whose
-sign-up refuses personal email addresses. The reporter's `pagerduty` channel is
-still in the program but the server's units no longer name it. What is sent,
-and the rules for repeats, are in [alerts and dashboard](alerts-and-dashboard.md),
+sign-up refuses personal email addresses. The reporter no longer has a
+`pagerduty` channel, and a `TI_PAGERDUTY_ROUTING_KEY` line left in
+`secrets.env` is not used: delete it. What is sent, and the rules for repeats, are in [alerts and dashboard](alerts-and-dashboard.md),
 "Where alerts go".
 
 **Set it up (once) [OWNER]:**

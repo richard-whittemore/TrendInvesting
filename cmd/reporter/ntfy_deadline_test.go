@@ -38,7 +38,7 @@ func TestAMultipartNtfyMessageHasOneDeadlineForAllItsParts(t *testing.T) {
 	client := &http.Client{Timeout: timeout}
 	senders := []sender{
 		ntfySender{server: slow.URL, topic: "t", client: client},
-		pagerDutySender{url: pd.URL, routingKey: "rk", client: client},
+		incidentsSender{url: pd.URL, client: client},
 	}
 	// Eight parts at 300ms each take 2.4s, each part within the timeout; the
 	// bound below sits 700ms over the deadline and 700ms under the serial
@@ -54,8 +54,8 @@ func TestAMultipartNtfyMessageHasOneDeadlineForAllItsParts(t *testing.T) {
 	if seen[channelKey("ntfy", "k")] {
 		t.Error("a message cut off by the deadline was recorded as taken by ntfy")
 	}
-	if paged.Load() != 1 || !seen[channelKey("pagerduty", "k")] {
-		t.Errorf("PagerDuty took the alert %d time(s); the ntfy deadline must not hold it back", paged.Load())
+	if paged.Load() != 1 || !seen[channelKey("incidents", "k")] {
+		t.Errorf("the incidents channel took the alert %d time(s); the ntfy deadline must not hold it back", paged.Load())
 	}
 	if took > timeout+700*time.Millisecond {
 		t.Errorf("the delivery took %s: the multipart ntfy send overran its %s deadline", took, timeout)

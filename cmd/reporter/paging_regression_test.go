@@ -139,10 +139,13 @@ func TestPagingHookUsesClockAfterLock(t *testing.T) {
 				if v := settings[k]; v != "" {
 					return v
 				}
-				return monitored("ti-engine@sample.service", firstRun)(k)
+				if v := monitored("ti-engine@sample.service", firstRun)(k); v != "" {
+					return v
+				}
+				return withPushover(k)
 			}
 			go func() {
-				done <- notifyUnitFailed([]string{"-state", path, "-channel", "ntfy,pagerduty", "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl(), "ti-engine@sample.service"}, get, clock, io.Discard, &http.Client{Transport: r})
+				done <- notifyUnitFailed([]string{"-state", path, "-channel", "ntfy,pushover", "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl(), "ti-engine@sample.service"}, get, clock, io.Discard, &http.Client{Transport: r})
 			}()
 			<-observed
 			close(resume)
@@ -156,7 +159,7 @@ func TestPagingHookUsesClockAfterLock(t *testing.T) {
 			if window {
 				want = 0
 			}
-			if got := len(r.to(pdHost)); got != want {
+			if got := len(r.to("api.pushover.net")); got != want {
 				t.Errorf("pages=%d want=%d after lock", got, want)
 			}
 			seen, sent, _, _, err := loadState(path)

@@ -402,9 +402,9 @@ func TestTheSummaryNoticeClearedWhileIssuesAreSetAsideClosesItsIssueWhenTheyWork
 func TestEveryChannelSetAsideIsKeptExactlyWhenItsSenderCanResolve(t *testing.T) {
 	settings := issuesEnv("https://github.private.test")
 	settings["TI_NTFY_TOPIC"] = "t"
-	settings["TI_PAGERDUTY_ROUTING_KEY"] = "k"
+	settings["TEST_INCIDENTS_KEY"], settings["TEST_INCIDENTS_URL"] = "k", "https://incidents.test"
 	settings["TI_PUSHOVER_APP_TOKEN"], settings["TI_PUSHOVER_USER_KEY"] = "a", "u"
-	resolves := map[string]bool{"ntfy": false, "pushover": false, "pagerduty": true, issuesChannel: true}
+	resolves := map[string]bool{"ntfy": false, "pushover": false, issuesChannel: true, "incidents": true}
 	if len(channelKinds) != len(resolves) {
 		t.Errorf("%d channels, want the %d this test knows", len(channelKinds), len(resolves))
 	}

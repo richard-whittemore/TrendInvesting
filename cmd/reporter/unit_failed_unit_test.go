@@ -204,7 +204,7 @@ func TestTheGatewayGuardHookAsItsUnitRunsItPagesOnceThroughTheChannels(t *testin
 		t.Fatalf("ExecStart = %v", execStart)
 	}
 	reports, credentials := t.TempDir(), t.TempDir()
-	line := strings.ReplaceAll(strings.ReplaceAll(execStart[0], "-channel ntfy,pushover,github-issues", "-channel ntfy,pagerduty"), "/var/lib/trend-investing/reports", reports)
+	line := strings.ReplaceAll(strings.ReplaceAll(execStart[0], "-channel ntfy,pushover,github-issues", "-channel ntfy,incidents"), "/var/lib/trend-investing/reports", reports)
 	args := expandExecStart(line, map[string]string{"%i": "ti-gateway-guard.service", "%d": credentials}, nil)
 	if len(args) == 0 || args[0] != "/opt/trend-investing/bin/ti-reporter" || args[1] != "notify-unit-failed" {
 		t.Fatalf("ExecStart runs %v", args)
@@ -213,7 +213,7 @@ func TestTheGatewayGuardHookAsItsUnitRunsItPagesOnceThroughTheChannels(t *testin
 		t.Errorf("the failed unit must be the last argument: %v", args)
 	}
 	r := &relay{sent: map[string][]string{}}
-	secrets := "TI_NTFY_TOPIC=t\nTI_NTFY_SERVER=https://ntfy.private.test\nTI_PAGERDUTY_ROUTING_KEY=k\nTI_PAGERDUTY_URL=https://events.pagerduty.test/v2/enqueue\n"
+	secrets := "TI_NTFY_TOPIC=t\nTI_NTFY_SERVER=https://ntfy.private.test\nTEST_INCIDENTS_KEY=k\nTEST_INCIDENTS_URL=https://incidents.test\n"
 	if err := os.WriteFile(filepath.Join(credentials, "secrets"), []byte(secrets), 0o600); err != nil {
 		t.Fatal(err)
 	}

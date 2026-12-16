@@ -57,7 +57,7 @@ func (c standInCheck) fail(message string) {
 
 func clockRun(t *testing.T, r http.RoundTripper, dir, check string, at time.Time, extra ...string) error {
 	t.Helper()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-repeat-interval", "30m"}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-repeat-interval", "30m"}
 	if check != "" {
 		args = append(args, "-clock-check", check)
 	}
@@ -79,7 +79,7 @@ func failingTwice(t *testing.T, r http.RoundTripper, dir string, check standInCh
 
 func clockMessages(r *relay) []string {
 	var out []string
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		for _, m := range r.to(host) {
 			if strings.Contains(strings.ToLower(m), "clock") && strings.Contains(m, "-7s") {
 				out = append(out, m)
@@ -93,7 +93,7 @@ func TestAFailingClockCheckPagesOnBothChannelsWithTheSkewAndTheRemedy(t *testing
 	r := &relay{sent: map[string][]string{}}
 	check := newStandInCheck(t)
 	failingTwice(t, r, t.TempDir(), check, t0.Add(time.Hour))
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		n := 0
 		for _, m := range r.to(host) {
 			if strings.Contains(m, "-7s") && strings.Contains(m, "automatic date and time") {
@@ -165,11 +165,11 @@ func TestChecksWithinOneTimerPeriodRunOnceAndCountOnce(t *testing.T) {
 	}
 }
 
-// clockPages counts the PagerDuty trigger events sent for the clock alert;
+// clockPages counts the incidents channel's trigger events sent for the clock alert;
 // resolves are not pages.
 func clockPages(r *relay) int {
 	n := 0
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, "clock-drift:") && strings.Contains(m, `"event_action":"trigger"`) {
 			n++
 		}
@@ -259,7 +259,7 @@ func TestAClockThatKeepsSteppingBackPagesOnTheSecondFiringThatFindsTheStep(t *te
 			t.Fatalf("after firing %d: %d clock pages, want %d", i+1, got, want)
 		}
 	}
-	body := strings.Join(r.to("events.pagerduty.test"), "\n")
+	body := strings.Join(r.to("incidents.test"), "\n")
 	if !strings.Contains(body, "stepped back by about") {
 		t.Errorf("the page does not say the clock stepped back: %s", body)
 	}
@@ -277,7 +277,7 @@ func TestAnInstanceThatReachesTheClockStepAfterASiblingRecordedItsCheckDoesNotCo
 	fire := func(account string, now func() time.Time) {
 		t.Helper()
 		args := []string{"-journal", writeJournal(t, t.TempDir()), "-state", filepath.Join(reports, account+".reporter.json"),
-			"-clock-state", clockState, "-account", account, "-channel", "ntfy,pagerduty", "-clock-check", check.path()}
+			"-clock-state", clockState, "-account", account, "-channel", "ntfy,incidents", "-clock-check", check.path()}
 		if err := run(args, twoChannels(), now, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 			t.Fatal(err)
 		}
@@ -345,9 +345,9 @@ func TestAClockThatRecoversAndDriftsAgainIsANewFailure(t *testing.T) {
 	}
 }
 
-func pagerDutyActions(r *relay, action string) []string {
+func incidentActions(r *relay, action string) []string {
 	var out []string
-	for _, m := range r.to("events.pagerduty.test") {
+	for _, m := range r.to("incidents.test") {
 		if strings.Contains(m, `"event_action":"`+action+`"`) && strings.Contains(m, "clock-drift:") {
 			out = append(out, m)
 		}
@@ -355,7 +355,7 @@ func pagerDutyActions(r *relay, action string) []string {
 	return out
 }
 
-func TestAPassingCheckAfterAPageResolvesThePagerDutyIncident(t *testing.T) {
+func TestAPassingCheckAfterAPageResolvesTheIncident(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	check := newStandInCheck(t)
 	dir := t.TempDir()
@@ -367,21 +367,21 @@ func TestAPassingCheckAfterAPageResolvesThePagerDutyIncident(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	resolved := pagerDutyActions(r, "resolve")
+	resolved := incidentActions(r, "resolve")
 	if len(resolved) != 1 {
-		t.Fatalf("%d PagerDuty resolves, want 1 after the first passing check: %v", len(resolved), r.to("events.pagerduty.test"))
+		t.Fatalf("%d incidents-channel resolves, want 1 after the first passing check: %v", len(resolved), r.to("incidents.test"))
 	}
 	if want := `"dedup_key":"clock-drift:` + hostName() + `"`; !strings.Contains(resolved[0], want) {
 		t.Errorf("the resolve %s lacks %s", resolved[0], want)
 	}
-	// The next drift is a trigger PagerDuty opens a new incident for.
+	// The next drift opens a new incident.
 	failingTwice(t, r, dir, check, at.Add(time.Hour))
-	if got := len(pagerDutyActions(r, "trigger")); got != 2 {
-		t.Errorf("%d PagerDuty clock triggers, want 2 (one per failure)", got)
+	if got := len(incidentActions(r, "trigger")); got != 2 {
+		t.Errorf("%d incidents-channel clock triggers, want 2 (one per failure)", got)
 	}
 }
 
-// refusingResolve answers every PagerDuty resolve with a failure until it is
+// refusingResolve answers every incidents-channel resolve with a failure until it is
 // allowed, and passes everything else to the relay.
 type refusingResolve struct {
 	*relay
@@ -417,14 +417,14 @@ func TestAResolveThatFailsIsTriedAgainAtTheNextFiring(t *testing.T) {
 	if err := clockRun(t, f, dir, check.path(), at.Add(15*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(pagerDutyActions(f.relay, "resolve")); got != 1 {
+	if got := len(incidentActions(f.relay, "resolve")); got != 1 {
 		t.Fatalf("%d resolves delivered, want 1 on the retry", got)
 	}
 	// Once resolved, nothing more is sent for a passing clock.
 	if err := clockRun(t, f, dir, check.path(), at.Add(20*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(pagerDutyActions(f.relay, "resolve")); got != 1 {
+	if got := len(incidentActions(f.relay, "resolve")); got != 1 {
 		t.Fatalf("%d resolves, want still 1", got)
 	}
 }
@@ -439,7 +439,7 @@ func TestEveryAccountOnOneHostSharesOnePageForOneClockFault(t *testing.T) {
 		for _, account := range []string{"boost", "trad-ira", "roth-ira"} {
 			args := []string{"-journal", writeJournal(t, t.TempDir()), "-state", filepath.Join(reports, account+".reporter.json"),
 				"-clock-state", filepath.Join(reports, "host-clock.json"), "-account", account,
-				"-channel", "ntfy,pagerduty", "-clock-check", check.path()}
+				"-channel", "ntfy,incidents", "-clock-check", check.path()}
 			// The three timers fire within the same minute.
 			when := at.Add(time.Duration(i)*5*time.Minute + 10*time.Second)
 			if err := run(args, twoChannels(), func() time.Time { return when }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
@@ -483,7 +483,7 @@ func TestAnUnreadableHostClockStateIsAnErrorNotAReset(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "clock state") {
 		t.Fatalf("got %v, want an error naming the clock state", err)
 	}
-	if len(r.to("events.pagerduty.test")) == 0 {
+	if len(r.to("incidents.test")) == 0 {
 		t.Error("an unreadable clock state held back the incident alerts")
 	}
 }
@@ -615,12 +615,12 @@ func TestAChannelNamedLaterTakesTheClockAlertOnceAndTheFirstIsNotToldAgain(t *te
 		when := at.Add(time.Duration(i) * 5 * time.Minute)
 		return run(a, twoChannels(), func() time.Time { return when }, &bytes.Buffer{}, &http.Client{Transport: down})
 	}
-	for i, channel := range []string{"ntfy", "ntfy", "ntfy,pagerduty"} {
+	for i, channel := range []string{"ntfy", "ntfy", "ntfy,incidents"} {
 		if err := args(channel, i); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(clockMessages(down)) != 2 || len(down.to("events.pagerduty.test")) == 0 {
+	if len(clockMessages(down)) != 2 || len(down.to("incidents.test")) == 0 {
 		t.Fatalf("messages: %v", clockMessages(down))
 	}
 }
@@ -631,7 +631,7 @@ func TestAPassingClockCheckPagesNothing(t *testing.T) {
 	if err := clockRun(t, r, t.TempDir(), check.path(), t0.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range append(r.to("ntfy.private.test"), r.to("events.pagerduty.test")...) {
+	for _, m := range append(r.to("ntfy.private.test"), r.to("incidents.test")...) {
 		if strings.Contains(strings.ToLower(m), "clock") {
 			t.Errorf("a passing check sent %q", m)
 		}
@@ -644,7 +644,7 @@ func TestWithoutAClockCheckTheReporterBehavesAsBefore(t *testing.T) {
 	if err := clockRun(t, r, dir, "", t0.Add(time.Hour), "-summary"); err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range append(r.to("events.pagerduty.test"), r.to("ntfy.private.test")...) {
+	for _, m := range append(r.to("incidents.test"), r.to("ntfy.private.test")...) {
 		if strings.Contains(m, "Clock check") {
 			t.Errorf("no check was named, yet: %q", m)
 		}
@@ -791,34 +791,34 @@ func TestAHostClockStateThatCannotBeLockedIsAnErrorAndHoldsNothingBack(t *testin
 	if err == nil || !strings.Contains(err.Error(), "lock") {
 		t.Fatalf("got %v, want an error naming the lock", err)
 	}
-	if len(r.to("events.pagerduty.test")) == 0 {
+	if len(r.to("incidents.test")) == 0 {
 		t.Error("the incident alerts were held back")
 	}
 }
 
-// A PagerDuty channel set aside for a bad secret cannot close its incident,
+// An incidents channel set aside for a bad secret cannot close its incident,
 // so the incident is kept open on record and closed once the channel works
 // again, not forgotten while still open there.
-func TestAResolveWaitsForAPagerDutyChannelSetAside(t *testing.T) {
+func TestAResolveWaitsForAnIncidentsChannelSetAside(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	check := newStandInCheck(t)
 	dir := t.TempDir()
 	at := t0.Add(time.Hour)
 	failingTwice(t, r, dir, check, at)
 	check.pass()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-repeat-interval", "30m", "-clock-check", check.path()}
-	broken := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.private.test", "TI_PAGERDUTY_ROUTING_KEY": ""})
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-repeat-interval", "30m", "-clock-check", check.path()}
+	broken := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.private.test", "TEST_INCIDENTS_KEY": ""})
 	err := run(args, broken, func() time.Time { return at.Add(10 * time.Minute) }, &bytes.Buffer{}, &http.Client{Transport: r})
 	if err == nil {
 		t.Error("the set-aside channel was not reported as the run's error")
 	}
-	if got := len(pagerDutyActions(r, "resolve")); got != 0 {
+	if got := len(incidentActions(r, "resolve")); got != 0 {
 		t.Fatalf("%d resolves sent through a channel set aside", got)
 	}
 	if err := clockRun(t, r, dir, check.path(), at.Add(15*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(pagerDutyActions(r, "resolve")); got != 1 {
+	if got := len(incidentActions(r, "resolve")); got != 1 {
 		t.Fatalf("%d resolves once the channel works again, want 1", got)
 	}
 }
@@ -843,7 +843,7 @@ func ntfyClockPages(r *relay) int {
 
 // A passing check clears the record channel by channel: a channel that works
 // forgets the incident at once, so a new fault pages it again, while the set-
-// aside PagerDuty channel keeps its record until it can send the resolve.
+// aside incidents channel keeps its record until it can send the resolve.
 func TestAPassingCheckForgetsTheWorkingChannelsWhileOneIsSetAside(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	check := newStandInCheck(t)
@@ -854,39 +854,39 @@ func TestAPassingCheckForgetsTheWorkingChannelsWhileOneIsSetAside(t *testing.T) 
 	if before == 0 {
 		t.Fatal("ntfy was never paged")
 	}
-	broken := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.private.test", "TI_PAGERDUTY_ROUTING_KEY": ""})
-	triggers, resolves := len(pagerDutyActions(r, "trigger")), len(pagerDutyActions(r, "resolve"))
-	onlyPagerDuty := func(err error) {
+	broken := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.private.test", "TEST_INCIDENTS_KEY": ""})
+	triggers, resolves := len(incidentActions(r, "trigger")), len(incidentActions(r, "resolve"))
+	onlyIncidents := func(err error) {
 		t.Helper()
-		if err == nil || !strings.Contains(err.Error(), "pagerduty") || strings.Contains(err.Error(), "ntfy") {
-			t.Errorf("got %v, want an error naming only the set-aside pagerduty channel", err)
+		if err == nil || !strings.Contains(err.Error(), "incidents") || strings.Contains(err.Error(), "ntfy") {
+			t.Errorf("got %v, want an error naming only the set-aside incidents channel", err)
 		}
 	}
 	check.pass()
-	onlyPagerDuty(runWith(t, r, dir, check, "ntfy,pagerduty", broken, at.Add(10*time.Minute)))
+	onlyIncidents(runWith(t, r, dir, check, "ntfy,incidents", broken, at.Add(10*time.Minute)))
 	check.fail(clockFailure)
 	for i := 2; i <= 3; i++ {
-		onlyPagerDuty(runWith(t, r, dir, check, "ntfy,pagerduty", broken, at.Add(time.Duration(10+5*i)*time.Minute)))
+		onlyIncidents(runWith(t, r, dir, check, "ntfy,incidents", broken, at.Add(time.Duration(10+5*i)*time.Minute)))
 	}
 	if got := ntfyClockPages(r); got != before+1 {
 		t.Errorf("ntfy was paged %d times after a new fault, was %d before: want exactly one more", got, before)
 	}
-	if got := len(pagerDutyActions(r, "trigger")); got != triggers {
-		t.Errorf("%d PagerDuty triggers, was %d: a set-aside channel was sent to", got, triggers)
+	if got := len(incidentActions(r, "trigger")); got != triggers {
+		t.Errorf("%d incidents-channel triggers, was %d: a set-aside channel was sent to", got, triggers)
 	}
-	if got := len(pagerDutyActions(r, "resolve")); got != resolves {
-		t.Errorf("%d PagerDuty resolves, was %d: a set-aside channel was sent to", got, resolves)
+	if got := len(incidentActions(r, "resolve")); got != resolves {
+		t.Errorf("%d incidents-channel resolves, was %d: a set-aside channel was sent to", got, resolves)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "host-clock.json"))
-	if err != nil || !strings.Contains(string(raw), "pagerduty|clock-drift:") {
-		t.Errorf("the set-aside PagerDuty channel's record was dropped: %s (%v)", raw, err)
+	if err != nil || !strings.Contains(string(raw), "incidents|clock-drift:") {
+		t.Errorf("the set-aside incidents channel's record was dropped: %s (%v)", raw, err)
 	}
 }
 
-// A PagerDuty resolve that fails keeps only PagerDuty's record, for the
+// An incidents-channel resolve that fails keeps only the incidents channel's record, for the
 // retry; ntfy, which has nothing to close, forgets the incident at once, so a
-// new fault during the PagerDuty failure still pages ntfy.
-func TestAFailedPagerDutyResolveDoesNotHoldNtfyBack(t *testing.T) {
+// new fault during the incidents channel's failure still pages ntfy.
+func TestAFailedIncidentsResolveDoesNotHoldNtfyBack(t *testing.T) {
 	f := &refusingResolve{relay: &relay{sent: map[string][]string{}}}
 	check := newStandInCheck(t)
 	dir := t.TempDir()
@@ -905,11 +905,11 @@ func TestAFailedPagerDutyResolveDoesNotHoldNtfyBack(t *testing.T) {
 		_ = clockRun(t, f, dir, check.path(), at.Add(time.Duration(10+5*i)*time.Minute))
 	}
 	if got := ntfyClockPages(f.relay); got != before+1 {
-		t.Errorf("ntfy was paged %d times, was %d before: a failed PagerDuty resolve held it back", got, before)
+		t.Errorf("ntfy was paged %d times, was %d before: a failed incidents-channel resolve held it back", got, before)
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, "host-clock.json"))
-	if !strings.Contains(string(raw), "pagerduty|clock-drift:") {
-		t.Errorf("PagerDuty's record was not kept for the resolve retry: %s", raw)
+	if !strings.Contains(string(raw), "incidents|clock-drift:") {
+		t.Errorf("the incidents channel's record was not kept for the resolve retry: %s", raw)
 	}
 }
 
@@ -929,7 +929,7 @@ func TestAPassingCheckDropsTheRecordOfAChannelNoLongerConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(raw), "pagerduty|") {
+	if strings.Contains(string(raw), "incidents|") {
 		t.Errorf("the record of a channel no longer configured was kept: %s", raw)
 	}
 }
