@@ -117,9 +117,10 @@ func (p SessionCalendarPayload) Validate() error {
 // the account's cash, which an IRA's buys are budgeted from (ADR 0026,
 // point 2, "Budget").
 //
-//   - Version 4 adds SettledCash and TotalCash to version 3. Version 3 stays
-//     what Boost reads and version 2 what the Turtle reducer reads; each
-//     consumer refuses the others' versions (ADR 0015).
+//   - Version 4 adds SettledCash and TotalCash to version 3. Boost reads
+//     version 3, or version 4 for the total cash a reconciliation compares
+//     (ADR 0019), and the Turtle reducer version 2; each consumer refuses
+//     the versions it does not name (ADR 0015).
 const AccountSnapshotCashVersion uint32 = 4
 
 // AccountCashSnapshotPayload holds account.snapshot versions 4, 6 and 7 (ADR 0015).

@@ -359,7 +359,14 @@ import (
 //     2026-09-24, "An affected order freezes its instrument"; fail closed,
 //     AGENTS.md). A state naming an order is written at version 3, so a
 //     journal holding either input decides differently under 1.37.0.
-const RulesVersion = "1.38.0"
+//   - 1.39.0 has Boost read account.snapshot version 4 as well as version 3:
+//     a book read at version 4 states IBKR's total cash, so the joint
+//     account's reconciliation compares cash to the cent (ADR 0019,
+//     "Quantities and unexplained cash residuals both have zero tolerance").
+//     A run's snapshots all state cash or none do. 1.38.0 refuses version 4,
+//     so a Boost journal holding one cannot replay under it; a version 3
+//     journal decides as it did.
+const RulesVersion = "1.39.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -407,7 +414,8 @@ type Options struct {
 //     Degraded or Halted resumes in that state and scope (ADR 0019, amended
 //     2026-09-24, "The state survives a restart"; ADR 0026, point 5);
 //   - per session: the Boost instrument's market.bar.completed version 2
-//     (every bar on one adjusted base), account.snapshot version 3,
+//     (every bar on one adjusted base), account.snapshot version 3, or
+//     version 4, which states the cash a reconciliation then compares,
 //     market.mark.recorded, then market.session.closed, which decides;
 //   - at any time after the configuration: operator.kill-switch, and
 //     account.broker.snapshot, which also evaluates the margin-cushion alarm;
@@ -542,9 +550,11 @@ type Handler struct {
 	bar        *event.CompletedBarAdjustedPayload
 	base       string // the adjusted view's base, fixed by the first bar
 	snapshot   *event.AccountPositionsSnapshotPayload
-	mark       *event.MarkRecordedPayload
-	markAt     uint32 // the schema version the mark arrived at (bandMark)
-	gate       *risklimit.Gate
+	// snapshotCash is whether snapshot states total cash (applySnapshot).
+	snapshotCash bool
+	mark         *event.MarkRecordedPayload
+	markAt       uint32 // the schema version the mark arrived at (bandMark)
+	gate         *risklimit.Gate
 	// released holds every order this run released, by client order ID,
 	// so a venue's report about one can be checked against it.
 	released map[string]event.OrderReleasedPayload
@@ -1078,8 +1088,34 @@ func (h *Handler) applyBar(in event.Envelope) error {
 	return nil
 }
 
+// boostSnapshotVersions are the account.snapshot versions Boost reads, both
+// in whole shares: 3 states no cash and 4 IBKR's settled and total cash (ADR
+// 0015).
+var boostSnapshotVersions = []uint32{event.AccountSnapshotPositionsVersion, event.AccountSnapshotCashVersion}
+
+// readBoostSnapshot reads Boost's account snapshot in and the book it
+// states: with total cash at version 4, with none at version 3.
+func readBoostSnapshot(in event.Envelope) (event.AccountPositionsSnapshotPayload, reconcile.Book, error) {
+	if in.SchemaVersion == event.AccountSnapshotCashVersion {
+		p, err := decodeInput[event.AccountCashSnapshotPayload](in, event.AccountSnapshotCashVersion)
+		return p.AccountPositionsSnapshotPayload, reconcile.CashBook(in.ID, p), err
+	}
+	p, err := decodeVersions[event.AccountPositionsSnapshotPayload](in, boostSnapshotVersions)
+	return p, reconcile.PositionsBook(in.ID, p), err
+}
+
+// applySnapshot takes Boost's account snapshot as the account its orders are
+// sized from and the book a reconciliation starts from.
+//
+// Invariant: a run's snapshots all state cash or none do. A first cash
+// figure after a book without one would become the anchor with nothing
+// having verified it, and a book without cash after one with it would end
+// the comparison unsaid, so either is refused and the book in force stays:
+// the snapshot version changes only with a fresh run, whose first reading is
+// checked against the previous close or the approval's starting book (ADR
+// 0019, "Explained means", condition 1, and amendment of 2026-10-18).
 func (h *Handler) applySnapshot(in event.Envelope) ([]event.Envelope, error) {
-	p, err := decodeInput[event.AccountPositionsSnapshotPayload](in, event.AccountSnapshotPositionsVersion)
+	p, book, err := readBoostSnapshot(in)
 	if err != nil {
 		return nil, err
 	}
@@ -1089,11 +1125,14 @@ func (h *Handler) applySnapshot(in event.Envelope) ([]event.Envelope, error) {
 	if h.snapshot != nil && !p.AsOf.After(h.snapshot.AsOf) {
 		return nil, fmt.Errorf("targetweight: snapshot as of %s does not follow the last, %s", p.AsOf, h.snapshot.AsOf)
 	}
+	if h.snapshot != nil && book.CashSet != h.snapshotCash {
+		return nil, fmt.Errorf("targetweight: snapshot %s is %s version %d, but this run's earlier snapshots are not: the book gains or loses its cash only with a fresh run (ADR 0019)", in.ID, in.Type, in.SchemaVersion)
+	}
 	if err := h.gate.ObserveAccount(p); err != nil {
 		return nil, err
 	}
-	h.snapshot = &p
-	return h.checkBook(in, reconcile.PositionsBook(in.ID, p), p.AsOf)
+	h.snapshot, h.snapshotCash = &p, book.CashSet
+	return h.checkBook(in, book, p.AsOf)
 }
 
 // checkBook checks book, the account snapshot in, against the book in force
