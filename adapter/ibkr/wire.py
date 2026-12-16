@@ -16,8 +16,8 @@ def marketdata_module(name):
 
     The adapter is installed beside it in the same layout (provision.sh
     adapter), so the data job and the adapter share one reader of the
-    engine's durable log (engine_log.py), one NYSE calendar (nyse_calendar.py)
-    and one table of the inputs a stream delivers (kinds.py).
+    engine's durable log and of a stream file (engine_log.py), one NYSE
+    calendar (nyse_calendar.py) and one table of the inputs a stream delivers (kinds.py).
     """
     if name not in _LOADED:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "marketdata", name + ".py")
