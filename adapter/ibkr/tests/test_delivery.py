@@ -505,11 +505,19 @@ class DeliveryTests(unittest.TestCase):
         # job's timer and wait for a running job first (docs/manual/market-data.md, "What happens to the file").
         said = self.refused_in("trad-ira")
         for part in ("do not move the file", "leave the adapter ti-adapter@trad-ira stopped",
-                     "start nothing by hand until you have followed the Traditional IRA's steps",
+                     "start nothing by hand until you have followed the IRA steps",
                      "docs/manual/market-data.md, \"What happens to the file\""):
             self.assertIn(part, said)
         for wrong in ("move the file out", "systemctl", "read manifest.json", "boost", "<instance>"):
             self.assertNotIn(wrong, said)
+
+    def test_an_ira_whose_units_the_manual_does_not_name_is_told_to_put_its_own_name_in_them(self):
+        # The manual's steps name the Traditional IRA's units; followed as written for another IRA they would stop
+        # and start the wrong account's (docs/manual/market-data.md, "What happens to the file").
+        said = self.refused_in("roth-ira")
+        for part in ("leave the adapter ti-adapter@roth-ira stopped",
+                     "the IRA steps, with this account's name (roth-ira) in place of trad-ira"):
+            self.assertIn(part, said)
 
     def test_a_file_older_than_one_already_delivered_is_refused(self):
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))

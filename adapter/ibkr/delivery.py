@@ -215,7 +215,8 @@ def _settle(path):
     gone (ADR 0027: an input the engine may have read is never rewritten). A
     run of it still going may list the file only when it ends, so the message
     gives no step that moves it: the manual's steps stop the job's timer and
-    wait for a running job before the manifest is read.
+    wait for a running job before the manifest is read. Those steps name the
+    Traditional IRA's units, so the message gives the name to put in them.
     """
     manual = " (docs/manual/market-data.md, \"What happens to the file\")"
     instance = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(path))))
@@ -224,7 +225,8 @@ def _settle(path):
                 "never edit it), run the data job again (sudo systemctl start ti-data.service), and start the adapter "
                 "again (sudo systemctl start ti-adapter-boost)" + manual)
     return ("do not move the file, leave the adapter ti-adapter@{} stopped, and start nothing by hand until you have "
-            "followed the Traditional IRA's steps".format(instance) + manual)
+            "followed the IRA steps, with this account's name ({}) in place of trad-ira".format(instance, instance)
+            + manual)
 
 
 def _refused(path, why):

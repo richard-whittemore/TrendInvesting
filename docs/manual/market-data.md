@@ -1632,14 +1632,19 @@ evidence; never edit it), run the data job again (`sudo systemctl start
 ti-data`), which writes the sessions again from its recordings, and start the
 adapter (`sudo systemctl start ti-adapter-boost`).
 
-**For the Traditional IRA, do not move the file yet.** Its job keeps a list of
+**For an IRA, do not move the file yet.** Its job keeps a list of
 the files it published (`manifest.json`) and never writes one again: with a
 listed file gone it stops too ("... is missing: the job published it"). A run
 of the job that is still going may add the file to the list only when it ends,
 so stop the timer and let the job finish before you look. Leave the adapter
 stopped, run nothing else of the data job by hand meanwhile, and follow these
-steps in order. **Whatever you find, step 6 is not optional: until the timer
-runs again, the account gets no new prices.**
+steps in order. Do not run `provision.sh` or restart the server until you have
+finished: either one starts the timer again. **Whatever you find, step 6 is not
+optional: until the timer runs again, the account gets no new prices.**
+
+The steps name the Traditional IRA's units: for another IRA, put the account's
+name that the adapter's message gives (`roth-ira`, say) in place of `trad-ira`
+in every command.
 
 1. `sudo systemctl stop ti-data@trad-ira.timer`. Do not stop the job itself.
 2. `systemctl is-active ti-data@trad-ira.service`. Repeat it until it says
@@ -1652,10 +1657,20 @@ runs again, the account gets no new prices.**
    wrote just before it stopped), move the file out of the folder (keep it,
    never edit it) and run `sudo systemctl start ti-data@trad-ira.service`,
    which returns when the job has ended.
-5. Check that it worked: the command gave no error, and `manifest.json` now
-   lists a file that ends at the refused file's session or a later one. Then
-   run `sudo systemctl start ti-adapter@trad-ira.service`. If either is not so,
-   leave the adapter stopped and get help.
+5. Check that it worked. All three must be so:
+   - The command in step 4 gave no error. That alone proves nothing: the job
+     also ends without an error when it only waited and wrote no file.
+   - `sudo journalctl -u ti-data@trad-ira.service -n 5` shows the job's last
+     line as a file's path (`/var/lib/...jsonl`), not a line that starts
+     `ti-data: ...`, which says what the job is waiting for. Skip the lines
+     from `systemd` after it.
+   - `manifest.json` lists the file that path names, and that file ends at the
+     refused file's session or a later one. If the refused file's name gives no
+     session date, the file must end at the last session the market held before
+     today.
+
+   Then run `sudo systemctl start ti-adapter@trad-ira.service`. If any of the
+   three is not so, leave the adapter stopped and get help.
 6. **Always, at the end:** `sudo systemctl start ti-data@trad-ira.timer`, and
    check that `systemctl is-active ti-data@trad-ira.timer` says `active`. It
    may run the job at once if a firing was missed.
