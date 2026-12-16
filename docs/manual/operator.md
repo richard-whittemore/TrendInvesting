@@ -328,9 +328,24 @@ ends with `adapter stopped: EngineRejected: the engine refused the input:
 ...`, naming the order. It keeps that report and does not restart by itself;
 started again on the same run, it asks again, gets the same refusal and
 stops again. Meanwhile nothing more is sent and no reading reaches the
-engine. So stop the engine yourself, reconcile with IBKR, and start a fresh
-run; then settle the report the adapter still holds from the ended run
-before starting the adapter ([re-delivery](redelivery.md), `resolve --run-ended`).
+engine. So:
+
+1. Stop the engine yourself and reconcile with IBKR.
+2. If the ended run also released an order the adapter never sent, settle it
+   now, before the approval, with `relay.py settle-ended-run`
+   ([re-delivery](redelivery.md), the point "An order an ended run left
+   unsent").
+3. Approve the fresh run with the book you read in IBKR after that
+   (`-positions`, `-cash`, `-currency`; [restart](restart.md), "What the
+   approval says"). The engine never booked what the refused report says, and
+   any report after it never reached the ended run's log, so without your
+   book the fresh run's first reading can differ from what the log gives and
+   halt the account.
+4. Start the fresh run, then settle the report the adapter still holds with
+   `resolve --run-ended` ([re-delivery](redelivery.md)), and start the
+   adapter. Nothing is counted twice: that command never sends the report to
+   the fresh run, and a fill made before your approval's time is taken as
+   already in the book you stated.
 
 You no longer need a clearance for an order whose day ended before the
 adapter could send it, or for one IBKR can never accept: those are

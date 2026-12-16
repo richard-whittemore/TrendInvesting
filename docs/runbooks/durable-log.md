@@ -164,7 +164,14 @@ The engine reads its settings from
    `{"positions": [{"instrument_id": "SPY", "quantity": 100}], "total_cash":
    10000.00, "currency": "USD"}`, when you moved shares or cash or sold by
    hand, when that cash was not read, or when the log ends with a pending
-   cash difference that a transfer you made explains. The engine itself
+   cash difference that a transfer you made explains. With a book,
+   `approved_at` is the moment you read it in IBKR: it is the book's cutoff,
+   so a fill before it is taken as in the book and a later one as a change
+   since. `positions` is `[]` when nothing is held, else the instruments in
+   ascending order, each once and none with quantity 0. `quantity` is in
+   **whole shares for every account, the Traditional IRA included**: 50 shares
+   is `50`, never the ten-thousandths of a share that IRA's log records
+   (`500000`). The engine itself
    refuses `null` only for the pending difference (and for a paper or live
    account whose only start was cut short); in the other cases it starts and
    then halts on its first reading, so prefer `operator approve`, which also
