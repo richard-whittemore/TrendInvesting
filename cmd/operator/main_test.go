@@ -759,7 +759,7 @@ func TestTheApprovalCarriesACashScopeInForce(t *testing.T) {
 // an order is approved with that order carried in force (a restart never
 // narrows a Degraded scope; ADR 0019, amended 2026-09-24), and the tool
 // names the order and says that it freezes every instrument while it is
-// named, since the gate cannot tell its instrument (risklimit.Gate.frozen).
+// named, since no record of the log places it (risklimit.Gate.frozen).
 func TestTheApprovalPrintsTheOrderScopeInForce(t *testing.T) {
 	dir := t.TempDir()
 	degraded := event.Envelope{ID: "engine-state:joint:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
@@ -1238,5 +1238,40 @@ func TestAnIRAFirstRunsApprovalStatesNoRebalance(t *testing.T) {
 	}
 	if _, err := invoke(t, "approve", "-first-run", "-strategy", "turtle", "-account", "DUIRA", "-by", "owner", "-positions", "", "-cash", "1", "-currency", "USD", "-out", path+"2", "-at", at); err == nil || !strings.Contains(err.Error(), "-strategy") {
 		t.Errorf("an unknown -strategy: %v", err)
+	}
+}
+
+// TestTheApprovalPlacesTheOrdersInForce: the approval states the instrument
+// of an order its incident names, from the log's own order records, and the
+// tool says the order freezes that instrument ("an affected order freezes
+// its instrument", ADR 0019, amended 2026-09-24).
+func TestTheApprovalPlacesTheOrdersInForce(t *testing.T) {
+	dir := t.TempDir()
+	released := event.Envelope{ID: "order-released:tw-1", Type: event.OrderReleasedEventType, SchemaVersion: event.OrderReleasedSchemaVersion,
+		Payload: encoded(t, event.OrderReleasedPayload{AccountID: "joint", PlanID: "p", Tag: "d", ClientOrderID: "tw-1", InstrumentID: "SPY", Side: event.OrderSideSell,
+			Quantity: 1, LimitPrice: 1, Mode: event.TradingModePaper, Send: true, Figures: event.RiskFigures{NetLiquidation: 100, ReferencePrice: 1, OrdersInDecision: 1}})}
+	degraded := event.Envelope{ID: "engine-state:joint:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
+		Payload: encoded(t, event.EngineStatePayload{State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained, Detail: "test",
+			ScopeOrderIDs: []string{"tw-1"}})}
+	logPath, path := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "carried.json")
+	previousLog(t, logPath, released, degraded)
+
+	out, err := invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-out", path, "-at", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := event.DecodeOperatorRunApproved(raw)
+	if err != nil {
+		t.Fatalf("the engine would refuse the approval: %v", err)
+	}
+	if named := p.IncidentInForce.ScopeOrderInstruments; len(named) != 1 || named[0] != (event.OrderInstrument{OrderID: "tw-1", InstrumentID: "SPY"}) {
+		t.Errorf("scope order instruments %v, want tw-1 on SPY", named)
+	}
+	if want := "degraded, orders tw-1 (SPY) (each freezing its instrument)"; !strings.Contains(out, want) {
+		t.Errorf("printed %q, want it to contain %q", out, want)
 	}
 }

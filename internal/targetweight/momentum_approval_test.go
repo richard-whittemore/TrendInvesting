@@ -174,18 +174,20 @@ func TestAFreshIRARunResumesTheIncidentItsApprovalCarries(t *testing.T) {
 // state survives a restart": the same state and scope). The IRA holds HHH,
 // which January's rebalance sells, sized from a broker snapshot at the close
 // as a Degraded account's sells are (ADR 0026, point 2.5). Degraded on an
-// order alone, every
+// order alone whose instrument is not stated, every
 // instrument is frozen while the order is named (risklimit.Gate.frozen; fail
 // closed, AGENTS.md), so that sell is refused engine-degraded and nothing is
-// released; Degraded on the cash alone, the same sell is released, since a
+// released; with the order stated to be on another instrument, or Degraded on
+// the cash alone, the same sell is released, since an order freezes only its
+// own instrument and a
 // cash-only scope refuses only buys (ADR 0019, amended 2026-09-24, "A
 // cash-only discrepancy names no instrument").
 func TestAFreshIRARunRestoresTheIncidentsOrderScope(t *testing.T) {
 	const held = "HHH"
-	run := func(orders, cash []string) momentumResult {
+	run := func(orders, cash []string, on ...event.OrderInstrument) momentumResult {
 		approval := iraApproval(nil)
 		approval.IncidentInForce = &event.IncidentInForce{IncidentID: "engine-state:" + iraAccount + ":1", State: event.EngineStateDegraded,
-			ScopeInstrumentIDs: []string{}, ScopeOrderIDs: orders, ScopeCashComponents: cash, SaleAttempted: new(false)}
+			ScopeInstrumentIDs: []string{}, ScopeOrderIDs: orders, ScopeOrderInstruments: on, ScopeCashComponents: cash, SaleAttempted: new(false)}
 		broker := func(s *stream, day string) []event.Envelope {
 			if day != "2025-01-31" {
 				return nil
@@ -198,13 +200,17 @@ func TestAFreshIRARunRestoresTheIncidentsOrderScope(t *testing.T) {
 	}
 	sellOf := func(side, instrument string) bool { return side == event.OrderSideSell && instrument == held }
 
-	cashOnly := run([]string{}, []string{event.ReconciliationComponentCash})
-	soldHeld := false
-	for _, o := range released(t, cashOnly.decisions) {
-		soldHeld = soldHeld || sellOf(o.Side, o.InstrumentID)
-	}
-	if !soldHeld {
-		t.Errorf("an IRA Degraded on the cash alone released no sell of %s: the cash scope was not restored as cash", held)
+	for name, free := range map[string]momentumResult{
+		"the cash alone":                 run([]string{}, []string{event.ReconciliationComponentCash}),
+		"an order on another instrument": run([]string{"tw-earlier"}, []string{}, event.OrderInstrument{OrderID: "tw-earlier", InstrumentID: "ZZZ"}),
+	} {
+		soldHeld := false
+		for _, o := range released(t, free.decisions) {
+			soldHeld = soldHeld || sellOf(o.Side, o.InstrumentID)
+		}
+		if !soldHeld {
+			t.Errorf("an IRA Degraded on %s released no sell of %s", name, held)
+		}
 	}
 
 	r := run([]string{"tw-earlier"}, []string{})

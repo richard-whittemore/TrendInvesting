@@ -718,10 +718,15 @@ class LogHoldingsRefusalTest(unittest.TestCase):
         self.assertEqual(self.held([snapshot("CCC"), ("execution.fill", 6, {
             "instrument_id": "DDD", "quantity": 35000, "quantity_scale": 10000})]), ("CCC", "DDD"))
 
+    def test_an_approval_that_places_its_incidents_orders_is_read(self):
+        # Version 8 is what cmd/engine records; only the starting book concerns the holdings.
+        self.assertEqual(self.held([("operator.run.approved", 8, {"starting_book": {"positions": [
+            {"instrument_id": "AAA", "quantity": 3}]}})]), ("AAA",))
+
     def test_a_fill_or_an_approval_of_a_version_the_job_does_not_read_is_refused(self):
         self.assertIn("execution.fill version 4", self.refused([("execution.fill", 4, {"instrument_id": "AAA"})]))
-        approval = ("operator.run.approved", 8, {"starting_book": {"positions": []}})
-        self.assertIn("operator.run.approved version 8", self.refused([approval]))
+        approval = ("operator.run.approved", 9, {"starting_book": {"positions": []}})
+        self.assertIn("operator.run.approved version 9", self.refused([approval]))
 
     def test_a_log_whose_record_hash_chain_breaks_is_refused_naming_it(self):
         why = self.refused([snapshot("AAA"), snapshot("CCC")], broken=3)

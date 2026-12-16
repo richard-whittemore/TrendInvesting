@@ -63,7 +63,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 			if in := p.IncidentInForce; in != nil {
 				headline = stateName(in.State)
 				line := fmt.Sprintf("The engine is %s, carried in force by the run's approval (incident %s)%s.",
-					stateName(in.State), in.IncidentID, scopeOf(in.ScopeInstrumentIDs, in.ScopeOrderIDs, in.ScopeCashComponents))
+					stateName(in.State), in.IncidentID, scopeOf(incidentState(*in)))
 				state = []string{line, line}
 			}
 		case event.EngineStateEventType:
@@ -72,7 +72,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 				return Alert{}, false, err
 			}
 			line := fmt.Sprintf("The engine is %s since %s (%s)%s.", stateName(p.State), e.EventTime.UTC().Format(time.RFC3339), p.Reason,
-				scopeOf(p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents))
+				scopeOf(recordedState(p)))
 			state, headline = []string{line + " " + p.Detail + ".", line}, stateName(p.State)
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload
@@ -418,15 +418,18 @@ func stateName(state string) string {
 
 // scopeOf names a Degraded state's scope, its non-empty parts only; empty
 // for a Halted state, which covers the whole account.
-func scopeOf(instruments, orders, cash []string) string {
+func scopeOf(g gateState) string {
 	var parts []string
 	for _, p := range []struct {
 		name string
 		ids  []string
-	}{{"instruments", instruments}, {"orders", orders}, {"cash", cash}} {
+	}{{"instruments", g.instruments}, {"orders", event.OrderNames(g.orders, g.placed)}, {"cash", g.cash}} {
 		if len(p.ids) > 0 {
 			parts = append(parts, p.name+" ["+strings.Join(p.ids, ",")+"]")
 		}
+	}
+	if g.ordersUnstated {
+		parts = append(parts, event.UnstatedOrders)
 	}
 	if len(parts) == 0 {
 		return ""

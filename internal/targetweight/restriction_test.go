@@ -50,7 +50,7 @@ func TestRecordedStateInputRules(t *testing.T) {
 	foreign := state
 	foreign.ConfigurationHash = "other"
 	mustRefuse(t, h, foreign, "another configuration")
-	mustRefuse(t, h, s.envelope(t, event.EngineStateEventType, 3, "st", at, state.Payload), "schema version")
+	mustRefuse(t, h, s.envelope(t, event.EngineStateEventType, event.EngineStateOrderInstrumentsVersion+1, "st", at, state.Payload), "schema version")
 	bad := s.envelope(t, event.EngineStateEventType, event.EngineStateScopedVersion, "st", at, state.Payload)
 	bad.Payload = json.RawMessage(`{"state":1}`)
 	mustRefuse(t, h, bad, "decode")
