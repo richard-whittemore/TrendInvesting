@@ -256,7 +256,7 @@ func Totals(journals []Journal, f Filter) (Table, error) {
 	for _, k := range keys {
 		row := groups[k].row(k.instrument, strconv.Itoa(k.year), scales[k.account])
 		if perAccount {
-			row = append([]string{accountCell(k.account)}, row...)
+			row = append([]string{dash(k.account)}, row...)
 		}
 		t.Rows = append(t.Rows, row)
 	}
@@ -268,7 +268,7 @@ func Totals(journals []Journal, f Filter) (Table, error) {
 	for _, account := range accounts {
 		row := totals[account].row("TOTAL", "all", scales[account])
 		if perAccount {
-			row = append([]string{accountCell(account)}, row...)
+			row = append([]string{dash(account)}, row...)
 		}
 		t.Rows = append(t.Rows, row)
 	}
