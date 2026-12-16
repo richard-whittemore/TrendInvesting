@@ -676,9 +676,11 @@ the text still holds: an order due is not judged there.
 
 Build detail: a good reconcile between two such readings does not start the
 count again, since the reading owed is still unfinished; a recorded
-reconciliation does, as do a reading left incomplete with no order due, a
-read cut short inside the nightly restart window, which the adapter waits
-out, and a restart of the adapter (the count is kept in memory only, as for
-the other start-up and reconnect reads). A link that only drops and comes
-back in that window, with no read cut short, leaves the count as it was.
+reconciliation does, as do a reading left incomplete with no order due and a
+restart of the adapter (the count is kept in memory only, as for the other
+start-up and reconnect reads). So does the adapter's own wait through the
+nightly restart window, made when the reconcile's read is left incomplete
+there or the reading owed lacks positions or cash for the third time there.
+A reading owed that is cut off inside that window is not counted and leaves
+the count as it was, as does a link that only drops and comes back there.
 A reading left without positions or cash counts with those cut off.
