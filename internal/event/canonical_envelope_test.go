@@ -15,9 +15,9 @@ func canonicalSubject() event.Envelope {
 	payload := json.RawMessage(`{"b":2,"a":1}`)
 	return event.Envelope{
 		ID:                "decision:AAPL:2026-02-27",
-		Type:              event.SetupEvaluatedEventType,
+		Type:              event.TargetsDecidedEventType,
 		EnvelopeVersion:   event.CurrentEnvelopeVersion,
-		SchemaVersion:     event.SetupEvaluatedSchemaVersion,
+		SchemaVersion:     event.TargetsDecidedSchemaVersion,
 		EventTime:         time.Date(2026, time.February, 27, 0, 0, 0, 0, time.UTC),
 		RecordedAt:        time.Date(2026, time.February, 27, 1, 2, 3, 0, time.UTC),
 		Sequence:          7,
@@ -113,7 +113,7 @@ func TestCanonicalEnvelopeBytesChangesWithEveryField(t *testing.T) {
 		mutate func(*event.Envelope)
 	}{
 		{"id", func(e *event.Envelope) { e.ID = "other" }},
-		{"type", func(e *event.Envelope) { e.Type = event.SignalEventType }},
+		{"type", func(e *event.Envelope) { e.Type = event.OrderPlannedEventType }},
 		{"envelope version", func(e *event.Envelope) { e.EnvelopeVersion = 2 }},
 		{"schema version", func(e *event.Envelope) { e.SchemaVersion = 9 }},
 		{"event time", func(e *event.Envelope) { e.EventTime = e.EventTime.Add(time.Nanosecond) }},
