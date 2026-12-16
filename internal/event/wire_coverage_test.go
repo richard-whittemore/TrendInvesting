@@ -156,8 +156,6 @@ var wireCoverage = map[string]wireEntry{
 	"adapter.run.stopped":                {noBoundary: "no program writes one: the LEAN adapter that did is retired (ADR 0012, ADR 0029)"},
 	"replay.run.completed":               {noBoundary: "ends a backtest: no live program sends it"},
 	"strategy.configuration":             {noBoundary: turtleOnly},
-	"strategy.setup.evaluated":           {noBoundary: turtleOnly},
-	"strategy.signal":                    {noBoundary: turtleOnly},
 	"strategy.campaign.exited":           {noBoundary: turtleOnly},
 	"strategy.campaign.cash-in-lieu":     {noBoundary: turtleOnly},
 	"strategy.instrument.symbol-changed": {noBoundary: turtleOnly},

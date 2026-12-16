@@ -892,3 +892,13 @@ func TestExitFillPayloadRoundTrip(t *testing.T) {
 		t.Fatalf("round trip not stable:\n  first:  %s\n  second: %s", encoded, reEncoded)
 	}
 }
+
+// TestDirectionLongKeepsItsRecordedValue pins the string a recorded Turtle
+// fill carries, so an old journal stays readable (ADR 0029, point 4).
+func TestDirectionLongKeepsItsRecordedValue(t *testing.T) {
+	t.Parallel()
+
+	if event.DirectionLong != "long" {
+		t.Fatalf("DirectionLong = %q, want %q", event.DirectionLong, "long")
+	}
+}

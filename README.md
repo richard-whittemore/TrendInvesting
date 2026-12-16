@@ -25,10 +25,10 @@ tag lacks. The LEAN adapter, the backtest command, its run registry, its
 fill simulator and the Turtle reducer have left the live tree. So have its
 Notional Account, campaign dividend, watchlist, exit order, order proposal,
 Campaign progress (opened, Unit added, Units stopped, evaluated), Protective
-Stop, instrument classification and universe eligibility event payloads,
-which nothing live read. The rest of Turtle's event payloads, the sizing
-arithmetic they are checked with and its recorded rules versions are still
-here (ADR 0029, point 4).
+Stop, instrument classification, universe eligibility, Setup and Signal event
+payloads, which nothing live read. The rest of Turtle's event payloads, the
+sizing arithmetic they are checked with and its recorded rules versions are
+still here (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table

@@ -133,6 +133,9 @@ to Boost and Momentum.
   (ADR 0009): an instrument's classification and its eligibility.
   `journal-query` never decoded these either. Momentum's universe snapshot
   and ranking (ADR 0026) are separate and stay.*
+  *Note, 2026-12-16: then the two payloads of Turtle's entry decision: a
+  Setup's evaluation on each bar and the Signal (ADR 0002). `journal-query`
+  never decoded these either.*
 - `-mode backtest` exists in `cmd/engine` for Turtle configurations and for
   the LEAN adapter's end-to-end test. The change that removes them decides
   whether the mode stays, and what for.
