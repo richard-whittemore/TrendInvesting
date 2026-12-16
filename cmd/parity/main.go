@@ -104,26 +104,34 @@ func run(args []string, stdout, stderr io.Writer) (bool, error) {
 	if len(args) > 0 && args[0] == "limits" {
 		return runLimits(args[1:], stdout, stderr)
 	}
-	var mom, months, bst, sess named
+	var bst, sess named
 	var calendarFile string
 	sessions := parity.Sessions(parity.NYSESessions)
+	// momentum is the one kind whose flags are not NAME and NAME-months, and
+	// whose input line does not state the planned months.
+	momentumKind := &kind{flag: "momentum", monthsFlag: "months", what: "a momentum run", prefix: momentumPrefix, noPlan: "%s has no planned months",
+		compare: func(name string, _ []byte, plan []string, tags []tag) (parity.Report, int, error) {
+			ms, err := decodeAll(tags, parity.DecodeMomentum)
+			if err != nil {
+				return parity.Report{}, 0, err
+			}
+			return parity.CompareMomentum(momentum.FCombo(), name, plan, ms), len(ms), nil
+		}}
 	kinds := []*kind{
-		{flag: "glide", what: "a glide-path run", prefix: glidePrefix, compare: compareGlide},
-		{flag: "lot", what: "a D7-L run", prefix: lotPrefix, compare: compareLot},
-		{flag: "ira", what: "an IRA run", prefix: iraPrefix,
+		{flag: "glide", what: "a glide-path run", prefix: glidePrefix, noPlan: "%s: has no planned months", planned: true, compare: compareGlide},
+		{flag: "lot", what: "a D7-L run", prefix: lotPrefix, noPlan: "%s: has no planned months", planned: true, compare: compareLot},
+		{flag: "ira", what: "an IRA run", prefix: iraPrefix, noPlan: "%s: has no planned months", planned: true,
 			compare: func(name string, raw []byte, plan []string, tags []tag) (parity.Report, int, error) {
 				return compareIRA(name, raw, plan, tags, sessions)
 			}},
 	}
 	flags := flag.NewFlagSet("parity", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.Func("momentum", "NAME=FILE: a momentum run's orders (repeatable)", mom.set)
-	flags.Func("months", "NAME=YYYY-MM,...: that run's planned months (repeatable)", months.set)
 	flags.Func("boost", "NAME=FILE: a Boost run's orders (repeatable)", bst.set)
 	flags.Func("sessions", "NAME=FILE: the JSON plan file of that Boost run: first, last, sessions (repeatable)", sess.set)
-	for _, k := range kinds {
+	for _, k := range append([]*kind{momentumKind}, kinds...) {
 		flags.Func(k.flag, "NAME=FILE: "+k.what+"'s orders (repeatable)", k.runs.set)
-		flags.Func(k.flag+"-months", "NAME=YYYY-MM,...: that run's planned months (repeatable)", k.months.set)
+		flags.Func(k.monthsName(), "NAME=YYYY-MM,...: that run's planned months (repeatable)", k.months.set)
 	}
 	flags.StringVar(&calendarFile, "ira-calendar", "", "FILE: a JSON list of sessions, YYYY-MM-DD, by which the IRA sequence counts the sessions waited; internal/nysecalendar beyond it")
 	if err := flags.Parse(args); err != nil {
@@ -136,53 +144,47 @@ func run(args []string, stdout, stderr io.Writer) (bool, error) {
 		}
 		sessions = parity.Either(list, parity.NYSESessions)
 	}
-	count := len(mom.names) + len(bst.names)
-	for _, k := range kinds {
+	count := len(bst.names)
+	for _, k := range append([]*kind{momentumKind}, kinds...) {
 		count += len(k.runs.names)
 	}
 	if count == 0 {
 		return false, errors.New("nothing to compare: name a -momentum, -boost, -glide, -lot or -ira run")
 	}
-	pairs := []struct{ plans, runs *named }{{&months, &mom}, {&sess, &bst}}
-	for _, k := range kinds {
-		pairs = append(pairs, struct{ plans, runs *named }{&k.months, &k.runs})
+	// The comparisons run in this order: momentum, Boost, then the remaining kinds.
+	type pair struct {
+		plans, runs *named
+		noun        string
 	}
-	for i, p := range pairs {
+	pairs := []pair{{&momentumKind.months, &momentumKind.runs, "months"}, {&sess, &bst, "sessions"}}
+	for _, k := range kinds {
+		pairs = append(pairs, pair{&k.months, &k.runs, "months"})
+	}
+	for _, p := range pairs {
 		for _, name := range p.plans.names {
 			if _, ok := p.runs.values[name]; !ok {
-				what := "months"
-				if i == 1 {
-					what = "sessions"
-				}
-				return false, fmt.Errorf("%s has %s but no export", name, what)
+				return false, fmt.Errorf("%s has %s but no export", name, p.noun)
 			}
 		}
 	}
 	var reports []parity.Report
 	var inputs []string
-	for _, name := range mom.names {
-		spec, ok := months.values[name]
-		if !ok {
-			return false, fmt.Errorf("%s has no planned months", name)
-		}
-		plan, err := expandMonths(spec)
-		if err != nil {
-			return false, fmt.Errorf("%s: months: %w", name, err)
-		}
-		tags, total, err := tagged(mom.values[name], momentumPrefix)
-		if err != nil {
-			return false, fmt.Errorf("%s: %w", name, err)
-		}
-		var ms []parity.MomentumMonth
-		for _, tg := range tags {
-			m, err := parity.DecodeMomentum([]byte(tg.payload))
-			if err != nil {
-				return false, fmt.Errorf("%s: order %d: %w", name, tg.id, err)
+	compareKind := func(k *kind) error {
+		for _, name := range k.runs.names {
+			line, report, err := k.run(name)
+			if errors.Is(err, errNoPlan) {
+				return fmt.Errorf(k.noPlan, name)
 			}
-			ms = append(ms, m)
+			if err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			inputs = append(inputs, line)
+			reports = append(reports, report)
 		}
-		inputs = append(inputs, fmt.Sprintf("- %s: %d logged months from %d tagged orders of %d", name, len(ms), len(tags), total))
-		reports = append(reports, parity.CompareMomentum(momentum.FCombo(), name, plan, ms))
+		return nil
+	}
+	if err := compareKind(momentumKind); err != nil {
+		return false, err
 	}
 	for _, name := range bst.names {
 		spec, ok := sess.values[name]
@@ -209,13 +211,8 @@ func run(args []string, stdout, stderr io.Writer) (bool, error) {
 		reports = append(reports, parity.CompareBoost(parity.BacktestBoost(), name, sp, sessions))
 	}
 	for _, k := range kinds {
-		for _, name := range k.runs.names {
-			line, report, err := k.run(name)
-			if err != nil {
-				return false, fmt.Errorf("%s: %w", name, err)
-			}
-			inputs = append(inputs, line)
-			reports = append(reports, report)
+		if err := compareKind(k); err != nil {
+			return false, err
 		}
 	}
 	r := parity.Merge(reports...)
@@ -289,15 +286,29 @@ func taggedIn(raw []byte, path, prefix string) ([]tag, int, error) {
 // and how its decoded months are compared.
 type kind struct {
 	flag, what, prefix string
+	monthsFlag         string // the months flag when it is not flag+"-months"
+	noPlan             string // the error for a run with no planned months, with the run's name as its one %s
+	planned            bool   // the input line states the number of planned months
 	runs, months       named
 	compare            func(name string, raw []byte, plan []string, payloads []tag) (parity.Report, int, error)
 }
+
+// monthsName is the name of the flag that plans the kind's months.
+func (k *kind) monthsName() string {
+	if k.monthsFlag != "" {
+		return k.monthsFlag
+	}
+	return k.flag + "-months"
+}
+
+// errNoPlan is the error of a run that has no planned months.
+var errNoPlan = errors.New("has no planned months")
 
 // run compares one named run of the kind and returns its input line.
 func (k *kind) run(name string) (string, parity.Report, error) {
 	spec, ok := k.months.values[name]
 	if !ok {
-		return "", parity.Report{}, errors.New("has no planned months")
+		return "", parity.Report{}, errNoPlan
 	}
 	plan, err := expandMonths(spec)
 	if err != nil {
@@ -316,7 +327,10 @@ func (k *kind) run(name string) (string, parity.Report, error) {
 	if err != nil {
 		return "", parity.Report{}, err
 	}
-	line := fmt.Sprintf("- %s: %d logged months from %d tagged orders of %d (planned %d)", name, n, len(tags), total, len(plan))
+	line := fmt.Sprintf("- %s: %d logged months from %d tagged orders of %d", name, n, len(tags), total)
+	if k.planned {
+		line += fmt.Sprintf(" (planned %d)", len(plan))
+	}
 	return line, report, nil
 }
 
