@@ -850,9 +850,9 @@ def _parse_stamp(text):
 
 def _stamp_as_written(text):
     """Whether text is a time exactly as _stamp writes it: strptime also takes one without its leading zeros, which
-    the engine refuses."""
+    the engine refuses, as it does the first second of the year 1, Go's zero time (internal/event parseFlexStamp)."""
     moment = _parse_stamp(text)
-    return moment is not None and _stamp(moment) == text
+    return moment is not None and moment != datetime.min.replace(tzinfo=timezone.utc) and _stamp(moment) == text
 
 
 def _strict_stamp(text):

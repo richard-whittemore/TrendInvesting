@@ -626,6 +626,22 @@ func TestEveryLineTheFlexReaderWritesIsRead(t *testing.T) {
 	}
 }
 
+// The costs file the same tests hold the writer to: each kind of cost, and
+// the fee restated and then reversed, which counts at its latest value.
+func TestEveryCostsLineTheFlexReaderWritesIsRead(t *testing.T) {
+	raw, err := os.ReadFile("../../adapter/ibkr/tests/testdata/flex/costs.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := report.ParseCostLedger(raw)
+	if !got.Read || len(got.Postings) != 4 || got.Restated != 2 || got.Reversed != 1 {
+		t.Fatalf("the reader's own costs ledger: %+v", got)
+	}
+	if fee := got.Postings[1]; fee.Kind != "fee" || fee.Amount != 0 {
+		t.Errorf("the reversed fee: %+v", fee)
+	}
+}
+
 // A ledger is accepted only from the account's own Flex folder
 // (flex/<instance>), the instance whose engine directory it is paired with.
 func TestALedgerFromAnotherAccountsFolderIsNotAccepted(t *testing.T) {

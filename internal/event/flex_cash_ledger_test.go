@@ -75,10 +75,46 @@ func TestTheCashLedgerTheReaderWritesIsRead(t *testing.T) {
 	}
 }
 
+// TestTheCostsLedgerTheReaderWritesIsRead decodes a cost of each kind, a
+// restatement and a reversal, in the file adapter/ibkr's own tests hold the
+// Flex reader's writer to, byte for byte (test_flex.py).
+func TestTheCostsLedgerTheReaderWritesIsRead(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile("../../adapter/ibkr/tests/testdata/flex/costs.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := event.DecodeFlexCosts(raw)
+	if err != nil {
+		t.Fatalf("DecodeFlexCosts: %v", err)
+	}
+	if want := bytes.Count(raw, []byte("\n")); len(records) != want || want != 6 {
+		t.Fatalf("got %d records of %d lines, want 6 of 6", len(records), want)
+	}
+	for n, want := range []struct {
+		id, kind    string
+		amount      float64
+		restatement int
+	}{
+		{"ibkr-flex:900000501", "commission", -1.25, 0},
+		{"ibkr-flex:900000502", "fee", -10, 0},
+		{"ibkr-flex:900000503", "interest-paid", -3.5, 0},
+		{"ibkr-flex:900000504", "interest-received", 0.75, 0},
+		{"ibkr-flex:900000502:restated:1", "fee", -11.5, 1},
+		{"ibkr-flex:900000502:restated:2", "fee", 0, 2},
+	} {
+		if r := records[n]; r.ID != want.id || r.Payload.Kind != want.kind || r.Payload.Amount != want.amount || r.Restatement != want.restatement {
+			t.Errorf("record %d = %+v, want %+v", n+1, r, want)
+		}
+	}
+}
+
 // TestALedgerValueNotWrittenAsTheReaderWritesItRefusesTheLedger holds the Go
 // readers to what the Flex reader's own check refuses (adapter/ibkr/flex.py
 // read_ledger, read_costs): a note or a basis stated with no value, a
-// currency not three capital letters, and a time in any form but _stamp's.
+// currency not three capital letters, a time in any form but _stamp's, and
+// the first second of the year 1, Go's zero time.
 func TestALedgerValueNotWrittenAsTheReaderWritesItRefusesTheLedger(t *testing.T) {
 	t.Parallel()
 
@@ -88,7 +124,7 @@ func TestALedgerValueNotWrittenAsTheReaderWritesItRefusesTheLedger(t *testing.T)
 		{"a currency in small letters", `"USD"`, `"usd"`, "currency"},
 		{"a currency of four letters", `"USD"`, `"USDT"`, "currency"},
 	}
-	for _, form := range []string{`"2026-06-02T00:00:00-04:00"`, `"2026-06-02T04:00:00+00:00"`, `"2026-06-02T04:00:00.000Z"`, `null`} {
+	for _, form := range []string{`"2026-06-02T00:00:00-04:00"`, `"2026-06-02T04:00:00+00:00"`, `"2026-06-02T04:00:00.000Z"`, `"0001-01-01T00:00:00Z"`, `null`} {
 		both = append(both,
 			damage{"both times " + form, stamp, form, "event time"},
 			damage{"the event time " + form, `"event_time": ` + stamp, `"event_time": ` + form, "event time"},
