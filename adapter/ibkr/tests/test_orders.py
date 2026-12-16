@@ -627,6 +627,76 @@ class EasternLabelTests(unittest.TestCase):
         self.assertEqual(collect_broker_orders(h.conn).executions[0].occurred_at, utc(2027, 3, 15, 14, 0))
 
 
+# A fill price IBKR may not give: each is refused, never read as a number or as unset (orders._fill_price).
+UNUSABLE_PRICES = (None, float("inf"), float("-inf"), float("nan"))
+
+
+class AnotherAccountsRowsTests(unittest.TestCase):
+    """One login serves several accounts (ADR 0026 point 8): the start and reconnect read checks whose a row is
+    before it reads the row's numbers, so only this account's unusable number stops it (AGENTS.md: fail closed)."""
+
+    READS = (collect_broker_orders, collect_settled_broker_orders)
+
+    def harness(self, executions=(), open_orders=()):
+        h = Harness()
+        h.conn.connect()
+        h.fake.executions = [(contract(), row) for row in executions]
+        h.fake.open_orders = [(order_id, contract(), row, STATE) for order_id, row in open_orders]
+        return h
+
+    def test_another_accounts_execution_with_an_unusable_price_is_ignored(self):
+        for read in self.READS:
+            for field in ("price", "avg_price"):
+                for value in UNUSABLE_PRICES:
+                    with self.subTest(read=read.__name__, field=field, value=value):
+                        h = self.harness(executions=[
+                            execution(exec_id="x.01", account=OTHER_ACCOUNT, **{field: value}),
+                            execution(exec_id="x.02")])
+                        self.assertEqual([e.exec_id for e in read(h.conn).executions], ["x.02"])
+
+    def test_this_accounts_execution_with_an_unusable_price_still_stops(self):
+        for read in self.READS:
+            for field in ("price", "avg_price"):
+                for value in UNUSABLE_PRICES:
+                    with self.subTest(read=read.__name__, field=field, value=value):
+                        h = self.harness(executions=[execution(**{field: value})])
+                        with self.assertRaises(ValueError):
+                            read(h.conn)
+
+    def test_an_execution_naming_no_account_with_an_unusable_price_still_stops(self):
+        for account in ("", None):
+            for value in UNUSABLE_PRICES:
+                with self.subTest(account=account, value=value):
+                    h = self.harness(executions=[execution(account=account, price=value)])
+                    with self.assertRaises(ValueError):
+                        collect_broker_orders(h.conn)
+
+    def test_an_execution_without_the_account_field_still_stops(self):
+        row = execution()
+        del row.acctNumber
+        h = self.harness(executions=[row])
+        with self.assertRaises(AttributeError):
+            collect_broker_orders(h.conn)
+
+    def test_another_accounts_open_order_with_an_unusable_number_is_ignored(self):
+        for read in self.READS:
+            for field, value in (("lmt_price", float("nan")), ("aux_price", float("-inf")),
+                                 ("total_quantity", None)):
+                with self.subTest(read=read.__name__, field=field):
+                    h = self.harness(open_orders=[
+                        (8, order(account=OTHER_ACCOUNT, perm_id=9002, **{field: value})), (7, order())])
+                    self.assertEqual([o.broker_order_id for o in read(h.conn).open_orders], [7])
+
+    def test_an_open_order_of_this_account_or_of_none_with_an_unusable_number_still_stops(self):
+        for account in (ACCOUNT, "", None):
+            for field, value in (("lmt_price", float("nan")), ("aux_price", float("-inf")),
+                                 ("total_quantity", None)):
+                with self.subTest(account=account, field=field):
+                    h = self.harness(open_orders=[(7, order(account=account, **{field: value}))])
+                    with self.assertRaises(ValueError):
+                        collect_broker_orders(h.conn)
+
+
 class RequestIdTests(unittest.TestCase):
     def test_an_error_on_a_request_is_never_read_as_an_orders_rejection(self):
         # IBKR answers a request's error under its request ID and an order's
