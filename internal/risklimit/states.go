@@ -118,10 +118,11 @@ func (g *Gate) SetKillSwitch(id string, p event.KillSwitchPayload) error {
 // period: since the last reading, or, with none yet, since the run's first
 // broker snapshot, which starts the clock. Without a reading and short of
 // that, the level stands, and a sale the urgent alarm fired, withheld from a
-// snapshot that could not size it, is decided again from one that can. A
-// snapshot read before the latest margin reading leaves the level as that
-// later reading set it (ObserveMarginReading). An alarm is returned only
-// when its level changes.
+// snapshot that could not size it, is decided again from one that can; one
+// withheld as stale, only from one read at or after the reading that raised
+// the alarm (ADR 0019, amended 2026-12-15). A snapshot read before the
+// latest margin reading leaves the level as that later reading set it
+// (ObserveMarginReading). An alarm is returned only when its level changes.
 // A sale withheld from a snapshot that could not size it lapses when what
 // fired it is no longer in force: the account no longer refuses Boost's
 // exit, or the alarm is no longer urgent.
@@ -154,7 +155,7 @@ func (g *Gate) ObserveBroker(id string, s event.BrokerSnapshotPayload) (Observat
 	if !changed {
 		return Observation{Urgent: urgent, RetryExit: exit, Lapsed: lapsed}, nil
 	}
-	alarmID, l := g.setLevel(alarm, id, "broker snapshot")
+	alarmID, l := g.setLevel(alarm, id, "broker snapshot", snapshotReadAt(s))
 	if l != nil {
 		lapsed = append(lapsed, *l)
 	}
@@ -184,7 +185,7 @@ func (g *Gate) ObserveMarginReading(id string, p event.MarginReadingPayload) (Ob
 	if alarm.Level == g.alarmLevel {
 		return Observation{}, nil
 	}
-	alarmID, l := g.setLevel(alarm, id, "margin reading")
+	alarmID, l := g.setLevel(alarm, id, "margin reading", p.AsOf)
 	obs := Observation{Alarm: &alarm, AlarmID: alarmID, Urgent: alarm.Level == event.MarginAlarmUrgent}
 	if l != nil {
 		obs.Lapsed = []event.SaleWithheldPayload{*l}
@@ -248,10 +249,11 @@ func (g *Gate) recordReading(asOf, readAt time.Time) {
 }
 
 // setLevel moves the margin-cushion alarm to alarm's level, which differs
-// from the one in force, as the record named kind and id gave it. It returns
-// the alarm's ID, the tag of an urgent alarm's sale, and the lapse to
-// journal when the alarm that fired a withheld sale is no longer urgent.
-func (g *Gate) setLevel(alarm event.MarginAlarmPayload, id, kind string) (alarmID string, lapsed *event.SaleWithheldPayload) {
+// from the one in force, as the record named kind and id, read at readAt,
+// gave it. It returns the alarm's ID, the tag of an urgent alarm's sale, and
+// the lapse to journal when the alarm that fired a withheld sale is no longer
+// urgent.
+func (g *Gate) setLevel(alarm event.MarginAlarmPayload, id, kind string, readAt time.Time) (alarmID string, lapsed *event.SaleWithheldPayload) {
 	if g.urgentRetry {
 		// The level changed, so the alarm that fired the withheld sale is no
 		// longer urgent: a new urgent alarm is a new sale.
@@ -265,7 +267,7 @@ func (g *Gate) setLevel(alarm event.MarginAlarmPayload, id, kind string) (alarmI
 	alarmID = "margin-alarm:" + g.accountID + ":" + id
 	g.alarmLevel = alarm.Level
 	if alarm.Level == event.MarginAlarmUrgent {
-		g.alarmID = alarmID
+		g.alarmID, g.alarmReadAt = alarmID, readAt
 		g.saleTags[alarmID] = true
 	}
 	return alarmID, lapsed
@@ -390,15 +392,28 @@ func (g *Gate) cushion(id string, asOf time.Time, excess, nl float64) event.Marg
 // sale withheld from a snapshot that could not size it, the producing
 // condition is still in force, so a readable, positive snapshot decides the
 // sale again (ADR 0019, amendment of 2026-10-17, reading 1), whether or not
-// s carries a reading; Boost's exit's withheld sale is decided again
-// (retryExit) unless the urgent one is.
+// s carries a reading, except that one withheld as stale waits for a snapshot
+// read at or after the alarm's reading (awaitsAlarm); Boost's exit's withheld
+// sale is decided again (retryExit) unless the urgent one is.
 func (g *Gate) fires(s event.BrokerSnapshotPayload, level string, changed, retryExit bool) (urgent, exit bool) {
 	if changed {
 		urgent = level == event.MarginAlarmUrgent
 	} else {
-		urgent = g.alarmLevel == event.MarginAlarmUrgent && g.urgentRetry && g.urgentInstrument != "" && sizable(s, g.urgentInstrument)
+		urgent = g.alarmLevel == event.MarginAlarmUrgent && g.urgentRetry && g.urgentInstrument != "" && sizable(s, g.urgentInstrument) && !g.awaitsAlarm(s)
 	}
 	return urgent, retryExit && !urgent
+}
+
+// awaitsAlarm reports whether the urgent alarm's sale, withheld as stale,
+// still waits because snapshot s was not read at or after the reading that
+// raised the alarm (ADR 0019, amended 2026-12-15). It can only delay that
+// sale, and with no time for the alarm the sale waits (fail closed,
+// AGENTS.md).
+func (g *Gate) awaitsAlarm(s event.BrokerSnapshotPayload) bool {
+	if g.urgentWithheld == nil || g.urgentWithheld.Reason != event.SaleWithheldStaleBrokerSnapshot {
+		return false
+	}
+	return g.alarmReadAt.IsZero() || snapshotReadAt(s).Before(g.alarmReadAt)
 }
 
 // refusesExit reports whether the account still refuses Boost's exit on
@@ -545,9 +560,11 @@ func (g *Gate) openStale() bool {
 // is never duplicated. A sale withheld with nothing to sell, from a stale
 // snapshot, or from a net liquidation or mark that is not strictly positive
 // is not an attempt: it changes no state, and the next readable, positive
-// broker snapshot decides it again (ObserveBroker's Urgent or RetryExit)
-// while what fired it is in force: the alarm still urgent, or the exit
-// still refused and still planned (LapseExitSale); otherwise it lapses. The
+// broker snapshot decides it again (ObserveBroker's Urgent or RetryExit; for
+// the alarm's sale withheld as stale, the next read at or after the alarm's
+// reading, ADR 0019, amended 2026-12-15) while what fired it is in force:
+// the alarm still urgent, or the exit still refused and still planned
+// (LapseExitSale); otherwise it lapses. The
 // tag is picked afresh each time, and an older snapshot is never used in
 // place of the latest (event.SaleWithheldPayload.Attempted). The planned
 // sale must then pass Check.
