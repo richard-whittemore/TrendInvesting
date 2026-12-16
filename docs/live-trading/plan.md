@@ -633,9 +633,9 @@ so Pro's margin rate does not help them.
 
 Each phase is a ticket with its own work log, worked test-first and merged
 only after the findings of the review are addressed. Every PR head gets an
-independent Fable review, and the merge gate requires CI green on both
-architectures and no unresolved review threads (owner decision 2026-12-11,
-replacing Greptile and CodeRabbit; `docs/development.md`, "Review cost").
+independent Fable review (owner decision 2026-12-11, replacing Greptile). A
+merge needs CI green on both architectures and no unresolved review threads
+(`docs/development.md`, "Review cost").
 
 ## 10. Owner decisions
 
