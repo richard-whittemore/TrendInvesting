@@ -581,11 +581,16 @@ For the reading after the close:
   that the record is of an episode that is over. An adapter restarted before
   the record is replaced or removed takes it for an open episode and keeps its
   start. So if that start has already paged, the 60-minute page does not come
-  again for any read left incomplete after the restart, whether at a start, at
-  a reconnect or after the close, and a good reconcile does not end this. It
-  lasts until a post-close reading finishes and the record is removed, or the
-  adapter stops for a person. A newly waiting delivery still pages. The
-  owner has not been asked about this limit by name.
+  again for any read left incomplete while that record is resumed, whether at
+  a start, at a reconnect or after the close. How long this lasts depends on
+  the record. One that a post-close reading began, in an adapter that takes
+  such readings, stays through a good reconcile: it lasts until a post-close
+  reading finishes and the record is removed. Any other record that can be
+  read, and every record in an adapter that takes no post-close readings, is
+  removed at the restarted adapter's first good reconcile, or, while a
+  reconciliation is owed, when that reconciliation is recorded for the engine.
+  A stop of the adapter for a person ends either kind. A newly waiting
+  delivery still pages. The owner has not been asked about this limit by name.
 - In an adapter that takes post-close readings, a record it cannot read is
   kept through a good reconcile, since it may be such an episode's. It stays
   until a post-close reading finishes or an incomplete read replaces it, or
@@ -616,8 +621,10 @@ For the reading for the reconciliation owed after a start or reconnect:
 - **Known limit: the first cut-off after a restart can name the deliveries,
   and page, at once.** In an episode that a post-close reading began, the
   record goes on showing such a cut-off or unread read after the
-  reconciliation is recorded; and a record that cannot be read counts as
-  showing one. In those cases the first cut-off after a restart is taken as
+  reconciliation is recorded; a record that cannot be read counts as
+  showing one; and a record of a finished episode that could not be removed
+  still shows one, if that episode had one, since a restarted adapter takes it
+  for an open episode. In those cases the first cut-off after a restart is taken as
   the second in a row. This departs from the ratified point above, only by
   adding a page. It follows from the ratified rule that a second cut-off in a
   row names the deliveries. It is kept as a known limit, outside the ratified
@@ -625,10 +632,11 @@ For the reading for the reconciliation owed after a start or reconnect:
 
 **What changes, and what does not.** This paragraph is a summary: it is
 outside "How it is built", and not ratified text. The clarification adds the
-60-minute page for both readings, but for the known limit after a restart
-with a record that could not be removed. It makes the waiting-delivery page
-for a reconciliation owed that is cut off wait for a second cut-off, but for
-the known limit on the first cut-off after a restart. Both limits are in "How
-it is built", above. It changes no order, sale or reconciliation
-rule: nothing reaches the engine from a reading that is not complete, and an
+60-minute page for both readings, but for two known limits: the page can be
+late after a clock step back, and it may not come again after a restart with
+a record that could not be removed. It makes the waiting-delivery page for a
+reconciliation owed that is cut off wait for a second cut-off, but for the
+known limit on the first cut-off after a restart. All three limits are in
+"How it is built", above. It changes no order, sale or reconciliation rule:
+nothing reaches the engine from a reading that is not complete, and an
 unavailable balance is not zero (ADR 0019).
