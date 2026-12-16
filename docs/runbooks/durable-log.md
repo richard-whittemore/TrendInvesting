@@ -171,7 +171,11 @@ The engine reads its settings from
    ascending order, each once and none with quantity 0. `quantity` is in
    **whole shares for every account, the Traditional IRA included**: 50 shares
    is `50`, never the ten-thousandths of a share that IRA's log records
-   (`500000`). The engine itself
+   (`500000`). A book can't state a fraction of a share. This program's orders
+   are whole shares today, but a fraction could still reach the account from
+   outside, such as a corporate action. If IBKR shows one, don't round it:
+   stop and raise it, because no book you can state would match the first
+   reading. The engine itself
    refuses `null` only for the pending difference (and for a paper or live
    account whose only start was cut short); in the other cases it starts and
    then halts on its first reading, so prefer `operator approve`, which also
