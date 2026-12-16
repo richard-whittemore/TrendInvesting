@@ -14,20 +14,33 @@ boot_grace_seconds() {
   echo "$grace"
 }
 
+# whole_uptime file: the uptime in whole seconds, or a failure naming what the
+# file held.
+whole_uptime() {
+  local up=""
+  read -r up _ <"$1" || test -n "$up" || fail "the host's uptime could not be read from $1"
+  case ${up%%.*} in
+    "" | *[!0-9]*) fail "the host's uptime in $1 is not a number: '$up'" ;;
+  esac
+  echo "${up%%.*}"
+}
+
 # wait_past_boot_grace [uptime-file [grace [sleep-command]]]: returns once the
 # uptime is more than the grace, saying so while it waits. It waits at most
-# the grace plus ten steps of one second, then fails.
+# the grace plus one second, then fails.
 wait_past_boot_grace() {
-  local file=${1:-/proc/uptime} grace nap=${3:-sleep} up _ step=0
-  grace=${2:-$(boot_grace_seconds)}
-  read -r up _ <"$file"
-  while test "${up%.*}" -le "$grace"; do
-    if test "$step" = 0; then
-      echo "waiting for the host's uptime (now ${up%.*}s) to pass the network watchdog's ${grace}s boot grace"
-    fi
+  local file=${1:-/proc/uptime} grace=${2:-} nap=${3:-sleep} up step=0
+  # fail() in a command substitution ends only that subshell, so its message
+  # is passed on and the failure repeated here.
+  if test -z "$grace"; then grace=$(boot_grace_seconds) || { echo "$grace"; exit 1; }; fi
+  up=$(whole_uptime "$file") || { echo "$up"; exit 1; }
+  if test "$up" -le "$grace"; then
+    echo "waiting for the host's uptime (now ${up}s) to pass the network watchdog's ${grace}s boot grace"
+  fi
+  while test "$up" -le "$grace"; do
     step=$((step + 1))
-    test "$step" -le "$((grace + 10))" || fail "the host's uptime did not pass ${grace}s: $up"
+    test "$step" -le "$((grace + 1))" || fail "the host's uptime did not pass ${grace}s: $up"
     "$nap" 1
-    read -r up _ <"$file"
+    up=$(whole_uptime "$file") || { echo "$up"; exit 1; }
   done
 }

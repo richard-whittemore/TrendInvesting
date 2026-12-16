@@ -48,11 +48,30 @@ if test ! -s "$naps"; then wrong "an uptime at the grace did not wait"; fi
 
 # Bounded: an uptime that never moves fails instead of waiting for ever.
 echo "1.00 0.00" >"$uptime_file"
-frozen() { echo x >>"$naps"; }
+frozen() {
+  echo x >>"$naps"
+  # The stand-in's own limit, so a wait with no bound fails here, not hangs.
+  if test "$(wc -l <"$naps")" -gt "$((grace + 60))"; then echo "no bound"; exit 1; fi
+}
 : >"$naps"
 if said=$(wait_past_boot_grace "$uptime_file" "$grace" frozen); then wrong "a frozen uptime was accepted"; fi
 case $said in *"REHEARSAL FAIL"*) ;; *) wrong "a frozen uptime: no failure message: $said" ;; esac
-test "$(wc -l <"$naps" | tr -d " ")" -le "$((grace + 10))" || wrong "a frozen uptime waited $(wc -l <"$naps") times"
+test "$(wc -l <"$naps" | tr -d " ")" -le "$((grace + 1))" || wrong "a frozen uptime waited $(wc -l <"$naps") times"
+
+# An uptime that cannot be read as a number fails with a message: it is never
+# taken as past the grace, and never ends the script without a word.
+refused() {
+  if said=$(wait_past_boot_grace "$2" "$grace" frozen 2>/dev/null); then wrong "$1: accepted"; fi
+  case $said in *"REHEARSAL FAIL"*) ;; *) wrong "$1: no failure message: $said" ;; esac
+}
+: >"$naps"
+for odd in "abc def" ".5 1" "-5.00 1" ""; do
+  echo "$odd" >"$uptime_file"
+  refused "an uptime of '$odd'" "$uptime_file"
+done
+: >"$uptime_file"
+refused "an empty uptime file" "$uptime_file"
+refused "a missing uptime file" "$work/none"
 
 test "$failures" = 0 || { echo "$failures failure(s)" >&2; exit 1; }
 echo "boot grace tests passed"
