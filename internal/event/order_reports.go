@@ -13,9 +13,12 @@ var ErrNotReleased = errors.New("which this run never released")
 
 // OrderReports is the rule by which a run that reads fills (the momentum
 // run) reads the venue's reports on the orders it released. The engine
-// applies it, and the reporter reads the log by it, so a report the engine
-// refused is never taken as read (ADR 0022; ADR 0019, "Alerting"). Restart
-// recovery reads recorded facts by this same rule (ADR 0027).
+// applies it, and the reporter reads the log by it, so a report this rule
+// refuses is never taken as read (ADR 0022; ADR 0019, "Alerting"). Restart
+// recovery reads recorded facts by this same rule (ADR 0027). A report that
+// only the engine's risk gate refuses passes this rule: those readers take
+// it as read, though the engine counted it in no book. The log marks it
+// with strategy.input.refused (InputRefusedPayload).
 //
 // A report is read when it names a released order that is not yet terminal
 // and describes it: a lifecycle report its account, instrument, side,

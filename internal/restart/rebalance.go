@@ -116,13 +116,15 @@ func cannotReadBack(logName string, err error) error {
 //     strategy.run.approval-accepted decision states: the run records one
 //     only for the approval it accepted, so an approval input it refused,
 //     wherever it stands, counts for nothing (the log commits a refused
-//     input with no mark of the refusal);
+//     approval with no mark of the refusal);
 //   - the orders are the run's own risk.order.released decisions and its
 //     dry-run synthetic reports, and the venue's lifecycle reports and
 //     fills, the retirements and the owner's clearances it was sent, read by
 //     the rule the momentum run applies and the reporter reads the log by
-//     (event.OrderReports), so a report or clearance the run refused is not
-//     taken as read here either;
+//     (event.OrderReports), so a report or clearance that rule refuses is not
+//     taken as read here either. One that only the run's risk gate refused
+//     is: its strategy.input.refused record is not read here, so an order
+//     the run still held as working can be read as ended;
 //   - a carried rebalance, whose orders the run never released, stays in
 //     progress until a clearance names it and exactly its orders, as the run
 //     reads one (momentumRun.applyCleared).

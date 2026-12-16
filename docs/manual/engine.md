@@ -315,11 +315,17 @@ which still stops, and the engine refuses exactly what it refused before.
 - **A refused report changes nothing the engine counts.** The strategy's own
   record of its orders and the risk gate's each check a report, and neither
   changes until both have accepted it. So an order stays working after a
-  cancellation or a retirement the engine refused. One error is recorded
-  although the report was counted: if the last sale of a Momentum rebalance
-  ends and the engine then fails to plan the buys. That is a defect in the
-  engine, not a refusal of the report; its reason speaks of planning, not of
-  the report.
+  cancellation or a retirement the engine refused. Two errors are recorded
+  although the report was counted: the last sale of a Momentum rebalance
+  ends and the engine then fails to plan the buys; or the engine ends a
+  retired Boost order and then fails to count the retirement. Each is a
+  defect in the engine, not a refusal of the report.
+- **The reporter and a fresh run's approval don't read this record yet.**
+  They judge each report by the order record's rule alone. If only the risk
+  gate refused a cancellation (it names a venue order ID another order
+  already carries), they read the order as ended while the engine still held
+  it as working. Before you approve a fresh run of Momentum, look in the log
+  for `strategy.input.refused`, and check any order it concerns at IBKR.
 - **The reason may name account numbers**, when the report was for another
   account. The log is private and keeps them; `acknowledge-late-fill` masks
   them in what it prints.
