@@ -51,8 +51,8 @@ reporter checks every 5 minutes, around the clock, seven days a week).
 
 ## An urgent alarm
 
-1. **Read whether the sale waits.** If the page says *the automatic sale
-   waits for a fresh account reading; sell by hand if it matters now*, nothing
+1. **Read whether the sale waits.** If the page says *the automatic sale was
+   withheld to wait for a fresh account reading*, nothing
    had been sold when the alarm was raised: it came from a reading during the
    day, and the latest full IBKR snapshot was too old to size the sale. **First
    look for "sale back to 98% sent"**, with the page or just after it: the
@@ -88,7 +88,7 @@ reporter checks every 5 minutes, around the clock, seven days a week).
      decides it again from the next good snapshot while the alarm is urgent
      (a stale one, from the next read at or after the alarm's reading).
      The first stale one of an outage alerts (once per stale episode), and the
-     urgent alarm's own page says its sale waits; a
+     urgent alarm's own page says its sale was withheld to wait; a
      non-positive one pages "sale withheld, sell by hand" once per sale,
      with the hand-sale steps, since nothing sells until a positive
      snapshot comes.

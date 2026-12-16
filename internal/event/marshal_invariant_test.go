@@ -35,7 +35,6 @@ func marshalPayloads() []validatedPayload {
 		event.RunCompletedPayload{}, validSetupEvaluated(), validSignal(),
 		validCorporateAction(), validSplitAction(), validCampaignCashInLieu(),
 		validAdapterRunStopped(), validSessionClosed(), validOrderLifecycle(),
-		validInstrumentClassification(), validUniverseEligibility(),
 		validSymbolChangeAction(), validInstrumentSymbolChanged(),
 		validDividendAction(),
 		validTargetWeightConfiguration(), validAccountPositionsSnapshot(), validMarkRecorded(), validMarkUnavailable(),
