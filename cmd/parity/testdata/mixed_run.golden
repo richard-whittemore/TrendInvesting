@@ -1,0 +1,51 @@
+- FU: 1 logged months from 1 tagged orders of 1
+- BX: 300 sessions from 1 tagged orders of 1
+- G: 1 logged months from 1 tagged orders of 1 (planned 2)
+
+| Run | Check | Threshold | Compared | Failures | Max difference | Result |
+| --- | --- | --- | --- | --- | --- | --- |
+| FU | months | every planned month exported, no other | 2 | 1 | 0 | FAIL |
+| FU | export | well-formed | 1 | 0 | 0 | PASS |
+| FU | risk-off | flag, close and close count exact; mean rel <= 1e-09 | 1 | 1 | 0.0157 | FAIL |
+| FU | ranked-order | exact | 0 | 0 | 0 | FAIL |
+| FU | cap-marks | exact | 0 | 0 | 0 | FAIL |
+| FU | weights | abs <= 1e-12 | 1 | 1 | 0.98 | FAIL |
+| FU | scores | rel <= 1e-09 | 0 | 0 | 0 | FAIL |
+| FU | volatility | rel <= 1e-09 | 0 | 0 | 0 | FAIL |
+| FU | history | exact | 1 | 0 | 0 | PASS |
+| FU | differences | none off ADR 0026 point 8's list | 1 | 0 | 0 | PASS |
+| BX | export | well-formed | 1 | 0 | 0 | PASS |
+| BX | boost-rsi | rel <= 1e-09, readiness exact | 300 | 0 | 0 | PASS |
+| BX | boost-sma | rel <= 1e-09, readiness exact | 600 | 0 | 0 | PASS |
+| BX | boost-state | latched state and target exact | 90 | 0 | 0 | PASS |
+| BX | differences | none off ADR 0026 point 8's list | 0 | 0 | 0 | PASS |
+| G | glide-months | every planned month exported once | 2 | 1 | 0 | FAIL |
+| G | glide-export | well-formed | 1 | 0 | 0 | PASS |
+| G | glide-age | months / 12, abs <= 1e-12 | 1 | 0 | 0 | PASS |
+| G | glide-share | abs <= 1e-12 | 1 | 0 | 0 | PASS |
+| G | glide-weights | instruments exact; abs <= 1e-12 | 2 | 0 | 0 | PASS |
+| G | glide-sleeves | abs <= 1e-12 | 0 | 0 | 0 | FAIL |
+
+**Overall: FAIL**
+
+First failure per failing check:
+
+- FU months: planned month 2009-07 exported 0 times
+- FU risk-off: 2009-06: Go risk_off=false close 101.5 mean 100.83333333333333 from 3 closes, QuantConnect risk_off=false close 101.5 mean 99.25 from 3
+- FU ranked-order: nothing was compared
+- FU cap-marks: nothing was compared
+- FU weights: 2009-06 IEF: Go 0.98 (set true), QuantConnect 0 (set false)
+- FU scores: nothing was compared
+- FU volatility: nothing was compared
+- G glide-months: planned month 2002-09 exported 0 times
+- G glide-sleeves: nothing was compared
+
+Comparisons per month:
+
+| Run | Month | risk-off | ranked-order | cap-marks | weights | scores | volatility | history |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| FU | 2009-06 | 1 | 0 | 0 | 1 | 0 | 0 | 1 |
+
+| Run | Where | Live departure | On ADR 0026 point 8's list | Size |
+| --- | --- | --- | --- | --- |
+| FU | 2009-06 SPY | trend-history | yes | 3 closes; the backtest decided risk_off=false, live withholds |

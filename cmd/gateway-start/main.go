@@ -54,6 +54,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -144,12 +145,7 @@ func configFromEnv(getenv func(string) string) (c config, warn []string) {
 		}
 		return n
 	}
-	pick := func(name, def string) string {
-		if v := getenv(name); v != "" {
-			return v
-		}
-		return def
-	}
+	pick := func(name, def string) string { return cmp.Or(getenv(name), def) }
 	displayArgs := []string{"-a"}
 	configError := ""
 	if getenv("TI_GATEWAY_INSTANCE") != "" {
@@ -172,7 +168,8 @@ func configFromEnv(getenv func(string) string) (c config, warn []string) {
 		Now:           time.Now,
 	}
 	// A window shorter than IBKR's 24 hours would forget refusals it still counts.
-	c.Window = time.Duration(intIn("TI_GATEWAY_LOGIN_WINDOW", 86400, 7*86400, 86400)) * time.Second
+	windowSeconds := int(defaultWindow / time.Second)
+	c.Window = time.Duration(intIn("TI_GATEWAY_LOGIN_WINDOW", windowSeconds, 7*windowSeconds, windowSeconds)) * time.Second
 	pattern, err := regexp.Compile(pick("TI_GATEWAY_LOGIN_FAILURE_PATTERN", defaultPattern))
 	if err != nil {
 		warn = append(warn, "TI_GATEWAY_LOGIN_FAILURE_PATTERN is not a valid expression; using the default")
