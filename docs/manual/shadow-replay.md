@@ -106,14 +106,17 @@ can install it:
   that gave no verdict, is a `FAIL`.
   **A FAIL blocks the engine and nothing else.** The release is still
   published, and `sudo ti-release <tag>` installs the other programs from it
-  without reading the result. `sudo ti-release --engine <tag>` installs
+  whatever the result says: it keeps the two files with the build on the
+  server, in `/opt/trend-investing/releases/<tag>/`, and does not judge them. `sudo ti-release --engine <tag>` installs
   nothing unless the result is there, matches its checksum, is attested for
   the tag's commit and ends in `PASS`. A release made before results were
   published has none, so its engine is refused too.
   A step that hangs is stopped after 10 minutes (the replay takes under a
   second), and that, or a result that cannot be written, does fail the whole
-  release: nothing is published. Nothing pages or opens an issue for a FAIL:
-  you see it in the file, in the run's summary, and when `--engine` refuses.
+  release: nothing is published. A FAIL opens an issue in this
+  repository titled "Shadow replay FAIL: the release's engine is held back",
+  or adds a comment to the one already open; it does not page. You also see
+  it in the file, in the run's summary, and when `--engine` refuses.
   A retry replays the same tag's tree, so a FAIL stays a FAIL for that tag.
   The fix, or the declaration, is merged as a new change: a merge that
   changes the committed logs, their declarations or either of the two scripts
@@ -124,10 +127,15 @@ can install it:
   failed result is a fresh shadow replay on the Mac mini, above, recorded in
   the install note. `ti-release` cannot read that note and has no way to
   install the engine on it, so in practice the engine waits for a release
-  that says `PASS`. `sudo ti-release --engine --rollback` does not read the
-  result: it puts back the engine of the previous release on the server,
-  whatever its replay said, so check that release's `shadow-replay.txt`
-  before you use it.
+  that says `PASS`. `sudo ti-release --engine --rollback` makes the same
+  check on the result kept with the previous build, and changes nothing
+  unless it is there, matches its checksum, is attested for that release's
+  commit and ends in `PASS`. The hand-installed build (`initial`) is the one
+  exception: it was never a release, so it has no result. A release made
+  before results were published has none either, and one installed by a
+  `ti-release` from before this check has none kept, so a rollback to either
+  engine is refused; the runbook says how to put such an engine back by hand
+  (`docs/runbooks/lightsail-deployment.md`, "Rolling back").
 - **Every night on main** (`shadow-replay-nightly.yml`, 06:30 UTC, or
   started by hand), main's own Linux program is built the same way and
   replayed the same way. A merge that changes a release program is tagged

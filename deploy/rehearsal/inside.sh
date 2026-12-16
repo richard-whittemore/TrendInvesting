@@ -1059,8 +1059,14 @@ grep -q '^current: v9.9.9' /root/release.out || fail "status lacks programs buil
 grep -q '^engine: v9.9.9' /root/release.out || fail "status lacks engine build"
 /root/deploy/release.sh --rollback >/root/release.out 2>&1 || fail "plain rollback failed"
 cmp "$rel/v9.9.9/ti-engine" /opt/trend-investing/bin/ti-engine || fail "plain rollback changed engine"
-/root/deploy/release.sh --engine --rollback >/root/release.out 2>&1 || fail "explicit engine rollback failed"
-cmp "$rel/v9.9.9/ti-engine" /opt/trend-investing/bin/ti-engine || fail "explicit rollback engine mismatch"
+# A rollback to a released engine verifies its shadow-replay result, which needs
+# gh: refused here, where there is none (deploy/rehearsal/test-release.sh
+# covers the rollbacks it allows). The other programs go back without it.
+if /root/deploy/release.sh --engine --rollback >/root/release.out 2>&1; then fail "an engine rollback ran without gh"; fi
+grep -q 'gh is not installed' /root/release.out || fail "the engine rollback refusal does not name gh: $(cat /root/release.out)"
+test "$(cat /opt/trend-investing/releases/previous)" = v9.9.9 || fail "the refused engine rollback changed the recorded builds"
+/root/deploy/release.sh --rollback >/root/release.out 2>&1 || fail "a second plain rollback failed"
+cmp "$rel/v9.9.9/ti-engine" /opt/trend-investing/bin/ti-engine || fail "a second plain rollback changed engine"
 /root/deploy/release.sh --rollback --engine >/root/release.out 2>&1 || fail "explicit rollback to initial failed"
 cmp /root/dist/ti-engine /opt/trend-investing/bin/ti-engine || fail "explicit rollback did not restore engine"
 unset TI_RELEASE_NOW

@@ -34,6 +34,9 @@ jobs:
     # none (checkout, Go, a build with no cache, the attestation and the
     # upload). Time spent waiting for a runner does not count.
     timeout-minutes: 30
+    outputs:
+      # The recorded verdict, PASS or FAIL, for the alert job.
+      replay: ${{ steps.replay.outputs.verdict }}
     permissions:
       # Create the release and attach the programs.
       contents: write
@@ -108,6 +111,13 @@ jobs:
           # fails it, and nothing is published.
           scripts/shadow-replay/write-release-result.sh "$RUNNER_TEMP/release/$engine" "$RUNNER_TEMP/release"
 
+      - name: Hand the replay's verdict to the alert job
+        id: replay
+        run: |
+          set -euo pipefail
+          verdict=$(tail -n 1 "$RUNNER_TEMP/release/shadow-replay.txt")
+          printf 'verdict=%s\n' "$verdict" >>"$GITHUB_OUTPUT"
+
       - name: List what is attested
         # Every program checksums.txt lists, and the shadow-replay result.
         # checksums.txt itself lists programs only: ti-release refuses any
@@ -141,10 +151,12 @@ jobs:
 
   # Any end but success, a timeout or a cancelled run included, opens or
   # updates one issue in this repository (docs/manual/server.md, "When a
-  # release fails").
+  # release fails"). A published release whose replay is not a PASS opens or
+  # updates another, since its engine cannot be installed (the same chapter,
+  # "A shadow-replay FAIL holds back the engine").
   alert:
     needs: release
-    if: always() && needs.release.result != 'success'
+    if: always() && (needs.release.result != 'success' || needs.release.outputs.replay != 'PASS')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -158,11 +170,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Open or update the failed-release issue
+      - name: Open or update the failed-release or replay-FAIL issue
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           RESULT: ${{ needs.release.result }}
+          REPLAY: ${{ needs.release.outputs.replay }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
         run: scripts/release-tag/alert-failed-release.sh

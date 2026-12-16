@@ -506,14 +506,37 @@ not_current "no release recorded without gh" v1.0.0
 # (docs/manual/shadow-replay.md, "In the release and nightly on main"): --engine
 # installs only when the release's result is there, matches its checksum, is
 # attested for this tag's commit and ends in the line PASS. Without --engine it
-# is never read, so whatever is wrong with it, the other programs install.
+# is kept, never judged, so whatever is wrong with it, the other programs
+# install; --engine --rollback makes the same check on the previous build.
 fresh_server
 make_release v0.8.0
 expect "a PASS result installs the engine" 0 "$(run --engine v0.8.0)"
 all_are "a PASS result" v0.8.0
 grep -qx 'verify shadow-replay.txt' "$work/gh.log.verified" || fail "the result's attestation was not checked"
+# result_kept TAG: the server's kept build holds TAG's result files as released.
+result_kept() {
+  local f
+  for f in shadow-replay.txt shadow-replay.sha256; do
+    cmp -s "$work/rel/$1/$f" "$TI_PREFIX/releases/$1/$f" || fail "$1: $f was not kept as released"
+  done
+}
+# refused_rollback WHAT REASON: --engine --rollback refuses for REASON with no
+# program, recorded build, window or service changed.
+refused_rollback() {
+  local before after
+  before=$(for p in $programs BUILD; do sha "$TI_PREFIX/bin/$p"; done; state current; state previous)
+  : >"$work/ctl.log"
+  expect "--engine --rollback to $1 is refused" nonzero "$(nonzero "$(run --engine --rollback)")"
+  grep -q "$2" "$work/out" || fail "the rollback refusal for $1 does not say '$2': $(cat "$work/out")"
+  grep -q 'nothing changed' "$work/out" || fail "the rollback refusal for $1 does not say nothing changed"
+  after=$(for p in $programs BUILD; do sha "$TI_PREFIX/bin/$p"; done; state current; state previous)
+  expect "the refused rollback to $1 changes nothing" "$before" "$after"
+  if grep -qE '^(restart|MAINT start)' "$work/ctl.log"; then fail "the refused rollback to $1 opened a window or restarted a service"; fi
+}
 # result_blocks_engine WHAT TAG REASON: --engine refuses TAG for REASON with
-# nothing changed, and the same tag installs without --engine.
+# nothing changed, the same tag installs without --engine and keeps its result
+# files, and once it is the previous build --engine --rollback refuses it for
+# REASON while a plain --rollback works.
 result_blocks_engine() {
   fresh_server
   expect "--engine with $1 is refused" nonzero "$(nonzero "$(run --engine "$2")")"
@@ -525,7 +548,18 @@ result_blocks_engine() {
   expect "without --engine, $1 does not block the other programs" 0 "$(run "$2")"
   expect "without --engine, $1: the dashboard" "echo ti-dashboard $2" "$(installed ti-dashboard)"
   expect "without --engine, $1: the engine" "echo ti-engine hand" "$(installed ti-engine)"
-  if grep -q 'shadow-replay' "$work/out"; then fail "without --engine, $1 is mentioned: $(cat "$work/out")"; fi
+  if test -f "$work/rel/$2/shadow-replay.txt" && test -f "$work/rel/$2/shadow-replay.sha256"; then
+    result_kept "$2"
+    if grep -q 'shadow-replay' "$work/out"; then fail "without --engine, $1 is mentioned: $(cat "$work/out")"; fi
+  else
+    grep -q 'no shadow-replay result' "$work/out" || fail "without --engine, $1 is not mentioned: $(cat "$work/out")"
+    if ls "$TI_PREFIX/releases/$2"/shadow-replay.* >/dev/null 2>&1; then fail "without --engine, half of $1 was kept"; fi
+  fi
+  expect "a release after $1" 0 "$(run v1.0.0)"
+  refused_rollback "$1" "$3"
+  expect "a plain rollback to $1" 0 "$(run --rollback)"
+  expect "a plain rollback to $1: the dashboard" "echo ti-dashboard $2" "$(installed ti-dashboard)"
+  expect "a plain rollback to $1: the engine" "echo ti-engine hand" "$(installed ti-engine)"
 }
 make_release v0.8.1
 set_result v0.8.1 'FAIL\n'
@@ -570,6 +604,32 @@ make_release v0.8.7
 set_result v0.8.7 'FAIL\n'
 cp "$work/rel/v0.8.0/shadow-replay.txt" "$work/rel/v0.8.0/shadow-replay.sha256" "$work/rel/v0.8.7/"
 result_blocks_engine "another commit's attested PASS" v0.8.7 'shadow-replay.txt failed its build attestation'
+# A rollback to a build whose kept result is a PASS that verifies installs its
+# engine. What the check needs missing or failing is a refusal, and so is a
+# result changed or removed on the server.
+fresh_server
+expect "a PASS release installs without --engine" 0 "$(run v0.8.0)"
+result_kept v0.8.0
+expect "a release after the PASS one" 0 "$(run v1.0.0)"
+TI_GH=$work/stub/no-such-gh refused_rollback 'a PASS build without gh' 'gh is not installed'
+FAKE_GH_FAIL=1 refused_rollback 'a PASS build whose attestation fails' 'shadow-replay.txt failed its build attestation'
+TI_RELEASE_API=file://$work/no-api refused_rollback 'a PASS build whose commit cannot be read' 'could not read the commit v0.8.0 names'
+kept=$TI_PREFIX/releases/v0.8.0
+cp "$kept/shadow-replay.txt" "$work/kept-result"
+echo PASS >>"$kept/shadow-replay.txt"
+refused_rollback 'a build whose kept result was edited' 'does not match its checksum'
+rm "$kept/shadow-replay.txt"
+refused_rollback 'a build whose kept result is gone' 'no shadow-replay result'
+cp "$work/kept-result" "$kept/shadow-replay.txt"
+: >"$work/gh.log.verified"
+expect "--engine --rollback to a verified PASS" 0 "$(run --engine --rollback)"
+all_are "--engine --rollback to a verified PASS" v0.8.0
+grep -qx 'verify shadow-replay.txt' "$work/gh.log.verified" || fail "the rollback did not check the result's attestation"
+# The hand-installed build was never a release, so it has no result to check.
+fresh_server
+expect "a first release over the hand-installed build" 0 "$(run --engine v0.8.0)"
+expect "--engine --rollback to the hand-installed build" 0 "$(TI_GH=$work/stub/no-such-gh TI_RELEASE_API=file://$work/no-api run --engine --rollback)"
+all_are "--engine --rollback to the hand-installed build" hand
 fresh_server
 
 # A tag moved to a commit that is not on main (the workflow at that commit is
