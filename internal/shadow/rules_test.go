@@ -232,3 +232,49 @@ func TestAnOlderLogThatCannotBeReplayedNeverDropsItsAccount(t *testing.T) {
 		}
 	}
 }
+
+// TestAnAccountIsCheckedUnderEachStrategyItsLogsName: rules are classified
+// per strategy, so an account's sessions under one strategy prove nothing
+// for its logs under another. An account with only older logs under a
+// strategy another account sets the newest rules of fails, whatever it
+// compared elsewhere; with a current session under each it passes.
+func TestAnAccountIsCheckedUnderEachStrategyItsLogsName(t *testing.T) {
+	log := func(name, strategy, account, rules, session string) LogReport {
+		return LogReport{Name: name, Strategy: strategy, Account: account, Mode: "paper", RecordedStrategy: strategy, RecordedRules: rules,
+			Run: Run{Records: 2, Inputs: 2, Sessions: []string{session}}}
+	}
+	boost := log("a-boost.log", "boost", "a", "1.34.0", "2026-12-10")
+	other := log("b-momentum.log", "momentum", "b", "1.34.0", "2026-12-10")
+	older := log("a-momentum.log", "momentum", "a", "1.31.0", "2026-11-20")
+	report := func(logs ...LogReport) (bool, string) {
+		t.Helper()
+		ClassifyRules(logs)
+		var out bytes.Buffer
+		pass, err := WriteReport(&out, "c", logs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pass, out.String()
+	}
+	pass, text := report(boost, other, older)
+	if pass || !strings.Contains(text, "account a (momentum): no session compared under the current rules") ||
+		!strings.Contains(text, "account a (boost): 1 session(s) compared") {
+		t.Errorf("an account with nothing compared under momentum passed on its boost session:\n%s", text)
+	}
+	pass, text = report(boost, other, older, log("a-now.log", "momentum", "a", "1.34.0", "2026-12-11"))
+	if !pass || !strings.Contains(text, "account a (momentum): 1 session(s) compared") || !strings.Contains(text, "PASS: every decision of 3 session(s) in 3 log(s)") {
+		t.Errorf("an account with a session under each strategy failed:\n%s", text)
+	}
+}
+
+// TestALogNamingNoStrategyProvesNothing: sessions are counted for a
+// strategy and account together, so a log naming no strategy counts none
+// and fails the replay (fail closed, AGENTS.md).
+func TestALogNamingNoStrategyProvesNothing(t *testing.T) {
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "c", []LogReport{{Name: "run.log", Account: "a", Mode: "paper",
+		Run: Run{Records: 2, Inputs: 2, Sessions: []string{"2026-12-10"}}}})
+	if err != nil || pass || !strings.Contains(out.String(), "no session was compared for account(s) a") {
+		t.Fatalf("a log naming no strategy passed: %v, %v\n%s", pass, err, out.String())
+	}
+}

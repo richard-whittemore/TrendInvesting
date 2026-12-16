@@ -242,7 +242,7 @@ it, and the first field that differs. The kinds are:
 | configuration | the candidate reads the run's configuration input differently, under the same configuration hash |
 | input not recorded | the candidate refused an input before deciding anything from it; nothing after it in that log can be compared |
 
-After the logs, one line per account: how many sessions were compared for
+After the logs, one line per account and strategy: how many sessions were compared for
 it under the current rules, the first and the last, for example `account
 joint (boost): 41 session(s) compared, the first 2026-10-20, the last
 2026-12-10`. Check that the last is the most recent close; the first shows
@@ -294,13 +294,39 @@ the copied logs records** as the rules production runs now:
   Declarations are not applied to them. Two things about them still fail
   it, because either can hide an account nothing was proved for: the account
   one names, replayable or not, has no session compared under the current
-  rules; or no account can be read from one.
+  rules; or no account can be read from one, which the log's own line then
+  says (`names no account that can be read`). An account is checked under
+  each strategy its logs name: its sessions under one strategy prove
+  nothing for another.
 
 Read the older section anyway: a difference there that its rules change
 does not explain is worth a question. Copy the running log too: if only
 older runs are copied, the newest of them is taken as current and must
 match. An abandoned start never sets the newest version. A header whose
 rules version is not dot-separated numbers fails its log.
+
+### Logs under a former account name
+
+One engine's folder can hold logs under more than one account name. A paper
+run must name a paper account (its ID begins `DU`) and a live run must not,
+so going from paper to live always changes the name; a dry run may name
+either, or a placeholder such as `joint`. After the next rules version,
+every log under the former name is older, no new one will ever be recorded,
+and the replay fails with `no session compared` for that name every time.
+Waiting for a close does not help. The failure is deliberate: the replay
+cannot tell a name no longer used from an account whose running log you
+forgot to copy. You can:
+
+1. Read `account_id` and `strategy_id` in each engine's installed
+   configuration on the server (`/etc/trend-investing/engines/*.config`).
+   Go on only if no engine runs that strategy under that name.
+2. Leave the logs under the former name out of the copy you replay, and run
+   it again. Leave out the copies only: never delete or edit the originals
+   on the server, which are evidence (AGENTS.md rule 6).
+
+**Never leave out the logs of an account an engine still runs.** If that
+account fails, copy its running log, or wait for its first close under the
+new rules.
 
 ## Declaring an expected difference
 
@@ -374,7 +400,8 @@ still hold the IDs: keep them out of the repository, issues and iCloud.
   the inputs are taken as production recorded them. The whole-day
   [scenario tests](scenario-tests.md) cover the other programs.
 - **A run before the first log you copy.** Copy every log in the account's
-  folder.
+  folder, with one exception: logs under an account name no engine runs any
+  more ("Logs under a former account name", above).
 - **Sessions recorded under older rules, as a gate.** Those logs are
   re-decided and their differences printed, but they do not fail the
   replay. Only sessions recorded under the current rules version are
@@ -394,7 +421,9 @@ older rules, a changed recorded decision or configuration hash included, is
 reported without failing, and fails when it is its strategy's newest; an
 older-rules log this build cannot replay does not fail beside a current log
 of the same account, and fails when it names a second account of that
-strategy, or none; a
+strategy, or none, or does not open with a configuration; an account with
+current sessions under one strategy and only older logs under another
+fails; a
 changed configuration hash is never declared; two copies of one run count
 each session once, and an account with no session fails; a declaration
 citing a missing section, or climbing out with `..`, is refused; a paper
@@ -468,8 +497,8 @@ committed logs' replay.
 | `abandoned start, nothing to compare` | Reports the log; does not fail the replay or count it | Nothing: it is the evidence a start that never recorded anything leaves |
 | `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
-| `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | Copy the account's logs that hold a session; after an upgrade with no session closed yet, wait for one close |
-| `… log(s) recorded under older rules name no account` and `FAIL` | Fails the replay: those logs cannot be replayed and the account cannot be read from the configuration they open with, so an account with no session compared may be missed | Find which account's folder each came from and copy it again; if the server's copy is the same, report it as a defect and do not approve the install |
+| `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | For an account an engine still runs, copy its logs that hold a session; after an upgrade with no session closed yet, wait for one close. Never leave its logs out. For a name no engine runs any more, follow "Logs under a former account name", above |
+| `… log(s) recorded under older rules name no account` and `FAIL` | Fails the replay: those logs cannot be replayed and the account cannot be read from the configuration they open with, so an account with no session compared may be missed. Each such log's own line says `names no account that can be read` | Find which account's folder it came from and copy it again. If the server's copy is the same, copying cannot help: the log is in a format that records no `account_id` where this build reads it. Check in that engine's installed configuration which account it runs, and that the report compares a session for that account and strategy up to the most recent close; only then leave that one log out of the copy and run again, keeping the original. If you cannot tell whose log it is, do not approve the install, and report it as a defect |
 | `Logs recorded under older rules` | Reports those logs and their differences; they do not decide the result, except as the two rows above say | Read them; each difference should be what a rules change since explains |
 | `declared but not seen` | Lists the declaration; does not fail the replay. For the committed logs' `expected.json`, `make check` fails on it | Check the change does what its declaration says; for the committed logs, remove the entry |
 | `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |

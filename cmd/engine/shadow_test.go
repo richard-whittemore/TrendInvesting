@@ -534,6 +534,27 @@ func TestAnOlderLogThatCannotBeReplayedStillCountsItsAccount(t *testing.T) {
 	}
 }
 
+// TestAnOlderLogWithNoConfigurationNamesNoAccount: an older-rules log that
+// does not open with a configuration input has no account to read, so it
+// fails the replay, and its own line says it names none
+// (docs/manual/shadow-replay.md, "Logs recorded under older rules").
+func TestAnOlderLogWithNoConfigurationNamesNoAccount(t *testing.T) {
+	recovery := recoverFile(t, headlessLog(t))
+	older := rewriteLog(t, "older.log", recovery, underRules(t, recovery.Header, "1.20.0"), nil, nil)
+	report, err := shadowReplayOf(t, boostDryRunLog(t), older)
+	if err == nil {
+		t.Fatalf("an older-rules log with no configuration passed:\n%s", report)
+	}
+	for _, want := range []string{
+		"log " + older + ": rules 1.20.0, older than ", "it does not open with a live strategy's configuration input",
+		"  names no account that can be read", "FAIL: 1 log(s) recorded under older rules name no account",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the report does not state %q:\n%s", want, report)
+		}
+	}
+}
+
 // TestAChangedConfigurationHashCanNeverBeDeclared: a log recorded under a
 // configuration hash this build does not compute for its configuration
 // cannot be re-decided and fails under the current rules, whatever is
