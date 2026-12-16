@@ -712,7 +712,7 @@ class UnnamedAccountTests(unittest.TestCase):
     nobody can tell whose it is (ADR 0025 point 5; AGENTS.md: fail closed)."""
 
     READS = (collect_broker_orders, collect_settled_broker_orders)
-    UNNAMED = ("", None)
+    UNNAMED = ("", None, " ", "\t", "\u200b", 0, 7)  # nothing a person could read as an account
 
     def assert_names_the_row(self, err, *parts):
         self.assertIsInstance(err, ValueError)

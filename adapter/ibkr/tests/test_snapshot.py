@@ -160,7 +160,7 @@ class BrokerSnapshotTests(unittest.TestCase):
 
     def test_an_open_order_naming_no_account_stops_the_read_whatever_its_numbers_or_status(self):
         # ADR 0025 point 5: nobody can tell whose it is, so the list is never taken as read in full.
-        for account in ("", None):
+        for account in ("", None, " ", 7):
             for quantity, status in (("10", "Submitted"), (None, "Submitted"), ("10", "Filled")):
                 with self.subTest(account=account, quantity=quantity, status=status):
                     h = connected()

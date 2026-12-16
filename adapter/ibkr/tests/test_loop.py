@@ -1145,7 +1145,7 @@ class LoopTests(unittest.TestCase):
                 SimpleNamespace(status="Submitted"))
 
     def test_our_order_at_ibkr_naming_no_account_stops_the_adapter_and_is_never_placed_again(self):
-        for account in ("", None):
+        for account in ("", None, " ", 7):
             with self.subTest(account=account):
                 self.setUp()
                 loop = self.loop()
@@ -1162,7 +1162,7 @@ class LoopTests(unittest.TestCase):
         rows = (("open_orders", lambda account: self.ours_unnamed(account)),
                 ("executions", lambda account: (contract(), execution(exec_id="x.01", account=account))))
         for kind, row in rows:
-            for account in ("", None):
+            for account in ("", None, " ", 7):
                 with self.subTest(kind=kind, account=account):
                     self.setUp()
                     setattr(self.fake, kind, [row(account)])
@@ -1207,6 +1207,33 @@ class LoopTests(unittest.TestCase):
         with self.assertRaises(AccountNotNamed):
             self.loop().start()
         self.assertEqual(len(self.fake.placed), 1)
+
+    def test_a_stop_for_a_row_naming_no_account_ends_an_open_incomplete_read_episode(self):
+        # Every stop for a person ends the episode, so the reporter never pages for one that is over (ADR 0025,
+        # amended 2026-12-14, clarification 4): the row met by the next read, or arriving during the back-off.
+        for when in ("in the next read", "during the back-off"):
+            with self.subTest(when=when):
+                self.setUp()
+                fake, loop = self.incomplete_loop(withheld=1)
+                asked = fake.req_positions
+
+                def then_list_the_row():
+                    asked()
+                    if when == "in the next read":
+                        fake.open_orders = [self.ours_unnamed("")]
+                fake.req_positions = then_list_the_row
+                opened = []
+
+                def should_stop():
+                    if not opened:
+                        opened.append(self.episode())
+                        if when == "during the back-off":
+                            fake.callbacks.open_order(*self.ours_unnamed(""))
+                    return self.clock.now > 1000 + 3600
+                with self.assertRaises(AccountNotNamed):
+                    loop.run(should_stop)
+                self.assertEqual([r["attempts"] for r in opened], [1], "an episode was open")
+                self.assertFalse(os.path.exists(self.pending + ".incomplete-read"), "the stop ended it")
 
     def test_a_live_open_order_naming_no_account_stops_the_running_adapter(self):
         loop = self.loop()
