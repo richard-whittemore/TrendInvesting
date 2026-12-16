@@ -30,9 +30,12 @@ type wireRecord struct {
 }
 
 // holdWireFixture compares what the handler journalled with the synthetic
-// fixture the reporter's tests decode (internal/report,
-// TestTheReporterReadsTheEnginesWireFixtures), so a changed field name on
-// either side fails a test (ADR 0015).
+// fixture its readers' tests decode: the reporter's
+// (internal/report/wire_fixtures_test.go), the restart check's
+// (internal/restart/latch_test.go) and the IBKR adapter's
+// (adapter/ibkr/tests/test_reconciliation_result_fixture.py and
+// test_decision_fixtures.py). A changed field name on either side that a
+// test reads fails it (ADR 0015).
 // The record is stamped by replay.Stamp from the input that caused it, as
 // the journal stamps every decision.
 func holdWireFixture(t *testing.T, name string, input, e event.Envelope) {

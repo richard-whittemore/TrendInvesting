@@ -16,7 +16,7 @@ import (
 // engineWireFixture adds to s the record the engine's tests journal into
 // internal/targetweight/testdata/wire/name (internal/targetweight,
 // TestTheHandlerJournalsTheMarginAlarmAndTheWithheldSaleTheReporterReads and
-// its neighbour), as the journal would hold it, and returns its payload as
+// its neighbours), as the journal would hold it, and returns its payload as
 // the reporter's decoder reads it (ADR 0015).
 func (s *stream) engineWireFixture(name, eventType string) json.RawMessage {
 	s.t.Helper()
@@ -96,7 +96,9 @@ func TestTheReporterReadsTheEnginesWireFixtures(t *testing.T) {
 // TestTheHandlerJournalsTheMonthsDecisionSkipAndRefusalTheReporterReads).
 // The withheld pick is paged once, so its refusal raises no page of its own
 // (ADR 0026, amendment of 2026-10-29), and the summary lists the decision,
-// the skip and the refusal (ADR 0026, point 8).
+// the skip and the refusal (ADR 0026, point 8). The journal holds the
+// refused order's strategy.order.planned before its refusal; it is left out
+// here, so the order's line is read from the refusal alone.
 func TestTheReporterReadsTheEnginesDecisionFixtures(t *testing.T) {
 	const account = "DUIRA"
 	raw, err := os.ReadFile("../../cmd/engine/testdata/momentum-dry-run.json")

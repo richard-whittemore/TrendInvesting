@@ -16,7 +16,11 @@ WIRE = Path(__file__).resolve().parents[3] / "internal" / "targetweight" / "test
 
 
 def decision(name, event_type):
-    """The fixture's record as a log_group line."""
+    """The fixture's type, schema version and payload as a log_group line.
+
+    Those are what is held here: log_group gives the line its own id and event_time and no causation, and the probe
+    reads only a decision's type and payload, taking its cause from the committed group it stands in.
+    """
     record = json.loads((WIRE / name).read_text())
     assert record["type"] == event_type
     return "decision", record["type"], record["schema_version"], record["payload"]

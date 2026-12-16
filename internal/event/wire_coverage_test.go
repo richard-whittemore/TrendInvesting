@@ -138,7 +138,10 @@ var wireCoverage = map[string]wireEntry{
 	// The IBKR adapter's probe is held to the decision and the refusal
 	// (adapter/ibkr/tests/test_decision_fixtures.py), and the restart
 	// check's latch to a Boost decision beside them
-	// (internal/restart/latch_test.go). Not yet held to them: the restart
+	// (internal/restart/latch_test.go). An entry names one fixture and one
+	// test, so nothing here checks that Boost fixture,
+	// targets-decided-latched.json, or that its reader's test exists; the
+	// engine's tests hold its bytes. Not yet held to them: the restart
 	// check's rebalance in progress and journal-query.
 	"strategy.targets.decided": {fixture: engineWire + "targets-decided.json", test: engineDecisionTest, payload: func() any { return new(event.TargetsDecidedPayload) }},
 	"strategy.order.skipped":   {fixture: engineWire + "order-skipped.json", test: engineDecisionTest, payload: func() any { return new(event.OrderSkippedPayload) }},
