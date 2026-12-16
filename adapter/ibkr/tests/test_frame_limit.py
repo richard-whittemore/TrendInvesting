@@ -1,7 +1,8 @@
-"""The adapter and the engine hold one frame limit (ADR 0014).
+"""The adapter and the engine hold one frame limit.
 
-Each side keeps it as a constant: transport.DefaultMaxFrameBytes in Go and
-engine_client.MAX_FRAME_BYTES here. If they differed, the adapter could send
+ADR 0014 sets 1 MiB as the limit. Each side holds it as a constant,
+transport.DefaultMaxFrameBytes in Go and engine_client.MAX_FRAME_BYTES here,
+and this test keeps the two equal. If they differed, the adapter could send
 an input the engine refuses, or refuse one the engine would take.
 """
 import re
