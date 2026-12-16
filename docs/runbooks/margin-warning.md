@@ -110,10 +110,14 @@ reporter checks every 5 minutes, around the clock, seven days a week).
      keep the colon, which leaves out the stops that were asked for). If the first
      says "schema version ... is not the version ... this build reads", or a
      later start's says the engine's durable log "cannot be read at line ...",
-     **no working restart exists today**: a fresh run's adapter stops too.
-     Leave the adapter stopped, stop the engine, which is still running
-     (`sudo systemctl stop ti-engine@boost`), and manage the position at IBKR
-     by hand. Otherwise follow the steps in
+     the programs installed cannot read that report, and a fresh run's adapter
+     would stop too. Leave the adapter stopped, stop the engine, which is still
+     running (`sudo systemctl stop ti-engine@boost`), and manage the position
+     at IBKR by hand. Then install the adapter and data job build that reads
+     the version the stop names, and an engine that reads it, and do the usual
+     fresh run, stating the book you read at IBKR. If no build reads it, stay
+     stopped until a reviewed fix does. The steps, for this and for any other
+     refused report, are in
      [order lifecycle](../manual/order-lifecycle.md), "After a refused report".
 3. **No reading** (the cause says `no-reading`): the adapter has had no
    Excess Liquidity for the stale period. Check the gateway first

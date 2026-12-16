@@ -63,6 +63,7 @@ from datetime import datetime
 
 from masking import mask_accounts
 from quantities import INT64_MAX, SCALE, shares
+import report_versions
 from relay import FILL_TYPE, LOG_DECISION, LOG_INPUT, RELEASED, ResolveRefused, _committed_groups
 from wire import kinds
 
@@ -494,7 +495,6 @@ def fill_fault(payload, version, snapshot_version):
     if not isinstance(payload, dict):
         return "payload"
     fractional = snapshot_version == FRACTIONAL_VERSION
-    expected = (kinds.TARGET_WEIGHT_FILL_FRACTIONAL if fractional else kinds.TARGET_WEIGHT_FILL)[1]
-    if _scale_fault(payload, fractional) or version != expected:
+    if _scale_fault(payload, fractional) or not report_versions.reads(FILL_TYPE, version, payload):
         return "quantity_scale (account policy or schema mismatch)"
     return "" if is_fill(payload) else "fill fields"

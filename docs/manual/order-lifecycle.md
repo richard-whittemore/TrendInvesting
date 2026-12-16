@@ -296,10 +296,11 @@ the engine's refusal is left, for as long as its log holds the report. Never
 delete or edit the file to get past the report.
 
 **What tells you.** The failed adapter unit pages you, and the reporter
-raises its urgent "venue report … not read". Neither the adapter's stop nor
-those `relay.py` refusals warn you that the order may be at IBKR, and for a
-report at an unknown version the adapter's stop does not name the order. So
-**treat the order as sent**: look in IBKR for its `orderRef`, in the open
+raises its urgent "venue report … not read". Neither the adapter's first stop
+nor those `relay.py` refusals warn you that the order may be at IBKR, and for a
+report at an unknown version the first stop does not name the order. Each
+later start's stop on such a report does both: it names the report's input ID,
+its version and the order, when the report gives one. So **treat the order as sent**: look in IBKR for its `orderRef`, in the open
 orders and in the trades, before you do anything else.
 
 **What to do next depends on the report.**
@@ -313,12 +314,30 @@ orders and in the trades, before you do anything else.
 - **A report at an unknown version** (the first stop says "schema version ...
   is not the version ... this build reads", or for the Traditional IRA "is not
   one of the versions ... this build reads"; each later start's says "cannot be
-  read at line ..."): **no working restart exists today.** The adapter
-  cannot read the ended run's log, so a fresh run's adapter stops at every
-  start ("cannot be read at line ..."), and `resolve --run-ended` refuses for
-  the same reason. Leave the adapter stopped, stop the engine, and manage the
-  position at IBKR by hand until the program is fixed. Don't edit the log or
-  the pending file.
+  read at line ..."): the programs installed cannot read the ended run's log,
+  so a fresh run's adapter stops at every start, and `resolve --run-ended`
+  refuses for the same reason. The way out is a build that can read it:
+
+  1. Leave the adapter stopped, and stop the engine. Treat the order as sent:
+     cancel at IBKR anything still working, and manage the position there by
+     hand until step 4 is done.
+  2. Install the adapter and data job build that reads the version the stop
+     names, and an engine that reads it: the engine first, then the adapter
+     and the data job. After a rollback, that is the newer build that was
+     rolled back from.
+  3. Start a fresh run and state the book you read in IBKR, after the order.
+     Always state it here: a fresh run that takes the old run's last close
+     does not count what the refused report says.
+  4. Settle the held report with `relay.py resolve --run-ended`, then start
+     the adapter ([operator](operator.md), "A report on a cleared order", has
+     the commands).
+
+  If no build reads that version, the adapter wrote it by mistake. Then there
+  is no restart until a reviewed fix that reads it is installed: stay
+  stopped and manage the position by hand until then. The same holds for a
+  report at a version the program knows whose content it cannot read (the
+  stop then names no build to install). Don't edit the log or the pending
+  file.
 
 **Before you approve a fresh run**, know that a sale back to 98% made for the
 margin alarm while the account was Normal belongs to no incident. `operator
@@ -330,6 +349,17 @@ itself states nothing of the sale, so the fresh run does not know of it. If
 the alarm turns urgent again there, the fresh run can sell again, sized from a
 new IBKR reading. So make sure the first sale is filled or cancelled at IBKR,
 and that the book you state includes it.
+
+**Which versions the adapter reads.** Every version it has ever written for a
+fill or a status report, not only today's, so an ordinary version change does
+not stop a restart: the earlier runs' logs still hold the old version. The
+list is in `adapter/marketdata/kinds.py` (`VENUE_REPORT_VERSIONS`): fills 5
+(whole shares) and 6 (fractional), status reports 2 and 4. A report at any
+other version, or at a version that disagrees with its quantity scale, stops
+the start and the settlement, ends no order, and its shares are never counted
+in the book the adapter compares a reading with. When a version changes,
+install the engine first, then the adapter, and roll back in the opposite
+order, never to an adapter that cannot read a log the chain still holds.
 
 ## Why
 
@@ -518,8 +548,14 @@ incident reach a person; an order IBKR never acknowledged is one.
   again at a restart the same day and the next, and after the engine crashed
   and resumed; a lost link, a retirement already queued behind the report, and
   the owner's commands send no retirement either. A fresh run starts the
-  adapter again after the fill past its shares, and not after either report
-  at an unknown version.
+  adapter again after the fill past its shares, and after either report at an
+  unknown version only once the adapter lists that version (a stand-in for
+  installing another build); the sale is placed once in all.
+- `adapter/ibkr`, `test_report_versions.py`: a version changed without keeping
+  the old one fails; old and new versions are both read; an unknown one is
+  refused at the start, in a settlement and in the book, naming the way out;
+  a broken hash chain, another final hash and a known version that does not
+  validate are still refused.
 - `adapter/ibkr`, `RefusedIraRecordTests`: the same for an order of the
   Traditional IRA's rebalance, the fresh run and the lost link apart, which are
   not tested there.

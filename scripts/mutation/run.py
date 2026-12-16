@@ -82,6 +82,8 @@ PY_NOT_COVERED = {
     "quantities.py": "on the send path: converts shares and units for the sender; small, and reached through the covered files' tests, "
         "but its own lines are not mutated",
     "real_client.py": "on the send path: builds ibapi's order and calls placeOrder; not mutated yet",
+    "report_versions.py": "on the send path: says which of IBKR's recorded reports a start can read, and refuses the rest; small, and reached "
+        "through the covered files' tests, but its own lines are not mutated",
     "reports.py": "turns IBKR's reports into engine inputs after an order is sent; sends no order",
     "snapshot.py": "on the send path: builds the account readings the engine sizes orders from and limits.py checks; "
         "not mutated yet",
