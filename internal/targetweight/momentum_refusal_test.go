@@ -276,7 +276,8 @@ func TestMomentumRecordedStateComesFirst(t *testing.T) {
 // TestALifecycleReportOnlyTheGateRefusesLeavesItsOrderWorking: a report
 // giving one sell the venue order ID another sell already carries is refused
 // by the gate alone. It ends nothing: the venue's true report on that sell is
-// read after it.
+// read after it. It still names the sell, so its retirement as never sent is
+// refused (ADR 0026, point 2, "Boost", clarified 2026-12-16).
 func TestALifecycleReportOnlyTheGateRefusesLeavesItsOrderWorking(t *testing.T) {
 	opts := momentumOptions{silentVenue: true, held: map[string]int64{"AAA": 300, "HHH": 100}, stopAfter: "2025-01-31"}
 	sells := released(t, simulateMomentum(t, opts).decisions)
@@ -284,7 +285,7 @@ func TestALifecycleReportOnlyTheGateRefusesLeavesItsOrderWorking(t *testing.T) {
 		t.Fatalf("setup: January released %+v, want two sells", sells)
 	}
 	opts.stopAfter = "2025-02-28"
-	opts.refusals = map[string]string{"colliding": "already carries"}
+	opts.refusals = map[string]string{"colliding": "already carries", "retired:late": "a venue record names"}
 	opts.beforeClose = func(s *stream, session string) []event.Envelope {
 		if session != "2025-02-28" {
 			return nil
@@ -294,7 +295,8 @@ func TestALifecycleReportOnlyTheGateRefusesLeavesItsOrderWorking(t *testing.T) {
 				AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: venueID, InstrumentID: o.InstrumentID, Side: o.Side,
 				Status: event.OrderLifecycleStatusCanceled, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: closeOf(session)})
 		}
-		return []event.Envelope{ended("first", "order:11:7", sells[0]), ended("colliding", "order:11:7", sells[1]), ended("second", "order:11:8", sells[1])}
+		return []event.Envelope{ended("first", "order:11:7", sells[0]), ended("colliding", "order:11:7", sells[1]),
+			retiredAt(t, s, "retired:late", session, sells[1]), ended("second", "order:11:8", sells[1])}
 	}
 	simulateMomentum(t, opts)
 }

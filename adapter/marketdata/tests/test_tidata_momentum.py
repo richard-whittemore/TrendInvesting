@@ -18,7 +18,7 @@ from unittest import mock
 from marketdata import encode, nyse_calendar, record, tidata
 from marketdata.tests.test_compact import (CHURN_DAILY_SHA256, CHURN_FIRST, CHURN_LAST, CHURN_NAMES, CHURN_RETRACTED,
                                            FakeRanker,
-                                           build_churn, churn_ranker)
+                                           build_churn, churn_ranker, retract)
 from marketdata.tests.test_encode import IDENTITY, bars_for, build
 from marketdata.tests.test_sectors import iwv_csv, screener
 from marketdata.tests.test_fx import archive as fx_archive
@@ -83,13 +83,16 @@ TICKERS = [{"ticker": t, "type": "CS", "market": "stocks"} for t in ("AAA", "BBB
 
 class FakeMassive:
     """Massive's endpoints the job uses. ``grouped`` answers only the days in ``bars`` (a dict of day ->
-    rows); any other day is a fetch the test did not expect."""
+    rows) and, with its clean no-data answer, those in ``empty``; any other day is a fetch the test did not
+    expect."""
 
-    def __init__(self, bars=None):
-        self.bars, self.calls = dict(bars or {}), []
+    def __init__(self, bars=None, empty=()):
+        self.bars, self.empty, self.calls = dict(bars or {}), set(empty), []
 
     def grouped(self, day):
         self.calls.append(("grouped", day))
+        if day in self.empty:
+            return {"status": "OK", "resultsCount": 0}
         if day not in self.bars:
             raise AssertionError("the job fetched the grouped bars of {}, which are recorded".format(day))
         return {"status": "OK", "results": self.bars[day]}
@@ -208,7 +211,7 @@ class MomentumOutputContractTest(unittest.TestCase):
         self.data.mkdir()
         build_churn(str(self.data))
         self.job = MomentumJob(self.tmp.name, data=self.data, ranker=churn_ranker, sectors_get=no_sector_pages,
-                               client=ChurnMassive())
+                               client=ChurnMassive(empty={CHURN_RETRACTED}))
         self.previous = nyse_calendar.sessions(D(2026, 4, 29), D(2026, 4, 29))[0]
 
     def tearDown(self):
@@ -227,8 +230,8 @@ class MomentumOutputContractTest(unittest.TestCase):
         self.warm_up()
         self.assertEqual(self.job.path(self.previous).read_bytes(),
                          encoded_bytes(self.data, CHURN_FIRST, self.previous, CHURN_FIRST, [], churn_ranker))
-        # Every session is recorded, so nothing is fetched, and the retracted day is never asked for.
-        self.assertEqual([c for c in self.job.client.calls if c[0] == "grouped"], [])
+        # Every session is recorded, so none is fetched; Massive is asked only to confirm the retracted day.
+        self.assertEqual([c for c in self.job.client.calls if c[0] == "grouped"], [("grouped", CHURN_RETRACTED)])
         retracted = [e for e in self.job.envelopes(self.previous) if e["type"] == "market.session.retracted"]
         self.assertEqual([e["payload"]["session"] for e in retracted], [CHURN_RETRACTED.isoformat()])
 
@@ -1372,8 +1375,8 @@ class ManifestRecoveryTest(unittest.TestCase):
             job = MomentumJob(root, data=data, ranker=FakeRanker())
             original = tidata.encode.write_stream
 
-            def stopped(path, envelopes):
-                original(path, envelopes)
+            def stopped(path, envelopes, **kw):
+                original(path, envelopes, **kw)
                 raise RuntimeError("the job stopped here")
             with mock.patch.object(tidata.encode, "write_stream", stopped):
                 status, _, _ = job.main(after_settle(D(2026, 11, 25)), "--backfill-from", "2026-11-23")
@@ -1492,7 +1495,7 @@ class RetractedLatestSessionTest(unittest.TestCase):
             data.mkdir()
             build(str(data))
             os.remove(data / "universe_2026-11-30.json")
-            client = FakeMassive({D(2026, 12, 1): bars_for(D(2026, 12, 1))})
+            client = FakeMassive({D(2026, 12, 1): bars_for(D(2026, 12, 1))}, empty={D(2026, 11, 30)})
             job = MomentumJob(root, data=data, client=client, ranker=FakeRanker())
             self.assertEqual(job.main(after_settle(D(2026, 11, 25)), "--backfill-from", "2026-11-23")[0], 0)
             self.assertEqual(job.main(after_settle(D(2026, 11, 27)))[0], 0)
@@ -1502,7 +1505,7 @@ class RetractedLatestSessionTest(unittest.TestCase):
                 status, out, err = job.main(after_settle(D(2026, 11, 30)))
                 self.assertEqual(status, 0, err)
                 self.assertEqual(out.strip(), str(job.path(D(2026, 11, 27))))
-            self.assertNotIn(("grouped", D(2026, 11, 30)), client.calls)
+            self.assertFalse((data / "grouped_2026-11-30.json").exists(), "nothing is recorded for the day")
             status, out, err = job.main(after_settle(D(2026, 12, 1)))
             self.assertEqual(status, 0, err)
             self.assertEqual(out.strip(), str(job.path(D(2026, 12, 1))))
@@ -1540,7 +1543,7 @@ class RetractionRuleTest(unittest.TestCase):
         self.data.mkdir()
         build(str(self.data))
         os.remove(self.data / "universe_2026-11-30.json")
-        self.client = FakeMassive({D(2026, 12, 1): bars_for(D(2026, 12, 1))})
+        self.client = FakeMassive({D(2026, 12, 1): bars_for(D(2026, 12, 1))}, empty={D(2026, 11, 30)})
         self.job = MomentumJob(self.tmp.name, data=self.data, client=self.client, ranker=FakeRanker())
         self.assertEqual(self.job.main(after_settle(D(2026, 11, 25)), "--backfill-from", "2026-11-23")[0], 0)
 
@@ -1579,7 +1582,8 @@ class RetractionRuleTest(unittest.TestCase):
             os.remove(data / "universe_2026-11-30.json")
             encode.record_retraction(str(data), D(2026, 11, 30), "NYSE closed (announced)",
                                      recorded_at="2026-11-20T15:00:00Z")
-            job = MomentumJob(root, data=data, client=FakeMassive({D(2026, 12, 1): bars_for(D(2026, 12, 1))}),
+            job = MomentumJob(root, data=data, client=FakeMassive({D(2026, 12, 1): bars_for(D(2026, 12, 1))},
+                                                                  empty={D(2026, 11, 30)}),
                               ranker=FakeRanker())
             written = {}
             for now, extra in ((after_settle(D(2026, 11, 25)), ("--backfill-from", "2026-11-23")),
@@ -1623,6 +1627,152 @@ class RetractionRuleTest(unittest.TestCase):
 
 
 
+class RetractionConfirmedTest(unittest.TestCase):
+    """The IRA's job asks Massive about each cancelled day it steps over, as Boost's does, and writes no file unless
+    the day is confirmed (docs/manual/market-data.md, "A session the exchange cancels"): a mistyped date would
+    otherwise leave a real session out of a file that is never rewritten (ADR 0027)."""
+
+    CANCELLED, NEXT = D(2026, 11, 30), D(2026, 12, 1)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data = Path(self.tmp.name) / "data"
+        self.data.mkdir()
+        build(str(self.data))
+        os.remove(self.data / "universe_2026-11-30.json")
+        self.client = FakeMassive({self.NEXT: bars_for(self.NEXT)}, empty={self.CANCELLED})
+        self.job = MomentumJob(self.tmp.name, data=self.data, client=self.client, ranker=FakeRanker())
+
+    def warm(self):
+        self.fire(D(2026, 11, 25), "--backfill-from", "2026-11-23")
+        self.fire(D(2026, 11, 27))
+        self.client.calls.clear()
+
+    def retract(self, day):
+        encode.record_retraction(str(self.data), day, "NYSE closed (synthetic)", recorded_at="2026-11-27T23:00:00Z")
+
+    def files(self):
+        folder = self.job.stream_dir()
+        return {p.name: p.read_bytes() for p in folder.iterdir()} if folder.exists() else {}
+
+    def fire(self, day, *extra):
+        status, out, self.err = self.job.main(after_settle(day), *extra)
+        self.assertEqual(status, 0, self.err)
+        return out.strip()
+
+    def refused(self, day, *extra):
+        before = self.files()
+        status, out, err = self.job.main(after_settle(day), *extra)
+        self.assertEqual((status, out), (1, ""), err)
+        self.assertEqual(self.files(), before, "a refusal neither writes nor rewrites a file")
+        return err
+
+    def asked(self, day):
+        return self.client.calls.count(("grouped", day))
+
+    def answering(self, answer):
+        """The client with ``answer`` (a value, or an error to raise) for the cancelled day."""
+        normal = self.client.grouped
+
+        def grouped(day):
+            if day != self.CANCELLED:
+                return normal(day)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return mock.patch.object(self.client, "grouped", grouped)
+
+    def test_each_firing_that_steps_over_the_day_asks_once_until_a_file_is_written_past_it(self):
+        self.warm()
+        self.retract(self.CANCELLED)
+        self.assertEqual(self.fire(self.CANCELLED), str(self.job.path(D(2026, 11, 27))))
+        self.assertIn("2026-11-30 is recorded as cancelled and Massive has no bars for it: stepped over", self.err)
+        self.assertEqual(self.asked(self.CANCELLED), 1)
+        self.assertEqual(self.fire(self.NEXT), str(self.job.path(self.NEXT)))
+        self.assertEqual(self.asked(self.CANCELLED), 2)
+        self.assertEqual(self.fire(self.NEXT), str(self.job.path(self.NEXT)))
+        self.assertEqual(self.asked(self.CANCELLED), 2, "a nightly run never asks about a closure behind its files")
+        self.assertNotIn("stepped over", self.err)
+
+    def test_a_retraction_of_a_day_that_traded_is_refused_and_no_file_is_written(self):
+        self.warm()
+        self.client.empty = set()
+        self.client.bars[self.CANCELLED] = bars_for(self.CANCELLED)
+        self.retract(self.CANCELLED)
+        for day in (self.CANCELLED, self.NEXT):
+            with self.subTest(day=day):
+                err = self.refused(day)
+                self.assertIn("2026-11-30 is retracted, but Massive has bars for it", err)
+                self.assertIn("a person", err)
+
+    def test_an_unclear_answer_or_an_error_confirms_nothing(self):
+        self.warm()
+        self.retract(self.CANCELLED)
+        error = tidata.massive.MarketDataError
+        for answer, why in (({"status": "OK"}, "does not confirm"),
+                            ({"status": "DELAYED", "resultsCount": 0}, "does not confirm"),
+                            ({"status": "OK", "resultsCount": 3}, "does not confirm"),
+                            (error("HTTP 500 from massive", status=500), "HTTP 500"),
+                            (error("request to massive failed: URLError"), "URLError")):
+            for day in (self.CANCELLED, self.NEXT):
+                with self.subTest(answer=answer, day=day), self.answering(answer):
+                    self.assertIn(why, self.refused(day))
+
+    def test_a_403_for_the_latest_day_waits_until_the_last_morning_firing(self):
+        self.warm()
+        self.retract(self.CANCELLED)
+        before = self.files()
+        with self.answering(tidata.massive.MarketDataError("HTTP 403 from massive", status=403)):
+            for hour, want, why in ((6, 0, "session 2026-11-30 is not available yet"),
+                                    (8, 1, "Massive still refuses session 2026-11-30")):
+                status, out, err = self.job.main(dt.datetime(2026, 12, 1, hour, 15, tzinfo=nyse_calendar.NEW_YORK))
+                self.assertEqual((status, out), (want, ""), err)
+                self.assertIn(why, err)
+            self.assertIn("HTTP 403", self.refused(self.NEXT))
+        self.assertEqual(self.files(), before)
+
+    def test_a_warm_up_confirms_each_cancelled_day_of_its_history(self):
+        day = D(2026, 11, 24)
+        retract(str(self.data), day.isoformat())   # its bars are not recorded, as before they arrive
+        self.client.bars[day] = bars_for(day)
+        self.assertIn("2026-11-24 is retracted, but Massive has bars for it",
+                      self.refused(D(2026, 11, 27), "--backfill-from", "2026-11-23"))
+        self.client.empty = {day}
+        self.fire(D(2026, 11, 27), "--backfill-from", "2026-11-23")
+        self.assertNotIn("2026-11-24", [e["event_time"][:10] for e in self.job.envelopes(D(2026, 11, 27))
+                                        if e["type"] == "market.session.closed"])
+
+
+class RefusedFileRemedyTest(unittest.TestCase):
+    """What the IRA's job does with a file the adapter refused, the steps the adapter's message gives
+    (adapter/ibkr/delivery.py, _settle): one its manifest lists is never written again (ADR 0027), so moving it
+    out only stops the job; one it does not list is moved out and the session written again."""
+
+    def test_a_listed_file_moved_out_stops_the_job_and_an_unlisted_one_is_written_again(self):
+        with tempfile.TemporaryDirectory() as root:
+            job = warmed(root)
+            path, aside = job.path(D(2026, 11, 30)), Path(root) / "aside.jsonl"
+            written = path.read_bytes()
+            path.rename(aside)
+            status, _, err = job.main(after_settle(D(2026, 11, 30)))
+            self.assertEqual(status, 1, err)
+            self.assertIn("is missing: the job published it", err)
+            self.assertFalse(path.exists())
+            aside.rename(path)   # a listed file put back unchanged lets the job run again
+            status, _, err = job.main(after_settle(D(2026, 11, 30)))
+            self.assertEqual(status, 0, err)
+            self.assertEqual(path.read_bytes(), written)
+            path.rename(aside)
+            manifest_path = job.stream_dir() / "manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["files"].pop()   # as a stop between the file's write and the manifest's leaves it
+            manifest_path.write_text(json.dumps(manifest))
+            status, _, err = job.main(after_settle(D(2026, 11, 30)))
+            self.assertEqual(status, 0, err)
+            self.assertEqual(path.read_bytes(), written)
+
+
 class FirstSessionRetractedLaterTest(unittest.TestCase):
     def test_a_retraction_of_a_published_files_first_session_is_refused_as_a_file_that_differs(self):
         with tempfile.TemporaryDirectory() as root:
@@ -1635,6 +1785,125 @@ class FirstSessionRetractedLaterTest(unittest.TestCase):
             self.assertIn("retraction of 2026-11-30 was recorded after", err)
             self.assertIn("A file already written differs", err)
             self.assertNotIn("is missing", err)
+
+
+class StrictReadBeforeListingTest(unittest.TestCase):
+    """A new file is listed only once it passes the read the IBKR adapter makes of it (docs/manual/market-data.md,
+    "A file the adapter would refuse"): the encoder stands in for a defect that writes a file the adapter refuses."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.job = warmed(self.tmp.name)
+        self.manifest = self.job.stream_dir() / "manifest.json"
+        self.last = D(2026, 11, 30)
+        self.path = self.job.path(self.last)
+
+    def encoder(self, change):
+        """The encoder, its file for the last session changed by ``change`` (a list of envelopes to another)."""
+        original = encode.iter_encode
+
+        def broken(data, first, last, *args, **kw):
+            envelopes = list(original(data, first, last, *args, **kw))
+            return iter(change(envelopes) if last == self.last else envelopes)
+        return mock.patch.object(tidata.encode, "iter_encode", broken)
+
+    def unlist(self, remove=True):
+        manifest = json.loads(self.manifest.read_text())
+        manifest["files"].pop()
+        self.manifest.write_text(json.dumps(manifest))
+        if remove:
+            os.remove(self.path)
+
+    def listed(self):
+        return [f["name"] for f in json.loads(self.manifest.read_text())["files"]]
+
+    @staticmethod
+    def cut(envelopes):
+        return envelopes[:-1]   # it no longer ends with its session's close
+
+    @staticmethod
+    def misnumbered(envelopes):
+        return [dict(e, sequence=n) for n, e in enumerate(envelopes, 2)]
+
+    def test_a_new_file_the_adapter_would_refuse_is_never_written_or_listed_and_the_job_fails(self):
+        self.unlist()
+        before = sorted(os.listdir(self.job.stream_dir()))
+        for change, why in ((self.cut, "its last line is not a session's close"),
+                            (self.misnumbered, "line 1 has sequence 2")):
+            with self.subTest(why), self.encoder(change):
+                for _ in range(2):   # the next firing finds no leftover and refuses again, never stuck silently
+                    status, out, err = self.job.main(after_settle(self.last))
+                    self.assertEqual((status, out), (1, ""), err)
+                    self.assertIn(str(self.path), err)
+                    self.assertIn(why, err)
+                    self.assertEqual(sorted(os.listdir(self.job.stream_dir())), before)
+                    self.assertEqual(len(self.listed()), 2)
+        status, _, err = self.job.main(after_settle(self.last))   # the defect fixed, the session is written
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.listed()[-1], self.path.name)
+
+    def test_a_runs_first_file_the_adapter_would_refuse_is_never_written_or_listed(self):
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root) / "data"
+            data.mkdir()
+            build(str(data))
+            job = MomentumJob(root, data=data, ranker=FakeRanker())
+            with self.encoder(self.cut):
+                status, _, err = job.main(after_settle(self.last), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 1, err)
+            self.assertIn(str(job.path(self.last)), err)
+            self.assertFalse(job.path(self.last).exists())
+            status, _, err = job.main(after_settle(self.last), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+
+    def test_a_new_file_naming_an_input_of_a_published_file_is_refused(self):
+        self.unlist()
+        taken = self.job.envelopes(D(2026, 11, 27))[1]["id"]
+        with self.encoder(lambda envelopes: [envelopes[0], dict(envelopes[1], id=taken)] + envelopes[2:]):
+            status, _, err = self.job.main(after_settle(self.last))
+        self.assertEqual(status, 1, err)
+        self.assertIn("names input {}, which trad-ira-2026-11-27.jsonl names too".format(taken), err)
+        self.assertFalse(self.path.exists())
+
+    def test_an_unlisted_leftover_the_adapter_would_refuse_is_not_listed_changed_or_written_over(self):
+        # A stop between the file's write and its listing, by a build that did not read it first: it encodes again
+        # byte for byte, so only the strict read can refuse it.
+        self.unlist()
+        with self.encoder(self.misnumbered):
+            with mock.patch.object(tidata, "_refuse_as_adapter", lambda *a, **k: None):
+                self.assertEqual(self.job.main(after_settle(self.last))[0], 0)
+            self.unlist(remove=False)
+            left = self.path.read_bytes()
+            for _ in range(2):
+                status, _, err = self.job.main(after_settle(self.last))
+                self.assertEqual(status, 1, err)
+                self.assertIn(str(self.path), err)
+                self.assertIn("line 1 has sequence 2", err)
+                self.assertIn("not in its manifest", err)
+                self.assertEqual(self.path.read_bytes(), left)
+                self.assertEqual(len(self.listed()), 2)
+
+    def test_a_listed_file_is_not_read_again(self):
+        with mock.patch.object(tidata, "_refuse_as_adapter", side_effect=AssertionError("read again")):
+            status, _, err = self.job.main(after_settle(self.last))
+        self.assertEqual(status, 0, err)
+
+    def test_a_file_refused_while_the_manifest_is_rebuilt_is_not_called_movable(self):
+        # Without its manifest the job can't tell a file the engine has read from a leftover (ADR 0027).
+        self.unlist()
+        with self.encoder(self.misnumbered):
+            with mock.patch.object(tidata, "_refuse_as_adapter", lambda *a, **k: None):
+                self.assertEqual(self.job.main(after_settle(self.last))[0], 0)
+            os.remove(self.manifest)
+            left = self.path.read_bytes()
+            status, _, err = self.job.main(after_settle(self.last), "--rebuild-manifest")
+        self.assertEqual(status, 1, err)
+        self.assertIn("line 1 has sequence 2", err)
+        self.assertIn("do not move it", err)
+        self.assertNotIn("not in its manifest", err)
+        self.assertEqual(self.path.read_bytes(), left)
+        self.assertFalse(self.manifest.exists())
 
 
 if __name__ == "__main__":

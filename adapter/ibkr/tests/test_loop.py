@@ -33,19 +33,20 @@ from types import SimpleNamespace
 from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
 from thread_guard import fail_on_thread_exceptions
-from connection import AccountNotManaged
+from connection import AccountNotManaged, ConnectFailed, MaintenanceExpired, StopRequested
 import engine_client
 from engine_client import EngineClient, EngineRejected, InputNotEncodable, InputTooLarge
 from relay import EngineUnavailable
 from incomplete_read import read_episode
+from maintenance import MaintenanceSchedule
 from loop import (UNCHECKED, OUTBOX_SUFFIX, RECONCILE_CUTOFFS, AdapterLoop, Outbox, OutboxInvalid, ReconcileIncomplete, ReconcileMismatch,
                   ReportRecordInvalid, SOURCE)
-from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInput, ResolveRefused, main as relay_main,
-                   read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
+from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInput, PendingInUse, ResolveRefused,
+                   main as relay_main, read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
 import loop as loop_module
 import relay as relay_module
 from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
-from orders import NEW_YORK, ExecutionReport, OrderStatusReport
+from orders import NEW_YORK, AccountNotNamed, ExecutionReport, OrderStatusReport, UnrecognisedOrderReport
 
 TESTDATA = tests_dir / "testdata"
 SESSION = date(2026, 10, 16)
@@ -1137,6 +1138,337 @@ class LoopTests(unittest.TestCase):
                                                        time="20261017 09:30:01 US/Eastern"))]
         with self.assertRaises(ValueError):
             self.loop().start()
+
+    # -- an order or trade naming no account stops the adapter (ADR 0025 point 5; AGENTS.md: fail closed) --
+    def ours_unnamed(self, account):
+        """The engine's own released order, working at IBKR, its row naming no account."""
+        return (7, contract(), order(order_ref=released_order()["payload"]["client_order_id"], account=account),
+                SimpleNamespace(status="Submitted"))
+
+    def test_our_order_at_ibkr_naming_no_account_stops_the_adapter_and_is_never_placed_again(self):
+        for account in ("", None, " ", 7):
+            with self.subTest(account=account):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                self.fake.open_orders = [self.ours_unnamed(account)]
+                self.session_closed(loop)
+                with self.assertRaises(AccountNotNamed) as caught:
+                    self.settle(loop)
+                self.assertIn(released_order()["payload"]["client_order_id"], str(caught.exception))
+                self.assertEqual(self.fake.placed, [])
+                self.assertEqual(PendingInput(self.pending).handovers(), {}, "never marked as being handed over")
+
+    def test_a_row_naming_no_account_stops_the_start_and_every_start_while_ibkr_lists_it(self):
+        rows = (("open_orders", lambda account: self.ours_unnamed(account)),
+                ("executions", lambda account: (contract(), execution(exec_id="x.01", account=account))))
+        for kind, row in rows:
+            for account in ("", None, " ", 7):
+                with self.subTest(kind=kind, account=account):
+                    self.setUp()
+                    setattr(self.fake, kind, [row(account)])
+                    for _ in range(2):
+                        loop = self.loop()
+                        with self.assertRaises(AccountNotNamed):
+                            loop.start()
+                        self.assertFalse(loop.ready())
+                        loop.close()
+                    self.assertEqual(self.fake.placed, [])
+
+    def test_a_reconnect_stops_on_a_row_naming_no_account(self):
+        for kind, row in (("open_orders", self.ours_unnamed("")),
+                          ("executions", (contract(), execution(exec_id="x.01", account="")))):
+            with self.subTest(kind=kind):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                setattr(self.fake, kind, [row])
+                self.fake.drop()
+                with self.assertRaises(AccountNotNamed):
+                    self.settle(loop)
+                self.assertFalse(loop.ready())
+
+    def test_a_live_fill_naming_no_account_stops_the_running_adapter_and_its_restart(self):
+        self.fake.on_place = self.fake.accept
+        loop = self.loop()
+        loop.start()
+        self.session_closed(loop)
+        self.settle(loop)
+        self.assertEqual(len(self.fake.placed), 1)
+        order_id, _, sent = self.fake.placed[0]
+        fill = execution(exec_id="x.01", order_id=order_id, perm_id=9000 + order_id, order_ref=sent.orderRef,
+                         account="", time="20261017 09:30:01 US/Eastern")
+        self.fake.executions.append((contract(), fill))
+        self.fake.callbacks.exec_details(-1, contract(), fill)
+        with self.assertRaises(AccountNotNamed) as caught:
+            loop.step()
+        self.assertIn("'x.01'", str(caught.exception))
+        loop.close()
+        self.assertNotIn(FILL_TYPE, [e["type"] for e in self.engine.inputs()])
+        with self.assertRaises(AccountNotNamed):
+            self.loop().start()
+        self.assertEqual(len(self.fake.placed), 1)
+
+    def test_a_stop_for_a_row_naming_no_account_ends_an_open_incomplete_read_episode(self):
+        # Every stop for a person ends the episode, so the reporter never pages for one that is over (ADR 0025,
+        # amended 2026-12-14, clarification 4): the row met by the next read, or arriving during the back-off.
+        for when in ("in the next read", "during the back-off"):
+            with self.subTest(when=when):
+                self.setUp()
+                fake, loop = self.incomplete_loop(withheld=1)
+                asked = fake.req_positions
+
+                def then_list_the_row():
+                    asked()
+                    if when == "in the next read":
+                        fake.open_orders = [self.ours_unnamed("")]
+                fake.req_positions = then_list_the_row
+                opened = []
+
+                def should_stop():
+                    if not opened:
+                        opened.append(self.episode())
+                        if when == "during the back-off":
+                            fake.callbacks.open_order(*self.ours_unnamed(""))
+                    return self.clock.now > 1000 + 3600
+                with self.assertRaises(AccountNotNamed):
+                    loop.run(should_stop)
+                self.assertEqual([r["attempts"] for r in opened], [1], "an episode was open")
+                self.assertFalse(os.path.exists(self.pending + ".incomplete-read"), "the stop ended it")
+
+    # -- every stop for a person ends an open episode; a stop nobody has to answer keeps it --
+    # (ADR 0025, amended 2026-12-14, clarifications 4 and 5.)
+    def refused_rows(self):
+        """Each report on this account's own order that stops the adapter: its name, the stop, and how IBKR sends it."""
+        ref = released_order()["payload"]["client_order_id"]
+        at = "20261017 09:30:01 US/Eastern"
+
+        def open_order(fake, **values):
+            fake.callbacks.open_order(7, contract(), order(**dict(dict(
+                order_ref=ref, order_type="LMT", lmt_price=400.0), **values)), SimpleNamespace(status="Submitted"))
+
+        def status(fake, text, filled):
+            open_order(fake)
+            fake.callbacks.order_status(7, text, filled, "10", 0.0, 9001, 0, 0.0, 11, "", 0.0)
+
+        def executed(fake, commission=None, **values):
+            row = execution(**dict(dict(exec_id="0001f4e8.stop.01.01", order_ref=ref, time=at), **values))
+            fake.callbacks.exec_details(-1, contract(), row)
+            if commission is not None:
+                fake.callbacks.commission_report(SimpleNamespace(
+                    execId=row.execId, commissionAndFees=commission, currency="USD"))
+        return (
+            ("a bad number on an order", ValueError, lambda fake: open_order(fake, total_quantity="ten")),
+            ("a bad number on an execution", ValueError, lambda fake: executed(fake, shares="four")),
+            ("a bad number on a status", ValueError, lambda fake: status(fake, "Submitted", "none")),
+            ("a bad number on a commission", ValueError, lambda fake: executed(fake, commission="one")),
+            ("an execution time that cannot be read", ValueError, lambda fake: executed(fake, time="yesterday")),
+            ("an unknown order status", UnrecognisedOrderReport, lambda fake: status(fake, "Pondering", "0")),
+            ("a fill with no price", UnreportableOrder, lambda fake: executed(fake, price=0.0)),
+            ("a commission below zero", UnreportableOrder, lambda fake: executed(fake, commission="-1")),
+            ("an overdue commission", UnreportableOrder, executed),
+        )
+
+    def run_into(self, deliver, when):
+        """Run an adapter whose reads stay incomplete, deliver once its episode is open, and return what stopped it."""
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        asked, opened, delivered = fake.req_positions, [], []
+
+        def once():
+            if not delivered:
+                delivered.append(True)
+                deliver(fake)
+
+        def next_read():
+            asked()
+            if opened and when == "in the next read":
+                once()
+        fake.req_positions = next_read
+
+        def should_stop():
+            if not opened:
+                opened.append(self.episode())
+            elif when == "during the back-off":
+                once()
+            self.clock.now += 1
+            self.received += timedelta(seconds=1)
+            return self.clock.now > 1000 + 3600
+        with self.assertRaises(Exception) as caught:
+            loop.run(should_stop)
+        self.assertEqual([r["attempts"] for r in opened], [1], "an episode was open")
+        self.assertTrue(delivered)
+        return caught.exception
+
+    def test_a_stop_for_a_report_on_our_own_order_ends_an_open_incomplete_read_episode(self):
+        for name, stop, deliver in self.refused_rows():
+            for when in ("in the next read", "during the back-off"):
+                with self.subTest(row=name, when=when):
+                    self.setUp()
+                    self.assertIs(type(self.run_into(deliver, when)), stop)
+                    self.assertFalse(os.path.exists(self.pending + ".incomplete-read"), "the stop ended it")
+
+    def test_a_record_that_cannot_be_removed_never_replaces_the_reason_of_the_stop(self):
+        for name, stop, deliver in self.refused_rows():
+            with self.subTest(row=name):
+                self.setUp()
+                with mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")) as remove, \
+                        self.assertLogs("ibkr", "ERROR") as logs:
+                    self.assertIs(type(self.run_into(deliver, "during the back-off")), stop)
+                self.assertEqual(remove.call_count, 1, "a removal that fails at the stop is not tried again")
+                self.assertEqual(len([r for r in logs.output if "could not be removed" in r]), 1)
+
+    def test_a_stop_that_already_ended_the_episode_does_not_try_a_failed_removal_again(self):
+        # ADR 0025, clarification of 2026-12-15, "How it is built": a removal that fails at a stop is not tried again.
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+        with mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")) as remove, \
+                self.assertLogs("ibkr", "ERROR") as logs, self.assertRaises(ReconcileIncomplete):
+            loop.run(lambda: False)
+        self.assertEqual([c for c in remove.call_args_list if "incomplete-read" in str(c)],
+                         [mock.call(self.pending + ".incomplete-read")])
+        self.assertEqual(len([r for r in logs.output if "could not be removed" in r]), 1)
+
+    def test_a_restart_by_the_gateway_healer_resumes_the_episode(self):
+        # Clarification 5: the exit at the restore deadline is one the healer restarts, so the outage's clock goes on.
+        fake, loop = self.incomplete_loop(withheld=10 ** 6)
+        loop._maintenance = MaintenanceSchedule.from_mapping(
+            {"windows": [{"days": ["daily"], "start": "13:00", "end": "13:40", "zone": "UTC"}]})
+        opened = []
+
+        def should_stop():
+            if not opened:
+                opened.append(self.episode())
+                fake.hold_connectivity()
+            self.clock.now += 60
+            return self.clock.now > 1000 + 7200
+        with self.assertRaises(MaintenanceExpired):
+            loop.run(should_stop)
+        self.assertEqual(self.episode()["started"], opened[0]["started"])
+        self.received += timedelta(minutes=20)
+        _, again = self.incomplete_loop(withheld=10 ** 6)
+        again.start()
+        self.assertEqual(self.episode()["started"], opened[0]["started"], "the 60 minutes are not started again")
+        self.assertEqual(self.episode()["attempts"], opened[0]["attempts"] + 1)
+
+    def test_a_requested_stop_keeps_the_open_episode(self):
+        for how in ("asked between steps", "asked inside a step"):
+            with self.subTest(how=how):
+                self.setUp()
+                _, loop = self.incomplete_loop(withheld=10 ** 6)
+                if how == "asked between steps":
+                    loop.run(lambda: self.episode() is not None)
+                else:
+                    with mock.patch.object(loop, "step", side_effect=StopRequested()):
+                        loop.run(lambda: False)
+                self.assertEqual(self.episode()["attempts"], 1)
+
+    def test_connect_attempts_used_up_end_the_open_episode(self):
+        # A person's call (ADR 0025 point 3): the exit is 1, which nothing starts again.
+        fake, loop = self.incomplete_loop(withheld=10 ** 6, max_connect_attempts=3)
+        opened = []
+
+        def should_stop():
+            if not opened:
+                opened.append(self.episode())
+                fake.connect_behaviours = ["refused"] * 3
+                fake.drop()
+            return self.clock.now > 1000 + 3600
+        with self.assertRaisesRegex(ConnectFailed, "gave up after 3 attempts"):
+            loop.run(should_stop)
+        self.assertEqual([r["attempts"] for r in opened], [1], "an episode was open")
+        self.assertFalse(os.path.exists(self.pending + ".incomplete-read"), "the stop ended it")
+
+    def test_an_interrupt_keeps_the_open_episode(self):
+        # No stop of the adapter's own for a person, so it fails toward a page: the record stays.
+        _, loop = self.incomplete_loop(withheld=10 ** 6)
+        with mock.patch.object(loop, "step", side_effect=KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            loop.run(lambda: False)
+        self.assertIsNotNone(self.episode(), "the record stays")
+
+    def test_a_second_adapter_refused_the_lock_leaves_the_running_ones_episode(self):
+        _, running = self.incomplete_loop(withheld=10 ** 6)
+        running.start()
+        record = self.episode()
+        self.assertIsNotNone(record)
+        _, second = self.incomplete_loop(withheld=10 ** 6)
+        with self.assertRaises(PendingInUse):
+            second.run(lambda: False)
+        self.assertEqual(self.episode(), record)
+
+    def test_a_live_open_order_naming_no_account_stops_the_running_adapter(self):
+        loop = self.loop()
+        loop.start()
+        self.fake.callbacks.open_order(*self.ours_unnamed(""))
+        with self.assertRaises(AccountNotNamed):
+            loop.step()
+
+    # -- a position row naming no account leaves the positions unread (ADR 0019; ADR 0025, amended 2026-12-14) --
+    def unnamed_position(self, account):
+        return (account, contract(), Decimal("9"), 1.0)
+
+    def test_a_position_naming_no_account_holds_the_start_until_ibkr_names_it(self):
+        for account in ("", None):
+            with self.subTest(account=account):
+                self.setUp()
+                self.fake.positions = [self.unnamed_position(account)]
+                loop = self.loop()
+                loop.start()
+                for _ in range(200):
+                    loop.step()
+                self.assertFalse(loop.ready())
+                self.assertTrue(self.fake.connected, "the link is kept")
+                record = self.episode()
+                self.assertIn("names no account", record["reason"])
+                self.assertEqual(record["order_due"], "")
+                self.assertEqual((self.engine.inputs(), self.fake.placed), ([], []))
+                # Reads are the back-off's, never one a step.
+                self.assertEqual(len(self.fake.called("req_positions")), record["attempts"])
+                self.assertLess(record["attempts"], 10)
+                self.fake.positions = []
+                self.until_ready(loop)
+                self.assertTrue(loop.ready())
+                self.assertFalse(os.path.exists(self.pending + ".incomplete-read"))
+
+    def test_a_position_naming_no_account_with_an_order_due_stops_the_start_after_three_reads(self):
+        for account in ("", None):
+            with self.subTest(account=account):
+                self.setUp()
+                self.fake.positions = [self.unnamed_position(account)]
+                PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+                with self.assertRaises(ReconcileIncomplete) as caught:
+                    self.loop().start()
+                self.assertIn("order is due", str(caught.exception))
+                self.assertIn("names no account", str(caught.exception))
+                self.assertEqual(len(self.fake.called("req_positions")), 3)
+                self.assertEqual(self.fake.placed, [])
+
+    def test_a_position_naming_no_account_holds_a_reconnect(self):
+        for account in ("", None):
+            with self.subTest(account=account):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                self.assertTrue(loop.ready())
+                self.fake.positions = [self.unnamed_position(account)]
+                self.fake.drop()
+                self.settle(loop)
+                self.assertFalse(loop.ready())
+                self.assertIn("names no account", self.episode()["reason"])
+                self.assertEqual((self.engine.inputs(), self.fake.placed), ([], []))
+
+    def test_a_position_naming_no_account_is_never_the_reconciliation_owed(self):
+        for account in ("", None):
+            with self.subTest(account=account):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                loop._reconciliation_due = True
+                self.fake.positions = [self.unnamed_position(account)]
+                self.settle(loop)
+                self.assertEqual(loop.outbox.load(), [])
+                self.assertEqual(self.engine.inputs(), [])
+                self.assertTrue(loop._reconciliation_due, "still owed")
+                self.assertIn("names no account", self.episode()["reason"])
 
     def test_a_reconnect_with_an_order_working_reads_ibkrs_whole_list_and_stays_reconciled(self):
         # Gateway volunteers this client's orders and an end marker as the
@@ -3722,6 +4054,23 @@ class LoopTests(unittest.TestCase):
             loop.close()
         self.assertIn(self.pending + ".run-ended", str(raised.exception))
         self.assertEqual(self.fake.placed, [])
+
+    def test_a_queued_report_at_a_version_never_written_stops_the_adapter_at_start_naming_the_way_out(self):
+        for event_type in (LIFECYCLE_TYPE, FILL_TYPE):
+            with self.subTest(event_type):
+                Path(self.pending + OUTBOX_SUFFIX).unlink(missing_ok=True)
+                Outbox(self.pending + OUTBOX_SUFFIX).append({
+                    "id": "ibkr:report:odd", "event_type": event_type, "schema_version": 99,
+                    "event_time": "2026-10-17T13:31:00Z", "payload": {"client_order_id": "tw-paper-1"}})
+                loop = self.loop()
+                try:
+                    with self.assertRaises(ReportRecordInvalid) as raised:
+                        loop.start()
+                finally:
+                    loop.close()
+                for part in ("ibkr:report:odd", "version 99", "tw-paper-1", "Treat the order as sent", "fresh run"):
+                    self.assertIn(part, str(raised.exception))
+                self.assertEqual(self.fake.placed, [])
 
     def test_a_report_whose_event_time_cannot_be_read_stops_the_adapter_at_start(self):
         # Read strictly, like every other record the adapter keeps: a report

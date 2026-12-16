@@ -1,16 +1,21 @@
 """CI's gating jobs together run all of make check, and the required check `go` fails unless each of them passed
 (docs/development.md, "What CI runs"). Reads the Makefile and ci.yml as text, in the plain form both are written in;
-a form it cannot read counts as a check no job runs, so it fails."""
+a form it cannot read counts as a check no job runs, so it fails. Also the coverage floor, which only the Makefile
+sets."""
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 # What make check must run (AGENTS.md, rule 2; docs/development.md, "What CI runs"): a check removed from the
 # Makefile's lists fails here, and is removed from this one only on purpose.
 CHECKS = ("deps", "fmt-check", "vet", "staticcheck", "golangci", "comment-refs", "shellcheck", "shellcheck-test",
-          "test", "coverage", "vuln", "build", "adapter-test", "research-test", "deploy-test", "mutation-test",
-          "release-tag-test", "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test", "ci-jobs-test")
+          "test", "coverage", "vuln", "build", "adapter-lint", "ibkr-test", "marketdata-full-test",
+          "research-test", "deploy-test", "mutation-test", "release-tag-test",
+          "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test", "ci-jobs-test")
 RUN = re.compile(r"(?:\./scripts/isolated-tmp/run\.sh )?make ([a-z0-9-]+)")
 
 
@@ -80,8 +85,9 @@ def unrun(makefile, workflow):
 
 
 # Each job the required check needs, and the variable its result is tested in.
-RESULTS = {"go-amd64": "AMD64_RESULT", "go-arm64": "ARM64_RESULT", "deploy-amd64": "DEPLOY_RESULT",
-           "workflow-and-shell-lint": "LINT_RESULT", "rule-surface-append-only": "RULE_SURFACE_RESULT"}
+RESULTS = {"go-amd64": "AMD64_RESULT", "go-arm64": "ARM64_RESULT", "marketdata-amd64": "MARKETDATA_RESULT",
+           "deploy-amd64": "DEPLOY_RESULT", "workflow-and-shell-lint": "LINT_RESULT",
+           "rule-surface-append-only": "RULE_SURFACE_RESULT"}
 # The one job that runs only on a pull request: its result must be success there, and skipped on main.
 ON_PULL_REQUESTS = "rule-surface-append-only"
 GATE = """    if: always()
@@ -123,9 +129,12 @@ ADAPTER_SUITES = {("adapter/ibkr", "tests"), ("adapter", "marketdata/tests")}
 
 
 def adapter_suites(makefile):
-    """The suites adapter-test's recipe runs through the parallel runner."""
-    recipe = re.search(r"(?m)^adapter-test:.*\n((?:\t.*\n)+)", makefile).group(1)
-    return set(re.findall(r"(?m)^\tcd (\S+) && python3 \S+/parallel-tests/run\.py -s (\S+)", recipe))
+    """The suites adapter-test's targets run through the parallel runner."""
+    found = set()
+    for target in checks(makefile, "adapter-test"):
+        for recipe in re.findall(r"(?m)^{}:.*\n((?:\t.*\n)+)".format(re.escape(target)), makefile):
+            found.update(re.findall(r"(?m)^\tcd (\S+) && python3 \S+/parallel-tests/run\.py -s (\S+)", recipe))
+    return found
 
 
 class CIJobsTest(unittest.TestCase):
@@ -178,8 +187,15 @@ class CIJobsTest(unittest.TestCase):
                     "        if: false\n" + run, "        continue-on-error: true\n" + run, ""):
             with self.subTest(new=new):
                 self.assertEqual(unrun(self.makefile, self.changed(self.workflow, run, new)), {"deploy-test"})
-        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "go-arm64, deploy-amd64,", "go-arm64,")),
-                         {"deploy-test"})
+        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "marketdata-amd64, deploy-amd64,",
+                                                           "marketdata-amd64,")), {"deploy-test"})
+
+    def test_the_fourteen_month_run_is_not_taken_for_the_two_year_one(self):
+        # go-arm64 runs the same suite on the shorter fixture.
+        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "marketdata-amd64, deploy-amd64,",
+                                                           "deploy-amd64,")), {"marketdata-full-test"})
+        self.assertIn("\nmarketdata-full-test: export TI_MOMENTUM_MEMORY_FULL = 1\n"
+                      "marketdata-full-test:\n\t$(MAKE) marketdata-test\n", self.makefile)
 
     def test_a_setting_that_could_hide_a_failed_make_is_found(self):
         job = "  deploy-amd64:\n"
@@ -200,6 +216,61 @@ class CIJobsTest(unittest.TestCase):
                 makefile = re.sub(r"(?m)^\tcd {} && .*\\\n.*\n".format(folder), "", self.makefile, count=1)
                 self.assertNotEqual(makefile, self.makefile)
                 self.assertNotEqual(adapter_suites(makefile), ADAPTER_SUITES)
+
+
+class CoverageFloorTest(unittest.TestCase):
+    """The Makefile alone sets the coverage floor (docs/development.md, "What CI runs"), and scripts/check-coverage.sh
+    fails a run below it."""
+
+    def environment(self, **extra):
+        # Without an outer make's flags, which would carry its own command-line variables into this one.
+        kept = {k: v for k, v in os.environ.items() if k not in ("COVERAGE_MIN", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES")}
+        return dict(kept, **extra)
+
+    def floor(self, *arguments, **extra):
+        """The floor `make coverage` hands the script."""
+        run = subprocess.run(["make", "-n", "coverage", *arguments], cwd=ROOT, env=self.environment(**extra),
+                             capture_output=True, text=True, check=True)
+        return re.search(r"(?m)^COVERAGE_MIN=(\S*) \./scripts/check-coverage\.sh ", run.stdout).group(1)
+
+    def check(self, covered, **extra):
+        """check-coverage.sh over a package of 1000 statements, covered of them run."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "go.mod").write_text("module example.com/floor\n\ngo 1.20\n")
+            Path(folder, "floor.go").write_text("package floor\n\nfunc F() {\n\tprintln()\n\tprintln()\n}\n")
+            Path(folder, "coverage.out").write_text(
+                "mode: atomic\nexample.com/floor/floor.go:4.2,4.11 {} 1\nexample.com/floor/floor.go:5.2,5.11 {} 0\n"
+                .format(covered, 1000 - covered))
+            return subprocess.run([ROOT / "scripts/check-coverage.sh", "coverage.out"], cwd=folder,
+                                  env=self.environment(**extra), capture_output=True, text=True)
+
+    def test_the_floor_is_the_makefiles_whatever_the_environment_says(self):
+        self.assertEqual(self.floor(), "80.0")
+        self.assertEqual(self.floor(COVERAGE_MIN="1.0"), "80.0")
+
+    def test_a_floor_given_on_makes_command_line_is_used(self):
+        self.assertEqual(self.floor("COVERAGE_MIN=95.0"), "95.0")
+
+    def test_a_run_below_the_floor_fails(self):
+        floor = self.floor()
+        below, at = self.check(799, COVERAGE_MIN=floor), self.check(800, COVERAGE_MIN=floor)
+        self.assertEqual((below.returncode, below.stderr), (1, "coverage 79.9% is below required 80.0%\n"))
+        self.assertEqual((at.returncode, at.stderr), (0, ""))
+
+    def test_the_script_has_no_floor_of_its_own(self):
+        for extra in ({}, {"COVERAGE_MIN": ""}):
+            with self.subTest(extra=extra):
+                run = self.check(1000, **extra)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("COVERAGE_MIN", run.stderr)
+
+    def test_a_floor_that_is_not_a_plain_number_fails(self):
+        # awk reads such a floor as 0, which every run passes.
+        for floor in ("abc", " ", "nan", "-5", "80.0.0", ".", "8o"):
+            with self.subTest(floor=floor):
+                run = self.check(1000, COVERAGE_MIN=floor)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("not a plain number", run.stderr)
 
 
 if __name__ == "__main__":

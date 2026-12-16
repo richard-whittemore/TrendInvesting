@@ -1,6 +1,7 @@
 package report_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -249,17 +250,42 @@ func TestTheAssumptionNamesALedgerThatIsAbsentOrUnreadable(t *testing.T) {
 func TestTheLedgerReadsOnlyTheFlexReadersCashMovements(t *testing.T) {
 	good := ledgerOf(t, transfer{"d1", startOfNewYorkDay(2), 5000})
 	cases := map[string][]byte{
-		"not json":         []byte("nope\n"),
-		"no final newline": good[:len(good)-1],
-		"version 1":        []byte(strings.Replace(string(good), `"schema_version":2`, `"schema_version":1`, 1)),
-		"another type":     []byte(strings.Replace(string(good), event.CashMovementEventType, "account.snapshot", 1)),
-		"no transaction":   []byte(strings.Replace(string(good), `"transaction_id":"d1"`, `"transaction_id":""`, 1)),
-		"twice":            append(append([]byte{}, good...), good...),
+		"not json":                []byte("nope\n"),
+		"no final newline":        good[:len(good)-1],
+		"version 1":               []byte(strings.Replace(string(good), `"schema_version":2`, `"schema_version":1`, 1)),
+		"another type":            []byte(strings.Replace(string(good), event.CashMovementEventType, "account.snapshot", 1)),
+		"no transaction":          []byte(strings.Replace(string(good), `"transaction_id":"d1"`, `"transaction_id":""`, 1)),
+		"twice":                   append(append([]byte{}, good...), good...),
+		"a field twice":           []byte(strings.Replace(string(good), `"amount":5000`, `"amount":5000,"amount":5`, 1)),
+		"a field twice alike":     []byte(strings.Replace(string(good), `"amount":5000`, `"amount":5000,"amount":5000`, 1)),
+		"a field in another case": []byte(strings.Replace(string(good), `"amount":5000`, `"Amount":5000`, 1)),
+		"a record's field twice":  []byte(strings.Replace(string(good), `"id":`, `"id":"ibkr-flex:d9","id":`, 1)),
+		"the payload twice":       []byte(strings.Replace(string(good), `"payload":`, `"payload":{},"payload":`, 1)),
+		"a restatement's ID":      []byte(strings.ReplaceAll(string(good), `d1"`, `d1:restated:1"`)),
+		"a note not the reader's": []byte(strings.Replace(string(good), `"id":`, `"note":"edited by hand","id":`, 1)),
 	}
 	for name, raw := range cases {
-		if got := report.ParseCashLedger(raw); got.Unreadable == "" || len(got.Movements) != 0 {
+		if bytes.Equal(raw, good) {
+			t.Fatalf("%s: the line is not damaged", name)
+		}
+		if got := report.ParseCashLedger(raw); got.Read || got.Unreadable == "" || len(got.Movements) != 0 {
 			t.Errorf("%s: %+v, want the ledger refused whole", name, got)
 		}
+	}
+	later := strings.ReplaceAll(strings.Replace(string(good), `"amount":5000`, `"amount":5000,"amount":5`, 1), `d1"`, `d2"`)
+	if got := report.ParseCashLedger(append(append([]byte{}, good...), later...)); got.Unreadable != "ledger line 2 is not a cash movement as the Flex reader writes it" || len(got.Movements) != 0 {
+		t.Errorf("a field twice on the second line: %+v, want the ledger refused whole, naming the line", got)
+	}
+	notText := strings.ReplaceAll(string(good), `d1"`, "d2\xff\"")
+	if got := report.ParseCashLedger(append(append([]byte{}, good...), notText...)); got.Unreadable != "ledger line 2 is not a cash movement as the Flex reader writes it" || len(got.Movements) != 0 {
+		t.Errorf("a second line not UTF-8: %+v, want the ledger refused whole, naming the line", got)
+	}
+	halfPair := strings.ReplaceAll(string(good), `d1"`, `d2\ud800"`)
+	if got := report.ParseCashLedger(append(append([]byte{}, good...), halfPair...)); got.Unreadable != "ledger line 2 is not a cash movement as the Flex reader writes it" || len(got.Movements) != 0 {
+		t.Errorf("half a surrogate pair on the second line: %+v, want the ledger refused whole, naming the line", got)
+	}
+	if got := report.ParseCashLedger([]byte(strings.ReplaceAll(string(good), `d1"`, "d\u00e9\ufffd\""))); !got.Read || len(got.Movements) != 1 || got.Movements[0].TransactionID != "d\u00e9\ufffd" {
+		t.Errorf("valid text past ASCII, U+FFFD included: %+v, want it read as written", got)
 	}
 	if got := report.ParseCashLedger(good); !got.Read || len(got.Movements) != 1 || got.Movements[0].Amount != 5000 {
 		t.Fatalf("good ledger: %+v", got)
@@ -596,6 +622,34 @@ func TestTheLedgerReadsTheFlexReadersOwnRecords(t *testing.T) {
 	unknown := strings.Replace(string(lines), `"source":`, `"sequence":1,"source":`, 1)
 	if report.ParseCashLedger([]byte(unknown)).Unreadable == "" {
 		t.Fatal("a field the reader does not write must refuse the ledger")
+	}
+}
+
+// The file adapter/ibkr's own tests hold the Flex reader's writer to, byte
+// for byte (test_flex.py): every form of line it writes is read.
+func TestEveryLineTheFlexReaderWritesIsRead(t *testing.T) {
+	raw, err := os.ReadFile("../../adapter/ibkr/tests/testdata/flex/cash-movements.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := report.ParseCashLedger(raw); !got.Read || len(got.Movements) != 9 {
+		t.Fatalf("the reader's own ledger: %+v", got)
+	}
+}
+
+// The costs file the same tests hold the writer to: each kind of cost, and
+// the fee restated and then reversed, which counts at its latest value.
+func TestEveryCostsLineTheFlexReaderWritesIsRead(t *testing.T) {
+	raw, err := os.ReadFile("../../adapter/ibkr/tests/testdata/flex/costs.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := report.ParseCostLedger(raw)
+	if !got.Read || len(got.Postings) != 4 || got.Restated != 2 || got.Reversed != 1 {
+		t.Fatalf("the reader's own costs ledger: %+v", got)
+	}
+	if fee := got.Postings[1]; fee.Kind != "fee" || fee.Amount != 0 {
+		t.Errorf("the reversed fee: %+v", fee)
 	}
 }
 

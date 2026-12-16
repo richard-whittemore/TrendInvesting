@@ -457,9 +457,9 @@ func (g *Gate) pend(id string, o reconcile.Outcome, p event.ReconciliationPayloa
 	// A cash increase may be reversed, so buys are sized without it while it
 	// pends (PendingCashIncrease); a decrease may be a withdrawal, so every
 	// buy is withheld while it pends (withheldOnCash).
-	direction := fmt.Sprintf("it is a cash increase of %s %s, like a deposit: this result withholds no buy, and buys are sized from the cash less it until the reader's records explain it, so a credit that is reversed is never invested", cents(cash.Residual), r.Currency)
+	direction := fmt.Sprintf("it is a cash increase of %s %s, like a deposit: this result withholds no buy, and buys are sized from the cash less it until the reader's records explain it, so a credit that is reversed is never invested", event.FormatCents(cash.Residual), r.Currency)
 	if cash.Residual < 0 {
-		direction = fmt.Sprintf("it is a cash decrease of %s %s, like a withdrawal: buys are withheld on the whole account while it pends, so no plan is sized on cash that may not be there, and sells and exits continue", cents(-cash.Residual), r.Currency)
+		direction = fmt.Sprintf("it is a cash decrease of %s %s, like a withdrawal: buys are withheld on the whole account while it pends, so no plan is sized on cash that may not be there, and sells and exits continue", event.FormatCents(-cash.Residual), r.Currency)
 	}
 	// A repeat of a difference already pending is that difference: it is
 	// judged against the first reading's day and decided with it, so its
@@ -473,7 +473,7 @@ func (g *Gate) pend(id string, o reconcile.Outcome, p event.ReconciliationPayloa
 	}
 	r.Classification, r.Action, r.ScopeCashComponents = event.ReconciliationPendingCashRead, event.ReconciliationActionAlert, nil
 	r.Detail = fmt.Sprintf("pending-cash-read: %s%s; the Flex reader %s, so a deposit or withdrawal it has not yet recorded may explain it; %s; %s; the difference is checked again at each reconciliation until the reader's records explain it, or it is Degraded on cash once the reader has covered %s or more than %d sessions have closed since",
-		repeat, strings.TrimPrefix(r.Detail, "unexplained: "), read, direction, g.stateClause(), found.In(nysecalendar.NewYork).Format("20060102"), pendingSessions)
+		repeat, o.Differences, read, direction, g.stateClause(), found.In(nysecalendar.NewYork).Format("20060102"), pendingSessions)
 	if same != nil {
 		// The difference paged with its first reading: the repeat names
 		// it, so the reporter does not page again (one difference, one
@@ -595,7 +595,7 @@ func (g *Gate) settlePending(id string, p event.ReconciliationPayload) []Reconci
 			c.Expected, c.Residual, c.Explained = c.Expected+sum, 0, true
 			r.Classification, r.Action = event.ReconciliationExplained, event.ReconciliationActionContinue
 			r.Detail = fmt.Sprintf("explained: the cash difference of %s %s that reconciliation %s found pending a reading is explained by the transfers and costs the Flex reader has since recorded: %s",
-				cents(pc.cash.Residual), r.Currency, r.ReconciliationID, strings.Join(ids, ", "))
+				event.FormatCents(pc.cash.Residual), r.Currency, r.ReconciliationID, strings.Join(ids, ", "))
 		case sumErr != nil:
 			why = "the transfers and costs recorded since cannot be summed: " + sumErr.Error()
 		case g.flex != nil && g.flex.Covers(pc.to):
@@ -616,7 +616,7 @@ func (g *Gate) settlePending(id string, p event.ReconciliationPayload) []Reconci
 			r.Classification, r.Action = event.ReconciliationUnexplained, event.ReconciliationActionDegrade
 			r.ScopeCashComponents = []string{event.ReconciliationComponentCash}
 			r.Detail = fmt.Sprintf("unexplained: total cash: the difference that reconciliation %s found pending a reading, now %s %s after the transfers and costs recorded since (%s), is not explained: %s",
-				r.ReconciliationID, cents(c.Residual), r.Currency, strings.Join(ids, ", "), why)
+				r.ReconciliationID, event.FormatCents(c.Residual), r.Currency, strings.Join(ids, ", "), why)
 		}
 		r.InputID = pc.inputID
 		r.Components = []event.ReconciliationComponent{c}
@@ -631,14 +631,6 @@ func (g *Gate) settlePending(id string, p event.ReconciliationPayload) []Reconci
 	}
 	g.pendingCash = kept
 	return out
-}
-
-func cents(c int64) string {
-	sign := ""
-	if c < 0 {
-		sign, c = "-", -c
-	}
-	return fmt.Sprintf("%s%d.%02d", sign, c/100, c%100)
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }

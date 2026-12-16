@@ -71,12 +71,24 @@ const (
 	// The engine's wire fixtures, as the reporter reads them.
 	engineWire     = "internal/targetweight/testdata/wire/"
 	engineWireTest = "internal/report/wire_fixtures_test.go:TestTheReporterReadsTheEnginesWireFixtures"
+	// engineDecisionTest reads a momentum month's decision, skip and refusal.
+	engineDecisionTest = "internal/report/wire_fixtures_test.go:TestTheReporterReadsTheEnginesDecisionFixtures"
 
 	// turtleOnly holds for a type only the Turtle reducer (internal/strategy)
 	// or a backtest of it makes: cmd/engine's registry of live strategies
 	// does not hold it.
 	turtleOnly = "retired with Turtle (ADR 0029): no live strategy makes it"
 )
+
+// flexStatusFile is the Flex reader's status file read by the engine's own
+// decoder. The file names neither an account nor an event type: the engine
+// adds its own account (event.DecodeFlexStatus).
+type flexStatusFile struct{ event.FlexStatusPayload }
+
+func (f *flexStatusFile) UnmarshalJSON(raw []byte) (err error) {
+	f.FlexStatusPayload, err = event.DecodeFlexStatus(raw, "boost")
+	return err
+}
 
 // wireCoverage names every event type internal/event declares. A live
 // program is the IBKR adapter, the data job, the operator tool, the engine
@@ -95,12 +107,15 @@ var wireCoverage = map[string]wireEntry{
 	"account.cost":              {fixture: adapterFixtures + "cost.json", test: adapterPayloadTest, payload: func() any { return new(event.CostPayload) }, version: event.CostSchemaVersion},
 	"account.margin.reading":    {fixture: adapterFixtures + "margin_reading.json", test: adapterPayloadTest, payload: func() any { return new(event.MarginReadingPayload) }, version: event.MarginReadingSchemaVersion},
 	"market.mark.recorded":      {fixture: adapterFixtures + "mark.json", test: adapterPayloadTest, payload: func() any { return new(event.MarkRecordedPayload) }, version: event.MarkRecordedEvidenceVersion},
+	"market.mark.unavailable":   {fixture: adapterFixtures + "mark_unavailable.json", test: "internal/targetweight/missing_mark_test.go:TestTheHandlerReadsTheAdaptersUnavailableMarkFixture", payload: func() any { return new(event.MarkUnavailablePayload) }, version: event.MarkUnavailableSchemaVersion},
 	"execution.fill":            {fixture: adapterFixtures + "paper_reports.json", test: adapterReportsTest, payload: func() any { return new(event.TargetWeightFillPayload) }},
 	"execution.order.lifecycle": {fixture: adapterFixtures + "paper_reports.json", test: adapterReportsTest, payload: func() any { return new(event.LimitOrderLifecyclePayload) }},
 	"execution.order.retired":   {fixture: adapterFixtures + "paper_retired.json", test: adapterRetiredTest, payload: func() any { return new(event.OrderRetiredPayload) }},
 	// The Flex reader's dividends file to the engine (ADR 0019): the reader's
 	// test writes exactly this file. Nothing calls the engine's decoder yet.
 	"ibkr-flex.dividend": {fixture: adapterFixtures + "flex/dividends.jsonl", test: "internal/event/flex_dividends_test.go:TestTheFileTheReaderWritesIsRead", decode: func(raw []byte) error { _, err := event.DecodeFlexDividends(raw); return err }},
+	// The Flex reader's status file to the engine, which makes the event of it.
+	"account.flex-status": {fixture: adapterFixtures + "flex/status.json", test: "cmd/engine/flex_test.go:TestTheEngineReadsTheStatusFileTheFlexReaderWrites", payload: func() any { return new(flexStatusFile) }, version: event.FlexStatusSchemaVersion},
 	// The engine to the IBKR adapter, which sends the order it releases.
 	"risk.order.released": {fixture: adapterFixtures + "paper_released.json", test: adapterReportsTest, payload: func() any { return new(event.OrderReleasedPayload) }, version: event.OrderReleasedSchemaVersion},
 	// The data job to the engine, through the IBKR adapter: the
@@ -134,48 +149,33 @@ var wireCoverage = map[string]wireEntry{
 	"risk.margin.alarm":          {fixture: engineWire + "margin-alarm.json", test: engineWireTest, payload: func() any { return new(event.MarginAlarmPayload) }},
 	"risk.sale.withheld":         {fixture: engineWire + "sale-withheld.json", test: engineWireTest, payload: func() any { return new(event.SaleWithheldPayload) }},
 	"risk.reconciliation.result": {fixture: engineWire + "reconciliation-result.json", test: engineWireTest, payload: func() any { return new(event.ReconciliationResultPayload) }},
-	// Known gaps: sent between live programs, with no fixture that both
-	// sides are held to.
-	"strategy.targets.decided":       {knownGap: "the engine logs it; the reporter, the operator tool's restart check and the IBKR adapter's probe read it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and no reader's test decodes it"},
-	"market.mark.unavailable":        {knownGap: "the IBKR adapter (snapshot.py) sends it to the engine"},
-	"account.flex-status":            {knownGap: "the Flex reader (flex.py) writes the status file the engine reads it from"},
-	"strategy.run.approval-accepted": {knownGap: "the engine logs it; the operator tool's restart check reads it"},
-	"strategy.order.skipped":         {knownGap: "the engine logs it; the reporter reads it"},
-	"risk.order.refused":             {knownGap: "the engine logs it; the reporter and the IBKR adapter's probe read it"},
+	// The IBKR adapter's probe is held to the decision and the refusal
+	// (adapter/ibkr/tests/test_decision_fixtures.py), and the restart
+	// check's latch to a Boost decision beside them
+	// (internal/restart/latch_test.go). An entry names one fixture and one
+	// test, so nothing here checks that Boost fixture,
+	// targets-decided-latched.json, or that its reader's test exists; the
+	// engine's tests hold its bytes. Not yet held to them: the restart
+	// check's rebalance in progress and journal-query.
+	"strategy.targets.decided": {fixture: engineWire + "targets-decided.json", test: engineDecisionTest, payload: func() any { return new(event.TargetsDecidedPayload) }},
+	"strategy.order.skipped":   {fixture: engineWire + "order-skipped.json", test: engineDecisionTest, payload: func() any { return new(event.OrderSkippedPayload) }},
+	"risk.order.refused":       {fixture: engineWire + "order-refused.json", test: engineDecisionTest, payload: func() any { return new(event.OrderRefusedPayload) }},
+	// The engine to the operator tool's restart check, which reads the
+	// rebalance an accepted approval carried in (ADR 0027, note of 2026-10-28).
+	"strategy.run.approval-accepted": {fixture: engineWire + "run-approval-accepted.json", test: "internal/restart/rebalance_handler_test.go:TestTheRestartCheckReadsTheEnginesApprovalAcceptedFixture", payload: func() any { return new(event.RunApprovalAcceptedPayload) }},
 	// No live program sends these to another.
-	"market.corporate-action":                 {noBoundary: "no live program writes one: the Flex reader keeps dividends in a file of its own (ADR 0019)"},
-	"market.instrument-classification":        {noBoundary: "no program writes one: only the retired Turtle reducer reads it (ADR 0009, ADR 0029)"},
-	"adapter.run.stopped":                     {noBoundary: "no program writes one: the LEAN adapter that did is retired (ADR 0012, ADR 0029)"},
-	"replay.run.completed":                    {noBoundary: "ends a backtest: no live program sends it"},
-	"strategy.configuration":                  {noBoundary: turtleOnly},
-	"strategy.setup.evaluated":                {noBoundary: turtleOnly},
-	"strategy.signal":                         {noBoundary: turtleOnly},
-	"strategy.watchlist.published":            {noBoundary: turtleOnly},
-	"strategy.universe.eligibility":           {noBoundary: turtleOnly},
-	"strategy.trade.proposed":                 {noBoundary: turtleOnly},
-	"strategy.add.proposed":                   {noBoundary: turtleOnly},
-	"strategy.exit.proposed":                  {noBoundary: turtleOnly},
-	"strategy.proposal.declined":              {noBoundary: turtleOnly},
-	"strategy.proposal.expired":               {noBoundary: turtleOnly},
-	"strategy.protective-stop.set":            {noBoundary: turtleOnly},
-	"strategy.exit-order.set":                 {noBoundary: turtleOnly},
-	"strategy.campaign.opened":                {noBoundary: turtleOnly},
-	"strategy.campaign.unit-added":            {noBoundary: turtleOnly},
-	"strategy.campaign.units-stopped":         {noBoundary: turtleOnly},
-	"strategy.campaign.evaluated":             {noBoundary: turtleOnly},
-	"strategy.campaign.exited":                {noBoundary: turtleOnly},
-	"strategy.campaign.cash-in-lieu":          {noBoundary: turtleOnly},
-	"strategy.campaign.dividend":              {noBoundary: turtleOnly},
-	"strategy.drawdown-step.applied":          {noBoundary: turtleOnly},
-	"strategy.notional-account.cash-adjusted": {noBoundary: turtleOnly},
-	"strategy.notional-account.rebased":       {noBoundary: turtleOnly},
-	"strategy.notional-account.recovered":     {noBoundary: turtleOnly},
-	"strategy.instrument.symbol-changed":      {noBoundary: turtleOnly},
+	"market.corporate-action":            {noBoundary: "no live program writes one: the Flex reader keeps dividends in a file of its own (ADR 0019)"},
+	"adapter.run.stopped":                {noBoundary: "no program writes one: the LEAN adapter that did is retired (ADR 0012, ADR 0029)"},
+	"replay.run.completed":               {noBoundary: "ends a backtest: no live program sends it"},
+	"strategy.configuration":             {noBoundary: turtleOnly},
+	"strategy.campaign.exited":           {noBoundary: turtleOnly},
+	"strategy.campaign.cash-in-lieu":     {noBoundary: turtleOnly},
+	"strategy.instrument.symbol-changed": {noBoundary: turtleOnly},
 }
 
 // wireGaps is how many known gaps wireCoverage holds. Only ever lower it: a
 // new type that crosses a boundary comes with its fixture.
-const wireGaps = 6
+const wireGaps = 0
 
 // TestEveryEventTypeHasAWireFixtureOrAStatedReason holds wireCoverage to the
 // source: the event types internal/event declares, the fixtures that prove

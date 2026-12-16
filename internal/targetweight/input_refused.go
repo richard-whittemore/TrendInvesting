@@ -17,10 +17,12 @@ import (
 //
 // Invariant: a handler changes its own books only once every check, the
 // gate's included, has passed, so a report recorded as refused is counted in
-// none. An error after that point is a defect of the engine, recorded as
-// refused although the report was counted: in planning the buys that a
-// counted report on the last sell starts, or in Boost's verdict count after
-// the gate has ended a retired order.
+// none. A refused fill or lifecycle report still names the orders it may be
+// about, so none is retired as never sent (refusedReport; ADR 0026, point 2,
+// "Boost", clarified 2026-12-16). An error after those checks is a defect of
+// the engine, recorded as refused although the report was counted: in
+// planning the buys that a counted report on the last sell starts, or in
+// Boost's verdict count after the gate has ended a retired order.
 func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
 	out, err := h.apply(in)
 	if err == nil || !event.RecordsRefusal(in.Type) {

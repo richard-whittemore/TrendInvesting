@@ -102,7 +102,9 @@ the same file contract, with these differences:
   labels a later catch-up needs; a source that fails is named);
 - per session after the last stream the grouped bars are recorded once
   (history.backfill, the request Boost's job makes; a session either job
-  has recorded is not fetched again, and a retracted session never is);
+  has recorded is not fetched again, and a retracted session is never
+  recorded: each firing that steps over one asks Massive only to confirm it,
+  as Boost's does, _confirm_cancelled);
   then, for every such session with the labels of both sources within the
   week up to it, its universe: the common-stock listing dated that session
   with that same recording's bars (steps.run_universe, so the two recordings
@@ -138,6 +140,9 @@ the same file contract, with these differences:
   record a window long past) is re-encoded alone, each with the holdings its
   own bars name, and must match byte for byte (_reencode_changed; more than
   MAX_REENCODED is a run by hand, --reencode-all);
+- a new file is read as the IBKR adapter reads it before it is given its name
+  and listed (_refuse_as_adapter): one the adapter would refuse is not
+  written, and the job fails naming it and why;
 - retractions (one rule, on every path): a published file covers sessions
   first..last and is encoded under exactly the retractions recorded for
   sessions on or before last (encode's ``retracted_through=last``), when it
@@ -842,8 +847,9 @@ def _not_served(session, now, error):
 def _confirm_cancelled(client, days, latest, now):
     """Asks Massive once for each retracted day of ``days`` and returns only if every one is confirmed cancelled: the
     vendor's no-data answer (status OK, a count of 0, no bars). Bars contradict the retraction, and any other answer
-    confirms nothing; both refuse, and a 403 for ``latest``, the latest settled session, waits (_not_served). Boost
-    reads no retraction, so nothing after this would notice a real session skipped. Nothing is recorded: a firing that
+    confirms nothing; both refuse, and a 403 for ``latest``, the latest settled session, waits (_not_served). Nothing
+    after this would notice a real session skipped: Boost reads no retraction, and an IRA's engine takes the day off
+    its calendar (docs/manual/market-data.md, "A session the exchange cancels"). Nothing is recorded: a firing that
     writes a file past the day asks again, so an empty answer on the day's own evening is never the last word."""
     client = _LatestSession(client, latest)
     for day in days:
@@ -1339,7 +1345,8 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
     (its own calendar and its own last close), the files form one unbroken chain from the base, and no
     other stream file is in the folder, except one newest file published by a run that stopped before its
     manifest was updated (the first file included: the manifest is written before it), which is taken in
-    only if it encodes again byte for byte. With ``rebuild`` (by hand, --rebuild-manifest) every file is
+    only if it encodes again byte for byte and the adapter would not refuse it (_refuse_as_adapter). With
+    ``rebuild`` (by hand, --rebuild-manifest) every file is
     taken in by that rule, in chain order, into a new manifest. Returns (manifest, [(first, last, path)]);
     refuses anything else, so a published file truncated, changed or gone, the newest included, is never
     written again from today's recordings and holdings."""
@@ -1411,6 +1418,7 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         without = [dt.date.fromisoformat(d) for d in _stream_without_universe(path)]
         _verify_momentum([(first, last, path)], data, cfg, base, identity, engine_log, ranker,
                          without_universe=without)
+        _refuse_as_adapter(path, path, identity, spans, rebuild)
         manifest["files"].append(_manifest_entry(path, first, last, without))
         spans.append((first, last, path))
         newest = last
@@ -1422,6 +1430,58 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         manifest["actions"] = checked_actions
         _write_manifest(directory, manifest)
     return manifest, spans
+
+
+# The start of a line as encode.write_stream writes it, whose ID needs no escape.
+_LINE_ID = re.compile(rb'\{"id":"([^"\\]*)"')
+
+
+def _refuse_as_adapter(file, path, identity, spans, rebuild=False):
+    """Refuses a new stream file the IBKR adapter would refuse, so it is never listed (docs/manual/market-data.md,
+    "A file the adapter would refuse").
+
+    ``file`` holds the bytes that are, or are to be, installed as ``path``;
+    ``spans`` are the run's published files before it. With ``rebuild`` no
+    manifest says whether the engine has read the file, so the refusal must
+    not call it a leftover to move aside (ADR 0027). The checks are the
+    adapter's own (engine_log.py, "The stream file"): its strict read, the
+    closes it marks the last session at, and the file against those before
+    it. Each file is read a line at a time, and only the new file's input
+    IDs are kept (docs/live-trading/lessons-2026-10.md L1)."""
+    named = {}
+    try:
+        closes = engine_log.LastCloses(engine_log.stream_session(os.path.basename(path)), kinds,
+                                       nyse_calendar.NEW_YORK)
+
+        def keep(envelope):
+            closes.add(envelope)
+            if spans:   # only a retraction may be named again, and only with its own payload
+                kind = (envelope["type"], envelope["schema_version"])
+                named[envelope["id"]] = {"id": envelope["id"], "type": kind[0], "schema_version": kind[1],
+                                         "payload": envelope["payload"] if kind == kinds.RETRACTED else None}
+        read = engine_log.read_stream(file, os.path.basename(path), identity.run_id, identity.configuration_hash,
+                                      identity.strategy_version, kinds, nyse_calendar.NEW_YORK, keep)
+        closes.closes()
+        engine_log.check_follows(read.first, spans[-1][1] if spans else None)
+        for _, _, earlier in spans:
+            with open(earlier, "rb") as f:
+                for line in f:
+                    quick = _LINE_ID.match(line)
+                    if quick and quick.group(1).decode("utf-8") not in named:
+                        continue
+                    envelope = json.loads(line)
+                    if envelope["id"] in named:
+                        engine_log.check_named_once(envelope, named[envelope["id"]], os.path.basename(earlier), kinds)
+    except engine_log.StreamFault as e:
+        if file != path:
+            state = "It was not written or listed"
+        elif rebuild:
+            state = "No manifest is written, and the engine may have read the file already: do not move it"
+        else:
+            state = "It is in the run's folder but not in its manifest; it is left as it is, unlisted"
+        raise Refused("the IBKR adapter would refuse {}: {}. {}; this stops the job for a person (docs/manual/"
+                      "market-data.md, \"A file the adapter would refuse\")".format(
+                          path, e, state)) from None
 
 
 def _without_universe(data, first, last, retracted):
@@ -1503,10 +1563,10 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         raise Refused("session {} precedes the run's base {}".format(session, base))
     retracted = encode.load_retractions(data)
     # The job's session, and the latest, are the last real closes on or before them.
-    session = _last_real_session(data, session, retracted)
+    requested, session = session, _last_real_session(data, session, retracted)
     if session < base:
         raise Refused("session {} precedes the run's base {}".format(session, base))
-    latest = settled_session(now(), settle)
+    settled = latest = settled_session(now(), settle)
     while latest in retracted:
         latest = _session_before(latest)
     if session == latest:
@@ -1519,6 +1579,10 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         warn("ECB history fetch failed ({}); continuing with recorded fixings".format(e))
     manifest, spans = _published(directory, instance, existing, base, data, cfg, identity, engine_log, ranker,
                                  retracted, rebuild=rebuild_manifest)
+    previous = spans[-1][1] if spans else None
+    after = base if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
+    # The cancelled days this firing steps over: those after the last file, up to the session asked for.
+    cancelled = [d for d in sorted(retracted) if after <= d <= requested]
     for first, last, path in spans:
         if first <= session <= last:
             # The requested file is always encoded again: any recording it reads (a retraction, a bar, a
@@ -1529,6 +1593,8 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
             others = [s for s in spans if s[2] != path]   # the requested file is encoded once, above
             manifest["actions"] = _reencode_changed(manifest, others, data, cfg, base, identity, engine_log, ranker,
                                                     reencode_all, now_set=snapshot)
+            if cancelled:
+                _confirm_cancelled(client_factory(key), cancelled, settled, now)
             _write_manifest(directory, manifest)
             entry = next(e for e in manifest["files"] if e["name"] == os.path.basename(path))
             recent = [d for d in entry["without_universe"] if dt.date.fromisoformat(d) >= latest - dt.timedelta(days=7)]
@@ -1536,13 +1602,14 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
                 warn("{} was written without the universe of {}: a decision on it is withheld "
                      "(missing-universe)".format(path, ", ".join(recent)))
             return path
-    previous = spans[-1][1] if spans else None
-    first = base if previous is None else nyse_calendar.sessions_after(previous, 1)[0]
+    first = after
     span = [d for d in nyse_calendar.sessions(first, session) if d not in retracted]
     if previous is None and len([d for d in nyse_calendar.sessions(base, session) if d not in retracted]) < cfg.trend_closes:
         raise Refused("the history {}..{} holds fewer sessions than the {} closes of the trend".format(
             base, session, cfg.trend_closes))
-    client = _LatestSession(client_factory(key), session if session == latest else None)
+    vendor = client_factory(key)   # one client, so its pacing spaces every request of the firing
+    _confirm_cancelled(vendor, cancelled, settled, now)
+    client = _LatestSession(vendor, session if session == latest else None)
     try:
         for day in span:
             if not _has_bars(data, day):
@@ -1590,7 +1657,9 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         manifest = {"manifest_version": MANIFEST_VERSION, "base": base.isoformat(), "files": [], "actions": {}}
         _write_manifest(directory, manifest)
     _write_skipped_dividends(os.path.dirname(directory), skipped, session)
-    path = encode.write_stream(os.path.join(directory, "{}-{}.jsonl".format(instance, session)), envelopes)
+    path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
+    # Read as the adapter reads it before it has its name: the adapter takes any file of that name it finds.
+    encode.write_stream(path, envelopes, check=lambda file: _refuse_as_adapter(file, path, identity, spans))
     manifest["files"].append(_manifest_entry(path, first, session, without))
     manifest["actions"] = actions
     _write_manifest(directory, manifest)

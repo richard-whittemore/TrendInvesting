@@ -103,8 +103,8 @@ type flexDividendLineRow struct {
 // record a line in the file's order, each checked as the reader writes it
 // (adapter/ibkr/flex.py read_dividends). It is stricter than that reader on
 // what the reader never writes: a field stated twice is refused even when
-// both agree, and so are half a surrogate pair escaped alone, a time not in
-// flexStampLayout, and the first second of the year 1, Go's zero time. A
+// both agree, and so are a time not in flexStampLayout and the first second
+// of the year 1, Go's zero time. A
 // dividend and its withholding are two records, never netted here (ADR 0019,
 // amended 2026-12-12). A row's first record is under its own ID, and each
 // restatement after it is numbered in turn, so an ID written twice is refused
@@ -143,15 +143,25 @@ func DecodeFlexDividends(raw []byte) ([]FlexDividendRecord, error) {
 	return records, nil
 }
 
-func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
+// flexTextAsWritten checks that line, one line of any of the Flex reader's
+// three files, is text encoding/json reads as the file states it: it reads a
+// byte that is not UTF-8, and half a surrogate pair escaped alone, as U+FFFD
+// (adapter/ibkr/flex.py _ledger_record refuses the same lines).
+func flexTextAsWritten(line []byte) error {
 	if !utf8.Valid(line) {
-		return FlexDividendRecord{}, errors.New("it is not UTF-8 text")
+		return errors.New("it is not UTF-8 text")
 	}
-	// encoding/json reads half a pair as U+FFFD, another text than the file's.
 	for _, escape := range flexEscape.FindAllSubmatch(line, -1) {
 		if escape[1] != nil {
-			return FlexDividendRecord{}, fmt.Errorf("it escapes half a surrogate pair alone, %s", escape[0])
+			return fmt.Errorf("it escapes half a surrogate pair alone, %s", escape[0])
 		}
+	}
+	return nil
+}
+
+func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
+	if err := flexTextAsWritten(line); err != nil {
+		return FlexDividendRecord{}, err
 	}
 	var l flexDividendLine
 	stated, err := decodeFlexObject(line, flexRecordFields, &l)

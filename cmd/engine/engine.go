@@ -294,13 +294,13 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// decisions was released. With -resume, this process first rebuilds its
 	// state from a previous process's log (ADR 0026 §5). The end-of-run
 	// journal below is written exactly as before either way.
-	logHeader := journal.NewLogHeader(configurationHash, strategyVersion)
+	runHeader := logHeader(comp)
 	var recovery journal.Recovery
 	if opts.resumePath != "" {
 		if recovery, err = recoverLogFile(opts.resumePath); err != nil {
 			return err
 		}
-		if err := checkResumable(recovery, logHeader, configEnvelope); err != nil {
+		if err := checkResumable(recovery, runHeader, configEnvelope); err != nil {
 			return err
 		}
 	}
@@ -315,7 +315,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 		return err
 	}
 	defer func() { _ = logFile.Close() }()
-	log, err := journal.CreateLog(durableLogSink(logFile), logHeader)
+	log, err := journal.CreateLog(durableLogSink(logFile), runHeader)
 	if err != nil {
 		return fmt.Errorf("engine: %w", err)
 	}

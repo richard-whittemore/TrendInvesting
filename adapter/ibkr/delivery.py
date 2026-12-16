@@ -115,10 +115,10 @@ import logging
 import os
 import re
 from collections import namedtuple
-from datetime import date, datetime, time as clock_time, timedelta, timezone
+from datetime import date, datetime, time as clock_time
 
-from relay import (ENVELOPE_VERSION, LOG_INPUT, PAYLOAD_HASH, TIME, ResolveRefused, _committed_groups, _is_count, _is_text,
-                   _is_time, head_identity, read_engine_log, run_identity)
+from relay import (LOG_INPUT, ResolveRefused, _committed_groups, _is_count, _is_text, head_identity, read_engine_log,
+                   run_identity)
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, reconciliation_record
 from wire import kinds, marketdata_module
 
@@ -134,13 +134,6 @@ STAGED_SUFFIX = ".staged"
 # the work per input however long the batch (see the module, "In parts"). A
 # batch's first part also holds every adapter entry ahead of its stream.
 CHUNK_ENTRIES = 200
-# A stream file's name: <engine>-<last session>.jsonl (the data job writes
-# boost-YYYY-MM-DD.jsonl); every other name in the folder (the data job's
-# temporary *.part file, say) is left alone.
-STREAM_FILE = re.compile(r"[a-z][a-z0-9-]*-([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl")
-# The fields of one envelope as the data job writes it (encode._Stream.add).
-STREAM_FIELDS = ("configuration_hash", "correlation_id", "envelope_version", "event_time", "id", "payload",
-                 "payload_hash", "recorded_at", "schema_version", "sequence", "source", "strategy_version", "type")
 BATCH_FIELDS = ("files", "run", "snapshot", "state")
 # A batch this adapter records carries journal_checked: its broker snapshot's reading ran the journal check of the
 # close window (loop._journal_fills), so one that stood for a close bounds that check's walk for later readings (ADR
@@ -159,17 +152,21 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 # The regular session opens at 9:30 New York on every NYSE trading day; it
 # closes at the calendar's close (4 p.m., 1 p.m. on an early close).
 SESSION_OPEN = clock_time(9, 30)
-# How a person settles a refused file (docs/manual/market-data.md, "What
-# happens to the file").
-SETTLE = ("with the adapter stopped, move the file out of the run's stream folder (keep it: it is evidence, never "
-          "edit it), run the data job again (sudo systemctl start ti-data.service, or ti-data@<instance>.service "
-          "for an IRA), and start the adapter again (sudo systemctl start ti-adapter-boost, or "
-          "ti-adapter@<instance> for an IRA) (docs/manual/market-data.md, \"What happens to the file\")")
+# Boost's stream folder in the data job's streams (STREAMS/boost/<run>/); every
+# other is an IRA's, named for its instance (adapter/marketdata/tidata.py).
+BOOST = "boost"
+# The IRA whose units the manual's refused-file steps name (docs/manual/market-data.md, "What happens to the file").
+MANUAL_IRA = "trad-ira"
 
 
-# The data job's calendar and table of the inputs it writes, loaded by path
-# from the layout the adapter is installed in beside it (provision.sh adapter).
+# The data job's calendar, table of the inputs it writes and strict read of a
+# stream file, loaded by path from the layout the adapter is installed in
+# beside it (provision.sh adapter).
 nyse_calendar = marketdata_module("nyse_calendar")
+engine_log = marketdata_module("engine_log")
+# A stream file's name; every other name in the folder (the data job's
+# temporary *.part file, say) is left alone.
+STREAM_FILE = engine_log.STREAM_FILE
 DELIVERED_KINDS = kinds.DELIVERED_KINDS
 
 
@@ -210,109 +207,49 @@ def market_open(at):
     return opens <= ny < nyse_calendar.session_close(day)
 
 
+def _settle(path):
+    """How a person settles the refused file at path (docs/manual/market-data.md, "What happens to the file").
+
+    Boost's data job writes a file moved out again from its recordings. An
+    IRA's never writes one its manifest lists again, and stops while one is
+    gone (ADR 0027: an input the engine may have read is never rewritten). A
+    run of it still going may list the file only when it ends, so the message
+    gives no step that moves it: the manual's steps stop the job's timer and
+    wait for a running job before the manifest is read. Those steps name the
+    Traditional IRA's units, so another IRA's message gives the name to put in
+    them.
+    """
+    manual = " (docs/manual/market-data.md, \"What happens to the file\")"
+    instance = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(path))))
+    if instance == BOOST:
+        return ("with the adapter stopped, move the file out of the run's stream folder (keep it: it is evidence, "
+                "never edit it), run the data job again (sudo systemctl start ti-data.service), and start the adapter "
+                "again (sudo systemctl start ti-adapter-boost)" + manual)
+    rename = "" if instance == MANUAL_IRA else ", with this account's name ({}) in place of {}".format(
+        instance, MANUAL_IRA)
+    return ("do not move the file, leave the adapter ti-adapter@{} stopped, and start nothing by hand until you have "
+            "followed the IRA steps{}".format(instance, rename) + manual)
+
+
 def _refused(path, why):
     return StreamRefused("the stream file {} is refused: {}. Nothing from it, or from any file after it, is sent; {}"
-                         .format(path, why, SETTLE))
+                         .format(path, why, _settle(path)))
 
 
 def read_stream(path, run, configuration_hash, strategy_version):
-    """The stream file at path as a Stream, read strictly against the run now running; StreamRefused otherwise."""
-    name = os.path.basename(path)
-    matched = STREAM_FILE.fullmatch(name)
+    """The stream file at path as a Stream, read strictly against the run now running; StreamRefused otherwise.
+
+    The read is engine_log.read_stream, which the data job makes of a new
+    IRA file before it lists it (docs/manual/market-data.md, "A file the
+    adapter would refuse").
+    """
+    envelopes = []
     try:
-        session = date.fromisoformat(matched.group(1)) if matched else None
-    except ValueError:
-        session = None
-    if session is None:
-        raise _refused(path, "its name is not <engine>-<session>.jsonl")
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-    except OSError as err:
-        raise _refused(path, "it cannot be read ({})".format(err.strerror or err)) from None
-    if not data:
-        raise _refused(path, "it holds no envelopes")
-    if not data.endswith(b"\n"):
-        raise _refused(path, "its last line is not complete")
-    envelopes, seen = [], set()
-    for n, raw in enumerate(data.split(b"\n")[:-1], 1):
-        try:
-            envelope = json.loads(raw.decode("utf-8"))
-        except ValueError:
-            raise _refused(path, "line {} is not JSON".format(n)) from None
-        why = _envelope_fault(envelope, n)
-        if why:
-            raise _refused(path, "line {} {}".format(n, why))
-        if envelope["id"] in seen:
-            raise _refused(path, "line {} names input {} a second time".format(n, envelope["id"]))
-        seen.add(envelope["id"])
-        for field, want in (("correlation_id", run), ("configuration_hash", configuration_hash),
-                            ("strategy_version", strategy_version)):
-            if envelope[field] != want:
-                raise _refused(path, "it is not this run's: line {} carries {} {!r}, and the engine now runs {!r} "
-                                     "(a file the data job wrote for another run or another configuration)".format(
-                                         n, field, envelope[field], want))
-        envelopes.append(envelope)
-    closed = []
-    for n, envelope in enumerate(envelopes, 1):
-        if (envelope["type"], envelope["schema_version"]) == kinds.SESSION_CLOSED:
-            day = _closed_session(envelope["payload"])
-            if day is None:
-                raise _refused(path, "line {} closes a session with no period_end that can be read".format(n))
-            closed.append(day)
-    if (envelopes[-1]["type"], envelopes[-1]["schema_version"]) != kinds.SESSION_CLOSED:
-        raise _refused(path, "its last line is not a session's close; the data job ends every file with the "
-                             "close of its last session")
-    if closed[-1] != session:
-        raise _refused(path, "its name gives session {}, but its last line closes session {}".format(
-            session, closed[-1]))
-    return Stream(name, session, closed[0], hashlib.sha256(data).hexdigest(), envelopes)
-
-
-def _closed_session(payload):
-    """The New York date of a session close's period_end, or None if it is not a time with its zone."""
-    text = payload.get("period_end")
-    if not _is_time(text, TIME):
-        return None
-    zone = TIME.fullmatch(text).group(2)
-    offset = timedelta(0) if zone == "Z" else (1 if zone[0] == "+" else -1) * timedelta(
-        hours=int(zone[1:3]), minutes=int(zone[4:6]))
-    at = datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) - offset
-    return at.astimezone(nyse_calendar.NEW_YORK).date()
-
-
-def _envelope_fault(envelope, n):
-    """Why line n's envelope is not one the data job writes, or "" when it is."""
-    if not isinstance(envelope, dict):
-        return "is not a JSON object"
-    if tuple(sorted(envelope)) != STREAM_FIELDS:
-        return "does not carry exactly the fields {}".format(", ".join(STREAM_FIELDS))
-    if not all(_is_text(envelope[k]) for k in ("id", "type", "source", "correlation_id", "strategy_version",
-                                                "configuration_hash")):
-        return "has an empty or non-text identifying field"
-    if envelope["envelope_version"] != ENVELOPE_VERSION or not _is_count(envelope["envelope_version"]):
-        return "is not envelope version {}".format(ENVELOPE_VERSION)
-    if not _is_count(envelope["schema_version"]):
-        return "has no schema version"
-    if (envelope["type"], envelope["schema_version"]) not in kinds.KINDS:
-        return "is {} version {}, which the data job does not write".format(envelope["type"],
-                                                                            envelope["schema_version"])
-    if envelope["source"] != kinds.SOURCE:
-        return "names source {!r}; the data job writes {!r}".format(envelope["source"], kinds.SOURCE)
-    if not all(_is_time(envelope[k], TIME) for k in ("event_time", "recorded_at")):
-        return "has an event or recorded time that is not an RFC 3339 time with its zone"
-    if envelope["sequence"] != n or not _is_count(envelope["sequence"]):
-        return "has sequence {!r}; a file's envelopes are numbered 1, 2, ... in order".format(envelope["sequence"])
-    if not isinstance(envelope["payload"], dict):
-        return "has a payload that is not a JSON object"
-    try:
-        raw = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False).encode("utf-8")
-    except ValueError:
-        return "has a payload holding a number JSON cannot carry (NaN or infinity)"
-    if (not isinstance(envelope["payload_hash"], str) or not PAYLOAD_HASH.fullmatch(envelope["payload_hash"])
-            or hashlib.sha256(raw).hexdigest() != envelope["payload_hash"]):
-        return "has a payload that does not match its payload_hash"
-    return ""
+        read = engine_log.read_stream(path, os.path.basename(path), run, configuration_hash, strategy_version, kinds,
+                                      nyse_calendar.NEW_YORK, envelopes.append)
+    except engine_log.StreamFault as err:
+        raise _refused(path, str(err)) from None
+    return Stream(read.name, read.session, read.first, read.sha256, envelopes)
 
 
 class DeliveryRecord:
@@ -1023,24 +960,25 @@ class Deliverer:
 
     def _read_batch(self, names, latest):
         """The files names of this run, in order, each read strictly and checked against the others (see the module)."""
-        engine_log = read_engine_log(self._engine_log_path)
+        running = read_engine_log(self._engine_log_path)
         recorded = {e["id"] for e in self._outbox.load()}
         streams, named, previous = [], {}, latest
         for name in names:
             path = os.path.join(self.folder, name)
-            stream = read_stream(path, self.run, engine_log.configuration_hash, engine_log.strategy_version)
-            if previous is not None and stream.first <= previous:
-                raise _refused(path, "its first session {} is not after {}, the last session before it".format(
-                    stream.first, previous))
-            for envelope in stream.envelopes:
-                if envelope["id"] in named:
-                    earlier, first = named[envelope["id"]]
-                    if not _repeats(first, envelope):
-                        raise _refused(path, "it names input {}, which {} names too".format(envelope["id"], earlier))
-                    continue
-                if envelope["id"] in recorded:
-                    raise _refused(path, "it names input {}, which the outbox already holds".format(envelope["id"]))
-                named[envelope["id"]] = (name, envelope)
+            stream = read_stream(path, self.run, running.configuration_hash, running.strategy_version)
+            try:
+                engine_log.check_follows(stream.first, previous)
+                for envelope in stream.envelopes:
+                    if envelope["id"] in named:
+                        earlier, first = named[envelope["id"]]
+                        engine_log.check_named_once(first, envelope, earlier, kinds)
+                        continue
+                    if envelope["id"] in recorded:
+                        raise _refused(path, "it names input {}, which the outbox already holds".format(
+                            envelope["id"]))
+                    named[envelope["id"]] = (name, envelope)
+            except engine_log.StreamFault as err:
+                raise _refused(path, str(err)) from None
             streams.append(stream)
             previous = stream.session
         return streams
@@ -1115,20 +1053,6 @@ def _head(entries):
     return next((n for n, e in enumerate(entries) if "envelope" in e), len(entries))
 
 
-def _repeats(first, envelope):
-    """Whether envelope is a later file's copy of first that the data job writes again: a retraction, as it was.
-
-    A compact stream's calendar reaches back to the run's base, and every
-    file writes each recorded retraction that calendar covers under its
-    stable ID (encode.encode), so successive files repeat it. Its type,
-    schema version and payload must be first's (its times are each file's
-    own); any other input named twice is refused.
-    """
-    return ((envelope["type"], envelope["schema_version"]) == kinds.RETRACTED
-            and (first["type"], first["schema_version"], first["payload"]) == (
-                envelope["type"], envelope["schema_version"], envelope["payload"]))
-
-
 def _session_of(name):
     return date.fromisoformat(STREAM_FILE.fullmatch(name).group(1))
 
@@ -1158,42 +1082,14 @@ def last_session(streams, folder=""):
     closes are its bars' alone, as before.
     """
     last = streams[-1]
-    path = os.path.join(folder, last.name)
-    closes, histories, universe = {}, [], None
-    for envelope in last.envelopes:
-        payload = envelope["payload"]
-        kind = (envelope["type"], envelope["schema_version"])
-        if kind == kinds.HISTORY and payload.get("session") == last.session.isoformat():
-            if not _is_text(payload.get("instrument_id")):
-                raise _refused(path, "its close history {} names no instrument".format(envelope["id"]))
-            histories.append(payload["instrument_id"])
-            continue
-        if kind == kinds.UNIVERSE and payload.get("session") == last.session.isoformat():
-            rows = payload.get("rows")
-            universe = {r.get("instrument_id"): r.get("close") for r in rows if isinstance(r, dict)} \
-                if isinstance(rows, list) else {}
-            continue
-        if kind != kinds.BAR or _closed_session(payload) != last.session:
-            continue
-        raw = payload.get("raw")
-        price = raw.get("close") if isinstance(raw, dict) else None
-        if not _is_price(price) or not _is_text(payload.get("instrument_id")):
-            raise _refused(path, "its bar {} carries no instrument and raw close the mark can be taken from".format(
-                envelope["id"]))
-        closes[payload["instrument_id"]] = price
-    for instrument in histories:
-        if instrument in closes:
-            continue
-        price = (universe or {}).get(instrument)
-        if not _is_price(price):
-            raise _refused(path, "its close history for {} ends at {}, but that session's universe snapshot gives it "
-                                 "no positive close the mark can be taken from".format(instrument, last.session))
-        closes[instrument] = price
+    marked = engine_log.LastCloses(last.session, kinds, nyse_calendar.NEW_YORK)
+    try:
+        for envelope in last.envelopes:
+            marked.add(envelope)
+        closes = marked.closes()
+    except engine_log.StreamFault as err:
+        raise _refused(os.path.join(folder, last.name), str(err)) from None
     return nyse_calendar.session_close(last.session), closes
-
-
-def _is_price(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
 
 
 def _derived(snapshot_id, event_type, instrument=""):
@@ -1236,7 +1132,7 @@ def _entries(run, snapshot_id, reading, streams, book):
     else:
         entries = [reconciliation] + entries if book else entries + [reconciliation]
     last_close = streams[-1].envelopes[-1]["id"]
-    # A retraction a later file repeats (_repeats) is recorded once, as the
+    # A retraction a later file repeats (engine_log.check_named_once) is recorded once, as the
     # first file wrote it.
     seen = set()
     for stream in streams:

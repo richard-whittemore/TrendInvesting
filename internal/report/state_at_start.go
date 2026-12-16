@@ -205,17 +205,19 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 // orders it lists as awaiting the venue's word (point 5: recovered, never
 // recomputed), then the venue's words journalled after it, each read only
 // when the engine reads it: a report that describes the order as released
-// (ADR 0022), a fill the gate's fill rule accepts (risklimit.CheckFill) and
-// a clearance or a retirement the engine applies.
+// (ADR 0022), a fill the gate's fill rule accepts (risklimit.CheckFill),
+// neither on an order no venue can have received (neverSent), and a
+// clearance or a retirement the engine applies.
 type boostRejections struct {
 	account    string
 	strategy   string // the account's, from its configuration
+	dryRun     bool   // its configuration's mode; set only by OrderLifecycles, which judges a report on an order never released
 	verdicts   targetweight.BoostVerdicts
 	instrument string                                // the Boost decision's instrument, for a clearance
 	boostTags  map[string]bool                       // IDs of the Boost decisions seen
 	released   map[string]event.OrderReleasedPayload // each order's first release
 	fills      *boostFills
-	named      map[string]bool // orders a venue named: a report, an execution or a broker listing
+	named      map[string]bool // orders a venue named: a report or an execution, read or refused, or a broker listing
 	cleared    map[string]bool // orders the owner's clearance the engine applies settled
 	retired    map[string]bool // orders whose retirement the engine reads
 	refused    []string        // clearances the engine refuses, named on the page
@@ -252,18 +254,34 @@ func (r *boostRejections) release(p event.OrderReleasedPayload) {
 	}
 }
 
+// refusedReport reads a venue report or fill e the engine refuses: it does
+// nothing to the count, and names each released order it may be about, whose
+// retirement the engine then refuses (event.VenueReportNames).
+func (r *boostRejections) refusedReport(e event.Envelope) targetweight.Verdict {
+	names, _ := event.VenueReportNames(e, func(id string) bool { _, ok := r.released[id]; return ok })
+	for id := range r.released {
+		if names(id) {
+			r.named[id] = true
+		}
+	}
+	return targetweight.VerdictNone
+}
+
 // venue reads a venue report, fill or clearance e as the engine reads it,
-// and returns what it did to the count. A record this build cannot read,
-// or another account's, or one the engine refuses, does nothing.
+// and returns what it did to the count. A report this build cannot read,
+// or another account's, or one the engine refuses, does nothing to it
+// (refusedReport).
 func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 	switch e.Type {
 	case event.OrderLifecycleEventType:
 		var p event.LimitOrderLifecyclePayload
 		if e.SchemaVersion != event.OrderLifecycleLimitVersion || read(e, lifecycleVersions, &p) != nil || p.AccountID != r.account {
-			return targetweight.VerdictNone
+			return r.refusedReport(e)
 		}
-		if o, ok := r.released[p.ClientOrderID]; !ok || !p.Describes(o) {
-			return targetweight.VerdictNone
+		// neverSent moves no count here, since such an order awaits no word,
+		// and is checked so that this reading is the engine's.
+		if o, ok := r.released[p.ClientOrderID]; !ok || r.neverSent(p.ClientOrderID) != nil || !p.Describes(o) {
+			return r.refusedReport(e)
 		}
 		r.named[p.ClientOrderID] = true
 		r.verdicts.LearnVenueID(p.ClientOrderID, p.OrderID)
@@ -272,8 +290,8 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		}
 	case event.FillEventType:
 		var p event.TargetWeightFillPayload
-		if read(e, targetWeightFillVersions, &p) != nil || p.AccountID != r.account || r.fills.accept(p) != nil {
-			return targetweight.VerdictNone
+		if read(e, targetWeightFillVersions, &p) != nil || p.AccountID != r.account || r.fills.refusal(p, r.neverSent(p.ClientOrderID)) != nil {
+			return r.refusedReport(e)
 		}
 		r.named[p.ClientOrderID] = true
 		// An execution shows the venue accepted the order.
@@ -294,6 +312,11 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		}
 	}
 	return targetweight.VerdictNone
+}
+
+// neverSent is the rule of that name for order id, as this count holds it.
+func (r *boostRejections) neverSent(id string) error {
+	return neverSent(id, r.released[id].Mode, r.cleared[id], r.retired[id])
 }
 
 // judgeClearance reads the owner's clearance e as the Boost engine does and
@@ -327,7 +350,7 @@ func (r *boostRejections) judgeClearance(e event.Envelope) *UnreadReport {
 // it must read, and then pass the engine's own rule
 // (targetweight.RetirementVerdict) against what the reporter holds of the
 // order: its release, the clearances and retirements the engine applied, the
-// venue's names the engine read and the Boost count. An order the count
+// venue's names, in a report the engine refused too, and the Boost count. An order the count
 // holds as awaiting the venue's word leaves it, so a later report on it,
 // which the engine refuses, counts for nothing (ADR 0026, point 2, "Boost",
 // amended 2026-10-22). Any other retirement changes nothing.

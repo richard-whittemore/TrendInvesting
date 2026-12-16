@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -56,9 +57,9 @@ type EndState struct {
 	SaleAttempted     bool
 	SaleClientOrderID string
 	// SaleRetiredAttempts is how many of that incident's sales were retired
-	// as never sent, by a retirement the engine applied, counting those an
-	// earlier approval carried (saleAttemptAtEnd): each had a client order
-	// ID of its own, which the fresh run's next attempt must not reuse.
+	// as never sent, by a retirement the engine that recorded the log
+	// applied, counting those an earlier approval carried
+	// (saleAttemptAtEnd): each had a client order ID of its own, which the fresh run's next attempt must not reuse.
 	SaleRetiredAttempts int
 	// SaleSettlements are the adapter's settlements of the incident's sales
 	// the log released and the adapter never sent that the engine's
@@ -144,6 +145,11 @@ func ReadEndState(entries []journal.Entry, accountID, logName string, settlement
 		if entry.Kind != journal.KindInput || env.Type != event.KillSwitchEventType {
 			continue
 		}
+		// The operator's inbox delivers only a version its build reads
+		// (docs/manual/operator.md), so another is a later build's record.
+		if err := checkVersion(env, []uint32{event.KillSwitchSchemaVersion}, logName); err != nil {
+			return EndState{}, err
+		}
 		var p event.KillSwitchPayload
 		if err := json.Unmarshal(env.Payload, &p); err != nil {
 			return EndState{}, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
@@ -187,6 +193,9 @@ func latestSnapshotMissingCash(entries []journal.Entry, logName string) (bool, e
 	if !ok {
 		return true, nil
 	}
+	if err := checkVersion(reading, event.ReconciliationVersions(), logName); err != nil {
+		return false, err
+	}
 	var p event.ReconciliationPayload
 	if err := json.Unmarshal(reading.Payload, &p); err != nil {
 		return false, fmt.Errorf("engine: decode %s in %s: %w", reading.ID, logName, err)
@@ -203,6 +212,13 @@ type saleAttempt struct {
 	clientOrderID string
 	retired       int
 	settled       []event.NeverSentSettlement
+	// passed are the incident's sales whose recorded retirement this
+	// build's rule refuses, not counted in retired (countPassed), and
+	// counted those this log's records count there.
+	passed, counted map[string]bool
+	// spentBy is the first sale countPassed counted, empty when none: the
+	// attempt is never again read as unspent.
+	spentBy string
 }
 
 // saleAttemptAtEnd reports whether incident's one sale back to 98% was
@@ -214,7 +230,8 @@ type saleAttempt struct {
 // after it was planned is no attempt, since nothing was sent (ADR 0019,
 // amended 2026-10-17, reading 4, as the owner's decision of 2026-10-22
 // reads it), but only by a retirement the engine applies (retirements):
-// one it refuses leaves the attempt spent (fail closed, AGENTS.md). So is
+// one it refuses leaves the attempt spent, even when the log plans and
+// retires a later sale (countPassed; fail closed, AGENTS.md). So is
 // a sale settled, after the log's run ended, by the adapter's settlement
 // that it never sent it (event.NeverSentSettlement), which the run's engine
 // could never be told: each of settlements is applied after the log's last
@@ -223,7 +240,8 @@ type saleAttempt struct {
 // settlement is the owner's statement, never silently dropped (fail
 // closed). It returns the attempt's client order ID when the sale was sent,
 // and how many of the incident's sales were retired, counting those the
-// log's own approval carried, so the next attempt's client order ID is never
+// log's own approval carried and those the recording engine retired by an
+// earlier rule (countPassed), so the next attempt's client order ID is never
 // a retired order's (ADR 0026, point 2, "Order identity"), with the
 // settlements that retired the incident's sales. A log that ended Normal has
 // no incident and no attempt; its settlements are still checked.
@@ -241,7 +259,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		}
 		return nil
 	}
-	var a saleAttempt
+	a := saleAttempt{passed: map[string]bool{}, counted: map[string]bool{}}
 	sales := map[string]bool{} // the incident's planned sales, by client order ID
 	input := ""                // the input whose decisions the entry is among
 	r := newRetirements(accountID)
@@ -265,6 +283,7 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				return saleAttempt{}, err
 			}
 			if p.Sale != (event.SaleFigures{}) && incident != "" && p.Tag == incident {
+				a.countPassed(p.ClientOrderID)
 				a.attempted, a.clientOrderID = true, p.ClientOrderID
 				sales[p.ClientOrderID] = true
 			}
@@ -289,10 +308,14 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 			if !slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) || p.ValidateSchema(env.SchemaVersion) != nil {
 				continue
 			}
-			if r.retire(env.ID, p) != nil || !sales[p.ClientOrderID] {
-				continue
+			err := r.retire(env.ID, p)
+			switch {
+			case !sales[p.ClientOrderID]:
+			case err != nil:
+				a.refuse(p.ClientOrderID)
+			default:
+				a.retireSale(p.ClientOrderID)
 			}
-			a.retireSale(p.ClientOrderID)
 		default:
 			if err := r.observe(entry, input, logName, decode); err != nil {
 				return saleAttempt{}, err
@@ -318,21 +341,63 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	return a, nil
 }
 
+// refuse records that this build's rule refuses a recorded retirement of the
+// incident's sale id, unless the sale is counted in retired already.
+func (a *saleAttempt) refuse(id string) {
+	if !a.counted[id] {
+		a.passed[id] = true
+	}
+}
+
+// countPassed counts, when the log plans the incident's sale next, each
+// earlier sale whose recorded retirement this build's rule refuses: the next
+// attempt is planned only once the one before is retired (ADR 0019, amended
+// 2026-10-17, reading 4), so the engine that recorded the log applied that
+// retirement. An engine of rules version 1.41.0 or earlier did, after a
+// report it had refused (targetweight.RulesVersion). The sale's client order
+// ID is used up, so a later attempt never has it (ADR 0026, point 2, "Order
+// identity").
+//
+// Invariant: the sale may have reached the venue, so it spends the
+// incident's one attempt for the rest of the reading, whatever becomes of a
+// later sale (ADR 0019, amended 2026-10-15; fail closed, AGENTS.md).
+func (a *saleAttempt) countPassed(next string) {
+	for _, id := range slices.Sorted(maps.Keys(a.passed)) {
+		if id == next {
+			continue
+		}
+		a.count(id)
+		if a.spentBy == "" {
+			a.spentBy = id
+		}
+	}
+}
+
 // retireSale counts the incident's sale id retired as never sent: it spent
 // nothing, so it was not an attempt (ADR 0019, amended 2026-10-17, reading
-// 4, as the owner's decision of 2026-10-22 reads it).
+// 4, as the owner's decision of 2026-10-22 reads it). The attempt an earlier
+// sale spent (countPassed) stays spent, by that sale.
 func (a *saleAttempt) retireSale(id string) {
-	a.retired++
+	a.count(id)
 	if a.attempted && id == a.clientOrderID {
-		a.attempted, a.clientOrderID = false, ""
+		a.attempted, a.clientOrderID = a.spentBy != "", a.spentBy
+	}
+}
+
+// count counts the incident's sale id in retired, once.
+func (a *saleAttempt) count(id string) {
+	delete(a.passed, id)
+	if !a.counted[id] {
+		a.counted[id] = true
+		a.retired++
 	}
 }
 
 // retirements reads a log's retirements of the incident's sales back to 98%
 // by the engine's own rule (targetweight.RetirementVerdict), against what
 // the log records of each sale as the engine reads it: its first release,
-// the retirements applied, and the venue's reports, executions and broker
-// listings naming it that the engine reads (ADR 0026, point 2, "Boost",
+// the retirements applied, the broker listings naming it that the engine
+// reads, and the venue's reports and executions naming it (ADR 0026, point 2, "Boost",
 // amended 2026-10-22, and point 5: recovered, never recomputed). No
 // clearance the engine applies names a sale: it clears only an order its
 // Boost count holds as awaiting a decided session's verdict
@@ -345,7 +410,7 @@ type retirements struct {
 	// release is recorded.
 	releasedBy map[string]string
 	retired    map[string]bool // retirements applied
-	named      map[string]bool // named by a venue as the engine reads it: it was sent
+	named      map[string]bool // named by a venue, in a record read or refused: it was sent or may have been
 }
 
 func newRetirements(account string) *retirements {
@@ -353,22 +418,18 @@ func newRetirements(account string) *retirements {
 }
 
 // observe records what entry says of an order a retirement may name, as the
-// engine reads it: a lifecycle report of its account, at the version the
-// engine reads, describing the order as released (event's Describes); an
-// execution of its account; and a broker snapshot of its account listing
-// the order under its instrument. A report or execution on an order retired
-// already contradicts the retirement and is refused, naming nothing. A
+// engine reads it: a venue's lifecycle report or execution, whether the
+// engine read it or refused it, names its order, or every order released
+// before it when it names none of them (event.VenueReportNames); and a broker
+// snapshot of its account names each order it lists under its instrument. A
 // record that cannot be decoded refuses, through decode, and so does a
 // release that does not read at its schema version (readDecision).
 //
-// Invariant: none of the three is validated beyond the above. A lifecycle
-// report names its order only at version 2 in whole shares or version 4 at
-// the fractional scale, and not when synthetic; at any other version it
-// names none. An execution or a listing names its order at any version. One
-// that meets this and does not validate still names its order: it is
-// evidence that the order was sent, and passing it over could apply a
-// retirement an earlier build refused and attempt the incident's one sale
-// twice (ADR 0015; ADR 0019, amended 2026-10-15; fail closed, AGENTS.md).
+// Invariant: none of the three is validated beyond the above. One that does
+// not validate, at any version, still names its order: it is evidence that
+// the order may have been sent, and passing it over could apply a retirement
+// the engine refused and attempt the incident's one sale twice (ADR 0015;
+// ADR 0019, amended 2026-10-15; fail closed, AGENTS.md).
 //
 // input is the input whose decisions entry is among, recorded with an
 // order's first release.
@@ -384,23 +445,19 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 			r.released[p.ClientOrderID], r.releasedBy[p.ClientOrderID] = p, input
 		}
 	case entry.Kind != journal.KindInput:
-	case env.Type == event.OrderLifecycleEventType:
-		var p event.LimitOrderLifecyclePayload
-		if err := decode(env, &p); err != nil {
-			return err
+	case env.Type == event.OrderLifecycleEventType, env.Type == event.FillEventType:
+		// Read or refused, it names its order (event.VenueReportNames).
+		names, _ := event.VenueReportNames(env, func(id string) bool { _, ok := r.released[id]; return ok })
+		for id := range r.released {
+			if names(id) {
+				r.named[id] = true
+			}
 		}
-		if o, ok := r.released[p.ClientOrderID]; ok && ((env.SchemaVersion == event.OrderLifecycleLimitVersion && p.QuantityScale == 0) ||
-			(env.SchemaVersion == event.OrderLifecycleFractionalVersion && p.QuantityScale == event.FractionalQuantityScale)) && !p.Synthetic && p.AccountID == r.account && !r.retired[p.ClientOrderID] && p.Describes(o) {
-			r.named[p.ClientOrderID] = true
+		// The log is still refused over a report that does not decode.
+		if env.Type == event.FillEventType {
+			return decode(env, &event.TargetWeightFillPayload{})
 		}
-	case env.Type == event.FillEventType:
-		var p event.TargetWeightFillPayload
-		if err := decode(env, &p); err != nil {
-			return err
-		}
-		if _, ok := r.released[p.ClientOrderID]; ok && p.AccountID == r.account && !r.retired[p.ClientOrderID] {
-			r.named[p.ClientOrderID] = true
-		}
+		return decode(env, &event.LimitOrderLifecyclePayload{})
 	case env.Type == event.BrokerSnapshotEventType:
 		var p struct {
 			AccountID  string `json:"account_id"`
@@ -437,6 +494,34 @@ func (r *retirements) retire(inputID string, p event.OrderRetiredPayload) error 
 	}
 	r.retired[p.ClientOrderID] = true
 	return nil
+}
+
+// SaleRetirements applies a log's retirements of sales back to 98% record by
+// record, as saleAttemptAtEnd reads them at its end, so the reporter's pages
+// judge an attempt by the rule the approval is proposed by (ADR 0019, amended
+// 2026-10-17, reading 4).
+type SaleRetirements struct{ r *retirements }
+
+// NewSaleRetirements reads the retirements of account's log.
+func NewSaleRetirements(account string) SaleRetirements {
+	return SaleRetirements{newRetirements(account)}
+}
+
+// Observe records what env says of an order a retirement may name
+// (retirements.observe). One that does not decode says nothing here; the
+// approval's own reading refuses the log over it.
+func (s SaleRetirements) Observe(env event.Envelope) {
+	kind := journal.KindInput
+	if env.Type == event.OrderReleasedEventType {
+		kind = journal.KindDecision
+	}
+	_ = s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
+}
+
+// Retire reports whether the engine applies retirement p, journalled as input
+// inputID and valid at its schema version, recording it when it does.
+func (s SaleRetirements) Retire(inputID string, p event.OrderRetiredPayload) bool {
+	return s.r.retire(inputID, p) == nil
 }
 
 // CheckSaleAttempt refuses an approval that carries the approved log's
@@ -564,7 +649,8 @@ func ProposeApproval(end EndState, req ApprovalRequest) (event.OperatorRunApprov
 // as a pending cash read (a risk.reconciliation.result classified
 // pending-cash-read) with no later result deciding it: one for the same
 // reconciliation input, explained or unexplained (risklimit's settlement).
-// A result that cannot be decoded refuses, naming it in logName.
+// A result that cannot be read at its schema version refuses, naming it in
+// logName (readDecision).
 func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRead, error) {
 	var pending []PendingCashRead
 	for _, entry := range entries {
@@ -572,9 +658,9 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 		if entry.Kind != journal.KindDecision || env.Type != event.ReconciliationResultEventType {
 			continue
 		}
-		var p event.ReconciliationResultPayload
-		if err := json.Unmarshal(env.Payload, &p); err != nil {
-			return nil, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
+		p, err := readDecision[event.ReconciliationResultPayload](env, event.ReconciliationResultVersions(), logName)
+		if err != nil {
+			return nil, err
 		}
 		if p.Classification != event.ReconciliationPendingCashRead {
 			pending = slices.DeleteFunc(pending, func(pc PendingCashRead) bool { return pc.InputID == p.InputID })
@@ -597,11 +683,7 @@ func pendingCashAtEnd(entries []journal.Entry, logName string) ([]PendingCashRea
 func pendingRefusal(logName string, pending []PendingCashRead) error {
 	named := make([]string, 0, len(pending))
 	for _, pc := range pending {
-		sign, c := "", pc.Residual
-		if c < 0 {
-			sign, c = "-", -c
-		}
-		named = append(named, fmt.Sprintf("reconciliation %s (input %s) found %s%d.%02d %s", pc.ReconciliationID, pc.InputID, sign, c/100, c%100, pc.Currency))
+		named = append(named, fmt.Sprintf("reconciliation %s (input %s) found %s %s", pc.ReconciliationID, pc.InputID, event.FormatCents(pc.Residual), pc.Currency))
 	}
 	return fmt.Errorf("restart: %s ends with a cash difference pending a reading of IBKR's statement and not yet decided: %s; a fresh run starts with none pending, so it would be forgotten: wait until the Flex reader's records explain it or it is decided, or state the book you checked in IBKR after the transfer with -positions, -cash and -currency, which supersedes it (ADR 0019, amended 2026-10-21)",
 		logName, strings.Join(named, "; "))

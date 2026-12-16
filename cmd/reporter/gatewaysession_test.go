@@ -305,7 +305,7 @@ func TestGatewaySessionSkippedFirstFiringDefersCursor(t *testing.T) {
 		return gatewayUnitSample{active: true}, nil
 	}
 	step := func() error {
-		return target.step(path, check, sample, "host", sched, nil, "", nil, []sender{p}, nil, func() time.Time { return at })
+		return target.step(path, check, sample, "host", sched, nil, "", nil, []sender{p}, nil, func() time.Time { return at }, nil)
 	}
 	if err := step(); err != nil {
 		t.Fatal(err)

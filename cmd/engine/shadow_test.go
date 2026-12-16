@@ -581,6 +581,7 @@ func TestALogWhoseHeaderNamesAnotherStrategyIsRefused(t *testing.T) {
 		"alone":                          {[]string{mismatched(rules, nil)}, differs},
 		"under the current rules":        {[]string{boost, momentum, mismatched(rules, nil)}, differs},
 		"under older rules":              {[]string{boost, momentum, mismatched("1.20.0", nil)}, differs},
+		"under newer rules":              {[]string{boost, momentum, mismatched("99.0.0", nil)}, differs},
 		"a strategy that cannot be read": {[]string{boost, momentum, mismatched("1.20.0", unreadable)}, "its configuration's strategy_id cannot be read"},
 	} {
 		report, err := shadowReplayOf(t, tc.logs...)

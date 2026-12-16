@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -282,13 +283,14 @@ func (s diskState) syncDir() error {
 
 // relayGuard holds the same flock inodes as adapter/ibkr/relay.py across the
 // Gateway restart and login. A running relay, even another account's, blocks
-// restarting Gateway (ADR 0026 point 8; docs/manual/server.md, Gateway healer).
+// restarting Gateway (docs/manual/server.md, Gateway healer).
 type relayGuard struct{ root, account string }
 
+// relayAccounts are the accounts whose relay locks Acquire takes, in order.
+var relayAccounts = []string{"boost", "trad-ira", "roth-ira"}
+
 func (g relayGuard) Acquire() (func(), error) {
-	switch g.account {
-	case "boost", "trad-ira", "roth-ira":
-	default:
+	if !slices.Contains(relayAccounts, g.account) {
 		return nil, errors.New("unknown relay account")
 	}
 	var releases []func()
@@ -297,7 +299,7 @@ func (g relayGuard) Acquire() (func(), error) {
 			done()
 		}
 	}
-	for _, name := range []string{"boost", "trad-ira", "roth-ira"} {
+	for _, name := range relayAccounts {
 		dir := filepath.Join(g.root, name)
 		info, err := os.Lstat(dir)
 		if err != nil {

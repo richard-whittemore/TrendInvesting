@@ -27,7 +27,7 @@ approve.
      account, its reason and detail, and the `engine-state` row naming the
      state and its scope;
    - `journal-query orders <durable log>`: every order planned, released,
-     refused, and what IBKR reported of it;
+     refused or retired without being sent, and what IBKR reported of it;
    - `journal-query operator <durable log>`: the kill switch and any approval
      the run started from.
 3. **Note the incident's ID**: the ID of the first `strategy.engine.state`
@@ -61,8 +61,13 @@ approve.
 2. **Reconcile** positions, cash and open orders against the journal
    (`reconciliation.md`, *Recover*). Explain every difference; never edit a
    number to make it match.
-3. **Stop the engine** (`sudo systemctl stop ti-engine@<instance>`). It writes
-   its journal.
+3. **Stop the adapter, then the engine**, as two commands:
+   `sudo systemctl stop ti-adapter-boost` (an IRA's is
+   `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`.
+   If the first fails, stop there and read the adapter's journal
+   (`journalctl -u` and its unit). Stopping only the engine is not enough: an
+   order it has released waits in the adapter. The engine writes its journal.
+   Start the adapter again only after the fresh run's engine is running.
 4. **Write the approval** from the stopped run's log. To leave the incident
    behind, clear it by its ID:
 
@@ -75,6 +80,11 @@ approve.
    reconciling), leave out `-clear-incident`: the approval carries the
    incident in force, in the same state and scope, with whether its sale was
    attempted, and the new run starts under it.
+
+   If the tool says `no approval is written without a stated book`, the
+   engine refused a report from IBKR that may be about a sale: do what it says, then add the book you
+   read after that ([operator](../manual/operator.md), "A refused report on a
+   sale").
 5. If the tool warns the kill switch was engaged, and you still want it on,
    record it again now (`sudo -u ti-operator operator kill-switch ... -state engaged`): a fresh
    run starts with it released.

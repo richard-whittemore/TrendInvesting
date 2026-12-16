@@ -49,6 +49,8 @@ func TestPagingManualStatesTheReportersTimes(t *testing.T) {
 	held := manualSection(t, "alerts-and-dashboard.md", maint)
 	requireIn(t, held, maint, `is reminded hourly after that`, "the failed-unit hourly reminder")
 	requireEvery(t, held, maint, `pages as soon as its outage is {N} minutes old`, bare(grace), "the Gateway logout grace")
+	requireEvery(t, held, maint, `is given the rest of its {N} minutes`, bare(grace), "the grace a short held outage is given when its window ends")
+	requireEvery(t, held, maint, `still under {N} minutes old at the close`, bare(grace), "the grace below which a held outage keeps its hold at the close")
 
 	const runs = "When the reporter runs"
 	when := manualSection(t, "alerts-and-dashboard.md", runs)
@@ -58,7 +60,8 @@ func TestPagingManualStatesTheReportersTimes(t *testing.T) {
 	const again = "Repeated until you acknowledge it"
 	repeat := bare(minutes("cmd/reporter/main.go", "defaultRepeatInterval"))
 	rep := manualSection(t, "alerts-and-dashboard.md", again)
-	requireEvery(t, rep, again, `-repeat-interval`+"`"+` \(default {N} minutes`, repeat, "the repeat interval default")
+	requireEvery(t, rep, again, "each `-repeat-interval` \\(default {N} minutes", repeat, "the repeat interval the section opens with")
+	requireEvery(t, rep, again, "repeats come every `-repeat-interval` \\(default {N} minutes", repeat, "the repeat interval both channels use")
 	requireEvery(t, rep, again, `{N} minutes is the program's default`, repeat, "the repeat interval default")
 	requireEvery(t, when, runs, `repeats continue overnight, every {N} minutes`, repeat, "the overnight repeat interval")
 

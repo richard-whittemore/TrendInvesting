@@ -25,6 +25,7 @@ tests_dir = str(Path(__file__).resolve().parent)
 if tests_dir not in sys.path:
     sys.path.insert(0, tests_dir)
 
+from fake_tws import unsaved
 from orders import BrokerOrders
 from relay import (MAX_CLOSE_TIMEOUT, OUTBOX_SUFFIX, log_chain_next, log_chain_seed, EngineUnavailable, HandoverRecordInvalid, HandoverUnconfirmed, InputChanged,
                    NeverSentAtBroker, OrderUnsendable, Outbox, PendingInput, PendingInUse, Relay, RelayCloseTimeout, ResendExpired, ResolveRefused,
@@ -318,7 +319,7 @@ class RelayTests(unittest.TestCase):
         h.conn.mark_reconciled()
         if checked:
             clock_checked(h)
-        sender = PaperSender(h.conn, self.sent.append, today=lambda: today)
+        sender = PaperSender(h.conn, self.sent.append, today=lambda: today, reserve=unsaved)
         return self.relay(connect, today=today, send=Sending(self.sent.append, check=sender.check),
                           mapper=lambda order, session: release_to_request(order, "paper", {"SPY": 756733}, session),
                           **options)
@@ -534,6 +535,59 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.sent, [])
         self.assertIn("adapter-limit:price-band", self.pending.refusal()["reason"])
         self.assertNotIn("tw-1", self.pending.handovers())
+
+    def test_a_restart_part_way_through_a_basket_holds_the_rest_to_the_same_cash_sum(self):
+        # ADR 0026 point 3: the adapter stops after the first buy of an IRA
+        # basket is handed over, and a restart asks the engine for the same
+        # reply. The sum is rebuilt from every release of that reply in its
+        # order, the one already sent included, against the cash of the
+        # snapshot the basket was decided on; the first buy's fill and a
+        # later snapshot without its cost, journalled before the restart,
+        # count it no second time. Synthetic figures: 23 x 121.43 + 2 and
+        # 18 x 187.20 + 2 sum to 6166.49.
+        import test_limits as figures
+
+        def basket_release(cid, instrument, quantity, limit):
+            payload = figures.release(cid, instrument=instrument, quantity=quantity, reference=limit / 1.05)
+            return {"type": "risk.order.released", "payload": dict(payload, limit_price=limit)}
+
+        releases = [basket_release("tw-1", "AAA", 23, 121.43), basket_release("tw-2", "BBB", 18, 187.20)]
+        close = dict(envelope(0), sequence=4, event_time=figures.TRIGGER_AT, recorded_at=figures.TRIGGER_AT)
+        limit_values = figures.ira_limits(max_order_fraction=1.0, max_fees_per_order=2.0, cash_rule="total-cash")
+        for cash, sent_after in ((6166.49, ["tw-1", "tw-2"]), (6166.48, ["tw-1"])):
+            with self.subTest(cash=cash):
+                self.sent.clear()
+                self.pending.clear()
+                inputs = [figures.snapshot_input(1, figures.AT, net=1e7, total=cash),
+                          figures.mark_input(2, "AAA", 121.43 / 1.05, figures.AT),
+                          figures.mark_input(3, "BBB", 187.20 / 1.05, figures.AT)]
+                check = figures.limit_check(limit_values, inputs)
+
+                def stops_at_the_second(order, replied, trigger):
+                    if order["client_order_id"] == "tw-2":
+                        raise ConnectionError("adapter stopped part-way through the basket")
+                    check(order, replied, trigger)
+
+                connect = Restarts({}, {"session:0": releases})
+                relay = self.relay(connect, limit_check=stops_at_the_second)
+                with self.assertRaises(ConnectionError):
+                    relay.exchange(close)
+                relay.close()
+                self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"])
+
+                inputs += [figures.fill_input(5, "tw-1", "AAA", 23, 121.43, 2.0, figures.TRIGGER_AT, side="buy"),
+                           figures.snapshot_input(6, figures.AT, net=1e7, positions=[("AAA", 23)], total=cash - 2794.89)]
+                relay = self.relay(connect, broker=holding(executions=["tw-1"]),
+                                   limit_check=figures.limit_check(limit_values, inputs))
+                try:
+                    if len(sent_after) == 2:
+                        relay.exchange(close)
+                    else:
+                        with self.assertRaisesRegex(OrderUnsendable, "adapter-limit:cash"):
+                            relay.exchange(close)
+                finally:
+                    relay.close()
+                self.assertEqual([r.client_order_id for r in self.sent], sent_after)
 
     def test_a_reports_release_the_limit_check_refused_still_stops_a_restart_after_its_session(self):
         # ADR 0026 point 3 (docs/manual/operator.md, "Retiring an order the
@@ -1342,6 +1396,114 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.handovers(), {}, "no mark is left for an order never handed over")
         self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its settlement")
 
+    def test_a_relay_closed_before_the_engine_is_asked_neither_connects_nor_asks(self):
+        # The engine takes one connection at a time (cmd/engine), so one a
+        # closed relay opened would refuse the next adapter's start.
+        for connected in (False, True):
+            with self.subTest(connected=connected):
+                connect = Restarts({}, {"session:0": [released("tw-1")]})
+                relay = self.relay(connect)
+                if connected:
+                    relay.connect_engine()
+                real = self.pending.save
+
+                def save_then_close(waiting):
+                    real(waiting)
+                    relay.close()
+
+                with mock.patch.object(self.pending, "save", save_then_close), self.assertRaises(PendingInUse):
+                    relay.exchange(envelope(0))
+                self.assertEqual(len(connect.engines), 1 if connected else 0, "the closed relay opens no connection")
+                self.assertEqual([e.asked for e in connect.engines if e.asked], [], "and asks nothing")
+                self.assertTrue(all(e.closed for e in connect.engines))
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its reply")
+
+    def test_a_connection_opened_while_the_relay_was_being_closed_is_closed_and_never_asked(self):
+        steps = {"exchange": lambda relay: relay.exchange(envelope(0)), "connect_engine": lambda relay: relay.connect_engine()}
+        for name, step in steps.items():
+            with self.subTest(step=name):
+                connect = Restarts({}, {"session:0": [released("tw-1")]})
+
+                def connect_as_it_closes():
+                    engine = connect()
+                    closing = threading.Thread(target=relay.close)
+                    closing.start()
+                    closing.join(timeout=5)
+                    self.assertFalse(closing.is_alive(), "close does not wait for the connection being opened")
+                    return engine
+
+                relay = self.relay(connect_as_it_closes)
+                with self.assertRaises(PendingInUse):
+                    step(relay)
+                self.assertEqual([(e.asked, e.closed) for e in connect.engines], [([], True)])
+                self.assertEqual(self.sent, [])
+        self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its reply")
+
+    def test_a_relay_closed_while_the_engine_is_asked_does_not_reconnect(self):
+        log, decisions = {}, {"session:0": [released("tw-1")]}
+        connect = Restarts(log, decisions, crash_before_reply=["session:0"])
+
+        def connect_to_one_closed_mid_exchange():
+            engine = connect()
+            decide = engine.decide
+
+            def closed_meanwhile(asked):
+                relay.close()
+                return decide(asked)
+
+            engine.decide = closed_meanwhile
+            return engine
+
+        relay = self.relay(connect_to_one_closed_mid_exchange)
+        with self.assertRaises(PendingInUse):
+            relay.exchange(envelope(0))
+        self.assertEqual([(e.asked, e.closed) for e in connect.engines], [(["session:0"], True)])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its reply")
+
+        self.relay(Restarts(log, decisions)).exchange(envelope(0))
+        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "the next adapter asks again and sends it once")
+
+    def test_only_a_closed_relay_turns_the_last_asks_failure_into_its_own_refusal(self):
+        for closes, raises in ((True, PendingInUse), (False, EngineUnavailable)):
+            with self.subTest(closes=closes):
+                failures = []
+
+                def connect():
+                    engine = FakeEngine({}, {})
+
+                    def fails(asked):
+                        failures.append(EngineUnavailable("synthetic: the engine stopped"))
+                        if closes and len(failures) == 2:
+                            relay.close()
+                        raise failures[-1]
+
+                    engine.decide = fails
+                    return engine
+
+                relay = self.relay(connect)
+                with self.assertRaises(raises) as raised:
+                    relay.exchange(envelope(0))
+                relay.close()
+                self.assertEqual(len(failures), 2, "the first ask and the one reconnect allowed")
+                said = raised.exception.__context__ if closes else raised.exception
+                self.assertIs(said, failures[-1], "the engine's own failure is kept")
+                self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its reply")
+
+    def test_a_relay_closed_by_a_send_that_handed_nothing_over_records_nothing_and_still_raises_it(self):
+        def close_then_refuse(request):
+            relay.close()
+            raise NotHandedOver(request.client_order_id)
+
+        relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=close_then_refuse)
+        with self.assertRaises(NotHandedOver) as raised:
+            relay.exchange(envelope(0))
+        self.assertEqual(raised.exception.client_order_id, "tw-1", "a person still sees which order to check")
+        self.assertIsNone(self.pending.not_handed_over(), "the closed relay edits nothing")
+        self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"}, "so the next start stops for a person")
+        self.assertEqual(self.pending.load(), envelope(0))
+
     def _exchanging(self, relay):
         """A thread exchanging envelope(0) on relay, and the list its PendingInUse is put in if it is refused."""
         refused = []
@@ -1397,10 +1559,10 @@ class RelayTests(unittest.TestCase):
         The real method runs after a pause (it is wrapped, not replaced), so
         what is covered is the file edit itself; check sees the record once
         close has returned. steps_left says whether the exchange has a step
-        left after method, which the closed relay must refuse. This test then
-        holds the connection to the engine until close has returned, only to
-        fix the order of the two threads: connecting after close is no
-        behaviour the relay promises.
+        left after method, which the closed relay must refuse. A connection
+        the exchange had begun to open when close took the lock is held until
+        close has returned, only to fix the order of the two threads: the
+        closed relay closes it and asks it nothing.
         """
         inside, let_go = threading.Event(), threading.Event()
         close_returned = threading.Event()
@@ -1432,6 +1594,9 @@ class RelayTests(unittest.TestCase):
         self.assertTrue(close_returned.is_set())
         self.assertFalse(settling.is_alive())
         self.assertEqual(len(settling_refused), 1 if steps_left else 0)
+        if steps_left:
+            self.assertEqual([e.asked for e in restarts.engines if e.asked], [], "the closed relay asks nothing")
+        self.assertTrue(all(e.closed for e in restarts.engines), "no connection is left open")
         check()
 
     def test_close_from_another_thread_waits_for_the_input_being_saved(self):
@@ -1962,7 +2127,7 @@ class RelayTests(unittest.TestCase):
         h.conn.connect()
         h.conn.mark_reconciled()
         clock_checked(h)
-        sender = PaperSender(h.conn, self.sent.append, today=lambda: today)
+        sender = PaperSender(h.conn, self.sent.append, today=lambda: today, reserve=unsaved)
 
         def stalled(request):
             # Past the check's limit plus the hand-over allowance (120 seconds).
@@ -2249,7 +2414,7 @@ class RelayTests(unittest.TestCase):
 
     def test_a_fill_the_engine_refused_is_read_apart_from_those_it_counted(self):
         path = Path(self.dir.name) / "journal.jsonl"
-        reports = journalled_reports(write_refused_journal(path, "momentum/1.41.0+test"))
+        reports = journalled_reports(write_refused_journal(path, "momentum/1.43.0+test"))
         self.assertEqual((reports.fills, reports.refused, reports.ended, reports.records_refusals),
                          ({"e.1.01"}, {"e.5.01": "names an order never released"}, {"tw-1"}, True))
         # IBKR still reported it: what asks for every fill it made keeps it.
@@ -2260,13 +2425,25 @@ class RelayTests(unittest.TestCase):
         reports = journalled_reports(str(path))
         self.assertEqual((reports.fills, set(reports.refused)), ({"e.1.01"}, {"e.5.01"}))
 
-    def test_only_a_log_of_rules_1_41_0_or_later_records_its_refusals(self):
+    def test_a_refused_fill_at_a_version_never_written_still_stops_the_reading(self):
+        # The engine's word that it refused the report never excuses a report
+        # this build cannot read (fail closed, AGENTS.md).
         path = Path(self.dir.name) / "journal.jsonl"
-        for version, records in (("boost/1.41.0+x", True), ("momentum/1.41.0+x", True), ("boost/1.100.0+x", True),
-                                 ("boost/2.0.0+x", True), ("boost/1.40.0+x", False), ("momentum/1.9.9+x", False),
-                                 ("boost/1.41+x", False), ("boost/1.41.0", False), ("boost", False),
-                                 ("momentum", False), ("turtle/1.41.0+x", False), ("target-weight-ira/1.41.0+x", False),
-                                 ("Boost/1.41.0+x", False), ("/1.41.0+x", False), ("1.41.0+x", False)):
+        path.write_text(log_header() + "".join(log_group(1, [
+            ("input", "execution.fill", 99, fill_payload("e.1.01")), refusal("e:1")])), encoding="utf-8")
+        with self.assertRaises(ResolveRefused) as raised:
+            journalled_reports(str(path))
+        self.assertIn("execution.fill version 99", str(raised.exception))
+        self.assertIn("Treat the order as sent", str(raised.exception))
+
+    def test_only_a_log_of_rules_1_43_0_or_later_records_its_refusals(self):
+        path = Path(self.dir.name) / "journal.jsonl"
+        for version, records in (("boost/1.43.0+x", True), ("momentum/1.43.0+x", True), ("boost/1.100.0+x", True),
+                                 ("boost/2.0.0+x", True), ("boost/1.42.0+x", False),
+                                 ("momentum/1.42.0+x", False), ("boost/1.41.0+x", False), ("momentum/1.9.9+x", False),
+                                 ("boost/1.43+x", False), ("boost/1.43.0", False), ("boost", False),
+                                 ("momentum", False), ("turtle/1.43.0+x", False), ("target-weight-ira/1.43.0+x", False),
+                                 ("Boost/1.43.0+x", False), ("/1.43.0+x", False), ("1.43.0+x", False)):
             with self.subTest(version):
                 reports = journalled_reports(write_refused_journal(path, version, marked=False))
                 self.assertEqual((reports.fills, reports.refused, reports.records_refusals),
@@ -2295,7 +2472,7 @@ class RelayTests(unittest.TestCase):
         return code, err.getvalue()
 
     def test_a_trade_the_engine_refused_is_said_to_be_in_no_book_and_is_never_acknowledged(self):
-        journal = write_refused_journal(Path(self.dir.name) / "journal.jsonl", "momentum/1.41.0+test")
+        journal = write_refused_journal(Path(self.dir.name) / "journal.jsonl", "momentum/1.43.0+test")
         code, said = self.acknowledge(journal, "e.5.01")
         self.assertEqual(code, 1)
         for words in ("the engine refused execution e.5.01", "names an order never released", "in no book",
@@ -2312,7 +2489,7 @@ class RelayTests(unittest.TestCase):
     def test_a_refusal_is_told_with_its_account_numbers_masked(self):
         # A refusal for another account names both (ADR 0028: account numbers are secrets).
         journal = Path(self.dir.name) / "journal.jsonl"
-        write_refused_journal(journal, "momentum/1.41.0+test", marked=False)
+        write_refused_journal(journal, "momentum/1.43.0+test", marked=False)
         reason = 'is for account "DU0000001"; this run decides "DU0000002"'
         with open(journal, "a", encoding="utf-8") as f:
             f.write("".join(log_group(6, [("input", "execution.fill", 5, fill_payload("e.6.01")),
@@ -2327,7 +2504,7 @@ class RelayTests(unittest.TestCase):
     def test_a_log_of_older_rules_is_said_not_to_record_refusals(self):
         # It holds the refused fill as it holds a counted one, so which it
         # was is never guessed (fail closed, AGENTS.md).
-        journal = write_refused_journal(Path(self.dir.name) / "journal.jsonl", "momentum/1.40.0+test", marked=False)
+        journal = write_refused_journal(Path(self.dir.name) / "journal.jsonl", "momentum/1.42.0+test", marked=False)
         for exec_id in ("e.1.01", "e.5.01"):
             with self.subTest(exec_id):
                 code, said = self.acknowledge(journal, exec_id)
@@ -2340,7 +2517,7 @@ class RelayTests(unittest.TestCase):
     def test_a_refused_fill_still_ends_its_order_for_the_walk_of_earlier_runs(self):
         # The walk asks what IBKR reported, not what the engine counted.
         _, groups = relay_module._committed_groups(
-            write_refused_journal(Path(self.dir.name) / "journal.jsonl", "momentum/1.41.0+test"))[:2]
+            write_refused_journal(Path(self.dir.name) / "journal.jsonl", "momentum/1.43.0+test"))[:2]
         ended, fills = relay_module._order_ends("journal", groups, set(), {})
         self.assertEqual((ended, set(fills)), ({"tw-1"}, {"e.1.01", "e.5.01"}))
 

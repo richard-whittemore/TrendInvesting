@@ -1,0 +1,4 @@
+{"declarations": [
+  {"reference": "docs/manual/engine.md#a-venue-report-the-engine-refuses", "reason": "a fill, lifecycle report, retirement or clearance the engine refuses now gains one record saying so; rules before 1.43.0 recorded none", "strategy": "boost", "record_type": "strategy.input.refused", "kind": "new", "record_id": "input-refused:*"},
+  {"reference": "docs/manual/engine.md#a-venue-report-the-engine-refuses", "reason": "a fill, lifecycle report, retirement or clearance the engine refuses now gains one record saying so; rules before 1.43.0 recorded none", "strategy": "momentum", "record_type": "strategy.input.refused", "kind": "new", "record_id": "input-refused:*"}
+]}

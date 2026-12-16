@@ -6,8 +6,9 @@
 // This is the retired Turtle strategy's arithmetic (ADR 0029). Its reducer is
 // kept at the turtle-final tag; what still calls this package is
 // internal/event, whose Turtle payloads re-derive their figures with it. A
-// comment here that names internal/strategy or internal/indicator means the
-// code at that tag.
+// comment here that names internal/strategy, internal/indicator, or one of
+// Turtle's proposal, Campaign-opened, Campaign-evaluated or
+// Protective-Stop-set payloads means the code at that tag.
 //
 // This package has no knowledge of events or replay and imports nothing from
 // internal/event: it declares its own Mode, with the same strings as
@@ -242,62 +243,6 @@ func RealisedRiskAtStop(quantity int64, stopMultiple, n, dollarsPerPoint, notion
 // exception and pins this contract rather than exempting it.
 func Product(a, b float64) float64 {
 	return float64(a * b)
-}
-
-// DrawdownStepRetainedFraction is the fraction of the Notional Account
-// retained (equivalently, the complement of the 20% reduction) at each
-// Drawdown Step: x0.8 (The Turtle Rules p.17, ADR 0007). Exported so
-// internal/strategy can derive the drawdown ladder's asymptote from the same
-// single constant DrawdownSteppedNotional uses, rather than a second,
-// independently-stated 0.8.
-const DrawdownStepRetainedFraction = 0.8
-
-// DrawdownSteppedNotional returns the Notional Account after one Drawdown
-// Step (CONTEXT.md: "Drawdown Step"; ADR 0007): before x
-// DrawdownStepRetainedFraction.
-//
-// It is exported, and defined here once — the same "one copy of each
-// derivation" discipline RealisedRiskAtStop above establishes — so that
-// internal/strategy.NotionalAccount.Observe (the producer) and
-// event.DrawdownStepAppliedPayload.Validate (the validator) compute the
-// identical float64 value and an exact-equality comparison between them is
-// meaningful rather than a source of false rejections. This "one shared
-// function, exact equality" discipline guards against the risk that two
-// textually identical expressions can be fused differently across
-// architectures; that risk applies to an expression combining a multiply
-// with an add or subtract
-// (e.g. EntryLevel - StopMultiple*N), which a compiler may fuse as a single
-// operation, not to this function's single multiplication, which has
-// nothing to fuse with. The boolean certifies a finite result.
-func DrawdownSteppedNotional(before float64) (float64, bool) {
-	result := DrawdownStepRetainedFraction * before
-	return result, isFinite(result)
-}
-
-// CashMovementScaledFigure returns before scaled by a cash movement that
-// took equity from equityBefore to equityAfter (ADR 0007): before x
-// (equityAfter / equityBefore). It scales any one of the Notional Account's
-// three figures — the yearly starting figure, the measurement base, or the
-// account itself — by the identical factor, which is the whole of ADR
-// 0007's "neither triggers nor masks a Drawdown Step" property: since every
-// figure moves by the same ratio, a figure's position relative to any of the
-// others (in particular, equity's position relative to a threshold) is
-// unchanged by the movement.
-//
-// Exported, and defined here once — the same "one copy of each derivation"
-// discipline DrawdownSteppedNotional above establishes — so that
-// internal/strategy.NotionalAccount.ApplyCashMovement (the producer) and
-// event.NotionalAccountCashAdjustedPayload.Validate (the validator) compute
-// the identical float64 value for each of the three figures it scales, and
-// an exact-equality comparison between them is meaningful.
-//
-// Callers validate positive, finite inputs and refuse withdrawals taking
-// equity to zero or below. The boolean certifies that both the ratio and
-// scaled result are finite; callers must also require a positive account.
-func CashMovementScaledFigure(before, equityBefore, equityAfter float64) (float64, bool) {
-	ratio := equityAfter / equityBefore
-	result := before * ratio
-	return result, isFinite(ratio) && isFinite(result)
 }
 
 // UnitQuantity is Faith's Unit-sizing formula (The Turtle Rules p.14): one
@@ -545,10 +490,9 @@ func isFinite(v float64) bool {
 
 // finiteResult is the guard this package's error-returning derivations
 // return through: a figure no float64 can state is an error, never a
-// successful result. The ones that report through a boolean instead
-// (RealisedRiskAtStop, DrawdownSteppedNotional, CashMovementScaledFigure)
-// refuse the same figures, in their own bodies, for callers that treat an
-// unusable result as a fact rather than a failure.
+// successful result. RealisedRiskAtStop, which reports through a boolean
+// instead, refuses the same figures in its own body, for callers that treat
+// an unusable result as a fact rather than a failure.
 //
 // Checking the inputs is not enough and cannot be made enough. Each of this
 // package's derivations divides or subtracts figures that are individually

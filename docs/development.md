@@ -107,7 +107,7 @@ The ticket numbers age the moment those tickets close, and the same fact (which 
 
 ## Python lint
 
-`make adapter-test` (and so `make check` and CI) first runs ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style). Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
+`make adapter-test`, `make check` and CI run ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style). Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
 
 Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file.
 
@@ -249,21 +249,22 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 ### What CI runs
 
-CI runs all of `make check` on amd64, in two jobs at once so that the merge
-waits for the longer one, not for their sum:
+CI runs all of `make check` on amd64, in three jobs at once so that the merge
+waits for the longest one, not for their sum:
 
 | Job | Runs |
 |---|---|
-| `go-amd64` | `make check-main`: every check of `make check` but the deploy tests |
+| `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
+| `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
 | `deploy-amd64` | `make deploy-test`: the shell and Python tests of `deploy/` |
 | `go-arm64` | the race-enabled Go tests and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
-Both amd64 jobs use the same wrapper and `TMPDIR` rule as a local
-`make check`, whose `check-run` is `check-main` and then `deploy-test`. The
-main-branch ruleset requires only the job `go`, which needs all five and
-fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
+The three amd64 jobs use the same wrapper and `TMPDIR` rule as a local
+`make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
+then `deploy-test`. The main-branch ruleset requires only the job `go`, which
+needs all six and fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
 the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
 job that `go` needs, when a check in the test's own list is gone from
 `check-run`, when a step that runs one has a condition or may fail
@@ -271,6 +272,14 @@ unnoticed, when `adapter-test` no longer runs both adapter suites, when `go`
 differs in any line but a comment from the job the test expects, or when a job
 is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
+
+The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
+`COVERAGE_MIN` variable in the environment, the one in `ci.yml` included, does
+not change it. Make's own overrides do, up or down, for that run only:
+`make check COVERAGE_MIN=95`, `make -e` and `MAKEFLAGS`; CI uses none of them.
+`scripts/check-coverage.sh` has no default of its own and refuses a floor that
+is not a plain number. The same test checks this, and that a run below the
+floor fails.
 
 ### Parallel Python suites
 
@@ -452,7 +461,7 @@ folder.
 - `internal/orderplan/` owns the strategy-independent order planner (ADR 0026, point 2): it turns a target decision, the account snapshot and configuration into `strategy.order.planned` orders, and knows no strategy rule.
 - `internal/risklimit/` owns the hard-limit gate outside the strategy (ADR 0026, points 3 and 4): each planned order is released or refused, and a breach moves the account to Degraded or Halted. It also holds the engine state and its scope, the kill switch, the latest broker snapshot and the margin-cushion alarm, and decides when the sale back to 98% goes; the sale's sizing is `internal/orderplan`'s.
 - `internal/reconcile/` owns the reconciliation classifier (ADR 0019, "Explain changes by causing events"): the journal's book, the fills and corporate actions since it, and IBKR's observation give each position and the cash a residual, classified matched, explained, unexplained or unverifiable, with the scope an unexplained result degrades. It is pure and never adopts a broker figure; `internal/risklimit` holds the book and moves the engine state from its result.
-- `internal/restart/` owns the restart rules (ADR 0019, "The state survives a restart"; ADR 0026, point 5; ADR 0027 §6): which earlier log is the latest run, which logs are abandoned resume attempts or abandoned starts, how a log that cannot be read is classified, and whether a fresh run's approval restores the latch and incident the approved log ended in without loosening them. Its functions are pure over already-recovered records; the commands (`cmd/engine`, `cmd/dashboard`, `cmd/reporter`) list the logs through `internal/journalquery` and read them.
+- `internal/restart/` owns the restart rules (ADR 0019, "The state survives a restart"; ADR 0026, point 5; ADR 0027 §6): which earlier log is the latest run, which logs are abandoned resume attempts or abandoned starts, how a log that cannot be read is classified, and whether a fresh run's approval restores the latch and incident the approved log ended in without loosening them. It also lists a directory's logs in run order (`ListLogs`, which reads only the directory's entries). Its other functions are pure over already-recovered records; the commands (`cmd/engine`, `cmd/dashboard`, `cmd/reporter`) read the logs.
 - `internal/targetweight/momentum/` owns the IRAs' momentum combination rule (ADR 0026 point 1): universe ranking, 12-1 scores, the sector cap, inverse-volatility weights and risk-off, as plain inputs and outputs with no events, sharing no rule with Boost (AGENTS.md rule 4).
 - Future strategy packages must not import LEAN, database, or transport implementations.
 - `adapter/ibkr/` and `adapter/marketdata/` are the deliberately thin Python boundaries; the LEAN adapter that was `adapter/lean/` is kept at the `turtle-final` tag (ADR 0029).
@@ -526,14 +535,14 @@ Never hide a failed research result by rewriting or removing its recorded config
 
 ## Review cost
 
-Greptile is no longer a reviewer (owner decision, 2026-12-11: its credits ran out and will not be renewed). CodeRabbit's paid plan ended in October 2026 and it is optional. The review that runs on every pull request is:
+Greptile reviews only when asked (owner decision, 2026-12-16: its free plan allows 50 reviews a month). Comment `@greptileai review` once, on the final head after the Claude review is clean, on every pull request whose issue is `priority/p1` or `priority/p2` and that changes code. `priority/p3`, docs-only and tests-only pull requests don't use it. `.greptile/config.json` turns its automatic reviews off (`skipReview`). CodeRabbit's paid plan ended in October 2026 and it is optional; `review_status: false` in `.coderabbit.yaml` stops its status comments. The review that runs on every pull request is:
 
-- An independent Fable review of every PR head. The reviewer reads whole files, not only the diff, and works from the brief in `.greptile/rules.md` (the file keeps its old path because `tools/review.py prepare` reads it there; the brief is the project's review guidance, not a Greptile setting; `tools/review.py` and `tools/gate.py` are the orchestrating session's own tools, kept outside this repository). A fix head gets a review of its delta against the head that was reviewed.
+- An independent Claude review of every PR head: Fable for a `priority/p1` pull request that touches orders, sales, cash or the risk gate, Opus for every other (owner decision, 2026-12-16, until the usage limit resets on 2026-12-22; before it, Fable reviewed every head). The reviewer reads whole files, not only the diff, and works from the brief in `.greptile/rules.md` (the file keeps its old path because `tools/review.py prepare` reads it there; the brief is the project's review guidance, not a Greptile setting; `tools/review.py` and `tools/gate.py` are the orchestrating session's own tools, kept outside this repository). A fix head gets a review of its delta against the head that was reviewed.
 - Every finding is addressed or answered, and no review thread is left unresolved.
-- The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`), on every pull request, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not run recently. The gate also requires CI green: `make check` on amd64, the Go and adapter suites on arm64, and CodeQL.
-- The gate does not count unresolved threads from a Fable review: it looks only for Greptile's and CodeRabbit's. Whoever merges must confirm separately that the pull request has no unresolved review thread.
+- The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`) on every pull request Greptile wasn't asked to review, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not reviewed that head itself. Where Greptile was asked, the gate runs without the waiver, so its review is required; if it answers that its monthly credits are used up, the gate runs with the waiver until they reset. The gate also requires CI green: `make check` on amd64, the Go and adapter suites on arm64, and CodeQL.
+- The gate does not count unresolved threads from a Claude review: it looks only for Greptile's and CodeRabbit's. Whoever merges must confirm separately that the pull request has no unresolved review thread.
 - Push once per review round: batch all fixes for a round into one push, so each head costs one review.
 - Draft pull requests are reviewed and gated like any other. Stacked work stays draft until its base merges.
-- A change to the review brief or the review tooling is safety-relevant: it gets the same review as a capital-safety path.
+- A change to the review brief or the review tooling is safety-relevant: its review is as thorough as a capital-safety path's, by the model the first point names.
 
-History: until 2026-12-11 Greptile reviewed the capital-safety paths (scoped by `ignorePatterns` in `.greptile/config.json`, since removed) and CodeRabbit, until its plan ended, reviewed everything; the merge gate required a `Greptile Review` check. The earlier rules about review metering, `ignorePatterns` and the manual `@greptileai review` exception no longer apply.
+History: until 2026-12-11 Greptile reviewed the capital-safety paths (scoped by `ignorePatterns` in `.greptile/config.json`, since removed from it) and CodeRabbit, until its plan ended, reviewed everything; the merge gate required a `Greptile Review` check. From 2026-12-11 to 2026-12-16 Greptile did not review at all. The earlier rules about review metering and `ignorePatterns` no longer apply.

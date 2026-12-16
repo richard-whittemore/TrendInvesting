@@ -370,23 +370,38 @@ import (
 //     (ADR 0019, amended 2026-12-15). 1.39.0 released it from the next
 //     snapshot that could size it, so a journal where that one was read
 //     before the alarm's reading decides differently under it.
-//   - 1.41.0 records each fill, lifecycle report, retirement or clearance it
+//   - 1.41.0 checks an IRA's buys against their cash by one float sum, shared
+//     by the fit and the risk gate: worst-case costs added in release order
+//     and compared with the starting cash. 1.40.0's gate counted the cash
+//     down, which rounds differently in the last bits, so at a budget equal
+//     to the cent it could refuse a buy the fit had kept. A basket whose sum
+//     lands a hair above the cash is still scaled, as under 1.40.0. A scaled
+//     whole-share basket must fit the budget (ADR 0026, amendment of
+//     2026-10-17, "Buy scaling always fits the budget"); where float error
+//     leaves it over, 1.41.0 takes a share at a time from its last buy, and
+//     1.40.0 planned it as it stood. Fractional baskets are fitted as before.
+//   - 1.42.0 refuses the retirement as never sent of an order that a venue's
+//     fill or status report it refused names, or of every order released
+//     before one that names none of the run's: the order may have reached
+//     IBKR (ADR 0026, point 2, "Boost", amended 2026-10-22; fail closed,
+//     AGENTS.md). 1.41.0 read the retirement and could plan the order again,
+//     so a journal holding both decides differently under it, as does a Boost
+//     journal holding such a report alone, whose next decision lists its
+//     order among the named ones.
+//   - 1.43.0 records each fill, lifecycle report, retirement or clearance it
 //     refuses (strategy.input.refused version 1, with the reason), where
-//     1.40.0 left the refused input alone in the journal, so a journal
+//     1.42.0 left the refused input alone in the journal, so a journal
 //     holding a refused report has one record more here. A report that only
-//     the risk gate refuses also leaves the order as it was, where 1.40.0
-//     had already changed it in the handler's own order record: a journal
-//     going on after one can decide differently on that order. Everything
-//     else is refused and decided as 1.40.0 did. The reason is part
-//     of the record, so a refusal worded otherwise is another rules version
-//     (ADR 0016).
-const RulesVersion = "1.41.0"
+//     the risk gate refuses also leaves the order as it was but for naming
+//     it, as 1.42.0 named it, where 1.42.0 had already changed it in the
+//     handler's own order record: a journal going on after one can decide
+//     differently on that order. Everything else is refused and decided as
+//     1.42.0 did. The reason is part of the record, so a refusal worded
+//     otherwise is another rules version (ADR 0016).
+const RulesVersion = "1.43.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
-
-// idTime is the fixed timestamp layout of the decision IDs this handler builds.
-const idTime = "2006-01-02T15:04:05Z07:00"
 
 // maxVenueRejections is how many of the account's orders the venue may
 // reject (invalid) in a row, whatever their targets, before Boost buys
@@ -540,7 +555,8 @@ type Handler struct {
 	retired []event.BoostRetiredOrder
 	// named are the orders a venue has named, by client order ID: a lifecycle
 	// report, an execution or a broker snapshot's open-order listing, which
-	// show the order reached IBKR, so it is never retired.
+	// show the order reached IBKR, so it is never retired; a report or an
+	// execution this run refused names its order too (refusedReport).
 	named map[string]bool
 	// working are the orders the venue accepted that were not fully filled
 	// or ended when last read, in the order the venue accepted them, whichever order is watched
@@ -664,9 +680,9 @@ func (h *Handler) apply(in event.Envelope) ([]event.Envelope, error) {
 	case event.SessionClosedEventType:
 		return h.applySession(in)
 	case event.FillEventType:
-		return nil, h.applyFill(in)
+		return nil, h.refusedReport(in, h.applyFill(in))
 	case event.OrderLifecycleEventType:
-		return nil, h.applyLifecycle(in)
+		return nil, h.refusedReport(in, h.applyLifecycle(in))
 	case event.ReconciliationEventType:
 		return h.applyReconciliation(in)
 	case event.MarketCorporateActionEventType:
@@ -1242,7 +1258,7 @@ func (h *Handler) applySession(in event.Envelope) ([]event.Envelope, error) {
 		figures := h.figures(boost.Readings{}, h.latched)
 		h.recordRejections(&figures)
 		b.targets(figures, event.WithheldMissingBars,
-			fmt.Sprintf("no %s bar in the session closing %s; Boost skips the session and trades nothing, and decides again at the next session with a bar, its indicators continuing over the closes received", h.cfg.Boost.InstrumentID, p.PeriodEnd.Format(idTime)))
+			fmt.Sprintf("no %s bar in the session closing %s; Boost skips the session and trades nothing, and decides again at the next session with a bar, its indicators continuing over the closes received", h.cfg.Boost.InstrumentID, p.PeriodEnd.Format(time.RFC3339)))
 		return b.result()
 	}
 
@@ -1263,25 +1279,25 @@ func (h *Handler) applySession(in event.Envelope) ([]event.Envelope, error) {
 	switch {
 	case snapshot == nil || snapshot.AsOf.Before(p.PeriodEnd):
 		b.targets(figures, event.WithheldStaleAccountSnapshot,
-			fmt.Sprintf("no account snapshot for %s as of the session closing %s", h.cfg.AccountID, p.PeriodEnd.Format(idTime)))
+			fmt.Sprintf("no account snapshot for %s as of the session closing %s", h.cfg.AccountID, p.PeriodEnd.Format(time.RFC3339)))
 		return b.result()
 	case snapshot.AsOf.After(p.PeriodEnd):
 		b.targets(figures, event.WithheldStaleAccountSnapshot,
 			fmt.Sprintf("the account snapshot for %s is as of %s, after the session closing %s; orders are valued at that close",
-				h.cfg.AccountID, snapshot.AsOf.Format(idTime), p.PeriodEnd.Format(idTime)))
+				h.cfg.AccountID, snapshot.AsOf.Format(time.RFC3339), p.PeriodEnd.Format(time.RFC3339)))
 		return b.result()
 	}
-	decisionID, decided := b.targets(figures, "", "")
+	id, decided := b.targets(figures, "", "")
 	at := len(b.out) - 1
 	sameTarget := h.inForceSet && h.inForce == decided.Targets[0].Weight
 	h.inForce, h.inForceSet = decided.Targets[0].Weight, true
-	h.gate.RecordDecision(decisionID)
+	h.gate.RecordDecision(id)
 
 	// The planner and the gate cannot refuse what this handler has validated
 	// (the decision just built, a validated snapshot, the bar's raw close and
 	// the configured band and limits), so an error from either is a defect.
 	order, ok, err := orderplan.PlanBoost(orderplan.BoostInput{
-		Tag: decisionID, Decision: decided, Snapshot: *snapshot,
+		Tag: id, Decision: decided, Snapshot: *snapshot,
 		ReferencePrice: bar.Raw.Close, PriceBand: h.cfg.Limits.PriceBand,
 		WorkingSells: h.gate.PendingSells(h.cfg.Boost.InstrumentID),
 		Replan:       h.replan,
@@ -1868,8 +1884,8 @@ func (h *Handler) applyClearance(in event.Envelope) error {
 // order among those awaiting the venue's word leaves them by that count's
 // rule (BoostVerdicts.Retire), counted neither accepted nor rejected; any
 // other, the sale back to 98% and any order released outside a decided
-// session among them, by its own: no venue may have named it or reported an
-// execution of it. A retired sale back to 98% spent no attempt, so it is
+// session among them, by its own. No venue may have named either or reported
+// an execution of it, in a record this run read or refused (refusedReport). A retired sale back to 98% spent no attempt, so it is
 // attempted again under its own rule at the next opportunity
 // (risklimit.Gate.RetireSale). The watched order so retired ends as
 // canceled at its retirement, so the session's close re-plans it as
@@ -1936,6 +1952,29 @@ func (h *Handler) retirementState() RetirementState {
 // isRetired reports whether order id was retired as never sent.
 func (h *Handler) isRetired(id string) bool {
 	return slices.ContainsFunc(h.retired, func(r event.BoostRetiredOrder) bool { return r.ClientOrderID == id })
+}
+
+// refusedReport returns err, the refusal of the venue's report in, or nil
+// when it was read. A refused report changes nothing this run holds but one
+// thing: each released order it may be about (event.VenueReportNames) is
+// named, since it may have reached IBKR, so its retirement as never sent is
+// refused and a decision records it named (BoostFigures.NamedOrders, ADR
+// 0026, point 5; point 2, "Boost", amended 2026-10-22; fail closed,
+// AGENTS.md). The log commits a refused input like any other and a resume
+// applies it again (ADR 0027, section 6), so a resumed run names the same
+// orders. A dry-run's orders reach no venue and its retirements are all
+// refused, so it names none.
+func (h *Handler) refusedReport(in event.Envelope, err error) error {
+	if err == nil || h.cfg.Mode == event.TradingModeDryRun {
+		return err
+	}
+	names, _ := event.VenueReportNames(in, func(id string) bool { _, ok := h.released[id]; return ok })
+	for id := range h.released {
+		if names(id) {
+			h.name(id)
+		}
+	}
+	return err
 }
 
 // name records that a venue named order id.
@@ -2271,7 +2310,7 @@ func (b *emissions) targets(figures event.BoostFigures, reason, detail string) (
 	} else {
 		p.Outcome, p.WithheldReason, p.Detail = event.TargetsOutcomeWithheld, reason, detail
 	}
-	id := fmt.Sprintf("targets-decided:%s:%s", h.cfg.AccountID, b.at.UTC().Format(idTime))
+	id := decisionID(h.cfg.AccountID, b.at)
 	b.add(id, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, p)
 	return id, p
 }

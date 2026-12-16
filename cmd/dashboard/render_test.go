@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
@@ -25,6 +27,24 @@ func TestDashboardSaysWhetherAReleasedOrderWasSent(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("page lacks %q:\n%s", want, body)
 		}
+	}
+}
+
+// TestDashboardSaysARetiredOrderWasNeverSent: the Orders card reads the
+// retirement from the log, as the daily summary does, so an order the adapter
+// never sent is not shown as possibly working at IBKR.
+func TestDashboardSaysARetiredOrderWasNeverSent(t *testing.T) {
+	released := event.OrderReleasedPayload{AccountID: "joint <b>", PlanID: "plan", Tag: "targets:0", ClientOrderID: "tw-b", InstrumentID: "SPY",
+		Side: event.OrderSideBuy, Quantity: 9, LimitPrice: 101, Mode: event.TradingModePaper, Send: true,
+		Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100, ExposureBefore: 0.5, ExposureAfter: 0.98, OrderFraction: 0.48, OrdersInDecision: 1}}
+	retired := event.OrderRetiredPayload{AccountID: "joint <b>", ClientOrderID: "tw-b", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 9, LimitPrice: 101,
+		Reason: event.OrderRetiredSessionOver, Detail: "its session is over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: t0}
+	path := writeJournalWith(t, t.TempDir(),
+		journal.Entry{Kind: journal.KindDecision, Envelope: envelope(t, 4, event.OrderReleasedEventType, released.SchemaVersion(), "release", released)},
+		journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 5, event.OrderRetiredEventType, retired.SchemaVersion(), "retired", retired)})
+	body := get(newHandlerFor([]string{path}, nil), http.MethodGet, "/").Body.String()
+	if want := "<td>tw-b</td><td>buy 9 SPY @ 101.00</td><td>retired without being sent</td><td>session over</td>"; !strings.Contains(body, want) {
+		t.Errorf("page lacks %q:\n%s", want, body)
 	}
 }
 

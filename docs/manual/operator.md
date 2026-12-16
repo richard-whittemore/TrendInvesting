@@ -40,9 +40,11 @@ It has four commands:
 
 **`-account` is the account's name in the engine's configuration**, its
 `account_id`: `joint` for Boost (`/etc/trend-investing/engines/boost.config`).
+For an IRA, read it in that account's own file (`trad-ira.config` for the
+Traditional IRA).
 It is not the IBKR account number, which only the adapter holds. The alerts
 use the same name (`joint: engine halted (...)`), and every alert key ends
-with `@joint`. An instruction for any other name is refused by the engine
+with `@` and that name (`@joint`). An instruction for any other name is refused by the engine
 with no effect (see "What can go wrong" below).
 
 ## Who can write an instruction
@@ -298,11 +300,11 @@ Degraded on that holding, the run's approval must also clear that incident
 (`-clear-incident`), or the sell stays refused.
 
 For an IRA, clear only after IBKR shows the order finished. A later IBKR
-report on a cleared IRA order is refused, which stops the engine until you
-reconcile. The reporter reads the clearance the same way, so that report
-also raises the urgent "venue report not read" alert. The momentum engine
-is not composed into the running program yet (only Boost is), so today an
-IRA's clearance is read by the momentum strategy and its tests only.
+report on a cleared IRA order is refused, and the adapter stops (below, "A
+report on a cleared order"). The reporter reads the clearance the same way, so that report
+also raises the urgent "venue report not read" alert. The Traditional IRA's
+running engine reads a clearance this way, including one for a rebalance
+that a fresh run's approval carried in.
 
 For Boost (the joint account), a clearance means something else: it
 settles one order the adapter **never sent**, after `relay.py resolve
@@ -314,9 +316,36 @@ order IBKR has already named, even only as "submitted" (that order was
 sent and its verdict is still to come), one that IBKR lists among its
 open orders, a clearance that names any other order, and every clearance
 in dry-run, where no order is listed. If IBKR reports on a cleared Boost
-order after all, the clearance was wrong: Boost refuses the report, which
-stops the engine until you reconcile with IBKR and start a fresh run, as
-for an IRA.
+order after all, the clearance was wrong: Boost refuses the report, and the
+adapter stops, as for an IRA.
+
+**A report on a cleared order** stops the adapter, not the engine. The
+engine records the report and its refusal and keeps running: `systemctl`
+shows it active, and the refusal itself makes the account neither Degraded
+nor Halted. The adapter's unit is the one that fails, and you are paged for
+it; its journal (`journalctl -u ti-adapter-boost`, or `ti-adapter@trad-ira`)
+ends with `adapter stopped: EngineRejected: the engine refused the input:
+...`, naming the order. It keeps that report and does not restart by itself;
+started again on the same run, it asks again, gets the same refusal and
+stops again. Meanwhile nothing more is sent and no reading reaches the
+engine. So:
+
+1. Stop the engine yourself and reconcile with IBKR.
+2. If the ended run also released an order the adapter never sent, settle it
+   now, before the approval, with `relay.py settle-ended-run`
+   ([re-delivery](redelivery.md), the point "An order an ended run left
+   unsent").
+3. Approve the fresh run with the book you read in IBKR after that
+   (`-positions`, `-cash`, `-currency`; [restart](restart.md), "What the
+   approval says"). The engine never booked what the refused report says, and
+   any report after it never reached the ended run's log, so without your
+   book the fresh run's first reading can differ from what the log gives and
+   halt the account.
+4. Start the fresh run, then settle the report the adapter still holds with
+   `resolve --run-ended` ([re-delivery](redelivery.md)), and start the
+   adapter. Nothing is counted twice: that command never sends the report to
+   the fresh run, and a fill made before your approval's time is taken as
+   already in the book you stated.
 
 You no longer need a clearance for an order whose day ended before the
 adapter could send it, or for one IBKR can never accept: those are
@@ -331,9 +360,11 @@ the order never leaves the adapter (the owner's decision of 2026-10-22;
 
 - **Its session is over** (it was for a day that has ended). The adapter
   retires it **by itself**. You do nothing; you get a routine message.
-- **IBKR can never accept it as it stands**: it is not a limit order, it is
-  for a fraction of a share, or the stock has no IBKR contract number in
-  the adapter's configuration. The adapter **stops at that order** and you
+- **IBKR can never accept it as it stands**: it is not a limit order, its
+  quantity is finer than the account's configuration allows (for Boost, any
+  fraction of a share), or there is no usable IBKR contract number for the
+  stock (neither the adapter's configuration nor a recorded mark names one,
+  or what they name is invalid or disagrees). The adapter **stops at that order** and you
   are paged ("order ... not acknowledged"). Once you have found the cause,
   you retire it yourself.
 - **It is outside a hard limit** (`adapter-limit:<name>`, the adapter's
@@ -344,9 +375,11 @@ the order never leaves the adapter (the owner's decision of 2026-10-22;
   order and pages again, even after that order's session is over: that is
   expected, not a new fault.
 
-For either stop, retire the order with the adapter's own command:
+For either stop, retire the order with the adapter's own command, run on the
+server from the folder that holds the adapter's code:
 
 ```
+cd /opt/trend-investing/adapter
 sudo -u ti-trader python3 adapter/ibkr/relay.py retire \
   /var/lib/trend-investing/adapters/boost/pending.json <client order id> \
   --by <your name> --reason "no contract number for SPY; added to con_ids"
@@ -383,7 +416,8 @@ its next decision. You then get one routine message, "order ... retired
 
 ## Acknowledging an alert
 
-A Degraded, Halted or reconciliation alert is sent again every
+A Degraded, Halted or reconciliation alert, and for an IRA a withheld month,
+a withheld pick or a sell held back, is sent again every
 `-repeat-interval` (30 minutes on the server), around the clock, overnight
 and at weekends included, until you acknowledge it
 ([alerts](alerts-and-dashboard.md), "Repeated until you acknowledge it" and
@@ -464,7 +498,8 @@ wrote <file>: start the fresh run with -approval <file> (docs/runbooks/durable-l
 For an IRA (the log is a momentum run's), the approval states no latch: it
 states the rebalance the log ends with in progress, read from the log's
 orders and the run's record of the approval it accepted, or that none is
-(`operator.run.approved` schema version 6; ADR 0026, point 5). A restart
+(`operator.run.approved` from schema version 6; this build writes version 8;
+ADR 0026, point 5). A restart
 mid-rebalance sends nothing for that decision time until you clear it, so a
 log that ends mid-rebalance prints the rebalance, its phase (`sells-working`:
 its sells were working and its buys never planned; `buys-working`: its buys
@@ -478,7 +513,10 @@ run-2026-10-30.log ends mid-rebalance: targets-decided:<account>:2026-10-30T20:0
 The engine checks the approval's rebalance against the log before it starts
 ([restart](restart.md), "Starting a fresh run"). An IRA's first run is
 approved with `operator approve -first-run -strategy momentum ...` (the
-default `-strategy` is `boost`); a dry-run first run needs no approval.
+default `-strategy` is `boost`). The engine starts a dry-run first run
+without an approval, but approve it too when an adapter feeds it: with no
+starting book to compare, its first reading halts the account
+([first dry-run day](../runbooks/first-dry-run-day.md)).
 
 If the kill switch was engaged when the previous run ended, it also says so:
 a fresh run starts with the switch released, so record it again with
@@ -516,25 +554,129 @@ not attempted, with one more of the incident's sales retired and the
 settlement carried as its evidence; it prints "settled by the adapter as
 never sent" for each. Beside `-sale-attempted` (you sold by hand) the
 order is still retired, but the sale stays attempted as you state, and
-the tool prints that the fresh run makes no sale. Settlements of another log in the file are left
+the tool prints that the fresh run makes no sale. It stays attempted too when
+the log shows an earlier sale of the incident may have reached IBKR
+([engine](engine.md), "A refused report from IBKR, and the order it names");
+the tool then names that sale. Settlements of another log in the file are left
 out. A settlement the log does not bear out (the order was reported on or
 executed, so it was sent; another input released it; it does not describe
 the order as released) refuses the approval, naming the order, and
 nothing is written.
+
+**A refused report on a sale.** The engine keeps a report from IBKR that it
+refused (a fill for more shares than the order, say, or one at a version it
+does not read) in its log, but nothing the report says counts. So the order
+may have filled, or still be working, and neither the approval nor the fresh
+run knows. When the log holds one on a sale, whether the run ended normal or
+in an incident, `operator approve` names it, and **writes no approval until
+you state the book** (`-positions`, `-cash` and `-currency`):
+
+```
+operator: no approval is written without a stated book: run-2026-10-20.log may hold a sale its last close does not show
+CHECK IBKR FIRST: the engine refused report(s) from IBKR that may be about a sale, so it may have filled or may still be working, and the fresh run knows nothing of what they say:
+  sale <client order ID> (20 SPY): execution.fill <input ID>, refused: <why>
+before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the client order ID above; where a line gives none, or IBKR shows no order with it, check every order and trade), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash and approve again with that book, whether or not it sold anything: -positions SYM=shares,... (empty when none) -cash <TotalCashValue> -currency USD; if IBKR shows a fraction of a share, don't round it: stop and raise it
+```
+
+Do what it says, in that order, then run the same command again with the book
+added. The approval is then written, and the message is printed once more,
+saying that the book you stated must be the one after that: if you read it
+before IBKR showed the sale filled or cancelled, don't start the engine, read
+it again and approve to a new `-out` file.
+
+**If IBKR shows a fraction of a share, don't round it: stop and raise it.**
+`-positions` takes whole shares only, and a rounded book would halt the fresh
+run on its first reading.
+
+If the log also ends with a pending cash difference, or its last close has no
+recorded cash, the same refusal says so below. The book you state answers all
+of them at once, so read each one first.
+
+A report that cannot be read, on an order the log did not release, is held
+back the same way, since the tool cannot rule out a sale: it is listed with
+the client order ID it gives, or, if it gives none, as `an order the report
+does not name`. So is a report the tool can read whose client order ID matches
+no order released before it, if the log had released a sale by then: the ID may
+be cut short or have a stray space, so the report may be about that sale, and
+the engine reads it the same way ([engine](engine.md), "A refused report from
+IBKR, and the order it names"). It may also be about an order an earlier run
+released; the tool can't tell, so check IBKR all the same. So is a Boost log that `could not be read for reports`,
+because an order record is at a version this tool does not read: check IBKR's
+orders, trades and holdings against everything the run released. (An IRA's log
+with such a record is refused outright, book or no book: see the table below,
+`cannot be read back`.)
+
+A report on an order released as a buy before the report arrived is not listed
+and needs no book, as long as the report itself says buy. If it says sell,
+gives no side or spells it another way, it is held back too. A report that
+arrived before its order was released is not read as that order's, buy or
+sale. One refused report on a sale is left out: a status that repeats, but for
+its time, one the engine had read, when the fills it read are the whole sale
+and it refused none. Such a report says nothing new, and nothing
+more of the sale can fill. Any other late status is still listed.
+
+If the fills the engine read are the whole sale and it refused none, the line
+ends `(the log counts all 20 of its shares as filled)`. This happens when
+IBKR's first status of a sale reaches an IRA's engine after its fills. When
+that is all the tool has to list, the approval is written with no stated
+book, because the last close and the fills in the log already include the
+sale, and the message says so:
+
+```
+CHECK IBKR FIRST: the engine refused late status report(s) from IBKR on a sale whose every share the log counts as filled:
+  sale <client order ID> (20 SPY): execution.order.lifecycle <input ID>, refused: <why> (the log counts all 20 of its shares as filled)
+before you start the fresh run, check in IBKR's open orders and trades (its orderRef is the ID above) that the sale filled once and nothing of it is still working; if IBKR agrees, this sale needs no stated book; if IBKR disagrees, cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash and approve again, to a new -out file, with that book: -positions, -cash and -currency
+```
+
+A late cancellation, or a status whose quantity or IBKR order ID disagrees,
+keeps the first message, with the count on its line, and needs the book.
+
+The message changes nothing in the approval itself. The tool
+reads only the log you approve, so a report in an earlier run's log is not
+named. Only the tool makes this check: the engine does not
+refuse an approval written by hand without the book, so don't write one.
+
+Take most care over the margin alarm's sale back to 98% made while the
+account was **Normal**. It belongs to no incident, so the approval carries
+nothing about it, and if the alarm is urgent again in the fresh run, that is
+a new alarm with a sale of its own (ADR 0019, amended 2026-10-17, readings 2
+and 5; ADR 0026, point 6). Two checks keep the two sales together from going
+below 98%:
+
+- The engine sizes the new sale from IBKR's holding, less every sell IBKR
+  lists as working, less the shares 98% keeps. If the first sale filled, or
+  is still listed, it plans only what is still left to sell, often nothing.
+  If the open orders or holdings cannot be read, it sells nothing.
+- The adapter compares the fresh run's first reading with the book: the last
+  close with the fills recorded since, or the book you state. If IBKR's
+  holdings differ, it sends the engine no IBKR snapshot, so no sale is
+  sized, and the engine halts.
+
+*Limit.* The fresh run does not count the first sale itself, as the run that
+made it did. Both checks pass, and the second sale sells too much, when
+IBKR's reading still shows the old holding with no working order and the
+book it is compared with leaves the sale out too: **you stated a book from
+before the sale filled.** (Without a stated book, the last close could leave
+the sale out the same way, which is why the tool asks for one.)
+
+The account would end below 98%, and short if the holding was above about
+196% of net liquidation. So **don't start the fresh run until IBKR shows the
+sale filled or cancelled**, and state the book you read after that.
 
 **An account's first run** is approved too, with the book it starts from,
 since there is no previous log to read. Check the paper account's holdings
 and total cash (`TotalCashValue`) in IBKR, then:
 
 ```
-operator approve -first-run -account <IBKR account> -by owner \
+operator approve -first-run -account joint -by owner \
   -positions SPY=<shares> -cash <total cash> -currency USD \
   -out /var/lib/trend-investing/engines/boost/first-run-approval.json
 ```
 
 (`-positions ""` when the account holds nothing). For an IRA, add
-`-strategy momentum` (the default is `boost`), with the IRA's instance in
-`-out` (`engines/trad-ira/...`): the approval then states no rebalance in
+`-strategy momentum` (the default is `boost`), and give the IRA's own name in
+`-account` (its configuration's `account_id`, `trad-ira` for the Traditional
+IRA) and its instance in `-out` (`engines/trad-ira/...`): the approval then states no rebalance in
 progress in place of Boost's latch. It prints the book and the next step. The cash is IBKR's `TotalCashValue` in USD, the currency the
 adapter reads IBKR's cash in: any other `-currency` is refused. A first
 run has no incident to clear, so `-clear-incident` with `-first-run` is
@@ -550,7 +692,7 @@ prints that book back before the next step. A first run in paper or live
 mode does not start without its approval.
 
 The engine checks the approval against the same log when the fresh run
-starts (see [restart](restart.md), "What the engine checks"). One more check
+starts (see [restart](restart.md), "Starting a fresh run"). One more check
 is new: an approval that carries the incident in force and says its sale
 was **not** attempted is refused when the log records an attempt, because the
 new run would otherwise try the sale a second time (ADR 0019, amended
@@ -559,7 +701,8 @@ have sold by hand.
 
 The tool refuses a log it cannot read, one holding nothing past its
 configuration (resume that one instead), an incident to clear that is not
-the one the log ended in, and an approval file that already exists. It never
+the one the log ended in, a log with a refused report that may be about a
+sale when you state no book, and an approval file that already exists. It never
 overwrites anything.
 
 ## Seeing what was recorded
@@ -615,7 +758,8 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `operator: invalid alert acknowledged payload: account id is required` (or `alert key is required`, `acknowledged by is required`) | Nothing written | Add `-account`, `-alert` or `-by` |
 | `operator: -alert must hold no newline: ...` | Nothing written (spaces around the key are trimmed, a line break inside it is refused) | Copy the key from the alert again, in single quotes, on one line |
 | `operator: -log is required: the previous run's durable log (or -first-run for an account's first run)` or `operator: -out is required: where to write the approval` (`approve`) | Nothing written | Name the previous run's log with `-log`, or, for the account's first run (no previous log), add `-first-run` with `-positions`, `-cash` and `-currency`; and name where to write the approval with `-out` |
-| `operator: -first-run approves an account's first run, which has no previous log: leave out -log`, `... which has no incident to clear: leave out -clear-incident`, or `... which has no incident whose sale to state: leave out -sale-attempted` (`approve`) | Nothing written | Run it again for the first run with only `-account`, `-by`, `-positions`, `-cash`, `-currency` and `-out` |
+| `operator: -first-run approves an account's first run, which has no previous log: leave out -log`, `... which has no incident to clear: leave out -clear-incident`, `... which no earlier run left an order for: leave out -never-sent`, or `... which has no incident whose sale to state: leave out -sale-attempted` (`approve`) | Nothing written | Run it again for the first run with only `-account`, `-by`, `-positions`, `-cash`, `-currency` and `-out`, and `-strategy momentum` for an IRA |
+| `operator: -strategy names a first run's strategy; a fresh run's is read from -log`, or `operator: -strategy "...": the configuration's strategy_id is boost or momentum` (`approve`) | Nothing written | Leave `-strategy` out with `-log`; with `-first-run`, give `boost` or `momentum` |
 | `operator: -<positions, cash or currency> is required: a starting book states the holdings (-positions, empty when none), the total cash (-cash) and its currency (-currency) checked in IBKR` | Nothing written: a starting book is all three or none | Read the holdings and `TotalCashValue` in IBKR and give all three |
 | `operator: -positions "...": "..." is not SYM=shares, a whole number of shares`, `... names <SYM> twice`, or `operator: -cash "..." is not an amount of cash` | Nothing written | Write holdings as `SPY=100` (several as `SPY=100,QQQ=5`), whole shares, each symbol once, and cash as a plain number |
 | `operator: starting book position <SYM> states a zero quantity; an instrument not held is left out` (`approve`) | Nothing written: a holding of zero shares is stated by leaving the instrument out | Leave that instrument out of `-positions` (`-positions ""` when nothing is held) |
@@ -626,13 +770,17 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `restart: <log> records no incident, so there is none to clear: it ended normal`, or `restart: <log> ended <state> in incident <id>, so that is the incident to clear, not <id>` | Nothing written: `-clear-incident` names an incident the log did not end in | Leave `-clear-incident` out, or copy the incident ID from the tool's own output without it |
 | `operator: -sale-attempted states a sale made by hand, so state the book after it: -positions, -cash and -currency, read in IBKR once the sale has filled` (`approve`) | Nothing written: the flag states a hand sale, and the book after it is what the fresh run checks | Sell by hand first, read the book in IBKR once the sale has filled, and give all three with the flag; if you did not sell, leave the flag out |
 | `restart: -sale-attempted states the sale of an incident left in force, and -clear-incident leaves none in force: use one or the other`, `restart: <log> records no incident, so there is no sale to state as attempted: it ended normal`, or `restart: <log> already records an attempt of incident <id>'s one sale back to 98%, so the approval carries it attempted without -sale-attempted` (`approve`) | Nothing written: no incident is left in force whose sale the log lacks | Leave `-sale-attempted` out (the tool then carries a recorded attempt itself), or drop `-clear-incident` |
-| `restart: <log> ends with a cash difference pending a reading of IBKR's statement and not yet decided: reconciliation <id> (input <input>) found <amount> USD; ...` (`approve`) | Nothing written: a fresh run starts with no pending cash difference, so the one the log holds would be forgotten (ADR 0019, amended 2026-10-21). The engine refuses such an approval at its start too | Wait until the reconciliation settles it (usually the next morning after the Flex reader has covered the day), or check the account in IBKR after the transfer and approve again with `-positions`, `-cash` and `-currency`: the book you state replaces the pending difference ([reconciliation](reconciliation.md)) |
+| `restart: <log> ends with a cash difference pending a reading of IBKR's statement and not yet decided: reconciliation <id> (input <input>) found <amount> USD; ...` (`approve`) | Nothing written: a fresh run starts with no pending cash difference, so the one the log holds would be forgotten (ADR 0019, amended 2026-10-21). The engine refuses such an approval at its start too | If the engine is still running, leave it running until the reconciliation settles the difference (usually the next morning after the Flex reader has covered the day), then stop it and approve. If it crashed, resume it and wait the same way. If you stopped it, its log can no longer settle anything: when the difference is a transfer you made, check the account in IBKR after the transfer and approve again with `-positions`, `-cash` and `-currency`. The book you state replaces the pending difference, which is then no longer tracked, so never state one to get past a difference you can't explain: follow [reconciliation](reconciliation.md) first |
+| `operator: no approval is written without a stated book: <log> may hold a sale its last close does not show`, then `CHECK IBKR FIRST: ...` (`approve`) | Nothing written: the engine refused a report from IBKR that is, or may be, about a sale, or the log's order records cannot be read to tell, so a fresh run could sell the same shares again | Find the order in IBKR, cancel what is still working and wait until IBKR shows it filled or cancelled. Then read the holdings and cash and run it again with `-positions`, `-cash` and `-currency`, even if nothing sold. If IBKR shows a fraction of a share, don't round it: stop and raise it. See "A refused report on a sale" above |
 | `restart: the approval is refused` followed, on the next line, by `invalid operator run approved payload: account id is required` (or `approved by is required`, one line each when both are missing); for a first run, one line: `operator: invalid operator run approved payload: account id is required` (or `approved by is required`) (`approve`) | Nothing written: `-account` or `-by` missing | Add `-account` or `-by` |
 | `restart: the adapter's settlement of order <id> as never sent is refused: <log> does not bear it out: ...`, `restart: the adapter's settlement of order <id> as never sent names input <input>, but in <log> input <other> released it ...`, or `restart: <file> line <n> is not a settlement as the adapter writes one: ...` (`approve -never-sent`) | Nothing written: a settlement retires a sale only when the log bears it out, since a sale that was sent must never be tried again | Do not edit the file. Check IBKR for the order named: if IBKR shows it, it was sent, so, with the adapter stopped, mark it sent (`relay.py resolve PENDING_FILE ID --sent --reason "what IBKR shows"`) and run `settle-ended-run` again, which withdraws its line; otherwise check that `-log` is the run `settle-ended-run` was given, and run that command again. A file with a torn last line is repaired by running `settle-ended-run` again ([re-delivery](redelivery.md)) |
-| `engine: decode <id> in <log>: ...`, or `engine: <id> in <log>: ...` naming what is invalid in an engine-state, order or withheld-sale record (`approve`; the engine's own check of an approval says the same) | Nothing written: a record the approval depends on cannot be read | Treat the log as damaged: `docs/runbooks/durable-log.md` |
+| `engine: decode <id> in <log>: ...`, or `engine: <id> in <log>: ...` naming what is invalid in a decision, reconciliation-result, engine-state, order or withheld-sale record, or saying the last decision `states no boost latched_after` (`approve`; the engine's own check of an approval says the same) | Nothing written: a record the approval depends on cannot be read | Treat the log as damaged: `docs/runbooks/durable-log.md` |
+| `engine: <id> in <log> is at schema version <n>, not one of [...] this build reads (ADR 0015)` (`approve`) | Nothing written: another build recorded a decision, kill switch, reconciliation, engine-state, order or withheld-sale record the approval is read from, and this build cannot know what it states | Use the `operator` of the build that wrote the log, or a newer one. A reconciliation reading (`...:account.reconciliation`) is the adapter's record: if the adapter was newer than the engine, use the `operator` of the engine build that matches that adapter |
 | `engine: the rebalance in progress of <log> cannot be read back: ...` (`approve`, an IRA's log) | Nothing written: a record the IRA's rebalance in progress is read from cannot be read, or the run refused its only approval and accepted none, so the state in force is not that log's | For a refused approval: move the log, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then approve the run before it (the message names it when the refused approval reads as this account's, else the latest run left in the folder), or, after an account's first run, start again with `operator approve -first-run -strategy momentum`. Otherwise treat the log as damaged: `docs/runbooks/durable-log.md` |
 | `engine: <log> is not a momentum run's log: its configuration names strategy "...", so it is not this IRA's run` (the engine's refusal of an IRA approval at its start) | The run does not start: the latest log in the IRA's folder is another strategy's | If the log does not belong in this folder, move it, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then write the approval from the IRA's own latest log |
+| `engine: <log> is the run of "...", not of "..."` (`approve`, an IRA's log) | Nothing written: `-account` is not the account that log ran for | Give the name in that account's configuration, or the right account's log |
 | `operator: <file> already exists; an approval is evidence and is never overwritten (ADR 0018)` | Nothing written | Choose a new `-out` name |
+| `operator: create the approval: ... permission denied` | Nothing written: the user you ran it as cannot write that folder | Run `approve` as `sudo -u ti-trader`, with `-out` in the account's engine folder |
 | The approval prints `the kill switch was engaged when it ended; a fresh run starts with it released ...` | The approval is written; the fresh run will start with the switch off | Record `operator kill-switch -state engaged` before starting the engine |
 
 ### When you retire an order
@@ -699,6 +847,16 @@ Tests: `TestTheKillSwitchIsRecordedInTheInbox`,
 `TestTheAdaptersSettlementLineIsOneTheApprovalReads`,
 `TestTheApprovalWarnsOfAKillSwitchLeftEngaged`,
 `TestTheApprovalWarnsOfTheSwitchThisAccountLeftEngaged`,
+`TestAFreshRunIsNotApprovedBlindToARefusedSale`,
+`TestARefusedSaleHidesNoOtherRefusal`,
+`TestTheApprovalNamesARefusedReportOnASale`,
+`TestTheApprovalNamesAFillPastItsSharesTheEngineRefused`,
+`TestARepeatedStatusOfASaleFilledInFullIsNotNamed`,
+`TestALateStatusOfASaleFilledInFullSaysTheLogCountsIt`,
+`TestAnIRAsRefusedReportIsReadByItsOwnRule`,
+`TestTheApprovalSaysWhenItCannotReadTheSalesReports`,
+`TestAFreshRunSizesAnUrgentSaleFromWhatIBKRShowsOfTheRefusedOne`,
+`TestTheRunThatSoldStillCountsTheRefusedSale`,
 `TestTheInboxAndApprovalDirectoriesAreFlushed`,
 `TestEachClearedOrderIDIsTrimmed`,
 `TestARecordTheEngineCouldNotReadIsRefused`,
@@ -719,7 +877,7 @@ tool records); `TestTheOperatorsKillSwitchStopsAndReleasesOrders`,
 `TestTheOperatorInboxMustNotBeWritableByOthers`,
 `TestTheOperatorInboxBelongsToAUserTheEngineDoesNotRunAs`,
 `TestTheEngineWritesNothingIntoTheOperatorInbox`,
-`TestTheEnginesNotesFolderIsItsOwn`, `TestAMarkerInTheInboxDoesNotSettleARecord`,
+`TestTheEnginesNotesFolderIsItsOwn`, `TestAMarkerInTheInboxIsRefusedAtTheStart`,
 `TestARecordAnEarlierLayoutDeliveredIsNotRecordedTwice`,
 `TestARecordUnreadableAtRunTimeStopsTheDelivery`,
 `TestAnUnlistableInboxAtRunTimeStopsTheDelivery`,
@@ -754,12 +912,17 @@ the owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
 `test_the_retire_command_line`) and
 `test_an_order_ibkr_can_never_accept_stops_until_the_owner_retires_it`
 (`adapter/ibkr/tests/test_paper.py`);
+`test_a_fresh_run_is_not_given_a_reading_that_misses_the_ended_runs_refused_sale`
+and `test_a_fresh_run_is_not_given_a_reading_that_misses_a_sale_the_stated_book_holds`
+(`adapter/ibkr/tests/test_post_close.py`, the first reading a fresh run's
+engine is not given);
 `deploy/rehearsal/test-operator-user.sh` (the provisioner gives an existing
 `ti-operator` the group `ti-trader`, or stops naming the mismatch).
 
 ## Not built yet
 
-- The Roth IRA: it has no configuration and nothing runs for it. The
+- The Roth IRA: it is on hold, its configuration is only a template with
+  placeholders, and no engine or adapter runs for it. The
   Traditional IRA's engine has run in paper since 2026-11-30, fed by its
   own stream and adapter ([momentum](momentum.md), "Where this stands").
   A rebalance clearance acts on an IRA run today, including a rebalance a

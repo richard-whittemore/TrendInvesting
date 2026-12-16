@@ -39,8 +39,8 @@ const (
 // attributed to the account and belongs to one strategy only: a Turtle
 // fill, cash-in-lieu decision, Delisting Exit or stop order's lifecycle
 // change; or a
-// target-weight fill, planned, released, refused, skipped or withheld order,
-// or limit order's lifecycle change. A journal is one run of one strategy,
+// target-weight fill, planned, released, refused, skipped, withheld or
+// retired order, or limit order's lifecycle change. A journal is one run of one strategy,
 // so an account seen in both is mixed.
 func shareViews(items []item) map[string]shareView {
 	views := map[string]shareView{}
@@ -49,7 +49,7 @@ func shareViews(items []item) map[string]shareView {
 		switch {
 		case it.fill != nil && it.fill.turtle != nil, it.cashInLieu != nil, it.delisted != nil, it.lifecycle != nil && it.lifecycle.Side == "":
 			v = viewSplitAdjusted
-		case it.fill != nil, it.lifecycle != nil, it.planned != nil, it.released != nil, it.refused != nil, it.skipped != nil, it.withheld != nil:
+		case it.fill != nil, it.lifecycle != nil, it.planned != nil, it.released != nil, it.refused != nil, it.skipped != nil, it.withheld != nil, it.retired != nil:
 			v = viewBroker
 		default:
 			continue
@@ -197,7 +197,7 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 					continue
 				case viewBroker:
 				default:
-					return nil, nil, nil, fmt.Errorf("%s: record %d: the split of %s cannot be applied to account %q: the journal does not show whether its position is counted in the engine's split-adjusted shares or the broker's own, so the position after it would be a guess (ADR 0015)", j.Name, it.seq, it.split.InstrumentID, accountCell(account))
+					return nil, nil, nil, fmt.Errorf("%s: record %d: the split of %s cannot be applied to account %q: the journal does not show whether its position is counted in the engine's split-adjusted shares or the broker's own, so the position after it would be a guess (ADR 0015)", j.Name, it.seq, it.split.InstrumentID, dash(account))
 				}
 				// A split effective before the snapshot the book was last
 				// set from is already in it, as the engine's reconciliation
@@ -208,7 +208,7 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 				before := book[it.split.InstrumentID]
 				after, err := reconcile.SplitShares(before, it.split.NewShares, it.split.OldShares, scales[account])
 				if err != nil {
-					return nil, nil, nil, fmt.Errorf("%s: record %d: the split of %s in account %q: %w", j.Name, it.seq, it.split.InstrumentID, accountCell(account), err)
+					return nil, nil, nil, fmt.Errorf("%s: record %d: the split of %s in account %q: %w", j.Name, it.seq, it.split.InstrumentID, dash(account), err)
 				}
 				book[it.split.InstrumentID] = after
 				row := it
@@ -285,7 +285,7 @@ func Positions(journals []Journal, f Filter) (Table, error) {
 				continue
 			}
 			t.Rows = append(t.Rows, []string{
-				s.it.journal, strconv.FormatUint(s.it.seq, 10), s.it.at.UTC().Format("2006-01-02"), accountCell(s.it.account),
+				s.it.journal, strconv.FormatUint(s.it.seq, 10), s.it.at.UTC().Format("2006-01-02"), dash(s.it.account),
 				s.instrument, s.kind, event.FormatQuantity(s.change, s.scale), event.FormatQuantity(s.position, s.scale),
 			})
 		}
@@ -357,7 +357,7 @@ func Reconcile(journals []Journal, f Filter) (Table, error) {
 				disagreements++
 			}
 			t.Rows = append(t.Rows, []string{
-				c.it.journal, strconv.FormatUint(c.it.seq, 10), c.it.at.UTC().Format("2006-01-02"), accountCell(c.it.account),
+				c.it.journal, strconv.FormatUint(c.it.seq, 10), c.it.at.UTC().Format("2006-01-02"), dash(c.it.account),
 				c.instrument, event.FormatQuantity(c.fills, c.it.snapshot.QuantityScale), event.FormatQuantity(c.snapshot, c.it.snapshot.QuantityScale), status,
 			})
 		}

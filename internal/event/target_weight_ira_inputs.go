@@ -12,8 +12,8 @@ import (
 // momentum strategy (ADR 0026, point 1, "Universe"): every listed stock's
 // listing type, that session's unadjusted close and volume, and its sector
 // label with the label's source. The module ranks and filters; the producer
-// only records (plan.md section 4, D8). It is a different input from the
-// Turtle's market.instrument-classification (ADR 0009).
+// only records (plan.md section 4, D8). It is a different input from Turtle's
+// market.instrument-classification (ADR 0009), retired (ADR 0029, point 4).
 const UniverseSnapshotEventType = "market.universe.snapshot"
 
 // UniverseSnapshotSchemaVersion is the current schema version of UniverseSnapshotPayload.

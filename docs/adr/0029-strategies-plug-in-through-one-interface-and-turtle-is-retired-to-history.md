@@ -115,6 +115,27 @@ to Boost and Momentum.
   payloads check their figures with it, and
   `internal/strategy/rules_version.go` stays because CI refuses a change that
   removes a released version's recorded rule surface.*
+  *Note, 2026-12-16: the payloads no journal reader decodes have begun to
+  leave. First out are the Notional Account's four (cash adjusted, drawdown
+  step applied, rebased, recovered), the campaign dividend, the watchlist and
+  the exit order. `journal-query` never decoded any of them: it checks such a
+  record's envelope and hash chain, as before, and what it reads from a Turtle
+  journal is unchanged.*
+  *Note, 2026-12-16: the order proposals leave next, for the same reason: the
+  entry, Add and exit proposals, and the records that a proposal was declined
+  or expired. The fills that executed them stay readable, `proposal_id`
+  included.*
+  *Note, 2026-12-16: then the payloads that followed a Campaign while it was
+  open: opened, Unit added, Units stopped and the per-bar evaluation, and the
+  Protective Stop set. `journal-query` never decoded these either. It still
+  decodes a Campaign's exit and its cash in lieu.*
+  *Note, 2026-12-16: then the two payloads of Turtle's monthly universe test
+  (ADR 0009): an instrument's classification and its eligibility.
+  `journal-query` never decoded these either. Momentum's universe snapshot
+  and ranking (ADR 0026) are separate and stay.*
+  *Note, 2026-12-16: then the two payloads of Turtle's entry decision: a
+  Setup's evaluation on each bar and the Signal (ADR 0002). `journal-query`
+  never decoded these either.*
 - `-mode backtest` exists in `cmd/engine` for Turtle configurations and for
   the LEAN adapter's end-to-end test. The change that removes them decides
   whether the mode stays, and what for.

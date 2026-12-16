@@ -146,7 +146,7 @@ func (*durableBuffer) Sync() error { return nil }
 // refusedLogVersion is the strategy version the committed log of refused
 // reports was written under: evidence of the record's version 1, so a later
 // rules version does not rewrite it (ADR 0016).
-const refusedLogVersion = "boost/1.41.0+fixture"
+const refusedLogVersion = "boost/1.43.0+fixture"
 
 // refusedLog writes, through a durable recorder, a Boost run that refuses
 // one of each venue report, and returns the log.

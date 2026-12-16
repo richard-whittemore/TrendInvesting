@@ -51,10 +51,18 @@ reporter checks every 5 minutes, around the clock, seven days a week).
 
 ## An urgent alarm
 
-1. **Read whether the sale waits.** If the page says *the automatic sale
-   waits for a fresh account reading; sell by hand if it matters now*, nothing
-   has been sold: the alarm came from a reading during the day, and the latest
-   full IBKR snapshot is too old to size the sale. The program decides it
+1. **Read whether the sale waits.** If the page says *the automatic sale was
+   withheld to wait for a fresh account reading*, nothing
+   had been sold when the alarm was raised: it came from a reading during the
+   day, and the latest full IBKR snapshot was too old to size the sale. **First
+   look for "sale back to 98% sent"**, with the page or just after it: the
+   adapter takes one extra full snapshot at once, and the program can sell
+   from it during the session. If there is none, read the adapter's
+   journal (`journalctl -u ti-adapter-boost | grep 'extra full snapshot'`):
+   `not sent` or `dropped unsent` means it failed and is not tried again for
+   this alarm. (The adapter's part is on the server since 2026-12-16; until
+   an engine on rules 1.40.0 or later is installed there too, the journal has
+   no such line.) The program then decides the sale
    again at the next full snapshot read at or after the reading that raised
    the alarm, normally after the close, if the alarm is still urgent. A full
    snapshot read before that reading is passed over, and nothing records or
@@ -70,8 +78,9 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    `journal-query fills` show the same.
 2. **If the sale was withheld or refused** (`sale-withheld` or `refused`
    in `journal-query refusals`):
-   - `broker-values-unreadable` or `unknown-working-sell`: the program will
-     not try again for this alarm, and the urgent "sale withheld, sell by
+   - `broker-values-unreadable`, or `unknown-working-sell` (only while the
+     account is Halted, Degraded on SPY or under the kill switch): the program will
+     not try again, and the urgent "sale withheld, sell by
      hand" alert says so. **Act by hand at IBKR now**: sell back to 98% of
      net liquidation, following the manual's "Selling by hand safely" (stop
      the adapter, then the engine, cancel and confirm nothing is working in
@@ -80,7 +89,7 @@ reporter checks every 5 minutes, around the clock, seven days a week).
      decides it again from the next good snapshot while the alarm is urgent
      (a stale one, from the next read at or after the alarm's reading).
      The first stale one of an outage alerts (once per stale episode), and the
-     urgent alarm's own page says its sale waits; a
+     urgent alarm's own page says its sale was withheld to wait; a
      non-positive one pages "sale withheld, sell by hand" once per sale,
      with the hand-sale steps, since nothing sells until a positive
      snapshot comes.
@@ -93,6 +102,24 @@ reporter checks every 5 minutes, around the clock, seven days a week).
      back to 98% refused, sell by hand" page says so. Check the holding at
      IBKR and, if still above 98%, sell back to 98% by hand, following the
      steps the page gives ("Selling by hand safely").
+   - **The adapter stopped with "the engine refused the input"** after the
+     sale went out: the engine could not accept IBKR's report on it. Treat the
+     sale as sent, and check its order and trades at IBKR before any sale by
+     hand. Look at every stop since the alarm, not only the latest
+     (`journalctl -u ti-adapter-boost --since '2027-01-11 10:00' | grep 'adapter stopped:'`,
+     with the alarm's own date and time, in the server's time zone, in place of these;
+     keep the colon, which leaves out the stops that were asked for). If the first
+     says "schema version ... is not the version ... this build reads", or a
+     later start's says the engine's durable log "cannot be read at line ...",
+     the programs installed cannot read that report, and a fresh run's adapter
+     would stop too. Leave the adapter stopped, stop the engine, which is still
+     running (`sudo systemctl stop ti-engine@boost`), and manage the position
+     at IBKR by hand. Then install the adapter and data job build that reads
+     the version the stop names, and an engine that reads it, and do the usual
+     fresh run, stating the book you read at IBKR. If no build reads it, stay
+     stopped until a reviewed fix does. The steps, for this and for any other
+     refused report, are in
+     [order lifecycle](../manual/order-lifecycle.md), "After a refused report".
 3. **No reading** (the cause says `no-reading`): the adapter has had no
    Excess Liquidity for the stale period. Check the gateway first
    (`gateway-login.md`).
@@ -151,6 +178,14 @@ boost buy while it lasts; sales and holding at 98% are unaffected.
 
 ## Before live money
 
-The joint account goes live only after this runbook has been rehearsed in
-paper trading with an injected low Excess Liquidity reading, handled end to
-end (plan.md section 9, phase 5).
+The joint account goes live only after both of these (plan.md section 9,
+phase 5):
+
+- the extra full snapshot for an urgent sale
+  ([IBKR adapter](../manual/ibkr-adapter.md#the-extra-full-snapshot-for-an-urgent-sale))
+  and an engine on rules 1.40.0 or later are installed on the server;
+- this runbook has been rehearsed in paper trading with an injected low Excess
+  Liquidity reading, handled end to end, the sale during the session
+  included. Check in it that IBKR gives a last price for SPY in session: the
+  sale is sized from it, and without one the extra snapshot fails (`IBKR gave
+  no last price for SPY` in the adapter's journal).

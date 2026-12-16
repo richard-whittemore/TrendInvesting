@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
@@ -189,6 +191,25 @@ func TestALedgerLineNotAsTheReaderWritesItDeliversNothingFromTheLedger(t *testin
 	}
 }
 
+func TestALedgerOrCostsLineNotUTF8DeliversNothingFromItsLedger(t *testing.T) {
+	logPath, ledgerPath := instanceDirs(t, "trad-ira")
+	writeFile(t, ledgerPath, ledgerRecord("T1")+ledgerRecord("T\xff2"))
+	writeFile(t, filepath.Join(filepath.Dir(ledgerPath), "costs.jsonl"), costRecord("C1", false)+costRecord("C\xff2", false))
+	out := &bytes.Buffer{}
+	decide, recorder := flexWiring(t, logPath, ledgerPath, nil, out)
+	if _, err := decide(adapterInput(t, "adapter:1", 2, flexHash)); err != nil {
+		t.Fatal(err)
+	}
+	if ids := inputIDs(recorder); !slices.Equal(ids, []string{"configuration", "adapter:1"}) {
+		t.Errorf("no record of either ledger is delivered: %q", ids)
+	}
+	for _, said := range []string{"the Flex ledger line 2", "costs ledger line 2"} {
+		if !strings.Contains(out.String(), said) {
+			t.Errorf("the refusal names the line (%s): %q", said, out.String())
+		}
+	}
+}
+
 func TestTheLedgerMustBeTheInstances(t *testing.T) {
 	logPath, _ := instanceDirs(t, "trad-ira")
 	_, other := instanceDirs(t, "roth-ira")
@@ -361,5 +382,37 @@ func TestAStatusIsNeverNewerThanTheCostsItIsDeliveredWith(t *testing.T) {
 	}
 	if covered != "20260531" || len(costs) != 1 {
 		t.Fatalf("the earlier status with the cost written after it: status %q, costs %v", covered, costs)
+	}
+}
+
+// TestTheEngineReadsTheStatusFileTheFlexReaderWrites: the engine journals,
+// as an input, the state, time and day covered of the status file the Flex
+// reader's test writes (adapter/ibkr/tests/test_flex.py; ADR 0019, amended
+// 2026-10-21; ADR 0015).
+func TestTheEngineReadsTheStatusFileTheFlexReaderWrites(t *testing.T) {
+	raw, err := os.ReadFile("../../adapter/ibkr/tests/testdata/flex/status.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath, ledgerPath := instanceDirs(t, "boost")
+	writeFile(t, ledgerPath+flexStatusSuffix, string(raw))
+	var out bytes.Buffer
+	decide, recorder := flexWiring(t, logPath, ledgerPath, nil, &out)
+	if _, err := decide(adapterInput(t, "adapter:1", 2, flexHash)); err != nil {
+		t.Fatal(err)
+	}
+	var journalled []event.FlexStatusPayload
+	for _, e := range recorder.Entries() {
+		if e.Envelope.Type == event.FlexStatusEventType {
+			var p event.FlexStatusPayload
+			if err := json.Unmarshal(e.Envelope.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+			journalled = append(journalled, p)
+		}
+	}
+	want := event.FlexStatusPayload{AccountID: "joint", State: event.FlexStateRead, CheckedAt: time.Date(2027, time.January, 16, 2, 30, 0, 0, time.UTC), CoveredTo: "20270114"}
+	if len(journalled) != 1 || journalled[0] != want {
+		t.Errorf("journalled %+v, want %+v; the engine said %q", journalled, want, out.String())
 	}
 }

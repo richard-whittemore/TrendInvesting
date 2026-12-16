@@ -59,6 +59,5 @@ func Holdings(accountID string, book *Book, changes []Change, next Book) event.R
 	}
 	uncompared := fmt.Sprintf("; the holdings of the close snapshot %s are compared with the book and the changes journalled since it, and its cash is not compared", next.AnchorID)
 	leadIn := "unexplained: holdings no journalled fill explains (a trade the engine did not place, a fill it was not given, or a journalled fill IBKR does not show): "
-	r, _ := classify(positionsOnly, changes, next.AnchorID, obs, leadIn, uncompared)
-	return r
+	return classify(positionsOnly, changes, next.AnchorID, obs, leadIn, uncompared).Result
 }

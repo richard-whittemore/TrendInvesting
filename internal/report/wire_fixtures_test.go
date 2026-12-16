@@ -16,7 +16,7 @@ import (
 // engineWireFixture adds to s the record the engine's tests journal into
 // internal/targetweight/testdata/wire/name (internal/targetweight,
 // TestTheHandlerJournalsTheMarginAlarmAndTheWithheldSaleTheReporterReads and
-// its neighbour), as the journal would hold it, and returns its payload as
+// its neighbours), as the journal would hold it, and returns its payload as
 // the reporter's decoder reads it (ADR 0015).
 func (s *stream) engineWireFixture(name, eventType string) json.RawMessage {
 	s.t.Helper()
@@ -66,7 +66,7 @@ func TestTheReporterReadsTheEnginesWireFixtures(t *testing.T) {
 		!strings.Contains(alarms[0].Body, "Excess Liquidity 400.00 of net liquidation 4000.00, 10.00%") ||
 		!strings.Contains(alarms[0].Body, "warning below 40%, urgent below 20%") ||
 		!strings.Contains(alarms[0].Body, "margin reading") || !strings.Contains(alarms[0].Body, "since 2025-01-03T18:00:00Z") ||
-		!strings.Contains(alarms[0].Body, "The automatic sale waits for a fresh account reading") {
+		!strings.Contains(alarms[0].Body, "the automatic sale was withheld to wait for a fresh account reading") {
 		t.Errorf("margin alarm alerts %+v, want one urgent alert stating the reading and thresholds", alarms)
 	}
 
@@ -87,5 +87,71 @@ func TestTheReporterReadsTheEnginesWireFixtures(t *testing.T) {
 		!strings.Contains(results[0].Title, "unexplained") || !strings.Contains(results[0].Title, "close-snapshot:snapshot:1") ||
 		!strings.Contains(results[0].Body, "an unexplained difference in [SPY]") || !strings.Contains(results[0].Body, "against the book snapshot:0") {
 		t.Errorf("reconciliation alerts %+v, want one for close-snapshot:snapshot:1 naming the scope [SPY] and the book snapshot:0", results)
+	}
+}
+
+// TestTheReporterReadsTheEnginesDecisionFixtures: the reporter reads the
+// month's decision, its skipped trade and its missing-mark refusal as the
+// engine's tests journal them (internal/targetweight,
+// TestTheHandlerJournalsTheMonthsDecisionSkipAndRefusalTheReporterReads).
+// The withheld pick is paged once, so its refusal raises no page of its own
+// (ADR 0026, amendment of 2026-10-29), and the summary lists the decision,
+// the skip and the refusal (ADR 0026, point 8). The journal holds the
+// refused order's strategy.order.planned before its refusal; it is left out
+// here, so the order's line is read from the refusal alone.
+func TestTheReporterReadsTheEnginesDecisionFixtures(t *testing.T) {
+	const account = "DUIRA"
+	raw, err := os.ReadFile("../../cmd/engine/testdata/momentum-dry-run.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg event.TargetWeightConfigurationPayload
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.AccountID = account
+	s := &stream{t: t, account: account}
+	s.add(event.TargetWeightConfigurationEventType, cfg.SchemaVersion(), "configuration", time.Date(2025, time.January, 2, 13, 0, 0, 0, time.UTC), cfg)
+	s.engineWireFixture("targets-decided.json", event.TargetsDecidedEventType)
+	s.engineWireFixture("order-skipped.json", event.OrderSkippedEventType)
+	s.engineWireFixture("order-refused.json", event.OrderRefusedEventType)
+
+	got := alertsOf(t, s)
+	picks := ofKind(got, report.KindPickWithheld)
+	if len(picks) != 1 || picks[0].AccountID != account || !strings.Contains(picks[0].Title, "BBB withheld this month (missing mark: unknown") ||
+		!strings.Contains(picks[0].Body, "session ending 2025-02-28") || !strings.Contains(picks[0].Body, "no mark recorded for BBB") {
+		t.Errorf("withheld pick alerts %+v, want one for BBB in the session ending 2025-02-28", picks)
+	}
+	if refusals := ofKind(got, report.KindRefusal); len(refusals) != 0 {
+		t.Errorf("refusal alerts %+v, want none beside the withheld pick's page", refusals)
+	}
+
+	decided, err := report.Summarize(s.out, "2025-02-28", "SPY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decided.Decisions) != 1 {
+		t.Fatalf("decisions %+v, want one", decided.Decisions)
+	}
+	d := decided.Decisions[0]
+	if d.Outcome != event.TargetsOutcomeDecided || len(d.Targets) != 3 || d.Targets[2].InstrumentID != "IEF" || d.Targets[2].Weight != 0.49 ||
+		len(d.WithheldPicks) != 1 || d.WithheldPicks[0].InstrumentID != "BBB" || d.WithheldPicks[0].Reason != event.RefusedMissingMark {
+		t.Errorf("decision %+v, want three targets, IEF at 0.49, and BBB withheld for its mark", d)
+	}
+
+	traded, err := report.Summarize(s.out, "2025-03-03", "SPY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2025, time.March, 3, 14, 34, 0, 0, time.UTC)
+	skip := report.SkippedLine{At: at, ClientOrderID: "tw-e42396be844d3d946f271d5f", InstrumentID: "IEF", Side: event.OrderSideBuy,
+		Reason: event.OrderSkippedScaledBelowOneShare, Shares: 0.08018185077450772}
+	if len(traded.Skipped) != 1 || traded.Skipped[0] != skip {
+		t.Errorf("skipped %+v, want %+v", traded.Skipped, skip)
+	}
+	refused := report.OrderLine{ClientOrderID: "tw-3963f281ca5794a3b89e7ea2", InstrumentID: "BBB", Side: event.OrderSideBuy, Quantity: 1,
+		LimitPrice: 110.77, Status: report.OrderRefused, Reason: event.RefusedMissingMark}
+	if traded.Refusals != 1 || len(traded.Orders) != 1 || traded.Orders[0] != refused {
+		t.Errorf("orders %+v with %d refusals, want %+v", traded.Orders, traded.Refusals, refused)
 	}
 }

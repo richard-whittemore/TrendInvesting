@@ -1,0 +1,21 @@
+{
+  "id": "run-approval-accepted:operator-run-approved",
+  "type": "strategy.run.approval-accepted",
+  "schema_version": 1,
+  "event_time": "2025-01-02T09:00:00Z",
+  "causation_id": "operator-run-approved",
+  "payload": {
+    "account_id": "DUIRA",
+    "approval_id": "operator-run-approved",
+    "approval_sequence": 2,
+    "rebalance_in_progress": {
+      "decision_id": "targets-decided:DUIRA:2024-12-31T21:00:00Z",
+      "decision_time": "2024-12-31T21:00:00Z",
+      "phase": "sells-working",
+      "client_order_ids": [
+        "DUIRA-dec-1",
+        "DUIRA-dec-2"
+      ]
+    }
+  }
+}

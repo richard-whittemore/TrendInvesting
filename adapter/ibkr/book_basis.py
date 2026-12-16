@@ -78,7 +78,8 @@ from collections import namedtuple
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, is_fill, run_chain
+import report_versions
+from relay import LOG_DECISION, LOG_INPUT, RELEASED, RUN_APPROVED, ResolveRefused, is_fill, run_chain
 from reports import FILL_TYPE
 from quantities import shares, units, SCALE
 from snapshot import ACCOUNT_SNAPSHOT_TYPE, BASE_CURRENCY, RECONCILIATION_TYPE
@@ -90,7 +91,7 @@ EXPLAINED = ("matched", "explained")
 TOTAL_CASH_COMPONENT = "total-cash"
 CENT = Decimal("0.01")
 # The kept bases' file format (see the module).
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 # The account.snapshot versions that state no cash (internal/event
 # AccountPositionsSnapshotVersions).
 CASHLESS_SNAPSHOTS = (3, 5)
@@ -251,10 +252,20 @@ def _released(group):
             and isinstance(envelope["payload"].get("client_order_id"), str)}
 
 
-def _fill_of(group):
-    """The fill payload group commits as its input, or None."""
-    _, kind, envelope = group[0]
-    return envelope["payload"] if kind == LOG_INPUT and envelope["type"] == FILL_TYPE else None
+def _fill_of(name, group):
+    """The fill payload group, of the log called name, commits as its input, or None.
+
+    A fill at a version the adapter never wrote raises ResolveRefused: its
+    shares and cash are never counted towards a book (ADR 0015; fail
+    closed, AGENTS.md).
+    """
+    at, kind, envelope = group[0]
+    if kind != LOG_INPUT or envelope["type"] != FILL_TYPE:
+        return None
+    unread = report_versions.problem(envelope["id"], FILL_TYPE, envelope["schema_version"], envelope["payload"])
+    if unread:
+        raise ResolveRefused("the engine's durable log {} cannot be read at line {}: {}".format(name, at, unread))
+    return envelope["payload"]
 
 
 def _walk(stream):
@@ -281,7 +292,7 @@ def _walk(stream):
         if kind_of == ACCOUNT_SNAPSHOT_TYPE and unexplained is None and envelope["schema_version"] in CASHLESS_SNAPSHOTS:
             cashless = True
         if kind_of == FILL_TYPE:
-            later.append(payload)
+            later.append(_fill_of(name, group))
         elif kind_of == ACCOUNT_SNAPSHOT_TYPE and daily is None:
             paired = (envelope["id"][:-len(ACCOUNT_SNAPSHOT_TYPE)] + RECONCILIATION_TYPE
                       if envelope["id"].endswith(":" + ACCOUNT_SNAPSHOT_TYPE) else None)
@@ -325,8 +336,8 @@ def _complete(stream, later, complete, wanted):
     missing = set(wanted) - complete
     seen = {fill["fill_id"] for fill in later}
     if missing:
-        for _, _, group, _, _ in stream:
-            fill = _fill_of(group)
+        for name, _, group, _, _ in stream:
+            fill = _fill_of(name, group)
             if fill is not None and fill["client_order_id"] in missing and fill["fill_id"] not in seen:
                 later.append(fill)
                 seen.add(fill["fill_id"])

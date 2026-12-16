@@ -42,7 +42,8 @@
 //
 // Adapter link loss.
 // Past: opens three hours after the invocation's earliest unrestored loss;
-// keeps an incident once three hours old (a younger loss does not).
+// keeps an incident once three hours old (a younger loss does not), unless
+// IBC's newest completed login is newer than every loss.
 // Within: as past.
 // Future: opens nothing; neither starts nor moves the clock, which runs from
 // the earliest loss not in the future; keeps an incident open while no
@@ -83,7 +84,7 @@ func futureFiring(t *testing.T, g standInGateway, path string, at time.Time, sen
 		t.Fatal(err)
 	}
 	err = gatewayStep(path, gatewayJournalChecker(g.path(), []string{"ti-adapter-boost.service"}), func() (gatewayUnitSample, error) { return gatewayUnitSample{active: true}, nil },
-		"synthetic-host", sched, func() time.Time { return time.Time{} }, "", nil, senders, nil, func() time.Time { return at })
+		"synthetic-host", sched, func() time.Time { return time.Time{} }, "", nil, senders, nil, func() time.Time { return at }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +153,9 @@ func TestGatewayFutureDatedEvidence(t *testing.T) {
 		}, times(-4 * time.Hour), map[string]bool{"past": true, "within": true, "future": true}},
 		{"loss/incident", true, func(at time.Time) journals {
 			return journals{[]string{stamp(now.Add(-30*time.Minute), ibcCompleted)}, []string{start, stamp(at, linkLost)}}
+		}, times(-3 * time.Hour), map[string]bool{"past": false, "within": false, "future": true}},
+		{"loss-after-login/incident", true, func(at time.Time) journals {
+			return journals{[]string{stamp(now.Add(-time.Hour), ibcCompleted)}, []string{start, stamp(at, linkLost), stamp(now.Add(-30*time.Minute), linkLost)}}
 		}, times(-3 * time.Hour), map[string]bool{"past": true, "within": false, "future": true}},
 		{"reset-wait-after-future-login/open", false, func(at time.Time) journals {
 			return journals{[]string{stamp(now.Add(-4*time.Hour), ibcCompleted), stamp(at, ibcCompleted), stamp(now.Add(-time.Hour), futureResetLine)}, nil}

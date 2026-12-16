@@ -1,6 +1,7 @@
 package report
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -89,32 +90,74 @@ func TestTheUrgentMarginPageIsTrueWhateverTheSaleDid(t *testing.T) {
 	}
 }
 
-// TestEverySellByHandPageCarriesTheGuardSteps: every page of the table that
-// tells the owner to sell by hand says, before any hand sale, to stop the
-// adapter, then the engine (states-and-kill-switch.md, "Selling by hand
-// safely", step 1), so a hand sale cannot go out beside the program's; each
-// reason has its own clause, and an unknown reason keeps the guard and points
-// to the manual. The pages are found in the table, each keyed clause and an
-// unknown value rendered, so a page added later is held to the guard too.
-func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
-	const guard = "stop the adapter, then the engine"
-	// notASale are the pages that say "by hand" without telling the owner to
-	// sell, each with why it carries no guard of its own.
-	notASale := map[string]string{
-		// "Run the check by hand" is the clock check, not an order.
-		"%s: the server's clock failed its check": "the clock check run by hand",
-		// It tells the owner to look in IBKR before placing anything, not to place or sell.
-		"%s: order %s not acknowledged": "a look before any hand order",
-		// The urgent level's clause carries the guard itself, under its capitalised level.
-		"%s: margin cushion %s": "TestTheUrgentMarginPageIsTrueWhateverTheSaleDid holds its guard",
+// handSaleGuard is the step every hand sale waits for (states-and-kill-switch.md,
+// "Selling by hand safely", step 1).
+const handSaleGuard = "stop the adapter, then the engine"
+
+// handSaleCitation is the manual section a guarded page cites, whose name
+// says "by hand".
+const handSaleCitation = "\"Selling by hand safely\""
+
+// handSaleConditional is a sale stated as a condition whose first step is the
+// guard: "you must sell" or "if you sell", then ", first stop the adapter, then
+// the engine" with no comma between. Only those words are covered, so any
+// other sale before the guard is still found.
+var handSaleConditional = regexp.MustCompile(`(?i)\b(?:you must sell|if you sell)\b[^.;(),]*, first ` + handSaleGuard)
+
+// handSaleWords finds the words of a sale: the word sell or sale in any
+// case and form, "by hand" and "hand sale".
+var handSaleWords = regexp.MustCompile(`(?i)\b(?:sell|sells|selling|sale|sales|sold)\b|\bby hand\b|\bhand sale\b`)
+
+// beforeAnyHandSale is the guard's own pointer ("Before any hand sale, stop
+// ..."), which names a sale it forbids until the guard is done.
+var beforeAnyHandSale = regexp.MustCompile(`(?i)\bbefore any hand sale\b`)
+
+// masked returns s with the citation, each phrase and each span blanked to
+// spaces of the same length, so positions in it are positions in s.
+func masked(s string, phrases []string, spans [][]int) string {
+	b := []byte(s)
+	blank := func(from, to int) {
+		for i := from; i < to; i++ {
+			b[i] = ' '
+		}
 	}
-	// citation is the manual section a guarded page cites, whose name says "by hand".
-	const citation = "\"Selling by hand safely\""
-	// conditional is a sale stated as a condition whose first step is the guard
-	// ("if ... you must sell by hand, first stop the adapter, then the engine").
-	conditional := regexp.MustCompile(`\bif [^.;()]*\bsell[^.;()]* by hand(?: now)?, first ` + guard)
-	seen := 0
-	for _, w := range whatToDo {
+	for _, ph := range append([]string{handSaleCitation}, phrases...) {
+		for from := 0; ph != ""; {
+			j := strings.Index(string(b[from:]), ph)
+			if j < 0 {
+				break
+			}
+			blank(from+j, from+j+len(ph))
+			from += j + len(ph)
+		}
+	}
+	for _, sp := range spans {
+		blank(sp[0], sp[1])
+	}
+	return string(b)
+}
+
+// handSaleProblems checks a table's pages for a hand sale and returns what is
+// wrong, and how many clauses it held to the guard. A page whose clause says
+// sell, sale, "by hand" or "hand sale" (outside the cited section's name)
+// must be marked byHand. A marked clause carries the guard steps, and no word
+// of a sale comes before them, except the phrases its describes entry names
+// with a reason (a clause that tells of a sale without ordering one). A
+// clause the mark exempts carries no word of a sale but the phrases its
+// exemption names with a reason, so a rewording that orders a sale fails.
+// textOf gives the text of an entry for one clause: a key of its by map,
+// "synthetic" for a value the table does not know, or "x" for an entry with
+// no clauses.
+func handSaleProblems(table []whatToDoEntry, textOf func(w whatToDoEntry, value string) string) (problems []string, held int) {
+	add := func(format, f string, a ...any) {
+		problems = append(problems, fmt.Sprintf("%q: ", format)+fmt.Sprintf(f, a...))
+	}
+	checkAllowance := func(w whatToDoEntry, what string, key string, a allowance) {
+		if strings.TrimSpace(a.reason) == "" {
+			add(w.format, "the %s of clause %q gives no reason", what, key)
+		}
+	}
+	for _, w := range table {
 		values := []string{"x"}
 		if w.by != nil {
 			values = []string{"synthetic"}
@@ -122,100 +165,161 @@ func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
 				values = append(values, v)
 			}
 		}
-		for _, value := range values {
-			n, verbs := 0, 0
-			for _, v := range titleVerb.FindAllString(w.format, -1) {
-				if v != "%%" {
-					verbs++
-				}
+		if w.byHand != nil {
+			for key, a := range w.byHand.exempt {
+				checkAllowance(w, "exemption", key, a)
 			}
-			title := titleVerb.ReplaceAllStringFunc(w.format, func(v string) string {
-				if v == "%%" {
-					return "%"
-				}
-				n++
-				if n == 1 {
-					return "joint"
-				}
-				if n == verbs {
-					return value
-				}
-				return "SPY"
-			})
-			if f := matchFormat(title); f != w.format {
-				t.Fatalf("%q (from %q) selects %q", title, w.format, f)
-			}
-			got := WhatToDo(title)
-			bare := strings.ReplaceAll(got, citation, "")
-			if !strings.Contains(bare, "by hand") && !strings.Contains(bare, "hand sale") {
-				continue
-			}
-			if _, ok := notASale[w.format]; ok {
-				continue
-			}
-			seen++
-			if w.by != nil && value == "synthetic" && !strings.Contains(got, whatToDoFallback) {
-				t.Errorf("%q: an unknown value does not point to the manual: %q", title, got)
-			}
-			if w.by != nil && value != "synthetic" && !strings.Contains(got, value+": ") {
-				t.Errorf("%q: no clause of its own: %q", title, got)
-			}
-			if !strings.Contains(got, guard) || strings.Contains(got, "the page gives") {
-				t.Errorf("%q: %q does not carry the guard steps itself", title, got)
-				continue
-			}
-			at := strings.Index(got, guard)
-			excused := conditional.FindAllStringIndex(got, -1)
-			for _, sale := range []string{"sell back to 98%", "by hand", "hand sale"} {
-				for from := 0; ; {
-					j := strings.Index(got[from:], sale)
-					if j < 0 {
-						break
-					}
-					i := from + j
-					from = i + len(sale)
-					if i >= at || inCitation(got, i, citation) || inSpan(excused, i) {
-						continue
-					}
-					if sale == "hand sale" && (strings.HasSuffix(got[:i], "before any ") || strings.HasSuffix(got[:i], "Before any ")) {
-						continue
-					}
-					t.Errorf("%q: %q puts the hand sale (%q at %d) before the guard steps", title, got, sale, i)
+			for key, a := range w.byHand.describes {
+				checkAllowance(w, "describes entry", key, a)
+				if len(a.phrases) == 0 {
+					add(w.format, "the describes entry of clause %q names no phrase", key)
 				}
 			}
 		}
+		for _, value := range values {
+			got := textOf(w, value)
+			key := ""
+			if _, ok := w.by[value]; ok {
+				key = value
+			}
+			if w.byHand == nil {
+				if m := handSaleWords.FindString(masked(got, nil, nil)); m != "" {
+					add(w.format, "%q says %q but the page is not marked byHand", got, m)
+				}
+				continue
+			}
+			for _, ph := range append(append([]string{}, w.byHand.exempt[key].phrases...), w.byHand.describes[key].phrases...) {
+				if !strings.Contains(got, ph) {
+					add(w.format, "clause %q no longer says %q, which its allowance names", key, ph)
+				}
+			}
+			if ex, exempt := w.byHand.exempt[key]; exempt {
+				if m := handSaleWords.FindString(masked(got, ex.phrases, nil)); m != "" {
+					add(w.format, "the exempt clause %q says %q beyond what its exemption names: %q", key, m, got)
+				}
+				continue
+			}
+			held++
+			if w.by != nil && value == "synthetic" && !strings.Contains(got, whatToDoFallback) {
+				add(w.format, "an unknown value does not point to the manual: %q", got)
+			}
+			if w.by != nil && value != "synthetic" && !strings.Contains(strings.ToLower(got), value+": ") {
+				add(w.format, "%q has no clause of its own for %q", got, value)
+			}
+			if !strings.Contains(got, handSaleGuard) || strings.Contains(got, "the page gives") {
+				add(w.format, "%q does not carry the guard steps itself", got)
+				continue
+			}
+			at := strings.Index(got, handSaleGuard)
+			spans := append(handSaleConditional.FindAllStringIndex(got, -1), beforeAnyHandSale.FindAllStringIndex(got, -1)...)
+			before := masked(got, w.byHand.describes[key].phrases, spans)[:at]
+			if m := handSaleWords.FindString(before); m != "" {
+				add(w.format, "%q puts a sale (%q) before the guard steps", got, m)
+			}
+		}
 	}
-	if seen < 6 {
-		t.Fatalf("only %d sell-by-hand pages found in the table: the test checks too little", seen)
+	return problems, held
+}
+
+// TestEverySellByHandPageCarriesTheGuardSteps: every page of the table marked
+// byHand says, before any hand sale, to stop the adapter, then the engine
+// (states-and-kill-switch.md, "Selling by hand safely", step 1), so a hand
+// sale cannot go out beside the program's; each reason has its own clause, and
+// an unknown reason keeps the guard and points to the manual. The pages are
+// rendered through WhatToDo from the table, each keyed clause and an unknown
+// value, so a page added later is held to the guard too.
+func TestEverySellByHandPageCarriesTheGuardSteps(t *testing.T) {
+	problems, held := handSaleProblems(whatToDo, func(w whatToDoEntry, value string) string {
+		n, verbs := 0, 0
+		for _, v := range titleVerb.FindAllString(w.format, -1) {
+			if v != "%%" {
+				verbs++
+			}
+		}
+		title := titleVerb.ReplaceAllStringFunc(w.format, func(v string) string {
+			if v == "%%" {
+				return "%"
+			}
+			n++
+			if n == 1 {
+				return "joint"
+			}
+			if n == verbs {
+				return value
+			}
+			return "SPY"
+		})
+		if f := matchFormat(title); f != w.format {
+			t.Fatalf("%q (from %q) selects %q", title, w.format, f)
+		}
+		return WhatToDo(title)
+	})
+	for _, p := range problems {
+		t.Error(p)
+	}
+	if held < 6 {
+		t.Fatalf("only %d sell-by-hand clauses held to the guard: the test checks too little", held)
 	}
 	if got := WhatToDo("joint: sale of SPY withheld, sell by hand (unknown-working-sell)"); !strings.Contains(got, "CONTAINMENT REQUIRED") {
 		t.Errorf("unknown-working-sell does not say CONTAINMENT REQUIRED: %q", got)
 	}
 }
 
-// inCitation reports whether the text at i lies inside an occurrence of the
-// cited section name.
-func inCitation(s string, i int, citation string) bool {
-	for from := 0; ; {
-		j := strings.Index(s[from:], citation)
-		if j < 0 {
-			return false
+// TestAHandSalePageNeedsItsMarkItsGuardOrAReasonedExemption: the check of the
+// table fails closed on a page added without the guard, whatever its wording:
+// a marked page without the guard, with the guard after the sale or with no
+// reason on its exemption fails, a page that says sell or sale without the
+// mark fails, and an exempt clause reworded to order a sale fails; a marked
+// page with the guard and an exemption or description with a reason pass
+// (states-and-kill-switch.md, "Selling by hand safely", step 1).
+func TestAHandSalePageNeedsItsMarkItsGuardOrAReasonedExemption(t *testing.T) {
+	text := func(w whatToDoEntry, value string) string {
+		if c, ok := w.by[value]; ok {
+			return strings.TrimSpace(w.do + " " + c)
 		}
-		if from+j <= i && i < from+j+len(citation) {
-			return true
-		}
-		from += j + len(citation)
+		return w.do
 	}
-}
-
-// inSpan reports whether i lies inside one of the spans.
-func inSpan(spans [][]int, i int) bool {
-	for _, sp := range spans {
-		if sp[0] <= i && i < sp[1] {
-			return true
+	guarded := "Before any hand sale, stop the adapter, then the engine (\"Selling by hand safely\", step 1)."
+	exempt := func(reason string, phrases ...string) *byHand {
+		return &byHand{exempt: map[string]allowance{"": {reason, phrases}}}
+	}
+	for _, c := range []struct {
+		name  string
+		entry whatToDoEntry
+		want  string // a substring of a problem; "" when none
+	}{
+		{"marked with the guard", whatToDoEntry{"%s: a", guarded, nil, &byHand{}}, ""},
+		{"marked, no guard, no hand wording", whatToDoEntry{"%s: b", "Place an order at IBKR yourself.", nil, &byHand{}}, "does not carry the guard"},
+		{"marked, sells before the guard", whatToDoEntry{"%s: c", "Sell by hand, then stop the adapter, then the engine.", nil, &byHand{}}, "before the guard"},
+		{"marked, an earlier condition's sale before the guard", whatToDoEntry{"%s: c7", "If the account is above 98%, sell back to 98% at IBKR now, and if you must sell more, first stop the adapter, then the engine.", nil, &byHand{}}, "before the guard"},
+		{"marked, the same with no commas", whatToDoEntry{"%s: c8", "If the account is above 98% sell back to 98% at IBKR now and if you must sell more, first stop the adapter, then the engine.", nil, &byHand{}}, "before the guard"},
+		{"marked, sell with no hand wording, guard after", whatToDoEntry{"%s: c2", "Sell the shares at IBKR, then stop the adapter, then the engine.", nil, &byHand{}}, "before the guard"},
+		{"marked, a condition names the guard first", whatToDoEntry{"%s: c3", "If you must sell, first stop the adapter, then the engine.", nil, &byHand{}}, ""},
+		{"marked, describes a sale before the guard with a reason", whatToDoEntry{"%s: c4", "The sale may wait; if you must sell, first stop the adapter, then the engine.", nil,
+			&byHand{describes: map[string]allowance{"": {"it tells of the program's sale", []string{"The sale may wait"}}}}}, ""},
+		{"describes entry without a reason", whatToDoEntry{"%s: c5", "The sale may wait; if you must sell, first stop the adapter, then the engine.", nil,
+			&byHand{describes: map[string]allowance{"": {"", []string{"The sale may wait"}}}}}, "gives no reason"},
+		{"describes entry for words the text lost", whatToDoEntry{"%s: c6", guarded, nil,
+			&byHand{describes: map[string]allowance{"": {"a reason", []string{"The sale may wait"}}}}}, "no longer says"},
+		{"unmarked, says sell with no hand wording", whatToDoEntry{"%s: d", "Sell the shares at IBKR.", nil, nil}, "not marked byHand"},
+		{"unmarked, says sell back to 98%", whatToDoEntry{"%s: d2", "Sell back to 98% at IBKR now.", nil, nil}, "not marked byHand"},
+		{"unmarked, says by hand", whatToDoEntry{"%s: d3", "Do it by hand.", nil, nil}, "not marked byHand"},
+		{"unmarked, says nothing of a sale", whatToDoEntry{"%s: e", "Nothing.", nil, nil}, ""},
+		{"unmarked, cites the section by name only", whatToDoEntry{"%s: e2", "Read \"Selling by hand safely\".", nil, nil}, ""},
+		{"exempt with a reason", whatToDoEntry{"%s: f", "Run the check by hand.", nil, exempt("a check, not an order", "by hand")}, ""},
+		{"exempt without a reason", whatToDoEntry{"%s: g", "Run the check by hand.", nil, exempt(" ", "by hand")}, "gives no reason"},
+		{"exempt clause reworded to order a hand sale", whatToDoEntry{"%s: h", "Warning: sell back to 98% by hand.", map[string]string{}, exempt("no sale to make")}, "beyond what its exemption names"},
+		{"exempt text reworded past its named phrase", whatToDoEntry{"%s: i", "Run the check by hand, then sell the shares.", nil, exempt("a check", "by hand")}, "beyond what its exemption names"},
+		{"exempt phrase the text lost", whatToDoEntry{"%s: j", "Nothing.", nil, exempt("a check", "by hand")}, "no longer says"},
+	} {
+		problems, _ := handSaleProblems([]whatToDoEntry{c.entry}, text)
+		if c.want == "" && len(problems) != 0 {
+			t.Errorf("%s: unexpected problems %q", c.name, problems)
+		}
+		if c.want != "" && !strings.Contains(strings.Join(problems, "\n"), c.want) {
+			t.Errorf("%s: no problem containing %q in %q", c.name, c.want, problems)
 		}
 	}
-	return false
 }
 
 // TestAnInstanceGatewaysTitleTakesItsInstancesInstruction: the reporter names

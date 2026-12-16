@@ -36,6 +36,7 @@ type item struct {
 	withheld  *event.SaleWithheldPayload
 	skipped   *event.OrderSkippedPayload
 	lifecycle *lifecycle
+	retired   *event.OrderRetiredPayload
 	engine    *event.EngineStatePayload
 	snapshot  *event.AccountPositionsSnapshotPayload
 	renamed   *event.InstrumentSymbolChangedPayload
@@ -133,6 +134,10 @@ func decode(j Journal) ([]item, error) {
 			it.account = it.skipped.AccountID
 		case event.OrderLifecycleEventType:
 			it.lifecycle, it.account, err = readLifecycle(env)
+		case event.OrderRetiredEventType:
+			it.retired = new(event.OrderRetiredPayload)
+			err = read(env, event.OrderRetiredVersions(), it.retired)
+			it.at, it.account = it.retired.RetiredAt, it.retired.AccountID
 		case event.InstrumentSymbolChangedEventType:
 			it.renamed = new(event.InstrumentSymbolChangedPayload)
 			err = read(env, []uint32{event.InstrumentSymbolChangedSchemaVersion}, it.renamed)
@@ -439,7 +444,7 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 				return nil, fmt.Errorf("%s: record %d: %w", j.Name, record.Sequence, err)
 			}
 			if units.QuantityScale != 0 && units.QuantityScale != event.FractionalQuantityScale {
-				return nil, fmt.Errorf("%s: record %d: account %q: unsupported quantity scale %d", j.Name, record.Sequence, accountCell(units.AccountID), units.QuantityScale)
+				return nil, fmt.Errorf("%s: record %d: account %q: unsupported quantity scale %d", j.Name, record.Sequence, dash(units.AccountID), units.QuantityScale)
 			}
 			// The skipped equity-and-cash schema has no share units (ADR 0015).
 			if record.Envelope.Type == event.AccountSnapshotEventType && record.Envelope.SchemaVersion == event.AccountSnapshotSchemaVersion && units.QuantityScale != 0 {
@@ -463,7 +468,7 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 			}
 			it.recordedScale = scale
 			if previous, seen := journalScales[it.account]; seen && previous != scale && previous != 0 {
-				return nil, fmt.Errorf("%s: record %d: account %q has mixed quantity scales: %d and %d; fractional quantities cannot precede whole shares", j.Name, it.seq, accountCell(it.account), previous, scale)
+				return nil, fmt.Errorf("%s: record %d: account %q has mixed quantity scales: %d and %d; fractional quantities cannot precede whole shares", j.Name, it.seq, dash(it.account), previous, scale)
 			}
 			journalScales[it.account] = scale
 			if scale > scales[it.account] {
@@ -476,7 +481,7 @@ func decodeAggregations(journals []Journal) ([][]item, error) {
 		for _, it := range items {
 			if it.recordedScale == 0 && scales[it.account] == event.FractionalQuantityScale {
 				if err := it.upcastQuantities(); err != nil {
-					return nil, fmt.Errorf("%s: record %d: account %q: %w", it.journal, it.seq, accountCell(it.account), err)
+					return nil, fmt.Errorf("%s: record %d: account %q: %w", it.journal, it.seq, dash(it.account), err)
 				}
 			}
 		}
@@ -533,6 +538,8 @@ func (it item) quantityScale() (int64, bool) {
 		return it.refused.QuantityScale, true
 	case it.lifecycle != nil:
 		return it.lifecycle.QuantityScale, true
+	case it.retired != nil:
+		return it.retired.QuantityScale, true
 	case it.skipped != nil:
 		return it.skipped.QuantityScale, true
 	case it.cashInLieu != nil:

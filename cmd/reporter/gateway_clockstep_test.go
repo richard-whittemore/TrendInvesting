@@ -26,7 +26,7 @@ func clockStepFiring(t *testing.T, g standInGateway, path string, at time.Time, 
 	}
 	note := func(s string) { *notes = append(*notes, s) }
 	err = gatewayStep(path, gatewayJournalChecker(g.path(), nil), func() (gatewayUnitSample, error) { return gatewayUnitSample{active: true}, nil },
-		"synthetic-host", sched, func() time.Time { return time.Time{} }, "", note, senders, nil, func() time.Time { return at })
+		"synthetic-host", sched, func() time.Time { return time.Time{} }, "", note, senders, nil, func() time.Time { return at }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

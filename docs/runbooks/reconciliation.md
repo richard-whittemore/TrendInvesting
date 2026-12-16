@@ -27,8 +27,8 @@ stops ordering, not an order resting at the broker.
 
 1. **Read the alert.** It names what differs (an instrument, the cash, or
    "could not be compared") and the account's whole state. On the public
-   ntfy relay it carries no figures: read them on Pushover, the dashboard,
-   or with `journal-query`. A Degraded alert also says what is withheld
+   ntfy relay it carries no figures: read them in the full alert on your own ntfy
+   server, or on the dashboard. A Degraded alert also says what is withheld
    and what still goes, as the table below does.
 2. **Know what the state means for this account:**
 
@@ -126,8 +126,13 @@ that is why the approval is your attestation and must follow a real check.
    it cancelled. For an IRA in the middle of a rebalance, record the
    clearance in the old run first (`docs/runbooks/missed-rebalance.md`):
    a fresh run does not know the earlier run's working orders.
-3. **Stop the engine**: `sudo systemctl stop ti-engine@<instance>`. It writes
-   its journal. Keep the log and the journal: they are evidence, never
+3. **Stop the adapter, then the engine**, as two commands:
+   `sudo systemctl stop ti-adapter-boost` (an IRA's is
+   `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`.
+   If the first fails, stop there and read the adapter's journal
+   (`journalctl -u` and its unit). Stopping only the engine is not enough: an
+   order it has released waits in the adapter. The engine writes its journal.
+   Start the adapter again only after the fresh run's engine is running. Keep the log and the journal: they are evidence, never
    edited or deleted (ADR 0018).
 4. **To leave the incident behind** (every difference explained), write the
    approval clearing it by its ID. `operator` is installed on the server
@@ -143,6 +148,8 @@ that is why the approval is your attestation and must follow a real check.
    `operator approve` reads the incident's ID, the latch and the sale
    attempt from the log ([operator](../manual/operator.md), "An approval").
    Check that the file name the tool printed matches the log you approved.
+   If it says `no approval is written without a stated book`, do what it
+   says, then add the book you read after that (the same chapter, "A refused report on a sale").
 5. **To restart but stay restricted** (something is not yet explained),
    leave out `-clear-incident`: the approval carries the incident in force,
    in the same state and scope (`total-cash` included), and the new run

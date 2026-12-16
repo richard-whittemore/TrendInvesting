@@ -59,23 +59,27 @@ const (
 	// Stop: it names the CampaignID it closes and must not name a
 	// ProposalID, since a stop closes a position, not a proposal.
 	FillKindStop = "stop"
-	// FillKindExit is the fill that closes a Campaign at its Exit Channel
-	// (The Turtle Rules p.26): unlike a stop fill, it names BOTH the
-	// CampaignID it closes AND the ProposalID of the exit proposal
-	// (strategy.exit.proposed, ExitProposalPayload) it executes — an exit,
-	// unlike a stop, is always proposed first (ADR 0005 makes it a resting
-	// order at the Exit Channel level), so the fill has a proposal to join
-	// back to.
+	// FillKindExit is the fill that closes a Campaign at its Exit Channel (The
+	// Turtle Rules p.26): unlike a stop fill, it names BOTH the CampaignID it
+	// closes AND the ProposalID of the exit proposal (strategy.exit.proposed,
+	// retired; ADR 0029, point 4) it executes — an exit, unlike a stop, is
+	// always proposed first (ADR 0005 makes it a resting order at the Exit
+	// Channel level), so the fill has a proposal to join back to.
 	FillKindExit = "exit"
 	// FillKindAdd is the fill that adds a further Unit to an open Campaign
 	// (The Turtle Rules p.19-20): like an exit fill, and unlike a stop
 	// fill, it names BOTH the CampaignID it extends AND the ProposalID of
-	// the Add proposal (strategy.add.proposed, AddProposalPayload) it
+	// the Add proposal (strategy.add.proposed, retired likewise) it
 	// executes — an Add, like an exit, is always proposed first (ADR 0005
 	// makes it a resting order at the rung), so the fill has a proposal to
 	// join back to.
 	FillKindAdd = "add"
 )
+
+// DirectionLong is the only Direction value FillPayload accepts: the Turtle
+// Baseline it was recorded for holds equities long only (ADR 0012). A short
+// position was never implemented, and Validate rejects one.
+const DirectionLong = "long"
 
 // FillPayload records one execution: either the entry that opens a Campaign
 // or the stop that closes one, discriminated by Kind. One execution-fact
@@ -126,17 +130,16 @@ type FillPayload struct {
 	// second, genuinely different one. Reusing it for different contents is
 	// therefore a producer defect, not a duplicate.
 	FillID string `json:"fill_id"`
-	// UnitIDs names, for FillKindStop ONLY, the opening fill ids
-	// (unitState.openingFillID, via CampaignOpenedPayload.FillID for Unit 1
-	// or CampaignUnitAddedPayload.FillID for a later Unit) of the Units this
-	// stop fill closes. Required and non-empty for FillKindStop: the Stop
-	// Ladder can leave Units at genuinely different levels (the gap case,
-	// The Turtle Rules p.23), so a stop fill must say which Units traded
-	// through their OWN stop rather than assuming it closed every Unit — and
-	// must be empty for every other Kind, since only a stop fill can close a
-	// subset. Quantity must equal the sum of the named Units' own quantities
-	// (checked by internal/strategy against the Campaign's actual Unit
-	// state, which this package does not have visibility into).
+	// UnitIDs names, for FillKindStop ONLY, the opening fill ids (the entry
+	// fill's FillID for Unit 1, the Add fill's for a later Unit) of the Units
+	// this stop fill closes. Required and non-empty for FillKindStop: the
+	// Stop Ladder can leave Units at genuinely different levels (the gap
+	// case, The Turtle Rules p.23), so a stop fill must say which Units
+	// traded through their OWN stop rather than assuming it closed every Unit
+	// — and must be empty for every other Kind, since only a stop fill can
+	// close a subset. Quantity must equal the sum of the named Units' own
+	// quantities (checked by internal/strategy against the Campaign's actual
+	// Unit state, which this package does not have visibility into).
 	//
 	// Whether a named Unit's stop level was ACTUALLY reached by this fill's
 	// price is deliberately not checked here, or anywhere in this package:
@@ -173,13 +176,13 @@ type FillPayload struct {
 	// internal/), so this is what any decision caused by the fill is stamped
 	// with.
 	FilledAt time.Time `json:"filled_at"`
-	// Level is the price the order rested at: the trade proposal's
-	// EntryLevel for an entry, the Add proposal's rung for an add, the Exit
-	// Channel level for an exit, and the Unit's own Protective Stop for a
-	// stop. Required and positive — every fill in this system executes a
-	// resting order at a stated level (ADR 0005), so a fill that cannot say
-	// which level it rested at cannot be reconciled against the order it
-	// claims to have executed.
+	// Level is the price the order rested at: the entry level Turtle's trade
+	// proposal named for an entry, its Add proposal's rung for an add (both
+	// retired; ADR 0029, point 4), the Exit Channel level for an exit, and the
+	// Unit's own Protective Stop for a stop. Required and positive — every
+	// fill in this system executes a resting order at a stated level (ADR
+	// 0005), so a fill that cannot say which level it rested at cannot be
+	// reconciled against the order it claims to have executed.
 	//
 	// It is recorded so a journal reader can see the cost of the fill model
 	// itself — how far each execution landed from the level it was aiming

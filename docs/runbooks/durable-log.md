@@ -33,7 +33,18 @@ procedure. An upgrade is always a new run.
 2. **Wait for the end of a session.** Do not upgrade with a session in
    progress or an order working that the old engine placed and has not seen
    settle.
-3. **Stop the old engine** with SIGINT or SIGTERM, so it writes its journal.
+3. **Stop the adapter, then the old engine**, as two commands:
+   `sudo systemctl stop ti-adapter-boost` (an IRA's is
+   `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`,
+   which lets the engine write its journal. If the first fails, stop there and
+   read the adapter's journal. Stopping only the engine is not enough: an
+   order it has released waits in the adapter.
+   Step 5 refuses while any account's engine is running, so do this for every
+   account with an engine, each adapter before its engine. Each account then
+   needs its own reconciled fresh run. Step 5 also refuses an engine that has
+   failed, and stopping it does not clear that: first decide between a resume
+   and a fresh run ("Restarting an engine", below), and follow what the refusal
+   prints.
 4. **Keep the old durable log and journal.** They are recorded evidence and
    are never edited or deleted (ADR 0018).
 5. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs. It refuses a release
@@ -136,7 +147,9 @@ The engine reads its settings from
 ### Start a fresh run after an earlier one
 
 1. Wait for the end of a session; reconcile under ADR 0019's recovery
-   procedure (`reconciliation.md`, *Recover*).
+   procedure (`reconciliation.md`, *Recover*). If they still run, stop the
+   adapter, then the engine, as in "Upgrading the build", step 3. Start the
+   adapter again only after the fresh run's engine is running.
 2. Find the latest log and its final record hash: the `record_hash` of the
    last commit line, `grep '"commit"' <latest>.log | tail -n 1`.
 3. Write the approval, for example `approval-<new TI_RUN>.json` in the
@@ -146,18 +159,44 @@ The engine reads its settings from
    `-clear-incident <id>` clears the incident instead
    ([operator](../manual/operator.md)); if the kill switch was engaged when
    that log ended, it says so, and you record it again before the start (a
-   fresh run starts with it released). By hand, it looks like this:
+   fresh run starts with it released). If it says
+   `no approval is written without a stated book`, do what it says and add the book. By hand, it looks like this:
 
    ```json
    {"account_id": "joint", "previous_log": "run-2026-10-20.log",
     "previous_log_final_hash": "sha256:<64 hex digits>",
     "incident_id": "", "approved_by": "owner",
     "approved_at": "2026-10-21T13:00:00Z", "boost": {"latched": false},
-    "incident_in_force": null}
+    "incident_in_force": null, "starting_book": null}
    ```
 
    Every key is required (`null` where there is none); one left out, or one
-   the engine does not know, is refused. `boost.latched` is the state in
+   the engine does not know, is refused. `starting_book` is `null` when the
+   fresh run carries on from the previous run's last close: that log's latest
+   account snapshot has its total cash read, and nothing but recorded fills
+   has changed the account since. State the book you checked in IBKR,
+   `{"positions": [{"instrument_id": "SPY", "quantity": 100}], "total_cash":
+   10000.00, "currency": "USD"}`, when you moved shares or cash or sold by
+   hand, when that cash was not read, when the log ends with a pending
+   cash difference that a transfer you made explains, or when the engine
+   refused a report from IBKR that may be about a sale: check IBKR first
+   ([operator](../manual/operator.md), "A refused report on a sale"). With a book,
+   `approved_at` is the moment you read it in IBKR: it is the book's cutoff,
+   so a fill before it is taken as in the book and a later one as a change
+   since. `positions` is `[]` when nothing is held, else the instruments in
+   ascending order, each once and none with quantity 0. `quantity` is in
+   **whole shares for every account, the Traditional IRA included**: 50 shares
+   is `50`, never the ten-thousandths of a share that IRA's log records
+   (`500000`). A book can't state a fraction of a share. This program's orders
+   are whole shares today, but a fraction could still reach the account from
+   outside, such as a corporate action. If IBKR shows one, don't round it:
+   stop and raise it, because no book you can state would match the first
+   reading. The engine itself
+   refuses `null` only for the pending difference (and for a paper or live
+   account whose only start was cut short); in the other cases it starts and
+   then halts on its first reading, or, after a refused report on a sale, may
+   sell the same shares again, so use `operator approve`, which also
+   checks the cash and looks for such a report. `boost.latched` is the state in
    force: the `latched_after` of the latest `strategy.targets.decided` in the
    previous log, or, if that run decided nothing, the latch its own approval
    stated; the engine refuses any other value. An IRA's approval states

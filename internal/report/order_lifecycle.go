@@ -3,6 +3,7 @@ package report
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,6 +68,7 @@ type Order struct {
 	RetiredAt        time.Time
 
 	committedIn string // the input whose group holds its release
+	retiredIn   string // the retirement input the engine read
 }
 
 // OrderLifecycles returns every released order in the log, in the order
@@ -76,25 +78,32 @@ type Order struct {
 // configuration's (AccountOf). A release at a schema version this build does
 // not read is refused (ADR 0015).
 //
-// The log commits an input the engine refused as well as one it read, with
-// no mark of which (journal.Recorder.Apply), so a venue's report is read as
-// the engine reads it, and only one the engine reads acknowledges an order.
+// The log commits an input the engine refused as well as one it read
+// (journal.Recorder.Apply). Before rules 1.43.0 nothing marks which, and the
+// mark since (strategy.input.refused) is not read here, so a venue's report
+// is read as the engine reads it, and only one the engine reads acknowledges an order.
 // A Boost run reads a lifecycle report (version 2) that describes the order
-// as released (event.LimitOrderLifecyclePayload's Describes). A momentum
-// run reads lifecycle reports and fills
-// (version 5) by event.OrderReports, the rule the engine applies: one that
-// does not describe the order, takes it past its quantity in total, reuses
-// a fill id for another execution, or arrives once the order is terminal is
-// refused. A venue report the run would read (a lifecycle report or a fill,
-// in either run) that cannot be read at all, at a schema
-// version the run does not read or not validating, is returned as unread
-// whatever order it names, and its client order ID may be unknown (empty):
-// it is refused before the order it names is known. A report that is read
-// and refused by the rule above is returned as unread when it names a
-// released order. Each unread report gets its own alert rather than refusing
-// the log, since the log is append-only and would be refused on every later
-// reading. A report that can be read and names no released order changes
-// nothing and raises no alert: it is reconciliation's to explain (ADR 0019).
+// as released (event.LimitOrderLifecyclePayload's Describes), but none on an
+// order no venue can have received (neverSent). One limit: the engine also
+// refuses a report whose venue order ID another order already holds (ADR
+// 0026, point 5, amended 2026-10-18); that is not recognised here, so such a
+// report acknowledges its order and raises no alert. A momentum run reads
+// lifecycle reports and fills (version 5) by event.OrderReports, the rule
+// the engine applies: one that does not describe the order, takes it past
+// its quantity in total, reuses a fill id for another execution, or arrives
+// once the order is terminal is refused. A lifecycle report or a fill, in
+// either run, at a schema version the run does not read, or that does not
+// validate, is returned as unread whatever order it names, and its client
+// order ID may be unknown (empty): it is refused before the order it names
+// is known. A report that is read and refused by the rule above is returned
+// as unread when it names a released order. Each unread report gets its own
+// alert rather than refusing the log, since the log is append-only and would
+// be refused on every later reading. A report that can be read and names no
+// released order changes nothing and raises no alert: it is
+// reconciliation's to explain (ADR 0019).
+// The exception is a Boost dry-run: it sends no order, so its engine refuses
+// every venue report, and each is returned as unread (ADR 0026, point 3,
+// "Mode", amended 2026-10-22).
 // In a momentum run the owner's clearance (operator.rebalance.cleared) is
 // read by event.OrderReports too, as the engine reads it, so a report on an
 // order it cleared is refused as on a terminal order. In a Boost run the
@@ -107,7 +116,9 @@ type Order struct {
 // (execution.order.retired) makes it retired when the engine would read it
 // (retire): in a Boost run by the Boost count's rule too, so the order also
 // leaves the orders awaiting the venue's word there. A venue's report on it
-// after is unread, as the engine refuses it.
+// after is unread, as the engine refuses it, whether or not it describes the
+// order as released: it shows the order was sent, and no unacknowledged-order
+// alert would follow.
 // A dry-run momentum run's synthetic report on an order it never sent, a
 // decision, ends the order by the same rule and acknowledges nothing
 // (endSynthetic). A fill in a Boost run is read as the Boost engine reads it,
@@ -116,10 +127,12 @@ type Order struct {
 // accepts a fill its order's release describes whatever the lifecycle
 // reports before it said, a late fill after a cancellation included, so such
 // a fill acknowledges the order (ADR 0022). A fill that cannot be read is
-// unread whatever order it names, as above. A fill the rule refuses
-// acknowledges nothing: on an order not yet acknowledged the order alerts as
-// unacknowledged, and on one already acknowledged, where nothing else would
-// alert, it is a report the engine did not read, as in a momentum run.
+// unread whatever order it names, as above. A fill the rule refuses, or the
+// engine refuses before its rule reads it (neverSent), acknowledges
+// nothing and is returned as unread when it names a released order, whatever
+// that order's state, as in a momentum run; the order itself still alerts as
+// unacknowledged when it is due. One refused execution is returned once
+// however often the log holds it (docs/manual/order-lifecycle.md).
 func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []UnreadReport, error) {
 	var orders []*Order
 	var unread []UnreadReport
@@ -135,6 +148,7 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 		}
 		account, _, _ := AccountOf(envelopes) // unknown: no clearance is judged by account
 		boost = newBoostRejections(account, strategyID)
+		boost.dryRun = dryRun(envelopes)
 	}
 	for _, entry := range entries {
 		e := entry.Envelope
@@ -165,7 +179,10 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 				retire(e, strategyID, byID, reports, boost)
 				continue
 			}
-			if u := acknowledge(e, strategyID, byID, reports, fills); u != nil {
+			if u := acknowledge(e, strategyID, byID, reports, fills, boost); u != nil {
+				// Refused, it still names its order, whose retirement the
+				// momentum run then refuses; boost reads its own above.
+				reports.Refused(e)
 				unread = append(unread, *u)
 			}
 			continue
@@ -287,8 +304,10 @@ func UnreadReportAlerts(account string, unread []UnreadReport) []Alert {
 // acknowledge marks the order a venue's report names as acknowledged, the
 // first report only, when the engine reads the report (see OrderLifecycles),
 // and returns the report as unread when the engine refuses it. reports
-// holds the run's releases for the momentum run's rule.
-func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, reports *event.OrderReports, fills *boostFills) *UnreadReport {
+// holds the run's releases for the momentum run's rule, fills a Boost run's
+// for the gate's, and boost the orders the owner cleared there (nil in any
+// other run).
+func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, reports *event.OrderReports, fills *boostFills, boost *boostRejections) *UnreadReport {
 	unread := func(clientID, reason string) *UnreadReport {
 		return &UnreadReport{InputID: e.ID, Type: e.Type, ClientOrderID: clientID, Reason: reason, At: e.RecordedAt}
 	}
@@ -305,7 +324,12 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 		client, status, at = p.ClientOrderID, p.Status, p.OccurredAt
 		if momentum {
 			_, refused = reports.Lifecycle(p)
-		} else if o, ok := byID[client]; ok && !p.Describes(o.released()) {
+		} else if o, ok := byID[client]; !ok {
+			if boost != nil && boost.dryRun {
+				return unread(client, strayInDryRun(client).Error())
+			}
+			return nil // reconciliation's to explain (ADR 0019)
+		} else if refused = o.neverSent(boost); refused == nil && !p.Describes(o.released()) {
 			refused = fmt.Errorf("it reports %s %s %s %s at %v, which does not describe order %s as released (%s %s %s %s at %.2f)",
 				p.AccountID, p.Side, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.LimitPrice, o.ClientOrderID, o.AccountID, o.Side, event.FormatQuantity(o.Quantity, o.QuantityScale), o.InstrumentID, o.LimitPrice)
 		}
@@ -324,27 +348,38 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 			// its alert is keyed by its input's ID.
 			return unread(p.ClientOrderID, err.Error())
 		}
-		if err := fills.accept(p); err != nil {
-			// A fill the Boost engine's rule refuses acknowledges nothing.
-			if o, ok := byID[p.ClientOrderID]; ok && o.State == LifecycleAcknowledged {
-				return unread(p.ClientOrderID, err.Error())
-			}
-			return nil
-		}
 		client, status, at = p.ClientOrderID, "fill", p.FilledAt
+		o, ok := byID[client]
+		var unsent error
+		switch {
+		case ok:
+			unsent = o.neverSent(boost)
+		case boost != nil && boost.dryRun:
+			unsent = strayInDryRun(client)
+		default:
+			return nil // reconciliation's to explain (ADR 0019)
+		}
+		if err := fills.refusal(p, unsent); err != nil {
+			// A fill the Boost engine refuses acknowledges nothing. The same
+			// execution again is the incident already raised.
+			if fills.refusedBefore(p) {
+				return nil
+			}
+			return unread(client, err.Error())
+		}
 	default:
 		return nil // not a venue report
 	}
 	o, ok := byID[client]
 	switch {
 	case !ok || errors.Is(refused, event.ErrNotReleased):
-		return nil // reconciliation's to explain (ADR 0019)
+		// Reconciliation's to explain (ADR 0019), so no alert; but the
+		// momentum run refused it, and its ID may be a damaged one, so it may
+		// name any order released (event.VenueReportNames).
+		reports.Refused(e)
+		return nil
 	case refused != nil:
 		return unread(client, refused.Error())
-	case o.State == LifecycleRetired:
-		// The engine refuses a report on a retired order: it proves the
-		// retirement wrong (targetweight's contradictsRetirement).
-		return unread(client, fmt.Sprintf("it reports on order %s, which is terminal: it was retired as never sent", client))
 	}
 	if o.State != LifecycleAcknowledged {
 		o.State, o.AcknowledgedAt, o.Acknowledgement = LifecycleAcknowledged, at, status
@@ -356,10 +391,12 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 // applies (risklimit.CheckFill), so the reporter and the engine cannot
 // disagree about which fill counts. The rule needs no limits, so no gate is
 // built: it holds each released order as the rule reads it and the fills
-// applied, by account and fill ID, as the gate does.
+// applied, by account and fill ID, as the gate does, and the executions
+// refused, so each is one incident.
 type boostFills struct {
 	orders  map[string]*risklimit.FillOrder
 	applied map[string]map[string]event.TargetWeightFillPayload
+	refused []event.TargetWeightFillPayload
 }
 
 func newBoostFills() *boostFills {
@@ -392,6 +429,59 @@ func (b *boostFills) accept(p event.TargetWeightFillPayload) error {
 	}
 	b.applied[account][p.FillID] = p
 	return nil
+}
+
+// refusal applies fill p as the Boost engine does, and returns why the
+// engine refuses it, or nil. unsent is neverSent's refusal for the order p
+// names: the engine refuses such a fill before its gate's rule reads it,
+// whatever the fill says, so it uses up no quantity and no fill ID.
+func (b *boostFills) refusal(p event.TargetWeightFillPayload, unsent error) error {
+	if unsent != nil {
+		return unsent
+	}
+	return b.accept(p)
+}
+
+// neverSent returns why the Boost engine refuses every venue report, a
+// status report or a fill, on order id, or nil when it reads them: no venue
+// can have received an order a dry-run released (mode), one the owner
+// cleared as never sent, or one retired as never sent, whatever the report
+// says of it (ADR 0026, point 2, "Boost", amended 2026-10-18 and 2026-10-22;
+// point 3, "Mode").
+func neverSent(id, mode string, cleared, retired bool) error {
+	switch {
+	case mode == event.TradingModeDryRun:
+		return fmt.Errorf("it reports on order %s, which this dry-run released and never sent", id)
+	case cleared:
+		return fmt.Errorf("it reports on order %s, which the owner cleared as never sent", id)
+	case retired:
+		return fmt.Errorf("it reports on order %s, which is terminal: it was retired as never sent", id)
+	}
+	return nil
+}
+
+// strayInDryRun is the Boost engine's refusal, in a dry-run, of a venue
+// report on order id, which the run never released: a dry-run sends no
+// order, so no venue can report on one (ADR 0026, point 3, "Mode", amended
+// 2026-10-22).
+func strayInDryRun(id string) error {
+	return fmt.Errorf("it reports on order %s in a dry-run, which sends no order, so no venue can report on one", id)
+}
+
+// neverSent is the rule above for order o; boost holds the orders the owner
+// cleared in a Boost run (nil in any other run).
+func (o *Order) neverSent(boost *boostRejections) error {
+	return neverSent(o.ClientOrderID, o.Mode, boost != nil && boost.cleared[o.ClientOrderID], o.State == LifecycleRetired)
+}
+
+// refusedBefore records that the engine refused execution p, and reports
+// whether it had refused the same execution (SameExecution) before.
+func (b *boostFills) refusedBefore(p event.TargetWeightFillPayload) bool {
+	if slices.ContainsFunc(b.refused, p.SameExecution) {
+		return true
+	}
+	b.refused = append(b.refused, p)
+	return false
 }
 
 // applyClearance applies the owner's clearance as the momentum engine
@@ -435,6 +525,7 @@ func retire(e event.Envelope, strategyID string, byID map[string]*Order, reports
 		}
 	}
 	o.State, o.Retirement, o.RetirementDetail, o.RetiredBy, o.RetiredAt = LifecycleRetired, p.Reason, p.Detail, p.RetiredBy, p.RetiredAt
+	o.retiredIn = e.ID
 }
 
 // released is the order's identity as its release recorded it, for

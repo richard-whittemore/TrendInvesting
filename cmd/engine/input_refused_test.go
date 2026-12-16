@@ -13,9 +13,9 @@ import (
 )
 
 // refusedReportsExpected declares, for the server's logs recorded under
-// rules before 1.41.0, the one record each refused venue report gains
+// rules before 1.43.0, the one record each refused venue report gains
 // (docs/manual/shadow-replay.md, "Declaring an expected difference").
-var refusedReportsExpected = filepath.Join("testdata", "shadow-replay-declared", "1.41.0.json")
+var refusedReportsExpected = filepath.Join("testdata", "shadow-replay-declared", "1.43.0.json")
 
 // sendRefusedFill sends feed's engine a fill of an order it never released
 // and returns the refusal.
@@ -81,20 +81,22 @@ func TestALogHoldingARefusedFillResumesUnderTheSameBuild(t *testing.T) {
 }
 
 // TestTheDeclaredRefusalRecordPassesALogOfTheRulesBefore: a log recorded
-// under 1.40.0 holds a refused fill with no record of the refusal, so this
-// build adds one record: undeclared it fails the shadow replay, and with the
-// committed declaration it passes.
+// under 1.42.0, or any rules before it, holds a refused fill with no record of
+// the refusal, so this build adds one record: undeclared it fails the shadow
+// replay, and with the committed declaration it passes.
 func TestTheDeclaredRefusalRecordPassesALogOfTheRulesBefore(t *testing.T) {
 	opts, _ := refusedFillLog(t)
 	recovery := recoverFile(t, opts.logPath)
 	recovery.Entries = slices.DeleteFunc(recovery.Entries, func(e journal.Entry) bool { return e.Envelope.Type == event.InputRefusedEventType })
-	before := rewriteLog(t, "before.log", recovery, underRules(t, recovery.Header, "1.40.0"), nil, nil)
-	report, err := shadowReplayOf(t, "-repo", filepath.Join("..", ".."), before)
-	if err == nil || !strings.Contains(report, "FAIL: 1 undeclared difference(s)") || !strings.Contains(report, event.InputRefusedEventType) {
-		t.Fatalf("undeclared: %v\n%s", err, report)
-	}
-	report, err = shadowReplayOf(t, "-repo", filepath.Join("..", ".."), "-expected", refusedReportsExpected, before)
-	if err != nil || !strings.Contains(report, "1 declared difference(s)") {
-		t.Fatalf("declared: %v\n%s", err, report)
+	for _, rules := range []string{"1.40.0", "1.41.0", "1.42.0"} {
+		before := rewriteLog(t, "before-"+rules+".log", recovery, underRules(t, recovery.Header, rules), nil, nil)
+		report, err := shadowReplayOf(t, "-repo", filepath.Join("..", ".."), before)
+		if err == nil || !strings.Contains(report, "FAIL: 1 undeclared difference(s)") || !strings.Contains(report, event.InputRefusedEventType) {
+			t.Fatalf("%s undeclared: %v\n%s", rules, err, report)
+		}
+		report, err = shadowReplayOf(t, "-repo", filepath.Join("..", ".."), "-expected", refusedReportsExpected, before)
+		if err != nil || !strings.Contains(report, "1 declared difference(s)") {
+			t.Fatalf("%s declared: %v\n%s", rules, err, report)
+		}
 	}
 }

@@ -1,0 +1,18 @@
+{
+  "id": "sale-withheld:tw-2d0fce858d87953bdfd45ffe:session:20",
+  "type": "risk.sale.withheld",
+  "schema_version": 1,
+  "event_time": "2025-01-30T21:00:00Z",
+  "causation_id": "session:20",
+  "payload": {
+    "account_id": "joint",
+    "tag": "engine-state:joint:recorded",
+    "client_order_id": "tw-2d0fce858d87953bdfd45ffe",
+    "instrument_id": "SPY",
+    "kind": "incident",
+    "trigger": "exit",
+    "reason": "broker-values-unreadable",
+    "detail": "broker snapshot broker:20 could not read open-orders; act by hand",
+    "snapshot_id": "broker:20"
+  }
+}

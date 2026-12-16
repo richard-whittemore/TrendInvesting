@@ -176,6 +176,13 @@
       "statement": "return \"Degraded on a scope the journal does not name\"",
       "category": "unreachable-by-invariant",
       "reason": "Every source of a Degraded gateState names a scope: an engine-state record that does not name one fails EngineStatePayload.Validate (\"a degraded state names its scope\"), an approval's incident in force fails OperatorRunApprovedPayload.Validate the same way and also sets ordersUnknown, and a reconciliation result that degrades is unexplained, whose scope ReconciliationResultPayload.Validate requires to be non-empty. The reporter reads each through read(), which validates, and with() only widens a scope. So parts is never empty for Degraded. The fallback keeps the alert from rendering \"Degraded on \" with nothing after it if one of those validators ever stops holding."
+    },
+    {
+      "file": "internal/restart/latch.go",
+      "function": "decidedLatch",
+      "statement": "return false, fmt.Errorf(\"engine: decode %s in %s: %w\", env.ID, logName, err)",
+      "category": "unreachable-by-construction",
+      "reason": "readDecision has just decoded the same bytes into a TargetsDecidedPayload and returned no error. The second decode reads only boost.latched_after, through the same JSON names, into a *bool where the payload has a bool, and neither type has an UnmarshalJSON of its own. encoding/json accepts the same values for both (true, false and null), so bytes the first decode accepted cannot fail the second. Reachable if the payload's latched_after stops being a bool or its JSON names change."
     }
   ]
 }

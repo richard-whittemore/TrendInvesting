@@ -22,10 +22,18 @@ func resultEntry(t *testing.T, id, input, c string) journal.Entry {
 		event.ReconciliationExplained:       event.ReconciliationActionContinue,
 		event.ReconciliationUnexplained:     event.ReconciliationActionDegrade,
 	}[c]
+	cash := event.ReconciliationComponent{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 100000, Observed: 50000, Residual: -50000}
+	var scope []string
+	switch c {
+	case event.ReconciliationExplained:
+		cash.Expected, cash.Residual, cash.Explained, cash.Explanations = cash.Observed, 0, true, []string{"cash-movement:x"}
+	case event.ReconciliationUnexplained:
+		scope = []string{event.ReconciliationComponentCash}
+	}
 	return recorded(t, journal.KindDecision, id, event.ReconciliationResultEventType, event.ReconciliationResultSchemaVersion, event.ReconciliationResultPayload{
 		AccountID: "joint", ReconciliationID: "morning:2026-10-20", InputID: input, Classification: c, Action: action, CashCompared: true, Currency: "USD",
-		Components: []event.ReconciliationComponent{{Component: event.ReconciliationComponentCash, Book: 100000, Expected: 100000, Observed: 50000, Residual: -50000}},
-		Detail:     c + ": x",
+		Components: []event.ReconciliationComponent{cash}, ScopeCashComponents: scope,
+		Detail: c + ": x",
 	})
 }
 
@@ -84,5 +92,35 @@ func TestADecidedPendingCashDifferenceIsNoBarToAFreshRun(t *testing.T) {
 	bad := recorded(t, journal.KindDecision, "reconciliation-result:joint:x", event.ReconciliationResultEventType, 1, "not a result")
 	if _, err := restart.ReadEndState([]journal.Entry{bad}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), "reconciliation-result:joint:x") {
 		t.Errorf("an undecodable result is refused, named: %v", err)
+	}
+}
+
+// TestAReconciliationResultThatCannotBeReadRefusesTheFreshRun: a result is
+// read only at a schema version this build reads and valid at it, so a
+// pending cash difference is never passed over, nor taken as settled (ADR
+// 0015; ADR 0019, amended 2026-10-21). The engine's check and the operator's
+// reading both refuse, naming the record.
+func TestAReconciliationResultThatCannotBeReadRefusesTheFreshRun(t *testing.T) {
+	const id = "reconciliation-result:joint:reconciliation:7"
+	pending := resultEntry(t, id, "reconciliation:7", event.ReconciliationPendingCashRead)
+	fractional := edited(t, pending, event.ReconciliationResultFractionalVersion, func(keys map[string]any) { keys["quantity_scale"] = event.FractionalQuantityScale })
+	for _, entry := range []journal.Entry{pending, fractional} {
+		if end, err := restart.ReadEndState([]journal.Entry{entry}, "joint", "run-1.log"); err != nil || len(end.PendingCash) != 1 {
+			t.Errorf("version %d: pending %+v, %v; want the one difference", entry.Envelope.SchemaVersion, end.PendingCash, err)
+		}
+	}
+	for name, entry := range map[string]journal.Entry{
+		"no version":        edited(t, pending, 0, nil),
+		"a later version":   edited(t, pending, event.ReconciliationResultFractionalVersion+1, nil),
+		"no classification": edited(t, pending, event.ReconciliationResultSchemaVersion, func(keys map[string]any) { delete(keys, "classification") }),
+	} {
+		entries := []journal.Entry{entry}
+		if _, err := restart.ReadEndState(entries, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), id+" in run-1.log") {
+			t.Errorf("%s: ReadEndState = %v, want a refusal naming %s", name, err, id)
+		}
+		// Only the naming tells this refusal from the pending difference's own.
+		if err := restart.CheckPendingCash(entries, event.OperatorRunApprovedPayload{AccountID: "joint"}, "run-1.log"); err == nil || !strings.Contains(err.Error(), id+" in run-1.log") {
+			t.Errorf("%s: CheckPendingCash = %v, want a refusal naming %s", name, err, id)
+		}
 	}
 }

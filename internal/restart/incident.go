@@ -229,8 +229,8 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 // record an engine wrote, never one that states nothing.
 func readDecision[T interface{ Validate() error }](env event.Envelope, versions []uint32, logName string) (T, error) {
 	var p T
-	if !slices.Contains(versions, env.SchemaVersion) {
-		return p, fmt.Errorf("engine: %s in %s is at schema version %d, not one of %v this build reads (ADR 0015)", env.ID, logName, env.SchemaVersion, versions)
+	if err := checkVersion(env, versions, logName); err != nil {
+		return p, err
 	}
 	if err := json.Unmarshal(env.Payload, &p); err != nil {
 		return p, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
@@ -243,4 +243,14 @@ func readDecision[T interface{ Validate() error }](env event.Envelope, versions 
 		return p, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
 	}
 	return p, nil
+}
+
+// checkVersion refuses a record of the approved log at a schema version not
+// in versions, naming it: what a version this build does not read states is
+// unknown, never nothing (ADR 0015).
+func checkVersion(env event.Envelope, versions []uint32, logName string) error {
+	if !slices.Contains(versions, env.SchemaVersion) {
+		return fmt.Errorf("engine: %s in %s is at schema version %d, not one of %v this build reads (ADR 0015)", env.ID, logName, env.SchemaVersion, versions)
+	}
+	return nil
 }

@@ -27,7 +27,6 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
-	"github.com/richard-whittemore/TrendInvesting/internal/journalquery"
 	"github.com/richard-whittemore/TrendInvesting/internal/maintenance"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 	"github.com/richard-whittemore/TrendInvesting/internal/restart"
@@ -44,6 +43,9 @@ func main() {
 // server's unit passes and the Lightsail runbook publishes to the tailnet
 // with `tailscale serve` (deploy/systemd/ti-dashboard.service).
 const defaultAddr = "127.0.0.1:8088"
+
+// defaultBenchmark is the benchmark instrument of the equity comparison.
+const defaultBenchmark = "SPY"
 
 // defaultEnginesRoot holds provisioned deployment instances for alert commands
 // (ADR 0019, "Alerting"; docs/manual/server.md).
@@ -63,7 +65,7 @@ func run(args []string, log io.Writer) error {
 	flags.Var(&engineDirs, "engine-dir", "an engine's log directory: each request shows the current run in it, the newest link of its chain of runs, followed back to the first; repeat for each account")
 	enginesRoot := flags.String("engines-root", defaultEnginesRoot, "root whose direct child engine folders identify deployment instances for alert commands")
 	addr := flags.String("addr", defaultAddr, "listen address: loopback or a Tailscale address")
-	benchmark := flags.String("benchmark", "SPY", "benchmark instrument for the equity comparison")
+	benchmark := flags.String("benchmark", defaultBenchmark, "benchmark instrument for the equity comparison")
 	var cashLedgers stringList
 	flags.Var(&cashLedgers, "cash-ledger", "the Flex reader's ledger of an account's deposits and withdrawals (/var/lib/trend-investing/flex/<instance>/cash-movements.jsonl), which the equity comparison's shadow account mirrors, and beside which the reader's costs.jsonl gives the costs card: the path alone when one -engine-dir is given, else SOURCE=PATH naming its -journal or -engine-dir, always for a -journal; accepted only from the account's own flex/<instance> folder; repeat for each account")
 	var skippedDividends stringList
@@ -232,7 +234,7 @@ type alertView struct {
 // Tests use it with no Flex ledgers and SPY as the benchmark; main wires the
 // ledgers and the benchmark flag through newHandlerWith.
 func newHandlerFor(journals, engineDirs []string) http.Handler {
-	return newHandlerWith(source{journals: journals, dirs: engineDirs, maintenance: maintenanceFileFor(engineDirs)}, "SPY", os.ReadFile)
+	return newHandlerWith(source{journals: journals, dirs: engineDirs, maintenance: maintenanceFileFor(engineDirs)}, defaultBenchmark, os.ReadFile)
 }
 
 // newHandlerWith is newHandlerFor reading each file whole with readFile.
@@ -528,13 +530,13 @@ func loadOne(path, warning, ledger, ledgerInstance, instance, benchmark string, 
 // currentLogIn returns the path of the current run in an engine's log
 // directory: the head of its chain of runs, the log no other log's approval
 // names as its previous log, ties broken by the engine's own latest-run rule
-// (restart.ChainHead over the engine's listing, journalquery.ListLogs). Each
+// (restart.ChainHead over the engine's listing, restart.ListLogs). Each
 // log's first records are all the head is found by. warning names a log the
 // chain names that is newer by modification time than the head, a log
 // restored without its time, which the engine would take for the latest run
 // at its next start; it is "" when there is none.
 func currentLogIn(dir string, logs *logCache) (path, warning string, err error) {
-	files, err := journalquery.ListLogs(dir, ".log")
+	files, err := restart.ListLogs(dir, ".log")
 	if err != nil {
 		return "", "", errors.New("read the engine directory")
 	}
@@ -780,6 +782,9 @@ func view(history report.History, ledger report.CashLedger, costs report.CostLed
 	if err != nil {
 		return account{}, err
 	}
+	// The log's latest event is often dated after its latest session, a
+	// failed reading's among them, so the cash check is that session's.
+	summary.LatestCashCheck(envelopes)
 	alerts, err := report.AlertsForDashboard(envelopes, instance)
 	if err != nil {
 		return account{}, err

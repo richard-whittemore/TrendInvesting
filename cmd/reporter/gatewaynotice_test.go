@@ -35,7 +35,7 @@ func gatewayNoticeStepError(t *testing.T, g standInGateway, path string, at time
 	}
 	return gatewayStep(path, gatewayJournalChecker(g.path(), adapters), func() (gatewayUnitSample, error) {
 		return gatewayUnitSample{active: true}, nil
-	}, "synthetic", sched, nil, "", nil, []sender{recorder}, nil, func() time.Time { return at })
+	}, "synthetic", sched, nil, "", nil, []sender{recorder}, nil, func() time.Time { return at }, nil)
 }
 
 func TestGatewayIBCLogoutAlwaysKeepsLoggedOutAlert(t *testing.T) {
@@ -248,7 +248,7 @@ func TestGatewayAdapterReadFaultFailsDuringMaintenance(t *testing.T) {
 	path := filepath.Join(dir, "gateway.json")
 	err = gatewayStep(path, gatewayJournalChecker(g.path(), []string{"ti-adapter-boost.service"}), func() (gatewayUnitSample, error) {
 		return gatewayUnitSample{active: true}, nil
-	}, "synthetic", sched, func() time.Time { return start.Add(time.Hour) }, filepath.Join(dir, "units.json"), nil, []sender{p}, nil, func() time.Time { return start })
+	}, "synthetic", sched, func() time.Time { return start.Add(time.Hour) }, filepath.Join(dir, "units.json"), nil, []sender{p}, nil, func() time.Time { return start }, nil)
 	if err == nil || !strings.Contains(err.Error(), "could not read") {
 		t.Errorf("maintenance swallowed adapter read fault: %v", err)
 	}

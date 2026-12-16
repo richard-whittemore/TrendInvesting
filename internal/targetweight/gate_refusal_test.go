@@ -1,6 +1,7 @@
 package targetweight
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"reflect"
@@ -45,13 +46,25 @@ func unknownToTheGate(t *testing.T, path, instrument string) (*Handler, event.Or
 		h.watch = &watched{order: o}
 		h.verdicts.Release(o.ClientOrderID)
 	}
+	h.configured, h.prelude = true, true
 	return h, o
+}
+
+// retirementOf is the adapter's retirement of o as never sent.
+func retirementOf(o event.OrderReleasedPayload) (eventType string, version uint32, payload any) {
+	p := event.OrderRetiredPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+		Quantity: o.Quantity, QuantityScale: o.QuantityScale, LimitPrice: o.LimitPrice, Reason: event.OrderRetiredSessionOver,
+		Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: refusalAt}
+	return event.OrderRetiredEventType, p.SchemaVersion(), p
 }
 
 // TestAReportOnlyTheGateRefusesLeavesTheHandlerAsItWas: each strategy's own
 // record of its orders changes only once the gate too has read the report,
 // so one recorded as refused (Handler.Apply) is counted in neither
-// (docs/manual/engine.md, "A venue report the engine refuses").
+// (docs/manual/engine.md, "A venue report the engine refuses"). A refused
+// fill or lifecycle report leaves one thing: its order is named, so it is
+// never retired as never sent (ADR 0026, point 2, "Boost", clarified
+// 2026-12-16). A refused retirement, no venue's word, names nothing.
 func TestAReportOnlyTheGateRefusesLeavesTheHandlerAsItWas(t *testing.T) {
 	for name, c := range map[string]struct{ path, instrument string }{
 		"boost":    {"../../cmd/engine/testdata/boost-dry-run.json", "SPY"},
@@ -68,12 +81,7 @@ func TestAReportOnlyTheGateRefusesLeavesTheHandlerAsItWas(t *testing.T) {
 					Side: o.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: o.Quantity, QuantityScale: o.QuantityScale, LimitPrice: o.LimitPrice, OccurredAt: refusalAt}
 				return event.OrderLifecycleEventType, p.SchemaVersion(), p
 			},
-			"retirement": func(o event.OrderReleasedPayload) (string, uint32, any) {
-				p := event.OrderRetiredPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
-					Quantity: o.Quantity, QuantityScale: o.QuantityScale, LimitPrice: o.LimitPrice, Reason: event.OrderRetiredSessionOver,
-					Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: refusalAt}
-				return event.OrderRetiredEventType, p.SchemaVersion(), p
-			},
+			"retirement": retirementOf,
 		} {
 			t.Run(name+"/"+kind, func(t *testing.T) {
 				h, o := unknownToTheGate(t, c.path, c.instrument)
@@ -87,25 +95,35 @@ func TestAReportOnlyTheGateRefusesLeavesTheHandlerAsItWas(t *testing.T) {
 					t.Fatal(err)
 				}
 				in := event.Envelope{ID: "refused", Type: eventType, SchemaVersion: version, EventTime: refusalAt, Payload: payload}
-				switch {
-				case h.momentum != nil && kind == "fill":
-					_, err = h.momentum.applyFill(in)
-				case h.momentum != nil && kind == "lifecycle":
-					_, err = h.momentum.applyLifecycle(in)
-				case h.momentum != nil:
-					_, err = h.momentum.applyRetired(in)
-				case kind == "fill":
-					err = h.applyFill(in)
-				case kind == "lifecycle":
-					err = h.applyLifecycle(in)
-				default:
-					err = h.applyRetired(in)
+				named := kind != "retirement"
+				if named && h.momentum != nil {
+					unchanged.momentum.orders.Refused(in)
+				} else if named {
+					unchanged.name(o.ClientOrderID)
 				}
+				out, err := h.Apply(context.Background(), in)
 				if err == nil || !strings.Contains(err.Error(), "which the gate never released") {
 					t.Fatalf("error %v, want the gate's refusal", err)
 				}
 				if !reflect.DeepEqual(h, unchanged) {
-					t.Error("the refused report changed the handler's state")
+					t.Error("the refused report changed more than whether its order is named")
+				}
+				if len(out) != 1 || out[0].Type != event.InputRefusedEventType {
+					t.Errorf("emissions %+v, want the one record of the refusal", out)
+				}
+				if !named {
+					return
+				}
+				_, version, retirement := retirementOf(o)
+				if payload, err = json.Marshal(retirement); err != nil {
+					t.Fatal(err)
+				}
+				out, err = h.Apply(context.Background(), event.Envelope{ID: "retired", Type: event.OrderRetiredEventType, SchemaVersion: version, EventTime: refusalAt, Payload: payload})
+				if err == nil || !strings.Contains(err.Error(), map[bool]string{true: "a venue record names", false: "a venue has named"}[h.momentum != nil]) {
+					t.Errorf("the retirement after it: %v, want it refused as an order a venue named", err)
+				}
+				if len(out) != 1 || out[0].Type != event.InputRefusedEventType {
+					t.Errorf("the refused retirement emits %+v, want the one record of its refusal", out)
 				}
 			})
 		}

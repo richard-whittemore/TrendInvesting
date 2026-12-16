@@ -56,7 +56,6 @@ POSITIONS_SNAPSHOTS = (ACCOUNT_SNAPSHOT, ACCOUNT_SNAPSHOT_CASH, ACCOUNT_SNAPSHOT
 # to the Turtle reducer (ADR 0026, D7-F; ADR 0015).
 TARGET_WEIGHT_FILL = ("execution.fill", 5)             # FillTargetWeightVersion
 TARGET_WEIGHT_FILL_FRACTIONAL = ("execution.fill", 6)  # FillTargetWeightFractionalVersion
-TARGET_WEIGHT_FILLS = (TARGET_WEIGHT_FILL, TARGET_WEIGHT_FILL_FRACTIONAL)
 # The owner's Run approval: versions 1 and 2 state no starting book, 3 to 8
 # may (OperatorRunApprovedSchemaVersion; a later version is refused until
 # this table names it).
@@ -75,6 +74,21 @@ ORDER_LIFECYCLE_SYNTHETIC = ("execution.order.lifecycle", 3)             # Order
 ORDER_LIFECYCLE_FRACTIONAL_SYNTHETIC = ("execution.order.lifecycle", 5)  # OrderLifecycleFractionalSyntheticVersion
 # The lifecycle statuses that end an order (ADR 0022).
 LIFECYCLE_TERMINAL = ("canceled", "invalid")
+# Every version the adapter has ever written for each of IBKR's reports, by
+# quantity scale (0: whole shares; 10000: D7-F), oldest first, the current
+# one last. An earlier run's log holds the version of the build that wrote
+# it and is read back for as long as the chain reaches it (ADR 0027), so a
+# version change appends here and never removes or replaces: without the old
+# version, no run after that log can start. Version 4 of a fill and version
+# 1 of a lifecycle report were the retired Turtle path's, and a synthetic
+# report is the engine's own decision, so none is here.
+VENUE_REPORT_VERSIONS = {
+    "execution.fill": {0: (5,), 10000: (6,)},
+    "execution.order.lifecycle": {0: (2,), 10000: (4,)},
+}
+# Every fill version the data job reads for a run's holdings.
+TARGET_WEIGHT_FILLS = tuple(("execution.fill", version) for versions in VENUE_REPORT_VERSIONS["execution.fill"].values()
+                            for version in versions)
 ORDER_RETIRED = ("execution.order.retired", 1)             # OrderRetiredSchemaVersion
 ORDER_RETIRED_FRACTIONAL = ("execution.order.retired", 2)  # OrderRetiredFractionalVersion
 RECONCILIATION = ("account.reconciliation", 1)             # ReconciliationSchemaVersion

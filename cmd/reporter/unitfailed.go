@@ -569,7 +569,9 @@ func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string
 		}
 		return u.record()
 	}
-	return errors.Join(policyErr, deliver(senders, a, u.seen, u.sent, u.repeats, at, every, record), u.record())
+	// No paging policy here: it has already routed this page above, and its
+	// senders, text and interval are the ones passed on.
+	return errors.Join(policyErr, deliver(senders, a, u.seen, u.sent, u.repeats, at, every, record, nil), u.record())
 }
 
 // unitReason is the failed run's own last journal line

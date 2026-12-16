@@ -292,6 +292,40 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn(TOKEN, str(caught.exception))
 
 
+# JSON escapes that leave half a surrogate pair alone, which is no text; and escapes that are text, with what each is.
+HALF_PAIRS = (r"\ud800", r"\uDFFF", r"\udcb0\ud83d", r"\ud83d\u00e9", r"\\\ud83d")
+WHOLE_TEXT = ((r"\ud83d\udcb0", "\U0001f4b0"), (r"\ufffd", "\ufffd"), (r"\\ud800", r"\ud800"))
+
+
+def damaged_lines(line, amount, again):
+    """(name, line) for each way line, a ledger line as the reader writes it, can be damaged and still read as the
+    same record in Python: a field twice or in another case, a version that only equals the whole number, a time
+    without its leading zeros. amount is its amount field as written, again another value of it.
+
+    Go's decoder matches a name in any case and keeps the last of two, so its three ledger decoders refuse those
+    (internal/event decodeFlexObject); its integer schema_version and its times, read only as _stamp writes them
+    (parseFlexStamp), refuse the rest."""
+    name, value = amount.split(":")
+    version = re.search(r'"schema_version":(\d+)', line).group(0)
+    other = '"' + name[1].upper() + name[2:]
+    for what, old, new in (
+            ("the amount twice", amount, "{},{}:{}".format(amount, name, again)),
+            ("the amount twice alike", amount, "{0},{0}".format(amount)),
+            ("the amount again in another case", amount, "{},{}:{}".format(amount, other, again)),
+            ("the amount in another case alone", amount, "{}:{}".format(other, value)),
+            ("the record's ID twice", '"id":', '"id":"ibkr-flex:1","id":'),
+            ("the record's ID again in another case", '"id":', '"ID":"ibkr-flex:1","id":'),
+            ("the payload twice", '"payload":', '"payload":{},"payload":'),
+            ("its times without their leading zeros", "T05:00:00Z", "T5:0:0Z"),
+            ("the version as a decimal", version, version + ".0"),
+            ("the version with an exponent", version, version + "e0"),
+            # true equals 1 alone: at version 2 it is refused with or without the type check.
+            ("the version as true", version, '"schema_version":true')):
+        # Both of a line's times are the same text, so they still agree with each other once damaged.
+        assert line.count(old) == (2 if what.startswith("its times") else 1), (what, line)
+        yield what, line.replace(old, new)
+
+
 class ReadOnceHarness(unittest.TestCase):
     """A first run's durable log, the ledger's folder, and a reading of a fake Flex Web Service."""
 
@@ -392,6 +426,11 @@ class ReadOnceTests(ReadOnceHarness):
         self.read(FakeFlex(statements=(self.statement(("900000201", "20270114;140000", "2500")),)))
         self.assertEqual(self.records()[0]["payload"],
                          json.loads((TESTDATA / "cash_movement_approximated.json").read_text()))
+
+    def test_the_status_file_is_the_one_the_engine_reads(self):
+        # cmd/engine's TestTheEngineReadsTheStatusFileTheFlexReaderWrites reads this file (ADR 0015).
+        self.read(FakeFlex())
+        self.assertEqual(Path(str(self.ledger) + flex.STATUS_SUFFIX).read_bytes(), fixture("status.json"))
 
     def test_a_second_run_writes_nothing_already_in_the_ledger(self):
         self.read(FakeFlex())
@@ -588,6 +627,29 @@ class ReadOnceTests(ReadOnceHarness):
     def test_a_resolutions_file_not_as_the_reader_writes_it_sets_the_reader_aside(self):
         Path(str(self.ledger) + flex.RESOLUTIONS_SUFFIX).write_text('{"900000230": "maybe"}\n')
         self.assert_set_aside(fixture("statement.xml"), "resolutions")
+
+    def test_a_resolutions_file_not_utf8_is_refused_by_name_and_nothing_is_written(self):
+        statement = self.set_aside_as_ambiguous()
+        resolutions = Path(str(self.ledger) + flex.RESOLUTIONS_SUFFIX)
+        flex.record_resolutions(str(self.ledger), {"900000230": flex.IN_FIRST_BOOK})
+        good = resolutions.read_bytes()
+        refusal = "the resolutions file {} is not UTF-8 text".format(resolutions)
+        for name, raw in (("no text at all", b"\xff\xfe\n"), ("a byte in an ID", good.replace(b"900000230", b"9000\xff0230")),
+                          ("half a character", good + b"\xc3")):
+            with self.subTest(name):
+                resolutions.write_bytes(raw)
+                with self.assertRaises(flex.StatementRefused) as refused:
+                    flex.read_resolutions(str(resolutions))
+                self.assertIn(refusal, str(refused.exception))
+                self.assertFalse(self.read(FakeFlex(statements=(statement,))))
+                self.assertEqual(self.status()["state"], "set-aside")
+                self.assertIn(refusal, self.status()["reason"])
+                self.assertFalse(self.ledger.exists())
+                self.assertFalse(Path(str(self.ledger) + flex.COVERAGE_SUFFIX).exists())
+                self.assertEqual(resolutions.read_bytes(), raw, "the file is left as it was")
+        resolutions.write_bytes(good)
+        self.assertTrue(self.read(FakeFlex(statements=(statement,))), "put back, the decision is honoured")
+        self.assertEqual(self.status()["resolved"], 1)
 
     def test_two_transfers_before_the_first_snapshot_each_take_it_less_those_up_to_it(self):
         # Approved 08:00 New York; +2500 at 10:00 and -300 at 14:00; the first close snapshot, 9030, holds both.
@@ -963,6 +1025,66 @@ class ReadOnceTests(ReadOnceHarness):
         self.ledger.write_bytes(whole[:-5])
         self.assert_set_aside(fixture("statement.xml"), "whole line")
 
+    def test_a_ledger_not_utf8_is_refused_by_name_and_never_appended_to(self):
+        # A later line's bad byte, one inside a transaction ID and so valid JSON once replaced, and a torn character.
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_bytes()
+        for name, raw in (("no text at all", b"\xff\xfe\n"), ("a byte in an ID", good.replace(b"900000101", b"9000\xff0101")),
+                          ("a byte on the second line", good + b"\xff\n"), ("half a character", good + b"\xc3\n")):
+            with self.subTest(name):
+                self.ledger.write_bytes(raw)
+                with self.assertRaises(flex.StatementRefused) as refused:
+                    flex.read_ledger(str(self.ledger))
+                self.assertIn("the ledger {} is not UTF-8 text".format(self.ledger), str(refused.exception))
+                self.assert_set_aside(fixture("statement.xml"), str(self.ledger), "UTF-8")
+        self.ledger.write_bytes(good)
+        self.assertTrue(self.read(FakeFlex()), "put back, the ledger is read and appended to again")
+        self.assertEqual(len(self.records()), 2)
+
+    def test_a_ledger_holding_valid_text_past_ascii_is_read_and_kept(self):
+        # U+FFFD written in the file is valid text: only bytes that are not UTF-8 refuse the ledger.
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_bytes()
+        for text in ("\u00e9\u20ac", "\U0001f4b0", "\ufffd"):
+            with self.subTest(text):
+                kept = good.replace(b"900000101", b"9" + text.encode("utf-8"))
+                self.ledger.write_bytes(kept)
+                self.assertEqual(list(flex.read_ledger(str(self.ledger))), ["ibkr-flex:9" + text])
+                self.assertTrue(self.read(FakeFlex()))
+                self.assertTrue(self.ledger.read_bytes().startswith(kept), "what was there is kept byte for byte")
+
+    def test_a_ledger_line_holding_half_a_surrogate_pair_is_never_appended_to(self):
+        # The engine's decoder refuses the same lines: it would read the half as U+FFFD, another transaction ID.
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_text()
+        for half in HALF_PAIRS:
+            with self.subTest(half):
+                self.ledger.write_text(good + good.replace("900000101", "9" + half))
+                self.assert_set_aside(fixture("statement.xml"),
+                                      "{} line 2 is not a cash movement".format(self.ledger))
+        for escaped, text in WHOLE_TEXT:
+            with self.subTest(escaped):
+                self.ledger.write_text(good.replace("900000101", "9" + escaped))
+                self.assertEqual(list(flex.read_ledger(str(self.ledger))), ["ibkr-flex:9" + text])
+
+    def test_a_costs_line_holding_half_a_surrogate_pair_is_never_appended_to(self):
+        self.read(FakeFlex())
+        good = self.costs_ledger.read_text()
+        restated = json.loads(good.splitlines()[3])
+        restated.update(id=restated["id"] + ":restated:1", note="restated: was HERE")
+        noted = good + json.dumps(restated) + "\n"
+        for half in HALF_PAIRS:
+            for name, text, line in (("an ID", good.replace("900000107", "9" + half), 4),
+                                     ("a note", noted.replace("HERE", half), 5)):
+                with self.subTest(half, where=name):
+                    self.costs_ledger.write_text(text)
+                    self.assert_costs_set_aside(fixture("statement.xml"),
+                                                "{} line {} is not a cost".format(self.costs_ledger, line))
+        for escaped, text in WHOLE_TEXT:
+            with self.subTest(escaped):
+                self.costs_ledger.write_text(noted.replace("900000107", "9" + escaped).replace("HERE", escaped))
+                self.assertIn("ibkr-flex:9" + text, flex.read_costs(str(self.costs_ledger)))
+
     def test_a_ledger_value_not_as_the_reader_writes_it_sets_the_reader_aside_naming_its_line(self):
         self.read(FakeFlex())
         good = self.ledger.read_text().splitlines()
@@ -986,6 +1108,66 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertFalse(self.read(FakeFlex()))
         self.assertEqual(self.ledger.read_text(), '{"id": "something else"}\n')
         self.assertIn("ledger", self.status()["reason"])
+
+    def test_a_field_written_twice_in_the_ledger_sets_the_reader_aside_and_is_never_appended_to(self):
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_text()
+        for name, line in damaged_lines(good.rstrip("\n"), '"amount":2500.0', "5.0"):
+            with self.subTest(name):
+                self.ledger.write_text(line + "\n")
+                self.assert_set_aside(fixture("statement.xml"), "line 1 is not a cash movement")
+        self.ledger.write_text(good)
+        self.assertTrue(self.read(FakeFlex()), "put back, the ledger is read and appended to again")
+        self.assertEqual(len(self.records()), 2)
+
+    def test_a_ledger_line_whose_transaction_id_reads_as_a_restatement_is_never_appended_to(self):
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_text()
+        for suffix in (":restated:1", ":restated:x", ":restated:"):
+            with self.subTest(suffix):
+                self.ledger.write_text(good.replace("900000101", "900000101" + suffix))
+                self.assert_set_aside(fixture("statement.xml"), "line 1 is not a cash movement")
+
+    def test_a_ledger_value_not_written_as_the_reader_writes_it_is_never_appended_to(self):
+        # The engine's decoder refuses the same lines (internal/event DecodeFlexLedgerLine).
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_text()
+        for old, new in (('"source":', '"note":null,"source":'), ('"source":', '"note":"","source":'),
+                         ('"currency":', '"equity_before_basis":null,"currency":'),
+                         ('"currency":', '"equity_before_basis":"","currency":'),
+                         ('"USD"', '"usd"'), ('"USD"', '"USDT"'),
+                         ("T05:00:00Z", "T00:00:00-05:00"), ("T05:00:00Z", "T05:00:00+00:00"),
+                         ("T05:00:00Z", "T05:00:00.000Z"), ("2027-01-14T05:00:00Z", "0001-01-01T00:00:00Z")):
+            with self.subTest(new):
+                self.assertIn(old, good)
+                if "basis" in new:  # this ledger may state one already
+                    good_line = re.sub(r',"equity_before_basis":"[^"]*"', "", good)
+                else:
+                    good_line = good
+                self.ledger.write_text(good_line.replace(old, new))
+                self.assert_set_aside(fixture("statement.xml"), "line 1 is not a cash movement")
+
+    def test_every_form_of_line_is_byte_for_byte_the_one_the_engines_decoder_is_tested_on(self):
+        # internal/event TestTheCashLedgerTheReaderWritesIsRead decodes the same file, so the two sides cannot drift.
+        lines = []
+        for basis in (None,) + flex.BASES:
+            for note in (None,) + flex.NOTES:
+                posting = flex.Posting(str(900000401 + len(lines)), flex.TRANSFER, "Deposits/Withdrawals",
+                                       datetime(2027, 1, 14, 5, len(lines), tzinfo=timezone.utc),
+                                       Decimal("2500" if note is None else "-400.50"), "USD", False)
+                lines.append(flex._line(flex._record(posting, Decimal("20000.25"), "USD", basis, note)))
+        self.ledger.write_text("".join(lines))
+        self.assertEqual(self.ledger.read_bytes(), fixture("cash-movements.jsonl"))
+        self.assertEqual(len(flex.read_ledger(self.ledger)), 9)
+
+    def test_a_transfer_whose_id_reads_as_a_restatement_is_refused_and_the_costs_still_read(self):
+        # Its record would share an ID with a cost's restatement, and the engine journals both ledgers by ID.
+        self.assert_set_aside(self.statement(("900000107:restated:1", "20270114", "2500"),
+                                             ("900000102", "20270115;101500", "-400.50")),
+                              "900000107:restated:1", "restatement")
+        self.assertFalse(self.ledger.exists(), "no transfer of the statement is written")
+        self.assertEqual(self.costs_status()["state"], "read")
+        self.assertEqual(len(self.costs()), 4)
 
     def costs(self):
         return [json.loads(line) for line in self.costs_ledger.read_text().splitlines()]
@@ -1138,6 +1320,40 @@ class ReadOnceTests(ReadOnceHarness):
             self.assertEqual(self.costs_ledger.read_bytes(), first, "the same statement adds nothing")
             self.assertEqual(self.costs_status().get("restated", 0), 0)
 
+    def test_a_field_written_twice_in_the_costs_ledger_sets_the_costs_aside_and_is_never_appended_to(self):
+        self.read(FakeFlex())
+        good = self.costs_ledger.read_text()
+        lines = good.splitlines()
+        later = self.restated_statement()
+        for name, line in damaged_lines(lines[3], '"amount":-10.0', "-5.0"):
+            with self.subTest(name):
+                self.costs_ledger.write_text("\n".join(lines[:3] + [line]) + "\n")
+                self.assert_costs_set_aside(later, "line 4 is not a cost")
+        self.costs_ledger.write_text(good)
+        self.assertTrue(self.read(FakeFlex(statements=(later,))), "put back, it is read and appended to again")
+
+    def test_a_note_written_twice_in_the_costs_ledger_sets_the_costs_aside(self):
+        self.read(FakeFlex())
+        self.assertTrue(self.read(FakeFlex(statements=(self.restated_statement(),))))
+        text = self.costs_ledger.read_text()
+        self.assertEqual(text.count('"note":'), 1)
+        self.costs_ledger.write_text(text.replace('"note":', '"note":"restated: was x","note":'))
+        self.assert_costs_set_aside(self.restated_statement(), "line 5 is not a cost")
+
+    def test_a_cost_whose_id_reads_as_a_restatement_sets_the_costs_aside_and_the_transfers_are_still_written(self):
+        for ident in ("900000107:restated:1", "900000107:restated:x", ":restated:"):
+            with self.subTest(ident):
+                statement = fixture("statement.xml").replace(b'transactionID="900000107"',
+                                                             'transactionID="{}"'.format(ident).encode())
+                self.assert_costs_set_aside(statement, ident, "not a cost this reader can write", "restatement")
+                self.assertFalse(self.costs_ledger.exists(), "no cost of the statement is written")
+                self.assertEqual(len(self.records()), 2)
+
+    def test_a_costs_line_whose_transaction_id_reads_as_a_restatement_is_never_appended_to(self):
+        self.read(FakeFlex())
+        self.costs_ledger.write_text(self.costs_ledger.read_text().replace("900000107", "900000107:restated:1"))
+        self.assert_costs_set_aside(fixture("statement.xml"), "line 4 is not a cost")
+
     def test_a_restatement_line_not_as_the_reader_writes_it_sets_the_costs_aside(self):
         self.read(FakeFlex())
         good = self.costs_ledger.read_text()
@@ -1236,6 +1452,41 @@ class ReadOnceTests(ReadOnceHarness):
                 record["payload"][field] = value
                 self.costs_ledger.write_text(good[0] + "\n" + json.dumps(record) + "\n")
                 self.assert_costs_set_aside(fixture("statement.xml"), "line 2")
+
+    def test_a_year_before_1000_is_written_with_four_digits_on_every_platform(self):
+        # Linux's strftime before Python 3.13 writes %Y unpadded, a form the engine refuses (internal/event
+        # parseFlexStamp, which accepts both times here).
+        for moment, text in ((datetime(1, 1, 1, 0, 0, 1, tzinfo=timezone.utc), "0001-01-01T00:00:01Z"),
+                             (datetime(999, 6, 1, tzinfo=timezone.utc), "0999-06-01T00:00:00Z")):
+            with self.subTest(text):
+                self.assertEqual(flex._stamp(moment), text)
+                self.assertTrue(flex._stamp_as_written(text))
+
+    def test_a_costs_line_at_the_first_second_of_the_year_1_is_never_appended_to(self):
+        # Go's zero time, which the engine's decoder refuses (internal/event parseFlexStamp).
+        self.read(FakeFlex())
+        good = self.costs_ledger.read_text().splitlines()[0]
+        self.assertEqual(good.count("2027-01-13T05:00:00Z"), 2)
+        self.costs_ledger.write_text(good.replace("2027-01-13T05:00:00Z", "0001-01-01T00:00:00Z") + "\n")
+        self.assert_costs_set_aside(fixture("statement.xml"), "line 1")
+
+    def test_every_form_of_costs_line_is_byte_for_byte_the_one_the_engines_decoder_is_tested_on(self):
+        # internal/event TestTheCostsLedgerTheReaderWritesIsRead and internal/report
+        # TestEveryCostsLineTheFlexReaderWritesIsRead decode the same file, so the two sides cannot drift.
+        def posting(n, kind, amount):
+            return flex.Posting(str(900000500 + n), kind, "", datetime(2027, 1, 14, 5, n, tzinfo=timezone.utc),
+                                Decimal(amount), "USD", False)
+
+        lines = [flex._line(flex._cost_record(posting(n, kind, amount))) for n, (kind, amount) in enumerate(
+            zip(flex.COST_KINDS, ("-1.25", "-10", "-3.5", "0.75"), strict=True), 1)]
+        # A cost restated, then reversed: each restatement follows the latest record as read back.
+        for amount in ("-11.5", "0"):
+            self.costs_ledger.write_text("".join(lines))
+            latest = flex.read_costs(self.costs_ledger)["ibkr-flex:900000502"]
+            lines.append(flex._line(flex._cost_record(posting(2, "fee", amount), restates=latest)))
+        self.costs_ledger.write_text("".join(lines))
+        self.assertEqual(self.costs_ledger.read_bytes(), fixture("costs.jsonl"))
+        self.assertEqual(flex.read_costs(self.costs_ledger)["ibkr-flex:900000502"]["restatements"], 2)
 
     def test_the_cost_status_file_says_how_far_the_costs_are_recorded(self):
         self.read(FakeFlex())
@@ -1414,7 +1665,7 @@ class ExecutionsTests(ReadOnceHarness):
         return folder / "cash-movements.jsonl"
 
     def test_two_readers_sharing_the_token_keep_ibkrs_rate_together(self):
-        # Every account's reader uses the one Flex token: one holds the token for its whole reading, and the next
+        # Every account's reader takes the server's one turn: one holds it for its whole reading, and the next
         # starts its requests only once a minute has passed since the last one, so the two streams together keep
         # 1 request a second and 10 a minute.
         clock = FakeClock()
@@ -1541,6 +1792,28 @@ class ExecutionsTests(ReadOnceHarness):
         self.assert_proof_set_aside("1012")
         self.assertEqual(len(self.records()), 2)
         self.assertEqual(self.status()["state"], "read")
+
+    def test_a_rejected_trades_query_names_the_trades_querys_setting_not_the_cash_querys(self):
+        class Rejected(FakeFlex):
+            def __call__(self, url, params):
+                if url == flex.SEND_REQUEST_URL and params.get("q") == "654321":
+                    self.calls.append((url, dict(params)))
+                    return fixture("send_expired.xml")
+                return super().__call__(url, params)
+        self.assertFalse(self.read_trades(service=Rejected()))
+        reason = self.assert_proof_set_aside("1012", "TI_IBKR_FLEX_TOKEN", "TI_IBKR_FLEX_TRADES_QUERY_ID")
+        self.assertNotIn("TI_IBKR_FLEX_QUERY_ID", reason["reason"])
+        self.assertNotIn("654321", json.dumps(reason), "a query ID's value is never printed")
+        self.assertEqual(self.status()["state"], "read", "the cash reading is not set aside by the trades query")
+
+    def test_a_rejected_cash_query_still_names_the_cash_querys_setting(self):
+        self.assertFalse(self.read_trades(service=FakeFlex(send="send_expired.xml")))
+        status = self.status()
+        self.assertEqual(status["state"], "set-aside")
+        self.assertIn("TI_IBKR_FLEX_QUERY_ID", status["reason"])
+        self.assertNotIn("TI_IBKR_FLEX_TRADES_QUERY_ID", status["reason"])
+        self.assertNotIn(QUERY, status["reason"])
+        self.assertNotIn(TOKEN, status["reason"])
 
     def test_an_execution_dated_by_day_alone_is_set_aside(self):
         self.assertFalse(self.read_trades(confirms(("700000303", "20270114"))))
@@ -1865,6 +2138,18 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(flex.read_resolutions(str(self.ledger) + flex.RESOLUTIONS_SUFFIX),
                          {"900000230": "after-approval", "900000231": "in-first-book"})
 
+    def test_resolve_refuses_a_resolutions_file_not_utf8_in_one_line_and_leaves_it(self):
+        Path(str(self.ledger) + flex.STATUS_SUFFIX).write_text(json.dumps(
+            {"state": "ambiguous-transfer", "ambiguous": ["900000230"]}))
+        resolutions = Path(str(self.ledger) + flex.RESOLUTIONS_SUFFIX)
+        resolutions.write_bytes(b'{"9000\xff0231": "in-first-book"}\n')
+        err = io.StringIO()
+        self.assertEqual(main(["flex", "--ledger", str(self.ledger), "--resolve", "900000230=after-approval"],
+                              err=err), 1)
+        (line,) = err.getvalue().splitlines()
+        self.assertTrue(line.startswith("refused: the resolutions file {} is not UTF-8 text".format(resolutions)), line)
+        self.assertEqual(resolutions.read_bytes(), b'{"9000\xff0231": "in-first-book"}\n')
+
     def test_resolve_refuses_a_decision_it_does_not_know(self):
         for bad in ("900000230", "900000230=maybe", "=after-approval"):
             with self.subTest(bad=bad):
@@ -2185,6 +2470,56 @@ class DividendTests(ReadOnceHarness):
                 costs_status = Path(str(self.dir / "costs.jsonl") + flex.STATUS_SUFFIX)
                 self.assertEqual(json.loads(costs_status.read_text())["state"], "read")
                 self.dividends_file.write_bytes(kept)
+
+    def assert_dividends_alone_set_aside(self, statement, *said):
+        kept = self.dividends_file.read_bytes() if self.dividends_file.exists() else None
+        self.assertFalse(self.read_dividends(statement))
+        status = self.dividends_status()
+        self.assertEqual(status["state"], "set-aside")
+        for text in said:
+            self.assertIn(text, status["reason"])
+        self.assertEqual(self.dividends_file.read_bytes() if self.dividends_file.exists() else None, kept)
+        self.assertEqual(self.status()["state"], "read")
+        costs_status = Path(str(self.dir / "costs.jsonl") + flex.STATUS_SUFFIX)
+        self.assertEqual(json.loads(costs_status.read_text())["state"], "read")
+
+    def test_a_field_written_twice_in_the_dividends_file_sets_the_dividends_aside_alone(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
+        good = self.dividends_file.read_text()
+        later = self.with_dividends(("900000302", "Withholding Tax", "20270113", "-15.00", "SPY"))
+        for name, line in damaged_lines(good.rstrip("\n"), '"cash_amount":100.0', "5.0"):
+            with self.subTest(name):
+                self.dividends_file.write_text(line + "\n")
+                self.assert_dividends_alone_set_aside(later, "line 1 is not a dividend")
+
+    def test_a_dividends_line_holding_half_a_surrogate_pair_is_never_appended_to(self):
+        statement = self.with_dividends(("900000301", "Dividends", "20270113", "100.00", "SPY"))
+        self.assertTrue(self.read_dividends(statement))
+        good = self.dividends_file.read_text()
+        for half in HALF_PAIRS:
+            with self.subTest(half):
+                self.dividends_file.write_text(good.replace("SPY", "SPY" + half))
+                self.assert_dividends_alone_set_aside(statement, "line 1 is not a dividend")
+        for escaped, text in WHOLE_TEXT:
+            with self.subTest(escaped):
+                self.dividends_file.write_text(good.replace("SPY", "SPY" + escaped))
+                (record,) = flex.read_dividends(str(self.dividends_file)).values()
+                self.assertEqual(record["payload"]["symbol"], "SPY" + text)
+
+    def test_a_dividend_whose_id_reads_as_a_restatement_sets_the_dividends_aside_alone(self):
+        for ibkr_type, amount in (("Dividends", "100.00"), ("Withholding Tax", "-15.00")):
+            with self.subTest(ibkr_type):
+                self.assert_dividends_alone_set_aside(
+                    self.with_dividends(("900000301:restated:1", ibkr_type, "20270113", amount, "SPY")),
+                    "900000301:restated:1", "not a dividend this reader can write", "restatement")
+                self.assertFalse(self.dividends_file.exists())
+
+    def test_a_dividends_line_whose_transaction_id_reads_as_a_restatement_is_never_appended_to(self):
+        statement = self.with_dividends(("900000301", "Dividends", "20270113", "100.00", "SPY"))
+        self.assertTrue(self.read_dividends(statement))
+        self.dividends_file.write_text(self.dividends_file.read_text().replace("900000301", "900000301:restated:1"))
+        self.assert_dividends_alone_set_aside(statement, "line 1 is not a dividend")
 
     def test_with_the_cash_reading_refused_the_dividends_are_set_aside_with_it(self):
         self.assertFalse(self.read_dividends(self.with_dividends(

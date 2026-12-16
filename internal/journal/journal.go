@@ -281,15 +281,13 @@ func Write(w io.Writer, header Header, entries []Entry) error {
 }
 
 func writeLine(w *bufio.Writer, v any) error {
-	// ADR 0017 hashes the payload bytes as supplied. Validate requires
-	// compact JSON; disabling HTML escaping preserves the remaining bytes.
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(v); err != nil {
-		return fmt.Errorf("journal: encode line: %w", err)
+	// ADR 0017 hashes the payload bytes as supplied; encodeLine keeps them
+	// compact and unescaped.
+	encoded, err := encodeLine(v)
+	if err != nil {
+		return err
 	}
-	if _, err := w.Write(encoded.Bytes()); err != nil {
+	if _, err := w.Write(encoded); err != nil {
 		return fmt.Errorf("journal: write line: %w", err)
 	}
 	return nil
@@ -521,6 +519,13 @@ func Verify(r io.Reader) (Verification, error) {
 	if err != nil {
 		return Verification{}, err
 	}
+	return VerifyRecords(header, records)
+}
+
+// VerifyRecords is Verify of a header and records already read with Read, so
+// a caller that wants the records as well parses the journal once. It makes
+// every check Verify makes, in the same order.
+func VerifyRecords(header Header, records []Record) (Verification, error) {
 	if len(records) == 0 {
 		return Verification{}, errors.New("journal: the journal records no events at all")
 	}

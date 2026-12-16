@@ -4,10 +4,9 @@
 // fills build, and the refusals and engine-state changes along the way.
 //
 // It is read-only by construction: every function takes bytes already read,
-// or a reader it only reads (LoadFrom), and returns a table, except the
-// directory listing (ListLogs), which only reads a directory's entries, so
+// or a reader it only reads (LoadFrom), and returns a table, so
 // nothing here can write to a journal or reach an engine. A journal is
-// trusted only after journal.Verify accepts it; a file whose hash chain does
+// trusted only after journal.VerifyRecords accepts it; a file whose hash chain does
 // not verify is refused whole, naming the record where it breaks, and no
 // figure from it is reported (ADR 0017). Any index a caller builds from
 // these tables is a disposable copy, never a second source of truth.
@@ -51,17 +50,19 @@ func Load(name string, data []byte) (Journal, error) {
 	if isDurableLog(data) {
 		return loadDurableLog(name, data)
 	}
-	verification, err := journal.Verify(bytes.NewReader(data))
-	if err != nil {
-		var broken *journal.ChainBrokenError
-		if errors.As(err, &broken) {
-			return Journal{}, fmt.Errorf("%s: refused, the hash chain does not verify: %w", name, err)
+	header, records, err := journal.Read(bytes.NewReader(data))
+	if err == nil {
+		var verification journal.Verification
+		verification, err = journal.VerifyRecords(header, records)
+		if err == nil {
+			return Journal{Name: name, Header: header, Records: records, Verification: &verification}, nil
 		}
-		return Journal{}, fmt.Errorf("%s: refused, the journal does not verify: %w", name, err)
 	}
-	// Verify has just parsed these same bytes, so Read cannot fail on them.
-	header, records, _ := journal.Read(bytes.NewReader(data))
-	return Journal{Name: name, Header: header, Records: records, Verification: &verification}, nil
+	var broken *journal.ChainBrokenError
+	if errors.As(err, &broken) {
+		return Journal{}, fmt.Errorf("%s: refused, the hash chain does not verify: %w", name, err)
+	}
+	return Journal{}, fmt.Errorf("%s: refused, the journal does not verify: %w", name, err)
 }
 
 // headerPeek is how much of a file LoadFrom looks at to tell a durable log
@@ -71,8 +72,8 @@ const headerPeek = 64 << 10
 // LoadFrom is Load reading the file from r. A durable log is recovered as it
 // streams (ADR 0027), so a long run's log is never held whole beside its
 // records: the reader's memory follows the records it keeps, not the file's
-// size. An end-of-run journal, which is verified before it is read
-// (journal.Verify), and a file whose first line does not end within
+// size. An end-of-run journal, whose records are verified together
+// (journal.VerifyRecords), and a file whose first line does not end within
 // headerPeek bytes, are read whole and given to Load. Either way the result,
 // and the refusal of a file that does not verify, is exactly Load's of the
 // same bytes.

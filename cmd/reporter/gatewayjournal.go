@@ -30,7 +30,8 @@ const (
 	// gatewayJournalSince bounds how far back the journals are read.
 	gatewayJournalSince = "-14d"
 	// gatewayLinkLossAfter is how long an adapter's link to IBKR must have been
-	// lost in one invocation, without restoration or reconciliation, to count as the Gateway being logged
+	// lost in one invocation, without restoration, reconciliation or a later
+	// completed login, to count as the Gateway being logged
 	// out on its own evidence: IBKR's scheduled server resets and weekend
 	// maintenance drop the link for shorter spells while the Gateway is logged
 	// in, and a login failure shows in IBC's journal at once. A session dropped
@@ -103,7 +104,8 @@ var (
 	// Adapter starts end preceding loss evidence; only losses
 	// in the current invocation count (docs/manual/server.md, "The Gateway is
 	// logged out"; ADR 0019, "Alerting"). Within an invocation, only restoration
-	// (1101/1102) or reconciliation ends loss. Plain "connected" lines are API
+	// (1101/1102) or reconciliation ends loss; a later completed login outdates
+	// it (lossOutdated). Plain "connected" lines are API
 	// handshakes to the local Gateway, not IBKR recovery: during an IBKR outage
 	// the adapter reconnects every restore_timeout (five minutes), and the
 	// Gateway immediately reports 1100/2110 again. Clearing loss at each
@@ -293,6 +295,13 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			}
 		}
 		ibcOut := len(reasons) > 0
+		// The login that can outdate an adapter's loss: IBC's newest login
+		// event only, and only with no line dated ahead of the clock. Zero
+		// outdates nothing.
+		var login time.Time
+		if !ibcOut && ahead == "" {
+			login = recovered
+		}
 		var diagnostics []string
 		var readErr error
 		for _, unit := range adapters {
@@ -321,7 +330,7 @@ func gatewayJournalChecker(journalctl string, adapters []string, targets ...gate
 			if lostAhead != "" && ahead == "" {
 				ahead = unit + " reports a loss dated ahead of the clock with no restoration since: " + lostAhead
 			}
-			if !since.IsZero() && now.Sub(since) >= gatewayLinkLossAfter {
+			if !since.IsZero() && now.Sub(since) >= gatewayLinkLossAfter && !lossOutdated(lines, login) {
 				reasons = append(reasons, fmt.Sprintf("%s has reported IBKR's servers lost (1100/2110) with no restoration since, for over %s: %s", unit, gatewayLinkLossAfter, line))
 			}
 		}
@@ -407,6 +416,28 @@ func lostSince(lines []string, now time.Time) (since time.Time, first string, re
 		}
 	}
 	return since, first, restored, ahead, nil
+}
+
+// lossOutdated reports whether every loss in an adapter's lines is strictly
+// older than its own Gateway's newest completed login, which proves that the
+// Gateway reached IBKR since (docs/manual/server.md, "The Gateway is logged
+// out"). A stopped adapter writes no restoration, so nothing else ends its last
+// loss. A loss at or after the login keeps the whole loss, timed from its first
+// line, so logins that do not hold never restart the three-hour clock. No
+// login, or a line whose time cannot be read, outdates nothing.
+func lossOutdated(lines []string, login time.Time) bool {
+	if login.IsZero() {
+		return false
+	}
+	for _, l := range lines {
+		if !strings.Contains(l, "state=connectivity-lost") {
+			continue
+		}
+		if at, err := lineTime(l); err != nil || !at.Before(login) {
+			return false
+		}
+	}
+	return true
 }
 
 // gatewayUnitSample is what systemd says of the selected Gateway: how many times

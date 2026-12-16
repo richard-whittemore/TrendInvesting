@@ -65,25 +65,33 @@ PY_NOT_COVERED = {
         "left out for its waits, which make mutants slow",
     "delivery.py": "delivers market data to the engine; sends no order",
     "engine_client.py": "the engine's socket: carries a reply, decides no order",
-    "flex.py": "reads the cash and costs ledgers once a day; sends no order",
+    "flex.py": "on the send path: order_id_mark.py saves each order ID through its _write_whole; "
+        "the rest reads the cash and costs ledgers once a day and sends no order; not mutated yet",
     "ibapi_pin.py": "checks the installed ibapi build before the start; decides no order",
     "incomplete_read.py": "waits and reads again; sends nothing while it waits",
+    "late_reading.py": "judges whether a late account reading stands for the close; nothing calls it yet, so it decides no order",
     "loop.py": "on the send path: wires the sender, the limit check and the relay together and decides when they run; "
                "left out for its size and its waits, and the whole-day scenarios that test it are too slow per mutant",
     "maintenance.py": "reads the scheduled interruption windows; sends no order",
     "margin_reading.py": "on the send path: reports Excess Liquidity during the session, and an urgent reading makes the engine sell; "
         "it also holds back a reading that would spend that sale's one attempt; not mutated yet",
     "masking.py": "masks account numbers in text; decides no order",
+    "order_id_mark.py": "on the send path: saves each order ID as used before the order is placed, and refuses a start whose saved mark "
+        "cannot be read; not mutated yet",
     "probe.py": "reads logs after an install; sends no order",
     "quantities.py": "on the send path: converts shares and units for the sender; small, and reached through the covered files' tests, "
         "but its own lines are not mutated",
     "real_client.py": "on the send path: builds ibapi's order and calls placeOrder; not mutated yet",
+    "report_versions.py": "on the send path: says which of IBKR's recorded reports a start can read, and refuses the rest; small, and reached "
+        "through the covered files' tests, but its own lines are not mutated",
     "reports.py": "turns IBKR's reports into engine inputs after an order is sent; sends no order",
     "snapshot.py": "on the send path: builds the account readings the engine sizes orders from and limits.py checks; "
         "not mutated yet",
     "spelling.py": "on the send path: one stock's name in IBKR's spelling; small, and reached through the covered files' tests, "
         "but its own lines are not mutated",
     "tws.py": "the interface real_client.py implements; holds no rule of its own",
+    "urgent_snapshot.py": "on the send path: decides when the extra full snapshot is read that lets the engine make the urgent sale; "
+        "not mutated yet",
     "values.py": "on the send path: reads a number as an exact decimal; small, and reached through the covered files' tests, "
         "but its own lines are not mutated",
     "wire.py": "on the send path: loads the trading calendar the sender, the relay and the limit check use, the relay's "

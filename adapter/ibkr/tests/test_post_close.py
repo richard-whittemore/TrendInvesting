@@ -57,6 +57,7 @@ from book_basis import Basis
 from delivery import SnapshotRefused, nyse_calendar
 from incomplete_read import read_episode
 import loop as loop_module
+from orders import AccountNotNamed
 from loop import UNCHECKED, AdapterLoop, ReconcileIncomplete
 from orders import BrokerOrdersIncomplete
 from relay import OUTBOX_SUFFIX, RELEASED
@@ -310,6 +311,16 @@ class PostCloseTests(unittest.TestCase):
         why = self.assert_stamped_at_read_time("Flex ledger")
         self.assertIn("line 2", why)
 
+    def test_a_ledger_not_utf8_fails_the_cash_check(self):
+        self.journal_transfer("T1", 5000.0, "2027-01-14T05:00:00Z")
+
+        def broken(loop):
+            with open(self.ledger, "ab") as f:
+                f.write(b"\xff\n")
+            self.cash("105000.00")
+        self.two_closes(broken)
+        self.assertIn("UTF-8", self.assert_stamped_at_read_time("Flex ledger"))
+
     # -- a cost the Flex reader journalled (ADR 0019, amended 2026-12-04) --
     def journal_cost(self, transaction_id, kind, amount, as_of, restatement=0):
         """A commission, fee or broker-interest posting in the costs ledger beside the instance's Flex ledger, as the
@@ -438,8 +449,11 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual((friday["cash_drift"], friday["unexplained_cash"]), (12.5, 22.5))
 
     # -- a fresh run's first batch (ADR 0019, ADR 0027, amended 2026-10-18) --
-    def fresh_run(self, between=lambda: None):
-        """THURSDAY's batch in the first run, then a fresh run approved after it, whose first batch is FRIDAY's."""
+    def fresh_run(self, between=lambda: None, starting_book=None):
+        """THURSDAY's batch in the first run, then a fresh run approved after it, whose first batch is FRIDAY's.
+
+        starting_book is the book the fresh run's approval states, None when it states none.
+        """
         envelopes = session_envelopes([THURSDAY])
         write_stream(self.folder, THURSDAY, envelopes)
         self.fake.server_time = EVENING - 86400
@@ -453,7 +467,8 @@ class PostCloseTests(unittest.TestCase):
         fresh_name = RUN + "-2"
         self.engine_log = str(Path(self.dir.name) / (fresh_name + ".log"))
         self.engine = LoggedEngine(self.engine_log, approval=run_approval(
-            ACCOUNT, previous_log=RUN + ".log", previous_log_final_hash=final_hash(self.folder.parent.parent / (RUN + ".log"))))
+            ACCOUNT, previous_log=RUN + ".log", previous_log_final_hash=final_hash(self.folder.parent.parent / (RUN + ".log")),
+            starting_book=starting_book))
         self.fake.server_time = EVENING
         write_stream(self.streams / fresh_name, FRIDAY, session_envelopes([FRIDAY], run=fresh_name))
         fresh = self.loop()
@@ -494,6 +509,23 @@ class PostCloseTests(unittest.TestCase):
             lambda: setattr(self.fake, "positions", [(ACCOUNT, contract(), Decimal("197"), 312.5)])),
             "SPY 197", "SPY 147")
         self.assertIn(RUN + ".log", why, "names the earlier run whose close it was compared with")
+
+    def test_a_fresh_run_is_not_given_a_reading_that_misses_the_ended_runs_refused_sale(self):
+        # The ended run's engine refused IBKR's fill of a sale of 50 SPY and
+        # kept it in its log. IBKR still shows the 147 held before the sale.
+        # The fresh run's engine would size a second sale from that, so it
+        # must get no broker snapshot: the reading is not the last close less
+        # the recorded fill, only its reconciliation goes, and the engine halts.
+        fill = {"account_id": ACCOUNT, "client_order_id": "tw-sale", "fill_id": "0001f4e8.refused.01.01", "instrument_id": "SPY",
+                "side": "sell", "quantity": 50, "price": 312.5, "commission": 0, "filled_at": "2027-01-14T15:00:00Z"}
+        self.withheld(lambda: self.fresh_run(
+            lambda: commit(self.engine, "fill:refused", kind=FILL_TYPE, version=FILL_VERSION, payload=fill)),
+            "IBKR holds SPY 147", "give SPY 97")
+
+    def test_a_fresh_run_is_not_given_a_reading_that_misses_a_sale_the_stated_book_holds(self):
+        # The owner's approval states the book after the sale, 97 SPY, and
+        # IBKR still shows 147: no broker snapshot goes, so no sale is sized.
+        self.withheld(lambda: self.fresh_run(starting_book=({"SPY": 97}, 115625.0)), "IBKR holds SPY 147", "give SPY 97")
 
     # -- a book that first states cash (ADR 0019, "Explained means", condition 1) --
     def with_cash(self):
@@ -1114,7 +1146,10 @@ class PostCloseTests(unittest.TestCase):
                 record = self.episode()
                 self.assertEqual(record["reason"], "the reconciliation owed after the start or reconnect was cut off: "
                                                    "IBKR did not finish its " + named)
-                self.assertEqual((record["deliveries_waiting"], record["order_due"]), ([], ""))
+                self.assertEqual(record["deliveries_waiting"], [])
+                # An open-order list not completed counts as an order due (2026-12-14, clarification 1).
+                self.assertEqual(record["order_due"], "IBKR's open orders in the account read were not read"
+                                 if knob == "end_open_orders" else "")
         with mock.patch.object(loop.delivery, "waiting", return_value=["stream file synthetic"]):
             self.steps(loop, 2)
         self.assertEqual(self.episode()["deliveries_waiting"], ["stream file synthetic"])
@@ -1227,6 +1262,151 @@ class PostCloseTests(unittest.TestCase):
         cut.clear()
         self.steps(loop, 3)
         self.assertIsNone(self.episode())
+
+    # -- with an order due, three tries of the reconciliation owed, then a stop (ADR 0025, amended 2026-12-14,
+    # clarification 1) --
+    DUE = "an input awaits the engine's reply, which may release an order"
+
+    def cut_offs(self, loop, count, limit=20):
+        """Turns until the reconciliation owed has been cut off count more times; a stop raises through it."""
+        before = (self.episode() or {"attempts": 0})["attempts"]
+        for _ in range(limit):
+            self.steps(loop, 1)
+            if (self.episode() or {"attempts": 0})["attempts"] >= before + count:
+                return self.episode()
+        self.fail("setup: not cut off {} times in {} turns".format(count, limit))
+
+    def stopped_at_the_third(self, loop):
+        """The stop the next cut-off brings: its reason, with nothing sent and the episode ended."""
+        with self.assertRaises(ReconcileIncomplete) as caught, self.assertLogs("ibkr", "INFO") as logs:
+            self.steps(loop, 8)
+        self.assertEqual("\n".join(logs.output).count("attempt 3 of 3"), 1)
+        self.assertNotIn("attempt 2 of 3", "\n".join(logs.output), "setup: the first two were before")
+        self.assertIsNone(self.episode(), "a stop ends the episode; the exit pages")
+        self.assertEqual(len(self.sent(RECONCILIATION)), 1, "the reconciliation owed is never sent")
+        self.assertIn("tried 3 times in a row and the adapter stops for a person", str(caught.exception))
+        self.assertIn("the reconciliation owed after the start or reconnect was cut off: ", str(caught.exception))
+        return str(caught.exception)
+
+    def test_a_reconciliation_owed_cut_off_three_times_with_an_order_due_stops_for_a_person(self):
+        # The link is made again and matched in full between the tries: that is not the reading owed, so it does
+        # not start the count again.
+        loop, _ = self.owed_and_cut_off()
+        with mock.patch.object(loop, "_order_due", return_value=self.DUE):
+            first = self.cut_offs(loop, 1)
+            self.assertEqual((first["attempts"], first["order_due"]), (1, self.DUE))
+            self.assertEqual(self.cut_offs(loop, 1)["order_due"], self.DUE)
+            said = self.stopped_at_the_third(loop)
+        self.assertIn("IBKR did not finish its positions; an order is due ({})".format(self.DUE), said)
+
+    def test_an_open_order_list_cut_off_is_an_order_due_so_the_third_stops(self):
+        # Clarification 1: an open-order list not completed counts as an order due, though the list of the
+        # reconcile just before it was read in full and shows none.
+        loop, _ = self.owed_and_cut_off("end_open_orders")
+        self.assertIn("open orders", self.cut_offs(loop, 2)["order_due"])
+        self.assertIn("IBKR did not finish its open-orders", self.stopped_at_the_third(loop))
+
+    def test_a_link_that_goes_during_each_reading_owed_leaves_the_open_orders_unread_so_the_third_stops(self):
+        loop, cut = self.owed_and_cut_off()
+        cut.clear()
+        read = loop_module.read_account
+
+        def dropped(conn):
+            if loop._reconciliation_due and loop.ready():
+                self.fake.drop()
+            return read(conn)
+        with mock.patch.object(loop_module, "read_account", side_effect=dropped):
+            self.assertIn("open orders", self.cut_offs(loop, 2)["order_due"])
+            self.stopped_at_the_third(loop)
+
+    def test_with_no_order_due_no_number_of_cut_offs_stops_the_adapter(self):
+        loop, _ = self.owed_and_cut_off()
+        record = self.cut_offs(loop, 7)
+        self.assertEqual(record["order_due"], "")
+        self.assertFalse(self.pages_at_60_minutes())
+        self.wall = datetime.fromisoformat(record["started"]) + timedelta(minutes=60)
+        self.assertTrue(self.pages_at_60_minutes())
+
+    def test_a_finished_reconciliation_between_cut_offs_starts_the_three_tries_again(self):
+        loop, cut = self.owed_and_cut_off()
+        with mock.patch.object(loop, "_order_due", return_value=self.DUE), \
+                mock.patch.object(loop.delivery, "deliver"), mock.patch.object(loop, "_drain"):
+            self.cut_offs(loop, 2)
+            cut.clear()
+            self.steps(loop, 3)
+            self.assertFalse(loop._reconciliation_due, "setup: the reconciliation is finished")
+            cut.set()
+            self.fake.drop()
+            self.assertEqual(self.cut_offs(loop, 2)["attempts"], 2, "two more, and the adapter runs on")
+            self.stopped_at_the_third(loop)
+
+    def test_an_order_due_is_judged_afresh_at_every_cut_off(self):
+        # Clarification 2: judged afresh at every read. A cut-off with none due is not one of three in a row.
+        loop, _ = self.owed_and_cut_off()
+        with mock.patch.object(loop, "_order_due", return_value=self.DUE) as due:
+            self.cut_offs(loop, 2)
+            due.return_value = ""
+            self.assertEqual(self.cut_offs(loop, 1)["order_due"], "")
+            due.return_value = self.DUE
+            self.cut_offs(loop, 2)
+            self.stopped_at_the_third(loop)
+
+    def test_a_reading_owed_left_unread_and_two_cut_off_are_three_in_a_row(self):
+        # One reading, tried three times in a row: how each was left incomplete does not matter.
+        loop, cut = self.owed_and_cut_off()
+        cut.clear()
+        read = loop_module.read_account
+
+        def cash_unread(conn):
+            reading = read(conn)
+            return reading._replace(unread=reading.unread | {"total-cash"}) if loop._reconciliation_due else reading
+        with mock.patch.object(loop, "_order_due", return_value=self.DUE):
+            with mock.patch.object(loop_module, "read_account", side_effect=cash_unread):
+                for _ in range(8):
+                    if loop.ready() and loop._reconciliation_due:
+                        loop._send_reconciliation()
+                    if self.episode() is not None:
+                        break
+                    loop.conn.maintain()
+                    loop.conn.pump(0)
+                    if loop.conn.connected and loop.conn.needs_reconciliation:
+                        with mock.patch.object(loop_module, "read_account", side_effect=read):
+                            loop.reconcile()
+            self.assertIn("could not be read", self.episode()["reason"])
+            self.assertEqual(self.episode()["attempts"], 1)
+            cut.set()
+            self.cut_offs(loop, 1)
+            self.stopped_at_the_third(loop)
+
+    def test_the_nightly_restart_window_starts_the_three_tries_again(self):
+        # docs/manual/ibkr-adapter.md, "Nightly Gateway restart": the wait resets the read budgets.
+        loop, _ = self.owed_and_cut_off()
+        with mock.patch.object(loop, "_order_due", return_value=self.DUE):
+            self.cut_offs(loop, 2)
+            with mock.patch.object(loop.conn, "wait_for_nightly_restart", return_value=True):
+                loop._wait_for_nightly_reconcile(ReconcileIncomplete("synthetic"))
+            self.cut_offs(loop, 2)
+            self.stopped_at_the_third(loop)
+
+    def test_a_restart_starts_the_three_tries_again_and_keeps_the_episode(self):
+        loop, _ = self.owed_and_cut_off()
+        with mock.patch.object(loop, "_order_due", return_value=self.DUE):
+            before = self.cut_offs(loop, 2)
+        loop.close()
+        loop = self.loop()
+        self.cut_off_when_owed(loop)
+        with mock.patch.object(loop, "_order_due", return_value=self.DUE):
+            loop.start()
+            after = self.cut_offs(loop, 2)
+            self.assertEqual((after["started"], after["attempts"]), (before["started"], 4))
+            self.stopped_at_the_third(loop)
+
+    def test_incomplete_reconciles_before_a_good_one_are_not_counted_with_the_cut_offs_after_it(self):
+        loop, _ = self.owed_and_cut_off()
+        loop._incomplete_due_reads = 2  # two start-up reads left incomplete with an order due, then a good one
+        with mock.patch.object(loop, "_order_due", return_value=self.DUE):
+            self.cut_offs(loop, 2)
+            self.stopped_at_the_third(loop)
 
     def test_a_reconciliation_cut_off_during_an_after_close_episode_joins_it_and_its_finish_does_not_end_it(self):
         loop, cut = self.owed_and_cut_off()
@@ -1505,6 +1685,22 @@ class PostCloseTests(unittest.TestCase):
         for _ in range(40):
             loop.step()
         self.assert_stamped_at_read_time("open order", "perm:4242")
+
+    def test_a_row_naming_no_account_after_the_close_stops_the_adapter_and_delivers_nothing(self):
+        # Nobody can tell whose it is, so no reading can say no order or trade is this account's (ADR 0025 point 5).
+        working = (7, contract(), order(account=""), SimpleNamespace(status="Submitted"))
+        for kind, row in (("open_orders", working),
+                          ("executions", (contract(), execution(exec_id="x.01", account="")))):
+            with self.subTest(kind=kind):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                setattr(self.fake, kind, [row])
+                write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+                with self.assertRaises(AccountNotNamed):
+                    for _ in range(40):
+                        loop.step()
+                self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
 
     def test_an_execution_since_the_close_stamps_the_read_time(self):
         loop = self.loop()

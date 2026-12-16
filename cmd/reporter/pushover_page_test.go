@@ -171,6 +171,8 @@ func TestThePagesFullTextLineNamesOnlyWhereTheTextIs(t *testing.T) {
 	}{
 		{report.KindReconciliation, true},
 		{report.KindSaleByHand, true},
+		{"snapshot-unreadable", true},
+		{"close-reading-failed", true},
 		{report.KindUnitFailed, false},
 		{report.KindGatewayLoggedOut, false},
 		{report.KindStateAtStart, false},

@@ -4,9 +4,9 @@
 //	journal-query <report> [-account A] [-instrument I] [-from YYYY-MM-DD] [-to YYYY-MM-DD]
 //	              [-format text|csv|json] [-final-hash H] <journal>...
 //
-// Reports: orders, fills, refusals, totals, positions, reconcile. It is
-// composition only (AGENTS.md rule 7): it reads the named files, hands their
-// bytes to internal/journalquery and prints the table that comes back.
+// Reports: orders, fills, refusals, totals, positions, reconcile, operator.
+// It is composition only (AGENTS.md rule 7): it reads the named files, hands
+// their bytes to internal/journalquery and prints the table that comes back.
 package main
 
 import (

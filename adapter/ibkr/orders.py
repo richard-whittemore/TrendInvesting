@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from connection import LIST_ENDED, LIST_READING
+from masking import mask_accounts
 from spelling import engine_symbol
 from values import to_decimal
 
@@ -300,11 +301,50 @@ def execution_report(contract, execution, received_at=None):
         time=execution.time, occurred_at=occurred_at if received_at is None else max(occurred_at, received_at))
 
 
+class AccountNotNamed(ValueError):
+    """IBKR reports an open order or an execution that names no account, so nobody can tell whose it is.
+
+    Rule: ADR 0025 point 5 (orders and executions are matched in full before anything is sent) and AGENTS.md (fail
+    closed). A ValueError, as a row whose numbers cannot be read is: neither is caught, so either stops the adapter.
+    """
+
+
+def names_an_account(row_account):
+    """Whether IBKR names any account at all on a row: a string with a visible character.
+
+    The one test of "names no account", for open orders and executions (names_this_account) and for positions
+    (account._add_position). Rule: ADR 0025 point 5 and AGENTS.md (fail closed): callers must never skip a row that
+    names none as if it named another account.
+    """
+    return isinstance(row_account, str) and any(c.isprintable() and not c.isspace() for c in row_account)
+
+
+def names_this_account(account, row_account, order_id, row, exec_id=None):
+    """Whether IBKR names account on row (an Order or an Execution), or another of the login's accounts (ADR 0026
+    point 8); AccountNotNamed when it names none (names_an_account).
+
+    The one check of whose an order or execution is. Every path that records an open order or an execution, or lists
+    one in a read, must call it before the row's numbers are read: another account's that cannot be read must not stop
+    this account's adapter, and one naming no account must never be skipped, for it may be this account's own order,
+    which would then be placed a second time (ADR 0025 point 5; AGENTS.md: fail closed). The loop's clock cross-check
+    and execution count do neither: they only pass over a row that does not name this account, and the tracker's call
+    stops on an unnamed one. The message names no account number (ADR 0028).
+    """
+    if not names_an_account(row_account):
+        raise AccountNotNamed(mask_accounts(
+            "IBKR names no account on {}order {} of client {} (perm ID {}, order reference {!r}), so nobody can tell "
+            "whose it is; look for it in IBKR: every start stops here while IBKR lists it".format(
+                "an open order: " if exec_id is None else "execution {!r} of ".format(exec_id),
+                order_id, row.clientId, row.permId, row.orderRef), account))
+    return row_account == account
+
+
 class OrderTracker:
     """Turns one account's order callbacks into records passed to sink, in arrival order.
 
     Subscribe on_event to a Connection. Orders and executions of other
-    accounts under the same login are skipped. orderStatus carries no
+    accounts under the same login are skipped, and one naming no account
+    raises AccountNotNamed (names_this_account). orderStatus carries no
     account, so a status is held, unclassified, until the order's owner is
     known: an openOrder in this account (or IBKR's rejection, which reaches
     only the client that placed the order) releases it, an openOrder in
@@ -355,7 +395,7 @@ class OrderTracker:
             handler(*event.args)
 
     def _on_open_order(self, order_id, contract, order, order_state):
-        if order.account != self.account_id:
+        if not names_this_account(self.account_id, order.account, order_id, order):
             if order_id > 0 or order.permId:
                 key = order_key(order.clientId, order_id, order.permId)
                 self._foreign.add(key)
@@ -452,7 +492,10 @@ class OrderTracker:
         self._last[key] = report
 
     def _on_exec_details(self, req_id, contract, execution, received_at=None):
-        if execution.acctNumber != self.account_id or execution.execId in self._executions:
+        if not names_this_account(self.account_id, execution.acctNumber, execution.orderId, execution,
+                                  exec_id=execution.execId):
+            return
+        if execution.execId in self._executions:
             return
         unchecked = self._unverified_receipt()
         report = execution_report(contract, execution, (received_at or unchecked) if unchecked is not None else None)
@@ -472,13 +515,6 @@ class OrderTracker:
         self._commissions.add(report.execId)
 
 
-def _names_another_account(row_account, account):
-    """Whether IBKR names another of the login's accounts on a row, so its numbers are not this engine's to read
-    (ADR 0026 point 8). A row naming no account is not known to be another's, so its numbers are still checked
-    (AGENTS.md: fail closed)."""
-    return bool(row_account) and row_account != account
-
-
 def collect_broker_orders(conn):
     """Read every open order and this session's executions for the configured account.
 
@@ -495,9 +531,9 @@ def collect_broker_orders(conn):
     whole only once two reads agree.
 
     A row's account is checked before its numbers and times are read
-    (_names_another_account): one of another account's that cannot be read
-    must not stop this account's adapter, and one of this account's, or on a
-    row naming no account, raises ValueError.
+    (names_this_account): one of another account's that cannot be read must
+    not stop this account's adapter, one of this account's raises ValueError,
+    and a row naming no account raises AccountNotNamed whatever its numbers.
     """
     conn.require_connected()
     account = conn.config.account_id
@@ -512,16 +548,13 @@ def collect_broker_orders(conn):
             break
         name, args = event.name, event.args
         if name == "open_order" and conn.open_order_list(ticket) == LIST_READING:
-            if not _names_another_account(args[2].account, account):
+            if names_this_account(account, args[2].account, args[0], args[2]):
                 record = open_order_record(*args)
-                if record.account_id == account:
-                    key = order_key(record.client_id, record.broker_order_id, record.perm_id)
-                    open_orders[key] = record
+                open_orders[order_key(record.client_id, record.broker_order_id, record.perm_id)] = record
         elif name == "exec_details" and args[0] == exec_req:
-            if not _names_another_account(args[2].acctNumber, account):
+            if names_this_account(account, args[2].acctNumber, args[2].orderId, args[2], exec_id=args[2].execId):
                 report = execution_report(args[1], args[2], unverified_receipt(conn, event.received_at))
-                if report.account_id == account:
-                    executions[report.exec_id] = report
+                executions[report.exec_id] = report
         elif name == "exec_details_end" and args[0] == exec_req:
             execs_done = True
         orders_done = conn.open_order_list(ticket) == LIST_ENDED

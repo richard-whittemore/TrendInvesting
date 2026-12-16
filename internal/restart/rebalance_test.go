@@ -83,6 +83,20 @@ func (r *handlerRun) retire(o event.OrderReleasedPayload) {
 		Reason: event.OrderRetiredSessionOver, Detail: "the session was over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: afterMonth})
 }
 
+// refused is a fill at a schema version no build reads, which the run refuses.
+func (r *handlerRun) refused(payload any) {
+	r.refusedRecord(event.FillEventType, 99, payload)
+}
+
+// refusedRecord is a venue record the run must refuse.
+func (r *handlerRun) refusedRecord(typ string, version uint32, payload any) {
+	r.t.Helper()
+	r.apply("refused", typ, version, r.hash, afterMonth, payload)
+	if r.errs["refused"] == nil {
+		r.t.Fatal("setup: the venue record was read, want it refused")
+	}
+}
+
 func (r *handlerRun) clear(account, decision string, orders []string) {
 	r.apply("cleared:"+decision+":"+account, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, r.hash, afterMonth, event.RebalanceClearedPayload{
 		AccountID: account, AsOf: afterMonth, DecisionID: decision, ClientOrderIDs: orders, Operator: "owner", Detail: "cancelled at IBKR"})
@@ -146,6 +160,71 @@ func TestTheRebalanceInProgressIsReadFromTheLog(t *testing.T) {
 			orders := r.month()
 			r.clear(iraLogAccount, janDecision, ids(orders))
 			return nil
+		},
+		"a buy retired after a venue record the run refused named it": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			r.refused(map[string]any{"client_order_id": orders[0].ClientOrderID})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders[:1])
+		},
+		"a buy retired after a status report at an unknown version named it": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			r.refusedRecord(event.OrderLifecycleEventType, 99, map[string]any{"client_order_id": orders[0].ClientOrderID})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders[:1])
+		},
+		"a buy retired after a status report for another account named it": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			o := orders[0]
+			r.refusedRecord(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, event.LimitOrderLifecyclePayload{
+				AccountID: "DUOTHER", ClientOrderID: o.ClientOrderID, OrderID: "ib-" + o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+				Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: afterMonth})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders[:1])
+		},
+		"a buy retired after a fill past its shares": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			o := orders[0]
+			r.refusedRecord(event.FillEventType, event.FillTargetWeightVersion, event.TargetWeightFillPayload{
+				AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, FillID: "past", InstrumentID: o.InstrumentID, Side: o.Side,
+				Quantity: o.Quantity + 1, Price: o.LimitPrice, FilledAt: afterMonth})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders[:1])
+		},
+		"a buy retired after a status report for more shares than its release": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			o := orders[0]
+			r.refusedRecord(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, event.LimitOrderLifecyclePayload{
+				AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "ib-" + o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+				Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity + 1, LimitPrice: o.LimitPrice, OccurredAt: afterMonth})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders[:1])
+		},
+		"every buy retired after a venue record naming no order": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			r.refused(map[string]any{})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders)
+		},
+		"every buy retired after a venue record naming an order the run did not release": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			r.refused(map[string]any{"client_order_id": orders[0].ClientOrderID + " "})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders)
 		},
 		"a clearance short of an order": func(r *handlerRun) *event.RebalanceInProgress {
 			orders := r.month()

@@ -17,11 +17,13 @@ const (
 	StateHalted   = event.EngineStateHalted
 )
 
-// Order statuses: planned, then released or refused by the gate.
+// Order statuses: planned, then released or refused by the gate. A released
+// order the adapter never sent is then retired (execution.order.retired).
 const (
 	OrderPlanned  = "planned"
 	OrderReleased = "released"
 	OrderRefused  = "refused"
+	OrderRetired  = "retired"
 )
 
 // DecisionLine is the latest decision evidence for one account session
@@ -51,8 +53,12 @@ type OrderLine struct {
 // only "send requested": the log is written before the send, so a durable
 // release is possibly sent, never known to be (ADR 0027, section 4). A
 // dry-run releases orders with send false and never sends them (ADR 0026,
-// point 3).
+// point 3). A retired order reached no venue (ADR 0026, point 2, "Boost",
+// amended 2026-10-22).
 func (o OrderLine) StatusText() string {
+	if o.Status == OrderRetired {
+		return "retired without being sent"
+	}
 	if o.Status != OrderReleased {
 		return o.Status
 	}
@@ -221,8 +227,11 @@ type Summary struct {
 	// Costs is what the account has paid in commissions, fees and broker
 	// interest (Costs).
 	Costs Costs
-	// CashChecked is set when the latest broker snapshot is the IBKR
-	// adapter's reading as of a close (version 2): CashDrift is then the
+	// CashSession is the session the cash check below is of: Date, unless
+	// LatestCashCheck put the latest closed session's in its place.
+	CashSession string
+	// CashChecked is set when the reading after that session's close
+	// (readingOfSession) stands for that close: CashDrift is then the
 	// cash drift since the previous close it accepted, within its daily
 	// bound, and UnexplainedCash that drift added up since the cash was
 	// last explained: a reconciliation the engine explained, else the
@@ -230,12 +239,18 @@ type Summary struct {
 	// book carries no cash; a run whose chain holds neither (a dry run's
 	// first run, which has no approval) takes the daily basis, so the
 	// figure is the day's drift (ADR 0019, amended 2026-10-18).
-	// CashUnchecked is set instead when that snapshot is a version-2 reading
-	// stamped at its read time, which checked no drift.
-	CashChecked     bool
-	CashUnchecked   bool
-	CashDrift       float64
-	UnexplainedCash float64
+	// CashUnchecked is set instead when that reading could not stand for the
+	// close, so it checked no drift, and CashUncheckedReason is why, as the
+	// adapter recorded it. CashNotRead is set when the log holds no reading
+	// known to count for that session; CashUncheckedReason is then the reason
+	// of a failed reading that may be its own, when the log does not show
+	// whose it is. Another session's check is never shown in its place.
+	CashChecked         bool
+	CashUnchecked       bool
+	CashUncheckedReason string
+	CashNotRead         bool
+	CashDrift           float64
+	UnexplainedCash     float64
 	// RejectedInputs counts the inputs the summary would have read (bars,
 	// snapshots, the day's fills) that are at a schema version this build
 	// does not read or that fail validation. None of them moves a figure.
@@ -247,9 +262,15 @@ type Summary struct {
 // the end of that date; decisions, orders, fills and withheld sales back to
 // 98% (a lapse among them, which goes here rather than in an urgent alert:
 // ADR 0019, amendment of 2026-10-17, reading 1) and skipped trades (ADR 0026,
-// point 8) are those of the date.
+// point 8) are those of the date. A retirement of an order never sent is
+// the date's too: it marks the order's line retired, or adds that line when
+// the order was released on an earlier day (markRetired).
 // Events after the date are ignored, so a past day's summary does not change
-// when the journal grows.
+// when the journal grows, except the reading after the session's close: it
+// is the session's own whenever it was taken (readingOfSession), so the cash
+// check, holdings, cash and net liquidation shown are that reading's, at the
+// time it states. One that could not stand for the close is no account point
+// and no part of the costs' average, whenever it was read.
 //
 // A journal keeps the inputs the engine refused, so an input that does not
 // read or validate is skipped and counted in RejectedInputs: refusing the
@@ -329,6 +350,7 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	}
 	decisions := map[decisionSession]int{}
 	orders := map[string]int{}
+	retirements := map[string]bool{} // the day's, by input ID
 	closes := map[string]benchBar{}
 	var points []equityPoint
 	netBy := map[string]float64{}
@@ -336,13 +358,17 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	// at read time cannot value the session (ADR 0026 point 1; ADR 0019,
 	// amendment of 2026-10-18). Only a stale-account-snapshot decision
 	// disproves a standing close; a withheld rebalance keeps it (manual,
-	// "Reading the figures"). netBy remains the dated cost denominator.
+	// "Reading the figures"). netBy remains the dated cost denominator, which
+	// leaves out every failed reading (failedReadings).
 	closeNet := map[time.Time]float64{}
 	withheld := map[time.Time]bool{}
 	unknown := map[string]bool{}
 	pairEarlier(earlier, end, account, strategy, benchmark, netBy, closeNet, closes, withheld, unknown)
-	for _, e := range envelopes {
-		if !e.EventTime.Before(end) {
+	reading := s.cashCheckOf(envelopes, date)
+	failed := failedReadings(envelopes, account, strategy)
+	for i, e := range envelopes {
+		later := !e.EventTime.Before(end)
+		if later && (reading == nil || e.Type != event.AccountSnapshotEventType || e.ID != reading.accountSnapshot) {
 			continue
 		}
 		today := dateOf(e.EventTime) == date
@@ -362,17 +388,18 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			s.HaveSnapshot, s.HoldingsAsOf, s.NetLiquidation, s.Holdings = true, p.AsOf, p.NetLiquidation, p.Positions
 			s.QuantityScale = p.QuantityScale
 			s.HaveCash, s.SettledCash, s.TotalCash = cash, p.SettledCash, p.TotalCash
-			netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			if later {
+				continue // the session's own reading, shown at its time
+			}
+			if !failed[i] {
+				netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			}
 			closeNet[p.AsOf.UTC()] = p.NetLiquidation
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
 			if read(e, brokerSnapshotVersions, &p) != nil {
 				s.RejectedInputs++
-				continue
 			}
-			readAt := e.SchemaVersion == event.BrokerSnapshotReadAtVersion || e.SchemaVersion == event.BrokerSnapshotFractionalVersion
-			s.CashChecked, s.CashUnchecked = readAt && p.AsOfClose, readAt && !p.AsOfClose
-			s.CashDrift, s.UnexplainedCash = p.CashDrift, p.UnexplainedCash
 		case event.CompletedBarEventType:
 			p, bar, err := readBar(e)
 			if err != nil {
@@ -444,6 +471,16 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			line := s.order(orders, p.ClientOrderID, p.InstrumentID, p.Side, p.Quantity, p.QuantityScale, p.LimitPrice)
 			line.Status, line.Reason = OrderRefused, p.Reason
 			s.Refusals++
+		case event.OrderRetiredEventType:
+			if !today {
+				continue
+			}
+			var p event.OrderRetiredPayload
+			if read(e, retiredVersions, &p) != nil {
+				s.RejectedInputs++
+				continue
+			}
+			retirements[e.ID] = true
 		case event.FillEventType:
 			if !today {
 				continue
@@ -477,6 +514,7 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 				QuantityScale: p.QuantityScale, RequestedValue: p.RequestedValue, FractionalIncrement: p.FractionalIncrement})
 		}
 	}
+	s.markRetired(orders, retirements, envelopes, end)
 	for d, c := range closes {
 		if net, ok := closeNet[c.at.UTC()]; ok && !unknown[d] && !withheld[c.at.UTC()] && c.split > 0 && net > 0 {
 			points = append(points, equityPoint{date: d, net: net, benchmark: c.split})
@@ -509,7 +547,8 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 	var last time.Time
 	taken := false
 	runTaken, runCash := false, false
-	for _, e := range earlier {
+	failed := failedReadings(earlier, account, strategy)
+	for i, e := range earlier {
 		if !e.EventTime.Before(end) {
 			continue
 		}
@@ -528,7 +567,9 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 				continue
 			}
 			taken, last, runTaken, runCash = true, p.AsOf, true, cash
-			netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			if !failed[i] {
+				netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			}
 			closeNet[p.AsOf.UTC()] = p.NetLiquidation
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload
@@ -573,7 +614,9 @@ func accountPointDate(e event.Envelope) string {
 // reads: its header and final record hash, its first two records (its
 // configuration and approval, ADR 0027), every configuration and approval
 // input after them (FollowChain refuses a second approval), every account
-// snapshot and target decision (the standing-close rule needs both), of
+// snapshot and target decision (the standing-close rule needs both), every
+// broker snapshot that says why it could not stand for a close (the costs'
+// average leaves that reading out, failedReadings), of
 // every fill only its ID, commission, time and version, which
 // the costs block counts (earlierFillOf), and every bar of benchmark
 // (pairEarlier). A log holding nothing
@@ -591,6 +634,11 @@ func ForHistory(recovery journal.Recovery, benchmark string) journal.Recovery {
 		case e.Kind != journal.KindInput:
 		case env.Type == event.TargetWeightConfigurationEventType, env.Type == event.OperatorRunApprovedEventType, env.Type == event.AccountSnapshotEventType:
 			keep = true
+		case env.Type == event.BrokerSnapshotEventType:
+			var p event.BrokerSnapshotPayload
+			if read(env, brokerSnapshotVersions, &p) == nil && p.NotAsOfClose != "" {
+				keep = true
+			}
 		case env.Type == event.FillEventType:
 			e.Envelope, keep = earlierFillOf(env), true
 		case env.Type == event.CompletedBarEventType:
@@ -665,6 +713,57 @@ func (s *Summary) order(index map[string]int, id, instrument, side string, quant
 		s.Orders = append(s.Orders, OrderLine{ClientOrderID: id, InstrumentID: instrument, Side: side, Quantity: quantity, QuantityScale: scale, LimitPrice: limit})
 	}
 	return &s.Orders[i]
+}
+
+// markRetired marks each order that one of the day's retirements (by input
+// ID) retired, with its recorded reason. The log keeps a retirement the
+// engine refused, and such an order may be working at the venue, so only the
+// one the engine reads counts (OrderLifecycles): any other leaves the line as
+// it was, and so does a log OrderLifecycles refuses. A venue's report naming
+// a retired order, read or not, proves the retirement wrong, so that line
+// stays released and its reason says both. envelopes before end are read, so
+// a later event changes nothing.
+func (s *Summary) markRetired(index map[string]int, retirements map[string]bool, envelopes []event.Envelope, end time.Time) {
+	if len(retirements) == 0 {
+		return
+	}
+	var entries []journal.Entry
+	reported := map[string]bool{}
+	for _, e := range envelopes {
+		if !e.EventTime.Before(end) {
+			continue
+		}
+		// Of the types OrderLifecycles reads by kind, only a release is taken
+		// as a decision. A dry-run's synthetic report is taken as an input
+		// nothing reads: a dry-run order is never retired.
+		kind := journal.KindInput
+		switch e.Type {
+		case event.OrderReleasedEventType:
+			kind = journal.KindDecision
+		case event.OrderLifecycleEventType, event.FillEventType:
+			var named struct {
+				ClientOrderID string `json:"client_order_id"`
+			}
+			if json.Unmarshal(e.Payload, &named) == nil {
+				reported[named.ClientOrderID] = true
+			}
+		}
+		entries = append(entries, journal.Entry{Kind: kind, Envelope: e})
+	}
+	lifecycles, _, err := OrderLifecycles(entries, s.StrategyID)
+	if err != nil {
+		return
+	}
+	for _, o := range lifecycles {
+		if o.State != LifecycleRetired || !retirements[o.retiredIn] {
+			continue
+		}
+		line := s.order(index, o.ClientOrderID, o.InstrumentID, o.Side, o.Quantity, o.QuantityScale, o.LimitPrice)
+		line.Status, line.Reason, line.Send = OrderRetired, o.Retirement, o.Send
+		if reported[o.ClientOrderID] {
+			line.Status, line.Reason = OrderReleased, "retired as "+o.Retirement+", but IBKR reported on it: check IBKR"
+		}
+	}
 }
 
 type equityPoint struct {

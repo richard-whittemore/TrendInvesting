@@ -60,7 +60,7 @@ from account import SnapshotIncomplete, SnapshotInvalid, _add_position, _server_
 from account import end_account_values
 from connection import LIST_ENDED, LIST_READING, NotConnected
 from masking import mask_accounts
-from orders import FINISHED, UnrecognisedOrderReport, open_order_record, order_key, order_label
+from orders import FINISHED, UnrecognisedOrderReport, names_this_account, open_order_record, order_key, order_label
 from sender import CURRENCY, EXCHANGE, SEC_TYPE
 from spelling import ibkr_symbol
 from values import to_decimal
@@ -171,9 +171,13 @@ def read_account(conn):
     (account.AccountValues: subscribed, taken to its end, unsubscribed), so
     no read depends on IBKR honouring an earlier read's cancel.
 
-    Nothing that fails here raises: each component that did not arrive, came
-    in a form the engine cannot represent, or was lost with the link is
-    marked unread, so the record still states what could be read. A link
+    Nothing that fails to be read here raises: each component that did not
+    arrive, came in a form the engine cannot represent, or was lost with the
+    link is marked unread, so the record still states what could be read. An
+    open order naming no account does raise (orders.AccountNotNamed): it is
+    a stop for a person, not a list to read again (ADR 0025 point 5). A
+    position row naming no account leaves the positions unread, the summary
+    saying why (account._add_position; ADR 0025, amended 2026-12-14). A link
     that changed state at all during the read (Connection.link_changes:
     lost, even if Gateway restored it, or dropped) leaves every component
     unread: nothing read before an outage is combined with anything read
@@ -339,15 +343,16 @@ def _take(event, account, summary, positions, orders, unread, done, open_order_l
 
 
 def _take_position(positions, account, unread, row_account, contract, quantity, avg_cost, scale=0, reasons=None):
-    """One stock position under the configured D7 policy (ADR 0026), never rounded."""
-    if row_account != account:
-        return
+    """One stock position under the configured D7 policy (ADR 0026), never rounded. Another account's is skipped; one
+    naming no account leaves the positions unread (account._add_position; ADR 0019)."""
     rows = {}
     try:
         _add_position(rows, account, row_account, contract, quantity, avg_cost)
     except SnapshotInvalid as err:
         _quantity_refused(unread, POSITIONS, str(err), reasons)
         return
+    if not rows:
+        return  # another account's
     row = rows[contract.conId]
     try:
         count = units(row.quantity, scale, "position " + row.symbol)
@@ -363,8 +368,9 @@ def _take_position(positions, account, unread, row_account, contract, quantity, 
 
 
 def _take_order(orders, account, unread, order_id, contract, order, order_state, scale=0, reasons=None):
-    """One open order as the payload lists it, keyed by its identity across the login."""
-    if order.account != account:
+    """One open order as the payload lists it, keyed by its identity across the login; AccountNotNamed if IBKR names
+    no account on it (orders.names_this_account)."""
+    if not names_this_account(account, order.account, order_id, order):
         return
     status = getattr(order_state, "status", None)
     if status in FINISHED:

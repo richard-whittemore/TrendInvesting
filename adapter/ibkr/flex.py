@@ -1,9 +1,9 @@
-"""The Flex reader: IBKR's Cash Transactions, read once a day, each transfer into the instance's cash ledger and each
-commission, fee and broker interest posting into its costs ledger.
+"""The Flex reader: IBKR's Cash Transactions, read each weekday morning, each transfer into the instance's cash
+ledger and each commission, fee and broker interest posting into its costs ledger.
 
-`python3 -m adapter.ibkr flex ...` (cli.py), run by ti-flex@<instance>.timer
-after the close (docs/manual/reconciliation.md, "Deposits and withdrawals,
-read from IBKR"). One reading:
+`python3 -m adapter.ibkr flex ...` (cli.py), run by ti-flex@<instance>.timer in the morning, before the data job:
+three firings from 05:30 New York, an IRA's later by its stagger.conf drop-in (deploy/systemd/ti-flex@.timer;
+docs/manual/reconciliation.md, "Deposits and withdrawals, read from IBKR"). One reading:
 
 1. asks IBKR's Flex Web Service for the owner's saved Flex query
    (SendRequest, then GetStatement, version 3), the token and query ID read
@@ -182,9 +182,10 @@ line, beside its status file (STATUS_SUFFIX). The costs ledger follows the
 same conventions (one JSON record a line, a record's ID ID_PREFIX and the
 transaction ID, a restated posting recorded as its restatement, a torn or
 foreign line refusing it before anything is appended, the cash ledger's lock,
-and its own status and period files beside it saying how far it covers); the engine
-does not read it, and nothing it holds can place an order. It is the seen-IDs state: a
-record's ID is ID_PREFIX and IBKR's transaction ID, so a transfer already
+and its own status and period files beside it saying how far it covers). The
+engine reads it too and journals each cost as an input (ADR 0019, amended
+2026-12-04), and nothing it holds can place an order. The cash ledger is the
+seen-IDs state: a record's ID is ID_PREFIX and IBKR's transaction ID, so a transfer already
 in it is never written again, however often its statement is read, and one
 IBKR restates with another amount, date or currency refuses the reading
 rather than being written twice or silently changed. It is not the engine's
@@ -736,7 +737,7 @@ def _open_root(root):
 
 
 class _TokenLock:
-    """The one Flex token's turn across every account's reader (TOKEN_LOCK_WAIT, TOKEN_COOLDOWN).
+    """The server's one turn at IBKR's Flex service, across every account's reader (TOKEN_LOCK_WAIT, TOKEN_COOLDOWN).
 
     A reader that takes the token waits TOKEN_COOLDOWN on the steady clock before its first request, whatever the
     holder before it did: one killed straight after a request leaves no cooldown of its own, and no record or wall
@@ -782,8 +783,9 @@ class _TokenLock:
             self._fd = None
 
 
-TOKEN_BUSY = ("another Flex reader on this server held the Flex token for {} seconds (every account's reader "
-              "shares it, and IBKR limits a token to 1 request a second and 10 a minute), so this reading asked "
+TOKEN_BUSY = ("another Flex reader on this server held the Flex token for {} seconds (one reading runs at a "
+              "time on the server, whichever account's token it uses, and IBKR limits a token to 1 request a second "
+              "and 10 a minute), so this reading asked "
               "IBKR nothing; the next firing reads again (docs/manual/reconciliation.md)").format(TOKEN_LOCK_WAIT)
 
 
@@ -837,7 +839,9 @@ def fetch_statement(token, query_id, get=_get, sleep=time.sleep, period=None, mo
 
 
 def _stamp(moment):
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    utc = moment.astimezone(timezone.utc)
+    # Not %Y: Linux before Python 3.13 leaves off a year's leading zeros.
+    return f"{utc.year:04d}" + utc.strftime("-%m-%dT%H:%M:%SZ")
 
 
 def _parse_stamp(text):
@@ -845,6 +849,13 @@ def _parse_stamp(text):
         return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return None
+
+
+def _stamp_as_written(text):
+    """Whether text is a time exactly as _stamp writes it: strptime also takes one without its leading zeros, which
+    the engine refuses, as it does the first second of the year 1, Go's zero time (internal/event parseFlexStamp)."""
+    moment = _parse_stamp(text)
+    return moment is not None and moment != datetime.min.replace(tzinfo=timezone.utc) and _stamp(moment) == text
 
 
 def _strict_stamp(text):
@@ -1020,18 +1031,49 @@ def _record(posting, equity, currency, basis, note=None):
 
 
 def _payload_as_written(payload):
-    """Whether payload holds the fields _record writes, each of the type it writes: a transaction ID, an as-of
-    stamp, a finite non-zero amount, a finite positive equity before that the amount leaves positive, a three-letter
-    currency, and a named basis or none (internal/event CashMovementPayload.ValidateSchema at version 2)."""
+    """Whether payload holds the fields _record writes, each of the type it writes: a transaction ID
+    (_own_transaction_id), an as-of stamp, a finite non-zero amount, a finite positive equity before that the amount
+    leaves positive, a three-letter currency, and a named basis or none (internal/event DecodeFlexLedgerLine)."""
     fields = set(payload) - set(OPTIONAL_PAYLOAD_FIELDS)
     if fields != set(PAYLOAD_FIELDS):
         return False
     amount, equity = payload["amount"], payload["equity_before"]
-    return (isinstance(payload["transaction_id"], str) and bool(payload["transaction_id"])
-            and _parse_stamp(payload["as_of"]) is not None
+    return (_own_transaction_id(payload["transaction_id"])
+            and _stamp_as_written(payload["as_of"])
             and _number(amount) and amount != 0 and _number(equity) and equity > 0 and equity + amount > 0
             and isinstance(payload["currency"], str) and re.fullmatch(r"[A-Z]{3}", payload["currency"]) is not None
             and payload.get("equity_before_basis", BASES[0]) in BASES)
+
+
+def _stated_once(pairs):
+    """The object of pairs, its (name, value) fields; ValueError when one name is stated twice. json.loads alone
+    keeps the last of two, and the engine's decoders of the three ledgers refuse the line (internal/event
+    decodeFlexObject). A name in another case is another name here, refused by the caller's check of the fields."""
+    stated = dict(pairs)
+    if len(stated) != len(pairs):
+        raise ValueError("a field is stated twice")
+    return stated
+
+
+def _ledger_record(line):
+    """The JSON value on line, one line of the cash, costs or dividends ledger, or None when it is not JSON, an
+    object in it states a field twice (_stated_once), or a string in it holds half a surrogate pair alone: none is a
+    record as this reader writes it. The engine would read the half as U+FFFD, so an ID holding one would be another
+    ID there (internal/event flexTextAsWritten)."""
+    try:
+        record = json.loads(line, object_pairs_hook=_stated_once)
+        # Python keeps the half, which has no UTF-8 form: UnicodeEncodeError is a ValueError.
+        json.dumps(record, ensure_ascii=False).encode("utf-8")
+        return record
+    except ValueError:
+        return None
+
+
+def _is_kind(record, kind):
+    """Whether record is of kind, its (type, schema version), from SOURCE. The version must be an integer as written:
+    Python counts 1.0 and true equal to 1, and the engine refuses both."""
+    return type(record["schema_version"]) is int and (
+        record["type"], record["schema_version"], record["source"]) == kind + (SOURCE,)
 
 
 def read_ledger(path):
@@ -1044,18 +1086,18 @@ def read_ledger(path):
         return {}
     except OSError as err:
         raise StatementRefused("the ledger {} cannot be read: {}".format(path, err.strerror or err)) from None
+    except UnicodeDecodeError:
+        raise StatementRefused("the ledger {} is not UTF-8 text, so not as this reader writes it; it is never "
+                               "appended to until it is put back".format(path)) from None
     if lines[-1] != "":
         raise StatementRefused("the ledger {} does not end with a whole line".format(path))
     records = {}
     for n, line in enumerate(lines[:-1], 1):
-        try:
-            record = json.loads(line)
-        except ValueError:
-            record = None
+        record = _ledger_record(line)
         payload = record.get("payload") if isinstance(record, dict) else None
         if (not isinstance(record, dict) or set(record) - set(OPTIONAL_RECORD_FIELDS) != set(RECORD_FIELDS)
                 or record.get("note", NOTES[0]) not in NOTES
-                or (record["type"], record["schema_version"], record["source"]) != CASH_MOVEMENT + (SOURCE,)
+                or not _is_kind(record, CASH_MOVEMENT)
                 or not isinstance(payload, dict) or not _payload_as_written(payload)
                 or record["id"] != ID_PREFIX + payload["transaction_id"] or record["id"] in records
                 or record["event_time"] != payload["as_of"]):
@@ -1165,6 +1207,10 @@ def new_movements(statement, ledger, approved_at, snapshots, resolutions=None):
             continue
         if posting.amount == 0:
             raise StatementRefused("transfer {} is of nothing".format(posting.transaction_id))
+        if RESTATED in posting.transaction_id:
+            # A cost's restatement could have the same record ID, and the engine journals both ledgers by record ID.
+            raise StatementRefused("transfer {} has a transaction ID holding {!r}, which marks a restatement's record "
+                                   "(docs/manual/reconciliation.md)".format(posting.transaction_id, RESTATED))
         equity, currency, basis = _equity_before(snapshots, moved, posting)
         if currency != posting.currency:
             raise StatementRefused("transfer {} is in {}, but the account's net liquidation is in {}".format(
@@ -1184,15 +1230,22 @@ def costs_path(ledger_path):
     return os.path.join(os.path.dirname(ledger_path), COSTS_NAME)
 
 
+def _own_transaction_id(value):
+    """Whether value is a transaction ID a cash, costs or dividends record can state: text, not empty, and not
+    holding RESTATED, at which the engine splits a restatement's record ID (internal/event FlexCostID), so it
+    refuses a ledger holding one."""
+    return isinstance(value, str) and bool(value) and RESTATED not in value
+
+
 def _cost_as_written(payload, restatement=False):
     """Whether payload holds the fields _cost_record writes, each of the type it writes: a cost kind, a finite
     amount (non-zero unless it is a restatement, which reverses the earlier amount), a three-letter currency, an
-    as-of stamp and a transaction ID (internal/event CostPayload)."""
+    as-of stamp and a transaction ID (_own_transaction_id; internal/event CostPayload)."""
     return (set(payload) == set(COST_PAYLOAD_FIELDS) and payload["kind"] in COST_KINDS
             and _number(payload["amount"]) and (restatement or payload["amount"] != 0)
             and isinstance(payload["currency"], str) and re.fullmatch(r"[A-Z]{3}", payload["currency"]) is not None
-            and _parse_stamp(payload["as_of"]) is not None
-            and isinstance(payload["transaction_id"], str) and bool(payload["transaction_id"]))
+            and _stamp_as_written(payload["as_of"])
+            and _own_transaction_id(payload["transaction_id"]))
 
 
 def read_costs(path):
@@ -1212,13 +1265,10 @@ def read_costs(path):
         raise StatementRefused("the costs ledger {} does not end with a whole line".format(path))
     records, restated = {}, {}
     for n, line in enumerate(lines[:-1], 1):
-        try:
-            record = json.loads(line)
-        except ValueError:
-            record = None
+        record = _ledger_record(line)
         payload = record.get("payload") if isinstance(record, dict) else None
         if (not isinstance(record, dict) or set(record) - set(OPTIONAL_RECORD_FIELDS) != set(RECORD_FIELDS)
-                or (record["type"], record["schema_version"], record["source"]) != COST + (SOURCE,)
+                or not _is_kind(record, COST)
                 or not isinstance(payload, dict)
                 or not _cost_as_written(payload, ID_PREFIX + str(payload.get("transaction_id")) in records)
                 or record["event_time"] != payload["as_of"]
@@ -1291,9 +1341,10 @@ def _checked_cost(record, restatement=False):
     never appended as a line both readers then refuse."""
     if not _cost_as_written(record["payload"], restatement):
         raise StatementRefused("cost {} is stated as {} {}, which is not a cost this reader can write (a finite "
-                               "amount, non-zero unless a restatement); nothing is written for it".format(
+                               "amount, non-zero unless a restatement, and a transaction ID not holding {!r}); "
+                               "nothing is written for it".format(
                                    record["payload"]["transaction_id"], record["payload"]["amount"],
-                                   record["payload"]["currency"]))
+                                   record["payload"]["currency"], RESTATED))
     return record
 
 
@@ -1409,6 +1460,9 @@ def read_resolutions(path):
         return {}
     except OSError as err:
         raise StatementRefused("the resolutions file {} cannot be read: {}".format(path, err.strerror or err)) from None
+    except UnicodeDecodeError:
+        raise StatementRefused("the resolutions file {} is not UTF-8 text, so the owner's decisions on ambiguous "
+                               "transfers are not known; put it back from a backup".format(path)) from None
     try:
         resolutions = json.loads(text)
     except ValueError:
@@ -1632,7 +1686,8 @@ def _read_executions_once(status, trades_query_id, token, account_id, get, sleep
                                    "it must be a Trade Confirmation Flex query (docs/manual/reconciliation.md)")
         _check_requested_period(executions, asked)
     except (StatementRefused, FlexRejected, FlexUnavailable, OSError) as refused:
-        proof.update(_set_aside(refused, token, account_id, credentials), state=PROOF_SET_ASIDE)
+        proof.update(_set_aside(refused, token, account_id, credentials, "TI_IBKR_FLEX_TRADES_QUERY_ID"),
+                     state=PROOF_SET_ASIDE)
         say("flex: executions proof set aside: " + proof["reason"])
         return proof
     proof.update(state=PROOF_READ, query="trades", section=executions.section, from_date=executions.from_date,
@@ -1714,13 +1769,15 @@ def _covered_to(statement, coverage):
     return covered_to
 
 
-def _set_aside(refused, token, account_id, credentials="secrets file"):
+def _set_aside(refused, token, account_id, credentials="secrets file", query_setting="TI_IBKR_FLEX_QUERY_ID"):
     """The status fields of a reading set aside by refused: its state, its reason (masked) and IBKR's code.
-    credentials names the file the Flex values came from, the one to fix after a rejection."""
+    credentials names the file the Flex values came from, the one to fix after a rejection; query_setting names
+    the line of the query that was rejected (the cash query's by default, the trades query's for the executions
+    proof). Only setting names are printed, never a value."""
     reason = mask(str(refused), token, account_id)
     if isinstance(refused, FlexRejected):
         reason += "; check the token and query ID in the {} (TI_IBKR_FLEX_TOKEN, " \
-                  "TI_IBKR_FLEX_QUERY_ID) and the token's expiry in Client Portal".format(credentials)
+                  "{}) and the token's expiry in Client Portal".format(credentials, query_setting)
     state = ("coverage-gap" if isinstance(refused, CoverageGap)
              else "ambiguous-transfer" if isinstance(refused, AmbiguousTransfer) else "set-aside")
     return {"state": state, "reason": reason, "code": getattr(refused, "code", None)}
@@ -1778,16 +1835,16 @@ def dividends_path(ledger_path):
 def _dividend_as_written(payload, restatement=False):
     """Whether payload holds the fields _dividend_record writes, each of the type it writes: kind dividend, a
     posting of DIVIDEND_POSTINGS, a symbol, an as-of stamp, a finite amount (non-zero unless a restatement, which
-    reverses the earlier amount), a three-letter currency and a transaction ID (DIVIDEND_RECORD; ADR 0019,
-    amended 2026-12-12)."""
+    reverses the earlier amount), a three-letter currency and a transaction ID (_own_transaction_id;
+    DIVIDEND_RECORD; ADR 0019, amended 2026-12-12)."""
     return (set(payload) == set(DIVIDEND_PAYLOAD_FIELDS) and payload["kind"] == DIVIDEND
             and payload["posting"] in DIVIDEND_POSTINGS
             and isinstance(payload["symbol"], str) and bool(payload["symbol"])
             and payload["symbol"] == payload["symbol"].strip()
-            and _parse_stamp(payload["effective_at"]) is not None
+            and _stamp_as_written(payload["effective_at"])
             and _number(payload["cash_amount"]) and (restatement or payload["cash_amount"] != 0)
             and isinstance(payload["currency"], str) and re.fullmatch(r"[A-Z]{3}", payload["currency"]) is not None
-            and isinstance(payload["transaction_id"], str) and bool(payload["transaction_id"]))
+            and _own_transaction_id(payload["transaction_id"]))
 
 
 def read_dividends(path):
@@ -1807,13 +1864,10 @@ def read_dividends(path):
         raise StatementRefused("the dividends file {} does not end with a whole line".format(path))
     records, restated = {}, {}
     for n, line in enumerate(lines[:-1], 1):
-        try:
-            record = json.loads(line)
-        except ValueError:
-            record = None
+        record = _ledger_record(line)
         payload = record.get("payload") if isinstance(record, dict) else None
         if (not isinstance(record, dict) or set(record) - set(OPTIONAL_RECORD_FIELDS) != set(RECORD_FIELDS)
-                or (record["type"], record["schema_version"], record["source"]) != DIVIDEND_RECORD + (SOURCE,)
+                or not _is_kind(record, DIVIDEND_RECORD)
                 or not isinstance(payload, dict)
                 or not _dividend_as_written(payload, ID_PREFIX + str(payload.get("transaction_id")) in records)
                 or record["event_time"] != payload["effective_at"]
@@ -1846,9 +1900,10 @@ def _dividend_record(posting, restates=None):
             payload["currency"], payload["effective_at"])
     if not _dividend_as_written(payload, restates is not None):
         raise StatementRefused("{} {} is stated as {} {} on symbol {!r}, which is not a dividend this reader can "
-                               "write (a symbol, a finite amount, non-zero unless a restatement); nothing is "
-                               "written".format(posting.kind, posting.transaction_id, posting.amount,
-                                                posting.currency, posting.symbol))
+                               "write (a symbol, a finite amount, non-zero unless a restatement, and a transaction "
+                               "ID not holding {!r}); nothing is written".format(
+                                   posting.kind, posting.transaction_id, posting.amount, posting.currency,
+                                   posting.symbol, RESTATED))
     return record
 
 

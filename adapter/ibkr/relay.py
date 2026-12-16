@@ -161,6 +161,7 @@ from zoneinfo import ZoneInfo
 from masking import mask_account_numbers
 from sender import SessionOver, UnsendableOrder
 from quantities import INT64_MAX, shares, valid_scale
+import report_versions
 from wire import kinds, marketdata_module
 
 engine_log = marketdata_module("engine_log")
@@ -360,7 +361,7 @@ LATE_FILL_FIELDS = ("after", "at", "exec_id", "reason")
 # its engine refused.
 REFUSED_TYPE, REFUSED_VERSION = kinds.INPUT_REFUSED
 REFUSED_FIELDS = ("input_id", "input_type", "reason")
-REFUSALS_FROM_RULES = (1, 41, 0)
+REFUSALS_FROM_RULES = (1, 43, 0)
 
 # The strategies those engines run (internal/event, TargetWeightStrategyBoost and TargetWeightStrategyMomentum).
 REFUSALS_FROM_STRATEGIES = ("boost", "momentum")
@@ -990,11 +991,12 @@ class PendingInput:
                     or "set_aside" in entry and not (isinstance(entry["set_aside"], list) and entry["set_aside"]
                                                      and all(_is_entry_text(t) for t in entry["set_aside"]))
                     or not isinstance(entry["input"], dict) or not _is_text(entry["input"].get("id"))
-                    or entry["refused"] != RUN_ENDED
+                    or not isinstance(entry["input"].get("type", ""), str) or entry["refused"] != RUN_ENDED
                     or not all(_is_text(entry[k]) for k in ("at", "reason", "session_date"))
                     or not (entry["run"] is None or isinstance(entry["run"], str))
                     or not isinstance(entry["unsent"], list) or not all(_is_text(c) for c in entry["unsent"])
-                    or not isinstance(entry["outbox"], list) or not all(_is_outbox_entry(e) for e in entry["outbox"])):
+                    or not isinstance(entry["outbox"], list) or not all(_is_outbox_entry(e) for e in entry["outbox"])
+                    or not all(isinstance(e["event_type"], str) for e in entry["outbox"])):
                 raise HandoverRecordInvalid("{} line {} is not a settled input as resolve --run-ended writes "
                                             "one".format(self.run_ended_path, n))
             if not _is_text(entry["run"]):
@@ -1099,7 +1101,9 @@ class PendingInput:
         read strictly, as handovers and run_ended read theirs (fail closed,
         AGENTS.md): a decision line that is not as decisions reads one
         raises HandoverRecordInvalid, so a damaged later decision never
-        leaves an earlier one settling its order.
+        leaves an earlier one settling its order. So does a settled report
+        at a version the adapter never wrote (report_versions): what it says
+        ends no order and counts no share.
 
         An order the hand-over record marks AT_BROKER is never in ended,
         whatever any other record says: the mark is IBKR's word (the relay
@@ -1120,9 +1124,13 @@ class PendingInput:
         for entry in self.run_ended():
             ended.update(entry["unsent"])
             settled = entry["input"]
-            reports = [(settled.get("type"), settled.get("payload"))]
-            reports += [(struck["event_type"], struck["payload"]) for struck in entry["outbox"]]
-            for event_type, payload in reports:
+            reports = [(settled["id"], settled.get("type"), settled.get("schema_version"), settled.get("payload"))]
+            reports += [(struck["id"], struck["event_type"], struck["schema_version"], struck["payload"])
+                        for struck in entry["outbox"]]
+            for input_id, event_type, version, payload in reports:
+                unread = report_versions.problem(input_id, event_type, version, payload)
+                if unread:
+                    raise HandoverRecordInvalid("{} cannot be read: {}".format(self.run_ended_path, unread))
                 cid = payload.get("client_order_id") if isinstance(payload, dict) else None
                 if not _is_text(cid):
                     continue
@@ -1292,7 +1300,8 @@ class Relay:
     name only, leaves the check out; None or no value is a TypeError. Each relay takes its own exclusive lock on the pending file at
     construction and holds it until close (PendingInUse if another relay or
     resolve has it, in this process or another); once closed it raises
-    PendingInUse rather than edit the record or send. close_timeout (a finite
+    PendingInUse rather than connect to the engine, ask it, edit the record
+    or send (a sender's own HandoverUnconfirmed still reaches the caller). close_timeout (a finite
     number of seconds greater than zero and at most MAX_CLOSE_TIMEOUT (24
     hours); other values raise ValueError) bounds how long close waits for
     the step in flight; a close that times out raises
@@ -1360,9 +1369,7 @@ class Relay:
 
     def connect_engine(self):
         """Open the connection to the engine now, as the first exchange would; EngineUnavailable if none listens."""
-        self._require_held()
-        if self._engine is None:
-            self._engine = self._connect()
+        self._connected()
 
     def holds(self):
         """Whether this relay still holds the adapter's exclusive lock on the pending file (until close)."""
@@ -1526,8 +1533,12 @@ class Relay:
                 except HandoverUnconfirmed as err:
                     # The sender's own word that nothing reached the broker:
                     # recorded so the owner can settle the order truthfully on
-                    # a later day, when a resend is refused.
-                    if err.handed_over is False:
+                    # a later day, when a resend is refused. A send that
+                    # closed its own relay released the lock, so nothing is
+                    # recorded: the mark stays, and the sender's error, which
+                    # names the order to check, is what is raised either way
+                    # (docs/manual/redelivery.md).
+                    if err.handed_over is False and self.holds():
                         self._pending.record_not_handed_over(envelope.get("id"), cid, str(err))
                     raise
                 self._require_held()
@@ -1540,14 +1551,39 @@ class Relay:
             self._pending.clear()
         return reply
 
+    def _connected(self):
+        """The connection to the engine, opened if there is none; PendingInUse, with none left open, once closed.
+
+        Opened outside the step, so close never waits on the engine: one
+        opened while the relay was being closed is closed here, since close
+        could not see it and the engine takes one at a time (cmd/engine).
+        One caller at a time, as exchange has (the loop's one thread): only
+        close may run beside it. Two callers could each open a connection,
+        and the first kept would be dropped unclosed.
+        """
+        with self._step:
+            self._require_held()
+            if self._engine is not None:
+                return self._engine
+        engine = self._connect()
+        with self._step:
+            if self._held is None and hasattr(engine, "close"):
+                engine.close()
+            self._require_held()
+            self._engine = engine
+        return engine
+
     def _ask(self, envelope):
         for attempt in range(self._reconnects + 1):
-            if self._engine is None:
-                self._engine = self._connect()
+            # Outside the try: a closed relay's PendingInUse is no failure of
+            # the engine's, so it is never answered by a reconnect.
+            engine = self._connected()
             try:
-                return self._engine.decide(envelope)
+                return engine.decide(envelope)
             except EngineUnavailable:
                 self._engine = None
+                # Closed during the ask: its own refusal, the engine's failure kept as its context.
+                self._require_held()
                 if attempt == self._reconnects:
                     raise
         raise AssertionError("unreachable")
@@ -2418,6 +2454,14 @@ def resolve_run_ended(pending, input_id, reason, engine_log_path, today=None, se
                   and ((e["event_type"] in (LIFECYCLE_TYPE, FILL_TYPE)
                         and e["payload"].get("client_order_id") in earlier)
                        or (e["id"] in retiring and e["payload"]["client_order_id"] not in own))]
+        # A settlement is read at every later start (settled_orders), so a
+        # report this build cannot read is never written into one (fail
+        # closed, AGENTS.md).
+        for report in [(waiting["id"], waiting.get("type"), waiting.get("schema_version"), waiting.get("payload"))] + [
+                (e["id"], e["event_type"], e["schema_version"], e["payload"]) for e in behind]:
+            unread = report_versions.problem(*report)
+            if unread:
+                raise ResolveRefused("nothing is settled: {}".format(unread))
         # Set aside first, then recorded, then struck: a stop after any step
         # leaves each entry in the outbox or the set-aside file, never in
         # neither, and the rerun copies none twice (fail closed, AGENTS.md).
@@ -2787,8 +2831,9 @@ def journalled_reports(path):
     (cancelled or invalid) or a committed retirement input retired, refused
     or not. records_refusals is whether the log's rules version records
     refusals (docs/manual/engine.md, "A venue report the engine refuses");
-    where it is False nothing here says which fills the engine counted. A lifecycle input not as the IBKR adapter
-    journals one (version 2, a client order ID and a status) is refused
+    where it is False nothing here says which fills the engine counted. A
+    lifecycle input not as the IBKR adapter journals one (a version it has
+    written, a client order ID and a status) is refused
     like a fill. A dry-run engine's synthetic lifecycle report
     (_is_synthetic) is its own decision, never IBKR's, and is skipped; any
     other lifecycle report, and any fill, that is a decision is refused,
@@ -2801,7 +2846,7 @@ def journalled_reports(path):
     read strictly (fail closed, AGENTS.md): a log that cannot be opened, a
     header, record or commit not exactly as internal/journal writes it, a
     broken sequence or group, an envelope whose payload does not match its
-    hash, or a fill input that is not a whole execution.fill version 5
+    hash, or a fill input that is not whole, at a version the adapter has written,
     raises ResolveRefused naming the line. An unreadable log is never read
     as holding no fills. The record chain is the engine's own to verify
     (engine -resume, journal-query); this reads the shape and each payload.
@@ -3331,11 +3376,19 @@ def _quantity_schema(version, payload, legacy, fractional):
     return valid_scale(scale) and version == (fractional if scale else legacy)
 
 
+def _refuse_unlisted(path, n, kind, envelope):
+    """ResolveRefused, naming the way out, for a committed report of IBKR's at a version the adapter never wrote."""
+    unlisted = kind == LOG_INPUT and report_versions.unlisted(
+        envelope.get("id"), envelope.get("type"), envelope["schema_version"], envelope["payload"])
+    if unlisted:
+        raise ResolveRefused("the engine's durable log {} cannot be read at line {}: {}".format(path, n, unlisted))
+
+
 def _fill_id(path, n, kind, envelope):
     """The fill ID of a committed fill input exactly as the engine reads one, else ResolveRefused."""
     payload = envelope["payload"]
-    if (kind != LOG_INPUT or not _quantity_schema(envelope["schema_version"], payload, FILL_VERSION, FILL_FRACTIONAL_VERSION)
-            or not is_fill(payload)):
+    _refuse_unlisted(path, n, kind, envelope)
+    if kind != LOG_INPUT or not report_versions.reads(FILL_TYPE, envelope["schema_version"], payload) or not is_fill(payload):
         raise _unreadable(path, n, "it is a fill but not an input {} version {} (whole shares) or "
                                    "version {} (quantity_scale integer 10000) as the engine reads one".format(
             FILL_TYPE, FILL_VERSION, FILL_FRACTIONAL_VERSION))
@@ -3356,8 +3409,8 @@ def is_fill(payload):
 def _lifecycle(path, n, kind, envelope):
     """(client order ID, status) of a committed lifecycle input as the IBKR adapter journals one, else ResolveRefused."""
     payload = envelope["payload"]
-    if (kind != LOG_INPUT or not _quantity_schema(envelope["schema_version"], payload, LIFECYCLE_VERSION, LIFECYCLE_FRACTIONAL_VERSION)
-            or not isinstance(payload, dict)
+    _refuse_unlisted(path, n, kind, envelope)
+    if (kind != LOG_INPUT or not report_versions.reads(LIFECYCLE_TYPE, envelope["schema_version"], payload)
             or not _is_text(payload.get("client_order_id")) or not _is_text(payload.get("status"))):
         raise _unreadable(path, n, "it is a lifecycle report but not an input {} version {} (whole shares) or "
                                    "version {} (quantity_scale integer 10000) as the adapter journals one".format(
@@ -3577,7 +3630,7 @@ def _ends(envelope, client_order_id):
     if not isinstance(envelope, dict) or envelope.get("type") != LIFECYCLE_TYPE:
         return False
     payload = envelope.get("payload")
-    return (_quantity_schema(envelope.get("schema_version"), payload, LIFECYCLE_VERSION, LIFECYCLE_FRACTIONAL_VERSION) and isinstance(payload, dict)
+    return (report_versions.reads(LIFECYCLE_TYPE, envelope.get("schema_version"), payload)
             and payload.get("client_order_id") == client_order_id and payload.get("status") in LIFECYCLE_TERMINAL)
 
 

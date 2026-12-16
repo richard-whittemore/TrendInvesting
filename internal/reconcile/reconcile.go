@@ -536,6 +536,11 @@ type Outcome struct {
 	// account's cash, so the difference it leaves is named in the detail and
 	// is never pending a reading (ADR 0019, amended 2026-10-21).
 	Overdrawn bool
+	// Differences is the body of an unexplained result's detail, the detail
+	// without the lead-in that names its class; it is empty for any other
+	// class. A pending cash read states it under its own class (ADR 0019,
+	// amended 2026-10-21). It is not journalled.
+	Differences string
 }
 
 // Reconcile is Classify, with the outcome's facts beside the result.
@@ -550,14 +555,13 @@ type Outcome struct {
 //     is the fill's, never applied again (fillCommissions; ADR 0019,
 //     amended 2026-12-04).
 func Reconcile(book *Book, changes []Change, inputID string, obs event.ReconciliationPayload) Outcome {
-	r, overdrawn := classify(book, changes, inputID, obs, "unexplained: ", "; the book states no cash, so cash is not compared")
-	return Outcome{Result: r, Overdrawn: overdrawn}
+	return classify(book, changes, inputID, obs, "unexplained: ", "; the book states no cash, so cash is not compared")
 }
 
 // classify is Reconcile, with leadIn opening the detail of an unexplained
 // result and uncompared stating why cash is not compared when the book states
 // none.
-func classify(book *Book, changes []Change, inputID string, obs event.ReconciliationPayload, leadIn, uncompared string) (event.ReconciliationResultPayload, bool) {
+func classify(book *Book, changes []Change, inputID string, obs event.ReconciliationPayload, leadIn, uncompared string) Outcome {
 	r := event.ReconciliationResultPayload{
 		QuantityScale: obs.QuantityScale,
 		AccountID:     obs.AccountID, ReconciliationID: obs.ReconciliationID, InputID: inputID, Components: []event.ReconciliationComponent{},
@@ -569,12 +573,12 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 	}
 	if book == nil {
 		reasons = append(reasons, "no account snapshot has been recorded, so the journal has no book to compare")
-		return finish(r, reasons, "", nil, leadIn, uncompared), false
+		return finish(r, reasons, "", nil, leadIn, uncompared)
 	}
 	r.AnchorID = book.AnchorID
 	if book.QuantityScale != obs.QuantityScale {
 		reasons = append(reasons, "observation and book have different quantity scales")
-		return finish(r, reasons, "", nil, leadIn, uncompared), false
+		return finish(r, reasons, "", nil, leadIn, uncompared)
 	}
 	if obs.AsOf.Before(book.AsOf) {
 		reasons = append(reasons, fmt.Sprintf("the observation as of %s precedes the book as of %s", stamp(obs.AsOf), stamp(book.AsOf)))
@@ -711,8 +715,7 @@ func classify(book *Book, changes []Change, inputID string, obs event.Reconcilia
 			})
 		}
 	}
-	r = finish(r, reasons, parts.String(book.Cash), overdrawn, leadIn, uncompared)
-	return r, len(overdrawn) > 0 && r.Classification == event.ReconciliationUnexplained
+	return finish(r, reasons, parts.String(book.Cash), overdrawn, leadIn, uncompared)
 }
 
 // overdrawnIn names each journalled withdrawal among applied, the changes
@@ -748,7 +751,7 @@ func overdrawnIn(book int64, applied []Change) []string {
 			return overdrawn
 		}
 		if c.Kind == ChangeCashMovement && c.Cash < 0 && next < 0 {
-			overdrawn = append(overdrawn, fmt.Sprintf("withdrawal %s of %s is more than the cash on hand before it, %s, which IBKR refuses", c.ID, dollars(-c.Cash), dollars(cash)))
+			overdrawn = append(overdrawn, fmt.Sprintf("withdrawal %s of %s is more than the cash on hand before it, %s, which IBKR refuses", c.ID, event.FormatCents(-c.Cash), event.FormatCents(cash)))
 		}
 		cash = next
 	}
@@ -825,12 +828,12 @@ func (p *cashParts) add(c Change) error {
 // sums.
 func (p cashParts) String(book int64) string {
 	s := fmt.Sprintf("book %s, fills %s, commissions %s, dividends %s, cash in lieu %s",
-		dollars(book), dollars(p.fills), dollars(p.commissions), dollars(p.dividends), dollars(p.inLieu))
+		event.FormatCents(book), event.FormatCents(p.fills), event.FormatCents(p.commissions), event.FormatCents(p.dividends), event.FormatCents(p.inLieu))
 	if p.transferred {
-		s += ", deposits and withdrawals " + dollars(p.transfers)
+		s += ", deposits and withdrawals " + event.FormatCents(p.transfers)
 	}
 	if p.costed {
-		s += ", broker interest, fees and commission adjustments " + dollars(p.costs)
+		s += ", broker interest, fees and commission adjustments " + event.FormatCents(p.costs)
 	}
 	return s
 }
@@ -842,8 +845,9 @@ const netCashLimit = "; cash is compared as one net total, IBKR's TotalCashValue
 // states its detail; parts states the expected cash's journalled parts,
 // overdrawn each withdrawal larger than the cash before it, leadIn the opening
 // of an unexplained detail, and uncompared why cash is not compared when it is
-// not.
-func finish(r event.ReconciliationResultPayload, reasons []string, parts string, overdrawn []string, leadIn, uncompared string) event.ReconciliationResultPayload {
+// not. An unexplained outcome carries the detail's body apart from leadIn
+// (Outcome.Differences).
+func finish(r event.ReconciliationResultPayload, reasons []string, parts string, overdrawn []string, leadIn, uncompared string) Outcome {
 	var differences []string
 	events := map[string]bool{}
 	for _, c := range r.Components {
@@ -854,7 +858,7 @@ func finish(r event.ReconciliationResultPayload, reasons []string, parts string,
 		case c.Explained:
 		case c.Component == event.ReconciliationComponentCash:
 			r.ScopeCashComponents = append(r.ScopeCashComponents, c.Component)
-			difference := fmt.Sprintf("total cash: %s, expected %s %s, broker %s (residual %s)", parts, dollars(c.Expected), r.Currency, dollars(c.Observed), dollars(c.Residual))
+			difference := fmt.Sprintf("total cash: %s, expected %s %s, broker %s (residual %s)", parts, event.FormatCents(c.Expected), r.Currency, event.FormatCents(c.Observed), event.FormatCents(c.Residual))
 			for _, o := range overdrawn {
 				difference += "; " + o
 			}
@@ -875,7 +879,9 @@ func finish(r event.ReconciliationResultPayload, reasons []string, parts string,
 		r.Detail = "unverifiable: " + strings.Join(reasons, "; ")
 	case len(differences) > 0:
 		r.Classification, r.Action = event.ReconciliationUnexplained, event.ReconciliationActionDegrade
-		r.Detail = leadIn + strings.Join(differences, "; ") + cash
+		body := strings.Join(differences, "; ") + cash
+		r.Detail = leadIn + body
+		return Outcome{Result: r, Overdrawn: len(overdrawn) > 0, Differences: body}
 	case len(events) > 0:
 		r.Classification, r.Action = event.ReconciliationExplained, event.ReconciliationActionContinue
 		r.Detail = fmt.Sprintf("explained by %d journalled event(s) since the book %s%s", len(events), r.AnchorID, cash)
@@ -883,15 +889,7 @@ func finish(r event.ReconciliationResultPayload, reasons []string, parts string,
 		r.Classification, r.Action = event.ReconciliationMatched, event.ReconciliationActionContinue
 		r.Detail = "matched the book " + r.AnchorID + cash
 	}
-	return r
-}
-
-func dollars(cents int64) string {
-	sign := ""
-	if cents < 0 {
-		sign, cents = "-", -cents
-	}
-	return fmt.Sprintf("%s%d.%02d", sign, cents/100, cents%100)
+	return Outcome{Result: r}
 }
 
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }

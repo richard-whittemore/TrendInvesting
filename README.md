@@ -11,7 +11,7 @@ Traditional IRA. It is not a claim that any strategy will be profitable.
 
 | Account | Rule | Where it stands |
 | --- | --- | --- |
-| Joint taxable account, on margin | **Boost**: SPY held at 98%, raised to 147% after a sharp drop in an uptrend, and held there until SPY closes back above its 5-day average | On IBKR paper trading since 2026-11-20, after a dry run on the server from late October. Its first paper order filled at the open on 2026-11-30. No live order goes out before the limited-live gate |
+| Joint taxable account, on margin | **Boost**: SPY held at 98%, raised to 147% after a sharp drop in an uptrend, and held there until SPY closes back above its 5-day average | On IBKR paper trading since 2026-11-20, after a dry run on the server from late October. Its first paper order filled at the open on 2026-11-24. No live order goes out before the limited-live gate |
 | Traditional IRA | **Momentum**: each month, 25 large US stocks that rose most over the past year, with a bond sleeve that grows with the owner's age; buys spend the month's sale proceeds at once, settled or not (plan decision D5), and keep 1% of the account in cash so No Borrow Margin is never crossed. The owner chose fractional shares (plan decision D7-F), but IBKR refuses fractional orders sent through its API, so for now every order is in whole shares (ADR 0026) | On IBKR paper trading since 2026-11-30, after a dry run and the IRA's own paper gate, under its own Gateway (`ti-gateway@trad-ira`) and its own adapter (`ti-adapter@trad-ira`). Its first month-end rebalance was sent and filled on 2026-12-01. The real IRA is a cash account, so before it goes live the owner must settle whether its buys may spend unsettled sale proceeds there. The Roth IRA is on hold (owner decision of 2026-11-03): its configuration is kept, and nothing runs for it |
 
 The research that found them is kept. The edge search that produced Boost
@@ -22,8 +22,12 @@ in `research/history` (its README gives each one's result). Turtle and the
 LEAN backtest path built for it are retired (ADR 0029): the git tag
 `turtle-final` keeps all of it; `docs/running-a-backtest.md` says what the
 tag lacks. The LEAN adapter, the backtest command, its run registry, its
-fill simulator and the Turtle reducer have left the live tree. Turtle's
-sizing arithmetic, its event payloads and its recorded rules versions are
+fill simulator and the Turtle reducer have left the live tree. So have its
+Notional Account, campaign dividend, watchlist, exit order, order proposal,
+Campaign progress (opened, Unit added, Units stopped, evaluated), Protective
+Stop, instrument classification, universe eligibility, Setup and Signal event
+payloads, which nothing live read. The rest of Turtle's event payloads, the
+sizing arithmetic they are checked with and its recorded rules versions are
 still here (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
@@ -70,10 +74,15 @@ each piece does, which decision backs it, and what can go wrong. Its table
 - The joint account's **margin alarm** watches IBKR's Excess Liquidity. The
   adapter reads it every 5 minutes while the market is open and sends a small
   margin reading, which moves that alarm and nothing else (ADR 0026, note of
-  2026-12-15). It starts on the server once an engine on rules 1.36.0 or
-  later and then this adapter are installed there; until then the alarm sees
-  only the full account reading, normally after the close
-  (`docs/manual/states-and-kill-switch.md`).
+  2026-12-15). This adapter is on the server since 2026-12-16, but it sends
+  no reading until an engine on rules 1.36.0 or later is installed there;
+  until then the alarm sees only the full account reading, normally after the close
+  (`docs/manual/states-and-kill-switch.md`). When such a reading turns the
+  alarm urgent and the last full snapshot is too old to size the sale back to
+  98%, the adapter takes **one extra full snapshot at once**, so the sale can go
+  during the session (`docs/manual/ibkr-adapter.md`, "The extra full snapshot
+  for an urgent sale"; its adapter part is on the server, and it waits for
+  the next engine, on rules 1.40.0 or later).
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,
@@ -186,7 +195,7 @@ run; the empty folder is kept, so a later run keeps `go test`'s cached
 results. A second `make check` in the same worktree while one is live is
 refused (`docs/development.md`, "Local checks").
 `CONTRIBUTING.md` covers the toolchain. CI runs all of `make check` on
-every pull request, split over two jobs, and `make mutation` once a week
+every pull request, split over three jobs, and `make mutation` once a week
 ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety

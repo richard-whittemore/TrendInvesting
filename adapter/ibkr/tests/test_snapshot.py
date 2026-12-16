@@ -21,6 +21,7 @@ from test_account import connected, full_summary
 from account import Money
 from datetime import datetime, timezone
 
+from orders import AccountNotNamed
 from snapshot import (ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION, BROKER_SNAPSHOT_TYPE, BROKER_SNAPSHOT_VERSION,
                       LAST_PRICE_TICK, MARK_TYPE, MARK_VERSION, RECONCILIATION_TYPE, RECONCILIATION_VERSION,
                       account_snapshot_record, broker_snapshot_record, close_valuation, mark_record, read_account,
@@ -141,6 +142,31 @@ class BrokerSnapshotTests(unittest.TestCase):
                 self.assertIn("positions", payload["unreadable"])
                 self.assertEqual(payload["positions"], [])
 
+    def test_a_position_row_naming_no_account_leaves_the_positions_unread_whatever_its_numbers(self):
+        # ADR 0019 and ADR 0025, amended 2026-12-14: nobody can tell whose the holding is, so the positions are a
+        # component IBKR did not give, beside this account's own rows or alone, and the reading says why.
+        for account in ("", None, " ", 7):
+            for quantity in (Decimal("9"), Decimal("0"), None):
+                for held in ([], [(ACCOUNT, contract(con_id=8314, symbol="IEF"), Decimal("2"), 1.0)]):
+                    with self.subTest(account=account, quantity=quantity, held=len(held)):
+                        h = connected()
+                        h.fake.summary = full_summary()
+                        h.fake.positions = held + [(account, contract(symbol=ACCOUNT), quantity, 1.0)]
+                        with self.assertLogs("ibkr", "WARNING") as logs:
+                            reading = read_account(h.conn)
+                            self.assertEqual((reading.unread, reading.positions), (frozenset({"positions"}), {}))
+                        self.assertEqual(reading.unended, frozenset(), "IBKR ended its list: the link is kept")
+                        self.assertIn("names no account", reading.summary)
+                        self.assertNotIn(ACCOUNT, reading.summary + "".join(logs.output))
+
+    def test_a_position_row_of_another_account_is_skipped_bad_numbers_included(self):
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.positions = [(OTHER_ACCOUNT, contract(), None, None),
+                            (ACCOUNT, contract(), Decimal("2"), 1.0)]
+        reading = read_account(h.conn)
+        self.assertEqual((reading.positions, reading.unread), ({"SPY": 2}, frozenset()))
+
     def test_an_open_order_the_engine_cannot_read_makes_open_orders_unreadable(self):
         for name, row in {
             "an unknown status": (7, contract(), order(action="SELL"), state("Mystery")),
@@ -156,6 +182,27 @@ class BrokerSnapshotTests(unittest.TestCase):
                 payload = broker_snapshot_record(read_account(h.conn), market_open=True, why=WHY).payload
                 self.assertIn("open-orders", payload["unreadable"])
                 self.assertEqual(payload["open_orders"], [])
+
+    def test_an_open_order_naming_no_account_stops_the_read_whatever_its_numbers_or_status(self):
+        # ADR 0025 point 5: nobody can tell whose it is, so the list is never taken as read in full.
+        for account in ("", None, " ", 7):
+            for quantity, status in (("10", "Submitted"), (None, "Submitted"), ("10", "Filled")):
+                with self.subTest(account=account, quantity=quantity, status=status):
+                    h = connected()
+                    h.fake.summary = full_summary()
+                    h.fake.open_orders = [(7, contract(), order(account=account, total_quantity=quantity),
+                                           state(status))]
+                    with self.assertRaises(AccountNotNamed) as caught:
+                        read_account(h.conn)
+                    self.assertIn("order 7 of client 11", str(caught.exception))
+                    self.assertNotIn(ACCOUNT, str(caught.exception))
+
+    def test_an_open_order_of_another_account_is_skipped_bad_numbers_included(self):
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.open_orders = [(7, contract(), order(account=OTHER_ACCOUNT, total_quantity=None), state("Mystery"))]
+        reading = read_account(h.conn)
+        self.assertEqual((reading.open_orders, reading.unread), ([], frozenset()))
 
     def test_held_and_cancel_pending_orders_count_as_able_to_execute(self):
         h = connected()

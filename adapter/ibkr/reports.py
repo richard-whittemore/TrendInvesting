@@ -99,6 +99,7 @@ from decimal import Decimal
 from orders import CommissionReport, ExecutionReport, OpenOrderRecord, OrderStatusReport
 from snapshot import Record
 from quantities import INT64_MAX, shares, units, valid_scale
+import report_versions
 from wire import kinds
 
 LIFECYCLE_TYPE, LIFECYCLE_VERSION = kinds.ORDER_LIFECYCLE_LIMIT
@@ -300,7 +301,8 @@ class OrderReportJournal:
     def _record(self, event_type, legacy_version, payload):
         if self.quantity_scale:
             payload["quantity_scale"] = self.quantity_scale
-            return Record(event_type, 6 if event_type == FILL_TYPE else 4, payload)
+            return Record(event_type, FILL_FRACTIONAL_VERSION if event_type == FILL_TYPE
+                          else LIFECYCLE_FRACTIONAL_VERSION, payload)
         return Record(event_type, legacy_version, payload)
 
     def _require_lock(self):
@@ -315,11 +317,10 @@ class OrderReportJournal:
         if payload.get("account_id") != self.account_id:
             return
         if record.event_type in (LIFECYCLE_TYPE, FILL_TYPE):
-            scale = payload.get("quantity_scale", 0)
-            expected = (LIFECYCLE_FRACTIONAL_VERSION if scale else LIFECYCLE_VERSION) if record.event_type == LIFECYCLE_TYPE else (
-                FILL_FRACTIONAL_VERSION if scale else FILL_VERSION)
-            if not valid_scale(scale) or type(record.schema_version) is not int or record.schema_version != expected:
-                raise UnreportableOrder("journalled {} schema and quantity scale disagree".format(record.event_type))
+            if not report_versions.reads(record.event_type, record.schema_version, payload):
+                raise UnreportableOrder(
+                    "a journalled {} at version {!r} and quantity_scale {!r} is not at a version this build reads for "
+                    "that scale".format(record.event_type, record.schema_version, payload.get("quantity_scale", 0)))
         if record.event_type == LIFECYCLE_TYPE:
             key = _order_key(payload.get("order_id"))
             if key is not None:
@@ -384,10 +385,8 @@ class OrderReportJournal:
                 or not isinstance(awaits, list) or not awaits
                 or not all(isinstance(a, str) and a for a in awaits)
                 or not isinstance(record, dict) or tuple(sorted(record)) != RECORD_FIELDS
-                or record["event_type"] != LIFECYCLE_TYPE or type(record["schema_version"]) is not int
-                or record["schema_version"] != (
-                    LIFECYCLE_FRACTIONAL_VERSION if self.quantity_scale else LIFECYCLE_VERSION)
-                or not isinstance(record["payload"], dict)):
+                or record["event_type"] != LIFECYCLE_TYPE
+                or not report_versions.reads(LIFECYCLE_TYPE, record["schema_version"], record["payload"])):
             return None
         key = (entry["client_id"], entry["order_id"])
         payload = record["payload"]

@@ -172,13 +172,13 @@ func TestAFillAcknowledgesAnOrder(t *testing.T) {
 }
 
 // TestOnlyAReportTheEngineReadsAcknowledgesAnOrder: the log holds an input
-// the engine refused as well as one it read, and carries no mark of which,
-// so the reporter reads a venue's report as the engine does. A lifecycle
+// the engine refused as well as one it read, and the reporter does not read
+// the engine's mark of which, so it reads a venue's report as the engine does. A lifecycle
 // report acknowledges an order only when it describes the order as
 // released, its limit within half a cent (event.LimitOrderLifecyclePayload's
 // Describes); one that does not is unread. A Boost run reads a fill by the
 // risk gate's check, so a fill the gate refuses acknowledges nothing there
-// (ADR 0022; ADR 0019, "Alerting").
+// and is unread too (ADR 0022; ADR 0019, "Alerting").
 func TestOnlyAReportTheEngineReadsAcknowledgesAnOrder(t *testing.T) {
 	order := releasedOrder("tw-1", event.TradingModePaper)
 	at := day(0).Add(time.Minute)
@@ -232,8 +232,8 @@ func TestOnlyAReportTheEngineReadsAcknowledgesAnOrder(t *testing.T) {
 		r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "fill:big", at,
 			event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "tw-1", FillID: "f1", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 10, Price: 100, FilledAt: at})
 	})
-	if got.State == report.LifecycleAcknowledged || len(unread) != 0 {
-		t.Errorf("a fill larger than the order in a Boost run, which the gate refuses: %+v, unread %+v; want nothing acknowledged", got, unread)
+	if got.State == report.LifecycleAcknowledged || len(unread) != 1 || unread[0].InputID != "fill:big" || unread[0].ClientOrderID != "tw-1" || !strings.Contains(unread[0].Reason, "past its 9 shares") {
+		t.Errorf("a fill larger than the order in a Boost run, which the gate refuses: %+v, unread %+v; want nothing acknowledged and the fill unread, with its order and the reason", got, unread)
 	}
 
 	got, _ = stateAfter(event.TargetWeightStrategyMomentum, func(r *logRun) {

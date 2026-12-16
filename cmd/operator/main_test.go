@@ -455,7 +455,7 @@ func TestTheApprovalStatesWhatThePreviousLogEndsIn(t *testing.T) {
 	halted := event.Envelope{ID: "engine-state:joint:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
 		Payload: encoded(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})}
 	decided := event.Envelope{ID: "targets-decided:joint:1", Type: event.TargetsDecidedEventType, SchemaVersion: event.TargetsDecidedSchemaVersion,
-		Payload: encoded(t, event.TargetsDecidedPayload{Boost: event.BoostFigures{LatchedAfter: true}})}
+		Payload: encoded(t, boostDecision(true))}
 	logPath := filepath.Join(dir, "run-1.log")
 	recovery := previousLog(t, logPath, decided, halted)
 
@@ -816,7 +816,7 @@ func TestTheFirstRunsApprovalStatesTheStartingBook(t *testing.T) {
 
 	logPath := filepath.Join(dir, "run-1.log")
 	previousLog(t, logPath, event.Envelope{ID: "targets-decided:joint:1", Type: event.TargetsDecidedEventType, SchemaVersion: event.TargetsDecidedSchemaVersion,
-		Payload: encoded(t, event.TargetsDecidedPayload{Boost: event.BoostFigures{LatchedAfter: false}})})
+		Payload: encoded(t, boostDecision(false))})
 	stated := filepath.Join(dir, "stated.json")
 	out, err = invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-positions", "SPY=100", "-cash", "250.5", "-currency", "USD", "-out", stated, "-at", at)
 	if err != nil {
@@ -1091,6 +1091,34 @@ func TestTheAdaptersSettlementLineIsOneTheApprovalReads(t *testing.T) {
 	}
 }
 
+// TestASettledSaleTheLogKeepsAttemptedIsNotCalledStatedByTheFlag: when the
+// log itself keeps the incident's attempt spent, by an earlier sale that may
+// have reached IBKR (restart.ReadEndState), the text beside a later sale's
+// settlement says so, and never that the owner stated it with
+// -sale-attempted.
+func TestASettledSaleTheLogKeepsAttemptedIsNotCalledStatedByTheFlag(t *testing.T) {
+	const incident = "engine-state:joint:1"
+	settled := []event.NeverSentSettlement{{Evidence: event.NeverSentUnmarked, Retirement: event.OrderRetiredPayload{ClientOrderID: "joint-sale-2"}}}
+	for byLog, want := range map[bool]string{
+		true:  "the sale stays attempted, since the log does not show sale joint-sale-1 was never sent: the fresh run makes no sale",
+		false: "the sale stays attempted as -sale-attempted states: the fresh run makes no sale",
+	} {
+		end := restart.EndState{IncidentID: incident, State: event.EngineStateHalted, SaleAttempted: byLog, SaleRetiredAttempts: 2, SaleSettlements: settled}
+		if byLog {
+			end.SaleClientOrderID = "joint-sale-1"
+		}
+		approval := event.OperatorRunApprovedPayload{IncidentInForce: &event.IncidentInForce{IncidentID: incident, State: event.EngineStateHalted,
+			SaleAttempted: new(true), SaleRetiredAttempts: 2, SaleSettlements: settled}}
+		var out strings.Builder
+		if err := describe(&out, "run-1.log", "", end, approval, "a.json"); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("attempted by the log %v: the text lacks %q:\n%s", byLog, want, out.String())
+		}
+	}
+}
+
 // momentumLog writes a paper IRA's durable log at path, recorded by the
 // real momentum handler over cmd/engine's synthetic month (invented prices
 // only) with no venue reporting on its orders, so the log ends with the
@@ -1275,5 +1303,16 @@ func TestTheApprovalPlacesTheOrdersInForce(t *testing.T) {
 	}
 	if want := "degraded, orders tw-1 (SPY) (each freezing its instrument)"; !strings.Contains(out, want) {
 		t.Errorf("printed %q, want it to contain %q", out, want)
+	}
+}
+
+// boostDecision is a synthetic Boost decision as an engine records one, its
+// latch after it latched.
+func boostDecision(latched bool) event.TargetsDecidedPayload {
+	closed := time.Date(2026, time.October, 16, 20, 0, 0, 0, time.UTC)
+	return event.TargetsDecidedPayload{
+		AccountID: "joint", StrategyID: event.TargetWeightStrategyBoost, DecisionTime: closed, SessionPeriodEnd: closed,
+		Outcome: event.TargetsOutcomeDecided, Targets: []event.TargetWeight{{InstrumentID: "SPY", Weight: 1}},
+		Boost: event.BoostFigures{InstrumentID: "SPY", Close: 100, LatchedAfter: latched},
 	}
 }

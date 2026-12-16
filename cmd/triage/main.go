@@ -20,6 +20,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -171,12 +172,12 @@ func run(args, environ []string, log io.Writer, client *http.Client) error {
 	}
 	gpath := gatePath(getenv("PATH"), getenv("HOME"))
 	toolchain := goToolchain(gpath)
-	sudo := orDefault(getenv("TI_TRIAGE_SUDO"), "/usr/bin/sudo")
+	sudo := cmp.Or(getenv("TI_TRIAGE_SUDO"), "/usr/bin/sudo")
 	gate := &gateBox{
 		user: *gateUser, root: *gateDir, path: gpath, golden: getenv("TI_GOLDEN_DIR"), toolchain: toolchain,
-		sudo: sudo, sandboxExec: orDefault(getenv("TI_TRIAGE_SANDBOX_EXEC"), "/usr/bin/sandbox-exec"),
+		sudo: sudo, sandboxExec: cmp.Or(getenv("TI_TRIAGE_SANDBOX_EXEC"), "/usr/bin/sandbox-exec"),
 		denyRead: denyGate, run: timedRunner{execRunner{}, *checkTimeout},
-		listening:        netstatListening(orDefault(getenv("TI_TRIAGE_NETSTAT"), "/usr/sbin/netstat")),
+		listening:        netstatListening(cmp.Or(getenv("TI_TRIAGE_NETSTAT"), "/usr/sbin/netstat")),
 		endGateProcesses: gateEnder(sudo, *gateUser, "/bin/ps"),
 	}
 	// The session's commands reach the job over a socket in a folder only
@@ -316,11 +317,4 @@ func goToolchain(path string) string {
 		}
 	}
 	return ""
-}
-
-func orDefault(v, d string) string {
-	if v == "" {
-		return d
-	}
-	return v
 }

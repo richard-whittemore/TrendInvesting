@@ -10,7 +10,7 @@ import (
 // report (RecordsRefusal): the report is in the log, and the run counted
 // nothing from it. It is a decision, recorded beside the report; a report
 // the run reads records none, and a refused approval records nothing at all
-// (ADR 0027). A log written under target-weight rules before 1.41.0 holds
+// (ADR 0027). A log written under target-weight rules before 1.43.0 holds
 // none whatever it refused, so a reader must never take its absence there as
 // a report counted.
 const InputRefusedEventType = "strategy.input.refused"

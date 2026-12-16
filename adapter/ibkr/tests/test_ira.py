@@ -16,6 +16,8 @@ The IBKR doubles here are built from what ibapi 10.51.01's own decoder hands
 EWrapper (testdata/ibapi_shapes.json, captured by capture_ibapi_shapes.py;
 lessons L5): synthetic values in IBKR's real shapes.
 """
+import ast
+import hashlib
 import json
 import re
 import sys
@@ -30,11 +32,11 @@ tests_dir = Path(__file__).resolve().parent
 if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
-from engine_double import LoggedEngine, run_approval
+from engine_double import CONFIGURATION_HASH, STRATEGY_VERSION, LoggedEngine, run_approval
 from fake_tws import ACCOUNT, FakeTWS, contract, contract_details
 from test_account import connected
 from test_connection import Clock, config
-from test_delivery import _envelope, write_stream
+from test_delivery import FIRST_RUN, _envelope, write_stream
 from test_loop import Ids
 from config import ConfigError
 from fake_tws import order
@@ -49,9 +51,10 @@ from probe import snapshot_fault, reconciliation_fault
 from orders import CommissionReport, OrderStatusReport, execution_report
 from sender import SentRecord, UnsendableOrder, release_to_request
 from reports import OrderReportJournal, UnreportableOrder
+import delivery
 import relay
 from delivery import StreamRefused, last_session, read_stream
-from loop import UNCHECKED, AdapterLoop
+from loop import UNCHECKED, AdapterLoop, Outbox
 from snapshot import (ACCOUNT_SNAPSHOT_TYPE, MARK_TYPE, account_snapshot_record, mark_record, read_account,
                       resolve_contracts)
 
@@ -302,6 +305,182 @@ class RankedMarkTests(unittest.TestCase):
         self.assertEqual(closes["AAA"], 100.25)
 
 
+THURSDAY = date(2027, 1, 13)
+
+
+def _edit(n, **changes):
+    """Envelope n (from 0) with fields changed; its payload's hash is made again for a new payload."""
+    def edit(envelopes):
+        e = dict(envelopes[n], **changes)
+        if "payload" in changes and "payload_hash" not in changes:
+            raw = json.dumps(e["payload"], separators=(",", ":"))
+            e["payload_hash"] = hashlib.sha256(raw.encode()).hexdigest()
+        envelopes[n] = e
+        return envelopes
+    return edit
+
+
+def _without(kind):
+    return lambda envelopes: [dict(e, sequence=n) for n, e in enumerate(
+        (e for e in envelopes if e["type"] != kind), 1)]
+
+
+def _raw(change):
+    """A change of the file's bytes."""
+    change.raw = True
+    return change
+
+
+def _retraction(sequence, reason):
+    raw = {"session": "2027-01-11", "reason": reason}
+    return _envelope("market.session.retracted", 1, "marketdata:retracted:2027-01-11", "2027-01-11T14:30:00Z", raw,
+                     sequence)
+
+
+def _led_by(reason):
+    return lambda envelopes: [_retraction(1, reason)] + [dict(e, sequence=n) for n, e in enumerate(envelopes, 2)]
+
+
+# One table of broken Traditional IRA files: (what the refusal says, the change to a good file's envelopes or bytes,
+# the file's name if not its own). Each is refused by the adapter and by the data job before it lists the file.
+BROKEN = (
+    ("its name is not <engine>-<session>.jsonl", lambda e: e, "trad-ira-2027-02-31.jsonl"),
+    ("it holds no envelopes", lambda e: [], None),
+    ("its last line is not complete", _raw(lambda b: b[:-20]), None),
+    ("line 2 is not JSON", _raw(lambda b: b.replace(b"\n", b"\n{", 1)), None),
+    ("line 1 is not a JSON object", _raw(lambda b: b"[1]\n" + b), None),
+    ("does not carry exactly the fields", _edit(0, extra=1), None),
+    ("has an empty or non-text identifying field", _edit(0, id=""), None),
+    ("is not envelope version 1", _edit(0, envelope_version=2), None),
+    ("has no schema version", _edit(0, schema_version=0), None),
+    ("which the data job does not write", _edit(0, schema_version=999), None),
+    ("names source 'ibkr'", _edit(0, source="ibkr"), None),
+    ("has an event or recorded time that is not", _edit(0, event_time="Friday"), None),
+    ("has sequence 7", _edit(0, sequence=7), None),
+    ("has a payload that is not a JSON object", _edit(0, payload=[]), None),
+    ("has a payload holding a number JSON cannot carry", _edit(0, payload={"x": float("nan")}), None),
+    ("does not match its payload_hash", _edit(0, payload_hash="0" * 64), None),
+    ("a second time", lambda e: [e[0], dict(e[0], sequence=2)], None),
+    ("it is not this run's", _edit(0, correlation_id="another-run"), None),
+    ("it is not this run's", _edit(0, configuration_hash="sha256:" + "2" * 64), None),
+    ("it is not this run's", _edit(0, strategy_version="target-weight-momentum/0.0.1"), None),
+    ("closes a session with no period_end", _edit(-1, payload={"period_end": "Friday"}), None),
+    ("its last line is not a session's close", lambda e: e[:-1], None),
+    ("but its last line closes session", lambda e: e, "trad-ira-2027-01-15.jsonl"),
+    ("carries no instrument and raw close", _edit(0, payload={
+        "instrument_id": "IEF", "period_end": "2027-01-14T21:00:00Z", "raw": {"close": 0}}), None),
+    ("names no instrument", _edit(4, payload={"session": "2027-01-14"}), None),
+    ("no positive close the mark can be taken from", _without("market.universe.snapshot"), None),
+    ("is not after 2027-01-13, the last session before it", lambda e: [dict(x, sequence=n) for n, x in enumerate(
+        [dict(e[-1], id="marketdata:again", **{k: v for k, v in _edit(0, payload={
+            "period_end": "2027-01-13T21:00:00Z"})([e[-1]])[0].items() if k.startswith("payload")})] + e, 1)], None),
+    ("which trad-ira-2027-01-13.jsonl names too", _edit(0, id="marketdata:bar:SPY:2027-01-13"), None),
+    ("which trad-ira-2027-01-13.jsonl names too", _led_by("another reason"), None),
+)
+
+
+class OneStrictReadTests(unittest.TestCase):
+    """The data job lists a new IRA file only if the adapter would take it: one reading, shared (adapter/marketdata/
+    engine_log.py, read_stream; docs/manual/market-data.md, "A file the adapter would refuse")."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = Path(self.dir.name)
+        self.folder = self.root / "streams" / RUN
+        self.folder.mkdir(parents=True)
+        self.engine = LoggedEngine(str(self.root / (RUN + ".log")), approval=FIRST_RUN)
+        adapter_dir = str(Path(__file__).resolve().parents[2])
+        if adapter_dir not in sys.path:
+            sys.path.insert(0, adapter_dir)
+
+    def files(self, change, name):
+        for p in self.folder.iterdir():
+            p.unlink()
+        earlier = write_stream(self.folder, THURSDAY, _led_by("one reason")(ira_session(THURSDAY)), prefix="trad-ira")
+        envelopes = ira_session(FRIDAY)
+        raw = getattr(change, "raw", False)
+        data = "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in (
+            envelopes if raw else change(envelopes))).encode()
+        path = self.folder / (name or "trad-ira-{}.jsonl".format(FRIDAY))
+        path.write_bytes(change(data) if raw else data)
+        return earlier, path
+
+    def adapter(self, path):
+        """What the adapter's own delivery of the folder's files says: "" when it takes them."""
+        deliverer = delivery.Deliverer(str(self.root / "streams"), str(self.root / "record"),
+                                       Outbox(str(self.root / "outbox")), str(self.engine.path), lambda *a: None, None)
+        try:
+            if delivery.STREAM_FILE.fullmatch(path.name) and "02-31" not in path.name:
+                deliverer.deliver()
+            else:
+                read_stream(str(path), RUN, CONFIGURATION_HASH, STRATEGY_VERSION)
+        except StreamRefused as e:
+            return str(e)
+        return ""
+
+    def job(self, earlier, path):
+        """What the data job's read of the new file, beside the earlier published one, says: "" when it lists it."""
+        from marketdata import encode, tidata
+        identity = encode.Identity(CONFIGURATION_HASH, STRATEGY_VERSION, RUN)
+        try:
+            tidata._refuse_as_adapter(str(path), str(path), identity, [(THURSDAY, THURSDAY, str(earlier))])
+        except tidata.Refused as e:
+            return str(e)
+        return ""
+
+    def test_a_good_file_is_taken_by_both(self):
+        for change in (lambda e: e, _led_by("one reason")):   # a retraction repeated as it was
+            earlier, path = self.files(change, None)
+            self.assertEqual((self.adapter(path), self.job(earlier, path)), ("", ""))
+
+    def test_each_broken_file_is_refused_by_both_for_the_same_reason(self):
+        for why, change, name in BROKEN:
+            with self.subTest(why):
+                earlier, path = self.files(change, name)
+                for said in (self.adapter(path), self.job(earlier, path)):
+                    self.assertIn(why, said)
+                    self.assertIn(str(path), said)
+
+    def test_a_file_that_cannot_be_opened_is_refused_by_both(self):
+        earlier, path = self.files(lambda e: e, None)
+        path.unlink()
+        path.mkdir()
+        self.addCleanup(path.rmdir)
+        for said in (self.adapter(path), self.job(earlier, path)):
+            self.assertIn("it cannot be read", said)
+
+    @staticmethod
+    def reasons(source, called):
+        """The text of every reason the calls of ``called`` in source give, each {} a wildcard, as patterns."""
+        out = set()
+        for node in ast.walk(ast.parse(Path(source).read_text())):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == called and node.args:
+                text = node.args[-1]
+                if isinstance(text, ast.Call) and isinstance(text.func, ast.Attribute):
+                    text = text.func.value   # "...".format(...)
+                if isinstance(text, ast.Constant):
+                    out.add(text.value)
+        return out
+
+    def test_every_reason_of_the_shared_read_is_in_the_table(self):
+        said = []
+        for _, change, name in BROKEN:
+            said.append(self.job(*self.files(change, name)))
+        reasons = self.reasons(delivery.engine_log.__file__, "StreamFault")
+        self.assertGreater(len(reasons), 20)
+        for reason in sorted(reasons - {"it cannot be read ({})"}):   # the test above
+            pattern = ".*".join(re.escape(part) for part in re.split(r"\{[^}]*\}", reason))
+            self.assertTrue(any(re.search(pattern, s) for s in said), "no broken file is refused with: " + reason)
+
+    def test_the_adapter_refuses_on_its_own_only_for_what_the_data_job_cannot_see(self):
+        # Its own outbox and delivery record. Any other refusal belongs in the shared read, so the job makes it too.
+        self.assertEqual(self.reasons(delivery.__file__, "_refused"), {
+            "its session {} is not after {}, the last session already delivered",
+            "it names input {}, which the outbox already holds",
+            "it changed since the adapter recorded it for delivery"})
+
+
 class IraBatchHarness(unittest.TestCase):
     """One IRA batch delivered by the real loop to the engine stand-in, read the evening of its close."""
 
@@ -427,10 +606,8 @@ class IraDeliveryTests(IraBatchHarness):
         self.assertEqual(len(failures), 1)
         failure = failures[0]
         self.assertEqual(failure["schema_version"], 1)
-        self.assertEqual(failure["payload"], {
-            "instrument_id": "BBB", "as_of": "2027-01-14T21:00:00Z", "source": "ibkr",
-            "failure": "final", "detail": "IBKR answered its contract request with error 200: No security definition",
-        })
+        # internal/targetweight's TestTheHandlerReadsTheAdaptersUnavailableMarkFixture reads this file (ADR 0015).
+        self.assertEqual(failure["payload"], fixture("mark_unavailable.json"))
         closed = [n for n, e in enumerate(sent) if e["type"] == "market.session.closed"][-1]
         self.assertLess(sent.index(failure), closed)
 
