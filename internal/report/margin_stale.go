@@ -14,21 +14,26 @@ import (
 // market is open.
 const KindMarginReadingStale Kind = "margin-reading-stale"
 
-// sessionOpenMinutes is when an NYSE session opens, 9:30 New York time, in
-// minutes after midnight; it closes at
-// nysecalendar.SessionClose.
+// sessionOpenMinutes is an NYSE session's open, 9:30 New York time, in
+// minutes after midnight.
 const sessionOpenMinutes = 9*60 + 30
 
 // MarginReadingStaleAlert reports whether, at now (the caller's clock), the
 // journal's last Excess Liquidity reading is ExcessLiquidityStaleMinutes old
 // while the NYSE market is open: the margin-cushion alarm's "no reading for
 // 30 minutes while the market is open" (ADR 0026, point 6), checked from the
-// outside so it pages when broker snapshots stop altogether. The engine's
-// own alarm decides only from a broker snapshot, so it cannot fire with none
-// arriving; this page is no alarm record and fires no sale. A reading is a
-// broker snapshot with Excess Liquidity and net liquidation both readable,
-// the domain alarm's own test; a snapshot that does not read is passed over,
-// as Alerts passes it over.
+// outside so it pages when readings stop altogether. The engine's own alarm
+// decides only from a record that arrives, so it cannot fire with none
+// arriving; this page is no alarm record and fires no sale.
+//
+// A reading is what the engine's alarm counts as one: the adapter's margin
+// reading, every 5 minutes while the market is open (ADR 0026, note of
+// 2026-12-15), or a broker snapshot with Excess Liquidity and net
+// liquidation both readable, normally one after each close, so on its own it
+// never covers a session. Each counts from its AsOf. A record this build
+// does not read is passed over, as Alerts passes it over, and so is one
+// stamped after now: a clock that is wrong somewhere must not silence the
+// page.
 //
 // The stale period counts from the later of the last reading and the
 // session's open, so an overnight gap counts only market time; with no
@@ -42,6 +47,11 @@ const sessionOpenMinutes = 9*60 + 30
 func MarginReadingStaleAlert(envelopes []event.Envelope, account string, now time.Time) (Alert, bool, error) {
 	var limits *event.MarginLimits
 	var last time.Time
+	count := func(asOf time.Time) {
+		if asOf.After(last) && !asOf.After(now) {
+			last = asOf
+		}
+	}
 	for _, e := range envelopes {
 		switch e.Type {
 		case event.TargetWeightConfigurationEventType:
@@ -58,8 +68,13 @@ func MarginReadingStaleAlert(envelopes []event.Envelope, account string, now tim
 			if read(e, brokerSnapshotVersions, &p) != nil {
 				continue
 			}
-			if p.Readable(event.BrokerComponentExcessLiquidity) && p.Readable(event.BrokerComponentNetLiquidation) && p.AsOf.After(last) {
-				last = p.AsOf
+			if p.Readable(event.BrokerComponentExcessLiquidity) && p.Readable(event.BrokerComponentNetLiquidation) {
+				count(p.AsOf)
+			}
+		case event.MarginReadingEventType:
+			var p event.MarginReadingPayload
+			if read(e, marginReadingVersions, &p) == nil {
+				count(p.AsOf)
 			}
 		}
 	}
@@ -84,7 +99,7 @@ func MarginReadingStaleAlert(envelopes []event.Envelope, account string, now tim
 	if now.Sub(since) < stale {
 		return Alert{}, false, nil
 	}
-	lastText := "the journal holds no Excess Liquidity reading at all"
+	lastText := "this run's journal holds no Excess Liquidity reading up to now"
 	if !last.IsZero() {
 		lastText = "the last Excess Liquidity reading is as of " + last.UTC().Format(time.RFC3339)
 	}
@@ -92,7 +107,7 @@ func MarginReadingStaleAlert(envelopes []event.Envelope, account string, now tim
 		Key: "margin-reading-stale:" + account + ":" + since.UTC().Format(time.RFC3339), Kind: KindMarginReadingStale, Severity: Urgent,
 		AccountID: account, At: now,
 		Title: fmt.Sprintf("%s: no Excess Liquidity reading for %d minutes while the market is open", account, limits.ExcessLiquidityStaleMinutes),
-		Body: fmt.Sprintf("While the market is open, %s; the stale period is %d minutes, counted from %s. The engine decides the margin alarm only when a broker snapshot arrives, so with none arriving it cannot raise the urgent alarm or its sale back to 98%%. Check the adapter and IB Gateway, and the account's margin cushion in IBKR by hand.",
+		Body: fmt.Sprintf("While the market is open, %s; the stale period is %d minutes, counted from %s. The engine decides the margin alarm only when a margin reading or a full broker snapshot arrives, so with none arriving it cannot raise the urgent alarm or its sale back to 98%%. Check the adapter and IB Gateway, and the account's margin cushion in IBKR by hand.",
 			lastText, limits.ExcessLiquidityStaleMinutes, since.UTC().Format(time.RFC3339)),
 	}, true, nil
 }
@@ -126,6 +141,6 @@ func MarginReadingUncheckedAlert(account string, reason error, now time.Time) Al
 		Key: "margin-reading-unchecked:" + account + ":" + reason.Error(), Kind: KindMarginReadingStale, Severity: Urgent,
 		AccountID: account, At: now,
 		Title: fmt.Sprintf("%s: the reporter cannot check for a stale Excess Liquidity reading", account),
-		Body:  fmt.Sprintf("The check for no Excess Liquidity reading while the market is open could not run: %s. A stopped broker-snapshot feed would not be paged. Check the adapter and the account's margin cushion in IBKR by hand.", reason),
+		Body:  fmt.Sprintf("The check for no Excess Liquidity reading while the market is open could not run: %s. Readings that stop would not be paged. Check the adapter and the account's margin cushion in IBKR by hand.", reason),
 	}
 }

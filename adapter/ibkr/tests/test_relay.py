@@ -34,6 +34,7 @@ from sender import (ClockUnchecked, OrderRequest, PaperSender, SendRefused, Sess
                     release_to_request)
 from test_connection import Harness
 from test_sender import clock_checked, wall_clock_at
+from thread_guard import fail_on_thread_exceptions
 
 TESTDATA = Path(__file__).resolve().parent / "testdata"
 
@@ -264,6 +265,7 @@ def envelope(i):
 
 class RelayTests(unittest.TestCase):
     def setUp(self):
+        fail_on_thread_exceptions(self)
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.pending = PendingInput(str(Path(self.dir.name) / "pending.json"))
@@ -805,7 +807,7 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2026, 11, 25))])
         self.assertEqual(self.pending.decisions(), [])
 
-    def test_a_close_first_recorded_after_the_next_weekday_is_retired(self):
+    def test_a_close_first_recorded_after_the_next_session_is_retired(self):
         close = dict(envelope(0), event_time="2026-11-20T21:00:00Z", recorded_at="2026-11-24T11:07:53Z")
         connect = Restarts({}, {"session:0": [released("tw-1")]})
         relay = self.recorded_session_relay(connect, date(2026, 11, 24))
@@ -817,7 +819,83 @@ class RelayTests(unittest.TestCase):
         self.assertIn("session of 2026-11-20", decision["reason"])
         self.assertIsNone(self.pending.load())
 
-    def test_orders_recorded_by_the_next_weekday_send_in_the_recorded_session(self):
+    # Friday 2027-01-15's close, first recorded Tuesday 01-19 06:05 New York,
+    # before the first session after Martin Luther King Jr. Day.
+    AFTER_HOLIDAY = {"event_time": "2027-01-15T21:00:00Z", "recorded_at": "2027-01-19T11:05:00Z"}
+
+    def test_a_close_first_recorded_on_the_first_session_after_a_weekday_holiday_is_sent_that_session(self):
+        # ADR 0026, release-dating note of 2026-12-15
+        # (docs/manual/paper-trading.md, "A paper day").
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2027, 1, 19),
+                                            now=datetime(2027, 1, 19, 11, 5, 1, tzinfo=timezone.utc))
+        relay.exchange(dict(envelope(0), **self.AFTER_HOLIDAY))
+        self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-1", date(2027, 1, 19))])
+        self.assertEqual(self.pending.decisions(), [])
+
+    def test_an_after_holiday_order_already_retired_is_never_sent_on_a_restart(self):
+        # A relay that dated the order by its close retired it; asked again
+        # that Tuesday, the order's date is today, but the retirement stands,
+        # whether or not a stop came before the never-sent mark.
+        for marked in (True, False):
+            with self.subTest(marked=marked):
+                self.sent.clear()
+                self.pending = PendingInput(str(Path(self.dir.name) / "pending-{}.json".format(marked)))
+                waiting = dict(envelope(0), **self.AFTER_HOLIDAY)
+                self.pending.save(waiting)
+                at = datetime(2027, 1, 19, 11, 5, 1, tzinfo=timezone.utc)
+                with mock.patch.object(self.pending, "mark", wraps=self.pending.mark if marked else None):
+                    relay_module.retire_order(self.pending, released("tw-1")["payload"],
+                                              relay_module.RETIRED_SESSION_OVER, "its session is over",
+                                              relay_module.RETIRED_BY_ADAPTER, at, date(2027, 1, 19), waiting["id"])
+                self.assertEqual(self.pending.handovers(), {"tw-1": "never-sent"} if marked else {})
+                relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}),
+                                                    date(2027, 1, 19), now=at + timedelta(minutes=1))
+                relay.exchange(waiting)
+                relay.close()
+                self.assertEqual(self.sent, [])
+                self.assertEqual([d["retired"] for d in self.pending.decisions()], ["session over"])
+
+    def test_a_retirement_stopped_before_the_second_after_holiday_order_leaves_only_that_one_sendable(self):
+        # A relay that dated both orders by their close retired the first and
+        # stopped before the second: after the restart the first stays
+        # retired and the second is sent on its own session (ADR 0026,
+        # release-dating note of 2026-12-15).
+        waiting = dict(envelope(0), **self.AFTER_HOLIDAY)
+        self.pending.save(waiting)
+        at = datetime(2027, 1, 19, 11, 5, 1, tzinfo=timezone.utc)
+        relay_module.retire_order(self.pending, released("tw-1")["payload"], relay_module.RETIRED_SESSION_OVER,
+                                  "its session is over", relay_module.RETIRED_BY_ADAPTER, at, date(2027, 1, 19),
+                                  waiting["id"])
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1"), released("tw-2")]}),
+                                            date(2027, 1, 19), now=at + timedelta(minutes=1))
+        relay.exchange(waiting)
+        self.assertEqual([(r.client_order_id, r.session) for r in self.sent], [("tw-2", date(2027, 1, 19))])
+        self.assertEqual([d["client_order_id"] for d in self.pending.decisions()], ["tw-1"])
+
+    def test_an_after_holiday_order_stopped_before_place_order_can_only_be_resent_that_session(self):
+        def socket_closed(request):
+            raise NotHandedOver(request.client_order_id)
+        first = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=socket_closed,
+                           today=date(2027, 1, 19))
+        with self.assertRaises(NotHandedOver):
+            first.exchange(dict(envelope(0), **self.AFTER_HOLIDAY))
+        first.close()
+        with self.assertRaisesRegex(ResolveRefused, "was not committed in today's session"):
+            resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2027, 1, 20))
+        self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"})
+        resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2027, 1, 19))
+        self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2027-01-19"})
+
+    def test_an_after_holiday_order_first_asked_for_on_a_later_day_is_retired(self):
+        relay = self.recorded_session_relay(Restarts({}, {"session:0": [released("tw-1")]}), date(2027, 1, 20),
+                                            now=datetime(2027, 1, 20, 11, 5, tzinfo=timezone.utc))
+        relay.exchange(dict(envelope(0), **self.AFTER_HOLIDAY))
+        self.assertEqual(self.sent, [])
+        [decision] = self.pending.decisions()
+        self.assertEqual(decision["retired"], "session over")
+        self.assertIn("session of 2027-01-19", decision["reason"])
+
+    def test_orders_recorded_by_the_next_session_send_in_the_recorded_session(self):
         for event_at, recorded_at, today in (
                 ("2026-11-20T21:00:00Z", "2026-11-21T11:00:00Z", date(2026, 11, 21)),
                 ("2026-11-20T21:00:00Z", "2026-11-22T11:00:00Z", date(2026, 11, 22)),
@@ -968,7 +1046,7 @@ class RelayTests(unittest.TestCase):
 
     def test_each_request_is_built_with_the_session_of_the_input_that_released_it(self):
         # docs/manual/paper-trading.md, "A paper day": the request carries
-        # the input's recorded New York date within the next-weekday bound,
+        # the input's recorded New York date within the next-session bound,
         # or none without both readable times; the sender refuses another session.
         log = {}
         decisions = {"session:0": [released("tw-1")], "session:1": [released("tw-2")]}
@@ -1220,8 +1298,31 @@ class RelayTests(unittest.TestCase):
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "the lock was released, so tw-2 waits")
         self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"}, "and the closed relay edits nothing")
 
+    def test_a_relay_closed_once_the_sender_has_checked_an_order_neither_marks_nor_sends_it(self):
+        # The sender's check is the last thing before the hand-over's own step.
+        holder = []
+        sender = Sending(self.sent.append, check=lambda request: holder[0].close())
+        holder.append(self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=sender))
+        with self.assertRaises(PendingInUse):
+            holder[0].exchange(envelope(0))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pending.handovers(), {}, "no mark is left for an order never handed over")
+        self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its settlement")
+
+    def _exchanging(self, relay):
+        """A thread exchanging envelope(0) on relay, and the list its PendingInUse is put in if it is refused."""
+        refused = []
+
+        def exchange():
+            try:
+                relay.exchange(envelope(0))
+            except PendingInUse as err:
+                refused.append(err)
+
+        return threading.Thread(target=exchange), refused
+
     def test_close_from_another_thread_waits_for_an_order_being_sent_and_leaves_it_marked_sent(self):
-        decisions = {"session:0": [released("tw-1")]}
+        decisions = {"session:0": [released("tw-1"), released("tw-2")]}
         in_send, let_send_return = threading.Event(), threading.Event()
         close_returned = threading.Event()
 
@@ -1230,12 +1331,15 @@ class RelayTests(unittest.TestCase):
             in_send.set()
             let_send_return.wait(timeout=5)
 
-        # Stubbed only so the record can be read after the settlement, which
-        # would otherwise clear it; the real save and clear paths are covered
-        # by the tests that pause inside them.
-        self.pending.clear = lambda: None
-        relay = self.relay(Restarts({}, decisions), send=blocking_send)
-        settling = threading.Thread(target=relay.exchange, args=(envelope(0),))
+        def to_request_once_closed(order, session=None):
+            # tw-2 is held here, outside any step, until close has returned,
+            # or 5 seconds; its hand-over is never reached.
+            if order["client_order_id"] == "tw-2":
+                close_returned.wait(timeout=5)
+            return to_request(order, session)
+
+        relay = self.relay(Restarts({}, decisions), send=blocking_send, mapper=to_request_once_closed)
+        settling, settling_refused = self._exchanging(relay)
         closing = threading.Thread(target=lambda: (relay.close(), close_returned.set()))
         settling.start()
         self.assertTrue(in_send.wait(timeout=5))
@@ -1245,17 +1349,25 @@ class RelayTests(unittest.TestCase):
         settling.join(timeout=5)
         closing.join(timeout=5)
         self.assertTrue(close_returned.is_set())
+        self.assertFalse(settling.is_alive())
+        self.assertEqual(len(settling_refused), 1, "the closed relay refuses the exchange's next step")
+        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "tw-2 is never sent once the lock is released")
+        self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its settlement")
         self.assertEqual(self.pending.handovers(), {"tw-1": "sent"})
         with self.assertRaises(ResolveRefused) as refused:
             resolve(PendingInput(self.pending.path), "tw-1", "sent", "already sent", today=date(2026, 10, 16))
         self.assertNotIn("stop it first", str(refused.exception), "the lock was released once the send was marked")
 
-    def _close_waits_inside(self, method, decisions, check):
+    def _close_waits_inside(self, method, decisions, check, steps_left):
         """Close from another thread while the real PendingInput.<method> is running must wait for it.
 
         The real method runs after a pause (it is wrapped, not replaced), so
         what is covered is the file edit itself; check sees the record once
-        close has returned.
+        close has returned. steps_left says whether the exchange has a step
+        left after method, which the closed relay must refuse. This test then
+        holds the connection to the engine until close has returned, only to
+        fix the order of the two threads: connecting after close is no
+        behaviour the relay promises.
         """
         inside, let_go = threading.Event(), threading.Event()
         close_returned = threading.Event()
@@ -1266,9 +1378,16 @@ class RelayTests(unittest.TestCase):
             let_go.wait(timeout=5)
             return real(*args)
 
+        restarts = Restarts({}, decisions)
+
+        def connect():
+            if steps_left:
+                close_returned.wait(timeout=5)
+            return restarts()
+
         setattr(self.pending, method, paused)
-        relay = self.relay(Restarts({}, decisions))
-        settling = threading.Thread(target=relay.exchange, args=(envelope(0),))
+        relay = self.relay(connect)
+        settling, settling_refused = self._exchanging(relay)
         closing = threading.Thread(target=lambda: (relay.close(), close_returned.set()))
         settling.start()
         self.assertTrue(inside.wait(timeout=5))
@@ -1278,24 +1397,25 @@ class RelayTests(unittest.TestCase):
         settling.join(timeout=5)
         closing.join(timeout=5)
         self.assertTrue(close_returned.is_set())
+        self.assertFalse(settling.is_alive())
+        self.assertEqual(len(settling_refused), 1 if steps_left else 0)
         check()
 
     def test_close_from_another_thread_waits_for_the_input_being_saved(self):
         def saved():
-            # The save finished whole before close released the lock; the
-            # settlement then either finished too or stopped at its next
-            # step, the relay being closed. Never a torn record.
-            self.assertIn(self.pending.load(), (envelope(0), None))
+            # The save finished whole before close released the lock, and the
+            # closed relay clears nothing. Never a torn record.
+            self.assertEqual(self.pending.load(), envelope(0))
             self.assertEqual(self.pending.handovers(), {})
 
-        self._close_waits_inside("save", {"session:0": []}, saved)
+        self._close_waits_inside("save", {"session:0": []}, saved, steps_left=True)
 
     def test_close_from_another_thread_waits_for_the_record_being_cleared(self):
         def cleared():
             self.assertIsNone(self.pending.load())
             self.assertEqual(self.pending.handovers(), {}, "both files are removed, never half")
 
-        self._close_waits_inside("clear", {"session:0": [released("tw-1")]}, cleared)
+        self._close_waits_inside("clear", {"session:0": [released("tw-1")]}, cleared, steps_left=False)
 
     def test_close_waits_for_the_resend_expired_mark(self):
         self.pending.save(envelope(0))
@@ -1340,7 +1460,7 @@ class RelayTests(unittest.TestCase):
             let_send_return.wait(timeout=5)
 
         relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=blocking_send, close_timeout=60)
-        settling = threading.Thread(target=relay.exchange, args=(envelope(0),))
+        settling, settling_refused = self._exchanging(relay)
         settling.start()
         self.assertTrue(in_send.wait(timeout=5))
         with self.assertRaises(RelayCloseTimeout):
@@ -1350,6 +1470,8 @@ class RelayTests(unittest.TestCase):
         self.assertIn("stop it first", str(refused.exception), "a timed-out close leaves the lock held")
         let_send_return.set()
         settling.join(timeout=5)
+        self.assertFalse(settling.is_alive())
+        self.assertEqual(settling_refused, [], "the relay stayed open, so the exchange finished")
         relay.close()
 
     def test_a_close_timeout_that_is_not_a_finite_positive_number_is_refused_at_construction(self):
@@ -1388,13 +1510,15 @@ class RelayTests(unittest.TestCase):
             let_send_return.wait(timeout=5)
 
         relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=blocking_send, close_timeout=0.2)
-        settling = threading.Thread(target=relay.exchange, args=(envelope(0),))
+        settling, settling_refused = self._exchanging(relay)
         settling.start()
         self.assertTrue(in_send.wait(timeout=5))
         with self.assertRaises(RelayCloseTimeout):
             relay.close()
         let_send_return.set()
         settling.join(timeout=5)
+        self.assertFalse(settling.is_alive())
+        self.assertEqual(settling_refused, [], "the relay stayed open, so the exchange finished")
 
     def test_resolve_is_refused_while_an_adapter_holds_the_pending_file(self):
         inp = dict(envelope(0), event_time="2026-10-16T20:00:00Z", recorded_at="2026-10-16T20:00:00Z")
@@ -1909,6 +2033,109 @@ class RelayTests(unittest.TestCase):
                                                                  payload)])), encoding="utf-8")
                 with self.assertRaises(ResolveRefused):
                     journalled_reports(str(journal))
+
+    def test_the_acknowledge_commands_work_on_a_log_holding_a_dry_run_engines_synthetic_reports(self):
+        # A dry-run engine records a synthetic terminal report (version 3,
+        # or 5 for fractional shares) for each order it releases and never
+        # sends, as its own decision (CONTEXT.md, "Order lifecycle report"):
+        # never IBKR's, so it ends no order, and it hides no report that is.
+        journal = Path(self.dir.name) / "log.jsonl"
+        write_ended_journal(journal, ["e.1.01"], [("tw-1", "canceled")])
+        with open(journal, "a", encoding="utf-8") as f:
+            f.write("".join(log_group(5, [
+                ("input", "market.session.closed", 1, {}),
+                ("decision", "execution.order.lifecycle", 3,
+                 dict(lifecycle_payload("tw-dry-1", "canceled"), order_id="", synthetic=True)),
+                ("decision", "execution.order.lifecycle", 5,
+                 dict(lifecycle_payload("tw-dry-2", "canceled"), order_id="", synthetic=True,
+                      quantity_scale=10000))])))
+            f.write("".join(log_group(8, [("input", "execution.fill", 5, fill_payload("e.2.01"))])))
+            f.write("".join(log_group(9, [("input", "execution.order.lifecycle", 2,
+                                           lifecycle_payload("tw-2", "canceled"))])))
+        reports = journalled_reports(str(journal))
+        self.assertEqual((reports.fills, reports.ended), ({"e.1.01", "e.2.01"}, {"tw-1", "tw-2"}))
+        path, log = self.pending.path, ["--journal", str(journal)]
+        correct = ["acknowledge-correction", path] + log
+        late = ["acknowledge-late-fill", path] + log
+        self.assertEqual(main(correct + ["e.8.02", "--corrects", "e.8.01", "--reason", "x"]), 1, "never a fill")
+        self.assertEqual(main(late + ["e.5.01", "--after", "tw-dry-1", "--reason", "x"]), 1, "IBKR ended no such order")
+        self.assertEqual(main(correct + ["e.2.02", "--corrects", "e.2.01", "--reason", "x"]), 0)
+        self.assertEqual(main(late + ["e.5.01", "--after", "tw-2", "--reason", "x"]), 0)
+        self.assertEqual(self.pending.acknowledged_corrections(), {"e.2.02": "e.2.01"})
+        self.assertEqual(self.pending.acknowledged_late_fills(), {"e.5.01": "tw-2"})
+
+    def test_a_report_decided_but_not_marked_synthetic_is_refused_never_skipped(self):
+        # The engine writes no such record, so what it reports is not known
+        # (fail closed, AGENTS.md).
+        journal = Path(self.dir.name) / "log.jsonl"
+        for event_type, version, payload in (
+                ("execution.order.lifecycle", 2, lifecycle_payload("tw-3", "canceled")),
+                ("execution.fill", 5, fill_payload("e.3.01"))):
+            for mark in ({}, {"synthetic": False}, {"synthetic": 1}, {"synthetic": "true"}):
+                with self.subTest(event_type=event_type, mark=mark):
+                    write_engine_journal(journal, ["e.1.01"])
+                    with open(journal, "a", encoding="utf-8") as f:
+                        f.write("".join(log_group(4, [("input", "market.session.closed", 1, {}),
+                                                      ("decision", event_type, version, dict(payload, **mark))])))
+                    with self.assertRaises(ResolveRefused):
+                        journalled_reports(str(journal))
+
+    def test_a_decision_marked_synthetic_but_not_as_the_engine_records_one_is_refused(self):
+        # The engine records only a lifecycle report so (version 3, or 5 for
+        # fractional shares), canceled and naming no venue order
+        # (internal/event LimitOrderLifecyclePayload.ValidateSchema): it
+        # never records a synthetic fill, so any other is not its writing
+        # (fail closed, AGENTS.md).
+        report = dict(lifecycle_payload("tw-3", "canceled"), order_id="", synthetic=True)
+        fractional = dict(report, quantity_scale=10000)
+        lifecycle = "execution.order.lifecycle"
+        cases = {
+            "a fill": ("execution.fill", 5, dict(fill_payload("e.3.01"), synthetic=True)),
+            "a fill at version 3": ("execution.fill", 3, dict(fill_payload("e.3.01"), synthetic=True)),
+            "a venue's version": (lifecycle, 2, report),
+            "a venue's fractional version": (lifecycle, 4, fractional),
+            "version 3 with a quantity scale": (lifecycle, 3, fractional),
+            "version 5 without one": (lifecycle, 5, report),
+            "another status": (lifecycle, 3, dict(report, status="invalid")),
+            "a venue order ID": (lifecycle, 3, dict(report, order_id="order:11:7")),
+            "no order_id field": (lifecycle, 3, {k: v for k, v in report.items() if k != "order_id"}),
+        }
+        journal = Path(self.dir.name) / "log.jsonl"
+        for name, (event_type, version, payload) in cases.items():
+            with self.subTest(name):
+                write_engine_journal(journal, ["e.1.01"])
+                with open(journal, "a", encoding="utf-8") as f:
+                    f.write("".join(log_group(4, [("input", "market.session.closed", 1, {}),
+                                                  ("decision", event_type, version, payload)])))
+                with self.assertRaises(ResolveRefused):
+                    journalled_reports(str(journal))
+
+    def test_a_report_input_marked_synthetic_is_never_skipped(self):
+        # Only the engine's own decision is skipped: an input is a report
+        # the adapter journalled, whatever else it carries.
+        journal = Path(self.dir.name) / "log.jsonl"
+        write_engine_journal(journal, ["e.1.01"])
+        with open(journal, "a", encoding="utf-8") as f:
+            f.write("".join(log_group(4, [("input", "execution.order.lifecycle", 2,
+                                           dict(lifecycle_payload("tw-3", "canceled"), synthetic=True))])))
+        self.assertEqual(journalled_reports(str(journal)).ended, {"tw-3"})
+
+    def test_a_stop_on_an_acknowledgement_line_names_the_files_own_line_number(self):
+        # Blank lines count, so the number is the line the owner finds in an
+        # editor.
+        correction = {"exec_id": "e.1.02", "corrects": "e.1.01", "reason": "r", "at": "2026-10-17T14:00:00+00:00"}
+        late = {"exec_id": "e.5.01", "after": "tw-1", "reason": "r", "at": "2026-10-17T14:00:00+00:00"}
+        for path, read, good in (
+                (self.pending.corrections_path, self.pending.acknowledged_corrections, correction),
+                (self.pending.late_fills_path, self.pending.acknowledged_late_fills, late)):
+            for bad in ("{not json", "[]"):
+                with self.subTest(path=path, bad=bad):
+                    Path(path).write_text("\n" + json.dumps(good) + "\n  \n" + bad + "\n", encoding="utf-8")
+                    with self.assertRaises(HandoverRecordInvalid) as raised:
+                        read()
+                    self.assertIn("{} line 4 is not ".format(path), str(raised.exception))
+            Path(path).write_text("\n" + json.dumps(good) + "\n\n", encoding="utf-8")
+            self.assertEqual(len(read()), 1, "blank lines are still passed over")
 
     def test_a_trade_after_an_order_ended_is_acknowledged_only_as_the_engines_log_records_it(self):
         ended, fills = frozenset({"tw-1"}), frozenset({"e.1.01"})
@@ -3151,7 +3378,7 @@ class SessionDateTests(unittest.TestCase):
                 os.environ["TZ"] = saved
             time.tzset()
 
-    def test_a_send_is_dated_by_its_recording_only_up_to_the_next_weekday(self):
+    def test_a_send_is_dated_by_its_recording_only_up_to_the_next_session(self):
         # Released Monday 2026-10-12: recorded Tuesday it is Tuesday's order; recorded Wednesday it is stale and keeps
         # Monday's date, so the sender refuses it. An event on Saturday 10-17 is good up to Monday 10-19 only.
         def envelope(event, recorded):
@@ -3160,6 +3387,45 @@ class SessionDateTests(unittest.TestCase):
         self.assertEqual(relay_module._order_session(envelope("2026-10-12", "2026-10-14")), date(2026, 10, 12))
         self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-19")), date(2026, 10, 19))
         self.assertEqual(relay_module._order_session(envelope("2026-10-17", "2026-10-20")), date(2026, 10, 17))
+
+    def test_a_sends_next_session_is_the_nyse_calendars(self):
+        # ADR 0026, release-dating note of 2026-12-15: a weekday
+        # holiday does not end the days a recording counts for
+        # (docs/manual/paper-trading.md, "A paper day").
+        for why, event, recorded, session in (
+                ("first session after Martin Luther King Jr. Day", "2027-01-15", "2027-01-19", "2027-01-19"),
+                ("the holiday itself", "2027-01-15", "2027-01-18", "2027-01-18"),
+                ("after that session: stale", "2027-01-15", "2027-01-20", "2027-01-15"),
+                ("early close, Friday Christmas, weekend", "2026-12-24", "2026-12-28", "2026-12-28"),
+                ("the Saturday after a Friday holiday", "2026-12-24", "2026-12-26", "2026-12-26"),
+                ("the Sunday after a Friday holiday", "2026-12-24", "2026-12-27", "2026-12-27"),
+                ("after that session: stale", "2026-12-24", "2026-12-29", "2026-12-24"),
+                ("Thanksgiving itself", "2026-11-25", "2026-11-26", "2026-11-26"),
+                ("the Friday after Thanksgiving", "2026-11-25", "2026-11-27", "2026-11-27"),
+                ("the Saturday after that session: stale", "2026-11-25", "2026-11-28", "2026-11-25"),
+                ("an ordinary weekend", "2026-11-20", "2026-11-23", "2026-11-23"),
+                ("after an ordinary weekend's Monday: stale", "2026-11-20", "2026-11-24", "2026-11-20"),
+                ("into the next year", "2026-12-31", "2027-01-04", "2027-01-04")):
+            with self.subTest(why, event=event, recorded=recorded):
+                self.assertEqual(relay_module._order_session({"event_time": event + "T18:00:00Z",
+                                                              "recorded_at": recorded + "T11:05:00Z"}),
+                                 date.fromisoformat(session))
+
+    def test_a_send_dated_outside_the_calendars_years_has_no_session(self):
+        # Fail closed (AGENTS.md): never guessed from weekdays.
+        for event, recorded in (("2031-01-02", "2031-01-03"), ("2021-06-01", "2021-06-02"),
+                                ("2030-12-31", "2030-12-31"), ("2021-12-31", "2022-01-03"),
+                                ("2030-12-30", "2031-01-02")):
+            with self.subTest(event=event, recorded=recorded):
+                self.assertIsNone(relay_module._order_session({"event_time": event + "T18:00:00Z",
+                                                               "recorded_at": recorded + "T18:05:00Z"}))
+
+    def test_a_committed_release_after_a_holiday_is_dated_as_the_relay_dates_it(self):
+        close = {"id": "c", "type": "market.session.closed", "schema_version": 1, "payload": {},
+                 "event_time": "2027-01-15T21:00:00Z", "recorded_at": "2027-01-19T11:05:00Z"}
+        release = {"type": "risk.order.released", "payload": {"send": True, "client_order_id": "tw-1"}}
+        groups = [[(1, relay_module.LOG_INPUT, close), (2, relay_module.LOG_DECISION, release)]]
+        self.assertEqual(relay_module._released_sessions(groups), {"tw-1": date(2027, 1, 19)})
 
     def test_an_order_reports_send_is_dated_by_the_session_of_the_order_it_ends(self):
         # ADR 0026, amended 2026-12-05 (release-dating note of 2026-12-11): a fill or a

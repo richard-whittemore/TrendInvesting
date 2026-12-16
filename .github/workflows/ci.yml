@@ -12,12 +12,20 @@ env:
   COVERAGE_MIN: "80.0"
   GOTOOLCHAIN: local
   # The shellcheck pin, set once: the lint job and the job that runs make
-  # check (whose lint runs shellcheck.sh) install this release, and
+  # check-main (whose lint runs shellcheck.sh) install this release, and
   # scripts/shellcheck/shellcheck.sh reads the version from here
   # (docs/dependency-policy.md, "Pinned linter binaries"; docs/development.md, "Shell lint").
   SHELLCHECK_VERSION: "0.11.0"
   SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 
+# Each job that `go` needs has a concurrency group: a push to a pull request
+# (synchronize) cancels the job for the head it replaced, whose result no merge
+# can use. A reopened pull request's jobs are for the same head, so they have
+# groups of their own, as a run on main has: no event cancels a job of the
+# current head, or one on main. The groups are not on the whole workflow, since
+# `go` always runs: a cancelled run would last until `go` got a runner, and the
+# new head would wait for it. Here the replaced run's `go` fails on its own
+# commit (docs/development.md, "Local checks").
 jobs:
   go:
     # The one check the main-branch ruleset requires, so every gating job
@@ -25,13 +33,14 @@ jobs:
     # rule-surface-append-only runs only on a pull request and is skipped on
     # a push to main, where there is no base to compare against.
     if: always()
-    needs: [go-amd64, go-arm64, workflow-and-shell-lint, rule-surface-append-only]
+    needs: [go-amd64, go-arm64, deploy-amd64, workflow-and-shell-lint, rule-surface-append-only]
     runs-on: ubuntu-latest
     steps:
       - name: Require every gating job
         env:
           AMD64_RESULT: ${{ needs.go-amd64.result }}
           ARM64_RESULT: ${{ needs.go-arm64.result }}
+          DEPLOY_RESULT: ${{ needs.deploy-amd64.result }}
           LINT_RESULT: ${{ needs.workflow-and-shell-lint.result }}
           RULE_SURFACE_RESULT: ${{ needs.rule-surface-append-only.result }}
           EVENT_NAME: ${{ github.event_name }}
@@ -39,6 +48,7 @@ jobs:
           set -eu
           test "$AMD64_RESULT" = success
           test "$ARM64_RESULT" = success
+          test "$DEPLOY_RESULT" = success
           test "$LINT_RESULT" = success
           if test "$EVENT_NAME" = pull_request; then
             test "$RULE_SURFACE_RESULT" = success
@@ -47,6 +57,9 @@ jobs:
           fi
 
   rule-surface-append-only:
+    concurrency:
+      group: ci-rule-surface-append-only-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     # A pull request may append a rule surface for a new RulesVersion; it may
     # not rewrite the one a released version already records. The Go test
     # beside RuleSurfaceFingerprints compares today's source against today's
@@ -98,6 +111,9 @@ jobs:
           /tmp/rule-surface-append-only.sh FETCH_HEAD
 
   workflow-and-shell-lint:
+    concurrency:
+      group: ci-workflow-and-shell-lint-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     # actionlint and shellcheck are pinned release binaries verified by
     # SHA-256, not `tool` directives: actionlint's YAML dependency cannot
     # share this module's graph with golangci-lint's (see
@@ -136,6 +152,9 @@ jobs:
         run: actionlint
 
   go-arm64:
+    concurrency:
+      group: ci-go-arm64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Check out repository
@@ -154,10 +173,42 @@ jobs:
       - name: Run Go tests
         run: go test -race -timeout 20m ./...
 
-      - name: Run the LEAN adapter suite
+      - name: Run the adapter suites
         run: make adapter-test
 
+  deploy-amd64:
+    concurrency:
+      group: ci-deploy-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+    # make check's deploy tests, the part go-amd64 does not run
+    # (docs/development.md, "What CI runs").
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The branch author controls the scripts this job executes, so
+          # checkout must not leave GITHUB_TOKEN in .git/config for them to read.
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          # Two files give this job a cache key of its own. Under go-amd64's
+          # key, whichever job ended first would save its build cache for both.
+          cache-dependency-path: |
+            go.mod
+            go.sum
+
+      - name: Run the deploy tests
+        run: ./scripts/isolated-tmp/run.sh make deploy-test
+
   go-amd64:
+    concurrency:
+      group: ci-go-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -174,7 +225,7 @@ jobs:
           cache: true
 
       - name: Install pinned shellcheck
-        # make check runs scripts/shellcheck/shellcheck.sh, which requires the
+        # make check-main runs scripts/shellcheck/shellcheck.sh, which requires the
         # pinned version; the runner image's own shellcheck is older. Verified
         # by SHA-256 like the lint job's copy (docs/dependency-policy.md).
         run: |
@@ -188,10 +239,12 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Run quality gates
-        # The momentum memory-budget test on its two-year fixture (Makefile, check-run).
+        # All of make check but the deploy tests, which deploy-amd64 runs, under
+        # the same temporary folder wrapper (Makefile, check-main). The momentum
+        # memory-budget test runs on its two-year fixture.
         env:
           TI_MOMENTUM_MEMORY_FULL: "1"
-        run: make check
+        run: ./scripts/isolated-tmp/run.sh make check-main
 
       - name: Add coverage to job summary
         if: always()

@@ -106,6 +106,15 @@ type logCommit struct {
 	RecordHash string `json:"record_hash"`
 }
 
+// stoppedMark is the mark a clean stop leaves after a log's last commit,
+// naming that commit's sequence and hash, so it is fully determined by the
+// log before it (ADR 0027, amended 2026-12-15, "The marker"). It has no
+// newline: a reader that does not know it takes it for a torn tail, and a
+// complete line holding it is damage.
+func stoppedMark(sequence uint64, hash string) []byte {
+	return fmt.Appendf(nil, `{"stopped":{"sequence":%d,"record_hash":%q}}`, sequence, hash)
+}
+
 // LogFailedError reports a durable log that a write or a flush failed on.
 // The log refuses every later append: after a failed fsync the kernel may
 // already have dropped the unflushed pages, so a retry that succeeds proves
@@ -215,6 +224,32 @@ func (l *LogWriter) Append(group []Entry) error {
 	return nil
 }
 
+// errLogStopped refuses anything after a clean stop's mark: bytes after it
+// would read as damage (ADR 0027, amended 2026-12-15).
+var errLogStopped = errors.New("journal: the durable log is marked as stopped cleanly, and nothing follows that mark")
+
+// MarkStopped ends the log with the mark of a clean stop, in one write and
+// one flush (ADR 0027, amended 2026-12-15). Call it last, once the run has
+// ended with no error: no later group is accepted. A log that has failed, or
+// that commits nothing, takes no mark, and a mark whose write or flush failed
+// is never retried: the log then reads by what reached the disk.
+func (l *LogWriter) MarkStopped() error {
+	if l.failed != nil {
+		return l.failed
+	}
+	if l.sequence == 0 {
+		return errors.New("journal: the durable log commits nothing, so there is no commit for a clean stop's mark to name")
+	}
+	l.failed = errLogStopped
+	if err := writeAll(l.w, stoppedMark(l.sequence, l.finalHash)); err != nil {
+		return fmt.Errorf("journal: write the clean stop's mark: %w", err)
+	}
+	if err := l.w.Sync(); err != nil {
+		return fmt.Errorf("journal: flush the clean stop's mark: %w", err)
+	}
+	return nil
+}
+
 // validateGroup applies the writer's validators to one group: exactly one
 // input, first, then only decisions, every envelope valid (ADR 0017).
 func validateGroup(group []Entry) error {
@@ -288,6 +323,10 @@ type Recovery struct {
 	Entries         []Entry
 	FinalRecordHash string
 	Torn            *TornTail
+	// Stopped reports that the log ends in the mark a clean stop leaves
+	// (LogWriter.MarkStopped), and so has no torn tail. It is false for a
+	// log read only in part (RecoverLogStart).
+	Stopped bool
 }
 
 // JournalHeader returns the ADR 0017 journal header for the recovered
@@ -313,6 +352,10 @@ func (r Recovery) JournalHeader() (Header, error) {
 // complete valid record lines of one uncommitted group followed by at most
 // one final fragment with no newline. The torn tail is reported, not
 // recovered. Anything else returns a *LogDamageError.
+//
+// One final fragment is no torn tail: exactly the mark of a clean stop for
+// the last commit, with no record after that commit, is reported as Stopped,
+// and bytes after that mark are damage (ADR 0027, amended 2026-12-15).
 func RecoverLog(r io.Reader) (Recovery, error) {
 	return recoverLog(r, -1)
 }
@@ -322,8 +365,8 @@ func RecoverLog(r io.Reader) (Recovery, error) {
 // that closes the last of them, so a reader that needs only a run's first
 // records (its configuration and approval, ADR 0027) never reads the rest of
 // a long log. FinalRecordHash is then the hash of the last group read, not
-// the log's, and a damaged or torn part past those groups is not seen. A log
-// holding fewer groups is recovered whole.
+// the log's, and a damaged or torn part, or a clean stop's mark, past those
+// groups is not seen. A log holding fewer groups is recovered whole.
 func RecoverLogStart(r io.Reader, groups int) (Recovery, error) {
 	return recoverLog(r, groups)
 }
@@ -343,7 +386,7 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 		return Recovery{}, errors.New("journal: the durable log's header line is incomplete; a log is created with its header flushed before any input, so nothing was ever recorded in it")
 	}
 	var header LogHeader
-	if err := decodeStrict(headerLine.bytes, &header); err != nil {
+	if err := event.DecodeStrict(headerLine.bytes, &header); err != nil {
 		return Recovery{}, fmt.Errorf("journal: decode the durable log header: %w", err)
 	}
 	if err := checkLogVersion(header.LogVersion); err != nil {
@@ -354,6 +397,7 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 	}
 
 	scan := logScan{chain: newLogChain(header), offset: headerLine.n, committedOffset: headerLine.n}
+	stopped := false
 	for line := 2; ; line++ {
 		next, err := readLogLine(reader)
 		if err != nil {
@@ -363,6 +407,10 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 			break
 		}
 		if !next.complete {
+			var reason string
+			if stopped, reason = scan.stoppedBy(next); reason != "" {
+				return Recovery{}, &LogDamageError{Line: line, Offset: scan.offset, Reason: reason}
+			}
 			scan.offset += next.n
 			break
 		}
@@ -375,8 +423,8 @@ func recoverLog(r io.Reader, groups int) (Recovery, error) {
 		}
 	}
 
-	recovery := Recovery{Header: header, Entries: scan.committed, FinalRecordHash: scan.committedHash}
-	if scan.offset > scan.committedOffset {
+	recovery := Recovery{Header: header, Entries: scan.committed, FinalRecordHash: scan.committedHash, Stopped: stopped}
+	if !stopped && scan.offset > scan.committedOffset {
 		recovery.Torn = &TornTail{Offset: scan.committedOffset, Length: scan.offset - scan.committedOffset, Records: len(scan.pending)}
 	}
 	return recovery, nil
@@ -396,14 +444,35 @@ type logScan struct {
 	pendingHash     string
 }
 
+// stoppedBy reports whether fragment, the log's final bytes with no newline,
+// is exactly the mark of a clean stop for the last commit, with no record
+// after that commit. Bytes after the whole mark are damage, and it returns
+// why: the engine writes none, and the run did not crash, so its log must
+// not read as a torn one (ADR 0027, amended 2026-12-15, "How it is read").
+func (s *logScan) stoppedBy(fragment logLineRead) (stopped bool, damage string) {
+	if len(s.committed) == 0 || len(s.pending) != 0 {
+		return false, ""
+	}
+	after, marked := bytes.CutPrefix(fragment.bytes, stoppedMark(s.sequence, s.committedHash))
+	switch {
+	case !marked:
+		return false, ""
+	case len(after) != 0 || fragment.tooLong:
+		return false, "bytes follow the mark of a clean stop, which is the last thing the engine writes"
+	}
+	return true, ""
+}
+
 // accept checks one complete line, ending at byte end, against everything
 // before it and takes it, or returns why the log is damaged.
 func (s *logScan) accept(line logLineRead, end int64) string {
 	if line.tooLong {
 		return fmt.Sprintf("a line is longer than the %d bytes a record may take", maxLineBytes)
 	}
+	// A durable log is read back only by the build family that wrote it, so a
+	// field or value the line should not hold is damage.
 	var parsed logLine
-	if err := decodeStrict(line.bytes, &parsed); err != nil {
+	if err := event.DecodeStrict(line.bytes, &parsed); err != nil {
 		return fmt.Sprintf("the line is not a durable log line: %v", err)
 	}
 	switch {
@@ -493,21 +562,6 @@ func readLogLine(r *bufio.Reader) (logLineRead, error) {
 			return logLineRead{}, err
 		}
 	}
-}
-
-// decodeStrict decodes one JSON value that must fill the whole line and name
-// no field the type does not declare: a durable log is read back only by the
-// build family that wrote it, so anything unexpected is damage.
-func decodeStrict(line []byte, v any) error {
-	decoder := json.NewDecoder(bytes.NewReader(line))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(v); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("the line holds more than one JSON value")
-	}
-	return nil
 }
 
 // checkLogVersion fails closed in both directions, as checkFormatVersion

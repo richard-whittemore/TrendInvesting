@@ -330,6 +330,11 @@ still hold the IDs: keep them out of the repository, issues and iCloud.
 - **Refusals.** The log records what an input decided, not whether the
   engine refused it, so a refusal is compared only through the records it
   changed. The report counts the inputs the candidate refused.
+- **Who sent an input.** A serving engine refuses any adapter but its own
+  and records nothing of it ([engine](engine.md), "What can go wrong"), so
+  a copied log holds no such refusal to compare. The replay does not judge
+  a recorded input's source: a log recorded from another source replays as
+  it was decided.
 - **The adapter, the data job and IBKR.** It re-decides the engine only;
   the inputs are taken as production recorded them. The whole-day
   [scenario tests](scenario-tests.md) cover the other programs.
@@ -392,7 +397,8 @@ status; that the release workflow replays the engine it built before
 attesting it and the nightly workflow replays main's build; and that in
 both the replay is the step's last command, with no `|| true`, no
 continue-on-error and no `if:` on the step, on any later step or on the
-job, and the step has its own `timeout-minutes`, checked against copies of
+job (the release's separate failure alert job apart, which cannot publish),
+and the step has its own `timeout-minutes`, checked against copies of
 the release workflow broken each of those ways. In
 `cmd/engine/shadow_fixtures_test.go`, `TestTheCommittedDeclarationsAreNarrow`
 refuses a committed declaration that does not name its session and record,

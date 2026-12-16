@@ -37,6 +37,9 @@
 //
 // It exits 0 when every check passes, 1 when any fails, and 2 when an
 // input cannot be read or compared at all.
+//
+// A second use, "parity limits -config FILE NAME=FILE...", checks a run's
+// orders against a deployed configuration's limits (runLimits).
 package main
 
 import (
@@ -98,6 +101,9 @@ func (n *named) set(s string) error {
 }
 
 func run(args []string, stdout, stderr io.Writer) (bool, error) {
+	if len(args) > 0 && args[0] == "limits" {
+		return runLimits(args[1:], stdout, stderr)
+	}
 	var mom, months, bst, sess named
 	var calendarFile string
 	sessions := parity.Sessions(parity.NYSESessions)
@@ -346,6 +352,9 @@ func compareLot(name string, _ []byte, plan []string, tags []tag) (parity.Report
 func compareIRA(name string, raw []byte, plan []string, tags []tag, sessions parity.Sessions) (parity.Report, int, error) {
 	ms, err := decodeAll(tags, parity.DecodeIRA)
 	if err != nil {
+		return parity.Report{}, 0, err
+	}
+	if err := parity.CheckIRASizing(name, ms); err != nil {
 		return parity.Report{}, 0, err
 	}
 	orders, err := parity.DecodeOrders(raw)

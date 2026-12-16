@@ -132,8 +132,24 @@ installer_sha() {
   fi
 }
 
+# bounded_fetch URL OUT MAX_SECONDS MAX_BYTES: one download with a connect
+# timeout, a time limit per attempt and a size cap, so a stalled or oversized
+# transfer ends with an error instead of hanging. An attempt that moves under
+# 1 KiB/s for a minute is a stall and ends then; no retry starts once
+# MAX_SECONDS have passed, so every attempt together ends within twice
+# MAX_SECONDS (curl lets a retry begun inside the limit run its own).
+# deploy/release.sh carries the same function, word for word (ti-release is
+# installed as one file and cannot source anything beside it);
+# deploy/rehearsal/test-fetch-bounds.sh keeps the two identical.
+bounded_fetch() {
+  curl -fsSL --retry 3 --retry-max-time "$3" --connect-timeout 20 --speed-limit 1024 --speed-time 60 --max-time "$3" --max-filesize "$4" -o "$2" "$1"
+}
+
 # fetch URL SHA256 DEST: download to a cache, verify, then place. A cached
-# file that fails its checksum is deleted and fetched again once.
+# file that fails its checksum is deleted and fetched again once. Each attempt
+# has an hour (the Gateway installer is hundreds of megabytes), a stall ends
+# an attempt after a minute, all attempts end within two hours, and the
+# transfer has a 2 GiB cap; the checksum is the integrity check.
 fetch() {
   local url=$1 sha=$2 dest=$3
   mkdir -p "$dl_cache"
@@ -141,7 +157,7 @@ fetch() {
     return 0
   fi
   rm -f "$dest"
-  curl -fsSL --retry 3 --output "$dest.part" "$url"
+  bounded_fetch "$url" "$dest.part" 3600 2147483648 || die "could not download $url within two hours (an hour per attempt, a stall ends an attempt after a minute) and 2 GiB; nothing installed"
   if ! echo "$sha  $dest.part" | sha256sum -c --status -; then
     rm -f "$dest.part"
     die "checksum mismatch for $url (expected $sha); not installing. See the runbook, 'Bumping a pinned version'."
@@ -879,6 +895,16 @@ $busy"
       old_build=$(cat "$bin/BUILD")
     fi
   fi
+  # The reporter unit installed below names the network watchdog, and a
+  # reporter that does not know the name fails every firing and cannot page for
+  # it, so an older one is refused before anything is written
+  # (docs/manual/server.md, "The network watchdog"). Its names are compiled in.
+  local reporter=$bin/ti-reporter watch=ti-network-watchdog
+  case " $programs " in *" ti-reporter "*) if test -f "$dist/ti-reporter"; then reporter=$dist/ti-reporter; fi ;; esac
+  if test -f "$reporter"; then
+    LC_ALL=C grep -aqF -- "$watch" "$reporter" ||
+      die "$reporter does not know $watch, which the reporter's unit file names, so every reporter firing would fail. Install a newer build first (sudo ti-release <tag>, or a newer dist/), then run services again; nothing installed"
+  fi
   # Preserve the owner's joint login choice; stale selectors must be resolved
   # before installation (docs/manual/server.md, The Traditional IRA's Gateway).
   if test -e "$etc/gateway-login"; then
@@ -949,6 +975,7 @@ CONF
   install -m 0755 "$here/libexec/check-adapter-port.py" /usr/local/libexec/trend-investing/
   install -m 0755 "$here"/ira-replay.sh "$here"/ira-replay.py /usr/local/libexec/trend-investing/
   install -m 0755 "$here/memory.py" /usr/local/libexec/trend-investing/
+  install -m 0755 "$here/network_watchdog.py" /usr/local/libexec/trend-investing/
   install -d -o ti-trader -g ti-trader -m 0750 /var/lib/trend-investing/memory
   install_engine_settings "$here/etc/engines" "$etc/engines"
   # Non-secret gateway settings. Restart times are New York time (the unit sets TZ).
@@ -1192,6 +1219,10 @@ EOF
     systemctl enable --now ti-data@roth-ira.timer ti-reporter@roth-ira.timer
     if mac_mini; then
       systemctl enable --now ti-clock-check.timer
+    else
+      # It runs unattended in every week (docs/manual/server.md, "The network
+      # watchdog"); the Mac mini's container has no networkd of its own.
+      systemctl enable --now ti-network-watchdog.timer
     fi
     systemctl enable ti-dashboard.service
     if ! systemctl restart ti-dashboard.service; then

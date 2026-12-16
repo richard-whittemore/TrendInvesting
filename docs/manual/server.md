@@ -122,7 +122,7 @@ upgraded to 4 GB on 2026-12-10 ("Memory", below).
 | --- | --- | --- |
 | `ti-gateway` | IB Gateway and IBC | the IBKR login, handed to it alone |
 | `ti-ntfy` | your own ntfy server (below) | its own cache folder, `/var/lib/ntfy`, and nothing else |
-| `ti-trader` | the data step, the engines, the Boost adapter, the reporter, the dashboard, and the `operator` and `journal-query` tools when you run them | the market data, the engines' logs; a private copy of the secrets file (the data step, the engines, the reporter) or of the Boost account's file (the Boost adapter), each handed only to the units that need it; never the IBKR login |
+| `ti-trader` | the data step, the Flex readers, the engines, the adapters, the reporter, the failed-unit page, the dashboard, the memory sampler, and the `operator` and `journal-query` tools when you run them | the market data, the engines' logs; a private view of the secrets file holding only the keys it reads (the data step, the Flex readers, the reporter, the failed-unit page; "Where the secrets live", below) or a private copy of its own account's file (the adapters, the Flex readers), each handed only to the units that need it; never the IBKR login |
 
 All are system users with no login shell. You log in as `ubuntu` and use
 `sudo`.
@@ -140,8 +140,9 @@ Times below are New York time unless marked UTC (the memory timer uses UTC).
 | `ti-reporter@boost.timer` and `ti-reporter@boost.service` | The reporter: alerts and the daily summary ([alerts and dashboard](alerts-and-dashboard.md)). One instance per account; Boost's and both IRA reporter timers are enabled | **Every 5 minutes, around the clock, seven days a week**, so an alert reaches you within 5 minutes, overnight and at weekends too. A firing missed while the server was down runs at boot. A run is stopped after 4 minutes | Built and installed by `provision.sh services`. It reads the log named by the Boost engine's `run.env` at every firing, until the engine has been started once it logs that it is waiting for the account's first run, skips only the reading of the log, and otherwise runs as usual ("The reporter before the first run", below); it fails, with a message, until the `secrets.env` entries below are filled in |
 | `ti-memory.timer` | Triggers the memory sampler ([Measuring the server](#measuring-the-server)) | Every five minutes in UTC; the sampler appends only within the selected week | Installed; the owner enables it for the measurement week |
 | `ti-memory.service` | Records server total memory, unit counters and installed schedules | On each memory timer firing or a manual start; stopped after two minutes | Requires `memory.env`; failed samples page once and a good run resolves the episode |
-| `ti-unit-failed@.service` | The page that a unit failed: the engine, the adapter, the reporter, the Gateways, the data jobs, the Flex readers, the memory sampler and the Gateway port guard each name it in `OnFailure=`, so systemd starts one instance, named after the failed unit (for the engine, `ti-unit-failed@ti-engine@boost.service.service`), the moment that unit fails. It sends one urgent page through the reporter's channels naming the unit, the failed run's last journal line and the manual row to read ("A failed unit", below) | Only when one of those units fails; never by itself otherwise | Installed by `provision.sh services` with the other units |
-| `ti-dashboard.service` | The read-only dashboard, on loopback port 8088 | Starts at boot (enabled) | Built and installed by `provision.sh services`; it finds the Boost engine's current run, the newest link of its chain of runs, on every request and follows the chain of runs back to the first, so a restart or an upgrade of the engine needs no dashboard restart. It shows a message, not a figure, until the engine has run once. Install order when a release adds a flag to its unit (the skipped-dividends flag): release the dashboard build first, then install the unit with `provision.sh services`; an older binary refuses an unknown flag and the unit fails, and so does a rollback to a build from before the flag while the new unit is installed (roll the unit back with it) |
+| `ti-network-watchdog.timer` and `ti-network-watchdog.service` | Restarts networking, never the machine, when the primary interface has failed or lost its address, and pages once it is back ([The network watchdog](#the-network-watchdog)) | Every minute, from three minutes after boot | Built, not yet installed on the server. `provision.sh services` installs and enables it |
+| `ti-unit-failed@.service` | The page that a unit failed: the engine, the adapter, the reporter, the Gateways, the data jobs, the Flex readers, the memory sampler, the network watchdog and the Gateway port guard each name it in `OnFailure=`, so systemd starts one instance, named after the failed unit (for the engine, `ti-unit-failed@ti-engine@boost.service.service`), the moment that unit fails. It sends one urgent page through the reporter's channels naming the unit, the failed run's last journal line and the manual row to read ("A failed unit", below) | Only when one of those units fails; never by itself otherwise | Installed by `provision.sh services` with the other units |
+| `ti-dashboard.service` | The read-only dashboard, on loopback port 8088 | Starts at boot (enabled) | Built and installed by `provision.sh services`; it finds the Boost engine's current run, the newest link of its chain of runs, on every request and follows the chain of runs back to the first, so a restart or an upgrade of the engine needs no dashboard restart. It shows a message, not a figure, until the engine has run once. Install order when a release adds a flag to its unit (the skipped-dividends and incomplete-read flags): release the dashboard build first, then install the unit with `provision.sh services`; an older binary refuses an unknown flag and the unit fails, and so does a rollback to a build from before the flag while the new unit is installed (roll the unit back with it) |
 | `ti-ntfy.service` | Your own ntfy server: the only place the daily summary goes ("Your own ntfy server", below). Listens on the server's Tailscale address, port 2586, and nowhere else | Starts at boot once `provision.sh ntfy` has enabled it; tried again every 10 seconds if the Tailscale address is not up yet | Installed by `provision.sh ntfy`, which you run after joining Tailscale. Not part of `provision.sh all` |
 | `tailscaled` | Tailscale | At boot | Installed by `provision.sh base` |
 
@@ -154,7 +155,9 @@ reboots by itself, because a reboot logs the Gateway out.
 
 The server has no Go and does not update itself. To put a fix on it, merge it: a merge that changes a release program is tagged for you ("Tagging a release" below), or you can still tag a merged commit on your Mac (`git tag -a v1.2.3 -m "v1.2.3"` and push the tag); either way GitHub builds the server's eight Go programs and publishes them as a tagged GitHub release with their checksums and a build attestation. Then, on the server over Tailscale, run `sudo ti-release v1.2.3`. It downloads that release, checks it, keeps the build now installed as the previous one, installs the seven programs other than the engine while leaving the engine binary and its build identity untouched, restarts the dashboard and prints what changed. If the dashboard does not come back, it puts the previous build back and tells you.
 
-**Tagging a release.** After every merge to main, `.github/workflows/release-tag.yml` decides whether the merge needs a release, with `scripts/release-tag/next_tag.py`. It does when the merge changed `go.mod`, `go.sum` or any file in a Go package one of the programs `ti-release --programs` lists is built from (the program's own package under `cmd/` or any package of this repository it imports), other than a `_test.go` file, or any file such a package compiles in with `//go:embed`, in a subdirectory too (a `//go:embed templates` takes every file under `templates/`; a file is matched against the embed patterns by its path, so deleting one counts as well). A merge that changes what the release's shadow replay reads also gets a tag: a file under `cmd/engine/testdata/shadow-replay/` (the committed synthetic logs and their declarations, `expected.json`) or `scripts/shadow-replay/replay-committed-logs.sh`, so a merge that only declares a difference clears a failed replay with a release of its own ([shadow replay](shadow-replay.md), "In the release and nightly on main"). A merge that changes only docs, other tests, Python or other scripts gets no tag. The change is read from the commit of the highest version tag in the merge's history to the merge, not just from the previous main, so a merge whose own run was cancelled (a waiting run is dropped when a newer merge arrives), failed or never started is still released by the next run, whatever that merge changed; when no version tag is in the merge's own history there is no change to read, and the merge is tagged whatever it changed, so a dropped first release is not lost to a later docs merge. The new tag is the next patch after the highest `vMAJOR.MINOR.PATCH` tag (`v0.1.5` after `v0.1.4`; `v0.1.0` if there is none); tags in any other form (`v1.2`, `v1.2.3-rc1`, `v01.2.3`) are ignored when finding the highest. The tag is annotated and made by the workflow's own token. The release-tag ruleset lets anyone with write access to the repository, this workflow included, create a new `v*` tag, and lets no one but the owner move or delete one (`docs/runbooks/lightsail-deployment.md`, "Upgrading: tag, release, `ti-release`", step 0); `ti-release` refuses a tag whose commit is not on main. The workflow does not trust a tag it did not check: if any `vMAJOR.MINOR.PATCH` tag is a lightweight tag or is on a commit that is not on main (one made by mistake with a write-access token), the run fails, naming the tag and saying the owner must delete it, rather than using it (a `v9.0.0` on a branch commit would make every later tag `v9.0.x`) or skipping it (a lightweight tag on a merge would make that merge look already tagged, the release workflow would refuse it, and the merge would go unreleased behind a green run). Every later run fails the same way until the tag is gone, so nothing is tagged meanwhile. Such a tag never has a release. What you do: delete it, which only you can (`git push origin :refs/tags/<tag>`), then re-run the newest failed "Release tag" run; it covers every merge since the last version tag. Tags in other forms are ignored here too. A tag pushed by that token starts no other workflow, so the same workflow then starts the release workflow on the tag (`gh workflow run release.yml --ref` the tag). It is started, not called as a reusable workflow, because `ti-release` requires the build attestation's source ref to be the tag, and a called workflow records the calling run's ref (main) instead; a started release run refuses any ref that is not a `v*` tag. Changes to `deploy/build-engine.sh` or the `Makefile` alone do not tag, although they shape the build; tag by hand if one needs releasing, and only a commit newer than the newest version tag (a descendant of the highest `vMAJOR.MINOR.PATCH` tag's commit, not that commit itself): a hand tag on an older commit would give older code the highest version, and the next docs-only merge would be released again (`docs/runbooks/lightsail-deployment.md`, "The tag"). Tags are only ever created, never moved or deleted. Re-running the workflow is safe. A commit that a version tag already carries gets no new tag, whether the tag is on the commit itself or on a later merge (so a late run for an older merge never gives it a version above a newer release's), and a tag that already exists is refused by git and by the tag ruleset rather than replaced. Re-running is also how a tag with no release is recovered: if a run pushed the tag but did not start the release (the push's connection dropped, or starting the release failed), re-run that run ("Re-run all jobs"). It finds the commit already tagged, checks that the tag has no GitHub release and no release run queued, running or succeeded, and only then starts the release on the tag; if the tag has a release, or one is on its way, it starts nothing, so a tag is never released twice. A release run that failed does not count, so re-running starts a fresh one. Every merge that needs no tag makes the same check on the highest version tag in its history, so a release that failed is started again by the next merge's run without you doing anything. A failed release looks like this: in the repository's Actions tab the "Release" run on the tag is red, while the "Release tag" run that started it is green (it only starts the build and does not wait for it), and `sudo ti-release <tag>` on the server says the tag has no release; nothing is installed. What you do: open the red "Release" run and read which step failed. If it was a passing fault (a download or GitHub error), choose "Re-run all jobs" on it, or just wait for the next merge. If the build itself is broken, re-running fails the same way (and each docs merge starts one more red run): merge a fix, which gets the next tag and its own release. If the failed step is "Shadow-replay the engine it built", the engine just built decides the committed synthetic logs differently from the engine that recorded them, so no release is published for that tag ([shadow replay](shadow-replay.md), "In the release and nightly on main"). Re-running it replays the same tag and fails the same way: fix the change, or declare it, in a pull request; that merge gets the next tag and its own release, even when it changes only the declarations. Each job stops after a few minutes (10 for the tag, 5 for starting the release) rather than holding the one-run-at-a-time queue. A merge that is tagged only publishes the release; nothing installs it, so you still run `sudo ti-release <tag>` on the server.
+**Tagging a release.** After every merge to main, `.github/workflows/release-tag.yml` decides whether the merge needs a release, with `scripts/release-tag/next_tag.py`. It does when the merge changed `go.mod`, `go.sum` or any file in a Go package one of the programs `ti-release --programs` lists is built from (the program's own package under `cmd/` or any package of this repository it imports), other than a `_test.go` file, or any file such a package compiles in with `//go:embed`, in a subdirectory too (a `//go:embed templates` takes every file under `templates/`; a file is matched against the embed patterns by its path, so deleting one counts as well). A merge that changes what the release's shadow replay reads also gets a tag: a file under `cmd/engine/testdata/shadow-replay/` (the committed synthetic logs and their declarations, `expected.json`) or `scripts/shadow-replay/replay-committed-logs.sh`, so a merge that only declares a difference clears a failed replay with a release of its own ([shadow replay](shadow-replay.md), "In the release and nightly on main"). A merge that changes only docs, other tests, Python or other scripts gets no tag. The change is read from the commit of the highest version tag in the merge's history to the merge, not just from the previous main, so a merge whose own run was cancelled (a waiting run is dropped when a newer merge arrives), failed or never started is still released by the next run, whatever that merge changed; when no version tag is in the merge's own history there is no change to read, and the merge is tagged whatever it changed, so a dropped first release is not lost to a later docs merge. The new tag is the next patch after the highest `vMAJOR.MINOR.PATCH` tag (`v0.1.5` after `v0.1.4`; `v0.1.0` if there is none); tags in any other form (`v1.2`, `v1.2.3-rc1`, `v01.2.3`) are ignored when finding the highest. The tag is annotated and made by the workflow's own token. The release-tag ruleset lets anyone with write access to the repository, this workflow included, create a new `v*` tag, and lets no one but the owner move or delete one (`docs/runbooks/lightsail-deployment.md`, "Upgrading: tag, release, `ti-release`", step 0); `ti-release` refuses a tag whose commit is not on main. The workflow does not trust a tag it did not check: if any `vMAJOR.MINOR.PATCH` tag is a lightweight tag or is on a commit that is not on main (one made by mistake with a write-access token), the run fails, naming the tag and saying the owner must delete it, rather than using it (a `v9.0.0` on a branch commit would make every later tag `v9.0.x`) or skipping it (a lightweight tag on a merge would make that merge look already tagged, the release workflow would refuse it, and the merge would go unreleased behind a green run). Every later run fails the same way until the tag is gone, so nothing is tagged meanwhile. Such a tag never has a release. What you do: delete it, which only you can (`git push origin :refs/tags/<tag>`), then re-run the newest failed "Release tag" run; it covers every merge since the last version tag. Tags in other forms are ignored here too. A tag pushed by that token starts no other workflow, so the same workflow then starts the release workflow on the tag (`gh workflow run release.yml --ref` the tag). It is started, not called as a reusable workflow, because `ti-release` requires the build attestation's source ref to be the tag, and a called workflow records the calling run's ref (main) instead; a started release run refuses any ref that is not a `v*` tag. Before it builds anything, the release run checks its tag with `scripts/release-tag/check-release-tag.sh`. It reads the tag from GitHub again, because the workflow's checkout step replaces its local copy of the tag with the bare commit (which made every annotated tag look lightweight, so every release run failed before this check read the tag again). It then refuses a tag it cannot read, a lightweight tag, a tag that no longer names the commit the run started on (it was moved meanwhile), and a tag whose commit is not on main. A release run uses the workflow and scripts of its own tag, so a fix to either helps only tags made after it is merged: re-running an older tag fails as before. Changes to `deploy/build-engine.sh` or the `Makefile` alone do not tag, although they shape the build; tag by hand if one needs releasing, and only a commit newer than the newest version tag (a descendant of the highest `vMAJOR.MINOR.PATCH` tag's commit, not that commit itself): a hand tag on an older commit would give older code the highest version, and the next docs-only merge would be released again (`docs/runbooks/lightsail-deployment.md`, "The tag"). Tags are only ever created, never moved or deleted. Re-running the workflow is safe. A commit that a version tag already carries gets no new tag, whether the tag is on the commit itself or on a later merge (so a late run for an older merge never gives it a version above a newer release's), and a tag that already exists is refused by git and by the tag ruleset rather than replaced. Re-running is also how a tag with no release is recovered: if a run pushed the tag but did not start the release (the push's connection dropped, or starting the release failed), re-run that run ("Re-run all jobs"). It finds the commit already tagged, checks that the tag has no GitHub release and no release run queued, running or succeeded, and only then starts the release on the tag; if the tag has a release, or one is on its way, it starts nothing, so a tag is never released twice. A release run that failed does not count, so re-running starts a fresh one. Every merge that needs no tag makes the same check on the highest version tag in its history, so a release that failed is started again by the next merge's run without you doing anything. A failed release opens an issue ("When a release fails" below). Each job stops after a few minutes (10 for the tag, 5 for starting the release) rather than holding the one-run-at-a-time queue. A merge that is tagged only publishes the release; nothing installs it, so you still run `sudo ti-release <tag>` on the server.
+
+**When a release fails.** If the "Release" run on a tag ends in anything but success (a failed step, the run's 30-minute limit, or a cancelled run), it opens an issue in this public repository titled "Release run failed", naming the tag, the result and the run; while that issue is open, every later failure adds a comment to it instead of opening another. GitHub notifies you of it as it does of any issue here; it does not page, and it is not in the private alerts repository, which the workflow has no credential for (the weekly mutation run's issue takes the same route). In the repository's Actions tab the "Release" run on the tag is red (or grey if it was cancelled, and perhaps if it hit its time limit), while the "Release tag" run that started it is green (it only starts the build and does not wait for it), and `sudo ti-release <tag>` on the server says the tag has no release; nothing is installed. What you do: open the "Release" run and read which step failed. If it was a passing fault (a download or GitHub error), choose "Re-run all jobs" on it, or just wait for the next merge. If the build itself is broken, re-running fails the same way (and each docs merge starts one more red run): merge a fix, which gets the next tag and its own release. If the failed step is "Shadow-replay the engine it built", the engine just built decides the committed synthetic logs differently from the engine that recorded them, so no release is published for that tag ([shadow replay](shadow-replay.md), "In the release and nightly on main"). Re-running it replays the same tag and fails the same way: fix the change, or declare it, in a pull request; that merge gets the next tag and its own release, even when it changes only the declarations. Close the issue once a later release is published; nothing closes it for you. Releases run one at a time for each tag, and a newer run never cancels one in progress; runs on two tags can overlap, since they share no tag and no release. No issue is opened when GitHub never starts the run or its alert job, when a waiting run is cancelled (a newer run on the same tag takes its place), or for a tag made before this alert was merged; a failed "Release tag" run opens none either, and shows only as a red run in the Actions tab.
 
 **Installing a release** is quiet by design. Once the release is fetched and checked, `ti-release` opens a maintenance window sized to its own worst case (the wait below plus 5 minutes, never more than about 7), waits until it is 1 to 3 minutes past a 5-minute mark on the clock (the reporter fires at the marks, up to a minute late, and a firing can run for minutes, so no time is certain to be clear of one; it asks the time, divides the seconds since the epoch by 300 and waits for the 60th second of the next 5-minute cycle if it is not already between the 60th and the 239th, which makes a collision unlikely, and the window makes one harmless), installs the programs, restarts the dashboard, checks that it stays up, and closes the window as it exits, whether the release worked or not. If you have already opened a window by hand (`ti-maintenance start`), `ti-release` uses it as it is: it neither replaces, extends nor ends it, and says so. While the window is open a unit that fails because of the install is recorded and not paged, the heartbeat still pings, and every capital-safety alert still pages ([alerts and dashboard](alerts-and-dashboard.md), "Maintenance windows"). A release that does not verify puts the previous build back and closes the window too, so whatever is still broken pages at the reporter's next firing, at most 5 minutes later. You will see "ti-release: waiting N seconds for a quiet moment after a 5-minute mark" and the window's end time in its output; the dashboard says "Maintenance until ..." meanwhile. `ti-release` needs `ti-maintenance` beside it: `sudo deploy/release.sh --install` puts both in `/usr/local/sbin`, and a `ti-release` older than this change must be installed again that way once before its next run; without `ti-maintenance` it installs nothing and says so. The marker is `/run/ti-maintenance/maintenance.json`, in a folder that only root can write: the reporter, the failed-unit hook and the dashboard only read it, so none of them can be made to follow a path that another user swapped, and no unit file or permission changes. It is on `/run`, so a reboot ends any window. It has one fixed layout that `ti-maintenance` writes and the reporter and `ti-maintenance status` both insist on; a file in any other layout (a typo, a damaged copy) counts as no window, and the reporter says so once in its output, never as a page. Each window has an id that `ti-maintenance start` prints; `ti-release` ends only the window with the id it opened (`ti-maintenance end --id <id>`), and just before it replaces anything it needs at least 120 seconds of window left: if there is less (a window you opened, or its own), it waits for that one to end and then opens one of its own for 300 seconds, so it never installs with none and never has two. `ti-maintenance start` refuses while a window is open (`start --replace` replaces it), and every `ti-maintenance` command takes a lock (`flock`, which the server has; the command refuses without it), waiting at most 10 seconds and then failing with "maintenance lock busy", so a start that arrives while another command is closing a window is not undone by it and a stalled command never blocks `ti-release` for ever. A window's length counts from when the lock was got. If `start` is refused because someone opened a window meanwhile, `ti-release` looks at how much of it is left and waits it out or opens its own, up to four times, and refuses to install if none holds; it checks that no engine unit is restarting again after any wait, right before the swap. To cut a window short, `sudo ti-maintenance end`; `ti-maintenance status` says whether one is open, judging the marker as the reporter does.
 
@@ -221,7 +224,7 @@ the same disk as the files, and a snapshot would carry both.
 | File | What it holds | Who reads it |
 | --- | --- | --- |
 | `ibkr-login-joint.env`, `ibkr-login-trad-ira.env`, `ibkr-login-roth-ira.env`, `ibkr-login-live.env` | one file per IBKR login, holding the IBKR username and password, the trading mode (`paper`, or `live` for the real login), optional second-factor device (`IB Key` for live), and the read-only switch (`TWS_READONLY_API=yes`). Read-only means the Gateway refuses every order from the adapter, paper included; you set it to `no` yourself, as a step of the first-paper-order runbook | only the selected login is staged by a root pre-start into `ti-gateway.service`'s runtime directory. IBC's settings file is written from it into memory on each start, never to disk beside the code |
-| `secrets.env` | `IBKR_ACCOUNT_TRAD_IRA`, `IBKR_ACCOUNT_ROTH_IRA`, `MASSIVE_API_KEY`, `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN`, `TI_PUSHOVER_USER_KEY`, `TI_PAGERDUTY_ROUTING_KEY` (unused: the server pages through Pushover), `TI_GITHUB_ISSUES_TOKEN`, `TI_GITHUB_ISSUES_REPO`, `TI_HEARTBEAT_URL`, and the Flex reader's `TI_IBKR_FLEX_TOKEN`, `TI_IBKR_FLEX_QUERY_ID` and `TI_IBKR_FLEX_TRADES_QUERY_ID` | handed as a private credential file (`LoadCredential`) to the data job, the engines, the reporter and the Flex readers; the dashboard is given none |
+| `secrets.env` | `IBKR_ACCOUNT_TRAD_IRA`, `IBKR_ACCOUNT_ROTH_IRA`, `MASSIVE_API_KEY`, `TI_NTFY_TOPIC`, `TI_NTFY_SERVER`, `TI_PUSHOVER_APP_TOKEN`, `TI_PUSHOVER_USER_KEY`, `TI_GITHUB_ISSUES_TOKEN`, `TI_GITHUB_ISSUES_REPO`, `TI_HEARTBEAT_URL`, and the Flex reader's `TI_IBKR_FLEX_TOKEN`, `TI_IBKR_FLEX_QUERY_ID` and `TI_IBKR_FLEX_TRADES_QUERY_ID` | never handed whole to a unit: each is handed a view holding only the keys it reads (below). The engines and the dashboard are given none |
 | `accounts/boost.env` | `IBKR_ACCOUNT_BOOST`: the Boost account's number, alone | handed as a private copy to the Boost adapter (`ti-adapter-boost.service`) and to the Boost account's Flex reader (`ti-flex@boost.service`) |
 | `accounts/trad-ira.env` | `IBKR_ACCOUNT_TRAD_IRA`: the Traditional IRA's number, alone | handed as a private copy to that account's adapter (`ti-adapter@trad-ira.service`) and its Flex reader (`ti-flex@trad-ira.service`) |
 | `accounts/roth-ira.env` | `IBKR_ACCOUNT_ROTH_IRA`: the Roth IRA's number, alone | handed as a private copy to its adapter (`ti-adapter@roth-ira.service`, client ID 13) and Flex reader (`ti-flex@roth-ira.service`) |
@@ -259,6 +262,44 @@ with `TWS_SECOND_FACTOR_DEVICE=IB Key`; never remove the explicit
 `TWS_READONLY_API=yes` line from a live file. See the
 [login selection runbook](../runbooks/gateway-login.md#login-files-and-selection)
 for the exact commands and file mapping.
+
+**Each unit gets only its own keys.** When the secrets are unlocked,
+`ti-secrets` writes beside the decrypted `secrets.env` one view of it per
+kind of unit, in `/run/trend-investing/secrets/units/` (root only, 0600, in
+the same in-memory file system), and each unit is handed its view as its
+private credential file (`LoadCredential`), never the whole file:
+
+| View | Handed to | Keys it holds |
+| --- | --- | --- |
+| `units/data.env` | the data jobs (`ti-data.service`, `ti-data@<account>.service`) | `MASSIVE_API_KEY` |
+| `units/flex.env` | the Flex readers (`ti-flex@<account>.service`) | `TI_IBKR_FLEX_TOKEN`, `TI_IBKR_FLEX_QUERY_ID`, `TI_IBKR_FLEX_TRADES_QUERY_ID` (the IRAs read their own from their account file) |
+| `units/reporter.env` | the reporter (`ti-reporter@<account>.service`) and the failed-unit page (`ti-unit-failed@`) | the channel and heartbeat settings it reads: `TI_NTFY_*`, `TI_PUSHOVER_*`, `TI_HEARTBEAT_URL`, `TI_HEARTBEAT`, `TI_GITHUB_ISSUES_TOKEN`, `TI_GITHUB_ISSUES_REPO`, `TI_GITHUB_API_*`, and the settings it would also take from the file (`TI_REPORTER_CONFIG`, `TI_ESCALATE_AFTER`, `TI_IBKR_MAINTENANCE_FILE`, `TI_GATEWAY_RESTART_TIME`, `TI_GATEWAY_COLD_RESTART`) |
+
+A line goes into a view unchanged when its key is one of the view's;
+comments, blank lines and every other key are left out. A line that is not
+`KEY=VALUE` (a space or a colon where the `=` belongs, say, or anything but
+one name of letters, digits and underscores before the `=`, so
+`export KEY=VALUE` too) stops no unit, but it is reported: the reporter's view keeps every line's number and holds
+the word `malformed` in that line's place, none of your text, so every
+firing fails with "the secrets file's line N is not KEY=VALUE", where N is
+the line in `secrets.env`
+([alerts and dashboard](alerts-and-dashboard.md), "What can go wrong"). The
+reporter removes the values it holds from what it sends, so it can no longer
+recognise another unit's key (the Massive key, the Flex token) by its value:
+those programs never print theirs, and addresses and account numbers are
+still taken out of a page by their shape. The
+views are made at `sudo ti-unlock`, again at every `sudo ti-secrets edit
+secrets.env`, and by `sudo ti-secrets migrate` (which `provision.sh services`
+runs) from an already unlocked copy, asking for nothing; `sudo ti-secrets
+lock` removes them with the rest. A unit asserts its view, so while it is
+missing systemd refuses the start, as it does while locked. The engines read
+no secret and are handed none; they still wait for the unlock. A new key a
+program reads must be added to its view in `deploy/secrets.sh`
+(`view_keys`). `deploy/rehearsal/test_unit_secrets.py` reads the data job's,
+the Flex reader's and the reporter's code and fails until every setting's
+name written out there (upper case, with an underscore) is either in the
+view or listed in the test as not coming from this file; a name built from
+parts it cannot see.
 
 An existing server's `secrets.env` keeps the layout it was provisioned with, because provisioning never overwrites it, so the owner may tidy it by hand to match `deploy/etc/secrets.env.example`.
 
@@ -418,7 +459,7 @@ secrets were encrypted** (one whose secret files were once on its disk in
 plain text), delete every Lightsail snapshot taken before the migration,
 since they hold the plain text, and rotate the secrets that were on the disk
 in plain text (the IBKR password, the Massive key, the Pushover token and user key,
-the PagerDuty routing key, the GitHub token, the Flex token), since anyone who later gets the
+the GitHub token, any old PagerDuty routing key, the Flex token), since anyone who later gets the
 volume or a snapshot of it may read the old values. A server provisioned
 after this change never had them in plain text and needs neither step.
 
@@ -517,9 +558,9 @@ Urgent alerts reach your phone through Pushover. It is a one-time purchase of
 the Pushover app (no subscription), and an **emergency** message, which is
 what every page is sent as, rings again every 60 seconds until you
 acknowledge it in the app or 30 minutes pass. It replaced PagerDuty, whose
-sign-up refuses personal email addresses. The reporter's `pagerduty` channel is
-still in the program but the server's units no longer name it. What is sent,
-and the rules for repeats, are in [alerts and dashboard](alerts-and-dashboard.md),
+sign-up refuses personal email addresses. The reporter no longer has a
+`pagerduty` channel, and a `TI_PAGERDUTY_ROUTING_KEY` line left in
+`secrets.env` is not used: delete it. What is sent, and the rules for repeats, are in [alerts and dashboard](alerts-and-dashboard.md),
 "Where alerts go".
 
 **Set it up (once) [OWNER]:**
@@ -690,6 +731,19 @@ The logs are the evidence: never edit or delete one (ADR 0018). An IRA's
 configuration holds your birth month, and the first record of every IRA log
 repeats it, so IRA logs stay on the server and are never committed.
 
+## Who can read what a unit writes
+
+Every `ti-*` service sets `UMask=`, so what it writes is never readable by
+other users of the server (or of the Mac mini's container). The `ti-trader` units (the engines, the adapters,
+the data jobs, the Flex readers, the reporter, the failed-unit page, the
+dashboard and the memory sampler) and the Gateways use `0027`: a file they
+make is the owner's to write and its group's to read (the units that read
+each other's logs share `ti-trader`, and `ti-operator` is in that group),
+and no one else's. `ti-ntfy`, the port guard, the Gateway healer, the
+network watchdog and the Mac mini's clock check use `0077`: no one else reads what they write. Files made before this setting
+keep their modes; it applies to files made from the next start on. To read
+a record by hand, use `sudo` (for example `sudo -u ti-trader`).
+
 ## Automatic security updates
 
 Ubuntu installs security updates by itself each night and never reboots for
@@ -717,7 +771,8 @@ a data file), that is what it means today.
 
 **Not built yet**: the nightly copy of the logs and journals off the server
 that plan section 7 describes. The gap is tracked in the open issue on server
-secrets per unit, IBC trusted IPs, UMask and backups.
+secrets per unit, IBC trusted IPs, UMask and backups; of those, only the
+backups remain.
 
 ## Memory
 
@@ -956,6 +1011,62 @@ they include the whole host, and are never a sum of non-simultaneous unit
 peaks. Compare these figures and coverage with `capacity_bytes`, and retain
 the schedule under which they were taken before making the owner's sizing
 decision.
+
+## The network watchdog
+
+**Built, not yet installed on the server.**
+
+`ti-network-watchdog.timer` checks the primary network interface every
+minute. It does nothing in the first three minutes after a boot. The primary
+interface is the one that carries the default route. After a boot with
+no route it is the only Ethernet interface that `systemd-networkd` manages.
+
+- **Down** means `networkctl` calls the interface `failed`, or it has no IPv4
+  address. Two down readings in a row restart `systemd-networkd`. The
+  watchdog never reboots the machine and touches no Gateway, engine or
+  adapter.
+- **If that does not help** it tries again after 5, 10, 20 and 40 minutes,
+  then once an hour. The waits start over only after an unbroken hour with the
+  network up, so an interface that comes and goes is not restarted in a loop.
+  A reading that is down, unknown or without a default route starts that hour
+  again.
+- **Unknown** means a command did not answer, or more than one interface
+  could be the primary one. It is logged, and nothing is done. While a
+  page is being repeated (below), it keeps the page open and uses up no
+  repeat. From the 30th unknown reading in a row (about half an hour) the
+  unit fails, which pages you once, with the line "no reading has worked for
+  30 runs in a row, so the network is not being watched". It stays failed
+  until a reading works.
+- **The page** comes once the network is back: the unit fails with the line
+  "... was restarted 1 time(s) and the network is back". It fails for three
+  runs, so that a page lost while the network settles is sent again; each
+  channel still gets one. The next good run ends the incident. If a restart
+  does not clear the failure but the network still works, you are paged then
+  ("still failed"). The unit goes on failing until the interface recovers, so
+  the recovery is part of the same incident and is not paged again: the
+  incident ending is the news, and the journal has the "network is back" line.
+- **While the server is offline nothing can be sent from it.** The outside
+  heartbeat tells you ([The outside heartbeat](#the-outside-heartbeat)).
+
+`journalctl -u ti-network-watchdog` has every reading and restart.
+
+**Installing it.** Install a release of the programs that knows the unit
+first ("Upgrading the programs"), then run `sudo deploy/provision.sh
+services`. An older reporter refuses the new name in its unit file and would
+fail at every firing, so `services` installs nothing beside one and says
+"does not know". For the same reason `sudo ti-release --rollback` refuses a
+previous build whose reporter does not know the name, and `sudo ti-release
+vX.Y.Z` refuses such a tag: roll forward instead.
+
+Then check that it can read the network. Once the server has been up for
+three minutes, run `sudo systemctl start ti-network-watchdog.service` and
+`journalctl -u ti-network-watchdog -n 5`. The last reading must say "... is
+up", not "unknown reading".
+
+To turn it off: `sudo systemctl disable --now
+ti-network-watchdog.timer`; the next
+`provision.sh services` enables it again. The Mac mini's container installs
+the units and does not enable the timer.
 
 ## The clock
 
@@ -1908,7 +2019,7 @@ already at IBKR in IBKR's own app.
 ## A failed unit
 
 The engine, the adapter, the reporter, the Gateways, the data jobs, the Flex
-readers, the memory sampler and the Gateway port guard each name
+readers, the memory sampler, the network watchdog and the Gateway port guard each name
 `ti-unit-failed@%n.service` in `OnFailure=`. When one fails, systemd starts that unit under the failed
 unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
@@ -1985,7 +2096,7 @@ stop, not after two sessions of silence.
 | What you see | What the program does | What you do |
 | --- | --- | --- |
 | The server has rebooted | The secrets are locked: every unit that needs one refuses to start; the dashboard starts; every engine and the adapter stay stopped | `sudo ti-unlock`; approve the Gateway's phone prompt; start each engine as a fresh run you approve, then the adapter ([restart](restart.md)) |
-| `sudo systemctl start <unit>` says "Assertion failed on job for <unit>", or its journal says "Starting requested but asserts failed"; or Healthchecks pages that the reporter's check is down soon after a boot | The secrets have not been unlocked since the boot. systemd refuses to start the Gateway, the engines, the adapter, the data job, the reporter, the Flex reader and the failed-unit page; the timers keep firing and are refused each time; nothing reaches IBKR | `sudo ti-unlock` ("Unlocking the secrets after a boot"); then start what you start by hand |
+| `sudo systemctl start <unit>` says "Assertion failed on job for <unit>", or its journal says "Starting requested but asserts failed"; or Healthchecks pages that the reporter's check is down soon after a boot | The secrets have not been unlocked since the boot. systemd refuses to start the Gateway, the engines, the adapter, the data job, the reporter, the Flex reader and the failed-unit page; the timers keep firing and are refused each time; nothing reaches IBKR | `sudo ti-unlock` ("Unlocking the secrets after a boot"); then start what you start by hand. If only a unit's view is missing (`/run/trend-investing/secrets/units/`) while the rest is unlocked, `sudo ti-secrets migrate` makes the views again without the passphrase |
 | `ti-unlock` (or `ti-secrets`) says "the passphrase is wrong, or ... is damaged; nothing changed" | Nothing is unlocked or changed | Type it again from your password manager. If the right one is refused, the file is damaged: restore it from a snapshot taken after the move to encrypted files |
 | `ti-unlock` (or `ti-secrets`) says "swap is on (...)" or "cannot read /proc/swaps" | Nothing is read, decrypted or changed | Turn swap off and keep it off ("Swap must stay off", in "Unlocking the secrets after a boot"), then run it again |
 | `ti-secrets passphrase` says "an encrypted temporary file left by a command cut short is still there" | Nothing is changed | Remove the file it names (`sudo rm -r <file>`), then run it again |
@@ -2000,6 +2111,7 @@ stop, not after two sessions of silence.
 | The journal of `ti-data` or `ti-reporter@boost` says "waiting for the account's first run" (the unit is not failed) | No engine run has been started, so there is nothing to record or report. The data job writes nothing; the reporter sends no alert and, if nothing else is wrong, pings the heartbeat. Nothing is paged ("The reporter before the first run", below) | Start the Boost engine once (`docs/runbooks/durable-log.md`, "Restarting an engine") |
 | A unit failed because its program is missing from `/opt/trend-investing/bin/` (`provision.sh services` printed "no .../dist/...: ... is not installed") | Nothing of that program runs | Build it on the Mac (`deploy/build-engine.sh`, `deploy/build-data.sh`), copy `dist/` beside `deploy/`, run `sudo deploy/provision.sh services` again |
 | `ti-engine@<instance>`, `ti-adapter-boost` or `ti-adapter@<instance>` was skipped, not failed (`systemctl status` says its start condition was not met) | It did not start: the engine has no binary, `.env` or `.config` for that account; the adapter's `ibapi`, code or configuration is not installed | Install what is missing (`provision.sh twsapi`, `provision.sh adapter`, `provision.sh services`) before starting it |
+| The network failed and was restarted (you are paged: "ti-network-watchdog.service failed") | The primary interface had failed or lost its address, and the watchdog restarted networking; `journalctl -u ti-network-watchdog` says for how long. If its last line says "still failed", the restart did not help. If it says "no reading has worked", nothing had failed that it could see: it cannot read the network, and is not watching it | Check that the Gateways and adapters reconnected (the dashboard). If it is "still failed", read `networkctl status` and `journalctl -u systemd-networkd`; a reboot is your decision ("After a reboot"). If it is "no reading has worked", the same line names the command that did not answer, or why its answer was no use |
 | The memory sample fails (you are paged: "ti-memory.service failed") | Nothing complete is appended: a fault before the write adds no row, and a half-written last row is refused by the report, which names it; `journalctl -u ti-memory.service` says why | Check `memory.env`, memory accounting and the record directory permissions, then `sudo systemctl start ti-memory.service`. Its timer retries every five minutes; one page covers the episode, the reporter pages if the hook could not, and a good run resolves it. Keep any measurement gaps visible |
 | The data job fails (you are paged: "ti-data.service failed") | The unit shows failed; `journalctl -u ti-data` says why (a 403 that is still there at 08:05 reads "Massive still refuses session ..."); no file is written for the session | Fix the cause and `sudo systemctl start ti-data` ([market data](market-data.md)); you are paged once, not reminded, and the incident ends when a run ends well, so wait for that run to finish ("A failed unit") |
 | The end-to-end test (step 5 of "Your own ntfy server") shows nothing on the phone | The phone is not on the tailnet (Tailscale off, or not set to stay on), the app is subscribed on another server, or the server cannot reach ntfy.sh to wake an iPhone (`journalctl -u ti-ntfy` names the upstream) | Turn Tailscale on and set it to stay on (step 3); check the subscription's server URL is exactly `TI_NTFY_SERVER`; check the server reaches the internet (`curl -sI https://ntfy.sh`) |
@@ -2020,6 +2132,8 @@ stop, not after two sessions of silence.
 ## What is pinned
 
 Every download is fixed in `deploy/versions.env` by version and SHA-256, and provisioning stops on a mismatch.
+
+Each download `provision.sh` makes (the Gateway installer, IBC, the TWS API, protobuf, Tailscale and ntfy) has a 20-second connect timeout, an hour per attempt and a 2 GiB cap, as `ti-release`'s downloads have their own limits (five minutes per attempt, ten minutes in all). An attempt that moves under 1 KiB a second for a minute counts as stalled and ends then, and no retry starts after the first hour, so the worst case is about two hours for one download (a stalled one ends in a few minutes) before "could not download ..." is printed instead of hanging `provision.sh gateway`.
 
 The one exception is the container rehearsal (`deploy/rehearse.sh`): IBKR replaces the Gateway's and the TWS API's installers at their links, so the rehearsal checks the files served today against the checksum it computes, through `TI_REHEARSAL_INSTALLER_SHA256_GATEWAY` and `TI_REHEARSAL_INSTALLER_SHA256_TWSAPI`, and logs both the pin and the value it used. A TWS API file that installs another `ibapi` version than the pin fails the rehearsal, naming both versions; one that reports the pinned version is logged as not the pinned file, since the install record then names the pinned version with the rehearsal's checksum. On the server either setting stops `provision.sh` with a message; the pins here never change that way (`docs/runbooks/lightsail-deployment.md`, "Bumping a pinned version").
 

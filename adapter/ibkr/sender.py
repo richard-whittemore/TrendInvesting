@@ -99,8 +99,8 @@ DryRunRecord = namedtuple("DryRunRecord", "request send")
 SentRecord = namedtuple("SentRecord", "request send client_id broker_order_id")
 """An order handed to IB Gateway: the request, send=True, and the (client ID, IBKR order ID) it went under.
 
-The IBKR order ID is the one this adapter placed the order under, from
-IBKR's nextValidId; it identifies the order in IBKR's reports (orders.order_key).
+The IBKR order ID is the one this adapter placed the order under: IBKR's
+nextValidId, or the connection's order_id_floor when that is higher; it identifies the order in IBKR's reports (orders.order_key).
 """
 
 
@@ -290,7 +290,8 @@ class PaperSender:
     can place orders, as a DAY limit order released in today's session
     (ADR 0026 point 2). Its released quantity scale must match the
     configured quantity scale: whole shares or four-place fractional
-    shares (ADR 0026 D7-F). It uses the next IBKR order ID, which is used
+    shares (ADR 0026 D7-F). It places under the higher of IBKR's next valid
+    ID and the connection's order_id_floor, and that ID is used
     once whatever place_order does: a call that raised may still have
     reached IBKR. journal receives the SentRecord only after place_order
     returns; the write-ahead record of the hand-over is the relay's
@@ -424,8 +425,13 @@ class PaperSender:
         if problem:
             from relay import HandoverStalled  # relay imports this module
             raise HandoverStalled(request.client_order_id, "at the hand-over " + problem)
-        order_id = self._conn.next_order_id
+        # Above both IBKR's next valid ID and the connection's floor, so an
+        # order ID an earlier run journalled in a lifecycle report, or this
+        # connection sent, is never sent again
+        # (docs/manual/paper-trading.md, "What can go wrong").
+        order_id = max(self._conn.next_order_id, self._conn.order_id_floor)
         self._conn.next_order_id = order_id + 1
+        self._conn.order_id_floor = order_id + 1
         self._conn.placing(order_id)
         self._conn.api.place_order(order_id, *request_shape(request))
         record = SentRecord(request=request, send=True, client_id=config.client_id, broker_order_id=order_id)

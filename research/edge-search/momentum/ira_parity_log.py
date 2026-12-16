@@ -181,6 +181,10 @@ class MomentumResearch(QCAlgorithm):
     EXEC_DELAY = 1                # sessions after the rebalance before the buys, once no sell is working
     PRICE_BAND = 0.05             # the limit prices' band either side of the previous close (recorded)
     MAX_FEES = 2.0                # the fee allowance per buy in the buy budget (ADR 0026, D10)
+    SHARE_QUANTITY = "whole"      # "fractional": D7-F sizing, as trad-ira.config (ADR 0026, D7-F)
+    FRACTIONAL_INCREMENT = "1"    # D7-F's increment; only "1" (whole units) is ported
+    CASH_BUFFER_FRACTION = 0.0    # D7-F: share of the decision's net liquidation withheld from the buys
+    ROUNDING_SLACK = 0.10         # D7-F: per-buy rounding reserve (event.DefaultRoundingSlack)
 
     def Initialize(self):
         self.SetStartDate(*self.START_DATE)

@@ -86,6 +86,15 @@ func at(dayOfMonth int) time.Time {
 	return time.Date(2024, time.January, dayOfMonth, 17, 0, 0, 0, time.UTC)
 }
 
+func TestCashLedgerRefusesALineWithMoreAfterTheRecord(t *testing.T) {
+	whole := strings.TrimSuffix(string(ledgerOf(t, transfer{"d1", startOfNewYorkDay(2), 5000})), "\n")
+	for _, tail := range []string{"}", "]", " {}"} {
+		if got := report.ParseCashLedger([]byte(whole + tail + "\n")); got.Read || got.Unreadable == "" {
+			t.Errorf("a ledger line followed by %q is read: %+v", tail, got)
+		}
+	}
+}
+
 func TestCostLedgerReadsEveryKindStrictly(t *testing.T) {
 	ledger := readCosts(t,
 		cost{"c1", event.CostCommission, at(3), -1},
@@ -104,6 +113,8 @@ func TestCostLedgerReadsEveryKindStrictly(t *testing.T) {
 		"id not the txn":     strings.Replace(good, `"id":"ibkr-flex:c1"`, `"id":"ibkr-flex:zz"`, 1),
 		"zero amount":        strings.Replace(good, `"amount":-10`, `"amount":0`, 1),
 		"twice":              good + good,
+		"a closing brace":    strings.TrimSuffix(good, "\n") + "}\n",
+		"a second value":     strings.TrimSuffix(good, "\n") + " {}\n",
 		"other source":       strings.Replace(good, `"source":"ibkr-flex"`, `"source":"x"`, 1),
 	} {
 		if got := report.ParseCostLedger([]byte(raw)); got.Read || got.Unreadable == "" {

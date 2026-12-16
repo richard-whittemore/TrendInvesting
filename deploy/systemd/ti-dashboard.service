@@ -8,6 +8,10 @@ After=network-online.target
 Type=simple
 User=ti-trader
 Group=ti-trader
+# Files it writes are closed to other users; its group keeps read, as
+# the units that read them share it (docs/manual/server.md, "Who can read
+# what a unit writes").
+UMask=0027
 Environment=TZ=America/New_York
 # The page finds the engine's current run in its log directory on every
 # request and follows the chain of runs back to the first, so a restart or an
@@ -26,7 +30,11 @@ Environment=TZ=America/New_York
 # Each IRA's skip file, written by its data job beside the streams, lists
 # dividends skipped for want of an exchange rate; its card shows the section
 # only when the file lists some (docs/manual/alerts-and-dashboard.md).
-ExecStart=/opt/trend-investing/bin/ti-dashboard -engine-dir /var/lib/trend-investing/engines/boost -engine-dir /var/lib/trend-investing/engines/trad-ira -engine-dir /var/lib/trend-investing/engines/roth-ira -cash-ledger /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/flex/boost/cash-movements.jsonl -cash-ledger /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/flex/trad-ira/cash-movements.jsonl -cash-ledger /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/flex/roth-ira/cash-movements.jsonl -skipped-dividends /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/data/streams/trad-ira/skipped-dividends.jsonl -skipped-dividends /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/data/streams/roth-ira/skipped-dividends.jsonl -addr 127.0.0.1:8088
+# -incomplete-read: each adapter's record of a start-up or reconnect read
+# still without positions or cash, so the card says the adapter waits. It is
+# in the adapter's own folder, which belongs to ti-trader, this unit's user;
+# ReadOnlyPaths below already covers it (ADR 0025, amended 2026-12-14).
+ExecStart=/opt/trend-investing/bin/ti-dashboard -engine-dir /var/lib/trend-investing/engines/boost -engine-dir /var/lib/trend-investing/engines/trad-ira -engine-dir /var/lib/trend-investing/engines/roth-ira -cash-ledger /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/flex/boost/cash-movements.jsonl -cash-ledger /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/flex/trad-ira/cash-movements.jsonl -cash-ledger /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/flex/roth-ira/cash-movements.jsonl -skipped-dividends /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/data/streams/trad-ira/skipped-dividends.jsonl -skipped-dividends /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/data/streams/roth-ira/skipped-dividends.jsonl -incomplete-read /var/lib/trend-investing/engines/boost=/var/lib/trend-investing/adapters/boost/pending.json.incomplete-read -incomplete-read /var/lib/trend-investing/engines/trad-ira=/var/lib/trend-investing/adapters/trad-ira/pending.json.incomplete-read -incomplete-read /var/lib/trend-investing/engines/roth-ira=/var/lib/trend-investing/adapters/roth-ira/pending.json.incomplete-read -addr 127.0.0.1:8088
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true

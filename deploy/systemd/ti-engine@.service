@@ -13,9 +13,11 @@ OnFailure=ti-unit-failed@%n.service
 ConditionFileIsExecutable=/opt/trend-investing/bin/ti-engine
 ConditionPathExists=/etc/trend-investing/engines/%i.env
 ConditionPathExists=/etc/trend-investing/engines/%i.config
-# The secrets rest on disk only encrypted; ti-unlock decrypts them after
-# each boot into a root-only tmpfs, and this unit loads its credential
-# from there. Until then systemd refuses to start it ("Assertion failed")
+# The engine reads no secret, so it is handed none (docs/manual/server.md,
+# "Where the secrets live"). It still waits for ti-unlock, which decrypts
+# the secrets after each boot into a root-only tmpfs, since the adapter it
+# serves loads its account from there. Until then systemd refuses to start
+# it ("Assertion failed")
 # (ADR 0028; docs/manual/server.md, "Unlocking the
 # secrets after a boot").
 AssertPathExists=/run/trend-investing/secrets/secrets.env
@@ -26,6 +28,10 @@ OOMScoreAdjust=-500
 Type=simple
 User=ti-trader
 Group=ti-trader
+# Files it writes are closed to other users; its group keeps read, as
+# the units that read them share it (docs/manual/server.md, "Who can read
+# what a unit writes").
+UMask=0027
 Environment=TZ=America/New_York
 # TI_MODE and the adapter client ID: repo-managed, per account.
 EnvironmentFile=/etc/trend-investing/engines/%i.env
@@ -37,7 +43,6 @@ Environment=TI_CONFIG=/etc/trend-investing/engines/%i.config
 Environment=TI_STATE_DIR=/var/lib/trend-investing/engines/%i
 Environment=TI_DATA_DIR=/var/lib/trend-investing/data
 Environment=TI_FLEX_DIR=/var/lib/trend-investing/flex/%i
-LoadCredential=secrets:/run/trend-investing/secrets/secrets.env
 # The socket lives in a private directory, /run/ti-engine-%i, mode 0700,
 # which transport.Listen requires of a socket's parent (ADR 0014).
 RuntimeDirectory=ti-engine-%i

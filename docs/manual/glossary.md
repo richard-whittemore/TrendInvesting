@@ -230,6 +230,12 @@ Liquidity**: warning below 40% of net liquidation, urgent below 20% (or no
 reading for 30 minutes while the market is open), which fires the sale
 back to 98%.
 
+**Margin reading** (`account.margin.reading`). IBKR's **Excess Liquidity**
+and net liquidation alone, read while the market is open. Only the
+**margin-cushion alarm** reads it; nothing is sized from it, and it is not a
+**broker snapshot**. The adapter sends one every 5 minutes while the market is open.
+See [states and kill switch](states-and-kill-switch.md#the-margin-cushion-alarm).
+
 **Mark.** An instrument's recorded price at a close (`market.mark.recorded`):
 the delivered bar's official close, the price the backtest marks at, with
 IBKR's last traded price beside it (`broker_last`). The **price band**

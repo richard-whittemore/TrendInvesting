@@ -2,9 +2,12 @@
 # the parity check's Boost inputs (docs/adr/0026, point 7, item 2;
 # docs/research/parity-2026-10.md): with PARITY on, every bar the indicators
 # see, warm-up included, is exported as [date, close, RSI(2), 200-day mean,
-# 5-day mean, state, target], an indicator not ready and the state and
-# target during warm-up being null. Numbers are written with repr (json), so
-# they round-trip exactly.
+# 5-day mean, state, target, net liquidation], an indicator not ready, and
+# the state, target and net liquidation during warm-up, being null. The net
+# liquidation is the portfolio value the session's order is sized from, read
+# before it and before the day's financing is charged; every hard limit on a
+# buy is a share of it (docs/adr/0026, point 3). Numbers are written with
+# repr (json), so they round-trip exactly.
 #
 # The Free plan's log holds 10 KB and its object store cannot be written,
 # so the export rides in order tags: each order Boost places gets the rows
@@ -38,14 +41,14 @@ BOOST_PARITY_PREFIX = "BPARITY1 "
 
 
 def parity_row(when, close, rsi2, trend, exit_sma):
-    """One bar's row before the rule runs: the state and target are null
-    until set_parity_state fills them."""
+    """One bar's row before the rule runs: the state, target and net
+    liquidation are null until set_parity_state fills them."""
     ready = lambda ind: float(ind.Current.Value) if ind is not None and ind.IsReady else None
-    return [when.strftime("%Y-%m-%d"), float(close), ready(rsi2), ready(trend), ready(exit_sma), None, None]
+    return [when.strftime("%Y-%m-%d"), float(close), ready(rsi2), ready(trend), ready(exit_sma), None, None, None]
 
 
-def set_parity_state(row, sig, want):
-    row[5], row[6] = int(bool(sig)), float(want)
+def set_parity_state(row, sig, want, net_liquidation):
+    row[5], row[6], row[7] = int(bool(sig)), float(want), float(net_liquidation)
 
 
 def parity_chunk(rows):
@@ -138,7 +141,7 @@ class BoostResearch(QCAlgorithm):
         elif self.sig and close > self.exit_sma.Current.Value:
             self.sig = False
         if self.PARITY and self.MODE == "boost":
-            set_parity_state(self.parity_rows[-1], self.sig, 0.98 * (self.BOOST_SIZE if self.sig else 1.0))
+            set_parity_state(self.parity_rows[-1], self.sig, 0.98 * (self.BOOST_SIZE if self.sig else 1.0), equity)
 
         if self.MODE == "boost":
             want = 0.98 * (self.BOOST_SIZE if self.sig else 1.0)

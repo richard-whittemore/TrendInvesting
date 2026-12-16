@@ -81,7 +81,7 @@ func DecodeFlexLedger(raw []byte) ([]FlexLedgerRecord, error) {
 
 func decodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 	var l flexLedgerLine
-	if err := strictJSON(line, &l); err != nil {
+	if err := DecodeStrict(line, &l); err != nil {
 		return FlexLedgerRecord{}, err
 	}
 	if l.Type != CashMovementEventType || l.SchemaVersion != CashMovementTransferVersion || l.Source != FlexSource {
@@ -91,7 +91,7 @@ func decodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 		return FlexLedgerRecord{}, fmt.Errorf("note %q is not one the reader writes", l.Note)
 	}
 	var p CashMovementPayload
-	if err := strictJSON(l.Payload, &p); err != nil {
+	if err := DecodeStrict(l.Payload, &p); err != nil {
 		return FlexLedgerRecord{}, fmt.Errorf("its payload: %w", err)
 	}
 	if err := p.ValidateSchema(CashMovementTransferVersion); err != nil {
@@ -160,14 +160,14 @@ func DecodeFlexCosts(raw []byte) ([]FlexCostRecord, error) {
 
 func decodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 	var l flexLedgerLine
-	if err := strictJSON(line, &l); err != nil {
+	if err := DecodeStrict(line, &l); err != nil {
 		return FlexCostRecord{}, err
 	}
 	if l.Type != CostEventType || l.SchemaVersion != CostSchemaVersion || l.Source != FlexSource {
 		return FlexCostRecord{}, fmt.Errorf("it is %s version %d from %q, not %s version %d from %s", l.Type, l.SchemaVersion, l.Source, CostEventType, CostSchemaVersion, FlexSource)
 	}
 	var p CostPayload
-	if err := strictJSON(l.Payload, &p); err != nil {
+	if err := DecodeStrict(l.Payload, &p); err != nil {
 		return FlexCostRecord{}, fmt.Errorf("its payload: %w", err)
 	}
 	if err := p.ValidateRecord(l.ID); err != nil {
@@ -181,20 +181,6 @@ func decodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 		return FlexCostRecord{}, fmt.Errorf("its event time %s is not its as of %s", l.EventTime.UTC().Format(time.RFC3339), p.AsOf.UTC().Format(time.RFC3339))
 	}
 	return FlexCostRecord{ID: l.ID, Payload: p, Restatement: restatement}, nil
-}
-
-// strictJSON decodes one JSON object into v, refusing a field v does not
-// name and anything after the object.
-func strictJSON(raw []byte, v any) error {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil {
-		return err
-	}
-	if d.More() {
-		return errors.New("more than one JSON value")
-	}
-	return nil
 }
 
 // FlexStatusEventType identifies the Flex reader's latest status, as the

@@ -29,6 +29,10 @@ const (
 	// secrets after a boot").
 	unlockedSecrets = "/run/trend-investing/secrets/secrets.env"
 	unlockedDir     = "/run/trend-investing/secrets/"
+	// reporterView is the view of secrets.env ti-secrets writes beside it
+	// for the reporter and the failed-unit page: only the keys they read
+	// (docs/manual/server.md, "Where the secrets live").
+	reporterView = "/run/trend-investing/secrets/units/reporter.env"
 )
 
 // readAssignments reads KEY=VALUE lines, skipping comments and blanks.
@@ -156,8 +160,8 @@ func TestTheServiceFileRunsTheReporterOnTheEnginesLog(t *testing.T) {
 				t.Errorf("EnvironmentFile=%s, want the engine's run.env, which names the current run", d.value)
 			}
 		case "LoadCredential":
-			if d.value != "secrets:"+unlockedSecrets {
-				t.Errorf("LoadCredential=%s, want secrets:%s, the copy ti-unlock decrypts", d.value, unlockedSecrets)
+			if d.value != "secrets:"+reporterView {
+				t.Errorf("LoadCredential=%s, want secrets:%s, the reporter's view of the copy ti-unlock decrypts", d.value, reporterView)
 			}
 		}
 	}
@@ -220,7 +224,7 @@ func TestTheServiceFileRunsTheReporterOnTheEnginesLog(t *testing.T) {
 	// failure page is resolved by a clean firing.
 	for flag, value := range map[string]string{
 		"-units":         "ti-engine@boost.service,ti-engine@trad-ira.service,ti-engine@roth-ira.service,ti-adapter-boost.service,ti-adapter@trad-ira.service,ti-adapter@roth-ira.service,ti-gateway.service,ti-gateway@trad-ira.service",
-		"-resolve-units": "ti-data.service,ti-data@trad-ira.service,ti-data@roth-ira.service,ti-flex@boost.service,ti-flex@trad-ira.service,ti-flex@roth-ira.service,ti-memory.service,ti-gateway-guard.service",
+		"-resolve-units": "ti-data.service,ti-data@trad-ira.service,ti-data@roth-ira.service,ti-flex@boost.service,ti-flex@trad-ira.service,ti-flex@roth-ira.service,ti-memory.service,ti-gateway-guard.service,ti-network-watchdog.service",
 		"-self-unit":     "ti-reporter@boost.service",
 	} {
 		if i := indexOf(args, flag); i < 0 || i+1 >= len(args) || args[i+1] != value {
@@ -305,7 +309,7 @@ func TestTheSecretsFileSuppliesTheChannelSecrets(t *testing.T) {
 func TestASecretsFileThatCannotBeReadIsReportedWithoutPrintingIt(t *testing.T) {
 	dir := t.TempDir()
 	bad := filepath.Join(dir, "bad")
-	if err := os.WriteFile(bad, []byte("TI_PAGERDUTY_URL=https://example.org\ns3cr3t-without-equals\n"), 0o600); err != nil {
+	if err := os.WriteFile(bad, []byte("TI_PUSHOVER_URL=https://example.org\ns3cr3t-without-equals\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for name, path := range map[string]string{"missing": filepath.Join(dir, "none"), "malformed": bad} {
@@ -335,14 +339,14 @@ func TestTheSecretsExampleNamesWhatTheReporterReads(t *testing.T) {
 		}
 		return "x"
 	}
-	if _, faults, err := buildSenders("ntfy,pagerduty,pushover,github-issues", recording, http.DefaultClient, io.Discard); err != nil || len(faults) != 0 {
+	if _, faults, err := buildSenders("ntfy,pushover,github-issues", recording, http.DefaultClient, io.Discard); err != nil || len(faults) != 0 {
 		t.Fatal(err, faults)
 	}
 	// The outside heartbeat's address, read when a firing ends; a stand-in
 	// transport answers, so nothing leaves this machine.
 	pingHeartbeat(recording, &http.Client{Transport: &relay{sent: map[string][]string{}}}, io.Discard)
 	example := readAssignments(t, secretsExample)
-	for _, need := range []string{"TI_NTFY_TOPIC", "TI_NTFY_SERVER", "TI_PAGERDUTY_ROUTING_KEY", "TI_PUSHOVER_APP_TOKEN", "TI_PUSHOVER_USER_KEY", "TI_GITHUB_ISSUES_TOKEN", "TI_GITHUB_ISSUES_REPO", "TI_HEARTBEAT_URL"} {
+	for _, need := range []string{"TI_NTFY_TOPIC", "TI_NTFY_SERVER", "TI_PUSHOVER_APP_TOKEN", "TI_PUSHOVER_USER_KEY", "TI_GITHUB_ISSUES_TOKEN", "TI_GITHUB_ISSUES_REPO", "TI_HEARTBEAT_URL"} {
 		if _, ok := example[need]; !ok {
 			t.Errorf("secrets.env.example has no %s line", need)
 		}

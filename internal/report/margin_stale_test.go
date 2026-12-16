@@ -1,7 +1,10 @@
 package report_test
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +41,119 @@ func earlyStream(t *testing.T) *stream {
 	return s
 }
 
-// TestNoExcessLiquidityReadingForTheStalePeriodPages: with broker snapshots
+// adapterRecord adds the record the IBKR adapter's own test data file name
+// holds, for this stream's account, with the times in stamps in place of its
+// own.
+func (s *stream) adapterRecord(name, eventType string, version uint32, id string, at time.Time, stamps map[string]time.Time) {
+	s.t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "adapter", "ibkr", "tests", "testdata", name))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var p map[string]any
+	if err := json.Unmarshal(raw, &p); err != nil {
+		s.t.Fatal(err)
+	}
+	p["account_id"] = s.accountID()
+	for field, stamp := range stamps {
+		p[field] = stamp.Format(time.RFC3339)
+	}
+	s.add(eventType, version, id, at, p)
+}
+
+// closeSnapshot adds the one full broker snapshot the adapter sends for a
+// session: stamped as of its close and read ten minutes after it.
+func (s *stream) closeSnapshot(id string, closed time.Time) {
+	read := closed.Add(10 * time.Minute)
+	s.adapterRecord("broker_snapshot_close.json", event.BrokerSnapshotEventType, event.BrokerSnapshotReadAtVersion, id, read,
+		map[string]time.Time{"as_of": closed, "read_at": read})
+}
+
+// marginReading adds the adapter's intraday reading taken at at.
+func (s *stream) marginReading(at time.Time) {
+	s.adapterRecord("margin_reading.json", event.MarginReadingEventType, event.MarginReadingSchemaVersion, "margin:"+at.Format(time.RFC3339), at,
+		map[string]time.Time{"as_of": at})
+}
+
+// TestAHealthyDayOfTheAdapterNeverPages: with the journal as the IBKR
+// adapter writes it, the last close's full snapshot, a margin reading every
+// 5 minutes from the open up to and not including the close, and the next
+// full snapshot after it (ADR 0026, note of 2026-12-15), no firing of the
+// reporter pages, on a full day or an early close.
+func TestAHealthyDayOfTheAdapterNeverPages(t *testing.T) {
+	for _, day := range []struct {
+		name                      string
+		lastClose, opened, closed time.Time
+	}{
+		{"full day", open(360), open(-30).AddDate(0, 0, 1), open(360).AddDate(0, 0, 1)},
+		{"early close", time.Date(2024, time.July, 2, 20, 0, 0, 0, time.UTC), time.Date(2024, time.July, 3, 13, 30, 0, 0, time.UTC), time.Date(2024, time.July, 3, 17, 0, 0, 0, time.UTC)},
+	} {
+		t.Run(day.name, func(t *testing.T) {
+			s := earlyStream(t)
+			s.closeSnapshot("broker:1", day.lastClose)
+			for at := day.opened.Add(-time.Hour); at.Before(day.closed.Add(2 * time.Hour)); at = at.Add(time.Minute) {
+				if !at.Before(day.opened) && at.Before(day.closed) && at.Sub(day.opened)%(5*time.Minute) == 0 {
+					s.marginReading(at)
+				}
+				if at.Equal(day.closed.Add(10 * time.Minute)) {
+					s.closeSnapshot("broker:2", day.closed)
+				}
+				if a, stale, err := report.MarginReadingStaleAlert(s.out, "boost", at); err != nil || stale {
+					t.Fatalf("at %s: stale=%v err=%v %s", at, stale, err, a.Body)
+				}
+			}
+		})
+	}
+}
+
+// TestMarginReadingsThatStopPage: the stale period counts from the last
+// margin reading, and one this build cannot read does not count.
+func TestMarginReadingsThatStopPage(t *testing.T) {
+	s := earlyStream(t)
+	s.closeSnapshot("broker:1", open(360).AddDate(0, 0, -4))
+	s.marginReading(open(0))
+	s.marginReading(open(5))
+	s.marginReading(open(10))
+	s.out[len(s.out)-1].SchemaVersion = 9999
+	if _, stale, err := report.MarginReadingStaleAlert(s.out, "boost", open(34)); err != nil || stale {
+		t.Fatalf("29 minutes after the last reading: stale=%v err=%v", stale, err)
+	}
+	a, stale, err := report.MarginReadingStaleAlert(s.out, "boost", open(35))
+	if err != nil || !stale {
+		t.Fatalf("30 minutes after the last reading: stale=%v err=%v, want a page", stale, err)
+	}
+	for _, want := range []string{"2024-01-02T15:05:00Z", "margin reading"} {
+		if !strings.Contains(a.Body, want) {
+			t.Errorf("the page lacks %q: %q", want, a.Body)
+		}
+	}
+}
+
+// TestAReadingStampedAfterNowIsNotCounted: fail closed. A reading of either
+// type stamped later than the reporter's clock is no evidence of a live
+// feed, so it neither silences the page nor hides the last reading before
+// it.
+func TestAReadingStampedAfterNowIsNotCounted(t *testing.T) {
+	for name, add := range map[string]func(*stream){
+		"broker snapshot": func(s *stream) { s.reading("broker:ahead", open(24*60)) },
+		"margin reading":  func(s *stream) { s.marginReading(open(24 * 60)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := earlyStream(t)
+			s.marginReading(open(0))
+			add(s)
+			if _, stale, err := report.MarginReadingStaleAlert(s.out, "boost", open(29)); err != nil || stale {
+				t.Fatalf("29 minutes after the last reading: stale=%v err=%v", stale, err)
+			}
+			a, stale, err := report.MarginReadingStaleAlert(s.out, "boost", open(30))
+			if err != nil || !stale || !strings.Contains(a.Body, "2024-01-02T15:00:00Z") {
+				t.Fatalf("30 minutes after the last reading: stale=%v err=%v body=%q, want a page", stale, err, a.Body)
+			}
+		})
+	}
+}
+
+// TestNoExcessLiquidityReadingForTheStalePeriodPages: with every reading
 // stopped, the reporter's timer pages once the journal's last Excess
 // Liquidity reading is ExcessLiquidityStaleMinutes old while the NYSE market
 // is open (ADR 0026, point 6: no reading for 30 minutes while the market is
@@ -138,6 +253,14 @@ func TestAnUncheckedStaleReadingPages(t *testing.T) {
 	a := report.MarginReadingUncheckedAlert("boost", errors.New("outside the calendar"), open(0))
 	if a.Severity != report.Urgent || a.Class(false) != report.CapitalSafety || !strings.Contains(a.Body, "outside the calendar") {
 		t.Fatalf("notice = %+v", a)
+	}
+	// The check fails on the calendar or on the configuration, so the
+	// instruction names both and sends the reader to the reason.
+	do := report.WhatToDo(a.Title)
+	for _, want := range []string{"Read the reason", "calendar", "configuration"} {
+		if !strings.Contains(do, want) {
+			t.Errorf("the what-to-do lacks %q: %q", want, do)
+		}
 	}
 }
 

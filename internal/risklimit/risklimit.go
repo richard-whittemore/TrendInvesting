@@ -21,12 +21,14 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 )
 
-// The gate's states (ADR 0019, amended 2026-09-24; ADR 0026, point 4).
+// The gate's states (ADR 0019, amended 2026-09-24; ADR 0026, point 4), the
+// engine-state names of internal/event under shorter names, so a gate state
+// and a journalled engine state can never spell the same state differently.
 // Leaving Degraded or Halted is never automatic.
 const (
-	StateNormal   = "normal"
-	StateDegraded = "degraded"
-	StateHalted   = "halted"
+	StateNormal   = event.EngineStateNormal
+	StateDegraded = event.EngineStateDegraded
+	StateHalted   = event.EngineStateHalted
 )
 
 // Order is one planned order with the ID of the envelope that carried it and
@@ -56,12 +58,18 @@ type Outcome struct {
 // Book is the account as the plan is checked against it: the broker-reported
 // holdings and each holding's reference price (the raw previous close, ADR
 // 0026 point 2, "Valuation basis"), the shares already in working or pending
-// sells, cancel-pending ones included, the orders already planned at this
-// decision time in an earlier phase and how many of those are not
-// risk-reducing, and, for an IRA, the cash its buys may
+// sells, cancel-pending ones included, that Holdings still counts, the
+// orders already planned at this decision time in an earlier phase and how
+// many of those are not risk-reducing, and, for an IRA, the cash its buys may
 // still commit under D5, net of the buys already committed. Holdings and
 // working sells use QuantityScale, which must match the account and every
 // order (ADR 0026 D7-F).
+//
+// WorkingSells is read (PendingSells) before this decision time releases a
+// sell: Check takes each sell it releases from Holdings, so counting it here
+// too would net it twice. The IRA's rebalance sets it. Boost leaves it unset:
+// its planner has netted PendingSells already, and the broker-holding check
+// nets the gate's own count at the latest broker snapshot.
 type Book struct {
 	QuantityScale int64
 	Holdings      map[string]int64
@@ -96,13 +104,16 @@ type Gate struct {
 	// a cash-only discrepancy names no instrument, so it blocks buys and
 	// freezes nothing (ADR 0019, amended 2026-09-24).
 	cashScope []string
-	// orderScope names the orders a Degraded account's scope holds. "An
-	// affected order freezes its instrument" (ADR 0019, amended 2026-09-24),
-	// but neither a strategy.engine.state record nor an approval's incident
-	// in force names the instrument an order is on, so the gate cannot
-	// narrow the freeze to it: while orderScope names any order, every
-	// instrument is frozen (frozen; fail closed, AGENTS.md).
-	orderScope []string
+	// orderScope names the orders a Degraded account's scope holds, and
+	// orderInstruments the instrument each is stated to be on, "" when a
+	// record states none or two state different ones: "an affected order freezes its
+	// instrument" (ADR 0019, amended 2026-09-24). ordersUnknown is set when
+	// the incident may name orders no record states. An order on no known
+	// instrument, and unknown orders, freeze every instrument (frozen; fail
+	// closed, AGENTS.md).
+	orderScope       []string
+	orderInstruments map[string]string
+	ordersUnknown    bool
 	// incident is the engine-state record that took the account out of
 	// Normal; it tags the incident's one sale back to 98%.
 	incident string
@@ -138,10 +149,16 @@ type Gate struct {
 	exitRetry        string
 	exitWithheld     *event.SaleWithheldPayload
 
-	alarmLevel     string
-	alarmID        string
+	alarmLevel string
+	alarmID    string
+	// lastReading is the latest time an Excess Liquidity reading is stamped
+	// and lastReadAt the latest time one was read, from a broker snapshot or
+	// a margin reading; marginReadAt is the latest margin reading's time,
+	// zero before one (ObserveMarginReading).
 	lastReading    time.Time
+	lastReadAt     time.Time
 	lastReadingSet bool
+	marginReadAt   time.Time
 
 	// released holds every client order ID the journal released, so a
 	// working broker order is recognised by it. saleTags holds the tags a
@@ -420,9 +437,9 @@ func (g *Gate) restoredRetired(tag string) int {
 // 0019, amended 2026-09-24, "The state survives a restart"; ADR 0026, point
 // 5). Leaving either state is never automatic, so a record never loosens the
 // gate: a Halted gate refuses a Degraded record, and a Degraded record widens
-// the scope, instruments, orders and cash components, to the union; a scope
-// naming orders freezes every instrument (frozen). The first record out of
-// Normal is the incident, whose one sale back to 98% it
+// the scope, instruments, orders and cash components, to the union; an order
+// freezes its instrument, or every one when none is stated (frozen). The
+// first record out of Normal is the incident, whose one sale back to 98% it
 // tags: moving from Degraded to Halted does not start another (ADR 0019,
 // amendment of 2026-10-17).
 func (g *Gate) RestoreState(id string, p event.EngineStatePayload, schemaVersion uint32) error {
@@ -432,7 +449,11 @@ func (g *Gate) RestoreState(id string, p event.EngineStatePayload, schemaVersion
 	if id == "" {
 		return errors.New("risklimit: a recorded engine state needs its envelope ID")
 	}
-	return g.tighten(id, p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents)
+	if err := g.tighten(id, p.State, p.ScopeInstrumentIDs, p.ScopeOrderIDs, p.ScopeCashComponents); err != nil {
+		return err
+	}
+	g.placeOrders(p.ScopeOrderIDs, p.ScopeOrderInstruments, p.OrdersUnknown)
+	return nil
 }
 
 // RestoreIncidentState applies, before any order is checked, the state and
@@ -442,9 +463,8 @@ func (g *Gate) RestoreState(id string, p event.EngineStatePayload, schemaVersion
 // (ADR 0019, amended 2026-09-24, "The state survives a restart"). As with a
 // recorded state, it never loosens the gate. State is event.EngineStateDegraded
 // with the instruments, orders and cash components it freezes, at least one
-// of them, or event.EngineStateHalted with none; an order freezes its
-// instrument, and since the approval does not name that instrument, a scope
-// naming orders freezes every instrument (frozen). incidentID, the incident's
+// of them, or event.EngineStateHalted with none; an order freezes every
+// instrument until its own is stated (RestoreIncident; frozen). incidentID, the incident's
 // first engine-state record, tags its one sale back to 98%, as RestoreState's
 // first record out of Normal does.
 func (g *Gate) RestoreIncidentState(incidentID, state string, instrumentIDs, cashComponents, orderIDs []string) error {
@@ -458,6 +478,71 @@ func (g *Gate) RestoreIncidentState(incidentID, state string, instrumentIDs, cas
 		return fmt.Errorf("risklimit: an approved incident's state %q is not degraded or halted", state)
 	}
 	return g.tighten(incidentID, state, instrumentIDs, orderIDs, cashComponents)
+}
+
+// RestoreIncident applies in, the incident in force the owner's approval
+// carries, as RestoreIncidentState does, with the instrument of each order it
+// states and whether its orders are unknown (frozen).
+func (g *Gate) RestoreIncident(in event.IncidentInForce) error {
+	if err := g.RestoreIncidentState(in.IncidentID, in.State, in.ScopeInstrumentIDs, in.ScopeCashComponents, in.ScopeOrderIDs); err != nil {
+		return err
+	}
+	g.placeOrders(in.ScopeOrderIDs, in.ScopeOrderInstruments, in.OrdersUnknown)
+	return nil
+}
+
+// placeOrders records the instrument a restored Degraded scope states for
+// each of its orders ids, and that its orders are unknown. It never loosens:
+// unknown stays unknown, and an order a record names without an instrument,
+// or that two records place on different ones, is on none the gate knows,
+// whatever another record or an order restored from an earlier run says,
+// until the owner clears the incident (ADR 0019, amended 2026-09-24, "The
+// state survives a restart"; fail closed, AGENTS.md).
+func (g *Gate) placeOrders(ids []string, named []event.OrderInstrument, unknown bool) {
+	if g.state != StateDegraded {
+		return
+	}
+	g.ordersUnknown = g.ordersUnknown || unknown
+	if g.orderInstruments == nil {
+		g.orderInstruments = map[string]string{}
+	}
+	for _, id := range ids {
+		instrument := ""
+		if i := slices.IndexFunc(named, func(o event.OrderInstrument) bool { return o.OrderID == id }); i >= 0 {
+			instrument = named[i].InstrumentID
+		}
+		if known, ok := g.orderInstruments[id]; ok && known != instrument {
+			instrument = ""
+		}
+		g.orderInstruments[id] = instrument
+	}
+}
+
+// orderInstrument is the instrument the restored records place the scope's
+// order id on, "" when they do not place it (placeOrders).
+func (g *Gate) orderInstrument(id string) string { return g.orderInstruments[id] }
+
+// clearScope empties the scope: Halted covers the whole account and names
+// none.
+func (g *Gate) clearScope() {
+	g.scope, g.orderScope, g.cashScope = nil, nil, nil
+	g.orderInstruments, g.ordersUnknown = nil, false
+}
+
+// degradedState is the Degraded record of the gate's whole scope, with each
+// order's instrument where it is known.
+func (g *Gate) degradedState(reason, detail string) *event.EngineStatePayload {
+	p := &event.EngineStatePayload{
+		State: event.EngineStateDegraded, Reason: reason, Detail: detail,
+		ScopeInstrumentIDs: slices.Clone(g.scope), ScopeOrderIDs: slices.Clone(g.orderScope), ScopeCashComponents: slices.Clone(g.cashScope),
+		OrdersUnknown: g.ordersUnknown,
+	}
+	for _, id := range g.orderScope {
+		if instrument := g.orderInstrument(id); instrument != "" {
+			p.ScopeOrderInstruments = append(p.ScopeOrderInstruments, event.OrderInstrument{OrderID: id, InstrumentID: instrument})
+		}
+	}
+	return p
 }
 
 // tighten moves the gate to state, a validated Degraded or Halted, without
@@ -475,7 +560,8 @@ func (g *Gate) tighten(incidentID, state string, instrumentIDs, orderIDs, cash [
 		g.saleTags[incidentID] = true
 	}
 	if state == event.EngineStateHalted {
-		g.state, g.scope, g.orderScope, g.cashScope = StateHalted, nil, nil, nil
+		g.state = StateHalted
+		g.clearScope()
 		return nil
 	}
 	g.state, g.scope, g.orderScope, g.cashScope = StateDegraded, union(g.scope, instrumentIDs), union(g.orderScope, orderIDs), union(g.cashScope, cash)
@@ -483,12 +569,33 @@ func (g *Gate) tighten(incidentID, state string, instrumentIDs, orderIDs, cash [
 }
 
 // frozen reports whether a Degraded scope freezes instrumentID: the scope
-// names it, or the scope names an order, whose instrument the gate cannot
-// tell, so every instrument is frozen rather than the order's instrument
-// left free ("an affected order freezes its instrument", ADR 0019, amended
-// 2026-09-24; fail closed, AGENTS.md).
+// names it or an order on it ("an affected order freezes its instrument",
+// ADR 0019, amended 2026-09-24), or every instrument is frozen
+// (everyInstrumentFrozen).
 func (g *Gate) frozen(instrumentID string) bool {
-	return len(g.orderScope) > 0 || slices.Contains(g.scope, instrumentID)
+	return slices.Contains(g.scope, instrumentID) || g.everyInstrumentFrozen() ||
+		slices.ContainsFunc(g.orderScope, func(id string) bool { return g.orderInstrument(id) == instrumentID })
+}
+
+// everyInstrumentFrozen reports whether a Degraded scope names an order whose
+// instrument the gate does not know, or may name orders no record states:
+// every instrument is frozen rather than that order's left free (fail
+// closed, AGENTS.md).
+func (g *Gate) everyInstrumentFrozen() bool {
+	return g.ordersUnknown || slices.ContainsFunc(g.orderScope, func(id string) bool { return g.orderInstrument(id) == "" })
+}
+
+// orderFreeze states what the scope's orders freeze, as a refusal's detail
+// says it. A scope with no order, or with one on no known instrument, keeps
+// the words earlier builds recorded, so their journals replay unchanged.
+func (g *Gate) orderFreeze() string {
+	switch {
+	case g.ordersUnknown:
+		return "every instrument while the incident's orders are unknown"
+	case len(g.orderScope) > 0 && !g.everyInstrumentFrozen():
+		return "and so is each named order's instrument"
+	}
+	return "every instrument while the scope names an order"
 }
 
 // union is the sorted union of two ID lists.
@@ -699,9 +806,9 @@ func (g *Gate) check(o Order, planSize, counted int, book *Book) Outcome {
 	case g.state == StateDegraded && (p.Side == event.OrderSideBuy || g.frozen(p.InstrumentID)):
 		// ADR 0019, amended 2026-09-24: "Nothing that opens or adds to a
 		// position is allowed while not Normal", and named instruments, and
-		// with a scope naming orders every instrument (frozen), are frozen;
+		// the instruments of named orders (frozen), are frozen;
 		// risk-reducing sells continue elsewhere (ADR 0026, point 4).
-		return Outcome{Refused: g.refusal(o, f, event.RefusedEngineDegraded, fmt.Sprintf("the account is Degraded (scope %v, orders %v): only risk-reducing sells go, and the scope's instruments are frozen, every instrument while the scope names an order", g.scope, g.orderScope))}
+		return Outcome{Refused: g.refusal(o, f, event.RefusedEngineDegraded, fmt.Sprintf("the account is Degraded (scope %v, orders %v): only risk-reducing sells go, and the scope's instruments are frozen, %s", g.scope, g.orderScope, g.orderFreeze()))}
 	case g.state == StateDegraded && !f.BrokerSet:
 		return Outcome{Refused: g.refusal(o, f, event.RefusedBrokerHolding, "the account is Degraded and no readable broker snapshot holds the quantity to size this sell from")}
 	case p.Side == event.OrderSideBuy:
@@ -788,7 +895,7 @@ func (g *Gate) halt(out *Outcome, detail, cause string) {
 	g.enter(out, StateHalted, &event.EngineStatePayload{
 		State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: detail,
 	}, event.EngineStateScopedVersion, cause)
-	g.scope, g.orderScope, g.cashScope = nil, nil, nil
+	g.clearScope()
 }
 
 // degrade adds instrumentID to a Degraded account's scope, recording the
@@ -801,10 +908,8 @@ func (g *Gate) degrade(out *Outcome, instrumentID, detail, cause string) {
 	scope := append(slices.Clone(g.scope), instrumentID)
 	slices.Sort(scope)
 	g.scope = scope
-	g.enter(out, StateDegraded, &event.EngineStatePayload{
-		State: event.EngineStateDegraded, Reason: event.EngineStateReasonRiskLimitBreached, Detail: detail,
-		ScopeInstrumentIDs: slices.Clone(scope), ScopeOrderIDs: slices.Clone(g.orderScope), ScopeCashComponents: slices.Clone(g.cashScope),
-	}, event.EngineStateScopedVersion, cause)
+	state := g.degradedState(event.EngineStateReasonRiskLimitBreached, detail)
+	g.enter(out, StateDegraded, state, state.RecordVersion(), cause)
 }
 
 // enter records a state change on out.

@@ -27,7 +27,7 @@ import (
 
 const (
 	ntfyHost = "ntfy.private.test"
-	pdHost   = "events.pagerduty.test"
+	pdHost   = "incidents.test"
 )
 
 // standInSystemd is a systemctl whose failed units and current invocation
@@ -128,7 +128,7 @@ func notify(t *testing.T, transport http.RoundTripper, dir string, systemd stand
 
 func notifyAt(t *testing.T, transport http.RoundTripper, dir string, systemd standInSystemd, getenv func(string) string, at time.Time, unit string, extra ...string) error {
 	t.Helper()
-	args := append([]string{"notify-unit-failed", "-state", filepath.Join(dir, "unit-failures.json"), "-channel", "ntfy,pagerduty", "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl()}, extra...)
+	args := append([]string{"notify-unit-failed", "-state", filepath.Join(dir, "unit-failures.json"), "-channel", "ntfy,incidents", "-journalctl", systemd.journalctl(), "-systemctl", systemd.systemctl()}, extra...)
 	args = append(args, unit)
 	return run(args, getenv, func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: transport})
 }
@@ -166,7 +166,7 @@ func TestTheHookPagesBothChannelsOnceWithTheUnitTheReasonAndTheManualRow(t *test
 		}
 	}
 	if !strings.Contains(r.to(pdHost)[0], "unit-failed:ti-adapter-boost.service") {
-		t.Errorf("PagerDuty's incident is not keyed by the unit: %s", r.to(pdHost)[0])
+		t.Errorf("the incidents channel's incident is not keyed by the unit: %s", r.to(pdHost)[0])
 	}
 	if !strings.Contains(systemd.calls(), "_SYSTEMD_INVOCATION_ID="+firstRun) {
 		t.Errorf("the reason must be the failed run's own line: journalctl %s", systemd.calls())
@@ -226,7 +226,7 @@ func TestAChannelThatFailedIsRetriedAndTheOneThatTookItIsNot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := pagesFor(flaky.relay, pdHost, "ti-engine@boost.service"); n != 1 {
-		t.Errorf("PagerDuty took %d pages, want 1", n)
+		t.Errorf("the incidents channel took %d pages, want 1", n)
 	}
 	if n := pagesFor(flaky.relay, ntfyHost, "ti-engine@boost.service"); n != 1 {
 		t.Errorf("ntfy took %d pages after its retry, want 1", n)
@@ -264,19 +264,17 @@ func (f *flakyRelay) RoundTrip(req *http.Request) (*http.Response, error) {
 func TestNoPageCarriesASecretAnAccountOrAnAddress(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	systemd := newStandInSystemd(t)
-	systemd.say("login DU7654321 failed using topic zebra-topic-77 and key pdkey-5521 at https://hc-ping.com/uuid-8842")
+	systemd.say("login DU7654321 failed using topic zebra-topic-77 and key pushkey-5521 at https://hc-ping.com/uuid-8842")
 	environment := env(map[string]string{
 		"TI_NTFY_TOPIC": "zebra-topic-77", "TI_NTFY_SERVER": "https://ntfy.private.test",
-		"TI_PAGERDUTY_ROUTING_KEY": "pdkey-5521", "TI_PAGERDUTY_URL": "https://events.pagerduty.test/v2/enqueue",
+		"TI_PUSHOVER_APP_TOKEN": "pushkey-5521", "TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": "https://incidents.test",
 		"TI_HEARTBEAT_URL": "https://hc-ping.com/uuid-8842",
 	})
 	if err := notify(t, r, t.TempDir(), systemd, environment, "ti-adapter-boost.service"); err != nil {
 		t.Fatal(err)
 	}
-	// PagerDuty's routing key is the credential of the request itself, so it
-	// is looked for in what the page says, not in the request's envelope.
-	all := strings.ReplaceAll(strings.Join(append(r.to(ntfyHost), r.to(pdHost)...), "\n"), `"routing_key":"pdkey-5521"`, "")
-	for _, leak := range []string{"DU7654321", "pdkey-5521", "hc-ping.com", "uuid-8842"} {
+	all := strings.Join(append(r.to(ntfyHost), r.to(pdHost)...), "\n")
+	for _, leak := range []string{"DU7654321", "pushkey-5521", "hc-ping.com", "uuid-8842"} {
 		if strings.Contains(all, leak) {
 			t.Errorf("a page carries %q:\n%s", leak, all)
 		}
@@ -322,7 +320,7 @@ func TestTheHookWithNoWorkingChannelFailsLoudly(t *testing.T) {
 
 func firing(t *testing.T, r http.RoundTripper, dir string, systemd standInSystemd, at time.Time, units string, extra ...string) error {
 	t.Helper()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty",
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 		"-units", units, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	args = append(args, extra...)
 	return run(args, twoChannels(), func() time.Time { return at }, &bytes.Buffer{}, &http.Client{Transport: r})
@@ -381,7 +379,7 @@ func TestTheReportersFiringPagesAFailedUnitTheHookMissedOnceAndNotWhenTheHookDid
 	})
 }
 
-// TestAUnitNoLongerFailedResolvesItsPageAndTheNextFailureIsTold: PagerDuty
+// TestAUnitNoLongerFailedResolvesItsPageAndTheNextFailureIsTold: the incidents channel
 // folds a trigger into an open incident under its key, so the page is
 // resolved when the unit recovers; otherwise the next failure would be silent.
 func TestAUnitNoLongerFailedResolvesItsPageAndTheNextFailureIsTold(t *testing.T) {
@@ -400,7 +398,7 @@ func TestAUnitNoLongerFailedResolvesItsPageAndTheNextFailureIsTold(t *testing.T)
 	systemd.fail()
 	step(1)
 	if resolves := count(r.to(pdHost), `"event_action":"resolve"`); resolves != 1 {
-		t.Errorf("PagerDuty resolves = %d, want 1: %v", resolves, r.to(pdHost))
+		t.Errorf("incidents-channel resolves = %d, want 1: %v", resolves, r.to(pdHost))
 	}
 	step(2)
 	if resolves := count(r.to(pdHost), `"event_action":"resolve"`); resolves != 1 {
@@ -426,7 +424,7 @@ func TestTheStateAtStartPageNamesAFailedTradingUnit(t *testing.T) {
 	dir := t.TempDir()
 	// A log with nothing in force: the standing would otherwise not be sent.
 	path := writeRun(t, dir, haltedEntries(t)[:3])
-	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty",
+	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 		"-units", "ti-engine@boost.service,ti-adapter-boost.service", "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
@@ -448,7 +446,7 @@ func TestTheStateAtStartPageNamesAFailedTradingUnit(t *testing.T) {
 	quiet.fail()
 	r2 := &relay{sent: map[string][]string{}}
 	dir2 := t.TempDir()
-	args2 := []string{"-journal", writeRun(t, dir2, haltedEntries(t)[:3]), "-state", filepath.Join(dir2, "s.json"), "-channel", "ntfy,pagerduty",
+	args2 := []string{"-journal", writeRun(t, dir2, haltedEntries(t)[:3]), "-state", filepath.Join(dir2, "s.json"), "-channel", "ntfy,incidents",
 		"-units", "ti-adapter-boost.service", "-systemctl", quiet.systemctl(), "-journalctl", quiet.journalctl()}
 	if err := run(args2, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r2}); err != nil {
 		t.Fatal(err)
@@ -483,19 +481,19 @@ func TestAReporterFailurePageIsResolvedByTheNextCleanFiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	if resolves := count(r.to(pdHost), `"event_action":"resolve"`); resolves != 1 {
-		t.Errorf("PagerDuty resolves = %d, want 1", resolves)
+		t.Errorf("incidents-channel resolves = %d, want 1", resolves)
 	}
 	if err := notify(t, r, dir, systemd, twoChannels(), self); err != nil {
 		t.Fatal(err)
 	}
 	if n := pagesFor(r, pdHost, self); n != 2 {
-		t.Errorf("PagerDuty took %d reporter pages across two failures, want 2", n)
+		t.Errorf("the incidents channel took %d reporter pages across two failures, want 2", n)
 	}
 }
 
 const secondRun = "fedcba9876543210fedcba9876543210"
 
-// pdEvents are PagerDuty's events in order, each its action and dedup key.
+// pdEvents are the incidents channel's events in order, each its action and dedup key.
 func pdEvents(r *relay) []string {
 	var out []string
 	for _, m := range r.to(pdHost) {
@@ -534,7 +532,7 @@ func TestAUnitThatFailsAgainWithinOneEpisodeIsNotPagedAgain(t *testing.T) {
 			}
 		}
 		if got := pdEvents(r); strings.Join(got, "\n") != "trigger "+report.UnitFailedKey(unit, firstRun) {
-			t.Errorf("PagerDuty events %v, want the one trigger of the episode's first run", got)
+			t.Errorf("incidents-channel events %v, want the one trigger of the episode's first run", got)
 		}
 	})
 	t.Run("the hook takes the failed run systemd hands it", func(t *testing.T) {
@@ -545,7 +543,7 @@ func TestAUnitThatFailsAgainWithinOneEpisodeIsNotPagedAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		if got := pdEvents(r); len(got) != 1 || got[0] != "trigger "+report.UnitFailedKey("ti-engine@boost.service", firstRun) {
-			t.Errorf("PagerDuty events %v, want one trigger keyed by the run systemd named", got)
+			t.Errorf("incidents-channel events %v, want one trigger keyed by the run systemd named", got)
 		}
 	})
 	t.Run("a firing that finds a new failed run of a paged unit", func(t *testing.T) {
@@ -575,7 +573,7 @@ func TestAUnitThatFailsAgainWithinOneEpisodeIsNotPagedAgain(t *testing.T) {
 }
 
 // TestAnEpisodeSeenWellIsOverEvenWhenItsResolveFailed: a unit seen well ends
-// its episode though PagerDuty could not be told, so the next failed run pages
+// its episode though the incidents channel could not be told, so the next failed run pages
 // afresh and the old incident is resolved again (ADR 0019, "Alerting").
 func TestAnEpisodeSeenWellIsOverEvenWhenItsResolveFailed(t *testing.T) {
 	flaky := &flakyRelay{relay: &relay{sent: map[string][]string{}}, failHost: pdHost, healed: true}
@@ -589,7 +587,7 @@ func TestAnEpisodeSeenWellIsOverEvenWhenItsResolveFailed(t *testing.T) {
 	flaky.setFailing(true)
 	systemd.fail()
 	if err := firing(t, flaky, dir, systemd, start.Add(5*time.Minute), unit); err == nil {
-		t.Fatal("a resolve PagerDuty refused must fail the firing")
+		t.Fatal("a resolve the incidents channel refused must fail the firing")
 	}
 	flaky.setFailing(false)
 	systemd.invoke(secondRun)
@@ -601,7 +599,7 @@ func TestAnEpisodeSeenWellIsOverEvenWhenItsResolveFailed(t *testing.T) {
 		t.Errorf("ntfy took %d pages across two episodes, want 2", n)
 	}
 	if n := count(pdEvents(flaky.relay), "trigger "+report.UnitFailedKey(unit, secondRun)); n != 1 {
-		t.Errorf("PagerDuty was not paged for the new episode: %v", pdEvents(flaky.relay))
+		t.Errorf("the incidents channel was not paged for the new episode: %v", pdEvents(flaky.relay))
 	}
 	if n := count(pdEvents(flaky.relay), "resolve "+report.UnitFailedKey(unit, firstRun)); n != 1 {
 		t.Errorf("the old incident was not resolved once it could be: %v", pdEvents(flaky.relay))
@@ -648,7 +646,7 @@ func TestAReporterThatFailsEveryFiringPagesOnceAndRemindsHourly(t *testing.T) {
 	}
 	for _, e := range pdEvents(r) {
 		if e != "trigger "+report.UnitFailedKey(self, first) {
-			t.Errorf("PagerDuty event %q: the episode's incident must be the only one, never resolved within it (%v)", e, pdEvents(r))
+			t.Errorf("incidents-channel event %q: the episode's incident must be the only one, never resolved within it (%v)", e, pdEvents(r))
 		}
 	}
 }
@@ -683,7 +681,7 @@ func TestAFailureAfterTheUnitWasSeenWellPagesAgain(t *testing.T) {
 			}
 		}
 		if strings.Join(got, "\n") != strings.Join(want, "\n") {
-			t.Errorf("PagerDuty events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			t.Errorf("incidents-channel events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 		if n := pagesFor(r, ntfyHost, unit); n != 2 {
 			t.Errorf("ntfy took %d pages across two episodes, want 2", n)
@@ -926,7 +924,7 @@ func TestAnUnnamedFailedRunIsOneEpisode(t *testing.T) {
 		}
 	}
 	if count(events, "trigger") != 3 || count(events, "resolve") != 1 { // two pages and one reminder
-		t.Errorf("PagerDuty events %v: want the old incident resolved once and the new one never", events)
+		t.Errorf("incidents-channel events %v: want the old incident resolved once and the new one never", events)
 	}
 	for _, host := range []string{ntfyHost, pdHost} {
 		reminders := 0
@@ -1014,7 +1012,7 @@ func TestAStaleSampleOfAFailedRunIsNotCountedTwice(t *testing.T) {
 	if err := notifyAt(t, r, dir, systemd, monitored(unit, thirdRun), base.Add(61*time.Minute), unit); err != nil {
 		t.Fatal(err)
 	}
-	senders, setAside, err := buildSenders("ntfy,pagerduty", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1128,7 +1126,7 @@ func TestADataJobRunThatEndedWellEndsItsEpisodeAndTheNextFailureIsTold(t *testin
 		t.Fatal(err)
 	}
 	if n := count(r.to(pdHost), `"event_action":"resolve"`); n != 1 {
-		t.Errorf("PagerDuty resolves = %d, want 1 once the data job ended well", n)
+		t.Errorf("incidents-channel resolves = %d, want 1 once the data job ended well", n)
 	}
 	next := "fedcba9876543210fedcba9876543210"
 	systemd.invoke(next)
@@ -1155,7 +1153,7 @@ func TestAFailedDataJobSampledByTheReporterIsNeverNamedAndLeavesTheHeartbeatAlon
 		}
 		return twoChannels()(k)
 	}
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty",
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 		"-units", "ti-adapter-boost.service", "-resolve-units", dataJob, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	if err := run(args, getenv, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
@@ -1226,7 +1224,7 @@ func TestADataJobSampleThatCannotBeTakenNeitherFailsTheFiringNorSkipsTheEnginesS
 	systemd.breaks(dataJob)
 	dir := t.TempDir()
 	var out bytes.Buffer
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty",
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 		"-units", "ti-adapter-boost.service", "-resolve-units", dataJob, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &out, &http.Client{Transport: r}); err != nil {
 		t.Fatalf("a data job sample that failed failed the firing: %v", err)
@@ -1254,7 +1252,7 @@ func TestADataJobPageThatCannotBeDeliveredIsLoggedRetriedAndNeverFailsTheFiringO
 		return twoChannels()(k)
 	}
 	fire := func(at time.Time, out *bytes.Buffer) error {
-		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty",
+		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 			"-units", "ti-adapter-boost.service", "-resolve-units", dataJob, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 		return run(args, getenv, func() time.Time { return at }, out, &http.Client{Transport: flaky})
 	}
@@ -1276,7 +1274,7 @@ func TestADataJobPageThatCannotBeDeliveredIsLoggedRetriedAndNeverFailsTheFiringO
 		t.Errorf("ntfy took %d pages after it healed, want the one retry", n)
 	}
 	if n := pagesFor(flaky.relay, pdHost, dataJob); n != 1 {
-		t.Errorf("PagerDuty took %d pages, want 1", n)
+		t.Errorf("the incidents channel took %d pages, want 1", n)
 	}
 }
 
@@ -1287,7 +1285,7 @@ func currentIs(sample unitSample) func(string) (unitSample, error) {
 
 func dataStep(t *testing.T, r http.RoundTripper, path string, systemd standInSystemd, at time.Time, now func(string) (unitSample, error), stale ...unitSample) (soft, hard error) {
 	t.Helper()
-	senders, setAside, err := buildSenders("ntfy,pagerduty", twoChannels(), &http.Client{Transport: r}, io.Discard)
+	senders, setAside, err := buildSenders("ntfy,incidents", twoChannels(), &http.Client{Transport: r}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

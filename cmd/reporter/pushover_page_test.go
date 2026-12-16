@@ -191,6 +191,13 @@ func TestThePagesFullTextLineNamesOnlyWhereTheTextIs(t *testing.T) {
 			t.Errorf("%s: no full-text line", c.kind)
 		}
 	}
+	// A page superseded before its first delivery is still sent, but the
+	// dashboard lists it no more (report.Alert.History), so the page does not
+	// send the owner there.
+	msg := pushoverMessage(report.Alert{Key: "k", Kind: report.KindSellEnded, Title: "joint: synthetic", Body: "b", History: true})
+	if strings.Contains(msg, "and the dashboard") {
+		t.Errorf("a history page names the dashboard, which no longer lists it:\n%s", msg)
+	}
 }
 
 // TestAnInstanceGatewaysPageKeepsItsInstruction: present() names a separate

@@ -12,6 +12,9 @@ After=network-online.target
 
 [Service]
 Type=oneshot
+# Files it writes are closed to every other user (docs/manual/server.md,
+# "Who can read what a unit writes").
+UMask=0077
 Environment=TI_CLOCK_VERIFY=1
 ExecStart=/usr/local/libexec/trend-investing/clock-check.sh
 TimeoutStartSec=2min

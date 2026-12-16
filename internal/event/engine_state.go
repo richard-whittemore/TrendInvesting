@@ -3,6 +3,8 @@ package event
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 )
 
 // EngineStateEventType identifies the engine-state decision payload for the
@@ -31,6 +33,28 @@ const EngineStateSchemaVersion uint32 = 1
 // degraded record with no scope is invalid: scope is never inferred from
 // absence.
 const EngineStateScopedVersion uint32 = 2
+
+// EngineStateOrderInstrumentsVersion is schema version 3 of
+// EngineStatePayload: beside each order a degraded scope names, the
+// instrument it is on (ScopeOrderInstruments), and whether the incident's
+// orders are unknown (OrdersUnknown), so "an affected order freezes its
+// instrument" and no other (ADR 0019, amended 2026-09-24). A record is
+// written at it only when it states one of them (RecordVersion); a version 2
+// record naming orders stays readable, its orders' instruments not known.
+const EngineStateOrderInstrumentsVersion uint32 = 3
+
+// EngineStateVersions returns every schema version of EngineStatePayload a
+// reader of a recorded journal reads (ADR 0015). Each call returns a new
+// slice.
+func EngineStateVersions() []uint32 {
+	return []uint32{EngineStateSchemaVersion, EngineStateScopedVersion, EngineStateOrderInstrumentsVersion}
+}
+
+// EngineStateNormal means neither Degraded nor Halted is in force. No
+// engine-state record carries it: a record is written only when the state
+// moves to Degraded or Halted, and leaving either is never automatic (ADR
+// 0019, amended 2026-09-24).
+const EngineStateNormal = "normal"
 
 // EngineStateHalted means the run must stop rather than continue past the
 // violation named in Reason; a halted record names no scope, since it covers
@@ -96,19 +120,135 @@ type EngineStatePayload struct {
 	// rule ProposalDeclinedPayload.Detail and DrawdownStepAppliedPayload's
 	// figures follow).
 	Detail string `json:"detail"`
-	// The scope (schema version 2 only): what a degraded engine has frozen,
+	// The scope (from schema version 2): what a degraded engine has frozen,
 	// each list strictly ascending. All three are omitted when empty, so a
 	// halted record encodes exactly as it did at version 1.
 	ScopeInstrumentIDs  []string `json:"scope_instrument_ids,omitempty"`
 	ScopeOrderIDs       []string `json:"scope_order_ids,omitempty"`
 	ScopeCashComponents []string `json:"scope_cash_components,omitempty"`
+	// ScopeOrderInstruments is the instrument of each order ScopeOrderIDs
+	// names that is known, strictly ascending by order (schema version 3):
+	// "an affected order freezes its instrument" (ADR 0019, amended
+	// 2026-09-24). An order it leaves out has no known instrument, so it
+	// freezes every instrument (fail closed, AGENTS.md).
+	ScopeOrderInstruments []OrderInstrument `json:"scope_order_instruments,omitempty"`
+	// OrdersUnknown marks a degraded state whose incident an approval carried
+	// from before approvals stated orders (IncidentInForce.OrdersUnknown;
+	// schema version 3): it may name orders nothing records, so it freezes
+	// every instrument.
+	OrdersUnknown bool `json:"orders_unknown,omitempty"`
+}
+
+// OrderInstrument is one order a Degraded scope names and the instrument it
+// is on, as the journal's own order records (strategy.order.planned,
+// risk.order.released) state it.
+type OrderInstrument struct {
+	OrderID      string `json:"order_id"`
+	InstrumentID string `json:"instrument_id"`
+}
+
+// EveryInstrumentFrozen reports whether a Degraded scope's orders freeze
+// every instrument, as the gate applies it (risklimit.Gate): one of them has
+// no instrument stated, or the orders are unknown. Otherwise each freezes its
+// own instrument (ADR 0019, amended 2026-09-24; fail closed, AGENTS.md).
+func EveryInstrumentFrozen(orderIDs []string, placed []OrderInstrument, unknown bool) bool {
+	return unknown || slices.ContainsFunc(orderIDs, func(id string) bool { return instrumentOf(id, placed) == "" })
+}
+
+func instrumentOf(orderID string, placed []OrderInstrument) string {
+	for _, o := range placed {
+		if o.OrderID == orderID {
+			return o.InstrumentID
+		}
+	}
+	return ""
+}
+
+// OrderNames is each order of a scope as a person reads it: its ID, with its
+// instrument in brackets where that is stated.
+func OrderNames(orderIDs []string, placed []OrderInstrument) []string {
+	names := make([]string, 0, len(orderIDs))
+	for _, id := range orderIDs {
+		if instrument := instrumentOf(id, placed); instrument != "" {
+			id += " (" + instrument + ")"
+		}
+		names = append(names, id)
+	}
+	return names
+}
+
+// UnstatedOrders names the orders of an incident whose orders are unknown
+// (IncidentInForce.OrdersUnknown).
+const UnstatedOrders = "orders no record states"
+
+// DescribeOrderScope is an incident's orders, joined by sep, and what they
+// freeze, as the tools that show an approval print it; empty when the scope
+// names none and none are unknown.
+func DescribeOrderScope(orderIDs []string, placed []OrderInstrument, unknown bool, sep string) string {
+	text := ""
+	if len(orderIDs) > 0 {
+		freeze := "each freezing its instrument"
+		if EveryInstrumentFrozen(orderIDs, placed, unknown) {
+			freeze = "every instrument frozen while one is named"
+		}
+		text = "orders " + strings.Join(OrderNames(orderIDs, placed), sep) + " (" + freeze + ")"
+	}
+	if unknown {
+		if text != "" {
+			text += ", "
+		}
+		text += UnstatedOrders + " (every instrument frozen)"
+	}
+	return text
+}
+
+// orderInstrumentErrors checks the instruments a scope states for its
+// orders: each an order the scope names, once, with its instrument; and that
+// only a degraded state has unknown orders, since halted covers the whole
+// account and names no scope.
+func orderInstrumentErrors(state string, orderIDs []string, named []OrderInstrument, unknown bool) []error {
+	var errs []error
+	ids := make([]string, 0, len(named))
+	for _, o := range named {
+		ids = append(ids, o.OrderID)
+		if !slices.Contains(orderIDs, o.OrderID) {
+			errs = append(errs, fmt.Errorf("scope order instrument: order %q is not one the scope names", o.OrderID))
+		}
+		if o.InstrumentID == "" {
+			errs = append(errs, fmt.Errorf("scope order instrument: order %q states no instrument; one not known is left out", o.OrderID))
+		}
+	}
+	errs = append(errs, ascendingIDs("scope order instrument: order id", ids)...)
+	if unknown && state != EngineStateDegraded {
+		errs = append(errs, errors.New("orders unknown: only a degraded state has orders to state"))
+	}
+	return errs
+}
+
+// RecordVersion is the schema version p is written at: version 3 when it
+// names an order or states its orders unknown, else version 2, so a record
+// naming no order is the one an earlier build wrote.
+func (p EngineStatePayload) RecordVersion() uint32 {
+	if len(p.ScopeOrderIDs) > 0 || p.OrdersUnknown {
+		return EngineStateOrderInstrumentsVersion
+	}
+	return EngineStateScopedVersion
 }
 
 // ValidateSchema checks p under the rules of schemaVersion: version 1 knows
 // only halted with no scope, for campaign-without-protective-stop, the one
-// reason version-1 readers know; version 2 is Validate's rules, and carries
-// every later reason. Any other version is refused (ADR 0015).
+// reason version-1 readers know; version 2 carries every later reason and
+// the scope, but no order's instrument nor unknown orders, which version 3
+// adds. Any other version is refused (ADR 0015).
 func (p EngineStatePayload) ValidateSchema(schemaVersion uint32) error {
+	if schemaVersion < EngineStateOrderInstrumentsVersion {
+		switch {
+		case len(p.ScopeOrderInstruments) > 0:
+			return fmt.Errorf("invalid engine state payload: schema version %d cannot state scope_order_instruments; version %d states them", schemaVersion, EngineStateOrderInstrumentsVersion)
+		case p.OrdersUnknown:
+			return fmt.Errorf("invalid engine state payload: schema version %d cannot state orders_unknown; version %d states it", schemaVersion, EngineStateOrderInstrumentsVersion)
+		}
+	}
 	switch schemaVersion {
 	case EngineStateSchemaVersion:
 		if p.State != EngineStateHalted || p.scoped() {
@@ -117,7 +257,7 @@ func (p EngineStatePayload) ValidateSchema(schemaVersion uint32) error {
 		if p.Reason != EngineStateReasonCampaignWithoutProtectiveStop {
 			return fmt.Errorf("invalid engine state payload: schema version 1 records only the reason %q", EngineStateReasonCampaignWithoutProtectiveStop)
 		}
-	case EngineStateScopedVersion:
+	case EngineStateScopedVersion, EngineStateOrderInstrumentsVersion:
 	default:
 		return fmt.Errorf("invalid engine state payload: schema version %d is not recognised", schemaVersion)
 	}
@@ -148,6 +288,7 @@ func (p EngineStatePayload) Validate() error {
 	errs = append(errs, ascendingIDs("scope instrument id", p.ScopeInstrumentIDs)...)
 	errs = append(errs, ascendingIDs("scope order id", p.ScopeOrderIDs)...)
 	errs = append(errs, ascendingIDs("scope cash component", p.ScopeCashComponents)...)
+	errs = append(errs, orderInstrumentErrors(p.State, p.ScopeOrderIDs, p.ScopeOrderInstruments, p.OrdersUnknown)...)
 	switch p.Reason {
 	case EngineStateReasonCampaignWithoutProtectiveStop, EngineStateReasonRiskLimitBreached,
 		EngineStateReasonReconciliationUnexplained, EngineStateReasonReconciliationUnverifiable:

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from unittest import mock
 
-from marketdata import fx, record, steps
+from marketdata import fx, massive, nyse_calendar, record, steps
 
 
 def synthetic_history(text):
@@ -216,10 +216,11 @@ class ImmutableFixingTest(unittest.TestCase):
                 response = mock.MagicMock()
                 response.__enter__.return_value = response
                 response.geturl.return_value = fx.URL
+                response.length = 0  # http.client's count of bytes still to come
                 response.read1.side_effect = [b'123', b'456', b'']
                 response.read.side_effect = AssertionError('use a single bounded network read')
                 ticks = [0, 0, 121] if mode == 'deadline' else [0] * 20
-                with mock.patch.object(fx.time, 'monotonic', side_effect=ticks), mock.patch.object(fx, 'MAX_DOWNLOAD_BYTES', 5 if mode == 'bytes' else 20):
+                with mock.patch.object(massive.time, 'monotonic', side_effect=ticks), mock.patch.object(fx, 'MAX_DOWNLOAD_BYTES', 5 if mode == 'bytes' else 20):
                     if mode == 'success':
                         self.assertEqual(fx.http_get(fx.URL, opener=lambda *a, **k: response), (b'123456', fx.URL))
                     else:
@@ -483,7 +484,7 @@ class FetchIntegrityTest(unittest.TestCase):
     def test_western_easter_and_target_closures(self):
         for year, easter in [(2025, '2025-04-20'), (2026, '2026-04-05'), (2027, '2027-03-28')]:
             day = dt.date.fromisoformat(easter)
-            self.assertEqual(fx.easter(year), day)
+            self.assertEqual(nyse_calendar.easter(year), day)
             for closed in [day - dt.timedelta(days=2), day + dt.timedelta(days=1),
                            dt.date(year, 1, 1), dt.date(year, 5, 1),
                            dt.date(year, 12, 25), dt.date(year, 12, 26)]:

@@ -70,13 +70,13 @@ with the real payload validator before returning from the callback. This tests
 otherwise construction-unreachable final failures without adding a production
 validator override. Separate tests trigger actual builder failures through Apply.
 These mechanics do not change strategy rules, decision order or payload bytes
-(ADR 0016); the decision corpus and journal/registry goldens stay unchanged.
+(ADR 0016); the decision corpus and journal goldens stay unchanged.
 
 ## Floating-point determinism: never leave a multiply-add fusible
 
 Go permits an implementation to fuse `a + b*c` into a single fused multiply-add, "possibly across statements", and arm64 does while amd64 does not. The fused form keeps the full-precision product, so the two architectures produce results that differ in the last bits — and a platform whose journal must be byte-identical for replay equivalence (ADR 0017) cannot afford that. This is the determinism rule in `.greptile/rules.md` applied to the arithmetic itself: same inputs, same configuration, same code version, same decisions — on any machine.
 
-An explicit conversion is the only barrier the language guarantees, so every product that feeds an addition or subtraction is rounded before it. `internal/sizing.Product` performs that conversion and names the intent; `internal/indicator` and `internal/fills`, which do not import that package, state the same barrier inline:
+An explicit conversion is the only barrier the language guarantees, so every product that feeds an addition or subtraction is rounded before it. `internal/sizing.Product` performs that conversion and names the intent; `internal/indicator`, which does not import that package, states the same barrier inline:
 
 ```go
 total += sizing.Product(risk, dollarsPerPoint)      // an accumulator
@@ -91,7 +91,7 @@ Three things to know:
 
 Round in the producer *and* in any `event` payload validator that re-derives the same value, or the two will disagree.
 
-It cost a real defect to learn, twice over. `internal/strategy`'s whole-life exit price fused on arm64, and the committed golden journal — the first artifact in this repository that has to be byte-identical across machines — failed in CI on amd64 while passing locally. The first sweep then missed every `+=` site, because the walk that found the others only looked at expressions and not at assignments; the golden passed anyway, because that fixture's numbers happened not to differ at those sites. The fixture's bars, given enough opening cash, buy four Units whose products need more than 53 bits; `cmd/backtest`'s fusion tests run that Campaign and hold the sensitivity in place, and the declared Variant's golden commits it.
+It cost a real defect to learn, twice over. `internal/strategy`'s whole-life exit price fused on arm64, and the committed golden journal — the first artifact in this repository that has to be byte-identical across machines — failed in CI on amd64 while passing locally. The first sweep then missed every `+=` site, because the walk that found the others only looked at expressions and not at assignments; the golden passed anyway, because that fixture's numbers happened not to differ at those sites. That fixture's bars, given enough opening cash, bought four Units whose products need more than 53 bits. The fusion tests that ran that Campaign, and the goldens that held it, left with the backtest command and are kept at the `turtle-final` tag (ADR 0029).
 
 `internal/floatingpointaudit` enforces the local `+`, `-`, `+=` and `-=` shapes
 in production and test Go files throughout the module, using `go/types` to exempt integer
@@ -107,12 +107,9 @@ the original sources also participate in test-cache invalidation. Test expectati
 need the same rounding barriers as production calculations: otherwise both can
 fuse and agree locally while concealing cross-architecture differences.
 
-The scope includes `cmd/`, `transport/` and `transport/spike`, without a benchmark
-exception. The spike generates benchmark traffic rather than journalled trading
-decisions, but explicit rounding also serves its repeatable-payload invariant.
-An audit of `cmd/backtest` found no floating-point decision arithmetic: it copies
-fixture/configuration inputs and delegates calculations to `internal/strategy`
-and `internal/fills`. Ordinary transport code frames and validates envelopes
+The scope includes `cmd/` and `transport/`, including packages nested under
+`transport/`, without a benchmark exception.
+Ordinary transport code frames and validates envelopes
 without computing prices or risk. The wider guard enforces rounding wherever
 future arithmetic is added. See [the scope audit](audits/floating-point-scope.md)
 for the exposed sites and regression evidence.
@@ -120,7 +117,8 @@ for the exposed sites and regression evidence.
 The guard does not trace products across statements or function calls, including
 inlined callees. CI runs the Go suite on amd64 and arm64 against the same committed
 goldens; sensitive fixtures remain necessary to expose semantic divergence.
-The required check `go` succeeds only when both architecture jobs succeed.
+The required check `go` succeeds only when every job that gates a merge succeeds
+("What CI runs", below), both architectures' among them.
 
 ## Source comment standard
 
@@ -173,45 +171,91 @@ The ticket numbers age the moment those tickets close, and the same fact (which 
 
 ## Python lint
 
-`make adapter-test` (and so `make check` and CI) first runs ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style), and the LEAN algorithm's star import of `AlgorithmImports`. Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
+`make adapter-test` (and so `make check` and CI) first runs ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style). Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
 
 Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file.
 
 ## Shell lint
 
-`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check`). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, and that the pin is set once and installed in the job that runs `make check`.
+`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check-main`, whose lint this is). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check-main`, and that the same workflow cancels only the jobs of a pull request's replaced head.
 
 ## Local checks
 
-Run the same checks used by CI:
+Before pushing, run the tests for what you changed and `make lint`. CI runs the
+full suite on every push to a pull request, and it gates the merge (`AGENTS.md`,
+rule 2). A new push cancels the unfinished jobs of the head it replaced, whose
+`go` check then fails; the merge reads only the current head's result. No other
+event cancels a job, and a run on `main` is never cancelled. Don't re-run a
+replaced head's run by hand while the current head's is going: it would cancel
+the current head's jobs, whose `go` would then fail until they are run again.
+To run the same checks locally:
 
 ```sh
 make check
 ```
 
-`make check` runs its checks (`make check-run`) under a temporary folder of
-its own, `/tmp/ti.XXXXXX`, set as `TMPDIR` and removed when they end, pass or
-fail (`scripts/isolated-tmp/run.sh`). A TERM, HUP or INT sent to the wrapper
-is passed on to the command it started, the inner `make`, by that pid only
-(INT as TERM, since a command the wrapper starts in the background ignores
-INT; a signal that arrives before that command has started is held and passed
-on once it has), and the folder is removed only after that command has ended.
-What the inner `make` does with its own children on that signal is up to
-`make`: a test process below it that outlives it can be left running in a
-folder already removed. A folder that cannot be removed is reported on stderr
-and the run keeps the checks' own exit status. A KILL to the wrapper cannot
-be caught and leaves its folder behind. Runs started at once in several
-worktrees on one machine therefore share no temporary file or lock file: a
-test's Flex ledger, for one, takes the token lock on its folder's parent,
-which a ledger straight inside a shared temporary folder would make that
-shared folder. The folder's name stays short because `cmd/triage` makes a
-Unix socket inside it and a socket's path is bounded (104 bytes on macOS);
-a folder under the worktree is too long. A test keeps its own files and
-locks inside its own temporary folder, and starts no listener on a fixed
-port. Since each run's `TMPDIR` is new, `go test` reuses no cached result
-from an earlier `make check` for a package whose tests read the temporary
-folder (`t.TempDir`, `os.TempDir`): those packages' tests run again every
-time.
+`make check` runs its checks (`make check-run`) under its worktree's own
+temporary folder, `/tmp/ti.` and eight hex digits (the CRC of the physical
+path of the folder `make check` is started in), set as `TMPDIR`
+(`scripts/isolated-tmp/run.sh`). The wrapper empties that folder when a run
+starts and again when it ends, pass or fail (unless a process the run left
+behind still holds the lock, below), and leaves the empty folder in
+place, so an unchanged second `make check` in the same worktree sees the
+same `TMPDIR` and `go test` shows `(cached)` for packages whose tests read
+the temporary folder (`t.TempDir`, `os.TempDir`): `go test` reuses a cached
+result only while the environment its tests read is unchanged. Before
+emptying, the wrapper refuses, and runs nothing, unless the checksum is all
+digits, the path is exactly that shape, is a real folder (not a symlink)
+owned by the user (decided in one `find` that follows no symlink; a missing
+folder is made first, then checked), and is neither the `TMPDIR` it
+inherited nor a parent of it (a run nested in its own worktree's run).
+Emptying never follows a symlink out of the folder, and grants the owner
+read, write and search on any leftover subfolder that lacks them, so a
+folder a killed test left unreadable does not block the next run. Runs in
+different worktrees on one machine get different folders and so share no
+temporary file or lock file: a test's Flex ledger, for one, takes the token
+lock on its folder's parent, which a ledger straight inside a shared
+temporary folder would make that shared folder. **A second `make check` in
+the same worktree while one is live is refused**: before emptying, the
+wrapper takes the kernel's lock (`flock`, through `perl`, since macOS has no
+`flock` command) on the sibling file `/tmp/ti.<digits>.lock`, and every
+process the run starts inherits it. The kernel drops the lock when the last
+of them ends, however it ends, so a crashed run leaves no stale lock, and a
+command that outlives a killed wrapper still holds it. A refused run prints
+`lsof /tmp/ti.<digits>.lock`, which lists the processes holding the lock:
+wait for them, or end them by hand once you have seen they are left over.
+**Never remove the lock file**: the empty file stays in place between runs,
+and removing it while a run is live would let a second run lock a new file
+of the same name. The wrapper refuses, and runs nothing, when the lock
+cannot be decided: the path is not a regular file owned by the user (a
+symlink or a folder, say), the file was replaced while it was being locked,
+or `perl` fails. A process started with its inherited descriptors closed
+(Python's `subprocess` closes them by default) does not hold the lock, so
+one that outlives every other process of its run is not seen. Use a worktree
+per concurrent run.
+
+What `go test`'s cache does not see: a cached result is reused when the
+test binary, its flags, the environment variables the test reads and the
+files inside the module it opens are unchanged. It does not track the date
+or time, files read by a process the test starts (a Python adapter or a
+shell script), or files outside the module. A Go package whose tests start
+such a process, or depend on today's date, can show `(cached)` in a local
+`make check` after that script or the date has changed. Run
+`go test -count=1 ./...` to rerun every Go test when one of those inputs
+has changed.
+
+A TERM, HUP or INT sent to the wrapper is passed on to the command it
+started, the inner `make`, by that pid only (INT as TERM, since a command
+the wrapper starts in the background ignores INT; a signal that arrives
+before that command has started is held and passed on once it has). What
+the inner `make` does with its own children on that signal is up to `make`:
+a test process below it that outlives it can be left running in the folder.
+While such a process holds the lock, the wrapper's exit leaves the folder
+unemptied and says so, and the next run in that worktree is refused. The
+folder's name stays short because `cmd/triage` makes a Unix socket inside it
+and a socket's path is bounded (104 bytes on macOS); a folder under the
+worktree is too long. A test keeps its own files and locks inside its own
+temporary folder, and starts no listener on a fixed port.
 
 A failing suite fails `make check`. `make isolated-tmp-test` proves the
 wrapper's part of that on a stand-in Makefile, not the real `check-run`: the
@@ -222,61 +266,98 @@ later recipe line after the failing one. The real `check-run`'s
 prerequisites (the `check-run:` line in the `Makefile`) stop at the first
 failure by `make`'s default stop-on-error alone: nothing there passes `-k`,
 sets `.IGNORE` or prefixes a recipe line with `-`.
-Nothing in this repository removes another run's `/tmp/ti.XXXXXX`: `run.sh`
-removes only the folder it made, and every other test or script that removes
-a temporary folder removes one it made itself (`mktemp -d`, `mkdtemp`,
-`TemporaryDirectory`, `t.TempDir`), never the temporary root or a sibling.
-The exceptions are in that test of the wrapper, which removes the folder of
-a `run.sh` run it started itself in two cases: one `run.sh` could not
-remove, after the run, and one removed mid-run. Each is removed only while
-that folder is exactly `/tmp/ti.` and six letters or digits, an existing
-directory that is not a symlink, not one of the `/tmp/ti.XXXXXX` paths that
-existed just before that run started, and neither the test's own inherited
-`TMPDIR` nor a parent of it, compared as written and with symlinks resolved.
-The test refuses, and fails, removing nothing, for any other folder a run
-reports. The folder and symlink it makes in `/tmp` to check that guard are
-removed when it exits, a failed check included. A run's folder that vanishes mid-run was therefore removed by nothing in
-this repository's checks, for example by hand or by another program. Record `make check`'s own exit status, never that of a
-pipe it feeds: after `make check | tee log`, `$?` is `tee`'s.
+Nothing in this repository removes or empties another worktree's `/tmp/ti.`
+folder: `run.sh` empties only the one derived from the folder it is started
+in, and every other test or script that removes a temporary folder removes
+one it made itself (`mktemp -d`, `mkdtemp`, `TemporaryDirectory`,
+`t.TempDir`), never the temporary root or a sibling. The wrapper's own test
+starts every `run.sh` run in a stand-in folder of its own (never the
+worktree, whose folder is the outer `make check`'s), first checks that the
+`/tmp/ti.` folder derived from that stand-in does not exist yet, and removes
+on exit only those folders and their lock files. Its one mid-run removal,
+of a `run.sh` run it started itself, happens only while that folder is
+exactly `/tmp/ti.` and eight hex digits, an existing directory that is not a
+symlink, derived from one of its own stand-ins, and neither the test's own
+inherited `TMPDIR` nor a parent of it, compared as written and with symlinks
+resolved. The test refuses, and fails, removing nothing, for any other
+folder a run reports. The test also shows, on a tiny module of its own with
+its own build cache and the `Makefile`'s own `go test` flags, that a second
+unchanged run shows `go test`'s `(cached)` for a `t.TempDir` test (it prints
+a `SKIP:` line when `go` is not installed). A run's folder that vanishes
+mid-run was therefore removed by nothing in this repository's checks, for
+example by hand or by another program.
 
-To run a Turtle backtest and verify the journal it writes, see `docs/running-a-backtest.md` (retired with Turtle, ADR 0029).
+Record `make check`'s own exit status, never that of a pipe it feeds: after
+`make check | tee log`, `$?` is `tee`'s.
 
-Three separate journal checks answer different questions:
-
-- `backtest -verify <journal>` checks the hash chain (ADR 0017): was recorded
-  evidence altered without repairing the chain? It does not execute the strategy.
-- `backtest -replay <journal>` feeds all recorded inputs, **including recorded
-  fills**, through a fresh reducer and compares decisions. It checks reducer
-  equivalence, so it cannot detect changes in the simulator that produced fills.
-- `backtest -rerun <journal>` reconstructs configuration, completed bars,
-  corporate actions and the opening cash (the first account snapshot, which
-  precedes every fill; the simulated account states the rest), then runs the same
-  `drive` pipeline as a backtest, regenerating fills (ADR 0005) and decisions.
-  It compares every ordered record, including sequence, kind, chain hash and
-  canonical envelope bytes, plus every header field. It reports the first
-  record divergence as a **pipeline divergence**. JSON layout and equivalent
-  timestamp zones are normalized; payload bytes are exact. No run-specific
-  field is dropped: timestamps derive from events and the original build suffix
-  is retained after checking the rules version. This is canonical record
-  equivalence, not literal file-byte equality.
-
-A changed simulator can fail `-rerun` while `-replay` passes. Since `-rerun`
-compares record hashes too, it also detects chain differences; `-verify` remains
-useful on its own and does not require a reproducible run. All checks leave the
-original evidence untouched. Re-run shares replay's strategy, configuration
-hash, rules-version, identity and span refusals. Missing inputs, unsupported
-schemas or input types, repeated configurations, a first account snapshot
-that follows a fill, and a missing final completion marker fail closed. Every
-later account snapshot is accepted as the simulated account's derived output. Incomplete runs may lack the bar that caused an
-already-recorded fill, and their interruption/record limit is not journalled;
-re-run therefore refuses to guess how they stopped. It bounds regenerated
-records at the recorded count plus one input boundary to detect extra output.
-The `-variant` registry label is not recorded in the journal and does not affect
-execution; all Variant trading settings and strategy identity are reconstructed
-from the recorded configuration (ADR 0012). Re-run needs no registry or original
-fixture files.
+`journal-query` checks a journal's hash chain (ADR 0017) before it answers
+anything (`docs/manual/journal-query.md`), and the shadow replay feeds a
+recorded log through this build and compares the decisions
+(`docs/manual/shadow-replay.md`). The Turtle backtest command, with its
+`-verify`, `-replay` and `-rerun` checks and its run registry, is retired and
+kept at the `turtle-final` tag (ADR 0029; `docs/running-a-backtest.md`).
 
 Go code must be formatted with `gofmt`. New behavior should include focused tests, including failure cases and invariant checks.
+
+### What CI runs
+
+CI runs all of `make check` on amd64, in two jobs at once so that the merge
+waits for the longer one, not for their sum:
+
+| Job | Runs |
+|---|---|
+| `go-amd64` | `make check-main`: every check of `make check` but the deploy tests |
+| `deploy-amd64` | `make deploy-test`: the shell and Python tests of `deploy/` |
+| `go-arm64` | the race-enabled Go tests and `make adapter-test` |
+| `workflow-and-shell-lint` | actionlint and shellcheck |
+| `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
+
+Both amd64 jobs use the same wrapper and `TMPDIR` rule as a local
+`make check`, whose `check-run` is `check-main` and then `deploy-test`. The
+main-branch ruleset requires only the job `go`, which needs all five and
+fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
+the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
+job that `go` needs, when a check in the test's own list is gone from
+`check-run`, when a step that runs one has a condition or may fail
+unnoticed, when `adapter-test` no longer runs both adapter suites, when `go`
+differs in any line but a comment from the job the test expects, or when a job
+is missing from its `needs`. So a new check is added to `check-main` and to
+that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
+
+### Parallel Python suites
+
+`make adapter-test` runs each adapter suite through
+`scripts/parallel-tests/run.py`: every `test_*.py` in a process of its own, at
+most four at once (or one per processor, if fewer; `-j` sets it). Standard
+library only. Each process discovers its module as `python3 -m unittest
+discover` does, has its own temporary folder under `TMPDIR`, removed when it
+ends. The run prints its name when it starts, so a log cut short still names a
+hung one, and its time and test and skip counts when it ends; a failing one, or
+one still running when the run is interrupted, prints its whole output.
+
+The run fails closed. It passes only when every process exited 0 and reported
+at least one test, and the ids of the tests that started are exactly those
+one discovery of the whole suite finds. So an import error, a crash, a
+signal, an early `os._exit(0)`, a module with no tests, and a class skipped in
+its `setUpClass` each fail it. (The last means `make adapter-test` needs Go
+installed, as the engine tests do.)
+
+The `Makefile` names the exceptions:
+
+- `--split MODULE` gives each class of a module its own process, and
+  `--split MODULE.CLASS` each test of that class: `test_memory`, which takes
+  most of the market-data suite's time, and its `MomentumMemoryBudgetTest`,
+  which takes most of that; and `test_ira` and `test_rehearsal`, two of
+  the longest IBKR modules, whose time is mostly waits. A split module also
+  starts before the others. A class split by test runs its `setUpClass` once
+  in each process.
+- `--alone MODULE` runs a module after the others, with nothing beside it.
+  Use it for a module that asserts a bound of about a second or less on real
+  elapsed time (`test_maintenance`, `test_real_client`, `test_shutdown`,
+  `test_bounded_read`), rather than loosening the bound.
+
+Interrupted by a TERM, HUP or INT, the runner ends only the processes it
+started ("Ending processes", below). `make parallel-tests-test` runs its tests.
 
 ## The uncovered-branch audit
 
@@ -394,13 +475,18 @@ session):
   the few steps between the reap and the clearing of its record of the pid,
   not to that pid once the command has been reaped, when the pid may belong
   to another process (the window is narrowed, not closed; the exit status
-  survives it, since `wait` returns the remembered status). Its test signals only the wrapper it started itself,
-  by its exact pid, with a `sleep` as the command, and asks `ps` whether
-  that `sleep` still runs.
+  survives it, since `wait` returns the remembered status). Its test signals only a wrapper it started itself,
+  by its exact pid: TERM or HUP with a `sleep` as the command, asking `ps`
+  whether that `sleep` still runs, and KILL to stand for a crash, where the
+  command left running ends on a go-ahead file, never on a signal.
+- `scripts/parallel-tests/run.py` signals only the test processes it started
+  and has not reaped, each through its own `Popen` handle, and only when it is
+  itself interrupted: TERM, then KILL after ten seconds. Its test sends TERM
+  to one run it started, the same way.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
   passes `-1` beside one.
-- A test never reaches either for real, and, apart from that one wrapper
-  test, signals nothing itself (it
+- A test never reaches either for real, and, apart from that wrapper
+  test and the parallel runner's, signals nothing itself (it
   asks `ps` whether a process it started still runs): a stand-in `sudo` or
   `sandbox-exec` refuses (exit 97) any command line naming `kill`, `pkill`
   or `killall` anywhere in any argument, a `sh -c` payload included; a gate
@@ -434,8 +520,6 @@ folder.
 - `internal/sizing/` owns the pure risk arithmetic that turns a volatility reading into a whole number of shares and the Risk at Stop it implies (ADR 0003), kept separate from `internal/indicator/` because sizing commits capital rather than measuring a price series, and likewise knowing nothing of events or replay.
 - `internal/strategy/` owns the `replay.Handler` reducers that turn a validated event stream into decision events.
 - `internal/journal/` owns the run's journal: the append-only file of input and decision records, the hash chain that makes an edit to one detectable (ADR 0017), and the `Verify` path that recomputes it — knowing nothing of strategy rules, and deliberately not answering replay equivalence's question.
-- `internal/registry/` owns the run registry: the record of every run under its configuration hash (ADR 0012), the closed status vocabulary, and the layout that makes the record append-only and mergeable — one file per run, in a directory named for the hash, with no index file for two branches to conflict over. It performs no I/O of its own: like `internal/journal/` it defines the record and where it belongs, and `cmd/` installs it.
-- `internal/fills/` owns the intraday fill model (ADR 0005) and the cost model (ADR 0013): the resting orders in force for an instrument, learned from the reducer's own emissions, and the per-Session protocol (`RunSession`, ADR 0021) that turns one Session's completed bars into `execution.fill` events indistinguishable in shape from adapter-produced ones — kept separate from `internal/strategy/` because it decides what a venue did, never what the strategy should do.
 - `internal/targetweight/` owns the target-weight strategy module (ADR 0026, point 1): a `replay.Handler` that decides each account's target weights and records them as `strategy.targets.decided`, sharing nothing with `internal/strategy/`. Its rule cores are subpackages (`boost/`, `momentum/` and `glide/`), pure arithmetic over adjusted closes that know nothing of events.
 - `internal/orderplan/` owns the strategy-independent order planner (ADR 0026, point 2): it turns a target decision, the account snapshot and configuration into `strategy.order.planned` orders, and knows no strategy rule.
 - `internal/risklimit/` owns the hard-limit gate outside the strategy (ADR 0026, points 3 and 4): each planned order is released or refused, and a breach moves the account to Degraded or Halted. It also holds the engine state and its scope, the kill switch, the latest broker snapshot and the margin-cushion alarm, and decides when the sale back to 98% goes; the sale's sizing is `internal/orderplan`'s.
@@ -443,7 +527,7 @@ folder.
 - `internal/restart/` owns the restart rules (ADR 0019, "The state survives a restart"; ADR 0026, point 5; ADR 0027 §6): which earlier log is the latest run, which logs are abandoned resume attempts or abandoned starts, how a log that cannot be read is classified, and whether a fresh run's approval restores the latch and incident the approved log ended in without loosening them. Its functions are pure over already-recovered records; the commands (`cmd/engine`, `cmd/dashboard`, `cmd/reporter`) list the logs through `internal/journalquery` and read them.
 - `internal/targetweight/momentum/` owns the IRAs' momentum combination rule (ADR 0026 point 1): universe ranking, 12-1 scores, the sector cap, inverse-volatility weights and risk-off, as plain inputs and outputs with no events, sharing nothing with `internal/strategy/` (AGENTS.md rule 4).
 - Future strategy packages must not import LEAN, database, or transport implementations.
-- `adapter/lean/` documents and will contain the deliberately thin Python boundary.
+- `adapter/ibkr/` and `adapter/marketdata/` are the deliberately thin Python boundaries; the LEAN adapter that was `adapter/lean/` is kept at the `turtle-final` tag (ADR 0029).
 
 ## Adding a strategy
 
@@ -452,7 +536,7 @@ The engine runs only the strategies in one registry, `liveStrategies` in
 strategy by `strategy_id`; the engine looks that id up and refuses to start
 on any id the registry does not hold. There is no fallback strategy. Today
 the registry holds `boost` and `momentum`. The retired Turtle reducer is
-composed only under `-mode backtest`, until the backtest path leaves the
+composed only under `-mode backtest`, until that mode leaves the
 tree (ADR 0029, point 4).
 
 A new strategy is three things:

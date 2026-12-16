@@ -623,11 +623,11 @@ class OrderReportJournalTests(unittest.TestCase):
         self.held_path = str(Path(self.dir.name) / "journal.held")
 
     def journal(self, now=lambda: RECEIVED, journalled=(), sink=None, owns_lock=lambda: True, ready=lambda: True,
-                late_fills=None):
+                late_fills=None, raise_floor=None):
         inputs = []
         j = OrderReportJournal(ACCOUNT, 11, sink or inputs.append, now=now, commission_wait=COMMISSION_WAIT,
                                held_path=self.held_path, owns_lock=owns_lock, ready=ready, journalled=journalled,
-                               late_fills=late_fills)
+                               late_fills=late_fills, raise_floor=raise_floor)
         return j, inputs
 
     def held_cancellation(self, sink=None):
@@ -1012,6 +1012,51 @@ class OrderReportJournalTests(unittest.TestCase):
                 j.on_record(commission)
             self.assertEqual(inputs, [])
 
+    def tracked(self, execution_price, status_price, execution_avg_price=401.75):
+        """IBKR's callbacks for one order of 3 shares, filled, through the tracker to the journal.
+
+        Returns a function that delivers the callbacks, and the list the journalled records go to.
+        """
+        h = Harness()
+        h.conn.connect()
+        j, inputs = self.journal()
+        h.conn.subscribe(OrderTracker(ACCOUNT, 11, j.on_record, unverified_receipt=lambda: None).on_event)
+        cb = h.fake.callbacks
+        ex = execution(order_ref="tw-1", side="SLD", shares="3", cum_qty="3", price=execution_price,
+                       avg_price=execution_avg_price)
+
+        def status(name, filled, remaining, price):
+            cb.order_status(7, name, Decimal(filled), Decimal(remaining), price, 9001, 0, price, 11, "", 0.0)
+
+        def deliver():
+            cb.open_order(7, contract(), order(order_ref="tw-1", action="SELL", total_quantity=Decimal("3"),
+                                               order_type="LMT", lmt_price=401.5),
+                          SimpleNamespace(status="Submitted"))
+            status("Submitted", "0", "3", sys.float_info.max)
+            status("Filled", "3", "0", status_price)
+            cb.exec_details(-1, contract(), ex)
+            cb.commission_report(SimpleNamespace(execId=ex.execId, commissionAndFees=1.0, currency="USD"))
+            while h.conn.pump(0.001) is not None:
+                pass
+
+        return deliver, inputs
+
+    def test_a_fill_is_recorded_at_its_executions_price_when_the_status_gives_none(self):
+        deliver, inputs = self.tracked(execution_price=401.75, status_price=sys.float_info.max)
+        deliver()
+        self.assertEqual([r.event_type for r in inputs], [LIFECYCLE_TYPE, FILL_TYPE])
+        self.assertEqual(inputs[1].payload["price"], 401.75)
+
+    def test_a_filled_order_whose_execution_has_no_price_stops_with_no_fill_recorded(self):
+        # Neither average, the status's or the execution's, is taken in the execution price's place.
+        for status_price in (401.75, sys.float_info.max):
+            deliver, inputs = self.tracked(execution_price=sys.float_info.max, status_price=status_price)
+            with self.subTest(status_price=status_price):
+                with self.assertRaises(UnreportableOrder) as raised:
+                    deliver()
+                self.assertIn("has price None", str(raised.exception))
+                self.assertEqual([r.event_type for r in inputs], [LIFECYCLE_TYPE])
+
     def test_the_commission_is_bounded_by_the_orders_notional_when_the_order_is_known(self):
         # The order sent was 3 shares at 401.5, a notional of 1204.5.
         for commission, refused in ((Decimal("1204.49"), False), (Decimal("1204.5"), True)):
@@ -1250,6 +1295,84 @@ class OrderReportJournalTests(unittest.TestCase):
         after, _ = self.journal(journalled=list(written) + fill)
         with self.assertRaises(UnreportableOrder):
             after.on_record(self.new_order_7())
+
+    def test_the_highest_order_id_journalled_for_this_client_is_the_senders_floor(self):
+        # The sender places above every order ID journalled for this client
+        # in a lifecycle report in the runs read at start, so such an ID
+        # never reaches IBKR again (docs/manual/paper-trading.md).
+        j, _ = self.journal()
+        self.assertEqual(j.highest_order_id(), 0)
+        written = self.filled_order_7()
+        j, _ = self.journal(journalled=list(written))
+        self.assertEqual(j.highest_order_id(), 7)
+        from snapshot import Record
+        other = Record(LIFECYCLE_TYPE, LIFECYCLE_VERSION, dict(written[0].payload, order_id="order:12:40"))
+        later = Record(LIFECYCLE_TYPE, LIFECYCLE_VERSION, dict(written[0].payload, order_id="order:11:9",
+                                                                client_order_id="tw-9"))
+        j, _ = self.journal(journalled=list(written) + [other, later])
+        # Another client ID's orders are not this client's IDs.
+        self.assertEqual(j.highest_order_id(), 9)
+        # An order this run sends counts too.
+        self.sent(j, order_id=30, client_order_id="tw-30")
+        self.assertEqual(j.highest_order_id(), 30)
+
+    def test_an_order_id_ibkr_reports_for_this_client_after_the_start_raises_the_floor(self):
+        # An order an earlier run sent and stopped before any report on it
+        # was journalled is first known from IBKR's replay after the
+        # connect: its order ID raises the sender's floor at once, through
+        # raise_floor (docs/manual/paper-trading.md, "What can go wrong").
+        pushed = []
+        j, _ = self.journal(raise_floor=pushed.append)
+        j.on_record(self.status(None, order_id=15))
+        self.assertEqual((j.highest_order_id(), pushed), (15, [16]))
+        j.on_record(open_order_record(20, contract(), order(order_ref="tw-20", action="SELL",
+                                                            total_quantity=Decimal("3"), order_type="LMT",
+                                                            lmt_price=401.5, client_id=11), None))
+        self.assertEqual((j.highest_order_id(), pushed), (20, [16, 21]))
+        j.on_record(execution_report(contract(), execution(order_id=25, order_ref="tw-25", shares="1",
+                                                           cum_qty="1", price=401.5)))
+        self.assertEqual((j.highest_order_id(), pushed), (25, [16, 21, 26]))
+        # Another client ID's order, and a lower ID of this client's, change nothing.
+        j.on_record(self.status(None, order_id=90, client_id=12))
+        j.on_record(self.status(None, order_id=3))
+        self.assertEqual((j.highest_order_id(), pushed), (25, [16, 21, 26]))
+
+    def test_an_order_whose_only_record_is_a_held_report_counts_toward_the_floor(self):
+        # A terminal report held for a commission may be the order's only
+        # durable record: its order ID is in the floor at the next start.
+        self.held_cancellation()
+        pushed = []
+        j, _ = self.journal(raise_floor=pushed.append)
+        self.assertEqual((j.highest_order_id(), pushed), (7, [8]))
+
+    def test_reports_for_two_orders_under_one_order_id_never_mix_in_either_order_or_across_a_restart(self):
+        # An order ID IBKR gave again: each order's reports are its own,
+        # named by client order ID (ADR 0026 point 2, "Order identity").
+        written = self.filled_order_7()
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self.held_path = str(Path(self.dir.name) / "held-mix-{}".format(restart))
+                j, inputs = self.journal(journalled=list(written))
+                self.sent(j, client_order_id="tw-2")
+                j.on_record(self.new_order_7())
+                j.on_record(self.status("submitted", client_order_id="tw-2"))
+                if restart:
+                    j, more = self.journal(journalled=list(written) + list(inputs))
+                    j.on_record(self.new_order_7())
+                    j.on_record(self.status("submitted", client_order_id="tw-2"))
+                    self.assertEqual(more, [], "a restart records nothing twice")
+                # A late repeat of the old order's report under the same ID
+                # is never taken as the new order's, nor journalled for it.
+                with self.assertRaises(UnreportableOrder):
+                    j.on_record(open_order_record(7, contract(), order(order_ref="tw-1", action="SELL",
+                                                                       total_quantity=Decimal("3"),
+                                                                       order_type="LMT", lmt_price=401.5,
+                                                                       client_id=11), None))
+                if restart:
+                    self.assertEqual(more, [], "a restarted journal writes nothing for the late repeat")
+                else:
+                    self.assertEqual([(r.payload["client_order_id"], r.payload["status"]) for r in inputs],
+                                     [("tw-2", "submitted")])
 
     def test_a_status_of_a_new_order_under_a_reused_id_is_not_taken_for_the_old_orders(self):
         # A status naming another client order ID than the one journalled

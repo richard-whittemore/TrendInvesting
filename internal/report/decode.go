@@ -67,7 +67,7 @@ var (
 	barVersions         = []uint32{event.CompletedBarSchemaVersion, event.CompletedBarAdjustedVersion}
 	snapshotVersions    = []uint32{event.AccountSnapshotPositionsVersion, event.AccountSnapshotCashVersion, event.AccountSnapshotFractionalPositionsVersion, event.AccountSnapshotFractionalCashVersion, event.AccountSnapshotFractionalUnavailableSettledCashVersion}
 	fillVersions        = []uint32{event.FillSchemaVersion}
-	engineStateVersions = []uint32{event.EngineStateSchemaVersion, event.EngineStateScopedVersion}
+	engineStateVersions = event.EngineStateVersions()
 	// A decision is read at version 7, which earlier builds wrote, and at
 	// the current version (event.TargetsDecidedVersions).
 	decidedVersions = event.TargetsDecidedVersions()
@@ -87,6 +87,7 @@ var (
 	// The IBKR adapter's broker snapshot, read for the reason a reading
 	// after the close could not stand for it (version 2).
 	brokerSnapshotVersions = event.BrokerSnapshotVersions()
+	marginReadingVersions  = []uint32{event.MarginReadingSchemaVersion}
 	// A target-weight account's orders are limit orders, reported at
 	// lifecycle version 2 and fill version 5 (ADR 0026, Consequences).
 	lifecycleVersions = event.LimitOrderLifecycleInputVersions()
@@ -104,10 +105,11 @@ var (
 	// A reconciliation input, for the day a pending cash read names.
 	reconciliationInputVersions = event.ReconciliationVersions()
 	acknowledgedVersions        = []uint32{event.AlertAcknowledgedSchemaVersion}
-	// A fresh run's approval, for the incident it carries in force: version
-	// 1, which could not state a cash scope, each later one, and the current
-	// version.
-	approvalVersions = []uint32{1, 2, 3, 4, 5, 6, event.OperatorRunApprovedSchemaVersion}
+	// A fresh run's approval, for the incident it carries in force: every
+	// recorded version, version 1 included, since the report reads old
+	// journals as they were written; a run itself never starts from version
+	// 1, which could not state a cash scope (ADR 0015).
+	approvalVersions = event.OperatorRunApprovedRecordedVersions()
 )
 
 // readSnapshot reads the account's own snapshot shape (ADR 0015; ADR 0026

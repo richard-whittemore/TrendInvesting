@@ -50,6 +50,11 @@ holdings IBKR reports.
    waiting) is never sent; the next decision time decides afresh from IBKR's
    holdings.
 
+A cleared **sell** that IBKR never reported ended stays counted as being
+sold until a fresh run, so the next month-end would hold back that holding's
+exit ("A sell held back", below). Once IBKR shows no open order, start a fresh
+run before then.
+
 If the sells finished but the buys never went, the account holds cash until
 the next decision time. Buy by hand if you want the targets sooner.
 
@@ -76,6 +81,12 @@ month-end; and once `operator rebalance-cleared` has ended the rebalance's
 remaining sells, its buys are never planned and the cash waits for the next
 month-end.
 
+If the page's title ends `shares unsold at its end; a later rebalance has
+since been decided`, it reached you only after the account's next month-end
+was decided from IBKR's holdings. The share count is as of the sell's end, so
+check the actual position at IBKR before step 1: there may be nothing left to
+decide.
+
 If you followed the still-working page and cancelled the order at IBKR
 yourself, this page is that cancellation arriving: carry on below.
 
@@ -100,6 +111,33 @@ yourself, this page is that cancellation arriving: carry on below.
 
 To buy the targets a retired sell, or buys retired as session over, left
 unbought, buy by hand in the same stop, trade and fresh-run sequence.
+
+## A sell held back
+
+The page `<instance>: sell of <instrument> held back, <n> of its <m> shares
+counted as already being sold` means the month-end wanted to sell or trim a
+holding, but counts those shares as already being sold and never sells a share
+twice (ADR 0026, point 2.5). No order of the run is known to be working, so
+the count is a sell you placed by hand that IBKR lists as open, or a sell you
+cleared that IBKR never reported ended. The month's buys went ahead within the
+cash.
+
+1. **Check IBKR** for an open sell of the instrument from any client,
+   cancel-pending included, and the shares held.
+2. **If one you placed by hand is open**, let it fill or cancel it. It stops
+   being counted once IBKR's snapshot no longer lists it, and the next
+   month-end decides afresh.
+3. **If none is open and the sell ended**, start a fresh run to release the
+   count: resuming the stopped run keeps it. Stop the account's adapter,
+   then its engine, as the page says.
+4. **To sell the shares now**, with both stopped and no order open, sell them
+   by hand and wait until that order has filled or been cancelled. Otherwise
+   the next month-end decides afresh.
+5. **Start a fresh run** with `operator approve -log <the latest log>`, stating
+   the book as it then is.
+
+Acknowledge the page with the key it ends with. That stops the repeats; it
+does not release the count.
 
 ## A restart mid-rebalance
 

@@ -425,7 +425,7 @@ printf 'TI_NTFY_TOPIC=rehearsal\nTI_NTFY_SERVER=http://127.0.0.1:8099\nTI_PUSHOV
 EDITOR=/root/ti-editor.sh with_pass ti-secrets edit secrets.env >/dev/null || fail "ti-secrets edit could not set the reporter's channels"
 rm -rf /dev/shm/ti-edit
 source=$(sed -n 's/^LoadCredential=secrets://p' /etc/systemd/system/ti-reporter@.service)
-test "$source" = "$unlocked/secrets.env" || fail "the reporter's unit loads its secrets from $source, not the unlocked copy"
+test "$source" = "$unlocked/units/reporter.env" || fail "the reporter's unit loads its secrets from $source, not its view of the unlocked copy"
 install -o ti-trader -g ti-trader -m 0400 "$source" "$rep/creds/secrets"
 # Secrets reach the reporter only through its private credential.
 if grep -qx "EnvironmentFile=$source" /etc/systemd/system/ti-reporter@.service; then
@@ -633,7 +633,7 @@ systemd-analyze verify ti-gateway.service ti-gateway@trad-ira.service ti-data.se
   ti-reporter@boost.service ti-reporter@boost.timer \
   ti-unit-failed@ti-engine@boost.service.service ti-unit-failed@ti-adapter-boost.service.service ti-unit-failed@ti-reporter@boost.service.service \
   ti-unit-failed@ti-data@trad-ira.service.service \
-  ti-dashboard.service ti-adapter-boost.service ti-adapter@trad-ira.service ti-adapter@roth-ira.service ti-memory.service ti-memory.timer ti-ntfy.service \
+  ti-dashboard.service ti-adapter-boost.service ti-adapter@trad-ira.service ti-adapter@roth-ira.service ti-memory.service ti-memory.timer ti-network-watchdog.service ti-network-watchdog.timer ti-ntfy.service \
   ti-unit-failed@ti-adapter@trad-ira.service.service \
   ti-flex@boost.service ti-flex@boost.timer ti-flex@trad-ira.service ti-flex@trad-ira.timer \
   ti-flex@roth-ira.service ti-flex@roth-ira.timer >"$verify_log" 2>&1 || verify_status=$?
@@ -764,7 +764,7 @@ def send(kind, version, ident, payload):
     global sequence
     raw = json.dumps(payload, separators=(",", ":"))
     envelope = {"id": ident, "type": kind, "envelope_version": 1, "schema_version": version,
-                "event_time": at, "recorded_at": at, "sequence": sequence, "source": "rehearsal-adapter",
+                "event_time": at, "recorded_at": at, "sequence": sequence, "source": "ibkr",
                 "strategy_version": header["strategy_version"], "configuration_hash": header["configuration_hash"],
                 "payload_hash": hashlib.sha256(raw.encode()).hexdigest(), "payload": json.loads(raw)}
     sock.sendall((json.dumps(envelope, separators=(",", ":")) + "\n").encode())

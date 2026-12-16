@@ -13,20 +13,6 @@
       "reason": "json.Marshal of a Go string; event.TestJSONStringsMarshal checks arbitrary bytes converted to strings, including invalid UTF-8 and JSON escapes."
     },
     {
-      "file": "internal/fills/runbar.go",
-      "function": "(*Simulator).fillEnvelopeFor",
-      "statement": "return event.Envelope{}, fmt.Errorf(\"fills: marshal fill payload: %w\", err)",
-      "category": "unreachable-by-construction",
-      "reason": "validated-payload-json (docs/development.md), pinned by event.TestValidatedPayloadsMarshal; this payload passed Validate immediately before json.Marshal."
-    },
-    {
-      "file": "internal/registry/registry.go",
-      "function": "Encode",
-      "statement": "return fmt.Errorf(\"registry: encode the run: %w\", err)",
-      "category": "unreachable-by-invariant",
-      "reason": "json.MarshalIndent of the entry the Validate immediately above has just accepted. The encoder refuses exactly two things this entry could hold, and Validate rejects both. A NaN or an infinity in a float64 field: every one of the ten float64 fields in event.ConfigurationPayload (including the nested NotionalAccountConfig and CommissionConfig) is tested for finiteness by ConfigurationPayload.Validate, which Entry.Validate calls. And a time.Time that encoding/json refuses to render as RFC 3339 -- a year outside 0 to 9999, or a timezone offset outside [0,23] hours: Entry.checkSpan refuses a span by calling time.Time.MarshalJSON itself rather than restating its rules, so a span this registry accepts is by construction one the encoder accepts. Restating those rules is how this clause was wrong twice, first omitting the year and then omitting the offset. Nothing else in the entry (strings, a uint32, a uint64) has a failing encoding at all. Both invariants are asserted by tests, so the day either stops holding, this entry is forced to be re-read: TestAnEntryThatValidatesEncodes encodes an entry spanning the whole writable range, TestASpanTheRegistryCannotWriteDownIsRefused pins the span rule, and TestAnInvalidConfigurationIsNeverRecorded the finiteness one. Reachable the moment a field whose encoding can fail is added to the entry without a check beside it."
-    },
-    {
       "file": "internal/replay/divergence_report.go",
       "function": "numberIsFloat64Safe",
       "statement": "return false",
@@ -643,49 +629,6 @@
       "reason": "Propagates exitOrderSet's error (internal/strategy/exit_order.go) for a reduced Unit re-stated at its unchanged, already-validated level and source for a positive quantity; its validation failure needs an invalid level or quantity, and its marshal failure is unreachable by construction (its entry in this list)."
     },
     {
-      "file": "internal/fills/fills.go",
-      "function": "(*Simulator).observeExitOrderSet",
-      "statement": "return fmt.Errorf(\"fills: instrument %q: exit-order-set for unit %d of campaign %q names source %q, which is not a recognised exit order source\", payload.InstrumentID, payload.UnitIndex, payload.CampaignID, payload.Source)",
-      "category": "unreachable-by-construction",
-      "reason": "event.ExitOrderSetPayload.Validate, called above, admits only ExitOrderSourceProtectiveStop and ExitOrderSourceExitChannel, the switch's two cases; the default stays as a fail-closed guard should the closed source set grow. The unknown-source case is exercised through Validate by TestAnExitOrderTheBookCannotPlaceFailsClosed."
-    },
-    {
-      "file": "internal/fills/runbar.go",
-      "function": "(*Simulator).chargeFor",
-      "statement": "return 0, err",
-      "category": "unreachable-by-construction",
-      "reason": "CommissionModel.Charge fails only on a non-positive quantity, a non-positive or non-finite price or dollars per point, or an invalid model. New validates the model and DollarsPerPoint, price is a covered fill's positive finite execution price, and each order quantity is a Unit quantity the book accepted as positive when its exit-order-set was observed."
-    },
-    {
-      "file": "internal/fills/runbar.go",
-      "function": "RunSession",
-      "statement": "return result, err",
-      "occurrence": 5,
-      "category": "unreachable-by-construction",
-      "reason": "Propagates sessionClosedFor, whose only failures are its own excluded Validate and Marshal branches: the payload is built from bars sessionBars has already validated, all sharing one period end and naming distinct instruments, sorted here."
-    },
-    {
-      "file": "internal/fills/runbar.go",
-      "function": "sessionClosedFor",
-      "statement": "return event.Envelope{}, fmt.Errorf(\"fills: built an invalid session closed payload: %w\", err)",
-      "category": "unreachable-by-construction",
-      "reason": "SessionClosedPayload.Validate on a payload built from sessionBars' output: at least one bar, each passing CompletedBarPayload.Validate (so a non-empty instrument ID and a non-zero, writable period end), no instrument twice, sorted immediately before."
-    },
-    {
-      "file": "internal/fills/account.go",
-      "function": "(*Simulator).closeOf",
-      "statement": "return fmt.Errorf(\"fills: marshal account snapshot payload: %w\", err)",
-      "category": "unreachable-by-construction",
-      "reason": "validated-payload-json (docs/development.md), pinned by event.TestValidatedPayloadsMarshal; this payload passed Validate immediately before json.Marshal."
-    },
-    {
-      "file": "internal/fills/runbar.go",
-      "function": "sessionClosedFor",
-      "statement": "return event.Envelope{}, fmt.Errorf(\"fills: marshal session closed payload: %w\", err)",
-      "category": "unreachable-by-construction",
-      "reason": "validated-payload-json (docs/development.md), pinned by event.TestValidatedPayloadsMarshal; this payload passed Validate immediately before json.Marshal."
-    },
-    {
       "file": "internal/strategy/session.go",
       "function": "(*transition).applySessionClosed",
       "statement": "return nil, err",
@@ -860,21 +803,6 @@
       "reason": "validated-payload-json (docs/development.md), pinned by event.TestValidatedPayloadsMarshal; this payload passed Validate immediately before json.Marshal."
     },
     {
-      "file": "internal/fills/account.go",
-      "function": "(*account).renameInstrument",
-      "statement": "return fmt.Errorf(\"fills: a symbol change would continue %q's holding under %q, which the simulated account already holds shares of; a symbol change must never merge two instruments (ADR 0024)\", oldID, newID)",
-      "category": "unreachable-by-invariant",
-      "reason": "internal/fills learns its book and its simulated account's holdings ENTIRELY from the SAME reducer's own emissions (fills.go's own doc comment on its observe switch): an instrument's holding here exists only because that same reducer opened a Campaign in it. The reducer's own applySymbolChange (internal/strategy/symbol_change.go) refuses a symbol change whose NewInstrumentID already names an instrument IT tracks, before ever emitting strategy.instrument.symbol-changed -- so by the time this package observes that decision, newID cannot be an instrument the reducer, and therefore this package, already holds anything under. Reachable only if a caller feeds this package a symbol-changed decision no reducer actually emitted, which is exactly the disagreement ADR 0019 already treats as a reconciliation failure elsewhere; this guard exists for that scenario's defence in depth, not because today's wiring can reach it."
-    },
-    {
-      "file": "internal/fills/fills.go",
-      "function": "(*Simulator).observeSymbolChanged",
-      "statement": "return err",
-      "category": "unreachable-by-invariant",
-      "occurrence": 2,
-      "reason": "Propagates account.renameInstrument's own \"already holds shares\" refusal (internal/fills/account.go, its own entry in this list), which is unreachable for the identical reason: this package's account holds a position only under an instrument id the same reducer run opened a Campaign in, and the reducer's own applySymbolChange refuses a rename into an instrument id it already tracks before ever emitting the decision this function observes."
-    },
-    {
       "file": "internal/journal/durable_log.go",
       "function": "CreateLog",
       "statement": "return nil, err",
@@ -923,10 +851,9 @@
     {
       "file": "internal/targetweight/handler.go",
       "function": "New",
-      "statement": "return nil, fmt.Errorf(\"targetweight: %w\", err)",
-      "occurrence": 3,
+      "statement": "return nil, err",
       "category": "unreachable-by-construction",
-      "reason": "risklimit.NewGate refuses only an empty account, invalid limits, limits without the margin-cushion thresholds, an unknown mode or a maximum snapshot age that is not positive; TargetWeightConfigurationPayload.Validate, called above, refuses all five (the age by requiring execution.max_snapshot_age_minutes from 1 to one session) for a boost configuration with the same MarginLimits rules."
+      "reason": "NewGate refuses a boost configuration only where risklimit.NewGate does: an empty account, invalid limits, limits without the margin-cushion thresholds, an unknown mode or a maximum snapshot age that is not positive. TargetWeightConfigurationPayload.Validate, called above, refuses all five (the age by requiring execution.max_snapshot_age_minutes from 1 to one session) with the same MarginLimits rules, and refuses a strategy that is neither boost nor momentum; a momentum configuration has already gone to newMomentum. TestNewGateWordsItsErrorsAsTheHandlerAlwaysHas reaches NewGate's own refusals."
     },
     {
       "file": "internal/targetweight/handler.go",
@@ -948,14 +875,6 @@
       "statement": "return fmt.Errorf(\"targetweight: %s %s: %w\", in.Type, in.ID, err)",
       "category": "unreachable-by-construction",
       "reason": "risklimit.Gate.ObserveLifecycle refuses an invalid report, one for another account, one naming an order the gate never released, and one whose instrument, side, quantity or limit (event.SameLimitPrice) is not the order's. decodeInput above validated the report; h.released holds exactly the orders the gate released (emissions.order records each Released outcome, TestBoostRecordsAReportOnTheSaleBackTo98), each released for this gate's account at its planned figures (risklimit.Gate.Check); and Describes, checked first, refuses every report naming one of them with another account, instrument, side, quantity or limit by the same SameLimitPrice (TestBoostRecordsAReportOnlyForAnOrderItReleased)."
-    },
-    {
-      "file": "internal/targetweight/momentum_run.go",
-      "function": "newMomentum",
-      "statement": "return nil, fmt.Errorf(\"targetweight: %w\", err)",
-      "occurrence": 2,
-      "category": "unreachable-by-construction",
-      "reason": "risklimit.NewIRAGate refuses only an empty account, invalid limits, an unknown mode, a max exposure above 1, margin-cushion thresholds, a negative or non-finite fee allowance or a maximum snapshot age that is not positive; New calls TargetWeightConfigurationPayload.Validate first, which refuses each of those for a momentum configuration (the age by requiring execution.max_snapshot_age_minutes from 1 to one session; TestMomentumConfigurationValidate, TestOnlyAMarginAccountHasACushion)."
     },
     {
       "file": "internal/targetweight/momentum_run.go",
@@ -1011,16 +930,31 @@
       "file": "internal/targetweight/momentum_run.go",
       "function": "newMomentum",
       "statement": "return nil, err",
-      "category": "unreachable-by-invariant",
-      "reason": "ExecutionConfiguration.QuantityScale returns only 0 or event.FractionalQuantityScale (10000). Immediately above, NewIRAGate constructs an IRA gate with no book, broker snapshot, orders, ledger snapshots or capital changes. SetQuantityScale accepts both supported scales on that fresh IRA gate, so none of its unsupported-scale, non-IRA or existing-capital-state refusals can occur."
+      "category": "unreachable-by-construction",
+      "reason": "New calls newMomentum only for a momentum configuration that TargetWeightConfigurationPayload.Validate has accepted. NewGate refuses one only where risklimit.NewIRAGate, SetQuantityScale or SetRoundingSlackPerOrder does. NewIRAGate refuses an empty account, invalid limits, an unknown mode, a max exposure above 1, margin-cushion thresholds, a negative or non-finite fee allowance or a maximum snapshot age that is not positive, and Validate refuses each of those (the age by requiring execution.max_snapshot_age_minutes from 1 to one session; TestMomentumConfigurationValidate, TestOnlyAMarginAccountHasACushion). SetQuantityScale cannot refuse the gate NewGate has just built (NewGate's own entry). SetRoundingSlackPerOrder refuses a slack outside event.ValidRoundingSlack, which Validate applies to an explicit value, and the default is inside it (TestRoundingSlackConfiguration)."
     },
     {
-      "file": "internal/targetweight/momentum_run.go",
-      "function": "newMomentum",
+      "file": "internal/targetweight/configuration.go",
+      "function": "NewGate",
       "statement": "return nil, err",
-      "occurrence": 2,
       "category": "unreachable-by-invariant",
-      "reason": "New validates the execution configuration before calling newMomentum, so fractional rounding slack is either the valid default 0.10 or an explicit value accepted by event.ValidRoundingSlack. NewIRAGate has already constructed an IRA gate, and SetQuantityScale preserves its IRA status. SetRoundingSlackPerOrder refuses only a non-IRA gate or invalid slack, neither of which can occur here (ADR 0026, Per-execution rounding reserve)."
+      "reason": "ExecutionConfiguration.QuantityScale returns only 0 or event.FractionalQuantityScale (10000), whatever the configuration. Immediately above, NewIRAGate constructs an IRA gate with no book, broker snapshot, orders, ledger snapshots or capital changes. SetQuantityScale accepts both supported scales on that fresh IRA gate, so none of its unsupported-scale, non-IRA or existing-capital-state refusals can occur."
+    },
+    {
+      "file": "internal/parity/limits.go",
+      "function": "CheckIRALimits",
+      "statement": "return LimitReport{}, err",
+      "occurrence": 2,
+      "category": "unreachable-by-construction",
+      "reason": "LimitReport.month returns an error only when targetweight.NewGate refuses the configuration. limitsFor, called first, has run TargetWeightConfigurationPayload.Validate on it and refused any strategy but momentum, and Validate refuses everything NewGate does for a momentum configuration (the newMomentum entry lists each; TestTheLimitsCheckRefusesWhatProvesNothing covers limitsFor's refusals). TestAMonthWithNoGateIsAnError gives month an unvalidated configuration and reaches its error."
+    },
+    {
+      "file": "internal/parity/limits.go",
+      "function": "(*LimitReport).month",
+      "statement": "return fmt.Errorf(\"parity: limits: %w\", err)",
+      "occurrence": 2,
+      "category": "unreachable-by-construction",
+      "reason": "The second targetweight.NewGate call of the function, on the same configuration value the first accepted a few lines above. NewGate reads nothing but that value and changes none of it, and neither does sizedOtherwise between the two calls, so the second call cannot refuse it. TestAMonthWithNoGateIsAnError covers the first call's refusal."
     },
     {
       "file": "internal/orderplan/ira.go",

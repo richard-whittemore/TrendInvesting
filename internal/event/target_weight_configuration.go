@@ -17,8 +17,9 @@ import (
 // share no rule and no state (AGENTS.md rule 4).
 const TargetWeightConfigurationEventType = "strategy.target-weight.configuration"
 
-// TargetWeightConfigurationSchemaVersion is the current schema version of
-// TargetWeightConfigurationPayload.
+// TargetWeightConfigurationSchemaVersion is the newest whole-share schema
+// version of TargetWeightConfigurationPayload;
+// TargetWeightConfigurationFractionalVersion is the newest of all.
 //
 //   - Version 1 held Boost's strategy fields, the margin account's limits and
 //     the account's identity only.
@@ -661,7 +662,7 @@ func validTradingMode(mode string) bool {
 // Turtle configuration and a target-weight one can never share a hash.
 func TargetWeightConfigurationHash(payload TargetWeightConfigurationPayload) string {
 	if payload.Execution.ShareQuantity == ShareQuantityFractional && payload.Execution.FractionalIncrement == "" {
-		payload.Execution.FractionalIncrement = "0.0001"
+		payload.Execution.FractionalIncrement = DefaultFractionalIncrement
 	}
 	if payload.Execution.ShareQuantity == ShareQuantityFractional {
 		slack := payload.Execution.RoundingSlack()

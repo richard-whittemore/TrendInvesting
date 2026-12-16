@@ -209,13 +209,13 @@ func TestWaitingResolvesTheReportersEarlierFailurePage(t *testing.T) {
 	if err := notify(t, r, dir, systemd, twoChannels(), self); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-journal", filepath.Join(dir, ".log"), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty",
+	args := []string{"-journal", filepath.Join(dir, ".log"), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents",
 		"-account", "boost", "-run-env", filepath.Join(t.TempDir(), "run.env"), "-self-unit", self}
 	if err := run(args, twoChannels(), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
 	if resolves := count(r.to(pdHost), `"event_action":"resolve"`); resolves != 1 {
-		t.Errorf("PagerDuty resolves = %d, want 1", resolves)
+		t.Errorf("incidents-channel resolves = %d, want 1", resolves)
 	}
 }
 

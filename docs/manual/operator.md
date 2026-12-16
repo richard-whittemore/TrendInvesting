@@ -291,6 +291,11 @@ is never sent, and the next decision time decides afresh. `journal-query
 refusals` and `journal-query orders` show which orders are open; the
 [missed-rebalance runbook](../runbooks/missed-rebalance.md) has the steps.
 
+A cleared IRA **sell** that IBKR never reported ended still counts as being
+sold until a fresh run (ADR 0026, point 2.5), so a later month's exit of that
+holding is held back, and pages you. Start a fresh run once IBKR shows no open
+order, before the next month-end if you can.
+
 For an IRA, clear only after IBKR shows the order finished. A later IBKR
 report on a cleared IRA order is refused, which stops the engine until you
 reconcile. The reporter reads the clearance the same way, so that report
@@ -571,7 +576,11 @@ run.log  2    2026-10-21T13:00:00Z  joint    run-approved       after run-1.log,
 An approval carrying an incident in force shows its whole scope, the
 instruments then the cash components, as in `incident engine-state:joint:3 in
 force, degraded on SPY;total-cash, sale attempted false`, so an account
-Degraded on its cash alone reads `degraded on total-cash`. An approval an
+Degraded on its cash alone reads `degraded on total-cash`. Orders follow
+with what they freeze: `orders <id> (SPY) (each freezing its instrument)`,
+`orders <id> (every instrument frozen while one is named)` when an order's
+instrument is not recorded, or `orders no record states (every instrument
+frozen)` ([restart](restart.md), "An incident whose orders are unknown"). An approval an
 earlier build recorded (schema version 1, which could not state a cash scope)
 is read as it was recorded. Acknowledgements are not listed in this report
 yet: the reporter reads them from the log, and the `.delivered` marker in the
@@ -750,11 +759,11 @@ the owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
 
 ## Not built yet
 
-- An IRA engine fed by real data: the Traditional IRA's engine runs in
-  dry-run on a synthetic month only, since no daily job writes the IRAs'
-  stream and no adapter feeds an IRA engine ([momentum](momentum.md),
-  "Where this stands"). A rebalance clearance acts on an IRA run today,
-  including a rebalance a fresh run's approval carried in.
+- The Roth IRA: it has no configuration and nothing runs for it. The
+  Traditional IRA's engine has run in paper since 2026-11-30, fed by its
+  own stream and adapter ([momentum](momentum.md), "Where this stands").
+  A rebalance clearance acts on an IRA run today, including a rebalance a
+  fresh run's approval carried in.
 - Acknowledgements in `journal-query operator`: use the `.delivered` marker
   in the engine's notes folder.
 - A day-trade counter is not needed: since 2026-12-10 the joint account is

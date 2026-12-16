@@ -115,7 +115,8 @@ type wireGuard struct {
 	// stop, when set, ends the run with its cause; stopped is that cause,
 	// under stopMu. An operator record that could not be delivered stops
 	// the run, since its log has failed (operatorInbox), as does an input
-	// whose sequence was spent but not recorded (answer). The cause is
+	// whose sequence was spent but not recorded (answer), and an envelope
+	// the identity check refuses, which spends none (identity). The cause is
 	// recorded when it happens and the run is stopped once the reply
 	// stating it has been written (afterReply), so the adapter receives the
 	// refusal, and the sequence it states, before the socket closes; when
@@ -129,6 +130,9 @@ type wireGuard struct {
 	// ledger, when set, is the Flex ledger whose records and status are
 	// delivered after the operator inbox's, in the same hold (flexLedger).
 	ledger *flexLedger
+	// identity, when set, is the check that what arrives over the socket is
+	// from the configured adapter (adapterIdentity; ADR 0025, point 3).
+	identity *adapterIdentity
 }
 
 // answer returns the committed group for input, applying input through
@@ -157,18 +161,30 @@ type wireGuard struct {
 // When records were delivered first, the error states the last sequence
 // recorded, the last record's (transport.SequencedError). Resumed, the log
 // ends there, and the adapter's next input continues from it.
+//
+// An envelope the identity check refuses (adapterIdentity; ADR 0025, point 3)
+// also stops the run, with nothing recorded and no sequence spent.
 func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (committed journal.Committed, sent, ok bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.poisoned != nil {
 		return journal.Committed{}, false, false, g.poisoned
 	}
+	// Before the committed lookup, the operator inbox and the engine: an
+	// envelope the configured adapter did not send gets no committed reply,
+	// delivers no pending record and is never recorded, so the log holds only
+	// what the engine applied. The run stops (ADR 0025, point 3).
+	if g.identity != nil {
+		if refusal := g.identity.check(input); refusal != nil {
+			return journal.Committed{}, false, false, g.stopWith(refusal)
+		}
+	}
 	if committed, ok = recorder.Committed(input.ID); ok {
 		return committed, sentWith(recorder, committed, input.Sequence), true, nil
 	}
 	before, _ := engine.Next()
 	at, err := g.applyLocked(ctx, engine, input, inbox)
-	if g.poisoned != nil {
+	if g.poisoned != nil && !g.refusedByRecorder(engine, recorder, input.ID, before, at) {
 		return journal.Committed{}, false, false, err
 	}
 	if committed, ok = recorder.Committed(input.ID); ok {
@@ -189,6 +205,23 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 		}
 	}
 	return journal.Committed{}, false, false, err
+}
+
+// refusedByRecorder reports, for a call that left g poisoned with no cause
+// to stop the run, whether the recorder refused the input inputID of its
+// own, after the engine had begun applying it at sequence at: the sequence
+// was spent and nothing recorded. The call's context was cancelled meanwhile,
+// by the decision's deadline or by the run being stopped, and that must not
+// hide the refusal, which stops the run with an error as it does without it
+// (ADR 0027, amended 2026-12-15, "What counts as a clean stop"). An input the
+// engine had not begun applying spends nothing, so it is not one.
+func (g *wireGuard) refusedByRecorder(engine *replay.Engine, recorder *journal.Recorder, inputID string, before, at uint64) bool {
+	if g.failure() != nil {
+		return false
+	}
+	_, recorded := recorder.Committed(inputID)
+	next, _ := engine.Next()
+	return !recorded && next > before && next > at
 }
 
 // defaultStopGrace is how long a recorded cause waits for the reply
@@ -294,6 +327,9 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, inpu
 	_, err := engine.Apply(ctx, input)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		g.poisoned = fmt.Errorf("engine: this decision's deadline passed while it was still running against the reducer, so the wire had already abandoned it; this engine's state can no longer be vouched for, and no further decisions will be made: %w", ctxErr)
+		if err != nil {
+			return input.Sequence, fmt.Errorf("%w; applying it returned: %w", g.poisoned, err)
+		}
 		return input.Sequence, g.poisoned
 	}
 	return input.Sequence, err
@@ -306,6 +342,22 @@ func (g *wireGuard) applyLocked(ctx context.Context, engine *replay.Engine, inpu
 // returns, and why waiting rather than acting immediately is the fix.
 func (g *wireGuard) awaitIdle() {
 	g.wg.Wait()
+}
+
+// errRunEnded refuses a decision that reaches the guard after close.
+var errRunEnded = errors.New("engine: the run has ended, so this input is not applied")
+
+// close refuses every later call to answer, once the one in progress, if
+// any, has finished. Transport abandons a decision at shutdown without
+// waiting for it (awaitIdle), so one could otherwise reach the recorder
+// after the journal is composed, and after the durable log is marked as
+// stopped, which nothing may follow (ADR 0027, amended 2026-12-15).
+func (g *wireGuard) close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.poisoned == nil {
+		g.poisoned = errRunEnded
+	}
 }
 
 // failure is the cause the run stops with (stopWith), or nil. It takes
@@ -340,12 +392,11 @@ func (g *wireGuard) failure() error {
 //
 // Changing transport.Decider to return []event.Envelope was rejected here.
 // It would touch transport/protocol.go's Response shape, transport/client.go's
-// Client.Decide, both existing callers (cmd/transport-spike, transport/spike)
-// and the whole of transport/transport_test.go — the wire shape ADR 0014
-// actually measured round-trip latency for — to solve a problem this
-// composition can avoid creating in the first place: nothing about the
-// newline-delimited frame format needs to change for one reply to carry
-// several decisions.
+// Client.Decide, its callers and the whole of transport/transport_test.go —
+// the wire shape ADR 0014 actually measured round-trip latency for — to solve
+// a problem this composition can avoid creating in the first place: nothing
+// about the newline-delimited frame format needs to change for one reply to
+// carry several decisions.
 //
 // So this Decider returns exactly one envelope, of Type decisionsEventType,
 // whose Payload is decisionsPayload: the reducer's own decisions for this

@@ -1153,11 +1153,12 @@ class PendingInput:
         """
         try:
             with open(self.corrections_path, encoding="utf-8") as f:
-                lines = [line for line in f if line.strip()]
+                # Numbered as the file's own lines, as decisions numbers them.
+                lines = [(n, line) for n, line in enumerate(f, 1) if line.strip()]
         except FileNotFoundError:
             return {}
         acknowledged = {}
-        for n, line in enumerate(lines, 1):
+        for n, line in lines:
             try:
                 entry = json.loads(line)
             except ValueError as err:
@@ -1179,11 +1180,12 @@ class PendingInput:
         from reports import check_late_fills
         try:
             with open(self.late_fills_path, encoding="utf-8") as f:
-                lines = [line for line in f if line.strip()]
+                # Numbered as the file's own lines, as decisions numbers them.
+                lines = [(n, line) for n, line in enumerate(f, 1) if line.strip()]
         except FileNotFoundError:
             return {}
         acknowledged = {}
-        for n, line in enumerate(lines, 1):
+        for n, line in lines:
             try:
                 entry = json.loads(line)
             except ValueError as err:
@@ -1267,7 +1269,10 @@ class Relay:
     docs/manual/paper-trading.md, "A paper day")
     to an OrderRequest; it need refuse nothing the sender's check refuses.
     reconnects bounds how often one exchange reconnects and
-    asks again before EngineUnavailable reaches the caller. settled, when
+    asks again before EngineUnavailable reaches the caller; any other
+    failure of decide (the engine's refusal, an input too large to send)
+    reaches the caller at once, with the input kept awaiting its reply, and
+    is never retried. settled, when
     given, is called with each input once its reply has been acted on and
     before the input awaiting its reply is cleared (the loop strikes it off
     its outbox there), so a stop between the two leaves the input awaiting
@@ -1645,8 +1650,8 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
     today's session. A resend permission can only be withdrawn, by marking
     the order sent: the owner found it at IBKR after allowing it. The order's
     session is _order_session(input), exactly as on exchange: the recorded
-    New York date if no later than the first weekday after the event's New
-    York date, otherwise the event's date (docs/manual/paper-trading.md,
+    New York date if no later than the next NYSE session after the event's
+    New York date, otherwise the event's date (docs/manual/paper-trading.md,
     "A paper day"); for an input that is an order report ending or filling
     an order, the session that order was released for, read from the
     engine's durable log at engine_log_path (ReleasedSessions), and with
@@ -2786,7 +2791,10 @@ def journalled_reports(path):
     client order ID of every order a committed lifecycle input ended
     (cancelled or invalid) or a committed retirement input retired. A lifecycle input not as the IBKR adapter
     journals one (version 2, a client order ID and a status) is refused
-    like a fill.
+    like a fill. A dry-run engine's synthetic lifecycle report
+    (_is_synthetic) is its own decision, never IBKR's, and is skipped; any
+    other lifecycle report, and any fill, that is a decision is refused,
+    since the engine records none.
 
     The engine streams that log as it runs (ADR 0027), so it is read while
     the engine runs: the lines after the last commit are a group not yet
@@ -2804,6 +2812,8 @@ def journalled_reports(path):
     ended = set()
     for group in _committed_groups(path).groups:
         for at, kind, envelope in group:
+            if _is_synthetic(kind, envelope):
+                continue
             if envelope["type"] == FILL_TYPE:
                 fills.add(_fill_id(path, at, kind, envelope))
             elif envelope["type"] == LIFECYCLE_TYPE:
@@ -2813,6 +2823,22 @@ def journalled_reports(path):
             elif envelope["type"] == RETIRED_TYPE and kind == LOG_INPUT:
                 ended.add(_retired(path, at, envelope))
     return JournalledReports(fills, ended)
+
+
+def _is_synthetic(kind, envelope):
+    """Whether a committed record is a dry-run engine's own lifecycle report on an order it never sent, exactly as it records one.
+
+    A decision, version 3 (whole shares) or 5 (fractional), marked
+    synthetic, canceled and with an empty venue order ID (CONTEXT.md, "Order
+    lifecycle report"; ADR 0026 point 3, "Mode"; internal/event
+    LimitOrderLifecyclePayload.ValidateSchema). An input is never one,
+    whatever its payload carries: every report IBKR made is an input.
+    """
+    payload = envelope["payload"]
+    return (kind == LOG_DECISION and envelope["type"] == LIFECYCLE_TYPE
+            and _quantity_schema(envelope["schema_version"], payload, 3, 5)
+            and payload.get("synthetic") is True and payload.get("status") == "canceled"
+            and payload.get("order_id") == "")
 
 
 def released_client_order_ids(path):
@@ -3508,11 +3534,11 @@ def _order_session(envelope, released_session=None):
     session, so that session dates the report's releases (_working_session).
     Every other input is dated as follows.
 
-    Use the recorded New York date only on or before the first weekday
-    (Mon-Fri) after the event's New York date; otherwise use the event's
-    date so the sender refuses a stale order. This is weekdays only, not
-    an exchange calendar. Both times must be readable; never guess a date.
-
+    Use the recorded New York date only on or before the next NYSE session
+    after the event's New York date (ADR 0026, release-dating note of
+    2026-12-15), by the calendar the data job shares; otherwise use the
+    event's date so the sender refuses a stale order. Both times must be
+    readable and both dates in the calendar's years; never guess a date.
     """
     ended = _reported_order(envelope)
     if ended is not None:
@@ -3522,9 +3548,13 @@ def _order_session(envelope, released_session=None):
     recorded = _session_date({"event_time": (envelope or {}).get("recorded_at")})
     if event is None or recorded is None:
         return None
-    following = event + timedelta(days=1)
-    while following.weekday() >= 5:
-        following += timedelta(days=1)
+    calendar = marketdata_module("nyse_calendar")
+    try:
+        calendar.is_trading_day(event)  # raises OutOfRange outside the calendar's years
+        calendar.is_trading_day(recorded)
+        following = calendar.sessions_after(event, 1)[0]
+    except calendar.OutOfRange:
+        return None
     return recorded if recorded <= following else event
 
 

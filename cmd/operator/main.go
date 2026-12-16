@@ -547,11 +547,10 @@ func describe(out io.Writer, name string, end restart.EndState, approval event.O
 		if scope := slices.Concat(end.Scope, end.ScopeCash); len(scope) > 0 {
 			fmt.Fprintf(&b, " on %s", strings.Join(scope, ", "))
 		}
-		// An order freezes every instrument while it is named, since the
-		// gate cannot tell its instrument (risklimit.Gate.frozen; ADR 0019,
-		// amended 2026-09-24).
-		if len(end.ScopeOrders) > 0 {
-			fmt.Fprintf(&b, ", orders %s (every instrument frozen while one is named)", strings.Join(end.ScopeOrders, ", "))
+		// An order freezes its instrument, or every one when that is not
+		// known (risklimit.Gate.frozen; ADR 0019, amended 2026-09-24).
+		if orders := event.DescribeOrderScope(end.ScopeOrders, end.ScopeOrderInstruments, end.OrdersUnknown, ", "); orders != "" {
+			fmt.Fprintf(&b, ", %s", orders)
 		}
 		fmt.Fprintf(&b, ", its one sale back to 98%% attempted %t", *approval.IncidentInForce.SaleAttempted)
 		if !end.SaleAttempted && *approval.IncidentInForce.SaleAttempted {

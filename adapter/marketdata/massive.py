@@ -21,6 +21,8 @@ BASE = "https://api.massive.com"
 KEYCHAIN_SERVICE = "MASSIVE_API_KEY"
 OK_STATUSES = ("OK", "DELAYED")
 log = logging.getLogger("marketdata")
+MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+DOWNLOAD_SECONDS = 300
 
 
 class MarketDataError(Exception):
@@ -58,19 +60,32 @@ def load_key(env=None, secrets_file=None, keychain=keychain_key):
     return key
 
 
-def _is_massive(url):
-    parts = urllib.parse.urlsplit(url)
-    return (parts.scheme, parts.netloc) == ("https", urllib.parse.urlsplit(BASE).netloc)
+def https_on(*hosts):
+    """A check that a URL is HTTPS on exactly one of ``hosts`` (compared whole,
+    so a look-alike suffix or another port does not pass), the one host check
+    every client and every redirect hop uses."""
+    def allowed(url):
+        parts = urllib.parse.urlsplit(url)
+        return parts.scheme == "https" and parts.netloc in hosts
+    return allowed
 
 
-class MassiveOnlyRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuses (as the redirect's HTTP error) any redirect off Massive. An
-    allowed redirect is one more request, so it waits on the request's
-    ``massive_pace`` (the client's rate limit) and carries it to the next hop."""
+_is_massive = https_on(urllib.parse.urlsplit(BASE).netloc)
+
+
+class HostOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuses (as the redirect's HTTP error) any redirect for which
+    ``allowed(url)`` is false, so every hop is checked, not only the first;
+    ``refusal`` is the error's message. An allowed redirect is one more
+    request, so it waits on the request's ``massive_pace`` (the client's rate
+    limit), where the request carries one, and hands it to the next hop."""
+
+    def __init__(self, allowed, refusal):
+        self._allowed, self._refusal = allowed, refusal
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _is_massive(urllib.parse.urljoin(req.full_url, newurl)):
-            raise urllib.error.HTTPError(req.full_url, code, "redirect off Massive refused", headers, fp)
+        if not self._allowed(urllib.parse.urljoin(req.full_url, newurl)):
+            raise urllib.error.HTTPError(req.full_url, code, self._refusal, headers, fp)
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         pace = getattr(req, "massive_pace", None)
         if new is not None and pace is not None:
@@ -79,7 +94,37 @@ class MassiveOnlyRedirect(urllib.request.HTTPRedirectHandler):
         return new
 
 
-OPENER = urllib.request.build_opener(MassiveOnlyRedirect())
+def read_bounded(resp, label, max_bytes, seconds):
+    """The whole body of ``resp``, read in chunks under a byte cap and an
+    overall deadline. A socket timeout alone restarts on every byte, so a
+    response dripped slowly, or one far larger than expected, would be read
+    without limit; this refuses it by name (``label`` names the source).
+
+    A body that ends before its stated Content-Length is refused too:
+    ``read1`` returns ``b""`` on an early close (and on a TLS ragged EOF)
+    where ``read`` raised ``IncompleteRead``, and a cut file can still parse
+    (a holdings CSV needs only one row), so the length left to read is the
+    only sign it is not whole."""
+    deadline = time.monotonic() + seconds
+    chunks, size = [], 0
+    while True:
+        if time.monotonic() >= deadline:
+            raise MarketDataError("{} download exceeded overall deadline".format(label))
+        chunk = resp.read1(65536)
+        if time.monotonic() >= deadline:
+            raise MarketDataError("{} download exceeded overall deadline".format(label))
+        size += len(chunk)
+        if size > max_bytes:
+            raise MarketDataError("{} download exceeded byte limit".format(label))
+        if not chunk:
+            break
+        chunks.append(chunk)
+    if getattr(resp, "length", None):
+        raise MarketDataError("{} download ended before its stated length".format(label))
+    return b"".join(chunks)
+
+
+OPENER = urllib.request.build_opener(HostOnlyRedirect(_is_massive, "redirect off Massive refused"))
 
 
 def _strip_key(url):
@@ -119,7 +164,7 @@ class Client:
             req.massive_pace = self._pace
             try:
                 with self._opener(req, timeout=60) as resp:
-                    body = json.loads(resp.read().decode())
+                    body = json.loads(read_bounded(resp, "Massive", MAX_DOWNLOAD_BYTES, DOWNLOAD_SECONDS).decode())
                 break
             except urllib.error.HTTPError as e:
                 if e.code == 429 and attempt < self.max_attempts:

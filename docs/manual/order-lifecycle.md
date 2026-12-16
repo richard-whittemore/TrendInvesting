@@ -12,8 +12,8 @@ is read from the durable log alone:
 | --- | --- | --- |
 | **committed** | The order's `risk.order.released` record is on disk. | The engine decided it and forced it to disk. It may or may not have reached the adapter yet. |
 | **released** | A later input is on disk after it. | The adapter has it. The adapter sends its next input only after it holds the reply to its last one, so a later input proves the reply arrived. |
-| **acknowledged** | IBKR's report about it is on disk and the engine read it: an `execution.order.lifecycle` (version 2) naming its client order ID that matches the order as released, or an `execution.fill` (version 5) of it that the run's rule accepts (the shared rule in a momentum run, the risk gate's rule in a Boost run, below). | IBKR has seen the order: accepted it, refused it, cancelled it, or filled it. |
-| **retired** | An `execution.order.retired` (version 1) naming it is on disk and the engine read it, and IBKR had said nothing of the order before. | The order never left the adapter, and never will. See "An order IBKR can never accept", below. |
+| **acknowledged** | IBKR's report about it is on disk and the engine read it: an `execution.order.lifecycle` (version 2 for Boost, 4 for the Traditional IRA) naming its client order ID that matches the order as released, or an `execution.fill` (version 5 for Boost, 6 for the Traditional IRA) of it that the run's rule accepts (the shared rule in a momentum run, the risk gate's rule in a Boost run, below). | IBKR has seen the order: accepted it, refused it, cancelled it, or filled it. |
+| **retired** | An `execution.order.retired` (version 1 for Boost, 2 for the Traditional IRA) naming it is on disk and the engine read it, and IBKR had said nothing of the order before. | The order never left the adapter, and never will. See "An order IBKR can never accept", below. |
 
 The log keeps every input, including one the engine refused, and does not
 mark which were refused. So the reporter reads IBKR's report the way the
@@ -38,7 +38,7 @@ cannot count a report the engine refused.
 
 A dry-run engine, momentum or Boost, records its own **synthetic** report on
 each order it releases, since it never sends one (`execution.order.lifecycle`
-version 3, status canceled, see [the engine](engine.md)). It is the engine's
+version 3, or 5 for the Traditional IRA, status canceled, see [the engine](engine.md)). It is the engine's
 decision, not IBKR's report, so it acknowledges nothing and counts no fill.
 It does end the order, as it did in the engine, so a report from IBKR on
 that order afterwards is one the engine refused, and it is "not read".
@@ -50,15 +50,18 @@ means the order no longer counts as shares being sold, so the next exit is
 sized from the holding alone, as paper would size it ([boost](boost.md),
 "In dry-run: how an exit is sized").
 
-A Boost engine now records IBKR's report about an order it released and
-decides nothing from it (ADR 0022), beyond what the risk gate's pending-sell
-count takes from it: a cancelled or invalid sell's remainder is no longer
-being sold (see
+A Boost engine orders nothing at the moment IBKR's report about an order
+arrives (ADR 0022), but it uses the report in three ways. A cancelled or
+invalid sell's remainder is no longer being sold (see
 [the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
+An order that ended with shares unfilled, or that IBKR rejected, is planned
+again at the next session that decides. And two rejections in a row stop
+Boost's buys until you start a fresh run ([boost](boost.md), "A refused or
+unfilled order is planned again"; ADR 0026, amended 2026-10-18).
 A report about an order the run did not release is refused, because only
 reconciliation can explain it.
 
-A Boost engine also reads IBKR's fills, for the same pending-sell count, by
+A Boost engine also reads IBKR's fills, for the same purposes, by
 the risk gate's own check (`risklimit.CheckFill`) rather than the shared rule
 above (it does not, for example, refuse a fill on an order already reported
 cancelled). The reporter reads a Boost run's fills by that same check, so a
@@ -108,11 +111,14 @@ never acknowledged and never alert.
 
 Sometimes the adapter refuses an order before it writes "about to send", so
 the order never leaves the adapter. Since the owner's decision of
-2026-10-22 such an order no longer wedges the run. There are two cases.
+2026-10-22 such an order no longer wedges the run. There are two cases. (A
+third refusal, by the adapter's own check of the hard limits, is a defect to
+investigate and has its own steps: [momentum](momentum.md), "The hard limits
+in plain words".)
 
 **Its session is over.** An order is a limit order for the day it was
 released for: the input's recorded New York date if first recorded no later
-than the first weekday after its close, otherwise the close's New York date
+than the next NYSE session after its close, otherwise the close's New York date
 ([paper trading](paper-trading.md), "A paper day"). If the adapter could not send it that day (most often because
 the link to IBKR was down until the next day), it is never sent: its limit
 and the engine's checks were for a day that has gone. The same holds once
@@ -193,8 +199,9 @@ its next order and its next input. You get one **routine** message, "order …
 retired (session over)". You are not paged for the retirement itself. A momentum sell retired with shares unsold also gets the urgent sell-ended page ([alerts](alerts-and-dashboard.md), "What pages for an IRA"; [missed rebalance](../runbooks/missed-rebalance.md), "A sell that ended without filling in full").
 
 **IBKR can never accept it as it stands.** The order is not a limit order,
-is for a fraction of a share, or the stock has no IBKR contract number in
-the adapter's configuration. That will not cure itself, so the adapter
+is for a fraction of a share on an account set up for whole shares, or the
+stock has no IBKR contract number: none in the adapter's configuration and,
+for an IRA, none recorded with the stock's mark (or the two disagree). That will not cure itself, so the adapter
 **stops at that order**, every time it is started, and sends nothing more.
 Because the order never reaches IBKR, the reporter's **urgent** "order … not
 acknowledged" page fires for it within the usual 10 minutes, and the
@@ -240,7 +247,8 @@ incident reach a person; an order IBKR never acknowledged is one.
 - ADR 0027 §4: durable means possibly sent.
 - ADR 0022: an order lifecycle report is recorded evidence, not a decision.
 - ADR 0026, Consequences: a target-weight order is a limit order, reported at
-  lifecycle version 2 and fill version 5.
+  lifecycle version 2 and fill version 5; at versions 4 and 6 for an account
+  on D7-F, as the Traditional IRA is.
 - ADR 0019, "Alerting": every incident reaches the owner, once.
 - The owner's decision of 2026-12-05 (ADR 0026 and ADR 0019, amended
   2026-12-05): an order goes out only within its session's regular hours;

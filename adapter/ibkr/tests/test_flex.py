@@ -33,6 +33,7 @@ from cli import main
 from engine_double import LoggedEngine, final_hash, run_approval
 from fake_tws import ACCOUNT
 from test_delivery import commit
+from thread_guard import fail_on_thread_exceptions
 
 FLEX = tests_dir / "testdata" / "flex"
 TESTDATA = tests_dir / "testdata"
@@ -178,6 +179,9 @@ class ParseTests(unittest.TestCase):
 
 
 class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        fail_on_thread_exceptions(self)
+
     def test_send_request_then_get_statement_at_version_3(self):
         service = FakeFlex()
         self.assertEqual(flex.fetch_statement(TOKEN, QUERY, get=service, sleep=lambda s: None),
@@ -426,9 +430,9 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertEqual(self.status()["in_first_book"], 1)
 
     def test_a_first_run_approved_at_each_version_stating_the_book_has_its_time_read(self):
-        # Versions 3 to 7 of operator.run.approved state the starting book;
+        # Versions 3 to 8 of operator.run.approved state the starting book;
         # cmd/engine records the current one (internal/event).
-        for version in (3, 4, 5, 6, 7):
+        for version in (3, 4, 5, 6, 7, 8):
             with self.subTest(version=version):
                 self.chain("2027-01-15T14:00:00Z", (("s1", "2027-01-15T21:00:00Z", 11030.0),),
                            approval_version=version)
@@ -1940,9 +1944,9 @@ class DeploymentTests(unittest.TestCase):
         # Both from the copies ti-unlock decrypts into a root-only tmpfs after
         # each boot, each asserted, so a locked server refuses the reading
         # and names the file (ADR 0028).
-        for source in ("/run/trend-investing/secrets/secrets.env", "/run/trend-investing/secrets/accounts/%i.env"):
+        for source in ("/run/trend-investing/secrets/units/flex.env", "/run/trend-investing/secrets/accounts/%i.env"):
             self.assertRegex(self.service, r"(?m)^AssertPathExists={}$".format(re.escape(source)))
-        self.assertIn("LoadCredential=secrets:/run/trend-investing/secrets/secrets.env", self.service)
+        self.assertIn("LoadCredential=secrets:/run/trend-investing/secrets/units/flex.env", self.service)
         self.assertIn("LoadCredential=account:/run/trend-investing/secrets/accounts/%i.env", self.service)
         self.assertRegex(self.service, r"(?m)^ExecStart=.* -m adapter\.ibkr flex --secrets %d/secrets "
                                        r"--account-secrets %d/account --instance %i ")

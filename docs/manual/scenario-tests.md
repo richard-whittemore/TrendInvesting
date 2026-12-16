@@ -37,8 +37,8 @@ data job are the real ones. Only IBKR and Massive are stood in for:
 IB Gateway by the same stand-in the adapter's other tests and the paper
 rehearsal use (it answers in the shapes IBKR's own `ibapi` delivers), the
 Flex reader's executions proof by its file written exactly as the reader
-writes it, and Massive by invented prices. Every account number, price and
-contract number is invented. The tests start one engine per scenario and
+writes it, and Massive by invented prices. Every account number and price is
+invented, and so is every contract number but SPY's, which is IBKR's own. The tests start one engine per scenario and
 stop only that engine.
 
 ## The scenarios
@@ -49,8 +49,10 @@ when, what happens, and what is checked. In plain words:
 | # | The day | What must happen | The manual's rule |
 | --- | --- | --- | --- |
 | 1 | A weekday morning: Monday's close delivered Tuesday at 6:05 | The engine decides Monday from a reading as of Monday's close; its order reaches IBKR on Tuesday morning, once, as a whole-share DAY limit order exactly as released, and IBKR's acceptance reaches the engine | [paper trading](paper-trading.md), "A paper day" |
-| 2 | Monday after a weekend: Friday's close delivered Monday | The order reaches IBKR on Monday, the first weekday after Friday | the same |
-| 3 | A Monday market holiday: Friday's close delivered on the holiday | The order goes to IBKR on the holiday; on Tuesday IBKR fills it and the fill reaches the engine once, with nothing sent again | the same: weekdays, not an exchange calendar |
+| 2 | Monday after a weekend: Friday's close delivered Monday | The order reaches IBKR on Monday, the next session after Friday | the same |
+| 3 | A Monday market holiday: Friday's close delivered on the holiday | The order goes to IBKR on the holiday; on Tuesday IBKR fills it and the fill reaches the engine once, with nothing sent again | the same |
+| 3 | The adapter down on that holiday: Friday's close first delivered Tuesday at 6:05 | One reading, taken Tuesday, as of Friday's close; the engine decides Friday and its order reaches IBKR once, on Tuesday, and is not retired | the same |
+| 3 | Friday's close first sent to the engine on the Wednesday after the holiday (Tuesday's reading of Friday was recorded, then the adapter died before the close went) | The order's day is Friday's, long over, so the adapter retires it (`session over`) and nothing is sent | the same |
 | 4 | The adapter down from Friday to Wednesday while the data job runs each morning | On Wednesday one reading, as of Tuesday's close, goes behind all three files; Friday and Monday are withheld (`stale-account-snapshot`, the reading is after their closes), so nothing is ever ordered for Friday; Tuesday is decided and its order goes out Wednesday | the same; [reconciliation](reconciliation.md) |
 | 4 | Friday's close first sent to the engine on Wednesday (Monday's reading of Friday was recorded, then the adapter died before Friday's close went) | The engine decides Friday and releases an order; its day is Friday's, long over, so the adapter retires it (`session over`, by the adapter) and nothing is sent | [paper trading](paper-trading.md), "The link stayed down past the end of the order's day" |
 | 5 | The adapter dies just after the engine commits Monday's close, and starts again Wednesday morning | It asks the engine for the waiting reply again; the order's day is Tuesday, when the input was recorded, so it is retired `session over` and never sent | the same |
@@ -69,9 +71,16 @@ the fix of 2026-11-23 (dating an order by its close instead of by the day
 its input was recorded), scenarios 1 and 2 fail: the order is retired
 "session over" instead of sent. So do 3, the first part of 4, 6, 7 and 8,
 whose orders are also sent the morning after their close.
+Against the adapter as it was before 2026-12-15 (counting weekdays, not
+NYSE sessions), the second row of 3 fails: the order is retired "session
+over" on Tuesday instead of sent.
 
 ## What they leave out
 
+- **Boost's real averages.** The Boost scenarios run the shipped Boost
+  configuration with its 200-day average cut to 5 sessions, so a warm-up is
+  six sessions long. They check the day's chain, not the
+  rule's numbers; [parity](parity.md) checks those.
 - **The Flex reader itself.** Its executions proof is written as the
   reader writes it; the reader's own tests cover reading IBKR's statements.
 - **Costs.** Scenario 7 has no interest, fee or commission adjustment, so
@@ -92,8 +101,9 @@ whose orders are also sent the morning after their close.
 ## What can go wrong, and what the program does then
 
 The scenarios are tests: nothing runs them on the server and nothing pages
-you. You see a failure in `make check`, or `make scenario-test`, and its
-exit status.
+you. You see a failure in a pull request's checks, which run them on both
+kinds of processor, or in `make check` or `make scenario-test` and its exit
+status.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
@@ -127,7 +137,8 @@ themselves, once; `TI_REHEARSAL_ENGINE` names one already built).
 3. Never give any part its own date or time: every time comes from the
    scenario's clock (`adapter/ibkr/tests/scenario_harness.py`).
 4. Run it and watch it fail first where the code is wrong; then make it
-   pass. Use invented prices, accounts and contract numbers only.
+   pass. Use invented prices and accounts only, and invented contract
+   numbers for everything but SPY.
 5. Add its row to the table above.
 
 ## The tests

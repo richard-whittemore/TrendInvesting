@@ -18,7 +18,8 @@ import (
 // is the comparison's whole broker evidence.
 const ReconciliationEventType = "account.reconciliation"
 
-// ReconciliationSchemaVersion is the current schema version of ReconciliationPayload.
+// ReconciliationSchemaVersion is the newest whole-share schema version of
+// ReconciliationPayload; ReconciliationFractionalVersion is the newest of all.
 const ReconciliationSchemaVersion uint32 = 1
 
 // ReconciliationTriggerMorning is the reconciliation before the day's first
@@ -152,8 +153,9 @@ func (p ReconciliationPayload) Validate() error {
 // it moves the engine state.
 const ReconciliationResultEventType = "risk.reconciliation.result"
 
-// ReconciliationResultSchemaVersion is the current schema version of
-// ReconciliationResultPayload.
+// ReconciliationResultSchemaVersion is the newest whole-share schema version
+// of ReconciliationResultPayload; ReconciliationResultFractionalVersion is
+// the newest of all.
 const ReconciliationResultSchemaVersion uint32 = 1
 
 // The classifications (ADR 0019, "Explain changes by causing events").
@@ -431,17 +433,21 @@ func (p ReconciliationResultPayload) SchemaVersion() uint32 {
 }
 
 // ReconciliationVersions includes every prior observation encoding (ADR 0015).
-func ReconciliationVersions() []uint32 { return []uint32{1, 2} }
+func ReconciliationVersions() []uint32 {
+	return []uint32{ReconciliationSchemaVersion, ReconciliationFractionalVersion}
+}
 
 // ReconciliationResultVersions includes every prior result encoding (ADR 0015).
-func ReconciliationResultVersions() []uint32 { return []uint32{1, 2} }
+func ReconciliationResultVersions() []uint32 {
+	return []uint32{ReconciliationResultSchemaVersion, ReconciliationResultFractionalVersion}
+}
 
 // ValidateSchema checks the observation's declared quantity units (ADR 0015).
 func (p ReconciliationPayload) ValidateSchema(v uint32) error {
-	if v < 1 || v > 2 {
+	if v < ReconciliationSchemaVersion || v > ReconciliationFractionalVersion {
 		return fmt.Errorf("unsupported reconciliation version %d", v)
 	}
-	if err := quantitySchema(p.QuantityScale, v, 2); err != nil {
+	if err := quantitySchema(p.QuantityScale, v, ReconciliationFractionalVersion); err != nil {
 		return err
 	}
 	return p.Validate()
@@ -449,10 +455,10 @@ func (p ReconciliationPayload) ValidateSchema(v uint32) error {
 
 // ValidateSchema checks the result's declared position units (ADR 0015).
 func (p ReconciliationResultPayload) ValidateSchema(v uint32) error {
-	if v < 1 || v > 2 {
+	if v < ReconciliationResultSchemaVersion || v > ReconciliationResultFractionalVersion {
 		return fmt.Errorf("unsupported reconciliation result version %d", v)
 	}
-	if err := quantitySchema(p.QuantityScale, v, 2); err != nil {
+	if err := quantitySchema(p.QuantityScale, v, ReconciliationResultFractionalVersion); err != nil {
 		return err
 	}
 	return p.Validate()

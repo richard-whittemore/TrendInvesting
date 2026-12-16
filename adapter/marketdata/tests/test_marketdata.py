@@ -23,8 +23,9 @@ class FakeResponse:
     def __init__(self, body):
         self.body = json.dumps(body).encode()
 
-    def read(self):
-        return self.body
+    def read1(self, n):
+        chunk, self.body = self.body[:n], self.body[n:]
+        return chunk
 
     def __enter__(self):
         return self
@@ -164,9 +165,13 @@ class ClientTest(unittest.TestCase):
             client.tickers(DAY, "CS")
         self.assertEqual(len(opener.requests), 2)
 
+    @staticmethod
+    def hop():
+        return massive.HostOnlyRedirect(massive._is_massive, "redirect off Massive refused")
+
     def redirect(self, newurl):
         req = urllib.request.Request("https://api.massive.com/v3/x", headers={"Authorization": "Bearer " + KEY})
-        return massive.MassiveOnlyRedirect().redirect_request(req, io.BytesIO(b""), 302, "Found", {}, newurl)
+        return self.hop().redirect_request(req, io.BytesIO(b""), 302, "Found", {}, newurl)
 
     def test_a_redirect_off_massive_is_refused_so_the_key_is_not_forwarded(self):
         for url in ("https://evil.example/x", "http://api.massive.com/x", "https://api.massive.com.evil.example/x"):
@@ -180,8 +185,7 @@ class ClientTest(unittest.TestCase):
         calls = []
         req = urllib.request.Request("https://api.massive.com/v3/x", headers={"Authorization": "Bearer " + KEY})
         req.massive_pace = lambda: calls.append(1)
-        new = massive.MassiveOnlyRedirect().redirect_request(req, io.BytesIO(b""), 302, "Found", {},
-                                                             "https://api.massive.com/v3/y")
+        new = self.hop().redirect_request(req, io.BytesIO(b""), 302, "Found", {}, "https://api.massive.com/v3/y")
         self.assertEqual(calls, [1])
         self.assertIs(new.massive_pace, req.massive_pace)   # a second hop is paced too
 
@@ -194,7 +198,7 @@ class ClientTest(unittest.TestCase):
 
     def test_the_default_opener_uses_the_massive_only_redirect(self):
         handlers = massive.OPENER.handlers
-        self.assertTrue(any(isinstance(h, massive.MassiveOnlyRedirect) for h in handlers))
+        self.assertTrue(any(isinstance(h, massive.HostOnlyRedirect) for h in handlers))
         self.assertFalse(any(type(h) is urllib.request.HTTPRedirectHandler for h in handlers))
         self.assertEqual(massive.Client(KEY)._opener, massive.OPENER.open)
 
@@ -268,7 +272,7 @@ class UniverseTest(unittest.TestCase):
     def test_last_session_skips_an_exchange_holiday_without_a_request(self):
         good_friday = dt.date(2026, 4, 3)
         client, opener, _ = make_client(grouped(bar("A")))
-        day, body = steps.last_session(client, good_friday, now=lambda: LATER)
+        day, body = steps.find_session(client, good_friday, now=lambda: LATER)
         self.assertEqual(day, dt.date(2026, 4, 2))
         self.assertEqual(body["results"][0]["T"], "A")
         self.assertIn("2026-04-02", opener.requests[0].full_url)
@@ -276,14 +280,14 @@ class UniverseTest(unittest.TestCase):
 
     def test_last_session_over_a_weekend_starts_at_friday(self):
         client, opener, _ = make_client(grouped(bar("A")))
-        self.assertEqual(steps.last_session(client, dt.date(2026, 3, 29), now=lambda: NOW)[0], DAY)
+        self.assertEqual(steps.find_session(client, dt.date(2026, 3, 29), now=lambda: NOW)[0], DAY)
         self.assertIn("2026-03-27", opener.requests[0].full_url)
 
     def test_an_empty_response_on_a_trading_day_is_missing_data_not_a_skip(self):
         weekday = dt.date(2026, 4, 2)
         client, opener, _ = make_client({"status": "OK", "resultsCount": 0, "results": []}, grouped(bar("A")))
         with self.assertRaises(steps.MissingData):
-            steps.last_session(client, weekday, now=lambda: LATER)
+            steps.find_session(client, weekday, now=lambda: LATER)
         self.assertEqual(len(opener.requests), 1)
 
 
@@ -385,6 +389,20 @@ class BarsTest(unittest.TestCase):
             steps.fetch_bars(client, [], DAY, lookback_days=30, now=lambda: NOW)
 
 
+class CanonicalTest(unittest.TestCase):
+    def test_canonical_is_sorted_compact_json_that_keeps_non_ascii_and_negative_zero_distinct(self):
+        self.assertEqual(record.canonical({"b": [1, {"z": -0.0}], "a": "\u00e9"}),
+                         '{"a":"\\u00e9","b":[1,{"z":-0.0}]}')
+        self.assertEqual(record.canonical({"x": float("nan"), "y": float("inf")}), '{"x":NaN,"y":Infinity}')
+
+
+class UtcStampTest(unittest.TestCase):
+    def test_a_moment_in_any_zone_is_whole_second_utc_text(self):
+        self.assertEqual(steps.utc_stamp(ny(dt.date(2026, 3, 4), 16)()), "2026-03-04T21:00:00Z")
+        self.assertEqual(steps.utc_stamp(dt.datetime(2026, 3, 4, 23, 0, 5, 999999, tzinfo=dt.timezone.utc)),
+                         "2026-03-04T23:00:05Z")
+
+
 class RecordTest(unittest.TestCase):
     def rec(self):
         return {"kind": "universe", "source": "massive", "session": "2026-03-27",
@@ -470,7 +488,7 @@ class RecordTest(unittest.TestCase):
         rec = self.action_rec(2)
         first, last = rec["rows"]
         covered = dict(rec, rows=[last])
-        digest = hashlib.sha256(record._canonical(covered).encode()).hexdigest()
+        digest = hashlib.sha256(record.canonical(covered).encode()).hexdigest()
         head = ", ".join('"{}": {}'.format(k, json.dumps(rec[k])) for k in ("fetched_at", "from", "kind"))
         tail = ", ".join('"{}": {}'.format(k, json.dumps(rec[k])) for k in ("session", "source"))
         text = '{{"record": {{{}, "rows": [{}], "rows": [{}], {}}}, "sha256": "{}"}}'.format(

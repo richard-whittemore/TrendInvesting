@@ -9,6 +9,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
+	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 )
 
 // Severity is how loudly an alert is delivered.
@@ -40,6 +41,11 @@ const (
 	// its mark is missing; it pages until acknowledged (ADR 0026, amendment
 	// of 2026-10-29).
 	KindPickWithheld Kind = "pick-withheld"
+	// KindSellHeldBack is a momentum account's exit or reduction skipped or
+	// cut at the month-end because its shares are counted as already being
+	// sold by a sell the rebalance-in-progress rule does not see; it pages
+	// until acknowledged (ADR 0026, point 2.5, clarified 2026-12-15).
+	KindSellHeldBack Kind = "sell-held-back"
 	KindMissingData  Kind = "missing-data"
 	KindHeartbeat    Kind = "heartbeat-lost"
 	// KindJournalRefused is the reporter's own failure to read the journal:
@@ -122,6 +128,12 @@ type Alert struct {
 	Standing     bool
 	Repeat       bool
 	Acknowledged bool
+	// History marks an alert no longer current: the dashboard lists it no
+	// more, but a channel that has not taken it is still sent it once, so a
+	// page superseded before any delivery is not lost. The channel baseline
+	// alone holds it back from a channel whose state is new (ADR 0019,
+	// "Alerting").
+	History bool
 }
 
 // Due reports whether a is to be sent to a channel now: never delivered to
@@ -143,23 +155,28 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     in the journal carried the flag. Without that proof the journal may
 //     predate the flag, so an unflagged refusal alerts as any other (ADR
 //     0019, "Alerting": an alert is a safety requirement).
+//
 //   - A risk.sale.withheld the gate flagged opens the account's stale
 //     episode and is that episode's one urgent alert, as missing data
 //     (ADR 0019, amendment of 2026-10-17, reading 10, "Stale episode"); it
 //     proves the gate flags stale episodes, as a flagged stale refusal does.
+//
 //   - A sale back to 98% the owner must make by hand pages with the hand-sale
 //     steps (docs/manual/states-and-kill-switch.md, "Selling by hand
 //     safely"): withheld for a reason that spends the attempt, once per
 //     record; withheld for values that are not positive, once per sale; and
 //     refused at the gate as broker-holding, beside its refusal alert.
+//
 //   - A strategy.engine.state record is an incident when its state, reason and
 //     scope differ from the previous one: a repeat of the same state is the
 //     same incident, and Degraded to Halted is a new one (ADR 0019). The
 //     incident is keyed by its start, so a state that returns after another
 //     is a new incident too.
+//
 //   - A Boost decision recording a re-plan withheld after the venue rejected
 //     the re-planned order again is one urgent refusal incident, keyed by
 //     the order (ADR 0026, point 2, "Boost", amended 2026-10-18).
+//
 //   - A run of consecutive withheld decisions with one reason is one
 //     incident; a decided outcome ends it. A stale-account-snapshot withhold
 //     whose latest account.broker.snapshot before it is a version-2 reading
@@ -174,6 +191,7 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     all-unaffordable, which may rest on a bad valuation, and
 //     labels-missing, which may rest on a broken sector-label source; both
 //     are urgent.
+//
 //   - A risk.reconciliation.result that degrades, halts or alerts is one
 //     incident, however many components it names; the engine-state record
 //     the same reconciliation caused is that incident too, not another
@@ -190,8 +208,12 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     state in force, Normal when none is, and states the difference, its
 //     day and when it becomes Degraded instead.
 //
-// Engine-state, reconciliation, and withheld monthly rebalance or pick alerts
-// repeat until acknowledged; an
+//   - A momentum exit or reduction skipped or cut because its shares are
+//     counted as already being sold is one urgent incident, keyed by the
+//     month's order (ADR 0026, point 2.5, clarified 2026-12-15).
+//
+// Engine-state, reconciliation, withheld monthly rebalance or pick, and
+// held-back sell alerts repeat until acknowledged; an
 // operator.alert.acknowledged anywhere in the journal acknowledges the alert
 // whose key it names, provided it is for this account: the journal records an
 // acknowledgement for another account with no effect. The engine journals only
@@ -239,6 +261,13 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	if err != nil {
 		return nil, err
 	}
+	waiting, err := waitingSales(envelopes)
+	if err != nil {
+		return nil, err
+	}
+	// marginReadings holds the margin readings' IDs, so an alarm names the
+	// record it was evaluated from for what it is.
+	marginReadings := map[string]bool{}
 	var inForce *gateState
 	// ordersUnknown holds for the rest of a run whose approval, recorded
 	// before event.OperatorRunApprovedOrderScopeVersion, carried a Degraded
@@ -247,24 +276,30 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// (risklimit.Gate.RestoreIncidentState), so every state record the run
 	// writes carries the incident forward without its orders, never proving
 	// them none. From that version the approval states the orders and the
-	// gate restores them, so they are known. A run log holds at most one
-	// approval and the reporter reads one log, so it cannot see that an
-	// earlier run's approval below that version carried the same incident
-	// without its orders; the manual has the owner check those orders by
-	// hand (docs/manual/reconciliation.md, "What can go wrong, and what the
-	// program does then"). It is set from the run's one approval.
+	// gate restores them, or states them unknown
+	// (event.IncidentInForce.OrdersUnknown), which the gate freezes every
+	// instrument on (gateState.ordersUnstated). It is set from the run's one
+	// approval (docs/manual/restart.md, "An incident whose orders are
+	// unknown").
 	ordersUnknown := false
 	// flagged holds each refusal reason the gate is proven to flag: a record
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
 	pending := sales{}
-	// paged holds the by-hand pages already raised: a sale withheld again
-	// for values that are not positive is the same incident.
+	// paged holds the by-hand, withheld-pick and held-back pages already
+	// raised: a sale withheld again for values that are not positive is the
+	// same incident, as is a decision's record repeated in the journal.
 	paged := map[string]bool{}
 	// A missing-mark refusal and its recorded withheld pick are one page
 	// (ADR 0026, amendment of 2026-10-29). Earlier journals without the pick
 	// evidence retain their refusal alerts.
 	withheldPicks := map[[2]string]bool{}
+	heldBack := func(e event.Envelope, sell heldBackSell) {
+		if a := sellHeldBackAlert(account, instance, e, sell); !paged[a.Key] {
+			paged[a.Key] = true
+			out = append(out, a)
+		}
+	}
 	// A buy phase can append missing-mark evidence after the original
 	// decision. Join it through the recorded decision session while orders
 	// retain their original tags (ADR 0026, amendment of 2026-10-29).
@@ -284,6 +319,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if read(e, reconciliationInputVersions, &p) == nil {
 				readAt[e.ID] = p.AsOf
 			}
+		case event.MarginReadingEventType:
+			marginReadings[e.ID] = true
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
 			if read(e, brokerSnapshotVersions, &p) != nil {
@@ -302,7 +339,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			inForce, ordersUnknown = nil, false
 			if in := p.IncidentInForce; in != nil {
 				ordersUnknown = in.State == event.EngineStateDegraded && e.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion
-				inForce = &gateState{state: in.State, instruments: in.ScopeInstrumentIDs, orders: in.ScopeOrderIDs, cash: in.ScopeCashComponents, ordersUnknown: ordersUnknown}
+				g := incidentState(*in)
+				g.ordersUnknown = ordersUnknown
+				inForce = &g
 			}
 		case event.ReconciliationResultEventType:
 			var p event.ReconciliationResultPayload
@@ -381,7 +420,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if err := read(e, marginAlarmVersions, &p); err != nil {
 				return nil, err
 			}
-			out = append(out, marginAlarmAlert(account, e, p))
+			out = append(out, marginAlarmAlert(account, instance, e, p, marginReadings[p.SnapshotID], waiting[e.CausationID]))
 		case event.OrderPlannedEventType:
 			// A plan is a decision, and the one that names a sale back to
 			// 98%: one that does not read would silence that sale's sent,
@@ -393,6 +432,17 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 				return nil, err
 			}
 			pending.plan(p)
+			if sell, ok := plannedHeldBack(p); ok && isMomentum(strategy) {
+				heldBack(e, sell)
+			}
+		case event.OrderSkippedEventType:
+			var p event.OrderSkippedPayload
+			if err := read(e, skippedVersions, &p); err != nil {
+				return nil, err
+			}
+			if sell, ok := skippedHeldBack(p); ok && isMomentum(strategy) {
+				heldBack(e, sell)
+			}
 		case event.OrderReleasedEventType:
 			var p event.OrderReleasedPayload
 			if err := read(e, releasedVersions, &p); err != nil {
@@ -425,8 +475,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if err := read(e, engineStateVersions, &p); err != nil {
 				return nil, err
 			}
-			inForce = &gateState{state: p.State, instruments: p.ScopeInstrumentIDs, orders: p.ScopeOrderIDs, cash: p.ScopeCashComponents,
-				ordersUnknown: ordersUnknown && p.State == event.EngineStateDegraded}
+			g := recordedState(p)
+			g.ordersUnknown = ordersUnknown && p.State == event.EngineStateDegraded
+			inForce = &g
 			key := engineStateKey(p)
 			if key == lastState {
 				continue
@@ -496,10 +547,13 @@ func acknowledgeLine(key string) string {
 
 // gateState is the account's engine state as the gate holds it: Degraded or
 // Halted, and a Degraded state's whole scope. orders are the orders the
-// scope names; while any is named every instrument is frozen, since the
-// gate cannot tell an order's instrument (orderFreeze; ADR 0019, amended
-// 2026-09-24, "An affected order freezes its instrument"; fail closed,
-// AGENTS.md), so a state naming one is never cash-only. ordersUnknown marks
+// scope names and placed the instrument of each that the record states: each
+// freezes its instrument, or every one when its own is not stated
+// (event.EveryInstrumentFrozen; ADR 0019, amended 2026-09-24, "An affected
+// order freezes its instrument"; fail closed, AGENTS.md), so a state naming
+// one is never cash-only. ordersUnstated marks a state whose own record says
+// its orders are unknown (event.IncidentInForce.OrdersUnknown): the gate was
+// told so and freezes every instrument. ordersUnknown marks
 // a Degraded state of a run whose approval, recorded before
 // event.OperatorRunApprovedOrderScopeVersion, carried the incident in force
 // with no order scope (event.IncidentInForce): its orders may be any, so it
@@ -507,11 +561,31 @@ func acknowledgeLine(key string) string {
 // to treat their instruments as frozen rather than that the gate freezes
 // them.
 type gateState struct {
-	state         string
-	instruments   []string
-	orders        []string
-	cash          []string
-	ordersUnknown bool
+	state          string
+	instruments    []string
+	orders         []string
+	placed         []event.OrderInstrument
+	cash           []string
+	ordersUnstated bool
+	ordersUnknown  bool
+}
+
+// incidentState is the state an approval's incident in force restores, and
+// recordedState the one a strategy.engine.state record states.
+func incidentState(in event.IncidentInForce) gateState {
+	return gateState{state: in.State, instruments: in.ScopeInstrumentIDs, orders: in.ScopeOrderIDs, placed: in.ScopeOrderInstruments,
+		cash: in.ScopeCashComponents, ordersUnstated: in.OrdersUnknown}
+}
+
+func recordedState(p event.EngineStatePayload) gateState {
+	return gateState{state: p.State, instruments: p.ScopeInstrumentIDs, orders: p.ScopeOrderIDs, placed: p.ScopeOrderInstruments,
+		cash: p.ScopeCashComponents, ordersUnstated: p.OrdersUnknown}
+}
+
+// everyInstrumentFrozen reports whether the state's orders freeze every
+// instrument (event.EveryInstrumentFrozen).
+func (g gateState) everyInstrumentFrozen() bool {
+	return event.EveryInstrumentFrozen(g.orders, g.placed, g.ordersUnstated)
 }
 
 // with is the gate's state after result p when p moved nothing (ADR 0019,
@@ -525,7 +599,9 @@ func (g *gateState) with(p event.ReconciliationResultPayload) gateState {
 	case g == nil:
 		return gateState{state: event.EngineStateDegraded, instruments: p.ScopeInstrumentIDs, cash: p.ScopeCashComponents}
 	}
-	return gateState{event.EngineStateDegraded, sortedUnion(g.instruments, p.ScopeInstrumentIDs), g.orders, sortedUnion(g.cash, p.ScopeCashComponents), g.ordersUnknown}
+	after := *g
+	after.instruments, after.cash = sortedUnion(g.instruments, p.ScopeInstrumentIDs), sortedUnion(g.cash, p.ScopeCashComponents)
+	return after
 }
 
 func sortedUnion(a, b []string) []string {
@@ -546,7 +622,29 @@ func causedStates(envelopes []event.Envelope) (map[string]gateState, error) {
 		if err := read(e, engineStateVersions, &p); err != nil {
 			return nil, err
 		}
-		out[e.CausationID] = gateState{state: p.State, instruments: p.ScopeInstrumentIDs, orders: p.ScopeOrderIDs, cash: p.ScopeCashComponents}
+		out[e.CausationID] = recordedState(p)
+	}
+	return out, nil
+}
+
+// waitingSales is the inputs, by envelope ID, whose urgent margin alarm's
+// sale back to 98% was withheld because the latest broker snapshot was too
+// old to size it: the attempt is unspent and the sale waits for the next
+// fresh one (ADR 0019, amendment of 2026-10-17, reading 1). The engine
+// stamps the alarm and the withheld sale with the one input that caused both.
+func waitingSales(envelopes []event.Envelope) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, e := range envelopes {
+		if e.Type != event.SaleWithheldEventType || e.CausationID == "" {
+			continue
+		}
+		var p event.SaleWithheldPayload
+		if err := read(e, saleWithheldVersions, &p); err != nil {
+			return nil, err
+		}
+		if p.Reason == event.SaleWithheldStaleBrokerSnapshot && p.Trigger == event.SaleTriggerMarginUrgent {
+			out[e.CausationID] = true
+		}
 	}
 	return out, nil
 }
@@ -648,10 +746,13 @@ func (g gateState) name() string {
 			parts = append(parts, "instruments ["+strings.Join(g.instruments, ",")+"]")
 		}
 		if len(g.orders) > 0 {
-			parts = append(parts, "orders ["+strings.Join(g.orders, ",")+"]")
+			parts = append(parts, "orders ["+strings.Join(event.OrderNames(g.orders, g.placed), ",")+"]")
 		}
 		if len(g.cash) > 0 {
 			parts = append(parts, "cash ["+strings.Join(g.cash, ",")+"]")
+		}
+		if g.ordersUnstated {
+			parts = append(parts, event.UnstatedOrders)
 		}
 		if g.ordersUnknown {
 			parts = append(parts, unknownOrders)
@@ -673,21 +774,28 @@ const unknownOrders = "any orders the incident in force named"
 // or order, the only scope under which every sell continues (ADR 0019,
 // amended 2026-09-24, "A cash-only discrepancy names no instrument").
 func (g gateState) cashOnly() bool {
-	return len(g.instruments)+len(g.orders) == 0 && !g.ordersUnknown && len(g.cash) > 0
+	return len(g.instruments)+len(g.orders) == 0 && !g.ordersUnknown && !g.ordersUnstated && len(g.cash) > 0
 }
 
 // frozen states what a Degraded state that is not cash-only freezes: every
-// instrument while an order is named (orderFreeze; ADR 0019, amended
-// 2026-09-24, "An affected order freezes its instrument"; fail closed,
-// AGENTS.md), otherwise its named instruments; and, when its orders are
+// instrument while its orders are unstated or one is on no stated instrument
+// (everyInstrumentFrozen), otherwise its named instruments and its named
+// orders' (ADR 0019, amended 2026-09-24, "An affected order freezes its
+// instrument"); and, when its orders are
 // unknown, that the instruments of any it named are to be treated as frozen,
 // never that the gate freezes them, since the gate was given none
 // (unknownOrdersNote).
 func (g gateState) frozen() string {
 	var parts []string
 	switch {
-	case len(g.orders) > 0:
+	case g.ordersUnstated:
+		parts = append(parts, "every instrument is frozen until the incident is cleared, since its orders are unknown")
+	case g.everyInstrumentFrozen():
 		parts = append(parts, "every instrument is frozen while an order is named")
+	case len(g.orders) > 0 && len(g.instruments) > 0:
+		parts = append(parts, "the named instruments and the instruments of the named orders are frozen")
+	case len(g.orders) > 0:
+		parts = append(parts, "the instruments of the named orders are frozen")
 	case len(g.instruments) > 0:
 		parts = append(parts, "the named instruments are frozen")
 	}
@@ -704,18 +812,11 @@ func (g gateState) frozen() string {
 	return strings.Join(parts, "; ")
 }
 
-// orderFreeze is what a known order scope freezes: the gate cannot tell an
-// order's instrument, so it freezes every instrument while any order is
-// named rather than leave the order's instrument free
-// (risklimit.Gate.frozen; ADR 0019, amended 2026-09-24, "An affected order
-// freezes its instrument"; fail closed, AGENTS.md).
-const orderFreeze = "every instrument while an order is named"
-
 // otherSells states what the sells outside the frozen instruments do: they
-// continue, unless the state names an order, which freezes every instrument
-// (orderFreeze), so no other sell goes.
+// continue, unless its orders freeze every instrument
+// (everyInstrumentFrozen), so no other sell goes.
 func (g gateState) otherSells() string {
-	if len(g.orders) > 0 {
+	if g.everyInstrumentFrozen() {
 		return "no other sell goes."
 	}
 	return "sells of other instruments continue."
@@ -803,6 +904,14 @@ func staleSaleAlert(account string, e event.Envelope, p event.SaleWithheldPayloa
 
 func engineStateKey(p event.EngineStatePayload) string {
 	scope := strings.Join(p.ScopeInstrumentIDs, ",") + "|" + strings.Join(p.ScopeOrderIDs, ",") + "|" + strings.Join(p.ScopeCashComponents, ",")
+	// What the orders freeze is part of the state; a record that states
+	// neither keeps the key it always had.
+	for _, o := range p.ScopeOrderInstruments {
+		scope += "|" + o.OrderID + "@" + o.InstrumentID
+	}
+	if p.OrdersUnknown {
+		scope += "|orders-unknown"
+	}
 	return "engine-state:" + p.State + ":" + p.Reason + ":" + scope
 }
 
@@ -837,9 +946,13 @@ func engineStateAlert(account string, boost bool, e event.Envelope, p event.Engi
 		case event.EngineStateReasonRiskLimitBreached:
 			label = "The risk gate refused an order that broke a hard limit; the order-refused alert names it. Scope:"
 		}
+		orders := strings.Join(event.OrderNames(p.ScopeOrderIDs, p.ScopeOrderInstruments), ",")
+		if p.OrdersUnknown {
+			orders = strings.Join(slicesConcat(event.OrderNames(p.ScopeOrderIDs, p.ScopeOrderInstruments), []string{event.UnstatedOrders}), ",")
+		}
 		body = fmt.Sprintf("Engine degraded since %s: %s. %s. %s instruments [%s], orders [%s], cash [%s]. Account: %s. %s Recovery is a person's: %s.",
 			e.EventTime.UTC().Format(time.RFC3339), p.Reason, p.Detail, label,
-			strings.Join(p.ScopeInstrumentIDs, ","), strings.Join(p.ScopeOrderIDs, ","), strings.Join(p.ScopeCashComponents, ","),
+			strings.Join(p.ScopeInstrumentIDs, ","), orders, strings.Join(p.ScopeCashComponents, ","),
 			account, degradedEffect(p, boost), stateRunbook(p.Reason))
 	}
 	key := engineStateKey(p) + ":" + e.EventTime.UTC().Format(time.RFC3339Nano) + "@" + account
@@ -865,18 +978,27 @@ func stateRunbook(reason string) string {
 // instrument"), is frozen, except for the one sale back toward 98% the
 // margin account keeps on the instrument Boost holds (ADR 0019, amended
 // 2026-10-16, which does not apply to the IRAs); sells of every other
-// instrument continue, sized from IBKR's latest holding, unless the scope
-// names an order, which freezes every instrument (orderFreeze). A cash-only scope
+// instrument continue, sized from IBKR's latest holding, unless the scope's
+// orders freeze every instrument (event.EveryInstrumentFrozen). A cash-only scope
 // names no instrument, so every sell continues (ADR 0019, amended
 // 2026-09-24, "A cash-only discrepancy names no instrument").
 func degradedEffect(p event.EngineStatePayload, boost bool) string {
-	if len(p.ScopeInstrumentIDs)+len(p.ScopeOrderIDs) == 0 {
+	g := recordedState(p)
+	if g.cashOnly() {
 		return "Withheld: every buy. Still going: every sell, sized from IBKR's latest holding."
 	}
-	if len(p.ScopeOrderIDs) > 0 {
-		return "Withheld: every buy, and every order on " + orderFreeze + degradedSale(boost, ". ") + "Still going: no other sell."
+	frozen := "the named instruments"
+	switch {
+	case g.ordersUnstated:
+		return "Withheld: every buy, and every order on every instrument until the incident is cleared, since its orders are unknown" + degradedSale(boost, ". ") + "Still going: no other sell."
+	case g.everyInstrumentFrozen():
+		return "Withheld: every buy, and every order on every instrument while an order is named" + degradedSale(boost, ". ") + "Still going: no other sell."
+	case len(g.orders) > 0 && len(g.instruments) > 0:
+		frozen = "the named instruments and the instruments of the named orders"
+	case len(g.orders) > 0:
+		frozen = "the instruments of the named orders"
 	}
-	return "Withheld: every buy, and every order on the named instruments" + degradedSale(boost, ". ") + "Still going: sells of other instruments, sized from IBKR's latest holding."
+	return "Withheld: every buy, and every order on " + frozen + degradedSale(boost, ". ") + "Still going: sells of other instruments, sized from IBKR's latest holding."
 }
 
 // degradedSale is the exception a Degraded account's frozen instruments
@@ -1247,4 +1369,67 @@ func pickWithheldAlert(account string, e event.Envelope, p event.TargetsDecidedP
 	return Alert{Key: key, Kind: KindPickWithheld, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: %s withheld this month (missing mark: %s — %s)", account, pick.InstrumentID, pick.Failure, pick.Detail),
 		Body:  body + acknowledgeLine(key)}
+}
+
+// heldBackSell is a momentum exit or reduction the planner skipped or cut
+// for shares already being sold, as the journal records it.
+type heldBackSell struct {
+	clientOrderID, instrumentID string
+	// counted is the shares counted as being sold, held the holding and
+	// ordered what was still planned (0 for a skip), in scale's units.
+	counted, held, ordered, scale int64
+	increment                     string
+}
+
+// skippedHeldBack is the held-back sell of a skipped trade; ok is false for
+// any other skip.
+func skippedHeldBack(p event.OrderSkippedPayload) (s heldBackSell, ok bool) {
+	return heldBackSell{
+		clientOrderID: p.ClientOrderID, instrumentID: p.InstrumentID, scale: p.QuantityScale, increment: p.FractionalIncrement,
+		counted: p.HeldQuantity, held: p.HeldQuantity,
+	}, p.Reason == event.OrderSkippedHeldByWorkingSells
+}
+
+// plannedHeldBack is the held-back sell of a planned order, read from the
+// figures it was sized from (orderplan.SellHeldBack); ok is false for one
+// planned in full.
+func plannedHeldBack(p event.OrderPlannedPayload) (s heldBackSell, ok bool) {
+	counted, cut := orderplan.SellHeldBack(p)
+	return heldBackSell{
+		clientOrderID: p.ClientOrderID, instrumentID: p.InstrumentID, scale: p.QuantityScale, increment: p.FractionalIncrement,
+		counted: counted, held: p.HeldQuantity, ordered: p.Quantity,
+	}, cut
+}
+
+// sellHeldBackAlert pages that a momentum month-end could not sell all it
+// decided to, because shares are counted as already being sold (ADR 0026,
+// point 2.5, clarified 2026-12-15). One incident per month's order, urgent and
+// repeated until acknowledged, as a withheld rebalance is: the next attempt
+// is a month away (docs/live-trading/lessons-2026-10.md L11; ADR 0019,
+// "Alerting").
+//
+// It says what releases the count: a fresh run, which counts only what
+// IBKR's own snapshots list (docs/manual/momentum.md).
+//
+// Invariant: no order of the run is working when a rebalance is planned,
+// since one withholds it (ADR 0026, point 5), so every held-back sell in the
+// journal is one no still-working page explains.
+func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSell) Alert {
+	label, stop := stopUnits(instance)
+	key := fmt.Sprintf("%s:%s@%s", KindSellHeldBack, s.clientOrderID, account)
+	counted, held := event.FormatQuantity(s.counted, s.scale), event.FormatQuantity(s.held, s.scale)
+	done := "Nothing more was sold for it."
+	if s.ordered > 0 {
+		done = fmt.Sprintf("Only %s shares were planned to be sold.", event.FormatQuantity(s.ordered, s.scale))
+	}
+	rounded := ""
+	if s.scale != 0 {
+		rounded = fmt.Sprintf(" (rounded up to the order increment, %s)", s.increment)
+	}
+	return Alert{
+		Key: key, Kind: KindSellHeldBack, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+		Title: fmt.Sprintf("%s: sell of %s held back, %s of its %s shares counted as already being sold", label, s.instrumentID, counted, held),
+		Body: fmt.Sprintf("The month-end rebalance for the session ending %s decided to sell %s, but %s of the %s shares held are counted as already being sold%s, though no order of this run is known to be working. %s The count is either a sell placed by hand that IBKR lists as open, or a sell you cleared with operator rebalance-cleared that IBKR never reported ended. This alone does not degrade the account: the month's other sells and its buys go ahead within the cash available (a Degraded or Halted engine refuses its buys), and this holding stays until the next month-end decides afresh. Check IBKR: is a sell of %s open from any client, cancel-pending included, and how many shares are held? If a sell placed by hand is open, let it fill or cancel it; it stops being counted once IBKR's snapshot no longer lists it. If none is open, the count is a cleared sell; if the sell ended, start a fresh run to release it: until then the count stays and holds back every later month's sell too. To release it, or to sell the shares now: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, cancel-pending included; (3) if you want the shares sold now, sell them by hand and wait until that order has filled or been cancelled; (4) start a fresh run approved with the book as it then is (docs/runbooks/missed-rebalance.md, 'A sell held back'); resuming the stopped run keeps the count.%s",
+			e.EventTime.UTC().Format(time.DateOnly), s.instrumentID, counted, held, rounded, done, s.instrumentID, stop, acknowledgeLine(key)),
+	}
 }

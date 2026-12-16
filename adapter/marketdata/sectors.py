@@ -45,7 +45,7 @@ import urllib.parse
 import urllib.request
 
 from . import nyse_calendar, record
-from .massive import MarketDataError
+from .massive import HostOnlyRedirect, MarketDataError, https_on, read_bounded
 from .steps import SETTLE, MissingData, _now, _stamp, require_settled
 
 IWV_SOURCE = "ishares-iwv-gics"
@@ -55,6 +55,10 @@ NASDAQ_SOURCE = "nasdaq-screener"
 IWV_URL = "https://www.ishares.com/us/products/239714/ishares-russell-3000-etf/latest-holdings.csv"
 NASDAQ_URL = "https://api.nasdaq.com/api/screener/stocks?tableonly=true&download=true"
 HOSTS = ("www.ishares.com", "api.nasdaq.com")
+# A source body is read under a byte cap and an overall deadline, so a stalled
+# or oversized response is refused by name.
+MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
+DOWNLOAD_SECONDS = 180
 # Both sites refuse a request without a browser-like User-Agent.
 USER_AGENT = "Mozilla/5.0 (compatible; TrendInvesting market-data step)"
 
@@ -90,23 +94,9 @@ def norm(ticker):
     return re.sub(r"[^A-Z0-9]", "", ticker.upper())
 
 
-def _is_source(url):
-    parts = urllib.parse.urlsplit(url)
-    return parts.scheme == "https" and parts.netloc in HOSTS
+_is_source = https_on(*HOSTS)
 
-
-class SourceOnlyRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuses (as the redirect's HTTP error) any redirect off HTTPS on the two
-    sources' hosts, so every hop is checked, not only the first; the pattern
-    of massive.MassiveOnlyRedirect."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _is_source(urllib.parse.urljoin(req.full_url, newurl)):
-            raise urllib.error.HTTPError(req.full_url, code, "redirect off the sector sources refused", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-OPENER = urllib.request.build_opener(SourceOnlyRedirect())
+OPENER = urllib.request.build_opener(HostOnlyRedirect(_is_source, "redirect off the sector sources refused"))
 
 
 def http_get(url, opener=OPENER.open):
@@ -122,7 +112,7 @@ def http_get(url, opener=OPENER.open):
             read_from = resp.geturl()
             if not _is_source(read_from):
                 raise MarketDataError("refusing a response read outside the sector sources")
-            return resp.read().decode("utf-8-sig"), read_from
+            return read_bounded(resp, "sector source", MAX_DOWNLOAD_BYTES, DOWNLOAD_SECONDS).decode("utf-8-sig"), read_from
     except urllib.error.HTTPError as e:
         raise MarketDataError("HTTP {} from {}".format(e.code, parts.netloc)) from None
     except (urllib.error.URLError, OSError, UnicodeDecodeError) as e:

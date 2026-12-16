@@ -19,7 +19,6 @@ fails the read.
 """
 import datetime as dt
 import glob
-import json
 import os
 
 from . import nyse_calendar, record
@@ -56,14 +55,18 @@ def _weekdays_back(asof):
         day -= dt.timedelta(days=1)
 
 
-def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, settle=SETTLE):
+def backfill(client, directory, asof, sessions, max_weekdays=None, now=_now, settle=SETTLE, retracted=()):
     """Records the grouped bars of the last ``sessions`` sessions on or before
-    ``asof``, skipping any day already on disk. Returns counts."""
+    ``asof``, skipping any day already on disk. A ``retracted`` day (one the
+    exchange cancelled, encode.load_retractions) is no session: it is neither
+    fetched nor counted. Returns counts."""
     max_weekdays = max_weekdays if max_weekdays is not None else int(sessions * 1.5) + 10
     have = fetched = 0
     for n, day in enumerate(_weekdays_back(asof)):
         if have == sessions:
             break
+        if day in retracted:
+            continue
         if n >= max_weekdays:
             raise MissingData("found {} of {} sessions in {} weekdays up to {}".format(have, sessions, max_weekdays, asof))
         path = _path(directory, day)
@@ -95,23 +98,6 @@ def _check_bars(path, day):
     """A grouped recording found on disk must read (record.read raises Corrupt) and hold bars."""
     if not record.read(path).get("bars"):
         raise Gap("recording for {} has no bars".format(day))
-
-
-def load(directory, first, last):
-    """[(session, bars)] oldest first for the trading days in first..last.
-    Raises Gap for a trading day with no recording or a recording with no bars."""
-    out, day = [], first
-    while day <= last:
-        if nyse_calendar.is_trading_day(day):
-            path = _path(directory, day)
-            if not os.path.exists(path):
-                raise Gap("no recording for {}".format(day.isoformat()))
-            bars = record.read(path)["bars"]
-            if not bars:
-                raise Gap("recording for {} has no bars".format(day.isoformat()))
-            out.append((day, bars))
-        day += dt.timedelta(days=1)
-    return out
 
 
 def record_actions(client, first, last, directory, now=_now, settle=SETTLE):
@@ -149,10 +135,6 @@ def record_actions(client, first, last, directory, now=_now, settle=SETTLE):
             record.read(str(e))
             written[kind] = str(e)
     return [written.get(k, p) for k, p in zip(KINDS, paths)]
-
-
-def _canonical(row):
-    return json.dumps(row, sort_keys=True, separators=(",", ":"))
 
 
 def load_actions(directory, kind, first, last, tickers=None):
@@ -207,7 +189,7 @@ def load_actions(directory, kind, first, last, tickers=None):
             if relevant is not None and row_id not in relevant:
                 continue
             key = ("id", r["id"])
-            material = _canonical({field: r[field] for field in fields if field in r})
+            material = record.canonical({field: r[field] for field in fields if field in r})
             if key in seen:
                 kept, ticker = seen[key]
                 if kept != material and (tickers is None or ticker in tickers or r.get("ticker") in tickers):

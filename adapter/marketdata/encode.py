@@ -33,8 +33,11 @@ from the NYSE rules, as every run writes it, followed at once by one
 ``market.session.retracted`` v1 per recorded retraction it covers; the rest of
 the stream treats the day as no session, and the calendar reaches far enough
 past the last session to list ``ahead`` sessions that are not retracted. A
-retracted day with bars recorded is a Conflict. (Boost streams carry no
-calendar, so they read no retraction.)
+retracted day with bars recorded is a Conflict. A Boost stream skips the day
+the same way and writes nothing for it, neither calendar nor retraction, since
+Boost reads neither (below); a trading day missing without a recorded
+retraction is a Gap in either stream, so the NYSE rules stay Boost's guard
+against a missing session (ADR 0026 point 5).
 
 With a ``ranker`` the stream is the compact universe input instead (the
 owner's 2026-10-16 decision on the momentum input shape): bars only for the
@@ -101,7 +104,7 @@ import os
 import subprocess
 import tempfile
 
-from . import adjust, fx, history, nyse_calendar, record, sectors
+from . import adjust, fx, history, nyse_calendar, record, sectors, steps
 # The event types, schema versions and source the stream carries: one table
 # with the adapter that delivers it.
 from .kinds import BAR, CALENDAR, HISTORY, RETRACTED, SESSION_CLOSED, SOURCE, UNIVERSE
@@ -189,10 +192,6 @@ Session = collections.namedtuple("Session", "day bars fetched_at universe")
 Exclusion = collections.namedtuple("Exclusion", "first last sessions reason")
 
 
-def _utc(t):
-    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def _fetched_at(rec, path):
     text = rec.get("fetched_at")
     try:
@@ -200,10 +199,6 @@ def _fetched_at(rec, path):
     except (TypeError, ValueError):
         raise Malformed("{} has fetch time {!r}".format(path, text)) from None
     return text
-
-
-def _canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def record_retraction(directory, day, reason, recorded_at=None, now=_now):
@@ -217,7 +212,7 @@ def record_retraction(directory, day, reason, recorded_at=None, now=_now):
     if not reason:
         raise ValueError("a retraction needs a reason")
     return record.write(directory, {"kind": "retraction", "source": RETRACTION_SOURCE, "session": day.isoformat(),
-                                    "fetched_at": recorded_at or _utc(now()), "reason": reason})
+                                    "fetched_at": recorded_at or steps.utc_stamp(now()), "reason": reason})
 
 
 def load_retractions(directory):
@@ -309,8 +304,8 @@ def iter_sessions(directory, first, last, retracted=(), tickers=None, listing=No
                 found.append((kind, path, record.read(path) if listing is None else _read_listed(directory, name, listing)))
         if not found:
             raise Gap("no recording for trading day {}".format(day))
-        if len(found) == 2 and (sorted(map(_canonical, found[0][2]["bars"]))
-                                != sorted(map(_canonical, found[1][2]["bars"]))):
+        if len(found) == 2 and (sorted(map(record.canonical, found[0][2]["bars"]))
+                                != sorted(map(record.canonical, found[1][2]["bars"]))):
             raise Conflict("the grouped and universe recordings of {} hold different bars".format(day))
         _, path, rec = found[0]
         if not rec.get("bars"):
@@ -340,14 +335,13 @@ def _actions(directory, kind, first, last, tickers=None):
         raise Conflict(str(e)) from e
 
 
-def _finite(value, positive):
-    return (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-            and (value > 0 if positive else value >= 0))
+def _nonnegative(value):
+    return adjust.finite(value) and value >= 0
 
 
 def _check_bar(ticker, day, r):
     o, h, l, c, v = (r.get(k) for k in "ohlcv")
-    if not all(_finite(x, True) for x in (o, h, l, c)) or not _finite(v, False):
+    if not all(adjust.positive(x) for x in (o, h, l, c)) or not _nonnegative(v):
         raise Malformed("{} bar on {} has o/h/l/c/v {!r}".format(ticker, day, (o, h, l, c, v)))
     if h < max(o, l, c) or l > min(o, c):
         raise Malformed("{} bar on {} is inconsistent: o/h/l/c {!r}".format(ticker, day, (o, h, l, c)))
@@ -387,7 +381,7 @@ def _universe_rows(directory, day, rec, max_age_days, named, listing=None):
         if sym in rows or sym in skipped:
             raise Malformed("universe {} repeats {}".format(day, sym))
         c, v = b.get("c"), b.get("v")
-        if not _finite(c, False) or not _finite(v, False):
+        if not _nonnegative(c) or not _nonnegative(v):
             reason = "universe {} row {} has close {!r} and volume {!r}".format(day, sym, c, v)
             if sym in named:
                 raise Malformed(reason)
@@ -653,7 +647,7 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
     if compact:
         return list(_compact(directory, first, last, identity, required, optional, base, ahead, first_sequence,
                              max_sector_age_days, excluded, ranker))
-    retractions = {} if boost else load_retractions(directory)
+    retractions = load_retractions(directory)
     # A boost stream reads its one instrument's bars only, so the other
     # instruments of each recording are not kept.
     loaded = load_sessions(directory, base, last, retractions, set(required) if boost else None)
@@ -706,7 +700,7 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
     while len([d for d in after if d not in retractions]) < ahead:
         after = nyse_calendar.sessions_after(last, len(after) + 1)
     through = after[-1]
-    opening = _utc(nyse_calendar.session_close(span[0].day).astimezone(dt.timezone.utc))
+    opening = steps.utc_stamp(nyse_calendar.session_close(span[0].day))
     # A compact stream's histories reach back to the base, so its calendar
     # does too: the engine refuses a close on a date its calendar does not list.
     # The calendar is written from the NYSE rules, as every run writes it,
@@ -739,7 +733,7 @@ def encode(directory, first, last, identity, required=("SPY", "IEF", "SHY"), opt
         # Each member ranked is a row of its snapshot (_check_answers), so a
         # listed ticker with a bar that session, checked above.
     for s in span:
-        end, session = _utc(nyse_calendar.session_close(s.day).astimezone(dt.timezone.utc)), s.day.isoformat()
+        end, session = steps.utc_stamp(nyse_calendar.session_close(s.day)), s.day.isoformat()
         ids = sorted(t for t in wanted if t in s.bars and s.day not in out.get(t, ()))
         if not ids:
             raise MissingData("no requested instrument has a bar on {}".format(session))
@@ -975,7 +969,7 @@ def _compact(directory, first, last, identity, required, optional, base, ahead, 
     while len([d for d in after if d not in retractions]) < ahead:
         after = nyse_calendar.sessions_after(last, len(after) + 1)
     through = after[-1]
-    opening = _utc(nyse_calendar.session_close(span[0].day).astimezone(dt.timezone.utc))
+    opening = steps.utc_stamp(nyse_calendar.session_close(span[0].day))
     rules = nyse_calendar.sessions(base, through)
     calendar = [d for d in rules if d not in retractions]
 
@@ -1065,7 +1059,7 @@ def _compact(directory, first, last, identity, required, optional, base, ahead, 
                 entry[1].append(float(row["c"]) if use else math.nan)
             if s.day < first:
                 continue
-            end, session = _utc(nyse_calendar.session_close(s.day).astimezone(dt.timezone.utc)), s.day.isoformat()
+            end, session = steps.utc_stamp(nyse_calendar.session_close(s.day)), s.day.isoformat()
             for ticker in sorted(t for t in named if t in s.bars):
                 r = s.bars[ticker]
                 split_m, total_m = factors[ticker][s.day]

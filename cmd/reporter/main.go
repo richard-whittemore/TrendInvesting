@@ -95,7 +95,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	flags.SetOutput(out)
 	journalPath := flags.String("journal", "", "path to the account's journal (read only)")
 	statePath := flags.String("state", "", "path to the reporter's own state file of delivered alerts")
-	channels := flags.String("channel", "stdout", "comma-separated channels: stdout (terminal echo, never a delivery), ntfy, pagerduty, pushover, github-issues (one issue per alert, closed when it resolves)")
+	channels := flags.String("channel", "stdout", "comma-separated channels: stdout (terminal echo, never a delivery), ntfy, pushover, github-issues (one issue per alert, closed when it resolves)")
 	benchmark := flags.String("benchmark", "SPY", "benchmark instrument for the equity comparison")
 	date := flags.String("date", "", "summary date, YYYY-MM-DD, sent once the log records that day's session closed (default: the latest closed session)")
 	summary := flags.Bool("summary", false, "also deliver the daily summary")
@@ -386,9 +386,9 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	// Each delivery is saved as soon as a channel takes it, so a run stopped
 	// before it ends (systemd stops one at its TimeoutStartSec) makes the
 	// next run send again at most the one alert on the one channel that had
-	// taken it but was not yet saved: delivery is at-least-once, PagerDuty
-	// folds the repeat by its key and ntfy posts it twice (ADR 0019,
-	// "Alerting"). The state is saved once more at the end, so the
+	// taken it but was not yet saved: delivery is at-least-once, so ntfy and
+	// Pushover post it twice, and a GitHub issue is opened once by its key
+	// (ADR 0019, "Alerting"). The state is saved once more at the end, so the
 	// file exists after a run that delivered nothing.
 	at := now()
 	record := func() error { return saveState(*statePath, seen, sent, repeats, baselines) }
@@ -688,11 +688,11 @@ const summaryNoChannelPrefix = "summary-no-channel:"
 // balance, and is shown in the unit's output (out, or the stdout echo when
 // named) while no channel has it yet. A server of the owner's own that takes
 // the summary clears the notice, so it returns if the server is later left
-// out or set aside: it is resolved on each working PagerDuty channel that
-// took it, since an incident acknowledged on the phone takes no further
+// out or set aside: it is resolved on each working channel that took it and
+// can close it, since an incident acknowledged on the phone takes no further
 // triggers under its key, and forgotten channel by channel, keeping the
-// record of a PagerDuty channel set aside or whose resolve failed so the
-// resolve is sent in a later run (ADR 0019, "Alerting"; as clockStep does).
+// record of such a channel set aside or whose resolve failed so the resolve
+// is sent in a later run (ADR 0019, "Alerting"; resolveAndForget).
 func saySummaryRoute(senders []sender, setAside []channelFault, account string, out io.Writer, seen map[string]bool, sent map[string]time.Time, repeats map[string]int, at time.Time, every time.Duration, record func() error) error {
 	for _, s := range senders {
 		if t, ok := s.(summaryTaker); ok && t.takesSummary() {
@@ -703,7 +703,7 @@ func saySummaryRoute(senders []sender, setAside []channelFault, account string, 
 		Key: summaryNoChannelPrefix + account, Kind: kindSummaryNoChannel, Severity: report.Routine, AccountID: account,
 		Title: account + ": the daily summary has no channel: name your own ntfy server",
 		Body: "Incident alerts are unaffected, but the daily summary is not sent. It carries your balances, which go only to your own ntfy server (TI_NTFY_SERVER), " +
-			"never to PagerDuty, Pushover or the public ntfy.sh relay, and no such server is named, or the one named is set aside (the channel alert says why). " +
+			"never to Pushover or the public ntfy.sh relay, and no such server is named, or the one named is set aside (the channel alert says why). " +
 			"Set one up: docs/manual/server.md, \"Your own ntfy server\"; until then read the summary on the dashboard. This is said once.",
 	}
 	echoed := slices.ContainsFunc(senders, func(s sender) bool { _, echo := s.(echoOnly); return echo })
@@ -724,18 +724,9 @@ func clearSummaryNotice(senders []sender, setAside []channelFault, seen map[stri
 	}
 	var failures []error
 	for key := range keys {
-		failed, err := resolveAll(senders, key, seen, at)
-		if err != nil {
+		if err := resolveAndForget(key, senders, setAside, seen, sent, repeats, at); err != nil {
 			failures = append(failures, err)
 		}
-		keep := map[string]bool{}
-		for _, f := range setAside {
-			keep[f.channel] = f.channel == "pagerduty"
-		}
-		for _, name := range failed {
-			keep[name] = true
-		}
-		forgetAlert(key, keep, seen, sent, repeats)
 	}
 	return errors.Join(failures...)
 }
@@ -796,8 +787,8 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 	alerts = append(alerts, report.SellEndedAlerts(instance, entries, strategy)...)
 	alerts = append(alerts, report.UnacknowledgedAlerts(orders, now, ackWithin, func(key string) bool { return deliveredAnywhere(seen, key) })...)
 	// The margin alarm's stale reading, checked by the reporter's clock so a
-	// stopped broker-snapshot feed still pages (ADR 0026, point 6; manual,
-	// alerts-and-dashboard.md, "No Excess Liquidity reading").
+	// feed of readings that stops still pages (ADR 0026, point 6; manual,
+	// alerts-and-dashboard.md, "Alerts this chapter explains").
 	if stale, ok, err := report.MarginReadingStaleAlert(envelopes, instance, now); err != nil {
 		alerts = append(alerts, report.MarginReadingUncheckedAlert(instance, err, now))
 	} else if ok {

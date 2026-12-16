@@ -26,7 +26,7 @@ import (
 // system's own decision.
 const OperatorRunApprovedEventType = "operator.run.approved"
 
-// OperatorRunApprovedSchemaVersion is the current schema version of
+// OperatorRunApprovedSchemaVersion is the newest schema version of
 // OperatorRunApprovedPayload. Version 2 adds the incident in force's cash
 // scope (IncidentInForce.ScopeCashComponents), which version 1 could not
 // state; version 3 adds the starting book (StartingBook), and with it a
@@ -38,10 +38,13 @@ const OperatorRunApprovedEventType = "operator.run.approved"
 // IRA's momentum state in force (Momentum), the rebalance in progress or
 // none, stated by an IRA approval in place of Boost's latch and omitted by a
 // Boost approval; version 7 adds the orders the incident in force's Degraded
-// scope names (IncidentInForce.ScopeOrderIDs), omitted when none;
+// scope names (IncidentInForce.ScopeOrderIDs), omitted when none; version 8
+// adds each such order's instrument (IncidentInForce.ScopeOrderInstruments)
+// and whether the incident's orders are unknown
+// (IncidentInForce.OrdersUnknown), each omitted when none;
 // DecodeRecordedOperatorRunApproved reads each (ADR 0015: a payload's shape
 // is versioned).
-const OperatorRunApprovedSchemaVersion uint32 = 7
+const OperatorRunApprovedSchemaVersion uint32 = 8
 
 // recordHashPattern is a journal record hash as the chain writes it (ADR
 // 0017): "sha256:" and 64 lower-case hex digits.
@@ -237,6 +240,19 @@ type IncidentInForce struct {
 	// Degraded state may name orders alone. An approval recorded at an
 	// earlier version could not state them and is read with none.
 	ScopeOrderIDs []string `json:"scope_order_ids,omitempty"`
+	// ScopeOrderInstruments is the instrument of each of those orders that
+	// the approved log's own records state, strictly ascending by order, from
+	// schema version 8. An order left out of it has no known instrument, so
+	// the fresh run freezes every instrument while the order is named (ADR
+	// 0019, amended 2026-09-24; fail closed, AGENTS.md).
+	ScopeOrderInstruments []OrderInstrument `json:"scope_order_instruments,omitempty"`
+	// OrdersUnknown marks a Degraded incident carried by an approval recorded
+	// before OperatorRunApprovedOrderScopeVersion, which could not state the
+	// orders it named: they are unknown, so the fresh run freezes every
+	// instrument until the owner clears the incident (scope is never inferred
+	// from absence, ADR 0019, amended 2026-09-24). Schema version 8; left out
+	// when false.
+	OrdersUnknown bool `json:"orders_unknown,omitempty"`
 	// SaleAttempted is required: whether the incident's sale was attempted,
 	// sent or withheld (an unreadable broker value or an unknown working
 	// sell is an attempt; nothing to sell is not).
@@ -320,6 +336,9 @@ func (p OperatorRunApprovedPayload) Validate() error {
 		errs = append(errs, ascendingIDs("incident in force: scope instrument id", in.ScopeInstrumentIDs)...)
 		errs = append(errs, ascendingIDs("incident in force: scope cash component", in.ScopeCashComponents)...)
 		errs = append(errs, ascendingIDs("incident in force: scope order id", in.ScopeOrderIDs)...)
+		for _, err := range orderInstrumentErrors(in.State, in.ScopeOrderIDs, in.ScopeOrderInstruments, in.OrdersUnknown) {
+			errs = append(errs, fmt.Errorf("incident in force: %w", err))
+		}
 		switch {
 		case in.SaleAttempted == nil:
 			errs = append(errs, errors.New("incident in force: sale attempted is required (ADR 0019, amended 2026-10-15: one attempt per incident)"))
@@ -410,17 +429,18 @@ func (p OperatorRunApprovedPayload) firstRunErrors() []error {
 // DecodeRecordedOperatorRunApproved); version 3 adds a starting book (ADR
 // 0027, amended 2026-10-18), version 4 an incident's retired sale attempts,
 // version 5 its settlements of never-sent sales, and version 6 an IRA's
-// momentum state (ADR 0027, note of 2026-10-28), and version 7 an
-// incident's order scope (ADR 0019, amended 2026-09-24), each refused under an
-// earlier version; any other version is refused.
+// momentum state (ADR 0027, note of 2026-10-28), version 7 an incident's
+// order scope and version 8 the orders' instruments and whether the orders
+// are unknown (ADR 0019, amended 2026-09-24), each refused under an earlier
+// version; any other version is refused.
 func (p OperatorRunApprovedPayload) ValidateSchema(version uint32) error {
-	if version < 1 || version > OperatorRunApprovedSchemaVersion {
-		return fmt.Errorf("the approval's schema version %d is not one this build reads (1 to %d; ADR 0015)", version, OperatorRunApprovedSchemaVersion)
+	if version < OperatorRunApprovedNoCashScopeVersion || version > OperatorRunApprovedSchemaVersion {
+		return fmt.Errorf("the approval's schema version %d is not one this build reads (%d to %d; ADR 0015)", version, OperatorRunApprovedNoCashScopeVersion, OperatorRunApprovedSchemaVersion)
 	}
 	in := p.IncidentInForce
 	switch {
-	case version == 1 && in != nil && len(in.ScopeCashComponents) > 0:
-		return fmt.Errorf("a schema version 1 approval cannot state incident_in_force.%s", incidentCashKey)
+	case version == OperatorRunApprovedNoCashScopeVersion && in != nil && len(in.ScopeCashComponents) > 0:
+		return fmt.Errorf("a schema version %d approval cannot state incident_in_force.%s", OperatorRunApprovedNoCashScopeVersion, incidentCashKey)
 	case version < startingBookVersion && p.StartingBook != nil:
 		return fmt.Errorf("a schema version %d approval cannot state a starting book; version %d states it", version, startingBookVersion)
 	case version < retiredAttemptsVersion && in != nil && in.SaleRetiredAttempts != 0:
@@ -431,21 +451,26 @@ func (p OperatorRunApprovedPayload) ValidateSchema(version uint32) error {
 		return fmt.Errorf("a schema version %d approval cannot state a %s state; version %d states it", version, momentumKey, momentumVersion)
 	case version < orderScopeVersion && in != nil && len(in.ScopeOrderIDs) > 0:
 		return fmt.Errorf("a schema version %d approval cannot state incident_in_force.scope_order_ids; version %d states them", version, orderScopeVersion)
+	case version < orderInstrumentsVersion && in != nil && len(in.ScopeOrderInstruments) > 0:
+		return fmt.Errorf("a schema version %d approval cannot state incident_in_force.scope_order_instruments; version %d states them", version, orderInstrumentsVersion)
+	case version < orderInstrumentsVersion && in != nil && in.OrdersUnknown:
+		return fmt.Errorf("a schema version %d approval cannot state incident_in_force.orders_unknown; version %d states it", version, orderInstrumentsVersion)
 	}
 	return p.Validate()
 }
 
 // startingBookVersion, retiredAttemptsVersion, settlementsVersion,
-// momentumVersion and orderScopeVersion are the approval schema versions
-// that add the starting book, an incident's retired sale attempts, its
-// settlements of never-sent sales, an IRA's momentum state and an incident's
-// order scope.
+// momentumVersion, orderScopeVersion and orderInstrumentsVersion are the
+// approval schema versions that add the starting book, an incident's retired
+// sale attempts, its settlements of never-sent sales, an IRA's momentum
+// state, an incident's order scope, and its orders' instruments.
 const (
-	startingBookVersion    uint32 = 3
-	retiredAttemptsVersion uint32 = 4
-	settlementsVersion     uint32 = 5
-	momentumVersion        uint32 = 6
-	orderScopeVersion             = OperatorRunApprovedOrderScopeVersion
+	startingBookVersion     uint32 = 3
+	retiredAttemptsVersion  uint32 = 4
+	settlementsVersion      uint32 = 5
+	momentumVersion         uint32 = 6
+	orderScopeVersion              = OperatorRunApprovedOrderScopeVersion
+	orderInstrumentsVersion uint32 = 8
 )
 
 // OperatorRunApprovedOrderScopeVersion is the first approval schema version
@@ -453,6 +478,31 @@ const (
 // (IncidentInForce.ScopeOrderIDs); an approval recorded earlier could not,
 // so its orders are unknown (ADR 0015; ADR 0019, amended 2026-09-24).
 const OperatorRunApprovedOrderScopeVersion uint32 = 7
+
+// OperatorRunApprovedNoCashScopeVersion is approval version 1, which could
+// not state an incident in force's cash scope; OperatorRunApprovedCashScopeVersion
+// is version 2, the first that could (ADR 0015; ADR 0019, amended 2026-09-24).
+const (
+	OperatorRunApprovedNoCashScopeVersion uint32 = 1
+	OperatorRunApprovedCashScopeVersion   uint32 = 2
+)
+
+// OperatorRunApprovedVersions returns the approval versions a fresh run
+// starts from: version 2 to the newest. A run never starts from version 1,
+// since it cannot state the cash scope of the incident it carries in force,
+// and scope is never inferred from absence (ADR 0019, amended 2026-09-24).
+// Each call returns a new slice.
+func OperatorRunApprovedVersions() []uint32 {
+	return []uint32{OperatorRunApprovedCashScopeVersion, startingBookVersion, retiredAttemptsVersion, settlementsVersion, momentumVersion, orderScopeVersion, orderInstrumentsVersion}
+}
+
+// OperatorRunApprovedRecordedVersions returns every approval version a
+// reader of a recorded journal reads: version 1, which older journals hold
+// and which is read as it was written, and each version a run starts from
+// (ADR 0015). Each call returns a new slice.
+func OperatorRunApprovedRecordedVersions() []uint32 {
+	return append([]uint32{OperatorRunApprovedNoCashScopeVersion}, OperatorRunApprovedVersions()...)
+}
 
 // momentumKey is an IRA approval's momentum state, a key from schema
 // version 6, left out of a Boost approval; rebalanceKey is the key it must
@@ -532,20 +582,21 @@ func DecodeOperatorRunApproved(raw []byte) (OperatorRunApprovedPayload, error) {
 // DecodeRecordedOperatorRunApproved decodes and validates an approval
 // recorded at schemaVersion, as DecodeOperatorRunApproved does: version 1
 // could not state an incident's cash scope, so it is read with none and may
-// not name one; versions 2 to 7 must state it; versions 3 to 7 must also
+// not name one; versions 2 to 8 must state it; versions 3 to 8 must also
 // state the starting_book key, null when the approval states no book, and a
 // book it states must state its positions, total_cash and currency, none
-// null, while versions 1 and 2 may not state the key; versions 4 to 7 may
-// state an incident's sale_retired_attempts, versions 5 to 7 its
-// sale_settlements and version 7 its scope_order_ids, each of which may be
-// left out as none; only versions 6 and 7
-// may state the momentum key, an IRA approval's, which must state its
+// null, while versions 1 and 2 may not state the key; versions 4 to 8 may
+// state an incident's sale_retired_attempts, versions 5 to 8 its
+// sale_settlements, versions 7 and 8 its scope_order_ids and version 8 its
+// scope_order_instruments and orders_unknown, each of which may be left out
+// as none (an order with no instrument stated freezes every instrument); only
+// versions 6 to 8 may state the momentum key, an IRA approval's, which must state its
 // rebalance_in_progress, null when none, and every key of a rebalance it
 // states (checkMomentumKeys; ValidateSchema); any other version is refused
 // (ADR 0015).
 func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (OperatorRunApprovedPayload, error) {
-	if schemaVersion < 1 || schemaVersion > OperatorRunApprovedSchemaVersion {
-		return OperatorRunApprovedPayload{}, fmt.Errorf("the approval's schema version %d is not one this build reads (1 to %d; ADR 0015)", schemaVersion, OperatorRunApprovedSchemaVersion)
+	if schemaVersion < OperatorRunApprovedNoCashScopeVersion || schemaVersion > OperatorRunApprovedSchemaVersion {
+		return OperatorRunApprovedPayload{}, fmt.Errorf("the approval's schema version %d is not one this build reads (%d to %d; ADR 0015)", schemaVersion, OperatorRunApprovedNoCashScopeVersion, OperatorRunApprovedSchemaVersion)
 	}
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &keys); err != nil {
@@ -596,9 +647,9 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 		required := incidentKeys
 		_, statesCash := incident[incidentCashKey]
 		switch {
-		case schemaVersion == 1 && statesCash:
-			return OperatorRunApprovedPayload{}, fmt.Errorf("a schema version 1 approval cannot state incident_in_force.%s", incidentCashKey)
-		case schemaVersion != 1:
+		case schemaVersion == OperatorRunApprovedNoCashScopeVersion && statesCash:
+			return OperatorRunApprovedPayload{}, fmt.Errorf("a schema version %d approval cannot state incident_in_force.%s", OperatorRunApprovedNoCashScopeVersion, incidentCashKey)
+		case schemaVersion != OperatorRunApprovedNoCashScopeVersion:
 			required = append(slices.Clone(incidentKeys), incidentCashKey)
 		}
 		for _, key := range required {
@@ -611,9 +662,7 @@ func DecodeRecordedOperatorRunApproved(raw []byte, schemaVersion uint32) (Operat
 		}
 	}
 	var p OperatorRunApprovedPayload
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&p); err != nil {
+	if err := DecodeStrict(raw, &p); err != nil {
 		return OperatorRunApprovedPayload{}, fmt.Errorf("decode the approval: %w", err)
 	}
 	if err := p.ValidateSchema(schemaVersion); err != nil {

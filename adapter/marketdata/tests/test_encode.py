@@ -542,6 +542,124 @@ class BoostStreamTest(unittest.TestCase):
             self.assertEqual(got, run(d, required=["SPY"], optional=[], engine="boost"))
 
 
+class BoostRetractionTest(unittest.TestCase):
+    """A session the exchange cancelled is no session to a Boost stream: with the retraction recorded the day is
+    skipped and nothing is written for it, since Boost reads no calendar and no retraction (ADR 0026 point 5). A
+    missing day with no retraction is still a gap."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        build(self.dir)
+        self.whole = self.boost()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def boost(self, **kw):
+        return run(self.dir, required=["SPY"], optional=[], engine="boost", **kw)
+
+    def remove_bars(self, day):
+        for kind in ("grouped", "universe"):
+            path = os.path.join(self.dir, "{}_{}.json".format(kind, day))
+            if os.path.exists(path):
+                os.remove(path)
+
+    def retract(self, day):
+        encode.record_retraction(self.dir, D.fromisoformat(day), "NYSE closed (synthetic)",
+                                 recorded_at="2026-11-24T23:00:00Z")
+
+    def without(self, *days):
+        """The whole stream with the days' envelopes taken out and the rest numbered again."""
+        kept = [e for e in self.whole if e["id"].rsplit(":", 1)[1] not in days]
+        return [dict(e, sequence=n) for n, e in enumerate(kept, 2)]
+
+    def test_a_retraction_records_its_time_in_utc_whatever_the_clocks_zone(self):
+        new_york = dt.timezone(dt.timedelta(hours=-5))
+        with tempfile.TemporaryDirectory() as d:
+            path = encode.record_retraction(d, D(2026, 11, 25), "NYSE closed (synthetic)",
+                                            now=lambda: dt.datetime(2026, 11, 24, 18, 0, 0, tzinfo=new_york))
+            self.assertEqual(record.read(path)["fetched_at"], "2026-11-24T23:00:00Z")
+
+    def test_a_retracted_day_is_skipped_with_nothing_written_for_it(self):
+        # 11-24 lies between two sessions; 11-25 is before Thanksgiving, 11-27 the half-day after it, 11-30 the
+        # Monday after the weekend and the stream's last day.
+        for day in ("2026-11-24", "2026-11-25", "2026-11-27", "2026-11-30"):
+            with self.subTest(day), tempfile.TemporaryDirectory() as self.dir:
+                build(self.dir)
+                self.remove_bars(day)
+                self.retract(day)
+                got = self.boost()
+                self.assertEqual(got, self.without(day))
+                self.assertEqual({e["type"] for e in got}, {"market.bar.completed", "market.session.closed"})
+                self.assertEqual(got, self.boost(), "the same recordings give the same stream")
+
+    def test_two_retracted_days_in_a_row_around_the_holiday_are_skipped(self):
+        for day in ("2026-11-25", "2026-11-27"):
+            self.remove_bars(day)
+            self.retract(day)
+        self.assertEqual(self.boost(), self.without("2026-11-25", "2026-11-27"))
+
+    def test_a_retracted_first_day_after_the_base_is_skipped(self):
+        self.remove_bars("2026-11-24")
+        self.retract("2026-11-24")
+        got = self.boost(first=D(2026, 11, 24), base=FIRST)
+        self.assertEqual(got, self.without("2026-11-23", "2026-11-24"))
+
+    def test_a_retracted_base_or_a_span_of_only_retracted_days_is_refused(self):
+        self.remove_bars("2026-11-23")
+        self.retract("2026-11-23")
+        with self.assertRaisesRegex(encode.Malformed, "base 2026-11-23 is not a loaded session"):
+            self.boost()
+        self.remove_bars("2026-11-30")
+        self.retract("2026-11-30")
+        with self.assertRaisesRegex(encode.MissingData, "no session in"):
+            self.boost(first=LAST, base=D(2026, 11, 24))
+
+    def test_a_retracted_day_with_bars_recorded_is_refused_as_momentums_is(self):
+        for day, kind in (("2026-11-27", "grouped"), ("2026-11-30", "universe")):
+            with self.subTest(day), tempfile.TemporaryDirectory() as self.dir:
+                build(self.dir)
+                self.retract(day)
+                for stream in (self.boost, lambda: run(self.dir)):
+                    with self.assertRaisesRegex(encode.Conflict, "{} is retracted, but its {} bars".format(day, kind)):
+                        stream()
+
+    def test_a_missing_day_without_its_own_retraction_is_still_a_gap(self):
+        self.remove_bars("2026-11-25")
+        with self.assertRaisesRegex(encode.Gap, "2026-11-25"):
+            self.boost()
+        # Another day's retraction excuses that day alone.
+        self.remove_bars("2026-11-27")
+        self.retract("2026-11-27")
+        with self.assertRaisesRegex(encode.Gap, "2026-11-25"):
+            self.boost()
+
+    def test_a_retraction_outside_the_span_changes_no_byte(self):
+        self.retract("2026-12-01")
+        self.retract("2026-11-20")
+        self.assertEqual(self.boost(), self.whole)
+
+    def test_a_retraction_recording_that_cannot_be_read_as_one_is_refused(self):
+        record.write(self.dir, {"kind": "retraction", "source": encode.RETRACTION_SOURCE, "session": "2026-11-28",
+                                "fetched_at": "2026-11-24T23:00:00Z", "reason": "a Saturday"})
+        with self.assertRaises(encode.Malformed):
+            self.boost()
+
+    def test_a_dividend_dated_on_the_retracted_day_is_applied_at_the_next_session(self):
+        self.remove_bars("2026-11-25")
+        self.retract("2026-11-25")
+        record.write(self.dir, {"kind": "dividends", "source": "massive", "session": "2026-11-30", "from": "2026-11-24",
+                                "fetched_at": stamp(LAST),
+                                "rows": [{"id": "V2", "ticker": "SPY", "ex_dividend_date": "2026-11-25",
+                                          "currency": "USD", "cash_amount": 6.0}]})
+        closes = [e["payload"]["adjusted"]["close"] for e in of(self.boost(), "market.bar.completed")]
+        # P / (P - cash) with P the 600.00 close of 11-24, the last session before the cancelled day.
+        after = 600.0 * (600.0 / 594.0)
+        for got, want in zip(closes, (600.0, 600.0, after, after), strict=True):
+            self.assertAlmostEqual(got, want, places=9)
+
+
 class FailClosedTest(unittest.TestCase):
     def assertRefused(self, error, **build_kw):
         with tempfile.TemporaryDirectory() as d:
@@ -689,6 +807,16 @@ class GoContractTest(unittest.TestCase):
     def test_a_boost_stream_satisfies_the_go_validators(self):
         with tempfile.TemporaryDirectory() as d:
             build(d)
+            path = os.path.join(d, "boost.jsonl")
+            encode.write_stream(path, run(d, required=["SPY"], optional=[], engine="boost"))
+            result = self.check(path)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_boost_stream_that_skips_a_retracted_day_satisfies_the_go_validators(self):
+        with tempfile.TemporaryDirectory() as d:
+            build(d)
+            os.remove(os.path.join(d, "grouped_2026-11-25.json"))
+            encode.record_retraction(d, D(2026, 11, 25), "NYSE closed (synthetic)", recorded_at="2026-11-24T23:00:00Z")
             path = os.path.join(d, "boost.jsonl")
             encode.write_stream(path, run(d, required=["SPY"], optional=[], engine="boost"))
             result = self.check(path)

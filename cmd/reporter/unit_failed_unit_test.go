@@ -32,7 +32,7 @@ func directive(t *testing.T, path, section, key string) []string {
 // the reporter are never restarted by systemd (the reporter is fired by its
 // timer), so a failed one is paged by the hook with its own name.
 func TestEveryTradingUnitHandsItsFailureToTheHook(t *testing.T) {
-	for _, path := range []string{engineUnitPath, reporterUnitPath, "../../deploy/systemd/ti-data.service", "../../deploy/systemd/ti-data@.service", "../../deploy/systemd/ti-flex@.service", "../../deploy/systemd/ti-gateway-guard.service"} {
+	for _, path := range []string{engineUnitPath, reporterUnitPath, "../../deploy/systemd/ti-data.service", "../../deploy/systemd/ti-data@.service", "../../deploy/systemd/ti-flex@.service", "../../deploy/systemd/ti-gateway-guard.service", "../../deploy/systemd/ti-network-watchdog.service"} {
 		if got := directive(t, path, "[Unit]", "OnFailure"); len(got) != 1 || got[0] != "ti-unit-failed@%n.service" {
 			t.Errorf("%s: OnFailure = %v, want ti-unit-failed@%%n.service", path, got)
 		}
@@ -71,7 +71,7 @@ func TestTheHookUnitRunsTheReportersPageAsTheReporterUser(t *testing.T) {
 	if one("[Service]", "SupplementaryGroups") != "systemd-journal" {
 		t.Error("the hook cannot read the failed unit's last line without the journal group")
 	}
-	if one("[Service]", "LoadCredential") != "secrets:"+unlockedSecrets {
+	if one("[Service]", "LoadCredential") != "secrets:"+reporterView {
 		t.Error("the hook reads the same credential file as the reporter")
 	}
 	if one("[Service]", "ReadWritePaths") != "/var/lib/trend-investing/reports" {
@@ -188,11 +188,11 @@ func TestEveryUnitThatLoadsASecretRefusesToStartWhileTheSecretsAreLocked(t *test
 			}
 		}
 	}
-	// The engines, the Boost adapter, the IRAs' adapter
-	// template, the data job and its IRA instances, the reporter, the
-	// failed-unit page and the Flex reader (secrets and account).
-	if loaders != 9 {
-		t.Errorf("%d LoadCredential= lines across the units, want 9", loaders)
+	// The Boost adapter, the IRAs' adapter template, the data job and its
+	// IRA instances, the reporter, the failed-unit page and the Flex reader
+	// (secrets and account). The engines read no secret and load none.
+	if loaders != 8 {
+		t.Errorf("%d LoadCredential= lines across the units, want 8", loaders)
 	}
 }
 
@@ -204,7 +204,7 @@ func TestTheGatewayGuardHookAsItsUnitRunsItPagesOnceThroughTheChannels(t *testin
 		t.Fatalf("ExecStart = %v", execStart)
 	}
 	reports, credentials := t.TempDir(), t.TempDir()
-	line := strings.ReplaceAll(strings.ReplaceAll(execStart[0], "-channel ntfy,pushover,github-issues", "-channel ntfy,pagerduty"), "/var/lib/trend-investing/reports", reports)
+	line := strings.ReplaceAll(strings.ReplaceAll(execStart[0], "-channel ntfy,pushover,github-issues", "-channel ntfy,incidents"), "/var/lib/trend-investing/reports", reports)
 	args := expandExecStart(line, map[string]string{"%i": "ti-gateway-guard.service", "%d": credentials}, nil)
 	if len(args) == 0 || args[0] != "/opt/trend-investing/bin/ti-reporter" || args[1] != "notify-unit-failed" {
 		t.Fatalf("ExecStart runs %v", args)
@@ -213,7 +213,7 @@ func TestTheGatewayGuardHookAsItsUnitRunsItPagesOnceThroughTheChannels(t *testin
 		t.Errorf("the failed unit must be the last argument: %v", args)
 	}
 	r := &relay{sent: map[string][]string{}}
-	secrets := "TI_NTFY_TOPIC=t\nTI_NTFY_SERVER=https://ntfy.private.test\nTI_PAGERDUTY_ROUTING_KEY=k\nTI_PAGERDUTY_URL=https://events.pagerduty.test/v2/enqueue\n"
+	secrets := "TI_NTFY_TOPIC=t\nTI_NTFY_SERVER=https://ntfy.private.test\nTEST_INCIDENTS_KEY=k\nTEST_INCIDENTS_URL=https://incidents.test\n"
 	if err := os.WriteFile(filepath.Join(credentials, "secrets"), []byte(secrets), 0o600); err != nil {
 		t.Fatal(err)
 	}

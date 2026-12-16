@@ -13,15 +13,14 @@ import lzma
 import math
 import re
 import os
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 import zlib
 
-from . import kinds, record
-from .massive import MarketDataError
+from . import kinds, nyse_calendar, record
+from .massive import HostOnlyRedirect, MarketDataError, https_on, read_bounded
 from .steps import MissingData
 
 KIND = kinds.FX
@@ -90,24 +89,9 @@ def parse(text, allow_empty=False):
         raise MissingData('malformed ECB history: {}'.format(e)) from None
 
 
-def easter(year):
-    """Western Easter by Gregorian computus (manual, Dividend currencies)."""
-    a = year % 19
-    b, c = divmod(year, 100)
-    d, e = divmod(b, 4)
-    f = (b + 8) // 25
-    g = (b - f + 1) // 3
-    h = (19 * a + b - d - g + 15) % 30
-    i, k = divmod(c, 4)
-    l = (32 + 2 * e + 2 * i - h - k) % 7
-    m = (a + 11 * h + 22 * l) // 451
-    month, day = divmod(h + l - 7 * m + 114, 31)
-    return dt.date(year, month, day + 1)
-
-
 def target_closed(day):
     """TARGET closing days used for freshness (manual, Dividend currencies)."""
-    sunday = easter(day.year)
+    sunday = nyse_calendar.easter(day.year)
     return (day.weekday() >= 5 or (day.month, day.day) in
             {(1, 1), (5, 1), (12, 25), (12, 26)} or
             day in {sunday - dt.timedelta(days=2), sunday + dt.timedelta(days=1)})
@@ -171,44 +155,21 @@ def usd(cash, currency, day, rates):
     return cash * fixing['USD'] / (1.0 if currency == 'EUR' else fixing[currency])
 
 
-def _source(url):
-    parts = urllib.parse.urlsplit(url)
-    return parts.scheme == 'https' and parts.netloc == 'www.ecb.europa.eu'
+_source = https_on('www.ecb.europa.eu')
 
 
-class ECBOnlyRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _source(urllib.parse.urljoin(req.full_url, newurl)):
-            raise urllib.error.HTTPError(req.full_url, code, 'redirect off ECB refused', headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
-
-
-OPENER = urllib.request.build_opener(ECBOnlyRedirect())
+OPENER = urllib.request.build_opener(HostOnlyRedirect(_source, 'redirect off ECB refused'))
 
 
 def http_get(url, opener=OPENER.open):
     if not _source(url):
         raise MarketDataError('refusing a URL outside HTTPS on ECB')
-    deadline = time.monotonic() + DOWNLOAD_SECONDS
     try:
         with opener(urllib.request.Request(url, headers={'User-Agent': 'TrendInvesting market-data'}), timeout=60) as resp:
             actual = resp.geturl()
             if not _source(actual):
                 raise MarketDataError('refusing a response outside HTTPS on ECB')
-            chunks, size = [], 0
-            while True:
-                if time.monotonic() >= deadline:
-                    raise MarketDataError('ECB download exceeded overall deadline')
-                chunk = resp.read1(65536)
-                if time.monotonic() >= deadline:
-                    raise MarketDataError('ECB download exceeded overall deadline')
-                size += len(chunk)
-                if size > MAX_DOWNLOAD_BYTES:
-                    raise MarketDataError('ECB download exceeded byte limit')
-                if not chunk:
-                    break
-                chunks.append(chunk)
-            return b''.join(chunks), actual
+            return read_bounded(resp, 'ECB', MAX_DOWNLOAD_BYTES, DOWNLOAD_SECONDS), actual
     except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
         raise MarketDataError('ECB request failed: {}'.format(type(e).__name__)) from None
 

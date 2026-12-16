@@ -18,7 +18,8 @@ A journal is the engine's logbook for one run: one line per event, in order,
 under a header naming the configuration the run used. Each line carries a
 fingerprint (a hash) built from the line before it, so changing or removing
 any line in the middle breaks every fingerprint after it. That makes an edited
-journal detectable (ADR 0017). The tool checks the fingerprints before it
+journal detectable (ADR 0017). A fingerprint must match exactly, capital
+and small letters included. The tool checks the fingerprints before it
 reports anything.
 
 ## Running it
@@ -57,7 +58,7 @@ Reports:
 
 Flags, all optional: `-account A1`, `-instrument AAA`, `-from 2026-01-01`,
 `-to 2026-12-31` (UTC dates, both ends inclusive of the whole day) and
-`-format text|csv|json` (default `text`); `reconcile` also takes `-allow-trailing-fills` and `-final-hash <hex>` (the `artefacts.final_record_hash` of a backtest's run registry entry, checked against that run's end-of-run journal, for exactly one journal; a durable log, a mismatch or an empty value exits 1 and nothing is printed). You can name several journals. The
+`-format text|csv|json` (default `text`); `reconcile` also takes `-allow-trailing-fills` and `-final-hash <hex>` (the `artefacts.final_record_hash` of a retired backtest's run registry entry, kept at the `turtle-final` tag; checked against that run's end-of-run journal, for exactly one journal; a durable log, a mismatch or an empty value exits 1 and nothing is printed). You can name several journals. The
 `orders`, `fills`, `refusals`, `positions`, `reconcile` and `operator`
 reports show the source journal in the first column; `totals` combines all selected journals.
 
@@ -266,7 +267,7 @@ The tool prints its error on one line and exits with status 1. Apart from
 | `format "..." is not text, csv or json` | Refuses before reading any file. | Use one of those. |
 | `from "..." is not a YYYY-MM-DD date` (or `to`), or `the range runs backwards: from ... is after to ...` | Refuses before reading any file. | Write dates as `2026-01-31`, the earlier one first. |
 | `open ...: no such file or directory` or `permission denied` | Stops with the operating system's error; prints nothing. | Check the path. On the server, run it as `sudo -u ti-trader`. |
-| `...: refused, the hash chain does not verify: ... broken at record N` | The journal was edited, damaged or had a line removed in the middle. The file is refused whole, and with several files the whole query is refused, so you never read a partial answer. Dropping lines from the very end is not detectable by the chain alone (ADR 0017). For an end-of-run journal, giving the anchor from the run registry with `-final-hash` covers end truncation; without it, only the record chain is verified. For a durable log, `-final-hash` is refused, and journal-query does not detect a durable log that lost whole committed groups from its end: the engine's own chain of runs and the registry anchor on end-of-run journals are the protections against that. | Keep the file as evidence; never edit it. Use the run's other file (log or journal) and compare. |
+| `...: refused, the hash chain does not verify: ... broken at record N` | The journal was edited, damaged or had a line removed in the middle. The file is refused whole, and with several files the whole query is refused, so you never read a partial answer. Dropping lines from the very end is not detectable by the chain alone (ADR 0017). For an end-of-run journal, giving the run's final record hash, if you have it recorded outside the journal, with `-final-hash` covers end truncation; without it, only the record chain is verified. For a durable log, `-final-hash` is refused, and journal-query does not detect a durable log that lost whole committed groups from its end: the engine's own chain of runs is the protection against that. | Keep the file as evidence; never edit it. Use the run's other file (log or journal) and compare. |
 | `...: refused, the journal does not verify: ...` | The journal's header or a line cannot be read (not a chain break). | As above. |
 | `...: refused, the durable log does not verify: ...` | A durable log (the engine's crash-safe log, ADR 0027) is damaged, not merely torn, and is refused whole. Only committed groups are ever reported: the uncommitted tail a crash can leave is left out silently. | Keep it as evidence; see `docs/runbooks/durable-log.md`, "An unrecoverable log". |
 | `... and ... overlap: over the sequences both hold they record the same history ...` | Refuses: a resumed run's log begins with every record of the log it resumed, and a second copy of a journal holds all its records again, so naming both would count that history twice. | Name one file per run ("Running it"). |
@@ -303,7 +304,13 @@ refusals of versions 1 through 5 (version 3 adds the broker figures, refusal 4
 adds the pending-cash-decrease reason, and release 4 and refusal 5 use fractional units),
 withheld sales back to 98% (`risk.sale.withheld`, listed by `refusals` with
 their reason, `lapsed` included), skipped trades of versions 1 and 2
-(`strategy.order.skipped`, whole-share and fractional, listed by `orders`), engine-state changes,
+(`strategy.order.skipped`, whole-share and fractional, listed by `orders`),
+engine-state changes of versions 1 to 3 (version 1, which the retired Turtle
+engine wrote, knows only a halt of the whole engine for a missing protective
+stop; a version-1 record that says degraded, names a scope or gives any other
+reason is refused, as the engine refuses it; only version 3 states the
+instrument of each order a degraded scope names, or that the incident's orders
+are unknown, and an earlier version stating either is refused),
 kill switches, rebalance clearances, approvals, symbol changes, split
 corporate actions (`market.corporate-action` versions 1 to 3, read through the
 engine's own upcaster; delistings, dividends and symbol-change actions are

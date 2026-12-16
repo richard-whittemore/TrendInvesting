@@ -63,9 +63,14 @@ name the account's cash (`total-cash`) when only the cash differs: then no
 instrument is frozen, every buy is refused and sells carry on. A second breach
 on another instrument widens the scope; it never narrows. A scope can also
 name an order (an unknown order, or a cancelled stop): an order freezes its
-instrument, and since the record does not say which instrument that is, a
-scope naming any order freezes every instrument until the incident is
-cleared. Degraded can become Halted.
+instrument, and sells of the others go on. The record says which instrument
+each order is on (`scope_order_instruments`, `strategy.engine.state` schema
+version 3, written when the scope names an order; a record naming none is
+still version 2). When it cannot say, for an order this program has no
+record of, or when it says `orders_unknown` (an incident carried from an
+approval too old to name its orders, [restart](restart.md)), every
+instrument is frozen until the incident is cleared. Nothing in the program
+puts an order in a scope today. Degraded can become Halted.
 Halted never becomes Degraded again.
 
 **A pending cash read is not a state.** When an IRA's reconciliation finds
@@ -477,14 +482,58 @@ sale.
 
 ## The margin-cushion alarm
 
-Each broker snapshot (`account.broker.snapshot`) is checked for the margin
-account's Excess Liquidity as a share of net liquidation:
+Each full broker snapshot (`account.broker.snapshot`) is checked for the margin
+account's Excess Liquidity as a share of net liquidation, and so is each
+**margin reading** (`account.margin.reading`), a small record of those two
+figures alone, sent every 5 minutes while the market is open:
 
 | Level | When |
 | --- | --- |
 | clear | 40% or more |
 | warning | below 40% |
-| urgent | below 20%, or no reading for 30 minutes while the market is open |
+| urgent | below 20%, or no reading for 30 minutes while the market is open (judged when a full snapshot arrives, so a total silence is not seen here; the reporter pages for it, below) |
+
+**The adapter sends the margin readings** to a Boost engine on rules version
+1.36.0 or later ([when, and when not](ibkr-adapter.md#the-margin-reading-during-the-day)).
+With an older engine or an older adapter there are none: the only Excess
+Liquidity figures are then the full snapshots', normally one after each
+close, so a cushion that falls during the day is first seen after the close.
+
+What a margin reading does (ADR 0026, note of 2026-12-15):
+
+- **It moves this alarm and nothing else.** It carries no holdings, orders or
+  prices, so no sale is sized from it, and it never replaces the latest full
+  snapshot, ends a stale episode or makes a withheld sale go.
+- **An urgent reading pages you at once, but the automatic sale usually
+  waits.** The sale is sized only from the latest full snapshot, which during
+  the day is normally the last close's and too old. It is withheld as
+  `stale-broker-snapshot`, its attempt unspent, and decided again at the next
+  full snapshot, normally after the close, if the alarm is still urgent. The
+  page says so: *the automatic sale waits for a fresh account reading; sell
+  by hand if it matters now*. If you do, stop the adapter, then the engine,
+  first ("Selling by hand safely").
+- **If the latest full snapshot could not be read**, or the run has none yet,
+  the sale is withheld as `broker-values-unreadable` and counts as attempted,
+  as it always has: you sell by hand. So that a reading during the day never
+  spends the one attempt this way, the adapter sends none in those cases, nor
+  while that snapshot is still fresh but has a holding with no price. The
+  price is that the alarm then sees nothing new until the next full snapshot
+  that can be used: watch Excess Liquidity in IBKR's own app meanwhile.
+  The reporter pages you once the readings have been missing for 30 minutes
+  while the market is open (below). The adapter
+  never delivers a full snapshot it could not read whole; what it does
+  instead is in [IBKR adapter](ibkr-adapter.md), "What can go wrong". If one
+  ever did reach the engine, only unreadable **positions** are confirmed to
+  page you: the reconciliation that goes with the snapshot then halts the
+  account, with an urgent alert ([reconciliation](reconciliation.md)).
+- **A reading that clears the alarm** lapses the waiting sale.
+- **Later evidence wins, by when it was read.** A reading no later than the
+  last one is refused. A full snapshot read before the latest margin reading
+  becomes the latest snapshot but does not move the alarm back. As the
+  latest snapshot it still decides a waiting sale again, so that sale can go
+  from a snapshot read before the reading that raised the alarm.
+- **A reading that could not be taken leaves no record.** Silence never sells.
+- An IRA's engine refuses the record: it has no margin alarm.
 
 With no reading yet in a run, the 30 minutes run from the run's first IBKR
 snapshot, so a run started mid-session is not urgent at once. A net
@@ -493,15 +542,16 @@ and the worst one: there is no ratio, but it is below every threshold, so
 the alarm is urgent at once, market open or not (cause
 `non-positive-net-liquidation`).
 
-The engine decides the alarm only when a broker snapshot arrives, so if
-snapshots stop altogether it raises no alarm and fires no sale. The reporter
+The engine decides the alarm only when a margin reading or a full snapshot
+arrives, so if both stop it raises no alarm and fires no sale. The reporter
 covers that gap with a page of its own: at each firing, while the NYSE market
-is open, it pages urgently once the journal holds no Excess Liquidity reading
-for the same 30 minutes ("no Excess Liquidity reading for 30 minutes while the
+is open, it pages urgently once the journal has held no Excess Liquidity
+reading of either kind for the same 30 minutes, counted from the session's
+open at the earliest, whenever the run started ("no Excess Liquidity reading for 30 minutes while the
 market is open", [alerts](alerts-and-dashboard.md#alerts-this-chapter-explains)).
 That page is not a `risk.margin.alarm` and sells nothing; check the cushion
 in IBKR's app and sell by hand if it is below 20%. A recorded clock that
-would let the engine itself turn the alarm urgent without a snapshot is not
+would let the engine itself turn the alarm urgent without a reading is not
 built; it would need an ADR first.
 
 Every IBKR snapshot must say whether the market was open and list its open
@@ -706,4 +756,4 @@ account's name; an IRA's alerts carry its own.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
-| `<account>: margin cushion <level>`: `warning` and `clear` routine, `urgent` urgent; one alert per change of level (a run starts at clear, so a healthy cushion sends nothing) | Records the level (`risk.margin.alarm`). Turning urgent fires the one sale back to 98% for that alarm; the body says the reading or that there was none | Warning: check the account at IBKR the same day. Urgent: watch for the alerts of the sale back to 98%, and act by hand only if it is withheld, following that alert's own steps. Clear: nothing (`docs/runbooks/margin-warning.md`) |
+| `<account>: margin cushion <level>`: `warning` and `clear` routine, `urgent` urgent; one alert per change of level (a run starts at clear, so a healthy cushion sends nothing) | Records the level (`risk.margin.alarm`). Turning urgent fires the one sale back to 98% for that alarm, which is withheld as stale, its attempt unspent, when the latest full IBKR snapshot is too old to size it; the body says the reading or that there was none, and whether the sale waits | Warning: check the account at IBKR the same day. Urgent: the automatic sale may go at once, wait for a fresh account reading, or be left to you, so read this alert's full text and the sale's own alerts; if they say it waits and it matters now, or that you must sell, first stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), and only then sell back to 98% by hand. Clear: nothing (`docs/runbooks/margin-warning.md`) |

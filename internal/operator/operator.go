@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -95,13 +94,10 @@ func (r Record) Encode() []byte {
 // file is never read as another instruction.
 func Decode(raw []byte) (Record, error) {
 	var r Record
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&r); err != nil {
-		return Record{}, fmt.Errorf("operator: decode the operator record: %w", err)
-	}
-	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+	if err := event.DecodeStrict(raw, &r); errors.Is(err, event.ErrTrailingData) {
 		return Record{}, fmt.Errorf("operator: record %s has more after the record: a record file holds exactly one record", r.ID)
+	} else if err != nil {
+		return Record{}, fmt.Errorf("operator: decode the operator record: %w", err)
 	}
 	var rebuilt Record
 	var err error

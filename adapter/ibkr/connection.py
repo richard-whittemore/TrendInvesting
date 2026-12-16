@@ -208,6 +208,14 @@ class Connection:
         # from fresh reads.
         self.link_changes = 0
         self.next_order_id = None
+        # The lowest order ID the sender may place under, whatever IBKR's
+        # nextValidId says: above every order ID of this client journalled
+        # in a lifecycle report in the runs read at start, held, reported by
+        # IBKR since, or sent.
+        # IBKR's API order IDs restart low and have come back on later days,
+        # so a connect never lowers it (docs/manual/paper-trading.md, "What
+        # can go wrong").
+        self.order_id_floor = 0
         self.managed_accounts = frozenset()
         self.last_server_time = None
         # The latest IBKR server time answered on this link, as (IBKR's
@@ -475,6 +483,34 @@ class Connection:
                     break
                 continue
             self._settle_step(min(self._values_quiet_until, hard), "account-values-unquiet", hard)
+
+    def account_values_unended(self):
+        """Whether a given-up account-values download's end is still to come (settle_account_values)."""
+        return self._values_unended is not None
+
+    def account_values_level(self):
+        """Whether the link is level with IBKR's account values now, so a read may subscribe without settling it first.
+
+        For a read that may be given up (margin_reading): settle_account_values
+        waits, and drops a link it cannot bring level, which makes the adapter
+        reconcile again; this does neither. It takes the callbacks already
+        here, at most PAUSE_SLICE seconds of them, and judges as that does: no
+        download unended, and no account-values callback for
+        ACCOUNT_VALUES_QUIET seconds since the last unsubscription (ADR 0019:
+        one coherent cutoff; ADR 0025 point 5: a late answer must not complete
+        a later read). A caller told False must not subscribe.
+        """
+        deadline = self._monotonic() + PAUSE_SLICE
+        while self.connected and self.pump(0) is not None:
+            if self._monotonic() >= deadline:
+                return False
+        if not self.connected or self._values_unended:
+            return False
+        if self._values_quiet_until is not None:
+            if self._monotonic() < self._values_quiet_until:
+                return False
+            self._values_quiet_until = None
+        return True
 
     def _settle_step(self, until, reason, hard=None):
         """One step of settle_account_values: take a callback or wait; drop the link and raise once past the bound."""

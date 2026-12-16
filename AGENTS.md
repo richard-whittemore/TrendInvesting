@@ -7,7 +7,7 @@ A trading platform that runs declared strategies on US equities through IBKR. Tw
 ## Non-negotiables
 
 1. **TDD.** Write the failing test first, then the code (red–green–refactor). Golden scenarios come from primary sources — transcribe them, don't invent them.
-2. **`make check` must pass** before any PR: format, vet, staticcheck, race-enabled tests, coverage floor, `govulncheck`, build, and the adapters' Python suites (`make adapter-test`).
+2. **The full suite must pass before any merge.** CI runs on every push to a pull request, and on `main`: the full `make check` on amd64 (format, vet, staticcheck, race-enabled tests, coverage floor, `govulncheck`, build, and the adapters' Python suites via `make adapter-test`), and the Go and adapter suites on arm64. A PR merges only when both are green. Before pushing, run the tests for what you changed and `make lint`. A full local `make check` is optional; use it for a change you can't otherwise verify. CI does not run the deploy rehearsal, and neither does `make check`: for a change to provisioning or the rehearsal, run `deploy/rehearse.sh` (it needs Docker) before the merge (owner decision 2026-12-15).
 3. **Cite the source of every strategy rule.** A live strategy's rules are in its ADR and its manual chapters: ADR 0026 for Boost and Momentum, with `docs/manual/boost.md`, `docs/manual/momentum.md`, `docs/manual/momentum-universe.md`, `docs/manual/momentum-minimum-lot.md` and `docs/manual/glide-path.md`. The research they were backtested in is `docs/research/` and `research/edge-search/`. Never restate a rule from memory. An implementation cannot change a rule — that is a specification change; stop and say so. Source comments follow `docs/development.md`'s comment standard: what it does, the rule and its citation, any invariant — never a ticket number, PR number, or review round.
 4. **Keep strategies separate.** Each strategy is its own module behind the strategy interface (ADR 0029). Two strategies share no rule and no state, and are never silently blended. A changed rule is a new rules version of its own strategy, decided in its ADR.
 5. **No live-order behaviour** before the paper-trading and limited-live gates. Determinism, replay, and fail-closed states come first.
@@ -46,7 +46,7 @@ Single-context: `CONTEXT.md` at the root, ADRs in `docs/adr/`. See `docs/agents/
 - `docs/architecture.md` — the adapter ↔ Go boundary and safety invariants (its LEAN parts are retired, ADR 0029)
 - `docs/manual/` — the owner's manual: what each live piece does, and what to do when it goes wrong
 - `docs/development.md` — engineering principles, package boundaries, source comment standard, PR expectations
-- `docs/running-a-backtest.md` — running a Turtle fixture end to end (retired, ADR 0029)
+- `docs/running-a-backtest.md` — where the retired Turtle backtest command is kept and how to run it there (ADR 0029)
 - `docs/dependency-policy.md` — when a runtime dependency is acceptable
 - `docs/methodology/` — the Turtle and Sublime source analysis, plan and backlog review (retired, ADR 0029). Third-party source material (the recording, its transcript, vendor PDFs) is deliberately **not** in this repository; the analysis names where it lives.
 - `CONTRIBUTING.md` — toolchain and local workflow

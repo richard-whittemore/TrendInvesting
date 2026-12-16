@@ -61,11 +61,12 @@ comment-refs:
 	cd scripts/comment-refs && python3 -m unittest test_comment_refs
 	python3 scripts/comment-refs/comment_refs.py
 
-# The decision whether a merge to main gets a release tag
-# (docs/manual/server.md, "Tagging a release").
+# The decision whether a merge to main gets a release tag, and the release
+# workflow's check of the tag it runs on and its alert when it fails
+# (docs/manual/server.md, "Tagging a release", "When a release fails").
 .PHONY: release-tag-test
 release-tag-test:
-	cd scripts/release-tag && python3 -m unittest test_next_tag
+	cd scripts/release-tag && python3 -m unittest test_next_tag test_check_release_tag test_alert_failed_release
 
 # The shadow replay the release and the nightly run on main make of the
 # committed synthetic logs, and those workflows' replay steps
@@ -95,9 +96,7 @@ deps:
 	go mod tidy -diff
 	go mod verify
 
-# The LEAN adapter's suite, standard-library Python only. It includes the
-# Go-to-Python decision contract and an end-to-end run against cmd/engine,
-# so a Go change to an event the adapter reads fails here, not in LEAN.
+# The adapters' suites, standard-library Python only.
 # The arm64 CI job, which does not run make check, runs this target itself,
 # so it depends on research-test too, rather than skip the research rule
 # cores on that job. check-run's own explicit research-test prerequisite,
@@ -108,12 +107,17 @@ deps:
 # includes the whole-day scenarios (scenario-test, below).
 # It first lints the adapters' Python with the pinned ruff
 # (docs/development.md, "Python lint").
+# Each suite's modules run in processes of their own, several at once, and
+# the run fails unless every discovered test ran (docs/development.md,
+# "Parallel Python suites"). An --alone module asserts bounds of about a
+# second or less on real elapsed time, so nothing runs beside it.
 adapter-test: research-test
 	./scripts/ruff/test-ruff.sh
 	./scripts/ruff/ruff.sh
-	cd adapter/lean && python3 -m unittest discover -s tests
-	cd adapter/ibkr && python3 -m unittest discover -s tests
-	cd adapter && python3 -m unittest discover -s marketdata/tests -t .
+	cd adapter/ibkr && python3 ../../scripts/parallel-tests/run.py -s tests --split test_ira --split test_rehearsal \
+		--alone test_maintenance --alone test_real_client --alone test_shutdown
+	cd adapter && python3 ../scripts/parallel-tests/run.py -s marketdata/tests -t . \
+		--split test_memory --split test_memory.MomentumMemoryBudgetTest --alone test_bounded_read
 
 # The whole-day scenarios alone: the data job, the adapter's start command
 # and the real engine (built once) on one clock, against the fake gateway
@@ -161,13 +165,15 @@ deploy-test:
 	./deploy/rehearsal/test-build.sh
 	./deploy/rehearsal/test-release.sh
 	./deploy/rehearsal/test-release-programs.sh
+	./deploy/rehearsal/test-fetch-bounds.sh
 	./deploy/rehearsal/test-maintenance.sh
+	./deploy/rehearsal/test-pages.sh
 	./deploy/rehearsal/test-provision-arch.sh
 	./deploy/rehearsal/test-installer-override.sh
 	./deploy/rehearsal/test-provision-programs.sh
 	./deploy/rehearsal/test-engine-configs.sh
 	./deploy/mac-mini/test-programs-lib.sh
-	cd deploy/rehearsal && python3 -m unittest test_twsapi_archive test_github_standin test_feed_month test_roth test_memory test_ira_replay test_ira_drills test_paper_diagnostic test_gateway_login
+	cd deploy/rehearsal && python3 -m unittest test_twsapi_archive test_github_standin test_feed_month test_roth test_memory test_network_watchdog test_ira_replay test_ira_drills test_paper_diagnostic test_gateway_login test_unit_secrets
 	cd deploy/tailscale && python3 -m unittest test_policy
 	./deploy/rehearsal/test-clock.sh
 	./deploy/rehearsal/test-target.sh
@@ -196,20 +202,40 @@ mutation-test:
 isolated-tmp-test:
 	./scripts/isolated-tmp/test-isolated-tmp.sh
 
-# make check runs its checks (check-run) under a temporary folder of its own,
-# /tmp/ti.XXXXXX, removed when they end (scripts/isolated-tmp/run.sh), so
-# make check runs started at once in several worktrees share no temporary
-# file or lock (docs/development.md, "Local checks").
-.PHONY: check-run
+# The parallel suite runner's own tests (scripts/parallel-tests).
+.PHONY: parallel-tests-test
+parallel-tests-test:
+	cd scripts/parallel-tests && python3 -m unittest test_run
+
+# CI's gating jobs together run every check of check-run
+# (docs/development.md, "What CI runs").
+.PHONY: ci-jobs-test
+ci-jobs-test:
+	cd scripts/ci-jobs && python3 -m unittest test_ci_jobs
+
+# make check runs its checks (check-run) under its worktree's own temporary
+# folder, /tmp/ti. and eight hex digits derived from the worktree's path,
+# emptied when a run starts and when it ends and left in place
+# (scripts/isolated-tmp/run.sh), so make check runs started at once in
+# several worktrees share no temporary file or lock, a second run at once
+# in one worktree is refused (a lock the kernel drops when the last process
+# of the first has ended), and a later run there keeps go test's cached
+# results (docs/development.md, "Local checks", which also lists the inputs
+# that cache does not see).
+.PHONY: check-run check-main
 check:
 	./scripts/isolated-tmp/run.sh $(MAKE) check-run
 
 # The momentum memory-budget test (adapter/marketdata/tests/test_memory.py)
 # runs its two-year fixture under make check (TI_MOMENTUM_MEMORY_FULL=1, as
-# make check sets it, in check-run below), so a local run checks
+# make check sets it, in check-main below), so a local run checks
 # the same bound CI does; a plain make adapter-test runs its fourteen-month
 # fixture in about half the time. Those tests are single-threaded Python
 # traced by tracemalloc, so their time grows with every other run sharing the
 # machine's cores.
+# check-run is everything; CI runs its two parts in two jobs at once
+# (docs/development.md, "What CI runs").
 check-run: export TI_MOMENTUM_MEMORY_FULL = 1
-check-run: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test release-tag-test shadow-replay-test isolated-tmp-test
+check-main: export TI_MOMENTUM_MEMORY_FULL = 1
+check-main: deps lint coverage vuln build adapter-test research-test mutation-test release-tag-test shadow-replay-test isolated-tmp-test parallel-tests-test ci-jobs-test
+check-run: check-main deploy-test

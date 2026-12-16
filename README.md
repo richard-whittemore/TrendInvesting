@@ -20,8 +20,10 @@ source-verified **Turtle** control adapted to stocks, a rules-based
 **Sublime** control and futures tests, found no edge and are kept as history
 in `research/history` (its README gives each one's result). Turtle and the
 LEAN backtest path built for it are retired (ADR 0029): the git tag
-`turtle-final` keeps all of it, and its code will be taken out of the live
-tree in later changes (ADR 0029, point 4).
+`turtle-final` keeps all of it; `docs/running-a-backtest.md` says what the
+tag lacks. The LEAN adapter, the backtest command, its run registry and its
+fill simulator have left the live tree; the Turtle reducer leaves in later
+changes (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table
@@ -42,7 +44,9 @@ each piece does, which decision backs it, and what can go wrong. Its table
   (`docs/development.md`, "Adding a strategy").
 - Every consequential input and output is an ordered, versioned event. Each
   engine streams its inputs to a hash-chained durable log before answering,
-  and a crash resumes from that log (ADR 0027). Projections are rebuilt
+  and a crash resumes from that log; a run that was stopped is never
+  resumed, only followed by a fresh run the owner approves (ADR 0027).
+  Projections are rebuilt
   from it; there is no database.
 - One **engine** per account decides; a separate **adapter** carries orders
   to IBKR and answers back; a **reporter** and a **dashboard** say what
@@ -61,6 +65,15 @@ each piece does, which decision backs it, and what can go wrong. Its table
   logs before publishing it, and a difference fails that release; a
   nightly run builds `main` the same way and replays it, and a difference
   fails that run only.
+- The joint account's **margin alarm** watches IBKR's Excess Liquidity. The
+  adapter reads it every 5 minutes while the market is open and sends a small
+  margin reading, which moves that alarm and nothing else (ADR 0026, note of
+  2026-12-15). It starts on the server once the 1.36.0 engine and then this
+  adapter are installed there; until then the alarm sees only the full account
+  reading, normally after the close (`docs/manual/states-and-kill-switch.md`).
+  The reporter pages when no reading has come for 30 minutes while the market
+  is open; it is to be installed last, after that engine and that adapter, or
+  it pages every trading day (`docs/manual/alerts-and-dashboard.md`).
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,
@@ -113,7 +126,9 @@ adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
 ntfy server. Alerts go to Pushover (urgent pages: a short page with the title, what to do
 now and the alert key; the full text is on the reporter's other channels, and the dashboard for an alert it lists), a Healthchecks heartbeat,
 the project's own ntfy (the daily summary) and issues in a private alerts
-repository. When something goes wrong, start with `docs/runbooks/halted-account.md`.
+repository. Built, not yet installed there: a watchdog that restarts
+networking when the server's network interface fails. When something goes
+wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
 `.github/workflows/release.yml`). A merge that changes one of them, or
@@ -126,8 +141,8 @@ so a merge whose own run was dropped or failed is released by the next one,
 and re-running a run that tagged but started no release starts it. A file a
 program embeds (`//go:embed`, subdirectories included) counts as a change to
 it. A merge that needs no tag starts the last version tag's release again if
-that release run failed; the manual's "Tagging a release" says what a failed
-"Release" run looks like and what to do. A version
+that release run failed. A failed "Release" run opens or updates one issue in
+this repository; the manual's "When a release fails" says what to do. A version
 tag that is lightweight or not on main stops the tagging, naming it, until
 the owner deletes it.
 Releases are installed on the server with
@@ -159,8 +174,13 @@ deploy/rehearse.sh  # the server's first day and an IRA month, in a container
 
 `docs/development.md` holds the engineering rules, including the
 source-comment standard and strict test-first development.
-`CONTRIBUTING.md` covers the toolchain. CI runs `make check` on every pull
-request, and `make mutation` once a week
+`make check` runs under one temporary folder per worktree, `/tmp/ti.` and a
+short hash of the worktree's path, emptied at the start and the end of each
+run; the empty folder is kept, so a later run keeps `go test`'s cached
+results. A second `make check` in the same worktree while one is live is
+refused (`docs/development.md`, "Local checks").
+`CONTRIBUTING.md` covers the toolchain. CI runs all of `make check` on
+every pull request, split over two jobs, and `make mutation` once a week
 ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety

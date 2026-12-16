@@ -159,9 +159,14 @@ fi
 # with nothing after it on its line (no `|| true`, no `|| status=$?`), and
 # neither the step, any step after it nor any job carries
 # continue-on-error or an if:, so a FAIL always fails the job and nothing
-# after it runs; the step has its own timeout-minutes.
+# after it runs; the step has its own timeout-minutes. The release workflow's
+# alert job is left out: it must run after a failure, and
+# scripts/release-tag/test_alert_failed_release.py pins it whole, so it
+# cannot publish.
 replay_step_decides() {
   local wf=$1 cmd=$2 step
+  awk '/^  [A-Za-z0-9_-]+:/ { alert = ($1 == "alert:") } !alert { print }' "$wf" >"$work/deciding.yml"
+  wf=$work/deciding.yml
   step=$(awk -v cmd="$cmd" '
     /^      - name:/ { if (found) exit; block = "" }
     { block = block $0 "\n" }
@@ -213,6 +218,8 @@ mutant 'the replay only echoed, behind a literal backslash-n' 's{^(\s+)(scripts/
 mutant 'continue-on-error on the step' 's{^(      - name: Shadow-replay.*)$}{$1\n        continue-on-error: true}'
 mutant 'an if: on the step' 's{^(      - name: Shadow-replay.*)$}{$1\n        if: false}'
 mutant 'continue-on-error on the job' 's{^(    runs-on:.*)$}{$1\n    continue-on-error: true}'
+mutant 'an if: on the release job' 's{^(  release:)$}{$1\n    if: always()}'
+mutant 'a second job that runs after a failed replay' 's{^(  alert:)$}{  publish:\n    if: always()\n$1}'
 mutant 'if: always() on the attest step' 's{^(      - name: Attest the build)$}{$1\n        if: always()}'
 mutant 'continue-on-error on the publish step' 's{^(      - name: Publish the release)$}{$1\n        continue-on-error: true}'
 mutant 'no timeout on the replay step' 's{^\s+timeout-minutes:.*\n}{}'

@@ -34,6 +34,7 @@ note() { echo "REHEARSAL note: $*"; }
 # fixtures, offline (ADR 0026; Boost lessons L1/L3/L8).
 python3 -m unittest discover -s /deploy/rehearsal -p test_roth.py
 python3 -m unittest discover -s /deploy/rehearsal -p test_memory.py
+python3 -m unittest discover -s /deploy/rehearsal -p test_network_watchdog.py
 
 engine=ti-engine@boost.service
 hook=ti-unit-failed@ti-engine@boost.service.service
@@ -128,11 +129,11 @@ refused ti-engine@boost.service secrets.env
 refused ti-adapter-boost.service accounts/boost.env
 # A template's unit file names its instance's file by %i, as systemctl cat shows it.
 refused ti-adapter@trad-ira.service 'accounts/%i.env'
-refused ti-data.service secrets.env
-refused ti-data@trad-ira.service secrets.env
-refused ti-reporter@boost.service secrets.env
-refused ti-flex@trad-ira.service secrets.env
-refused ti-unit-failed@ti-engine@boost.service.service secrets.env
+refused ti-data.service units/data.env
+refused ti-data@trad-ira.service units/data.env
+refused ti-reporter@boost.service units/reporter.env
+refused ti-flex@trad-ira.service units/flex.env
+refused ti-unit-failed@ti-engine@boost.service.service units/reporter.env
 pass "with the secrets locked, systemd refuses to start the Gateway, the engine, the adapters (Boost's and the IRA's template instance), the data job and its IRA instance, the reporter, the Flex reader and the failed-unit page, each on its assertion of the decrypted file it loads"
 
 # A timer whose firing is refused keeps firing: the reporter's timer fires
@@ -354,12 +355,10 @@ UNIT
 systemctl daemon-reload
 
 instances() { if test -e "$reports/hook-instances"; then wc -l <"$reports/hook-instances"; else echo 0; fi; }
-ntfy_pages() { grep -c '^/rehearsal$' "$probe/posts" || true; }
-# Pushover's messages are form posts: the pages are the posts to its endpoint,
-# and the text of a page is its form decoded.
-pushover_pages() { grep -c '^/1/messages.json$' "$probe/posts" || true; }
-decoded_bodies() { python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.unquote_plus(sys.stdin.read()))' <"$probe/posts.bodies"; }
-last_page() { grep 'priority=2' "$probe/posts.bodies" | tail -1 | python3 -c 'import sys, urllib.parse; sys.stdout.write(urllib.parse.unquote_plus(sys.stdin.read()).replace("\n", " "))'; }
+# The pages the stand-in recorded (ntfy_pages, pushover_pages, decoded_bodies,
+# last_page) and the check of a silent run's page.
+# shellcheck source=deploy/rehearsal/pages.sh
+. /deploy/rehearsal/pages.sh
 # wait_hook n: the hook has started n times and is no longer running.
 wait_hook() {
   for _ in $(seq 150); do
@@ -429,12 +428,7 @@ fail_engine
 wait_hook 3
 { test "$(ntfy_pages)" = 2 && test "$(pushover_pages)" = 2; } || fail "a failure after the episode ended did not page again"
 second=$(last_page)
-case $second in
-  *marker-A*) fail "the second page's reason is the first run's line" ;;
-  *"No entries"*) fail "the second page's reason is journalctl's own notice: $second" ;;
-  *"Failed with result 'exit-code'"*) ;;
-  *) fail "the second page's reason is not systemd's line about its run: $second" ;;
-esac
+check_silent_run_page "$second"
 pass "a failure after the episode ended pages again, keyed by its new run, with systemd's line about that run as the reason"
 
 # Run 4: a new episode, a start refused for a missing EnvironmentFile (the
@@ -541,6 +535,11 @@ systemctl daemon-reload
 # shellcheck source=deploy/rehearsal/maintenance-window.sh
 . /deploy/rehearsal/maintenance-window.sh
 rehearse_maintenance_window
+
+# The network watchdog (deploy/rehearsal/network-watchdog.sh).
+# shellcheck source=deploy/rehearsal/network-watchdog.sh
+. /deploy/rehearsal/network-watchdog.sh
+rehearse_network_watchdog
 
 # A start refused while the unit is already failed: systemd 255 does not
 # start OnFailure= for it, so only the reporter's firing, which keys by the
