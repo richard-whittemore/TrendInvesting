@@ -50,5 +50,26 @@ if said=$(check_silent_run_page "The unit is failed"); then wrong "a page with n
 if said=$(check_silent_run_page ""); then wrong "a missing page was accepted"; fi
 if said=$(check_silent_run_page "-- No entries --"); then wrong "journalctl's own notice was accepted"; fi
 
+# check_ira_data_page ira page: the IRA data job's page names that account's
+# unit, gives the job's own line and the manual row. The earlier account's
+# page, a page with no reason and a missing page are all refused.
+ira_page() { echo "The failed run's last journal line: The unit ti-data@$1.service is failed. The failed run's last journal line: ti-data: HTTP 403 for session 2026-10-23, marker-I. Read: The data job fails"; }
+reset
+post /rehearsal "$(ira_page trad-ira)"
+post /rehearsal "$(ira_page roth-ira)"
+said=$(check_ira_data_page roth-ira "$(last_page)") || wrong "the second account's own page was refused: $said"
+reset
+post /rehearsal "$(ira_page trad-ira)"
+post /rehearsal "$(ira_page roth-ira)"
+if said=$(check_ira_data_page trad-ira "$(last_page)"); then wrong "the other account's page was accepted"; fi
+reset
+post /rehearsal "$(ira_page trad-ira)"
+post /rehearsal "The failed run's last journal line: The unit ti-data@roth-ira.service is failed. Read: The data job fails"
+if said=$(check_ira_data_page roth-ira "$(last_page)"); then wrong "a page with no reason was accepted"; fi
+post /rehearsal "The failed run's last journal line: The unit ti-data@roth-ira.service is failed: marker-I"
+if said=$(check_ira_data_page roth-ira "$(last_page)"); then wrong "a page without the manual row was accepted"; fi
+reset
+if said=$(check_ira_data_page trad-ira "$(last_page)"); then wrong "a missing page was accepted"; fi
+
 test "$failures" = 0 || { echo "$failures failure(s)" >&2; exit 1; }
 echo "pages tests passed"
