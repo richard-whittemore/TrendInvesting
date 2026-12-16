@@ -225,9 +225,10 @@ and `journal-query orders` lists every one as `skipped`
 The two D7-F reasons below (`below-increment` and `scaled-below-increment`)
 are the ones the Traditional IRA records. The daily summary, the dashboard and
 `journal-query orders` list them too. Such a record states the money the trade
-was worth, not a number of shares, so read that amount and the increment in
-the journal's `strategy.order.skipped` record; the share count those three
-show for it reads 0.
+was worth, not a number of shares, so those three show that amount to the
+cent and the increment the record states, for example `12.50 (increment 1
+share)`, instead of a share count; if the record names no increment, the
+money is shown alone. A whole-share record keeps its share count.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |

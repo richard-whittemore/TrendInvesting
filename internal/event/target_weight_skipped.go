@@ -154,6 +154,51 @@ func FormatSkippedShares(v float64) string {
 // SharesText is FormatSkippedShares of the record's own Shares.
 func (p OrderSkippedPayload) SharesText() string { return FormatSkippedShares(p.Shares) }
 
+// SkippedWantedText is the one text of what a skipped trade wanted, used by
+// the summary, the dashboard and the journal query. A whole-share record
+// (scale 0) reads as its bounded shares, "0.25 shares". A fractional record
+// (ADR 0026, D7-F) states a monetary request and never a share count, so it
+// reads as that money with the increment the record states, "12.50
+// (increment 0.0001 shares)", or as the money alone when the record states no
+// increment: the default is not assumed. Money is shown to the cent when the
+// decimal fits, otherwise in the recorded digits so a sub-cent request never
+// reads as zero. Only the text is formatted; the record is untouched.
+func SkippedWantedText(shares float64, quantityScale int64, requestedValue, fractionalIncrement string) string {
+	if quantityScale == 0 {
+		return FormatSkippedShares(shares) + " shares"
+	}
+	text := skippedMoneyText(requestedValue)
+	if fractionalIncrement == "" {
+		return text
+	}
+	unit := " shares)"
+	if fractionalIncrement == "1" {
+		unit = " share)"
+	}
+	return text + " (increment " + fractionalIncrement + unit
+}
+
+// WantedText is SkippedWantedText of the record's own fields.
+func (p OrderSkippedPayload) WantedText() string {
+	return SkippedWantedText(p.Shares, p.QuantityScale, p.RequestedValue, p.FractionalIncrement)
+}
+
+// skippedMoneyText shows an exact decimal to two places when that loses
+// nothing, else as recorded with its trailing zeros dropped.
+func skippedMoneyText(value string) string {
+	v, ok := new(big.Rat).SetString(value)
+	if !ok {
+		return value
+	}
+	if new(big.Int).Mod(big.NewInt(100), v.Denom()).Sign() == 0 {
+		return v.FloatString(2)
+	}
+	if strings.Contains(value, ".") {
+		value = strings.TrimRight(strings.TrimRight(value, "0"), ".")
+	}
+	return value
+}
+
 // Fractional skips retain the unrounded monetary request and the increment,
 // never a binary floating-point quantity (ADR 0015; ADR 0026, D7-F).
 const OrderSkippedFractionalVersion uint32 = 2

@@ -94,6 +94,18 @@ type SkippedLine struct {
 	Side          string
 	Reason        string
 	Shares        float64
+	// QuantityScale, RequestedValue and FractionalIncrement are the record's
+	// fractional shape (ADR 0026, D7-F): a nonzero scale means the trade is a
+	// monetary request and Shares is nothing.
+	QuantityScale       int64
+	RequestedValue      string
+	FractionalIncrement string
+}
+
+// WantedText is what the skipped trade wanted, as event.SkippedWantedText
+// states it for the summary, the dashboard and the journal query.
+func (k SkippedLine) WantedText() string {
+	return event.SkippedWantedText(k.Shares, k.QuantityScale, k.RequestedValue, k.FractionalIncrement)
 }
 
 // Equity compares the account with a shadow account holding the benchmark
@@ -461,7 +473,8 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 				return Summary{}, err
 			}
 			s.Skipped = append(s.Skipped, SkippedLine{At: e.EventTime, ClientOrderID: p.ClientOrderID, InstrumentID: p.InstrumentID,
-				Side: p.Side, Reason: p.Reason, Shares: p.Shares})
+				Side: p.Side, Reason: p.Reason, Shares: p.Shares,
+				QuantityScale: p.QuantityScale, RequestedValue: p.RequestedValue, FractionalIncrement: p.FractionalIncrement})
 		}
 	}
 	for d, c := range closes {

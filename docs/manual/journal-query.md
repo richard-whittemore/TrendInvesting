@@ -174,8 +174,12 @@ ordered), the price the trade was sized at, and in the note the reason
 `scaled-below-increment` or `held-by-working-sells`,
 explained in [momentum minimum lot](momentum-minimum-lot.md)) and the
 shares the rule asked for, to at most six decimals; a smaller size is shown in scientific notation.
-For the Traditional IRA that share count always reads 0: its record states
-the money the trade was worth instead, which this report does not show.
+A trade in the fractional shape (the Traditional IRA's `below-increment` and
+`scaled-below-increment`) states the money it was worth and the account's
+increment, not a number of shares, so the note shows that money to the cent
+and the increment, as `12.50 (increment 1 share) wanted`; never "0 shares".
+Money smaller than a cent keeps its recorded digits. If the record names no
+increment, the money is shown alone.
 
 ```
 $ journal-query orders -instrument BBB ira.log

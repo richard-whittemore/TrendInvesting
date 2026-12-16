@@ -159,7 +159,7 @@ tr.urgent td:first-child{border-left:3px solid var(--neg)}
 <p>Refusals today: {{.Refusals}}</p></div>
 <div class="card"><h3>Fills</h3>{{if .Fills}}<table>{{range .Fills}}<tr><td>{{.Side}}</td><td>{{.InstrumentID}}</td><td>{{quantity .Quantity .QuantityScale}} @ {{printf "%.2f" .Price}}</td><td>{{.ClientOrderID}}</td></tr>{{end}}</table>{{else}}<p>None.</p>{{end}}</div>
 {{if .SalesWithheld}}<div class="card"><h3>Sales back to 98% withheld</h3><table>{{range .SalesWithheld}}<tr><td>{{.ClientOrderID}}</td><td>{{.InstrumentID}}</td><td>{{.Reason}}</td><td>{{.Trigger}}</td><td>{{.Detail}}</td></tr>{{end}}</table></div>{{end}}
-{{if .Skipped}}<div class="card"><h3>Trades skipped</h3><table>{{range .Skipped}}<tr><td>{{.ClientOrderID}}</td><td>{{.Side}}</td><td>{{.InstrumentID}}</td><td>{{shares .Shares}} shares</td><td>{{.Reason}}</td></tr>{{end}}</table></div>{{end}}
+{{if .Skipped}}<div class="card"><h3>Trades skipped</h3><table>{{range .Skipped}}<tr><td>{{.ClientOrderID}}</td><td>{{.Side}}</td><td>{{.InstrumentID}}</td><td>{{.WantedText}}</td><td>{{.Reason}}</td></tr>{{end}}</table></div>{{end}}
 {{if .RejectedInputs}}<div class="card"><p class="urgent">Inputs not read: {{.RejectedInputs}} (an unknown schema version or values that fail validation; they move no figure).</p></div>{{end}}
 </div></div>
 {{end}}<div class="card"><h3>Alerts</h3>{{if .Alerts}}<table>{{range .Alerts}}<tr class="{{.Severity}}"><td>{{.At.UTC.Format "2006-01-02 15:04Z"}}</td><td>{{.Severity}}</td><td>{{.Title}}<p>{{.Body}}</p></td></tr>{{end}}</table>{{else}}<p>None.</p>{{end}}</div>

@@ -148,3 +148,39 @@ func TestOrderSkippedSharesTextIsTheBoundedShares(t *testing.T) {
 		t.Errorf("SharesText = %q, want 0.3", got)
 	}
 }
+
+// TestSkippedWantedTextShowsWhatTheRecordStates: a whole-share skip reads as
+// its bounded shares; a fractional skip records a monetary request and an
+// increment, never a share count (ADR 0026, D7-F), so it reads as that money
+// with the recorded increment, or as the money alone when none is recorded.
+func TestSkippedWantedTextShowsWhatTheRecordStates(t *testing.T) {
+	whole := validOrderSkipped()
+	whole.Shares = 0.25
+	fractional := func(value, increment string) event.OrderSkippedPayload {
+		p := validOrderSkipped()
+		p.QuantityScale, p.Shares, p.Reason = event.FractionalQuantityScale, 0, event.OrderSkippedBelowIncrement
+		p.RequestedValue, p.FractionalIncrement = value, increment
+		return p
+	}
+	for _, c := range []struct {
+		name string
+		p    event.OrderSkippedPayload
+		want string
+	}{
+		{"whole share", whole, "0.25 shares"},
+		{"whole share, nothing wanted", validOrderSkipped(), "0.6 shares"},
+		{"money in cents", fractional("12.5", "0.0001"), "12.50 (increment 0.0001 shares)"},
+		{"money under a cent keeps its digits", fractional("0.0010", "0.01"), "0.001 (increment 0.01 shares)"},
+		{"whole dollars", fractional("7", "0.5"), "7.00 (increment 0.5 shares)"},
+		{"one whole share", fractional("20", "1"), "20.00 (increment 1 share)"},
+		{"unreadable money is shown as recorded", fractional("not-a-number", ""), "not-a-number"},
+		{"no increment recorded", fractional("3.25", ""), "3.25"},
+	} {
+		if got := c.p.WantedText(); got != c.want {
+			t.Errorf("%s: WantedText = %q, want %q", c.name, got, c.want)
+		}
+		if got := event.SkippedWantedText(c.p.Shares, c.p.QuantityScale, c.p.RequestedValue, c.p.FractionalIncrement); got != c.want {
+			t.Errorf("%s: SkippedWantedText = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
