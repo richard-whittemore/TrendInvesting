@@ -292,6 +292,24 @@ class ServiceTests(unittest.TestCase):
         self.assertNotIn(TOKEN, str(caught.exception))
 
 
+def damaged_lines(line, amount, again):
+    """(name, line) for each way line, a ledger line as the reader writes it, can state a field twice or in another
+    case; amount is its amount field as written, again another value of it. Go's decoder matches a name in any case
+    and keeps the last of two, so its costs and dividends decoders refuse each (internal/event decodeFlexObject)."""
+    name, value = amount.split(":")
+    other = '"' + name[1].upper() + name[2:]
+    for what, old, new in (
+            ("the amount twice", amount, "{},{}:{}".format(amount, name, again)),
+            ("the amount twice alike", amount, "{0},{0}".format(amount)),
+            ("the amount again in another case", amount, "{},{}:{}".format(amount, other, again)),
+            ("the amount in another case alone", amount, "{}:{}".format(other, value)),
+            ("the record's ID twice", '"id":', '"id":"ibkr-flex:1","id":'),
+            ("the record's ID again in another case", '"id":', '"ID":"ibkr-flex:1","id":'),
+            ("the payload twice", '"payload":', '"payload":{},"payload":')):
+        assert line.count(old) == 1, (what, line)
+        yield what, line.replace(old, new)
+
+
 class ReadOnceHarness(unittest.TestCase):
     """A first run's durable log, the ledger's folder, and a reading of a fake Flex Web Service."""
 
@@ -987,6 +1005,26 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertEqual(self.ledger.read_text(), '{"id": "something else"}\n')
         self.assertIn("ledger", self.status()["reason"])
 
+    def test_a_field_written_twice_in_the_ledger_sets_the_reader_aside_and_is_never_appended_to(self):
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_text()
+        for name, line in damaged_lines(good.rstrip("\n"), '"amount":2500.0', "5.0"):
+            with self.subTest(name):
+                self.ledger.write_text(line + "\n")
+                self.assert_set_aside(fixture("statement.xml"), "line 1 is not a cash movement")
+        self.ledger.write_text(good)
+        self.assertTrue(self.read(FakeFlex()), "put back, the ledger is read and appended to again")
+        self.assertEqual(len(self.records()), 2)
+
+    def test_a_transfer_whose_id_reads_as_a_restatement_is_refused_and_the_costs_still_read(self):
+        # Its record would share an ID with a cost's restatement, and the engine journals both ledgers by ID.
+        self.assert_set_aside(self.statement(("900000107:restated:1", "20270114", "2500"),
+                                             ("900000102", "20270115;101500", "-400.50")),
+                              "900000107:restated:1", "restatement")
+        self.assertFalse(self.ledger.exists(), "no transfer of the statement is written")
+        self.assertEqual(self.costs_status()["state"], "read")
+        self.assertEqual(len(self.costs()), 4)
+
     def costs(self):
         return [json.loads(line) for line in self.costs_ledger.read_text().splitlines()]
 
@@ -1137,6 +1175,40 @@ class ReadOnceTests(ReadOnceHarness):
             self.assertTrue(self.read(FakeFlex(statements=(statement,))))
             self.assertEqual(self.costs_ledger.read_bytes(), first, "the same statement adds nothing")
             self.assertEqual(self.costs_status().get("restated", 0), 0)
+
+    def test_a_field_written_twice_in_the_costs_ledger_sets_the_costs_aside_and_is_never_appended_to(self):
+        self.read(FakeFlex())
+        good = self.costs_ledger.read_text()
+        lines = good.splitlines()
+        later = self.restated_statement()
+        for name, line in damaged_lines(lines[3], '"amount":-10.0', "-5.0"):
+            with self.subTest(name):
+                self.costs_ledger.write_text("\n".join(lines[:3] + [line]) + "\n")
+                self.assert_costs_set_aside(later, "line 4 is not a cost")
+        self.costs_ledger.write_text(good)
+        self.assertTrue(self.read(FakeFlex(statements=(later,))), "put back, it is read and appended to again")
+
+    def test_a_note_written_twice_in_the_costs_ledger_sets_the_costs_aside(self):
+        self.read(FakeFlex())
+        self.assertTrue(self.read(FakeFlex(statements=(self.restated_statement(),))))
+        text = self.costs_ledger.read_text()
+        self.assertEqual(text.count('"note":'), 1)
+        self.costs_ledger.write_text(text.replace('"note":', '"note":"restated: was x","note":'))
+        self.assert_costs_set_aside(self.restated_statement(), "line 5 is not a cost")
+
+    def test_a_cost_whose_id_reads_as_a_restatement_sets_the_costs_aside_and_the_transfers_are_still_written(self):
+        for ident in ("900000107:restated:1", "900000107:restated:x", ":restated:"):
+            with self.subTest(ident):
+                statement = fixture("statement.xml").replace(b'transactionID="900000107"',
+                                                             'transactionID="{}"'.format(ident).encode())
+                self.assert_costs_set_aside(statement, ident, "not a cost this reader can write", "restatement")
+                self.assertFalse(self.costs_ledger.exists(), "no cost of the statement is written")
+                self.assertEqual(len(self.records()), 2)
+
+    def test_a_costs_line_whose_transaction_id_reads_as_a_restatement_is_never_appended_to(self):
+        self.read(FakeFlex())
+        self.costs_ledger.write_text(self.costs_ledger.read_text().replace("900000107", "900000107:restated:1"))
+        self.assert_costs_set_aside(fixture("statement.xml"), "line 4 is not a cost")
 
     def test_a_restatement_line_not_as_the_reader_writes_it_sets_the_costs_aside(self):
         self.read(FakeFlex())
@@ -2185,6 +2257,42 @@ class DividendTests(ReadOnceHarness):
                 costs_status = Path(str(self.dir / "costs.jsonl") + flex.STATUS_SUFFIX)
                 self.assertEqual(json.loads(costs_status.read_text())["state"], "read")
                 self.dividends_file.write_bytes(kept)
+
+    def assert_dividends_alone_set_aside(self, statement, *said):
+        kept = self.dividends_file.read_bytes() if self.dividends_file.exists() else None
+        self.assertFalse(self.read_dividends(statement))
+        status = self.dividends_status()
+        self.assertEqual(status["state"], "set-aside")
+        for text in said:
+            self.assertIn(text, status["reason"])
+        self.assertEqual(self.dividends_file.read_bytes() if self.dividends_file.exists() else None, kept)
+        self.assertEqual(self.status()["state"], "read")
+        costs_status = Path(str(self.dir / "costs.jsonl") + flex.STATUS_SUFFIX)
+        self.assertEqual(json.loads(costs_status.read_text())["state"], "read")
+
+    def test_a_field_written_twice_in_the_dividends_file_sets_the_dividends_aside_alone(self):
+        self.assertTrue(self.read_dividends(self.with_dividends(
+            ("900000301", "Dividends", "20270113", "100.00", "SPY"))))
+        good = self.dividends_file.read_text()
+        later = self.with_dividends(("900000302", "Withholding Tax", "20270113", "-15.00", "SPY"))
+        for name, line in damaged_lines(good.rstrip("\n"), '"cash_amount":100.0', "5.0"):
+            with self.subTest(name):
+                self.dividends_file.write_text(line + "\n")
+                self.assert_dividends_alone_set_aside(later, "line 1 is not a dividend")
+
+    def test_a_dividend_whose_id_reads_as_a_restatement_sets_the_dividends_aside_alone(self):
+        for ibkr_type, amount in (("Dividends", "100.00"), ("Withholding Tax", "-15.00")):
+            with self.subTest(ibkr_type):
+                self.assert_dividends_alone_set_aside(
+                    self.with_dividends(("900000301:restated:1", ibkr_type, "20270113", amount, "SPY")),
+                    "900000301:restated:1", "not a dividend this reader can write", "restatement")
+                self.assertFalse(self.dividends_file.exists())
+
+    def test_a_dividends_line_whose_transaction_id_reads_as_a_restatement_is_never_appended_to(self):
+        statement = self.with_dividends(("900000301", "Dividends", "20270113", "100.00", "SPY"))
+        self.assertTrue(self.read_dividends(statement))
+        self.dividends_file.write_text(self.dividends_file.read_text().replace("900000301", "900000301:restated:1"))
+        self.assert_dividends_alone_set_aside(statement, "line 1 is not a dividend")
 
     def test_with_the_cash_reading_refused_the_dividends_are_set_aside_with_it(self):
         self.assertFalse(self.read_dividends(self.with_dividends(
