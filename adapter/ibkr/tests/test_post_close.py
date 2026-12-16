@@ -821,6 +821,17 @@ class PostCloseTests(unittest.TestCase):
                 self.steps(loop, 3)
         self.assertIn("could not be removed", "\n".join(logs.output))
         self.assertEqual(len(self.sent(ACCOUNT_SNAPSHOT)), 1, "the session is delivered")
+        self.assertIsNotNone(self.episode(), "setup: the record stayed")
+        self.fake.drop()
+        with mock.patch("incomplete_read.os.remove", side_effect=stuck):
+            with self.assertLogs("ibkr", "INFO") as logs:
+                self.steps(loop, 3)
+        said = "\n".join(logs.output)
+        self.assertIn("ibkr reconciled client_id=", said, "setup: the reconnect's reconcile is good")
+        self.assertIn("could not be removed", said, "tried again, and the adapter goes on")
+        self.fake.drop()
+        self.steps(loop, 3)
+        self.assertIsNone(self.episode(), "the next good reconcile removed it")
 
     def test_a_record_that_cannot_be_removed_never_replaces_the_refusal(self):
         loop, cut = self.started()

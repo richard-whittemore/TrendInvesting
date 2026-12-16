@@ -555,16 +555,27 @@ and nobody is told.
   about them by name.
 - A failure to remove the record never discards a finished reading and never
   replaces a stop's own reason.
-  The next incomplete read of the same run then starts an episode of its own,
-  with its own start and page. **Known limit:** only the running process knows
-  that the record is of an episode that is over. An adapter restarted before
-  the record is replaced or removed takes it for an open episode and keeps its
-  start. So if that start has already paged, the 60-minute page does not come
-  again for any read left incomplete after the restart, whether at a start, at
-  a reconnect or after the close, and a good reconcile does not end this. It
-  lasts until a post-close reading finishes and the record is removed, or the
-  adapter stops for a person. A newly waiting delivery still pages. The
-  owner has not been asked about this limit by name.
+  The same run tries the removal again at each good reconcile and at each
+  post-close reading that finishes. A removal that fails again is logged and
+  stops nothing. If an incomplete read comes first, it starts an episode of
+  its own, with its own start and page, in place of the left-over record.
+- **Known limit: a restart can take a finished episode for an open one.** Only
+  the running process knows that a left-over record is of an episode that is
+  over. The record does not say so, and at a start it looks the same as an
+  open episode's. So a start never removes a post-close record on a guess:
+  that would start an open episode's 60 minutes again and delay its page. The
+  limit is left when the adapter restarts before a removal has worked or an
+  incomplete read has replaced the record: the removal kept failing, or no
+  good reconcile or finished post-close reading came before the restart. After
+  a stop for a person there is no later try in that run. The restarted adapter
+  then keeps the record's old start. So if that start has already paged, the
+  60-minute page does not come again for any read left incomplete after the
+  restart, whether at a start, at a reconnect or after the close. A good
+  reconcile does not end this, since it does not show that a post-close
+  episode is over. The first post-close reading that finishes does, or a stop
+  of the adapter for a person: the record is then removed, or, if that fails
+  too, tried again as above while that run goes on. A newly waiting delivery
+  still pages. The owner has not been asked about this limit by name.
 - In an adapter that takes post-close readings, a record it cannot read is
   kept through a good reconcile, since it may be such an episode's. It stays
   until a post-close reading finishes or an incomplete read replaces it, or

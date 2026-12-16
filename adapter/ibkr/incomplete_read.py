@@ -71,10 +71,12 @@ of the adapter until a record on disk says it; until then the page may be
 late by that step. Only the running adapter measures time, so after a restart before the mark is on
 disk the page may be late by the step too. A record that cannot be removed is
 logged as an error and decides nothing else: a finished reading goes on, and
-a stop keeps its own reason. The next incomplete read of the same run starts
-an episode of its own; a restarted adapter cannot tell and resumes the record,
-so a page already sent for its start is not sent again (ADR 0025, "How it is
-built").
+a stop keeps its own reason. The same run tries the removal again at each good
+reconcile and finished reading, and its next incomplete read starts an episode
+of its own. A restarted adapter cannot tell the record from an open episode's.
+It never removes it on a guess, which would start an open episode's 60 minutes
+again, but resumes it, so a page already sent for its start is not sent again
+(ADR 0025, "How it is built").
 
 Invariant: nothing here sends anything to the engine or IBKR; a wait only
 postpones a read (ADR 0019: an unavailable balance is not zero).
@@ -397,7 +399,11 @@ class IncompleteReadWait:
         """A start-up or reconnect read completed and was reconciled: end the episode, unless it waits for a reading
         after the close. A record that cannot be read may be such a one, so it stays too (fail closed, AGENTS.md):
         the reporter says it cannot be read, and the next incomplete read or complete reading replaces or ends it.
-        With no reading after the close ever taken, every episode ends here."""
+        With no reading after the close ever taken, every episode ends here. A record this run ended and could not
+        remove is tried again; a failure is logged and stops nothing (ADR 0025, "How it is built")."""
+        if self._left_over:
+            self._logged(self.complete)
+            return
         if not self._reads_after_close:
             self.complete()
             return
@@ -410,8 +416,7 @@ class IncompleteReadWait:
         if record is None or not _after_close(record):
             self.complete()
             return
-        # A record left over counts for no later episode (_resume).
-        self._uncounted, self._next_read = 0 if self._left_over else record["attempts"], None
+        self._uncounted, self._next_read = record["attempts"], None
 
     def complete(self):
         """End the episode: the read it waits for is complete (and, at a start or reconnect, reconciled)."""
