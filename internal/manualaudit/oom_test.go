@@ -3,6 +3,7 @@ package manualaudit
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -27,8 +28,8 @@ func serviceDirectives(t *testing.T, path, key string) []string {
 			continue
 		}
 		k, v, _ := strings.Cut(line, "=")
-		if section == "[Service]" && k == key {
-			values = append(values, v)
+		if section == "[Service]" && strings.TrimSpace(k) == key {
+			values = append(values, strings.TrimSpace(v))
 		}
 	}
 	return values
@@ -68,26 +69,70 @@ func TestOOMScoreAdjustOrdersWhoTheKernelKillsFirst(t *testing.T) {
 	}
 }
 
+// The kill order the manual's Memory section states is read from the unit
+// files that own it, and each score is required in the table row naming its
+// units and in the prose that repeats it (docs/manual/server.md, "Memory").
+// The measured peak and its date are the incident record, owned by no file.
 func TestMemoryManualExplainsTheKillOrderAndTheMeasuredDataPeak(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", "server.md"))
-	if err != nil {
-		t.Fatal(err)
+	const memory = "Memory"
+	grouped := map[string]bool{}
+	section := manualSection(t, "server.md", memory)
+	dir := filepath.Join(repoRoot(t), "deploy", "systemd")
+	score := func(units ...string) (sign, digits string) {
+		t.Helper()
+		var value string
+		for _, unit := range units {
+			got := serviceDirectives(t, filepath.Join(dir, unit), "OOMScoreAdjust")
+			if len(got) != 1 {
+				t.Fatalf("%s: [Service] OOMScoreAdjust = %v, want exactly one", unit, got)
+			}
+			if value != "" && got[0] != value {
+				t.Fatalf("%s: OOMScoreAdjust %s differs from %s, so the manual's row for them cannot state one score", unit, got[0], value)
+			}
+			value = got[0]
+		}
+		if strings.HasPrefix(value, "-") {
+			return "-", value[1:]
+		}
+		return "", value
 	}
-	text := string(raw)
-	start := strings.Index(text, "\n## Memory\n")
-	if start < 0 {
-		t.Fatal(`server.md has no "## Memory" section`)
+	row := func(cell string, units ...string) (sign, digits string) {
+		sign, digits = score(units...)
+		for _, u := range units {
+			grouped[filepath.Join("deploy", "systemd", u)] = true
+		}
+		requireEvery(t, section, memory, regexp.QuoteMeta(cell)+` \| `+sign+`{N} \|`, regexp.QuoteMeta(digits), "the OOMScoreAdjust of "+cell)
+		return sign, digits
 	}
-	section := text[start+len("\n## Memory\n"):]
-	if end := strings.Index(section, "\n## "); end >= 0 {
-		section = section[:end]
+	row("`ti-data`, `ti-data@`, `ti-flex@`, `ti-reporter@`, `ti-memory`, `ti-cpu-steal`", "ti-data.service", "ti-data@.service", "ti-flex@.service", "ti-reporter@.service", "ti-memory.service", "ti-cpu-steal.service")
+	row("`ti-engine@`, `ti-adapter-boost`, `ti-adapter@`", "ti-engine@.service", "ti-adapter-boost.service", "ti-adapter@.service")
+	// The Gateway's score is also stated in two sentences, which a changed
+	// unit file must change as well.
+	sign, digits := row("`ti-gateway`, `ti-gateway@`", "ti-gateway.service", "ti-gateway@.service")
+	requireEvery(t, section, memory, `The Gateways take their `+sign+`{N} only when systemd starts them`, regexp.QuoteMeta(digits), "the Gateway score at systemd start")
+	requireEvery(t, section, memory, `the Gateway's Java process carries `+sign+`{N}`, regexp.QuoteMeta(digits), "the Gateway score a child process inherits")
+
+	requireIn(t, section, memory, `keeps the default 0, between the batch jobs and the trading units`, "that every unit outside the three groups keeps the default score")
+	root := repoRoot(t)
+	var files []string
+	for _, pattern := range []string{"deploy/systemd/*.service", "deploy/systemd/*/*.conf", "deploy/mac-mini/systemd/*.service"} {
+		found, err := filepath.Glob(filepath.Join(root, pattern))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(found) == 0 && pattern == "deploy/systemd/*.service" {
+			t.Fatalf("no files match %s", pattern)
+		}
+		files = append(files, found...)
 	}
-	section = strings.Join(strings.Fields(section), " ")
-	for _, want := range []string{"OOMScoreAdjust", "| 1000 |", "-900", "-500", "477 MB", "2026-12-01"} {
-		if !strings.Contains(section, want) {
-			t.Errorf("Memory section lacks %q", want)
+	for _, f := range files {
+		rel, _ := filepath.Rel(root, f)
+		if len(serviceDirectives(t, f, "OOMScoreAdjust")) > 0 && !grouped[rel] {
+			t.Errorf("%s sets OOMScoreAdjust but is in none of the manual's three groups, which says everything else keeps the default 0", rel)
 		}
 	}
+
+	requireIn(t, section, memory, regexp.QuoteMeta("on 2026-12-01 the Traditional IRA's daily data run (`ti-data@trad-ira`) peaked at **477 MB**"), "the measured data-job peak, its date and the run it belongs to")
 	if strings.Contains(section, "about 53 MB") {
 		t.Error(`Memory section still claims the data job peaks at "about 53 MB"`)
 	}
