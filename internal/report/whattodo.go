@@ -154,7 +154,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: %s still failing",
 		"Act on the first page's manual row; for the reporter, the row of its error (journalctl -u ti-reporter@boost), such as starting the engine once or fixing a channel.", nil, nil},
 	{"%s: waiting for a complete IBKR reading since %s",
-		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the adapter reads again on its own every 30 minutes and sends nothing until a reading is complete.", nil, nil},
+		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the adapter reads again on its own and sends nothing that waits for it until a reading is complete.", nil, nil},
 	{"%s: delivery %s waits for a complete IBKR reading",
 		"Check IB Gateway is logged in and reaches IBKR's servers (gateway login runbook); the delivery goes to the engine on its own once a reading is complete.", nil, nil},
 	{"%s: %d deliveries wait for a complete IBKR reading",
