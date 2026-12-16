@@ -1,8 +1,10 @@
 package restart_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,13 +18,12 @@ import (
 // after it is latched.
 func decidedEntry(t *testing.T, latched bool) journal.Entry {
 	t.Helper()
-	raw, err := json.Marshal(event.TargetsDecidedPayload{Boost: event.BoostFigures{LatchedAfter: latched}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{
-		ID: "targets-decided:joint:1", Type: event.TargetsDecidedEventType, Payload: raw,
-	}}
+	closed := time.Date(2026, time.October, 16, 20, 0, 0, 0, time.UTC)
+	return recorded(t, journal.KindDecision, "targets-decided:joint:1", event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, event.TargetsDecidedPayload{
+		AccountID: "joint", StrategyID: event.TargetWeightStrategyBoost, DecisionTime: closed, SessionPeriodEnd: closed,
+		Outcome: event.TargetsOutcomeDecided, Targets: []event.TargetWeight{{InstrumentID: "SPY", Weight: 1}},
+		Boost: event.BoostFigures{InstrumentID: "SPY", Close: 100, LatchedAfter: latched},
+	})
 }
 
 // startedFrom is a recorded approval stating latched, the one a run that
@@ -124,5 +125,118 @@ func TestTheRestartCheckReadsTheLatchOfTheEnginesWireFixture(t *testing.T) {
 	}
 	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(false)}}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "latched_after true") {
 		t.Errorf("an approval stating no latch = %v, want a refusal saying latched_after true", err)
+	}
+}
+
+// edited is entry at schema version version with its payload's keys changed
+// by change, nil to leave them.
+func edited(t *testing.T, entry journal.Entry, version uint32, change func(keys map[string]any)) journal.Entry {
+	t.Helper()
+	var keys map[string]any
+	if err := json.Unmarshal(entry.Envelope.Payload, &keys); err != nil {
+		t.Fatal(err)
+	}
+	if change != nil {
+		change(keys)
+	}
+	raw, err := json.Marshal(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.Envelope.SchemaVersion, entry.Envelope.Payload = version, raw
+	return entry
+}
+
+// TestALatchThatCannotBeReadRefusesTheStart: the log's last decision is read
+// only at a schema version this build reads, and only when it states its
+// latch, so a latch another version moved or a record left out is never read
+// as unlatched (ADR 0015; ADR 0026, point 5). The engine's check and the
+// operator's reading both refuse, naming the record.
+func TestALatchThatCannotBeReadRefusesTheStart(t *testing.T) {
+	const id = "targets-decided:joint:1 in run-1.log"
+	decided := event.TargetsDecidedSchemaVersion
+	boost := func(change func(boost map[string]any)) func(map[string]any) {
+		return func(keys map[string]any) { change(keys["boost"].(map[string]any)) }
+	}
+	for _, c := range []struct {
+		name    string
+		version uint32
+		change  func(map[string]any)
+		refusal string
+	}{
+		{"a later version that moved the latch", 99, boost(func(b map[string]any) { b["latch"] = b["latched_after"]; delete(b, "latched_after") }), "schema version 99"},
+		{"no version", 0, nil, "schema version 0"},
+		{"a version before those read", event.TargetsDecidedRetiredVersion - 1, nil, "schema version 6"},
+		{"no latched_after", decided, boost(func(b map[string]any) { delete(b, "latched_after") }), "latched_after"},
+		{"a null latched_after", decided, boost(func(b map[string]any) { b["latched_after"] = nil }), "latched_after"},
+		{"no Boost figures", decided, func(keys map[string]any) { delete(keys, "boost") }, "boost instrument id is required"},
+	} {
+		entries := []journal.Entry{edited(t, decidedEntry(t, true), c.version, c.change)}
+		approval := event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(false)}}
+		if err := restart.CheckApprovedLatch(entries, approval, "run-1.log"); err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), c.refusal) {
+			t.Errorf("%s: CheckApprovedLatch = %v, want a refusal naming %s and saying %q", c.name, err, id, c.refusal)
+		}
+		if _, err := restart.ReadEndState(entries, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), id) || !strings.Contains(err.Error(), c.refusal) {
+			t.Errorf("%s: ReadEndState = %v, want a refusal naming %s and saying %q", c.name, err, id, c.refusal)
+		}
+	}
+}
+
+// TestTheLatchIsReadAtEveryVersionARetainedBoostLogHolds: an earlier
+// build's decision stays readable as it was written (ADR 0015). Version 11
+// is left out: it is the fractional one, which only momentum writes.
+func TestTheLatchIsReadAtEveryVersionARetainedBoostLogHolds(t *testing.T) {
+	for _, version := range event.TargetsDecidedVersions() {
+		if version == event.TargetsDecidedFractionalVersion {
+			continue
+		}
+		entries := []journal.Entry{edited(t, decidedEntry(t, true), version, nil)}
+		if end, err := restart.ReadEndState(entries, "joint", "run-1.log"); err != nil || !end.Latched {
+			t.Errorf("version %d: latched %t, %v; want latched", version, end.Latched, err)
+		}
+	}
+}
+
+// TestEveryCommittedReplayLogStillReads: each retained log of both live
+// strategies, recorded by the rules versions since 1.34.0, reads back, a
+// Boost log's latch as its last decision states it (ADR 0015;
+// docs/manual/shadow-replay.md).
+func TestEveryCommittedReplayLogStillReads(t *testing.T) {
+	logs, err := filepath.Glob("../../cmd/engine/testdata/shadow-replay/*.log")
+	if err != nil || len(logs) == 0 {
+		t.Fatalf("committed replay logs: %v, %v", logs, err)
+	}
+	for _, path := range logs {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovery, err := journal.RecoverLog(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		var cfg struct {
+			AccountID string `json:"account_id"`
+		}
+		var last event.TargetsDecidedPayload
+		for _, entry := range recovery.Entries {
+			var into any
+			switch entry.Envelope.Type {
+			case event.TargetWeightConfigurationEventType:
+				into = &cfg
+			case event.TargetsDecidedEventType:
+				last = event.TargetsDecidedPayload{}
+				into = &last
+			default:
+				continue
+			}
+			if err := json.Unmarshal(entry.Envelope.Payload, into); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+		}
+		end, err := restart.ReadEndState(recovery.Entries, cfg.AccountID, filepath.Base(path))
+		if err != nil || end.Latched != last.Boost.LatchedAfter {
+			t.Errorf("%s: latched %t, %v; want %t", path, end.Latched, err, last.Boost.LatchedAfter)
+		}
 	}
 }

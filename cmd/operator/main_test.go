@@ -455,7 +455,7 @@ func TestTheApprovalStatesWhatThePreviousLogEndsIn(t *testing.T) {
 	halted := event.Envelope{ID: "engine-state:joint:1", Type: event.EngineStateEventType, SchemaVersion: event.EngineStateScopedVersion,
 		Payload: encoded(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})}
 	decided := event.Envelope{ID: "targets-decided:joint:1", Type: event.TargetsDecidedEventType, SchemaVersion: event.TargetsDecidedSchemaVersion,
-		Payload: encoded(t, event.TargetsDecidedPayload{Boost: event.BoostFigures{LatchedAfter: true}})}
+		Payload: encoded(t, boostDecision(true))}
 	logPath := filepath.Join(dir, "run-1.log")
 	recovery := previousLog(t, logPath, decided, halted)
 
@@ -816,7 +816,7 @@ func TestTheFirstRunsApprovalStatesTheStartingBook(t *testing.T) {
 
 	logPath := filepath.Join(dir, "run-1.log")
 	previousLog(t, logPath, event.Envelope{ID: "targets-decided:joint:1", Type: event.TargetsDecidedEventType, SchemaVersion: event.TargetsDecidedSchemaVersion,
-		Payload: encoded(t, event.TargetsDecidedPayload{Boost: event.BoostFigures{LatchedAfter: false}})})
+		Payload: encoded(t, boostDecision(false))})
 	stated := filepath.Join(dir, "stated.json")
 	out, err = invoke(t, "approve", "-log", logPath, "-account", "joint", "-by", "owner", "-positions", "SPY=100", "-cash", "250.5", "-currency", "USD", "-out", stated, "-at", at)
 	if err != nil {
@@ -1275,5 +1275,16 @@ func TestTheApprovalPlacesTheOrdersInForce(t *testing.T) {
 	}
 	if want := "degraded, orders tw-1 (SPY) (each freezing its instrument)"; !strings.Contains(out, want) {
 		t.Errorf("printed %q, want it to contain %q", out, want)
+	}
+}
+
+// boostDecision is a synthetic Boost decision as an engine records one, its
+// latch after it latched.
+func boostDecision(latched bool) event.TargetsDecidedPayload {
+	closed := time.Date(2026, time.October, 16, 20, 0, 0, 0, time.UTC)
+	return event.TargetsDecidedPayload{
+		AccountID: "joint", StrategyID: event.TargetWeightStrategyBoost, DecisionTime: closed, SessionPeriodEnd: closed,
+		Outcome: event.TargetsOutcomeDecided, Targets: []event.TargetWeight{{InstrumentID: "SPY", Weight: 1}},
+		Boost: event.BoostFigures{InstrumentID: "SPY", Close: 100, LatchedAfter: latched},
 	}
 }
