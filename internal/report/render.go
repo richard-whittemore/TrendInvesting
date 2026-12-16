@@ -34,8 +34,10 @@ func RenderText(s Summary) string {
 		fmt.Fprintf(&b, "Cash drift since the previous close %.2f; unexplained cash since the cash was last explained (a reconciliation the engine explained, else the starting book, always so for a book that carries no cash; the day's drift when the run's chain holds neither) %.2f\n", s.CashDrift, s.UnexplainedCash)
 	case s.CashUnchecked:
 		fmt.Fprintf(&b, "Cash drift: not checked (the reading after this session's close could not stand for the close: %s)\n", s.CashUncheckedReason)
+	case s.CashNotRead && s.CashUncheckedReason != "":
+		fmt.Fprintf(&b, "Cash drift: not checked (a reading before this session's close could not stand for a close, and the log does not show which session it was taken for: %s; any account figures here are those of the time stated with the net liquidation)\n", s.CashUncheckedReason)
 	case s.CashNotRead:
-		b.WriteString("Cash drift: not checked (no reading after this session's close is recorded yet; any account figures here are those of the time stated with the net liquidation)\n")
+		b.WriteString("Cash drift: not checked (the log holds no reading that counts for this session yet; any account figures here are those of the time stated with the net liquidation)\n")
 	}
 	b.WriteString("Holdings:")
 	if len(s.Holdings) == 0 {

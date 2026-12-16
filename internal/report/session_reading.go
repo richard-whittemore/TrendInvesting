@@ -52,9 +52,68 @@ type sessionReading struct {
 	accountSnapshot string
 }
 
+// failedReadings returns the indexes in one run's envelopes of the account
+// snapshots beside a reading after the close that could not stand for it.
+// Their net liquidation is IBKR's at a read time, not a session's, so it is
+// no part of the costs' average (manual, "Costs: commissions, fees and interest").
+func failedReadings(envelopes []event.Envelope, account, strategy string) map[int]bool {
+	failed := map[int]bool{}
+	var readings afterClose
+	beside := -1
+	for i, e := range envelopes {
+		switch e.Type {
+		case event.AccountSnapshotEventType:
+			p, _, err := readSnapshot(e, strategy)
+			readings.accountSnapshot(p.AsOf, err)
+			beside = i
+		case event.BrokerSnapshotEventType:
+			var p event.BrokerSnapshotPayload
+			if read(e, brokerSnapshotVersions, &p) != nil || p.AccountID != account {
+				continue
+			}
+			if reading, _ := readings.brokerSnapshot(p); reading && !p.AsOfClose {
+				failed[beside] = true
+			}
+		}
+	}
+	return failed
+}
+
+// cashCheckOf states in s the cash check of the session closed on date, and
+// returns the reading it is from, nil when none is known to be that
+// session's (readingOfSession).
+func (s *Summary) cashCheckOf(envelopes []event.Envelope, date string) *sessionReading {
+	reading, unclear, expected := readingOfSession(envelopes, s.AccountID, s.StrategyID, date)
+	s.CashSession, s.CashChecked, s.CashUnchecked, s.CashNotRead = date, false, false, false
+	s.CashUncheckedReason, s.CashDrift, s.UnexplainedCash = "", 0, 0
+	switch {
+	case reading == nil:
+		s.CashNotRead = expected
+		if unclear != nil {
+			s.CashUncheckedReason = unclear.broker.NotAsOfClose
+		}
+	case reading.broker.AsOfClose:
+		s.CashChecked, s.CashDrift, s.UnexplainedCash = true, reading.broker.CashDrift, reading.broker.UnexplainedCash
+	default:
+		s.CashUnchecked, s.CashUncheckedReason = true, reading.broker.NotAsOfClose
+	}
+	return reading
+}
+
+// LatestCashCheck states in s, in place of its own date's, the cash check of
+// the latest session the log records as closed, which CashSession names: for
+// the dashboard, whose date is that of the log's latest event and often no
+// session's. With no session closed it changes nothing.
+func (s *Summary) LatestCashCheck(envelopes []event.Envelope) {
+	if date, ok := ClosedSessionDate(envelopes); ok {
+		s.cashCheckOf(envelopes, date)
+	}
+}
+
 // readingOfSession returns the reading after the close that belongs to the
-// session closed on date, nil when the log records none, and whether the log
-// records any session's reading or a close on date at all. A reading is tied
+// session closed on date, nil when the log shows none; a failed reading that
+// may be that session's, when the log does not show whose it is; and whether
+// the log records any session's reading or a close on date at all. A reading is tied
 // to its session by the log, never by its own date, which for one taken the
 // next morning is a later day:
 //
@@ -66,13 +125,17 @@ type sessionReading struct {
 //     (docs/manual/market-data.md), so an earlier session of it has none.
 //
 // A failed reading whose batch's last close is not yet in the log belongs to
-// no session yet. A reading that stands for a close but is no later than the
+// no session yet. The adapter marks every instrument the last session has a
+// bar for, held or not (delivery.py, last_session), so a batch without marks
+// is not one it writes today; were there one, a close in it could be its last
+// or an earlier session's, so the reading is returned as unclear for each. A
+// mark that comes later settles it: the reading is the next close's. A reading that stands for a close but is no later than the
 // last is refused by the engine, so it is no session's.
-func readingOfSession(envelopes []event.Envelope, account, strategy, date string) (*sessionReading, bool) {
-	var found, failed *sessionReading
+func readingOfSession(envelopes []event.Envelope, account, strategy, date string) (found, unclear *sessionReading, expected bool) {
+	var failed *sessionReading
 	var readings afterClose
 	beside := ""
-	marked, expected := false, false
+	marked := false
 	for _, e := range envelopes {
 		switch e.Type {
 		case event.AccountSnapshotEventType:
@@ -107,7 +170,16 @@ func readingOfSession(envelopes []event.Envelope, account, strategy, date string
 			}
 			on := dateOf(e.EventTime) == date
 			expected = expected || on
-			if failed != nil && marked {
+			switch {
+			case failed == nil:
+			case !marked:
+				if on {
+					unclear = failed
+				}
+			default:
+				if unclear == failed {
+					unclear = nil
+				}
 				if on {
 					found = failed
 				}
@@ -115,5 +187,5 @@ func readingOfSession(envelopes []event.Envelope, account, strategy, date string
 			}
 		}
 	}
-	return found, expected
+	return found, unclear, expected
 }

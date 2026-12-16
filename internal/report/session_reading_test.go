@@ -8,13 +8,15 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
 )
 
 const (
 	driftShown      = "Cash drift since the previous close"
 	driftNotChecked = "Cash drift: not checked (the reading after this session's close could not stand for the close: "
-	driftNotYet     = "Cash drift: not checked (no reading after this session's close is recorded yet"
+	driftNotYet     = "Cash drift: not checked (the log holds no reading that counts for this session yet"
+	driftUnclear    = "Cash drift: not checked (a reading before this session's close could not stand for a close, and the log does not show which session it was taken for: "
 )
 
 // bothAccounts runs f over an empty log of each account.
@@ -213,20 +215,91 @@ func TestAReadingTheEngineRefusedIsNoSessionsCheck(t *testing.T) {
 }
 
 // TestAFailedReadingMovesNoFigureOfTheDay: the failed reading's own account
-// figures are shown at their read time, but that time is after the day, so
-// they are no account point and no part of the day's average net
-// liquidation (manual, "Reading the figures").
+// figures are shown at their read time, but whenever it is read, they are no
+// account point and no part of the average net liquidation, of its day or of
+// the next (manual, "Reading the figures").
 func TestAFailedReadingMovesNoFigureOfTheDay(t *testing.T) {
-	bothAccounts(t, func(t *testing.T, s *stream) {
-		s.bar(0, "SPY", 100)
-		s.session(0, "")
-		before, _ := summaryOn(t, s, day(1))
-		s.session(1, openOrder)
-		s.netOf("broker:1", 50000, 0)
-		after, text := summaryOn(t, s, day(1))
-		wantText(t, text, []string{"Net liquidation 50000.00"})
-		if after.Costs != before.Costs || len(after.Equity.Points) != len(before.Equity.Points) {
-			t.Errorf("the reading moved the day's figures: %+v, were %+v", after, before)
+	for name, after := range map[string]time.Duration{"the same evening": 70 * time.Minute, "the next morning": 12 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			bothAccounts(t, func(t *testing.T, s *stream) {
+				s.bar(0, "SPY", 100)
+				s.session(0, "")
+				before, _ := summaryOn(t, s, day(0))
+				for n := 1; n <= 2; n++ {
+					id := fmt.Sprintf("broker:%d", n)
+					s.failedAt(id, openOrder, day(n).Add(after))
+					s.netOf(id, 50000, 0)
+					s.mark(day(n))
+					s.closed(day(n), "")
+					got, text := summaryOn(t, s, day(n))
+					wantText(t, text, []string{"Net liquidation 50000.00"})
+					if got.Costs.AverageNetLiquidation != before.Costs.AverageNetLiquidation || len(got.Equity.Points) != len(before.Equity.Points) {
+						t.Errorf("failure %d moved the figures: average %v, %d points; were %v and %d", n, got.Costs.AverageNetLiquidation, len(got.Equity.Points),
+							before.Costs.AverageNetLiquidation, len(before.Equity.Points))
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestAnEarlierRunsFailedReadingIsNotInTheAverage: nor is one of a run
+// before this one, also when that run's log is kept cut down to what the
+// history reads (ForHistory).
+func TestAnEarlierRunsFailedReadingIsNotInTheAverage(t *testing.T) {
+	bothAccounts(t, func(t *testing.T, first *stream) {
+		first.session(0, "")
+		first.session(1, openOrder)
+		first.netOf("broker:1", 50000, 0)
+		var recovery journal.Recovery
+		for _, e := range first.out {
+			recovery.Entries = append(recovery.Entries, journal.Entry{Kind: journal.KindInput, Envelope: e})
 		}
+		var kept []event.Envelope
+		for _, e := range report.ForHistory(recovery, "SPY").Entries {
+			kept = append(kept, e.Envelope)
+		}
+		current := &stream{t: t, account: first.account, out: first.out[:1:1]}
+		current.session(3, "")
+		for name, earlier := range map[string][]event.Envelope{"whole": first.out, "kept": kept} {
+			got, err := report.SummarizeWithHistory(report.History{Earlier: earlier}, current.out, day(3).Format(time.DateOnly), "SPY")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Costs.AverageNetLiquidation != 10001.5 {
+				t.Errorf("%s: average %v, want 10001.5, the mean of the two readings that stood", name, got.Costs.AverageNetLiquidation)
+			}
+		}
+	})
+}
+
+// TestAFailedReadingWithNoMarkIsSaidWithoutGuessingItsSession: the batch's
+// marks are what show which close is its last, so with none a session closed
+// after a failed reading is told of the failure and that the log does not
+// show whose it is. Once a mark does come, the reading is the next close's,
+// and the earlier session has none.
+func TestAFailedReadingWithNoMarkIsSaidWithoutGuessingItsSession(t *testing.T) {
+	bothAccounts(t, func(t *testing.T, s *stream) {
+		s.session(0, "")
+		s.reading("broker:1", openOrder, day(1))
+		s.closed(day(1), "")
+		got, text := summaryOn(t, s, day(1))
+		wantText(t, text, []string{driftUnclear + openOrder, "Net liquidation 10000.00 as of " + day(0).Format("2006-01-02 15:04Z")}, driftShown, driftNotYet)
+		if got.CashUnchecked || got.CashChecked {
+			t.Errorf("the reading is taken as the session's own: %+v", got)
+		}
+		whole := *s
+		whole.session(2, "")
+		_, text = summaryOn(t, &whole, day(1))
+		wantText(t, text, []string{driftUnclear + openOrder}, driftShown)
+		_, text = summaryOn(t, &whole, day(2))
+		wantText(t, text, []string{driftShown + " 2.25;"}, "not checked")
+
+		s.mark(day(2))
+		s.closed(day(2), "")
+		_, text = summaryOn(t, s, day(1))
+		wantText(t, text, []string{driftNotYet}, openOrder)
+		_, text = summaryOn(t, s, day(2))
+		wantText(t, text, []string{driftNotChecked + openOrder}, driftShown)
 	})
 }

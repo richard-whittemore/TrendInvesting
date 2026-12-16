@@ -227,7 +227,10 @@ type Summary struct {
 	// Costs is what the account has paid in commissions, fees and broker
 	// interest (Costs).
 	Costs Costs
-	// CashChecked is set when the reading after this session's close
+	// CashSession is the session the cash check below is of: Date, unless
+	// LatestCashCheck put the latest closed session's in its place.
+	CashSession string
+	// CashChecked is set when the reading after that session's close
 	// (readingOfSession) stands for that close: CashDrift is then the
 	// cash drift since the previous close it accepted, within its daily
 	// bound, and UnexplainedCash that drift added up since the cash was
@@ -238,9 +241,10 @@ type Summary struct {
 	// figure is the day's drift (ADR 0019, amended 2026-10-18).
 	// CashUnchecked is set instead when that reading could not stand for the
 	// close, so it checked no drift, and CashUncheckedReason is why, as the
-	// adapter recorded it. CashNotRead is set when the log records no reading
-	// for this session: none is taken yet, or its batch was read for a later
-	// session. Another session's check is never shown in its place.
+	// adapter recorded it. CashNotRead is set when the log holds no reading
+	// known to count for that session; CashUncheckedReason is then the reason
+	// of a failed reading that may be its own, when the log does not show
+	// whose it is. Another session's check is never shown in its place.
 	CashChecked         bool
 	CashUnchecked       bool
 	CashUncheckedReason string
@@ -265,8 +269,8 @@ type Summary struct {
 // when the journal grows, except the reading after the session's close: it
 // is the session's own whenever it was taken (readingOfSession), so the cash
 // check, holdings, cash and net liquidation shown are that reading's, at the
-// time it states. One dated after the day is no account point and no part of
-// the costs' average.
+// time it states. One that could not stand for the close is no account point
+// and no part of the costs' average, whenever it was read.
 //
 // A journal keeps the inputs the engine refused, so an input that does not
 // read or validate is skipped and counted in RejectedInputs: refusing the
@@ -354,21 +358,15 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	// at read time cannot value the session (ADR 0026 point 1; ADR 0019,
 	// amendment of 2026-10-18). Only a stale-account-snapshot decision
 	// disproves a standing close; a withheld rebalance keeps it (manual,
-	// "Reading the figures"). netBy remains the dated cost denominator.
+	// "Reading the figures"). netBy remains the dated cost denominator, which
+	// leaves out every failed reading (failedReadings).
 	closeNet := map[time.Time]float64{}
 	withheld := map[time.Time]bool{}
 	unknown := map[string]bool{}
 	pairEarlier(earlier, end, account, strategy, benchmark, netBy, closeNet, closes, withheld, unknown)
-	reading, expected := readingOfSession(envelopes, account, strategy, date)
-	switch {
-	case reading == nil:
-		s.CashNotRead = expected
-	case reading.broker.AsOfClose:
-		s.CashChecked, s.CashDrift, s.UnexplainedCash = true, reading.broker.CashDrift, reading.broker.UnexplainedCash
-	default:
-		s.CashUnchecked, s.CashUncheckedReason = true, reading.broker.NotAsOfClose
-	}
-	for _, e := range envelopes {
+	reading := s.cashCheckOf(envelopes, date)
+	failed := failedReadings(envelopes, account, strategy)
+	for i, e := range envelopes {
 		later := !e.EventTime.Before(end)
 		if later && (reading == nil || e.Type != event.AccountSnapshotEventType || e.ID != reading.accountSnapshot) {
 			continue
@@ -393,7 +391,9 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			if later {
 				continue // the session's own reading, shown at its time
 			}
-			netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			if !failed[i] {
+				netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			}
 			closeNet[p.AsOf.UTC()] = p.NetLiquidation
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
@@ -547,7 +547,8 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 	var last time.Time
 	taken := false
 	runTaken, runCash := false, false
-	for _, e := range earlier {
+	failed := failedReadings(earlier, account, strategy)
+	for i, e := range earlier {
 		if !e.EventTime.Before(end) {
 			continue
 		}
@@ -566,7 +567,9 @@ func pairEarlier(earlier []event.Envelope, end time.Time, account, strategy, ben
 				continue
 			}
 			taken, last, runTaken, runCash = true, p.AsOf, true, cash
-			netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			if !failed[i] {
+				netBy[dateOf(p.AsOf)] = p.NetLiquidation
+			}
 			closeNet[p.AsOf.UTC()] = p.NetLiquidation
 		case event.TargetsDecidedEventType:
 			var p event.TargetsDecidedPayload
@@ -611,7 +614,9 @@ func accountPointDate(e event.Envelope) string {
 // reads: its header and final record hash, its first two records (its
 // configuration and approval, ADR 0027), every configuration and approval
 // input after them (FollowChain refuses a second approval), every account
-// snapshot and target decision (the standing-close rule needs both), of
+// snapshot and target decision (the standing-close rule needs both), every
+// broker snapshot that says why it could not stand for a close (the costs'
+// average leaves that reading out, failedReadings), of
 // every fill only its ID, commission, time and version, which
 // the costs block counts (earlierFillOf), and every bar of benchmark
 // (pairEarlier). A log holding nothing
@@ -629,6 +634,11 @@ func ForHistory(recovery journal.Recovery, benchmark string) journal.Recovery {
 		case e.Kind != journal.KindInput:
 		case env.Type == event.TargetWeightConfigurationEventType, env.Type == event.OperatorRunApprovedEventType, env.Type == event.AccountSnapshotEventType:
 			keep = true
+		case env.Type == event.BrokerSnapshotEventType:
+			var p event.BrokerSnapshotPayload
+			if read(env, brokerSnapshotVersions, &p) == nil && p.NotAsOfClose != "" {
+				keep = true
+			}
 		case env.Type == event.FillEventType:
 			e.Envelope, keep = earlierFillOf(env), true
 		case env.Type == event.CompletedBarEventType:

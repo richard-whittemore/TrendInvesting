@@ -1947,7 +1947,9 @@ recorded day), and one row each for:
 
 Under the table, one sentence says what the net cost since the start is as a
 share of your **average net liquidation** (the mean of the account's recorded
-net liquidations from its first day to the summary's day), and a second says
+net liquidations from its first day to the summary's day, one a day; a day
+whose reading after the close could not stand for the close is left out, not
+filled with another day's figure), and a second says
 exactly what is counted and what may be missing. The reporter's daily summary
 carries one line, "Costs this month: commissions X, fees Y, interest Z", where
 Z is the interest paid less the interest received. The dashboard's
@@ -2198,15 +2200,25 @@ account or does not follow the last accepted snapshot replaces none of them.
   drift: not checked" and the reason, from the first failure on. The net
   liquidation, cash and holdings it shows are then that failed reading's, at
   the read time stated beside the net liquidation; they enter no return and
-  no average for the day.
-- When the log holds no reading for that session, the summary says "Cash
-  drift: not checked (no reading after this session's close is recorded yet
-  ...)", and never repeats an earlier session's check. Any account figures it
-  shows are older: go by the time stated with the net liquidation. The log
-  records a session's reading before its close, and the summary waits for the
-  close, so in practice this is a session caught up on in one batch with a
-  later one: the batch is read once, for its last session
-  ([market data](market-data.md)).
+  no average net liquidation, of that day or a later one.
+- When no reading in the log counts for that session, the summary says "Cash
+  drift: not checked (the log holds no reading that counts for this session
+  yet ...)", and never repeats an earlier session's check. Go by the time
+  stated with the net liquidation for how old its account figures are. The
+  cases: the session was caught up on in one batch with a later one, and the
+  batch is read once, for its last session ([market data](market-data.md));
+  the adapter sent only its reconciliation, since it could not check the
+  reading against any book; the engine refused the reading, as no later than
+  the last one; or the record does not read ("Inputs not read" then counts
+  it, when it is dated by that day).
+- If a batch ever held no mark, the log would not show which of its sessions
+  a failed reading was taken for. The summary then says so, "the log does not
+  show which session it was taken for", with the reason, and does not guess.
+  The adapter marks every instrument with a bar, held or not, so an account
+  holding nothing is not such a case.
+- `/api/summary.json` gives the same check (`CashChecked`, `CashUnchecked`,
+  `CashUncheckedReason`, `CashNotRead`, `CashDrift`, `UnexplainedCash`) for
+  the latest closed session, named in `CashSession`.
 - A reading is tied to its session by the log's order, not by its date, so one
   taken after a weekend or a holiday, or the same evening, is still the
   closed session's. A snapshot taken while the market is open is no

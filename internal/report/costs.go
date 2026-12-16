@@ -227,7 +227,8 @@ func (t *CostTotals) add(kind string, paid float64) {
 //
 // Share is the since-start net cost as a share of AverageNetLiquidation, the
 // mean of the account's recorded net liquidations through the summary's
-// date; ShareAvailable is false when none is recorded. Incomplete is a short
+// date, one a day, leaving out any reading after the close that could not
+// stand for it (failedReadings): such a day has no figure and is not filled; ShareAvailable is false when none is recorded. Incomplete is a short
 // reason the figures lack the Flex reader's costs (the summary line says it);
 // Note says in words what is counted and what may be missing.
 type Costs struct {
