@@ -797,6 +797,7 @@ func TestARetirementAnEarlierEngineAppliedUsesUpItsSalesID(t *testing.T) {
 		attempted string // the attempt's client order ID, "" when not attempted
 	}{
 		"one sale, which stays attempted":                   {first, 0, "joint-sale-1"},
+		"the same sale planned again, no earlier one":       {append(slices.Clone(first), incidentSale(t, incidentID)), 0, "joint-sale-1"},
 		"a second sale, not retired":                        {second, 1, "joint-sale-2"},
 		"a second sale, retired too":                        {retiredToo, 2, "joint-sale-1"},
 		"a second sale, retired and planned again":          {append(slices.Clone(retiredToo), incidentSaleAgain(t, incidentID)), 2, "joint-sale-2"},
