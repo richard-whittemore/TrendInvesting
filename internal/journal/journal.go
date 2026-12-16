@@ -502,8 +502,8 @@ type Verification struct {
 	StopReason       string
 	StopInstrumentID string
 	// InputAfterStop names the first input recorded after the stop that
-	// was not replay.run.completed, or is empty. The reducer refused any
-	// such input (ADR 0012), but the recorder keeps it as
+	// was not replay.run.completed, or is empty. The retired Turtle
+	// reducer (ADR 0029) refused any such input, but the recorder kept it as
 	// evidence of the failed run, so Verify reports it rather than refusing
 	// the journal, and such a run is never Complete.
 	InputAfterStop string
@@ -558,10 +558,11 @@ func Verify(r io.Reader) (Verification, error) {
 			continue
 		}
 		if stopped {
-			// The reducer's ordering rule (ADR 0012): after a
-			// deliberate stop, exactly one replay.run.completed may follow,
+			// The retired Turtle reducer's ordering rule (ADR 0029; kept
+			// at the turtle-final tag): after an adapter's deliberate
+			// stop (ADR 0012), exactly one replay.run.completed may follow,
 			// and nothing else. Any other input, including a second stop or
-			// a second completion, was refused, but the recorder keeps it as
+			// a second completion, was refused, but the recorder kept it as
 			// evidence of the failed run. So it is reported, not validated,
 			// never overwrites the accepted stop, and the run is never
 			// Complete.

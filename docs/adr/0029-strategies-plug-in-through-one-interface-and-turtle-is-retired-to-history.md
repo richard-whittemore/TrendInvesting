@@ -108,10 +108,10 @@ to Boost and Momentum.
   reader keeps decoding them, so a Turtle journal stays readable from the
   live tree, or refuses them and leaves old journals to the tag, is decided
   in the change that removes the reducer.
-  *Note, 2026-12-16: not yet decided. The reducer, its indicators and its
-  universe have left, and the readers are unchanged: they still decode
-  Turtle's versions. The change that removes Turtle's event payloads decides
-  it. Turtle's sizing (`internal/sizing`) stays until then, because those
+  *Decided there, 2026-12-16: the reducer, its indicators and its universe
+  have left, and the readers keep decoding Turtle's versions, unchanged. They
+  decode them with Turtle's event payloads, so the change that removes those
+  must keep this true or amend it here. Turtle's sizing (`internal/sizing`) stays until then, because those
   payloads check their figures with it, and
   `internal/strategy/rules_version.go` stays because CI refuses a change that
   removes a released version's recorded rule surface.*

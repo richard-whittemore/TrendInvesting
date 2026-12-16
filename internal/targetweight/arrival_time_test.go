@@ -66,10 +66,18 @@ func runInputs(t *testing.T, handler replay.Handler, inputs []event.Envelope) []
 	return decisions
 }
 
+// described prints an envelope replay.Equivalent may report as missing.
+func described(e *event.Envelope) string {
+	if e == nil {
+		return "no decision"
+	}
+	return fmt.Sprintf("%+v payload %s", *e, e.Payload)
+}
+
 // TestDecisionsDoNotDependOnArrivalTimes: the same inputs, recorded as
 // arriving at other times, give the same decisions in every field but
 // RecordedAt, for both live rules. A decision depends only on the ordered
-// event stream and the configuration (docs/architecture.md), so a wall-clock
+// event stream and the configuration (.greptile/rules.md), so a wall-clock
 // reading that leaked into one shows here.
 func TestDecisionsDoNotDependOnArrivalTimes(t *testing.T) {
 	for name, c := range map[string]struct {
@@ -95,7 +103,7 @@ func TestDecisionsDoNotDependOnArrivalTimes(t *testing.T) {
 			moved := arriving(c.inputs, rescheduled)
 			got := decide(moved)
 			if d := replay.Equivalent(withoutArrival(want), withoutArrival(got)); d != nil {
-				t.Fatalf("a decision depends on when its inputs arrived: %+v", d)
+				t.Fatalf("decision %d depends on when its inputs arrived:\nwant %s\ngot  %s", d.Index, described(d.Want), described(d.Got))
 			}
 			arrival := map[string]time.Time{}
 			for _, in := range moved {

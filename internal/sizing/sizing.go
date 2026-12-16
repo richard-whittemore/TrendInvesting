@@ -10,7 +10,8 @@
 // code at that tag.
 //
 // This package has no knowledge of events or replay and imports nothing from
-// internal/event: it declares its own Mode, with event.SizingMode's values.
+// internal/event: it declares its own Mode, with the same strings as
+// event.SizingMode when the reducer left; no live code maps one to the other.
 //
 // Every entry point fails closed on a zero, negative, or not-yet-warm
 // volatility value (.greptile/rules.md). Non-finite inputs are rejected
