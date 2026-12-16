@@ -55,7 +55,8 @@ reading after the close nothing else could end it, so there a complete
 reconcile does. An incomplete reconnect read during it belongs to the same
 episode, with its own back-off from 1 minute. A cut-off names no delivery
 waiting, so it pages at 60 minutes and not at once: one on its own passes
-with the next reading (ADR 0025, clarification of 2026-12-15).
+with the next reading (build detail, not ratified text: ADR 0025,
+clarification of 2026-12-15, "How it is built").
 
 A cut-off that cannot be recorded stops the adapter, whose exit pages: no
 reading is lost, and without the record nobody would be told. A wait whose

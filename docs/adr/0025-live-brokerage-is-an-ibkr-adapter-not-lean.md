@@ -494,31 +494,51 @@ reconciles it and takes the reading again, with no limit. Every reconcile can
 succeed while every such reading is cut off: the session is never delivered
 and nobody is told.
 
-**The clarification.**
+**The clarification (the ratified text).**
 
-- An episode also covers a post-close reading that IBKR does not finish. It
-  starts at the first such reading cut off, or goes on with the episode
-  already open, under the same record and the same 60-minute page.
-- A good reconcile does not end such an episode, after a restart either. Only
-  a finished post-close reading, or a stop of the adapter for a person, does.
-  An adapter that takes no post-close readings cannot have one finish, so
-  there a good reconcile ends any episode, as before.
-- The episode goes on through a wait in which no reading is taken (the next
-  session's closes file, the executions proof, or a commission), since such a
-  wait does not show that IBKR answers in full. The record's reason names the
-  wait while it lasts. It sends no second page.
+- An episode also covers a post-close reading that IBKR keeps cutting off,
+  with the same 60-minute page.
+- A good reconcile does not end such an episode.
 - A post-close reading cut off that cannot be recorded stops the adapter, so
   its exit pages. A wait whose name cannot be recorded does not: the failure
-  is logged, and the adapter goes on and tries again while the wait lasts,
-  since a whole record stays with the episode's start and still pages, with or
-  without the wait's name. If the wall clock also stepped back, the page may
-  be late by that step until a write succeeds. A failure to remove the record
-  never discards a finished reading and never replaces a stop's own reason.
+  is logged, and the adapter goes on.
 - **Not judged yet: an order due.** The adapter does not judge whether an
   order is due (clarification 1) at such a cut-off, and the record's empty
   `order_due` does not say that none is. So it does not stop after three
   tries there: it reads again without limit, and the 60-minute page is what
   tells a person. That stop is separate work.
+
+**How it is built.** This is build detail, not ratified text.
+
+- The episode starts at the first such reading cut off, or goes on with the
+  episode already open, in the same record. Only a finished post-close
+  reading, or a stop of the adapter for a person, ends it; a good reconcile
+  does not, after a restart either.
+- An adapter that takes no post-close readings cannot have one finish, so
+  there a good reconcile ends any episode, as before.
+- The episode goes on through a wait in which no reading is taken (the next
+  session's closes file, the executions proof, or a commission), since such a
+  wait does not show that IBKR answers in full. The record's reason names the
+  wait while it lasts. It sends no second page.
+- The record of a post-close cut-off names no waiting delivery, though the
+  session's batch waits behind the reading. So it pages at 60 minutes, and
+  not at once as clarification 3 has it for a delivery waiting behind a
+  start-up or reconnect read.
+- When a wait's name cannot be recorded, the adapter tries again while the
+  wait lasts. A whole record stays with the episode's start and still pages,
+  with or without the wait's name.
+- **Known limit: the page can be late after a clock step back.** If the wall
+  clock also stepped back while a wait's name cannot be recorded, the page
+  may be late by that step until a write succeeds. In that one case this
+  departs from the 2026-12-14 clock rule (clarification 4), under which a
+  step back never delays the page. The owner has not been asked about this
+  departure by name.
+- A failure to remove the record never discards a finished reading and never
+  replaces a stop's own reason.
+- In an adapter that takes post-close readings, a record it cannot read is
+  kept through a good reconcile, since it may be such an episode's. It stays
+  until a post-close reading finishes or an incomplete read replaces it, or
+  the adapter stops for a person.
 
 **What does not change.** It adds a page. It changes no order, sale or
 reconciliation rule: nothing reaches the engine from a reading that is not
