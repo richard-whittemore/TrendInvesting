@@ -17,9 +17,23 @@ permissions:
 env:
   GOTOOLCHAIN: local
 
+# One run at a time for each tag, never cancelling one in progress. Each tag
+# has its own group because GitHub keeps one waiting run per group and drops
+# the older: one group for every tag would lose a tag's release. Runs on
+# different tags share no tag and no release; a waiting run that is dropped
+# is replaced by a newer run on the same tag.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-24.04
+    # No run had published a release when this was set, so it is an estimate:
+    # 10 minutes for the replay step's own limit and 20 for the steps with
+    # none (checkout, Go, a build with no cache, the attestation and the
+    # upload). Time spent waiting for a runner does not count.
+    timeout-minutes: 30
     permissions:
       # Create the release and attach the programs.
       contents: write
@@ -114,3 +128,31 @@ jobs:
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
             --notes "Install on the server with: sudo ti-release $TAG" \
             "${programs[@]}" checksums.txt attestation.sigstore.json
+
+  # Any end but success, a timeout or a cancelled run included, opens or
+  # updates one issue in this repository (docs/manual/server.md, "When a
+  # release fails").
+  alert:
+    needs: release
+    if: always() && needs.release.result != 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # Read the alert script.
+      contents: read
+      # Open or comment on the issue; this job writes nothing else.
+      issues: write
+    steps:
+      - name: Check out the alert script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Open or update the failed-release issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RESULT: ${{ needs.release.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: scripts/release-tag/alert-failed-release.sh
