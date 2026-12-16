@@ -372,9 +372,12 @@ import (
 //     before the alarm's reading decides differently under it.
 //   - 1.41.0 records each fill, lifecycle report, retirement or clearance it
 //     refuses (strategy.input.refused version 1, with the reason), where
-//     1.40.0 left the refused input alone in the journal. It refuses exactly
-//     what 1.40.0 did, and decides the same from everything else; a journal
-//     holding a refused report has one record more here. The reason is part
+//     1.40.0 left the refused input alone in the journal, so a journal
+//     holding a refused report has one record more here. A report that only
+//     the risk gate refuses also leaves the order as it was, where 1.40.0
+//     had already changed it in the handler's own order record: a journal
+//     going on after one can decide differently on that order. Everything
+//     else is refused and decided as 1.40.0 did. The reason is part
 //     of the record, so a refusal worded otherwise is another rules version
 //     (ADR 0016).
 const RulesVersion = "1.41.0"
