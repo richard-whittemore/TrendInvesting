@@ -137,8 +137,9 @@ was sent; the dashboard shows the state now.
   the month's buys and the frozen instruments' orders, not this sell. The
   steps below release it as they stand, but until that incident is cleared the
   sell goes only when IBKR's latest snapshot, its holdings and open orders both
-  readable, sizes it: without one the gate refuses it (`broker-holding`). The
-  buys wait for the incident to be cleared.
+  readable, sizes it. The gate refuses it as `broker-holding` when the
+  latest snapshot is missing or unreadable, or shows fewer shares free to sell,
+  and as `stale-broker-snapshot` when that snapshot is readable but not fresh. The buys wait for the incident to be cleared.
 
 1. **Check IBKR** for an open sell of the instrument from any client,
    cancel-pending included, and the shares held.
@@ -156,10 +157,14 @@ was sent; the dashboard shows the state now.
    this instrument, as above.
 
 Acknowledge the page with the key it ends with. That stops the repeats; it
-does not release the count. The page belongs to the run's own log, so a fresh
-run stops its repeats too, even one that carries the incident in force. If a
-later month-end holds the sell back again, a new page comes, and it names the
-state that run is in.
+does not release the count. The page belongs to the run's own log, so once the
+reporter reads a fresh run's log it sends no more repeats, even if that run
+carries the incident in force. A Pushover page already ringing is not
+cancelled: it rings every 60 seconds until you acknowledge it in the app or 30
+minutes pass. Its GitHub issue stays open unless the reporter saw your
+acknowledgement in the old run's log; close it yourself. If a later month-end
+holds the sell back again, a new page comes, and it names the state that run is
+in.
 
 ## A restart mid-rebalance
 

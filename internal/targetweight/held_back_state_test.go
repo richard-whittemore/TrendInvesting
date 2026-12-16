@@ -49,13 +49,14 @@ func TestAFailedReconciliationWithNoStateRecordNeverReadsAsNormal(t *testing.T) 
 	for name, c := range map[string]struct {
 		unreadable []string
 		carried    *event.IncidentInForce
+		actions    []string // each failed reconciliation's, in order
 		states     int
 		want       string
 	}{
-		"Degraded, then the same difference":  {nil, nil, 1, "but the engine is Degraded on instruments [HHH]"},
-		"Halted, then unverifiable again":     {[]string{event.ReconciliationComponentPositions}, nil, 1, "but the engine is Halted"},
-		"carried Halted, then a difference":   {nil, &event.IncidentInForce{State: event.EngineStateHalted}, 0, "but the engine is Halted"},
-		"carried Degraded on that difference": {nil, &event.IncidentInForce{State: event.EngineStateDegraded, ScopeInstrumentIDs: []string{"HHH"}}, 0, "but the engine is Degraded on instruments [HHH]"},
+		"Degraded, then the same difference":  {nil, nil, []string{event.ReconciliationActionDegrade, event.ReconciliationActionDegrade}, 1, "but the engine is Degraded on instruments [HHH]"},
+		"Halted, then unverifiable again":     {[]string{event.ReconciliationComponentPositions}, nil, []string{event.ReconciliationActionHalt, event.ReconciliationActionHalt}, 1, "but the engine is Halted"},
+		"carried Halted, then a difference":   {nil, &event.IncidentInForce{State: event.EngineStateHalted}, []string{event.ReconciliationActionDegrade, event.ReconciliationActionDegrade}, 0, "but the engine is Halted"},
+		"carried Degraded on that difference": {nil, &event.IncidentInForce{State: event.EngineStateDegraded, ScopeInstrumentIDs: []string{"HHH"}}, []string{event.ReconciliationActionDegrade, event.ReconciliationActionDegrade}, 0, "but the engine is Degraded on instruments [HHH]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			approval := iraApproval(nil)
@@ -80,16 +81,16 @@ func TestAFailedReconciliationWithNoStateRecordNeverReadsAsNormal(t *testing.T) 
 					}
 					return append(in, handSellOfHHH(t, s, session))
 				}})
-			failed := 0
+			var actions []string
 			for _, e := range ofType(r.decisions, event.ReconciliationResultEventType) {
 				var p event.ReconciliationResultPayload
 				decode(t, e, &p)
 				if p.Action != event.ReconciliationActionContinue {
-					failed++
+					actions = append(actions, p.Action)
 				}
 			}
-			if states := len(ofType(r.decisions, event.EngineStateEventType)); failed < 2 || states != c.states {
-				t.Fatalf("setup: %d failed reconciliations and %d state records, want two or more and %d", failed, states, c.states)
+			if states := len(ofType(r.decisions, event.EngineStateEventType)); !slices.Equal(actions, c.actions) || states != c.states {
+				t.Fatalf("setup: failed reconciliations %v and %d state records, want %v and %d", actions, states, c.actions, c.states)
 			}
 			pages := heldBackPages(t, r)
 			if len(pages) != 1 || !strings.Contains(pages[0].Body, c.want) {

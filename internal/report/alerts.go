@@ -1443,7 +1443,7 @@ func plannedHeldBack(p event.OrderPlannedPayload) (s heldBackSell, ok bool) {
 // refuses only the buys and those instruments' orders (ADR 0026, point 3),
 // so the fresh run still releases this sell, which the gate then lets go
 // only when a readable broker snapshot sizes it (ADR 0019, amended
-// 2026-09-24).
+// 2026-10-17, reading 10, "Any other sell").
 //
 // Invariant: no order of the run is working when a rebalance is planned,
 // since one withholds it (ADR 0026, point 5), so every held-back sell in the

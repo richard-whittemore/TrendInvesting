@@ -2377,8 +2377,12 @@ page you for an IRA, and one does not:
   or on cash only, the engine refuses the month's buys but not this sell, and
   the fresh run alone releases it; until that incident is cleared, the sell
   goes only when IBKR's latest snapshot, its holdings and open orders both
-  readable, sizes it. The page is read from the run's own log, so a fresh run
-  stops its repeats whether or not its approval clears the incident. If a later
+  readable and the snapshot fresh, sizes it. The page is read from the run's
+  own log, so once the reporter reads a fresh run's log it sends no more
+  repeats, whether or not the approval cleared the incident. A Pushover page
+  already ringing is not cancelled: it rings until you acknowledge it in the
+  app or its 30 minutes pass. Its GitHub issue stays open unless the reporter
+  saw your acknowledgement in the old run's log; close it yourself. If a later
   month-end holds the sell back again, a new page names the state that run is
   in.
 - A **decided rebalance** whose sells complete pages nothing; the daily summary
