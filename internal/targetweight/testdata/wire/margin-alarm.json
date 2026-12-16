@@ -3,6 +3,7 @@
   "type": "risk.margin.alarm",
   "schema_version": 1,
   "event_time": "2025-01-03T18:00:00Z",
+  "causation_id": "margin:0",
   "payload": {
     "account_id": "joint",
     "snapshot_id": "margin:0",

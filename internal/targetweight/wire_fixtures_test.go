@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
 var updateWireFixtures = flag.Bool("update-wire-fixtures", false, "rewrite internal/targetweight/testdata/wire from the handler's output")
@@ -31,8 +32,11 @@ type wireRecord struct {
 // fixture the reporter's tests decode (internal/report,
 // TestTheReporterReadsTheEnginesWireFixtures), so a changed field name on
 // either side fails a test (ADR 0015).
-func holdWireFixture(t *testing.T, name string, e event.Envelope) {
+// The record is stamped by replay.Stamp from the input that caused it, as
+// the journal stamps every decision.
+func holdWireFixture(t *testing.T, name string, input, e event.Envelope) {
 	t.Helper()
+	e = replay.Stamp(input, e, 1)
 	got, err := json.MarshalIndent(wireRecord{ID: e.ID, Type: e.Type, SchemaVersion: e.SchemaVersion, EventTime: e.EventTime, CausationID: e.CausationID, Payload: e.Payload}, "", "  ")
 	if err != nil {
 		t.Fatal(err)
@@ -61,12 +65,13 @@ func TestTheHandlerJournalsTheMarginAlarmAndTheWithheldSaleTheReporterReads(t *t
 	h, s := configured(t)
 	mustApply(t, h, s.broker(t, "k0", borrowing(sessionEnd(0))))
 	at := sessionEnd(1).Add(-3 * time.Hour)
-	out := mustApply(t, h, s.marginReading(t, "margin:0", marginReading(at, 0.1)))
+	in := s.marginReading(t, "margin:0", marginReading(at, 0.1))
+	out := mustApply(t, h, in)
 	if len(out) != 2 || out[0].Type != event.MarginAlarmEventType || out[1].Type != event.SaleWithheldEventType {
 		t.Fatalf("emitted %+v, want the alarm and the withheld sale", out)
 	}
-	holdWireFixture(t, "margin-alarm.json", out[0])
-	holdWireFixture(t, "sale-withheld.json", out[1])
+	holdWireFixture(t, "margin-alarm.json", in, out[0])
+	holdWireFixture(t, "sale-withheld.json", in, out[1])
 }
 
 // TestTheHandlerJournalsTheReconciliationResultTheReporterReads: a close
@@ -74,9 +79,24 @@ func TestTheHandlerJournalsTheMarginAlarmAndTheWithheldSaleTheReporterReads(t *t
 // fixture holds (ADR 0019, amended 2026-10-21).
 func TestTheHandlerJournalsTheReconciliationResultTheReporterReads(t *testing.T) {
 	h, s := bookedBoost(t)
-	out := mustApply(t, h, boostSnapshot(t, s, "snapshot:1", 1, 150))
+	in := boostSnapshot(t, s, "snapshot:1", 1, 150)
+	out := mustApply(t, h, in)
 	if len(out) != 2 || out[0].Type != event.ReconciliationResultEventType {
 		t.Fatalf("want the check's result and the engine state, got %+v", out)
 	}
-	holdWireFixture(t, "reconciliation-result.json", out[0])
+	holdWireFixture(t, "reconciliation-result.json", in, out[0])
+}
+
+// TestTheHandlerJournalsTheMatchedCashResultTheAdapterReads: a morning
+// reading whose cash and holdings match the book journals the result with
+// cash compared that the IBKR adapter's book basis counts as explained cash
+// (adapter/ibkr/tests/test_reconciliation_result_fixture.py).
+func TestTheHandlerJournalsTheMatchedCashResultTheAdapterReads(t *testing.T) {
+	h, s := cashBookedBoost(t)
+	in := reconciliationInput(t, s, "reconciliation:1", observation("joint", 147, -4700))
+	out := mustApply(t, h, in)
+	if len(out) != 1 || out[0].Type != event.ReconciliationResultEventType {
+		t.Fatalf("want the result alone, got %+v", out)
+	}
+	holdWireFixture(t, "reconciliation-result-matched.json", in, out[0])
 }

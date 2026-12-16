@@ -126,6 +126,10 @@ var wireCoverage = map[string]wireEntry{
 	"operator.run.approved":       {fixture: "cmd/operator/testdata/run-approved.json", test: "cmd/engine/operator_wire_test.go:TestTheEngineReadsTheOperatorToolsRunApprovalFixture", payload: func() any { return new(event.OperatorRunApprovedPayload) }, version: event.OperatorRunApprovedSchemaVersion},
 	// The engine to the reporter, which reads its log: the engine's tests
 	// write exactly these files (internal/targetweight/wire_fixtures_test.go).
+	// Not yet held to them: the restart check and journal-query's decoders
+	// (risk.sale.withheld, risk.reconciliation.result). The IBKR adapter's
+	// book basis is held to the result's fixtures and a matched one beside
+	// it (adapter/ibkr/tests/test_reconciliation_result_fixture.py).
 	"risk.margin.alarm":          {fixture: engineWire + "margin-alarm.json", test: engineWireTest, payload: func() any { return new(event.MarginAlarmPayload) }},
 	"risk.sale.withheld":         {fixture: engineWire + "sale-withheld.json", test: engineWireTest, payload: func() any { return new(event.SaleWithheldPayload) }},
 	"risk.reconciliation.result": {fixture: engineWire + "reconciliation-result.json", test: engineWireTest, payload: func() any { return new(event.ReconciliationResultPayload) }},

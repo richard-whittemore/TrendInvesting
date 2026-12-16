@@ -3,6 +3,7 @@
   "type": "risk.reconciliation.result",
   "schema_version": 1,
   "event_time": "2025-01-03T21:00:00Z",
+  "causation_id": "snapshot:1",
   "payload": {
     "account_id": "joint",
     "reconciliation_id": "close-snapshot:snapshot:1",

@@ -53,6 +53,9 @@ func (s *stream) engineWireFixture(name, eventType string) json.RawMessage {
 // engine's tests journal them, and states what it reads from each (ADR 0015).
 func TestTheReporterReadsTheEnginesWireFixtures(t *testing.T) {
 	s := newStream(t)
+	at := time.Date(2025, time.January, 3, 18, 0, 0, 0, time.UTC)
+	s.add(event.MarginReadingEventType, event.MarginReadingSchemaVersion, "margin:0", at,
+		event.MarginReadingPayload{AccountID: "joint", AsOf: at, Currency: "USD", NetLiquidation: 4000, ExcessLiquidity: 400})
 	s.engineWireFixture("margin-alarm.json", event.MarginAlarmEventType)
 	s.engineWireFixture("sale-withheld.json", event.SaleWithheldEventType)
 	s.engineWireFixture("reconciliation-result.json", event.ReconciliationResultEventType)
@@ -61,7 +64,9 @@ func TestTheReporterReadsTheEnginesWireFixtures(t *testing.T) {
 	alarms := ofKind(got, report.KindMarginAlarm)
 	if len(alarms) != 1 || alarms[0].Severity != report.Urgent || alarms[0].AccountID != "joint" ||
 		!strings.Contains(alarms[0].Body, "Excess Liquidity 400.00 of net liquidation 4000.00, 10.00%") ||
-		!strings.Contains(alarms[0].Body, "warning below 40%, urgent below 20%") {
+		!strings.Contains(alarms[0].Body, "warning below 40%, urgent below 20%") ||
+		!strings.Contains(alarms[0].Body, "margin reading") || !strings.Contains(alarms[0].Body, "since 2025-01-03T18:00:00Z") ||
+		!strings.Contains(alarms[0].Body, "The automatic sale waits for a fresh account reading") {
 		t.Errorf("margin alarm alerts %+v, want one urgent alert stating the reading and thresholds", alarms)
 	}
 
@@ -78,7 +83,9 @@ func TestTheReporterReadsTheEnginesWireFixtures(t *testing.T) {
 	}
 
 	results := ofKind(got, report.KindReconciliation)
-	if len(results) != 1 || results[0].AccountID != "joint" || !strings.Contains(results[0].Body, "SPY") {
-		t.Errorf("reconciliation alerts %+v, want one naming SPY, the instrument in doubt", results)
+	if len(results) != 1 || results[0].AccountID != "joint" ||
+		!strings.Contains(results[0].Title, "unexplained") || !strings.Contains(results[0].Title, "close-snapshot:snapshot:1") ||
+		!strings.Contains(results[0].Body, "an unexplained difference in [SPY]") || !strings.Contains(results[0].Body, "against the book snapshot:0") {
+		t.Errorf("reconciliation alerts %+v, want one for close-snapshot:snapshot:1 naming the scope [SPY] and the book snapshot:0", results)
 	}
 }
