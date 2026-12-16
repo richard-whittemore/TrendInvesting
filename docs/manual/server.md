@@ -1035,11 +1035,12 @@ such as `cpu-steal: 4.2% over 300 s`, to `journalctl -u ti-cpu-steal`.
   counts as neither high nor low. Time counted before a reboot, or before an
   outage, is kept however long the gap: two high readings, a day offline and
   one high reading after the boot open a page.
-- **A corrupt saved record** (the file the check keeps between runs) ends an
-  open episode: the check starts again from nothing, the run succeeds, and the
-  open page resolves although steal may still be high. It shows only as the
-  line `cpu-steal: the saved readings are corrupt; starting again` in
-  `journalctl -u ti-cpu-steal`. A new page needs three more high readings.
+- **A corrupt saved record** (the file the check keeps between runs) fails the
+  unit, because a page may have been open and the record can no longer say.
+  The journal line is `cpu-steal: the saved readings are corrupt; an episode
+  may have been open, so it is taken as open`. The check starts counting again
+  by itself, and the page resolves once steal has been at or below 30% for 15
+  minutes. There is nothing to repair.
 - **Counters that cannot be read** fail the unit too, so you are told. They
   never count as low, and never end a page that is open.
 

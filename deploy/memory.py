@@ -91,7 +91,8 @@ def steal(record, *, proc=Path("/proc"), say=print):
     An episode opens after STEAL_SECONDS of readings above STEAL_PERCENT and
     ends after as long at or below it. A reset counter (a reboot) starts a new
     baseline and counts toward neither. An unreadable one changes nothing: it
-    raises, or keeps an open episode open (docs/live-trading/lessons-2026-10.md
+    raises, or keeps an open episode open. A corrupt record opens an episode,
+    because it may have held one (docs/live-trading/lessons-2026-10.md
     L8: a failed reading is visible, never a zero).
     """
     record, proc = Path(record), Path(proc)
@@ -100,8 +101,8 @@ def steal(record, *, proc=Path("/proc"), say=print):
     except FileNotFoundError:
         last, high, low, episode = None, 0, 0, False
     except ValueError:
-        say("cpu-steal: the saved readings are corrupt; starting again")
-        last, high, low, episode = None, 0, 0, False
+        say("cpu-steal: the saved readings are corrupt; an episode may have been open, so it is taken as open")
+        last, high, low, episode = None, 0, 0, True
     try:
         reading = dict(cpu_ticks(proc), uptime=float((proc / "uptime").read_text().split()[0]),
                        boot=(proc / "sys/kernel/random/boot_id").read_text().strip())
@@ -133,8 +134,7 @@ def steal(record, *, proc=Path("/proc"), say=print):
     part = record.with_name(record.name + ".new")
     part.write_text(json.dumps(dict(last=reading, high_seconds=high, low_seconds=low, episode=episode), sort_keys=True))
     os.replace(part, record)
-    say(said + (f"; high steal: it stayed above {STEAL_PERCENT}% for 15 minutes and has not yet been lower for as long"
-                if episode else ""))
+    say(said + (f"; failing until steal has been at or below {STEAL_PERCENT}% for 15 minutes" if episode else ""))
     return episode
 
 

@@ -198,7 +198,7 @@ class CpuStealTests(unittest.TestCase):
         (self.proc / "stat").write_text("")
         self.assertTrue(self.check(), "an open episode stays open")
 
-    def test_a_malformed_record_starts_again(self):
+    def test_a_malformed_record_fails_until_steal_has_been_low_for_fifteen_minutes(self):
         good = json.loads(self.state.read_text())
         bad = [[], dict(good, last={}), dict(good, last=[]), dict(good, high_seconds="x"), dict(good, high_seconds=True),
                dict(good, low_seconds=-1), dict(good, low_seconds=float("nan")), dict(good, episode=1)]
@@ -209,9 +209,16 @@ class CpuStealTests(unittest.TestCase):
             with self.subTest(record=record):
                 self.said.clear()
                 self.state.write_text(json.dumps(record))
-                self.assertFalse(self.read(58))
+                self.assertTrue(self.read(5), "an episode may have been open, so it is taken as open")
                 self.assertIn("corrupt", self.said[0])
-                self.assertEqual([self.read(58) for _ in range(3)], [False, False, True])
+                self.assertNotIn("stayed above", self.said[-1], "no high reading is claimed")
+                self.assertEqual([self.read(5) for _ in range(3)], [True, True, False])
+
+    def test_a_record_emptied_during_an_episode_does_not_end_it(self):
+        self.read(58), self.read(58)
+        self.assertTrue(self.read(58))
+        self.state.write_text("")
+        self.assertEqual([self.read(58) for _ in range(5)], [True] * 5)
 
     def run_main(self):
         """memory.py steal through main(): the exit status is the page."""
