@@ -1,14 +1,13 @@
 package journalquery
 
 import (
-	"errors"
 	"fmt"
-	"math/big"
 	"sort"
 	"strconv"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/reconcile"
 )
 
 // step is the position in one instrument after one fill, or after a split,
@@ -66,25 +65,6 @@ func shareViews(items []item) map[string]shareView {
 	return views
 }
 
-// splitShares is held shares after a split of newShares for oldShares in
-// the broker's own shares: the holding converted at the ratio and truncated
-// toward zero, the fraction being what the broker paid cash in lieu for.
-// At a fractional scale a remainder is refused rather than a tick discarded.
-// This is the reconciliation's own arithmetic for a split (ADR 0019,
-// "Explained means"; ADR 0023; ADR 0026 D7-F).
-func splitShares(held, newShares, oldShares, scale int64) (int64, error) {
-	scaled := new(big.Int).Mul(big.NewInt(held), big.NewInt(newShares))
-	remainder := new(big.Int)
-	scaled.QuoRem(scaled, big.NewInt(oldShares), remainder)
-	if scale != 0 && remainder.Sign() != 0 {
-		return 0, errors.New("the split produces more than four decimal places; no fractional tick may be discarded")
-	}
-	if !scaled.IsInt64() {
-		return 0, fmt.Errorf("%d shares split %d for %d is more shares than a position can count (int64 overflow)", held, newShares, oldShares)
-	}
-	return scaled.Int64(), nil
-}
-
 // check compares what the fills since the previous snapshot imply with what
 // the next snapshot reports, for one instrument.
 type check struct {
@@ -126,7 +106,8 @@ func addQuantity(a, b int64) (int64, bool) {
 // nothing, and the reducer's cash-in-lieu decision takes its engine shares
 // lost off the holding once, exactly as the engine's simulated account does
 // (ADR 0004, as amended; ADR 0023). In the broker's own shares the split
-// converts the holding at its ratio (splitShares). An account whose view the
+// converts the holding at its ratio (reconcile.SplitShares), the same
+// conversion the reconciliation makes. An account whose view the
 // journal does not state, or states both ways, cannot be split without a
 // guess, so the report is refused by record (ADR 0015).
 func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []step, err error) {
@@ -225,7 +206,7 @@ func rebuild(j Journal, items []item) (steps []step, checks []check, trailing []
 					continue
 				}
 				before := book[it.split.InstrumentID]
-				after, err := splitShares(before, it.split.NewShares, it.split.OldShares, scales[account])
+				after, err := reconcile.SplitShares(before, it.split.NewShares, it.split.OldShares, scales[account])
 				if err != nil {
 					return nil, nil, nil, fmt.Errorf("%s: record %d: the split of %s in account %q: %w", j.Name, it.seq, it.split.InstrumentID, accountCell(account), err)
 				}
