@@ -1660,17 +1660,34 @@ in every command.
 5. Check that it worked. All three must be so:
    - The command in step 4 gave no error. That alone proves nothing: the job
      also ends without an error when it only waited and wrote no file.
-   - `sudo journalctl -u ti-data@trad-ira.service -n 5` shows the job's last
-     line as a file's path (`/var/lib/...jsonl`), not a line that starts
-     `ti-data: ...`, which says what the job is waiting for. Skip the lines
-     from `systemd` after it.
+   - `sudo journalctl -u ti-data@trad-ira.service -n 5 --no-pager -o cat` shows
+     the job's last line. It must be a file's path, starting `/var/lib/` and
+     ending `.jsonl`. A line that starts `ti-data: ` instead says what the job
+     is waiting for. Skip the lines after it that come from the system, such
+     as `... Deactivated successfully.` and `Finished ...`.
    - `manifest.json` lists the file that path names, and that file ends at the
      refused file's session or a later one. If the refused file's name gives no
      session date, the file must end at the last session the market held before
      today.
 
    Then run `sudo systemctl start ti-adapter@trad-ira.service`. If any of the
-   three is not so, leave the adapter stopped and get help.
+   three is not so, leave the adapter stopped and get help, except in this one
+   case:
+
+   **The line says `ti-data: session <date> is not available yet`.** This is a
+   wait, not a fault. From an hour after a trading day's close (17:00 New York,
+   or 14:00 on an early close) the job asks for that day's prices, which the
+   free plan does not serve until the next morning, and until then it writes
+   nothing, not even the refused file's session. Leave the adapter stopped, do
+   not run the job again, and do step 6 now. The timer runs the job at 06:15,
+   07:15 and 08:15 New York, Monday to Friday (the Roth IRA's at 06:30, 07:30
+   and 08:30). On the next trading day, after the first of these, check that
+   `systemctl is-active ti-data@trad-ira.service` says `inactive`, then do the
+   second and third checks again. If the line still says `is not available
+   yet`, check again after the next run. Start the adapter only when both
+   checks pass, before 09:00 New York if you can: later than that, a decision
+   that was due can be withheld. If the job says `failed`, or the checks have
+   not passed after the last run, leave the adapter stopped and get help.
 6. **Always, at the end:** `sudo systemctl start ti-data@trad-ira.timer`, and
    check that `systemctl is-active ti-data@trad-ira.timer` says `active`. It
    may run the job at once if a firing was missed.

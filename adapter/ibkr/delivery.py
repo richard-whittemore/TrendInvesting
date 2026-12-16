@@ -162,6 +162,8 @@ SESSION_OPEN = clock_time(9, 30)
 # Boost's stream folder in the data job's streams (STREAMS/boost/<run>/); every
 # other is an IRA's, named for its instance (adapter/marketdata/tidata.py).
 BOOST = "boost"
+# The IRA whose units the manual's refused-file steps name (docs/manual/market-data.md, "What happens to the file").
+MANUAL_IRA = "trad-ira"
 
 
 # The data job's calendar and table of the inputs it writes, loaded by path
@@ -216,7 +218,8 @@ def _settle(path):
     run of it still going may list the file only when it ends, so the message
     gives no step that moves it: the manual's steps stop the job's timer and
     wait for a running job before the manifest is read. Those steps name the
-    Traditional IRA's units, so the message gives the name to put in them.
+    Traditional IRA's units, so another IRA's message gives the name to put in
+    them.
     """
     manual = " (docs/manual/market-data.md, \"What happens to the file\")"
     instance = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(path))))
@@ -224,9 +227,10 @@ def _settle(path):
         return ("with the adapter stopped, move the file out of the run's stream folder (keep it: it is evidence, "
                 "never edit it), run the data job again (sudo systemctl start ti-data.service), and start the adapter "
                 "again (sudo systemctl start ti-adapter-boost)" + manual)
+    rename = "" if instance == MANUAL_IRA else ", with this account's name ({}) in place of {}".format(
+        instance, MANUAL_IRA)
     return ("do not move the file, leave the adapter ti-adapter@{} stopped, and start nothing by hand until you have "
-            "followed the IRA steps, with this account's name ({}) in place of trad-ira".format(instance, instance)
-            + manual)
+            "followed the IRA steps{}".format(instance, rename) + manual)
 
 
 def _refused(path, why):

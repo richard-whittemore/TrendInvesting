@@ -508,7 +508,7 @@ class DeliveryTests(unittest.TestCase):
                      "start nothing by hand until you have followed the IRA steps",
                      "docs/manual/market-data.md, \"What happens to the file\""):
             self.assertIn(part, said)
-        for wrong in ("move the file out", "systemctl", "read manifest.json", "boost", "<instance>"):
+        for wrong in ("move the file out", "systemctl", "read manifest.json", "boost", "<instance>", "in place of"):
             self.assertNotIn(wrong, said)
 
     def test_an_ira_whose_units_the_manual_does_not_name_is_told_to_put_its_own_name_in_them(self):
