@@ -1547,9 +1547,11 @@ a real loss can look older than the login until the clock passes the login's
 time and the adapter reports the loss again (a running adapter does so about
 every five minutes).
 
-An incident that was already open closes only on a completed login, restoration
-or reconciliation at or after its own start. One first seen after the login that
-outdates its loss therefore keeps reminding until the next completed login.
+An incident the journals opened closes only on a completed login (while it is
+IBC's newest login event), restoration or reconciliation at or after its own
+start, with no line dated ahead of the clock. One first seen after the login that
+outdates its loss therefore keeps reminding until the next completed login, or
+until the restarted adapter reports restoration or reconciliation.
 
 A silent IBKR session drop without an IBC event therefore takes
 about three hours plus the ten-minute detection grace to detect; paging eligibility
