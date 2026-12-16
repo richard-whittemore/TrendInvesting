@@ -53,8 +53,15 @@ reporter checks every 5 minutes, around the clock, seven days a week).
 
 1. **Read whether the sale waits.** If the page says *the automatic sale
    waits for a fresh account reading; sell by hand if it matters now*, nothing
-   has been sold: the alarm came from a reading during the day, and the latest
-   full IBKR snapshot is too old to size the sale. The program decides it
+   had been sold when the alarm was raised: it came from a reading during the
+   day, and the latest full IBKR snapshot was too old to size the sale. **First
+   look for "sale back to 98% sent"**, with the page or just after it: the
+   adapter takes one extra full snapshot at once, and the program can sell
+   from it during the session. If there is none, read the adapter's
+   journal (`journalctl -u ti-adapter-boost | grep 'extra full snapshot'`):
+   `not sent` or `dropped unsent` means it failed and is not tried again for
+   this alarm. (Built, not yet installed on the server: until then the journal
+   has no such line.) The program then decides the sale
    again at the next full snapshot read at or after the reading that raised
    the alarm, normally after the close, if the alarm is still urgent. A full
    snapshot read before that reading is passed over, and nothing records or
@@ -151,6 +158,12 @@ boost buy while it lasts; sales and holding at 98% are unaffected.
 
 ## Before live money
 
-The joint account goes live only after this runbook has been rehearsed in
-paper trading with an injected low Excess Liquidity reading, handled end to
-end (plan.md section 9, phase 5).
+The joint account goes live only after both of these (plan.md section 9,
+phase 5):
+
+- the extra full snapshot for an urgent sale
+  ([IBKR adapter](../manual/ibkr-adapter.md#the-extra-full-snapshot-for-an-urgent-sale))
+  and an engine on rules 1.40.0 or later are installed on the server;
+- this runbook has been rehearsed in paper trading with an injected low Excess
+  Liquidity reading, handled end to end, the sale during the session
+  included.

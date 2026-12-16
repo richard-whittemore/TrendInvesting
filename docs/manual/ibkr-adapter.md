@@ -71,6 +71,7 @@ subject to the paper gate, and live sending remains disabled.
 | Main loop (`loop.py`) | At start: takes the pending file's lock, connects to the engine's socket, reads the engine's durable log, connects to IB Gateway, matches IBKR's orders against the orders the engine released, records IBKR's positions and cash for the engine to reconcile once the engine holds a book (read only once every replayed fill is recorded, sent before any market data, and tried at most three times in a row if IBKR does not give the positions or cash, then it stops for you), then asks again for any input a stop left waiting. It does the same after every reconnect. Each step reads IB Gateway's callbacks and, while the link is up and matched, sends the engine its waiting inputs in order ([re-delivery](redelivery.md)). Before each input it reads the engine's durable log for the input numbers and the run, but parses only what the engine added since the last input: the earlier part is checked byte for byte (by its SHA-256) against what it already read, and if the file was replaced, got shorter or changed there, it reads the whole log again, exactly as at start, and refuses whatever the whole read refuses. So a long batch (an IRA warm-up of thousands of inputs) costs about the same per input at the end as at the start, and memory holds the inputs' IDs, not the log. It checks whether a reading after the close can stand for the close: read after it, on the close's own date, or on a later date before the next open with the Flex reader's executions proof showing nothing executed from the close to the midnight IBKR's own list starts at and no fill journalled since the close (your decision of 2026-10-27; until 9:00 New York a delivery waits for that proof rather than withhold; [reconciliation](reconciliation.md), "The executions proof"); no open order at IBKR, from any client; no execution at or since the close; every holding with an official close in the file and IBKR's own net liquidation positive; and the holdings and cash those of the previous close adjusted by the fills since (cash within 1% of net liquidation). The previous close is the last account snapshot of this run or of the earlier runs its approvals name, or the starting book you stated when approving the account's first run, so a fresh run's first reading is compared too; one that differs is never taken as the book ([paper trading](paper-trading.md), "A paper day"). When it stops it closes its connection to the engine, which takes one at a time | Built, against the stand-in gateway, a stand-in engine and, in the rehearsal, the real engine |
 | Previous close's book (`book_basis.py`) | Finds the book a reading after the close is compared with, back through the chain of runs: the last account snapshot of this run or of the earlier runs its Run approvals name, or the starting book an approval states, whichever is later, with every fill since. It also keeps the figure behind `cash_drift` (the day's cash difference) and `unexplained_cash` (that difference added up since the cash was last explained; for Boost, since your starting book, as its book states no cash). The earlier runs' books never change, so they are kept once per run in a file beside the pending file (`.basis`); a kept file that does not read is only a warning, and is walked again and replaced. A log that cannot be read, or whose record hash chain is broken, stops it, naming the log. A starting book in another currency than the account's is never compared | Built, against a stand-in for IB Gateway and the engine |
 | Margin reading (`margin_reading.py`) | For the joint account only: every 5 minutes while the market is open, reads Excess Liquidity and net liquidation and sends them to the engine for the margin alarm ("The margin reading during the day", below) | Built, against a stand-in Gateway and the real engine; not yet run against IBKR |
+| Extra full snapshot (`urgent_snapshot.py`) | For the joint account: when the engine holds an urgent margin-alarm sale because the last full snapshot is too old, takes one full snapshot at once, once for each alarm ("The extra full snapshot for an urgent sale", below) | Built, against a stand-in Gateway and the real engine; not yet installed on the server |
 | Market-data delivery (`delivery.py`) | Picks up each file the data job writes for the run (`--streams`), oldest first, and hands it to the engine through the outbox behind one fresh account reading: the account snapshot, the broker snapshot, a run's first reconciliation, then the file's lines with SPY's mark (the bar's official close) just before the last session's close; each input once, with the engine's own input numbers; refuses a file not as the data job writes it, not this run's, or older than one delivered ([market data](market-data.md), "What happens to the file"). **No decision needs IBKR market-data permissions**: nothing is sized from IBKR's last price; the price band compares with it when it is set. Every file carries a reconciliation of the same reading, ahead of its snapshots once the engine holds a book; in a run's first file it goes behind them when the reading matched the previous close or your starting book; when it did not it goes alone, the snapshots withheld, so the engine, holding no book, halts rather than take the difference as the book | Built, against a stand-in for IB Gateway and the engine, and rehearsed with the real engine |
 | Engine link (`engine_client.py`) | The adapter's side of the engine's socket: one input at a time, and a reply is used only if it is the answer to that input from the run now running. An input above the 1 MiB frame limit is never sent: the adapter stops at once | Built, against a stand-in engine |
 | `ibapi` pin (`ibapi_pin.py`) | Refuses to start unless the `ibapi` installed (`provision.sh twsapi`) is the version pinned with the adapter's code | Built |
@@ -652,6 +653,56 @@ the next 5-minute mark, the line says instead `no reading until ...` and what
 ends it. Once per start it says `ibkr margin readings are not sent in this run`
 when the engine reads none. Nothing pages you yet when readings stop. A full
 day adds about 67 KB to the engine's log (78 readings of about 860 bytes).
+
+## The extra full snapshot for an urgent sale
+
+When a margin reading turns the alarm urgent during the day, the last full
+snapshot is usually the previous close's, too old to size a sale. The engine
+then holds the sale back to 98% (`risk.sale.withheld`, reason
+`stale-broker-snapshot`) until a full snapshot read at or after that reading
+(ADR 0019, amended 2026-12-15). The adapter (`urgent_snapshot.py`) sees that in
+the engine's log and takes **one** full snapshot at once, so the engine can
+decide the sale during the session. The engine still makes the decision.
+
+- **What it reads.** Everything the reading after the close does: positions,
+  balances, open orders and executions, read twice around IBKR's last price,
+  and read again (at most 4 tries, with waits of 5, 15 and 30 seconds) if
+  something is missing or the account changed meanwhile. It is stamped at its
+  read time. It goes to the engine as a reconciliation and a broker snapshot of
+  the same reading. A difference from the engine's book can therefore degrade
+  or halt the account, as at a reconnect.
+- **One for each alarm.** A new one needs a new urgent alarm: the alarm must
+  first drop below urgent. Before it starts, the adapter writes the alarm's
+  name in a small file beside the pending file
+  (`pending.json.urgent-snapshot`), so a restart never takes a second one.
+- **Only once the alarm is in the engine's log**, so the snapshot can't hold
+  figures from before it.
+- **It waits its turn.** Not while the link is down or not yet matched, a
+  reconciliation is owed, a delivery is part sent, an input waits for the
+  engine, or a trade waits for its commission. An order merely working at IBKR
+  does not hold it: the snapshot lists it, and the engine takes it into account.
+- **Only during the alarm's own session.** A snapshot stamped at or after 4
+  p.m. (1 p.m. on a half day) would be later than that close's own snapshot and
+  spoil it, so it is thrown away. The delivery after the close is unaffected: it
+  still compares with the previous close.
+- **If it fails**, nothing is sent and it isn't tried again for that alarm. The
+  page stands, and the next scheduled full snapshot decides the sale again. The
+  adapter keeps running, and this failure neither starts nor ends the "waiting
+  for a complete IBKR reading" page. If IBKR never finished its positions or
+  open orders, the link is made again and matched, as after any such read.
+- **Never late.** One that could not go to the engine at once is dropped at the
+  adapter's next turn or start.
+
+What the journal says (`journalctl -u ti-adapter-boost`): `ibkr extra full
+snapshot begun`, then `recorded for the engine`; or `waits: <why>`, `not taken:
+... no longer waits`, `dropped unsent`, or `not sent: <why>; it is not tried
+again for this alarm`. If you see one of the last two while the alarm is still
+urgent, the sale has not gone: follow the
+[margin warning runbook](../runbooks/margin-warning.md), "An urgent alarm".
+
+Nothing changes on the server until this adapter is installed there. Roll it
+back like any adapter; the small file can stay, since an older adapter ignores
+it.
 
 ## What runs today, and what does not
 
