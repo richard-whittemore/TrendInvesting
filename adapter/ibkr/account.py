@@ -24,6 +24,8 @@ the adapter's own receipt time.
 from collections import namedtuple
 
 from connection import ACCOUNT_VALUES_ASKED, CODE_ACCOUNT_UNSUBSCRIBED, NotConnected
+from masking import mask_accounts
+from orders import names_an_account
 from spelling import engine_symbol
 from values import to_decimal
 
@@ -273,7 +275,8 @@ def read_snapshot(conn):
     """Read the configured account's positions and balances through conn, failing closed.
 
     Positions and summary rows for other accounts under the same IBKR login
-    are skipped: each engine owns one account (ADR 0026 point 8).
+    are skipped: each engine owns one account (ADR 0026 point 8). A position
+    row naming no account raises SnapshotInvalid (_add_position).
     """
     if not conn.connected:
         raise SnapshotIncomplete(["connection"])
@@ -354,6 +357,19 @@ def _server_time(conn, timeout):
 
 
 def _add_position(positions, account, row_account, contract, quantity, avg_cost):
+    """Add one position row to positions, by contract ID: another account's is skipped, and one that cannot be read
+    raises SnapshotInvalid.
+
+    A row naming no account (orders.names_an_account) cannot be read, whatever its numbers: it may be this account's
+    own holding, so the positions were not given in full (ADR 0019: a component that could not be read is missing,
+    never taken as nothing held). Unlike an order or execution naming none it does not stop the adapter by itself:
+    ADR 0025, amended 2026-12-14, says how a read without its positions waits, is tried again and stops. The message
+    names no account number (ADR 0028).
+    """
+    if not names_an_account(row_account):
+        raise SnapshotInvalid(mask_accounts(
+            "IBKR names no account on a position row: {} (contract {}), so nobody can tell whose it is".format(
+                contract.symbol, contract.conId), account))
     if row_account != account:
         return
     if contract.conId in positions:

@@ -235,11 +235,16 @@ class ExtraSnapshotTests(unittest.TestCase):
 
         def never_ends():
             self.fake.end_positions = False
-        for name, fail in (("no mark", no_mark), ("a balance unread", no_net), ("positions never end", never_ends)):
+
+        def names_no_account():
+            self.fake.positions = held + [("", contract(con_id=8314, symbol="IEF"), Decimal("9"), 1.0)]
+        for name, fail in (("no mark", no_mark), ("a balance unread", no_net), ("positions never end", never_ends),
+                           ("a position naming no account", names_no_account)):
             with self.subTest(name):
                 self.setUp()
                 loop = self.started()
                 self.withheld_only(loop)
+                held = list(self.fake.positions)
                 fail()
                 before = self.reads()
                 with self.assertLogs("ibkr", "WARNING") as said:
@@ -250,7 +255,7 @@ class ExtraSnapshotTests(unittest.TestCase):
                 self.assertGreater(self.reads(), before)
                 self.assertFalse(Path(self.pending + ".incomplete-read").exists())
                 self.fake.end_positions, self.fake.marks = True, {SPY_CON_ID: 401.17}
-                self.fake.summary = summary(URGENT)
+                self.fake.summary, self.fake.positions = summary(URGENT), held
                 loop.step()
                 loop.step()
                 after = self.reads()

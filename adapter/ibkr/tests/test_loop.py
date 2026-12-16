@@ -1242,6 +1242,74 @@ class LoopTests(unittest.TestCase):
         with self.assertRaises(AccountNotNamed):
             loop.step()
 
+    # -- a position row naming no account leaves the positions unread (ADR 0019; ADR 0025, amended 2026-12-14) --
+    def unnamed_position(self, account):
+        return (account, contract(), Decimal("9"), 1.0)
+
+    def test_a_position_naming_no_account_holds_the_start_until_ibkr_names_it(self):
+        for account in ("", None):
+            with self.subTest(account=account):
+                self.setUp()
+                self.fake.positions = [self.unnamed_position(account)]
+                loop = self.loop()
+                loop.start()
+                for _ in range(200):
+                    loop.step()
+                self.assertFalse(loop.ready())
+                self.assertTrue(self.fake.connected, "the link is kept")
+                record = self.episode()
+                self.assertIn("names no account", record["reason"])
+                self.assertEqual(record["order_due"], "")
+                self.assertEqual((self.engine.inputs(), self.fake.placed), ([], []))
+                # Reads are the back-off's, never one a step.
+                self.assertEqual(len(self.fake.called("req_positions")), record["attempts"])
+                self.assertLess(record["attempts"], 10)
+                self.fake.positions = []
+                self.until_ready(loop)
+                self.assertTrue(loop.ready())
+                self.assertFalse(os.path.exists(self.pending + ".incomplete-read"))
+
+    def test_a_position_naming_no_account_with_an_order_due_stops_the_start_after_three_reads(self):
+        for account in ("", None):
+            with self.subTest(account=account):
+                self.setUp()
+                self.fake.positions = [self.unnamed_position(account)]
+                PendingInput(self.pending).save({"id": "ibkr:session:9", "type": "market.session.closed"})
+                with self.assertRaises(ReconcileIncomplete) as caught:
+                    self.loop().start()
+                self.assertIn("order is due", str(caught.exception))
+                self.assertIn("names no account", str(caught.exception))
+                self.assertEqual(len(self.fake.called("req_positions")), 3)
+                self.assertEqual(self.fake.placed, [])
+
+    def test_a_position_naming_no_account_holds_a_reconnect(self):
+        for account in ("", None):
+            with self.subTest(account=account):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                self.assertTrue(loop.ready())
+                self.fake.positions = [self.unnamed_position(account)]
+                self.fake.drop()
+                self.settle(loop)
+                self.assertFalse(loop.ready())
+                self.assertIn("names no account", self.episode()["reason"])
+                self.assertEqual((self.engine.inputs(), self.fake.placed), ([], []))
+
+    def test_a_position_naming_no_account_is_never_the_reconciliation_owed(self):
+        for account in ("", None):
+            with self.subTest(account=account):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                loop._reconciliation_due = True
+                self.fake.positions = [self.unnamed_position(account)]
+                self.settle(loop)
+                self.assertEqual(loop.outbox.load(), [])
+                self.assertEqual(self.engine.inputs(), [])
+                self.assertTrue(loop._reconciliation_due, "still owed")
+                self.assertIn("names no account", self.episode()["reason"])
+
     def test_a_reconnect_with_an_order_working_reads_ibkrs_whole_list_and_stays_reconciled(self):
         # Gateway volunteers this client's orders and an end marker as the
         # new session starts, and sends the list asked for later, in parts.
