@@ -1455,3 +1455,22 @@ func TestAMalformedScaleOnAnyRecordIsRefusedByAggregations(t *testing.T) {
 		t.Fatal("a non-numeric quantity_scale was accepted by totals")
 	}
 }
+
+// TestFractionalSkippedTradeNoteShowsItsMoney: a fractional skip records the
+// wanted money and the increment, never a share count (ADR 0026, D7-F), so
+// the note states them instead of "0 shares wanted".
+func TestFractionalSkippedTradeNoteShowsItsMoney(t *testing.T) {
+	d := at(time.March, 2)
+	skipped := event.OrderSkippedPayload{AccountID: "A", Tag: "t", ClientOrderID: "c-1", InstrumentID: "AAA", Side: event.OrderSideBuy,
+		Phase: event.OrderSideBuy, Reason: event.OrderSkippedBelowIncrement, TargetWeight: 0.5, NetLiquidation: 1, ReferencePrice: 3,
+		QuantityScale: event.FractionalQuantityScale, RequestedValue: "0.4", FractionalIncrement: "0.01"}
+	input := rec{journal.KindInput, "other.thing", 1, d, 1}
+	js := []journalquery.Journal{load(t, "j", build(t, input, dec(event.OrderSkippedEventType, skipped.SchemaVersion(), d, skipped)))}
+	o, err := journalquery.Orders(js, journalquery.Filter{})
+	if err != nil || len(o.Rows) != 1 {
+		t.Fatalf("orders: %v %+v", err, o)
+	}
+	if got, want := cell(o, 0, "note"), "below-increment: value 0.40 (increment 0.01 shares) wanted"; got != want {
+		t.Errorf("note = %q, want %q", got, want)
+	}
+}

@@ -17,7 +17,7 @@ for p in (tests_dir, adapter_dir):
         sys.path.insert(0, p)
 
 import engine_client
-from engine_client import EngineClient, EngineRejected, InputTooLarge, connector
+from engine_client import EngineClient, EngineRejected, InputNotEncodable, InputTooLarge, connector
 from relay import EngineUnavailable
 from thread_guard import fail_on_thread_exceptions
 
@@ -167,6 +167,20 @@ class EngineClientTests(unittest.TestCase):
         self.assertIn("not sent", str(caught.exception))
         self.assertEqual(client.decide(INPUT)["causation_id"], "ibkr:1", "the same connection still works")
         self.assertEqual(self.received, [INPUT], "no part of the oversized frame reached the engine")
+
+    def test_an_input_holding_nan_or_an_infinity_is_never_sent_and_leaves_the_connection_usable(self):
+        self.serve(reply_line)
+        client = EngineClient(self.path, timeout=2)
+        self.addCleanup(client.close)
+        for number in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(number=number):
+                with self.assertRaises(InputNotEncodable) as caught:
+                    client.decide(dict(INPUT, payload={"price": number}))
+                self.assertNotIsInstance(caught.exception, (EngineUnavailable, EngineRejected, ValueError, OSError))
+                self.assertIn("input ibkr:1 cannot be written as JSON", str(caught.exception))
+                self.assertIn("not sent", str(caught.exception))
+        self.assertEqual(client.decide(INPUT)["causation_id"], "ibkr:1", "the same connection still works")
+        self.assertEqual(self.received, [INPUT], "no part of the refused inputs reached the engine")
 
     def test_a_reply_over_the_frame_limit_is_unavailable_and_the_connection_is_abandoned(self):
         # The rest of the reply is still on the wire, so the connection is

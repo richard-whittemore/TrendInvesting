@@ -35,7 +35,7 @@ from test_connection import Clock, config
 from thread_guard import fail_on_thread_exceptions
 from connection import AccountNotManaged
 import engine_client
-from engine_client import EngineClient, EngineRejected, InputTooLarge
+from engine_client import EngineClient, EngineRejected, InputNotEncodable, InputTooLarge
 from relay import EngineUnavailable
 from incomplete_read import read_episode
 from loop import (UNCHECKED, OUTBOX_SUFFIX, RECONCILE_CUTOFFS, AdapterLoop, Outbox, OutboxInvalid, ReconcileIncomplete, ReconcileMismatch,
@@ -1709,6 +1709,43 @@ class LoopTests(unittest.TestCase):
                 with self.assertRaises(InputTooLarge):
                     drive()
                 self.assertEqual(len(connected), 1, "the same frame is never built again on a new connection")
+                loop.close()
+                self.assertEqual(PendingInput(self.pending).load()["id"], "session:1")
+                self.assertIn("session:1", [e["id"] for e in Outbox(self.pending + OUTBOX_SUFFIX).load()])
+                self.assertEqual(fake.placed, [])
+                with listener.accept()[0] as engine_side:
+                    self.assertEqual(engine_side.recv(1), b"", "nothing was sent to the engine")
+
+    def test_an_input_the_client_cannot_encode_stops_the_adapter_without_a_retry_and_keeps_the_input(self):
+        # The pending file's writer refuses NaN before the client is asked,
+        # so the NaN is put in between the two: the client's own check must
+        # stop the adapter too, never read as a lost engine (ADR 0027
+        # section 4; fail closed, AGENTS.md).
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        path = os.path.join(os.path.dirname(self.pending), "e.sock")
+        listener.bind(path)
+        listener.listen(4)
+        connected = []
+
+        def connect():
+            client = EngineClient(path, timeout=2)
+            connected.append(client)
+            return SimpleNamespace(decide=lambda e: client.decide(dict(e, pad=float("nan"))), close=client.close)
+        for attempt in ("first", "restart"):
+            with self.subTest(attempt=attempt):
+                connected.clear()
+                fake = self.gateway()
+                loop = self.loop(fake, engine=connect)
+
+                def drive(loop=loop, attempt=attempt):
+                    loop.start()
+                    if attempt == "first":
+                        self.session_closed(loop)
+                    loop.step()
+                with self.assertRaises(InputNotEncodable):
+                    drive()
+                self.assertEqual(len(connected), 1, "the same input is never asked again on a new connection")
                 loop.close()
                 self.assertEqual(PendingInput(self.pending).load()["id"], "session:1")
                 self.assertIn("session:1", [e["id"] for e in Outbox(self.pending + OUTBOX_SUFFIX).load()])

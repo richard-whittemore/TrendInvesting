@@ -102,3 +102,23 @@ func TestDashboardBoundsSkippedSharesDecimals(t *testing.T) {
 		t.Errorf("the page prints noise:\n%s", buf.String())
 	}
 }
+
+// TestDashboardShowsAFractionalSkipsMoneyNotZeroShares: a fractional skip
+// records requested_value and the increment (ADR 0026, D7-F), so its row
+// states the money and the increment, escaped like its neighbours.
+func TestDashboardShowsAFractionalSkipsMoneyNotZeroShares(t *testing.T) {
+	var buf bytes.Buffer
+	s := report.Summary{AccountID: "joint", Date: "2024-01-02", Benchmark: "SPY",
+		Skipped: []report.SkippedLine{{ClientOrderID: "tw-f<b>", InstrumentID: "SPY", Side: event.OrderSideBuy, Reason: event.OrderSkippedBelowIncrement,
+			QuantityScale: event.FractionalQuantityScale, RequestedValue: "0.4", FractionalIncrement: "0.01"}}}
+	if err := execPage(&buf, []account{{Summary: s}}); err != nil {
+		t.Fatal(err)
+	}
+	body := buf.String()
+	if want := "<td>SPY</td><td>value 0.40 (increment 0.01 shares)</td><td>below-increment</td>"; !strings.Contains(body, want) {
+		t.Errorf("page lacks %q:\n%s", want, body)
+	}
+	if strings.Contains(body, "0 shares") || strings.Contains(body, "tw-f<b>") {
+		t.Errorf("page shows zero shares or unescaped text:\n%s", body)
+	}
+}

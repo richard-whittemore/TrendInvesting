@@ -1,0 +1,26 @@
+{
+  "account_id": "acct-fixture-1",
+  "previous_log": "",
+  "previous_log_final_hash": "",
+  "incident_id": "",
+  "approved_by": "owner",
+  "approved_at": "2026-10-17T14:30:05Z",
+  "boost": {
+    "latched": false
+  },
+  "incident_in_force": null,
+  "starting_book": {
+    "positions": [
+      {
+        "instrument_id": "AAA",
+        "quantity": 10
+      },
+      {
+        "instrument_id": "BBB",
+        "quantity": 5
+      }
+    ],
+    "total_cash": 1000.5,
+    "currency": "USD"
+  }
+}

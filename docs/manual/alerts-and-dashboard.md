@@ -2139,7 +2139,14 @@ account or does not follow the last accepted snapshot replaces none of them.
   8) is listed under "Trades skipped", with its client order ID, side,
   instrument, the shares the rule asked for (to at most six decimals; a smaller size is shown in scientific notation) and its reason
   (`below-one-share`, `scaled-below-one-share` or `held-by-working-sells`;
-  [momentum minimum lot](momentum-minimum-lot.md)). The dashboard shows the
+  [momentum minimum lot](momentum-minimum-lot.md)). A fractional trade
+  (`below-increment`, `scaled-below-increment`) shows the money it was worth
+  and the recorded increment instead of shares, such as `value 12.50
+  (increment 1 share)`; money in whole cents shows two decimals, any other
+  amount keeps every recorded digit (`value 12.345`). For
+  `scaled-below-increment` it is the amount before the budget scaled it
+  (`value 1500.00 before scaling to the budget (increment 1 share)`), and a
+  `held-by-working-sells` skip in the Traditional IRA reads the same way. The dashboard shows the
   same list.
 - When the reporter set a channel aside, the summary it sends on the others
   ends with "Channels not delivering:" and each such channel and why.

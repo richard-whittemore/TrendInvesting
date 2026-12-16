@@ -166,6 +166,8 @@ func parseConst(src, name string) (int64, time.Duration, error) {
 	return 0, 0, fmt.Errorf("constant %s not found", name)
 }
 
+var timeUnits = map[string]time.Duration{"Second": time.Second, "Minute": time.Minute, "Hour": time.Hour}
+
 func constShape(e ast.Expr) (int64, time.Duration, error) {
 	shape := errors.New("not an integer or integer * time unit")
 	switch v := e.(type) {
@@ -175,6 +177,14 @@ func constShape(e ast.Expr) (int64, time.Duration, error) {
 			return 0, 0, shape
 		}
 		return n, 1, nil
+	case *ast.SelectorExpr:
+		// A bare unit, such as time.Hour, is one of that unit.
+		pkg, ok := v.X.(*ast.Ident)
+		unit, known := timeUnits[v.Sel.Name]
+		if !ok || pkg.Name != "time" || !known {
+			return 0, 0, shape
+		}
+		return 1, unit, nil
 	case *ast.BinaryExpr:
 		lit, ok := v.X.(*ast.BasicLit)
 		sel, ok2 := v.Y.(*ast.SelectorExpr)
@@ -189,8 +199,7 @@ func constShape(e ast.Expr) (int64, time.Duration, error) {
 		if err != nil {
 			return 0, 0, shape
 		}
-		units := map[string]time.Duration{"Second": time.Second, "Minute": time.Minute, "Hour": time.Hour}
-		unit, known := units[sel.Sel.Name]
+		unit, known := timeUnits[sel.Sel.Name]
 		if !known {
 			return 0, 0, fmt.Errorf("unknown time unit %q (want Second, Minute or Hour)", sel.Sel.Name)
 		}
@@ -204,6 +213,8 @@ func TestParseConst(t *testing.T) {
 import "time"
 const plain = 7
 const wait = 3 * time.Minute
+const hourly = time.Hour
+const odd = time.Now
 const (
 	a = 1
 	b
@@ -221,6 +232,8 @@ const text = "x"
 	}{
 		{"plain", 7, 1, ""},
 		{"wait", 3, time.Minute, ""},
+		{"hourly", 1, time.Hour, ""},
+		{"odd", 0, 0, "not an integer or integer * time unit"},
 		{"d", 4, time.Hour, ""},
 		{"missing", 0, 0, "not found"},
 		{"b", 0, 0, "no value of its own"},

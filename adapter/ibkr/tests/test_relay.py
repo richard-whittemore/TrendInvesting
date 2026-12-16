@@ -940,6 +940,23 @@ class RelayTests(unittest.TestCase):
         resolve(self.pending, "tw-1", "resend", "no trace in IBKR", today=date(2026, 11, 23))
         self.assertEqual(self.pending.handovers(), {"tw-1": "resend:2026-11-23"})
 
+    def test_an_input_holding_nan_is_refused_by_the_pending_file_before_the_engine_is_asked(self):
+        # The file's writer and the retry's comparison both refuse it, so
+        # nothing is asked and what the file holds is kept (fail closed,
+        # AGENTS.md).
+        connect = Restarts({}, {})
+        relay = self.relay(connect)
+        bad = dict(envelope(0), payload={"price": float("nan")})
+        with self.assertRaisesRegex(ValueError, "Out of range float values are not JSON compliant"):
+            relay.exchange(bad)
+        self.assertIsNone(self.pending.load())
+        held = json.dumps(bad)
+        Path(self.pending.path).write_text(held, encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Out of range float values are not JSON compliant"):
+            relay.exchange(self.pending.load())
+        self.assertEqual(Path(self.pending.path).read_text(encoding="utf-8"), held)
+        self.assertEqual([e.asked for e in connect.engines], [])
+
     def test_a_close_reasked_next_day_retires_for_its_original_recorded_session(self):
         close = dict(envelope(0), event_time="2026-11-20T21:00:00Z", recorded_at="2026-11-23T11:07:53Z")
         connect = Restarts({}, {"session:0": [released("tw-1")]}, crash_before_reply=["session:0"])
