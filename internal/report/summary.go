@@ -3,6 +3,7 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -17,11 +18,13 @@ const (
 	StateHalted   = event.EngineStateHalted
 )
 
-// Order statuses: planned, then released or refused by the gate.
+// Order statuses: planned, then released or refused by the gate. A released
+// order the adapter never sent is then retired (execution.order.retired).
 const (
 	OrderPlanned  = "planned"
 	OrderReleased = "released"
 	OrderRefused  = "refused"
+	OrderRetired  = "retired"
 )
 
 // DecisionLine is the latest decision evidence for one account session
@@ -51,8 +54,12 @@ type OrderLine struct {
 // only "send requested": the log is written before the send, so a durable
 // release is possibly sent, never known to be (ADR 0027, section 4). A
 // dry-run releases orders with send false and never sends them (ADR 0026,
-// point 3).
+// point 3). A retired order reached no venue (ADR 0026, point 2, "Boost",
+// amended 2026-10-22).
 func (o OrderLine) StatusText() string {
+	if o.Status == OrderRetired {
+		return "retired without being sent"
+	}
 	if o.Status != OrderReleased {
 		return o.Status
 	}
@@ -247,7 +254,9 @@ type Summary struct {
 // the end of that date; decisions, orders, fills and withheld sales back to
 // 98% (a lapse among them, which goes here rather than in an urgent alert:
 // ADR 0019, amendment of 2026-10-17, reading 1) and skipped trades (ADR 0026,
-// point 8) are those of the date.
+// point 8) are those of the date. A retirement of an order never sent is
+// the date's too: it marks the order's line retired, or adds that line when
+// the order was released on an earlier day (markRetired).
 // Events after the date are ignored, so a past day's summary does not change
 // when the journal grows.
 //
@@ -329,6 +338,7 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	}
 	decisions := map[decisionSession]int{}
 	orders := map[string]int{}
+	var retirements []event.OrderRetiredPayload
 	closes := map[string]benchBar{}
 	var points []equityPoint
 	netBy := map[string]float64{}
@@ -444,6 +454,16 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 			line := s.order(orders, p.ClientOrderID, p.InstrumentID, p.Side, p.Quantity, p.QuantityScale, p.LimitPrice)
 			line.Status, line.Reason = OrderRefused, p.Reason
 			s.Refusals++
+		case event.OrderRetiredEventType:
+			if !today {
+				continue
+			}
+			var p event.OrderRetiredPayload
+			if read(e, retiredVersions, &p) != nil {
+				s.RejectedInputs++
+				continue
+			}
+			retirements = append(retirements, p)
 		case event.FillEventType:
 			if !today {
 				continue
@@ -476,6 +496,9 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 				Side: p.Side, Reason: p.Reason, Shares: p.Shares,
 				QuantityScale: p.QuantityScale, RequestedValue: p.RequestedValue, FractionalIncrement: p.FractionalIncrement})
 		}
+	}
+	if err := s.markRetired(orders, retirements, envelopes, end); err != nil {
+		return Summary{}, err
 	}
 	for d, c := range closes {
 		if net, ok := closeNet[c.at.UTC()]; ok && !unknown[d] && !withheld[c.at.UTC()] && c.split > 0 && net > 0 {
@@ -665,6 +688,43 @@ func (s *Summary) order(index map[string]int, id, instrument, side string, quant
 		s.Orders = append(s.Orders, OrderLine{ClientOrderID: id, InstrumentID: instrument, Side: side, Quantity: quantity, QuantityScale: scale, LimitPrice: limit})
 	}
 	return &s.Orders[i]
+}
+
+// markRetired marks the order each of the day's retirements names as retired,
+// with its recorded reason. The log keeps a retirement the engine refused,
+// and such an order may be working at the venue, so only one the engine reads
+// counts (OrderLifecycles): any other leaves the order's line as it was.
+// envelopes before end are read, so a later event changes nothing.
+func (s *Summary) markRetired(index map[string]int, retirements []event.OrderRetiredPayload, envelopes []event.Envelope, end time.Time) error {
+	if len(retirements) == 0 {
+		return nil
+	}
+	var entries []journal.Entry
+	for _, e := range envelopes {
+		if !e.EventTime.Before(end) {
+			continue
+		}
+		// Of the records OrderLifecycles reads by kind, the engine decides
+		// releases and a dry-run's synthetic reports; the rest are inputs.
+		kind := journal.KindInput
+		if e.Type == event.OrderReleasedEventType || e.Type == event.OrderLifecycleEventType && slices.Contains(syntheticVersions, e.SchemaVersion) {
+			kind = journal.KindDecision
+		}
+		entries = append(entries, journal.Entry{Kind: kind, Envelope: e})
+	}
+	lifecycles, _, err := OrderLifecycles(entries, s.StrategyID)
+	if err != nil {
+		return err
+	}
+	for _, p := range retirements {
+		for _, o := range lifecycles {
+			if o.ClientOrderID == p.ClientOrderID && o.State == LifecycleRetired && o.RetiredAt.Equal(p.RetiredAt) {
+				line := s.order(index, o.ClientOrderID, o.InstrumentID, o.Side, o.Quantity, o.QuantityScale, o.LimitPrice)
+				line.Status, line.Reason, line.Send = OrderRetired, o.Retirement, o.Send
+			}
+		}
+	}
+	return nil
 }
 
 type equityPoint struct {

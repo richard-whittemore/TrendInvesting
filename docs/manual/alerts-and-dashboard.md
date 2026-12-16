@@ -2099,6 +2099,24 @@ account or does not follow the last accepted snapshot replaces none of them.
   sent)". The engine records a release before it sends, so a release is only
   possibly sent; the summary does not yet say a broker confirmed it. A dry-run
   releases orders without sending them.
+- An order released but never sent says "retired without being sent" and the
+  recorded reason: `session over` (its day ended before the adapter could
+  send it) or `owner retired` (you retired it). Nothing of it is at IBKR; if
+  IBKR ever reports on it afterwards, the retirement was wrong and you get the
+  urgent "venue report ... not read" page
+  ([order lifecycle](order-lifecycle.md)). The dashboard's Orders card says
+  the same. A retirement the engine refused, such as one of an order IBKR had
+  already reported on, changes nothing: the order still says "released (send
+  requested)". One the program cannot read is counted in "Inputs not read".
+- Orders and fills are listed on the day (UTC) the log records them, and a
+  past day's figures never change. So an order released on one day and
+  retired on a later one still says "released (send requested)" for the first
+  day, and is listed as retired under the later day's orders. The summary is
+  sent once a day, soon after the close: a retirement recorded later that
+  same day is in no summary sent to you. The dashboard shows it while that is
+  the latest day in the log, the routine "order ... retired" message tells you
+  when it happens, and `journal-query orders` always lists it, with who
+  retired it, when and the detail.
 - Equity against SPY pairs only an accepted account snapshot whose timestamp
   matches SPY's close exactly and stood as of that close. A withheld rebalance
   (including all-unaffordable, rebalance-in-progress or no-eligible-names)
@@ -2528,7 +2546,10 @@ nor that nothing was analysed ("Its log", above).
   `TestANonPositiveWithheldSalePagesSellByHand`,
   `TestASaleRefusedAsBrokerHoldingPagesSellByHand`,
   `TestAChannelTheReporterCannotUseIsAnUrgentAlertOnTheOthers` and
-  `TestTheSummaryListsTheDaysSkippedTrades`; for the SPY comparison,
+  `TestTheSummaryListsTheDaysSkippedTrades`; for an order never sent,
+  `TestTheSummarySaysARetiredOrderWasNeverSent`,
+  `TestARetirementOnALaterDayIsListedOnTheDayItIsRecorded` and
+  `TestARetirementTheEngineRefusesNeverSaysAnOrderWasNotSent`; for the SPY comparison,
   `TestADepositMidSeriesIsNotOutperformance`,
   `TestAWithdrawalMidSeriesIsNotUnderperformance`,
   `TestADividendExDateLiftsTheBenchmarkSide`,
@@ -2561,6 +2582,7 @@ nor that nothing was analysed ("Its log", above).
   `TestAnUnreadableDecisionDoesNotSilenceTheStandingAndIsNamedAsPossiblyStopping`.
 - Tests in `cmd/dashboard`, among them `TestEveryRouteRefusesEveryWritingMethod`,
   `TestDashboardShowsTheDaysSkippedTrades`,
+  `TestDashboardSaysARetiredOrderWasNeverSent`,
   `TestTheCardShowsAnOpenIncompleteReadEpisode`,
   `TestTheCardSaysNothingOfAClosedEpisodeAndFollowsTheRecordOnEachRequest`,
   `TestTheCardSaysUnknownWhenTheRecordCannotBeTrusted`,
