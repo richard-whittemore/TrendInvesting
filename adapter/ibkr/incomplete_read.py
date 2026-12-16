@@ -30,13 +30,19 @@ The record (EPISODE_VERSION 1) is one JSON object with exactly these keys:
                      (below)
   deliveries_waiting names of the deliveries waiting behind the read, each
                      non-empty; rewritten at once, between reads, when one
-                     starts waiting (clarification 3)
-  order_due          why an order is due, "" when none is
+                     starts waiting (clarification 3); a cut-off names
+                     none or not yet (both kinds below)
+  order_due          why an order is due, "" when none is or when it is not
+                     judged: no cut-off judges it, so there "" does not say
+                     that no order is due
 Readers are strict (read_episode): any other shape is EpisodeInvalid, and a
 reader fails closed on it. A restart resumes the record: its start and count
-are kept, so the 60 minutes run on and no read is counted twice. The record
-is removed when a read completes and is reconciled, and when the adapter
-stops for a person (its exit pages through the unit-failure alert).
+are kept, so the 60 minutes run on and no read is counted twice. The back-off
+runs on too, except in an episode with a cut-off in it (both kinds below),
+whose record cannot say which reads were cut off: there it starts again at 1
+minute. The record is removed when a read completes and is reconciled, and
+when the adapter stops for a person (its exit pages through the unit-failure
+alert).
 
 The same record bounds the reading after the close (ADR 0019's snapshot
 rule; AdapterLoop._post_close_reading) when it is cut off: IBKR did not
@@ -58,6 +64,24 @@ waiting, so it pages at 60 minutes and not at once: one on its own passes
 with the next reading (build detail, not ratified text: ADR 0025,
 clarification of 2026-12-15, "How it is built").
 
+A reading for the reconciliation owed after a start or reconnect
+(AdapterLoop._read_reconciliation) that is cut off the same way is an
+incomplete reconnect read too, though every reconcile before it succeeds: it
+is recorded (owed_cut_off), read again after the next reconcile with no
+back-off, and ends when that reconciliation is recorded for the engine. It
+names the deliveries waiting only from the second such cut-off in a row, so
+one that recovers does not page at once; the 60 minutes still run from the
+first (a departure from the 2026-12-14 amendment's "at once" and its
+clarification 3: ADR 0025, clarification of 2026-12-15).
+Only a recorded reconciliation or the episode's end breaks the row: a read
+that left positions or cash unread has already named its deliveries, and a
+cut-off after it keeps naming them. After a restart the record decides: one
+that shows such a cut-off or read, or that cannot be read, counts as the
+first of the row, so the next cut-off names them (fail closed, AGENTS.md;
+what breaks the row and the restart are build detail, not ratified text: the
+same clarification, "How it is built"). The adapter does not yet stop after three tries on this
+path, since no cut-off judges whether an order is due.
+
 A cut-off that cannot be recorded stops the adapter, whose exit pages: no
 reading is lost, and without the record nobody would be told. A wait whose
 name cannot be written is logged as an error, once, and the adapter goes on
@@ -72,11 +96,12 @@ late by that step. Only the running adapter measures time, so after a restart be
 disk the page may be late by the step too. A record that cannot be removed is
 logged as an error and decides nothing else: a finished reading goes on, and
 a stop keeps its own reason. The same run tries the removal again at each good
-reconcile and finished reading, and its next incomplete read starts an episode
-of its own. A restarted adapter cannot tell the record from an open episode's.
-It never removes it on a guess, which would start an open episode's 60 minutes
-again, but resumes it, so a page already sent for its start is not sent again
-(ADR 0025, "How it is built").
+reconcile (while a reconciliation is owed, once that is recorded) and finished
+reading, and its next incomplete read, of either kind, starts an episode of its
+own. A restarted adapter cannot tell the record from an open episode's. It
+never ends it on a guess, which would start an open episode's 60 minutes again,
+but resumes it until what ends an open one of its kind comes, so a page already
+sent for its start is not sent again (ADR 0025, "How it is built").
 
 Invariant: nothing here sends anything to the engine or IBKR; a wait only
 postpones a read (ADR 0019: an unavailable balance is not zero).
@@ -106,6 +131,10 @@ EPISODE_SUFFIX = ".incomplete-read"
 # and what joins to it the reason of an incomplete reconnect read since.
 AFTER_CLOSE = "the reading after the close "
 _SINCE = "; since then, at a start or reconnect: "
+# How the reason starts once a reading for the reconciliation owed was cut
+# off in the episode; a later incomplete read joins it, so a restart knows
+# that the record's count holds cut-offs, which no back-off counts.
+OWED_CUT_OFF = "the reconciliation owed after the start or reconnect was cut off: "
 # What joins to it the wait in which no reading is taken.
 _NO_READING = "; no reading is taken now: "
 
@@ -172,7 +201,7 @@ def _after_close(record):
 
 
 def _cut_off_reason(record):
-    """The reason of an after-close record without what has joined it since: how the reading was cut off."""
+    """The reason of a record that a cut-off began, without what has joined it since: how the reading was cut off."""
     return record["reason"].split(_SINCE)[0].split(_NO_READING)[0]
 
 
@@ -197,8 +226,14 @@ class IncompleteReadWait:
         # waited (clarification 4: the wall clock or the measured time).
         self._measured_start = None
         # The reads of the episode the back-off does not count: those up to
-        # the last cut-off or reconcile of one a reading after the close began.
+        # the last cut-off or reconcile of one a reading after the close began,
+        # and each reconciliation owed that was cut off.
         self._uncounted = 0
+        # Whether the last start-up or reconnect read was left unfinished,
+        # with the reconciliation owed not recorded since (a good reconcile
+        # that still owes one does not count); None until this process
+        # knows: till then the record says (_follows_unfinished_read).
+        self._unfinished = None
         # Whether the wall clock was found to have stepped back in this
         # episode: kept apart from the record, which may not say it yet when
         # a wait's write was refused (no_reading).
@@ -240,6 +275,38 @@ class IncompleteReadWait:
         """
         self._put(self._resume(), AFTER_CLOSE + what, (), "")
         self._uncounted = self._record["attempts"]
+
+    def owed_cut_off(self, how, deliveries=()):
+        """Record one reading for the reconciliation owed after a start or reconnect that was cut off, how.
+
+        It is an incomplete reconnect read (clarification 3), so in an
+        episode a reading after the close began it joins that one.
+        deliveries, those waiting behind it, are named only from the second
+        in a row (ADR 0025, clarification of 2026-12-15). It
+        postpones nothing and leaves the back-off of incomplete as it was:
+        the next reading follows the next reconcile. Whether an order is due
+        is not judged, so the record's empty order_due does not say that
+        none is. An OSError is the caller's to stop on, as for cut_off.
+        """
+        self.record(OWED_CUT_OFF + how, deliveries if self._follows_unfinished_read() else (), "")
+        self._uncounted += 1
+
+    def _follows_unfinished_read(self):
+        """Whether the last start-up or reconnect read was left unfinished too, the reconciliation owed
+        not recorded since; a good reconcile that still owes one does not count.
+
+        After a restart the record says. One a reading after the close began
+        shows such a read only by what joined it (_SINCE), which a
+        reconciliation recorded before the restart leaves there; that, and a
+        record that cannot be read, count as yes (fail toward a page).
+        """
+        if self._unfinished is None:
+            try:
+                record = read_episode(self._path)
+            except EpisodeInvalid:
+                return True
+            return record is not None and (not _after_close(record) or _SINCE in record["reason"])
+        return self._unfinished
 
     def no_reading(self, why):
         """Name in the reason of an open after-close episode the wait, why, in which no reading is taken.
@@ -324,13 +391,17 @@ class IncompleteReadWait:
         """Write the episode record for one incomplete start-up or reconnect read, durably, and return it.
 
         In an episode a reading after the close began, the reason keeps
-        naming that reading, so this read's completing does not end it.
+        naming that reading, so this read's completing does not end it. In
+        one with a reconciliation owed cut off, it keeps naming the latest
+        such cut-off (OWED_CUT_OFF).
         """
         earlier = self._resume()
-        if earlier is not None and _after_close(earlier):
+        if earlier is not None and (_after_close(earlier) or earlier["reason"].startswith(OWED_CUT_OFF)):
             if self._record is None:
-                self._uncounted = earlier["attempts"]  # resumed: the back-off starts afresh
-            reason = _cut_off_reason(earlier) + _SINCE + reason
+                self._uncounted = earlier["attempts"]  # resumed: the back-off starts again at 1 minute
+            if _after_close(earlier) or not reason.startswith(OWED_CUT_OFF):
+                reason = _cut_off_reason(earlier) + _SINCE + reason
+        self._unfinished = True
         return self._put(earlier, reason, deliveries, order_due)
 
     def _put(self, record, reason, deliveries, order_due):
@@ -401,7 +472,8 @@ class IncompleteReadWait:
         the reporter says it cannot be read, and the next incomplete read or complete reading replaces or ends it.
         With no reading after the close ever taken, every episode ends here. A record this run ended and could not
         remove is tried again. A removal that fails, the first or a later one, is logged and stops nothing (ADR 0025,
-        "How it is built")."""
+        "How it is built"). While a reconciliation is still owed the loop does not call this."""
+        self._unfinished = False
         if self._left_over:
             self._logged(self._clear)
             return
@@ -456,7 +528,7 @@ class IncompleteReadWait:
 
     def _clear(self):
         self._record, self._next_read, self._measured_start, self._uncounted = None, None, None, 0
-        self._stepped_back = False
+        self._stepped_back, self._unfinished = False, False
         self._refusals_said.clear()
         self._left_over = True
         try:
