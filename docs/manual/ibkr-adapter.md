@@ -585,9 +585,13 @@ stamps just before it is not held again. If the file has not come by then,
 the hold is released: the adapter logs once `ibkr stream batch through session <day> released from
 its hold: session <next> closes file had not come by the next open
 (<time>), so the batch is read now; ...` (only when this process held it),
-and the batch is read as before the hold. A reading stamped at its read
-time is withheld by the engine (`stale-account-snapshot`) and the reporter
-pages urgently, `decision withheld` (runbook D15). While the batch is held, before that open, no page
+and the batch is read as before the hold. After a reading stamped at its
+read time the engine withholds any decision due (`stale-account-snapshot`)
+and the reporter pages urgently: `decision withheld` for the joint account,
+at every session (runbook D15), and `rebalance withheld` for the Traditional
+IRA, only when the batch holds a month's last session. On any other day the
+IRA sends no page for it ([market data](market-data.md), "What happens to
+the file"). While the batch is held, before that open, no page
 comes from the hold itself: for a resumed run each start and reconnect
 reconciliation (the Gateway's nightly restart included) still writes the
 engine's log, so the reporter's `<account>: no engine heartbeat` does not
@@ -595,7 +599,8 @@ page, and for a fresh run the release comes before `-heartbeat-sessions`
 sessions have closed. A failed data job pages meanwhile as `<host>:
 ti-data.service failed`; a data job that writes no file without failing is
 seen in the adapter's log (the hold line, and the batch's
-`outcome=waiting`) until the release at the next open pages.
+`outcome=waiting`) until the release at the next open, which pages only as
+above.
 
 ## The margin reading during the day
 

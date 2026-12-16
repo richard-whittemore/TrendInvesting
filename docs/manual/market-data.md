@@ -1322,9 +1322,20 @@ days), it takes them all, oldest first.
    evidence. If any of that fails, both are stamped with the real read time
    and the broker snapshot says every condition that failed
    (`not_as_of_close`). The engine then has no
-   account snapshot as of the close, so it withholds the session
-   (`stale-account-snapshot`) and orders nothing, and the reporter pages
-   you with the reason. A batch of several files (the adapter was stopped
+   account snapshot as of the close, so it withholds that session's
+   decision (`stale-account-snapshot`) and orders nothing, and the reporter
+   pages you with the reason. The joint account decides every session, so
+   it always pages (once for a run of sessions withheld for the same
+   reason). The Traditional IRA decides only at the last session of a
+   month: **on any other day nothing is withheld and this failure sends no
+   page of its own.** The reason is then only in the broker snapshot and
+   the adapter's log. The daily summary's "Cash drift: not checked" gives
+   no reason, and with the reading taken the next morning, as both accounts
+   run today, it first shows after a second failed reading in a row. Two
+   related faults do page on any day: holdings or cash the engine's
+   reconciliation cannot explain ([reconciliation](reconciliation.md)), and
+   a ledger the Flex reader itself finds damaged (`ti-flex@trad-ira`
+   failed). A batch of several files (the adapter was stopped
    for some days) is read once, after the last session's close, so only
    that last session can be decided; the earlier ones are withheld the same
    way.
@@ -1576,9 +1587,11 @@ which writes the sessions again from its recordings, and start the adapter
   ([reconciliation](reconciliation.md), "What can go wrong"). Otherwise
   the file goes, with both snapshots stamped at the read time and the
   reason in the broker snapshot (`not_as_of_close`); the engine withholds
-  that session
+  that session's decision
   (`stale-account-snapshot`) and you are paged with the reason
-  ([paper trading](paper-trading.md), "What can go wrong").
+  ([paper trading](paper-trading.md), "What can go wrong"). On a day with
+  no decision, the Traditional IRA sends no page for it ("As of the close",
+  above).
 - **IBKR cannot give the whole account three times running** (the message
   begins "the account could not be read in full for the broker snapshot"
   and names what could not be read): nothing is written down or sent, and
