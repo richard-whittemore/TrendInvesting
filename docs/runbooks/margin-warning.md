@@ -74,7 +74,9 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    once for this alarm. Watch for the alert that it was sent ("sale back to 98%
    sent"), one for each fill ("filled N of M", which says how many are left),
    or the urgent one that IBKR canceled or refused it ("sale back to 98%
-   failed": sell the rest by hand). `journal-query orders` and
+   failed": before selling by hand, check IBKR's executions for that order,
+   since the page's count leaves out any fill the engine refused; then sell
+   what is really left). `journal-query orders` and
    `journal-query fills` show the same.
 2. **If the sale was withheld or refused** (`sale-withheld` or `refused`
    in `journal-query refusals`):

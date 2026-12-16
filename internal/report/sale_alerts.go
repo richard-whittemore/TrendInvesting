@@ -151,7 +151,7 @@ func (s sales) lifecycle(account, instance string, e event.Envelope, p event.Lim
 	return Alert{
 		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% failed (%s, %s)", account, p.Status, p.InstrumentID),
-		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s): %s of %s filled. The program will not try the sale again: %s left to sell by hand, if exposure is still above 98%% of net liquidation (docs/runbooks/margin-warning.md). %s",
+		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s): %s of %s filled. The program will not try the sale again. Before selling by hand, check IBKR's executions for this order: this count leaves out any fill the engine refused. %s left to sell by hand, if exposure is still above 98%% of net liquidation (docs/runbooks/margin-warning.md). %s",
 			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale), event.FormatQuantity(want-sl.filled, p.QuantityScale), handSaleSteps(account, instance, incident.adviceFor(sl.planned.Tag))),
 	}, true
 }

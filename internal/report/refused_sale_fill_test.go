@@ -64,12 +64,12 @@ func (r *saleRun) apply(id, eventType string, version uint32, at time.Time, payl
 }
 
 // reading feeds the run IBKR's full reading at minute n: 60 SPY at 100 with
-// 2,000 borrowed, its Excess Liquidity cushion of net liquidation, and returns
-// the sales back to 98% released from it. The first keeps 40 and sells 20.
-func (r *saleRun) reading(n int, cushion float64) []event.OrderReleasedPayload {
+// 2,000 borrowed, its Excess Liquidity cushion of net liquidation, and open as
+// the orders it lists, and returns the sales back to 98% released from it. The first keeps 40 and sells 20.
+func (r *saleRun) reading(n int, cushion float64, open ...event.BrokerOrder) []event.OrderReleasedPayload {
 	r.t.Helper()
 	b := event.BrokerSnapshotPayload{AccountID: saleAccount, AsOf: saleMinute(n), MarketOpen: true, NetLiquidation: 4000, ExcessLiquidity: cushion * 4000,
-		Positions: []event.BrokerPosition{{InstrumentID: "SPY", Quantity: 60, Mark: 100, MarkSet: true}}, OpenOrders: []event.BrokerOrder{}}
+		Positions: []event.BrokerPosition{{InstrumentID: "SPY", Quantity: 60, Mark: 100, MarkSet: true}}, OpenOrders: append([]event.BrokerOrder{}, open...)}
 	out, err := r.apply(fmt.Sprintf("broker:%d", n), event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, b.AsOf, b)
 	if err != nil {
 		r.t.Fatal(err)
@@ -107,12 +107,26 @@ func (r *saleRun) fill(id string, p event.TargetWeightFillPayload, reason string
 	}
 }
 
+// retire feeds the adapter's retirement of sale o as never sent.
+func (r *saleRun) retire(o event.OrderReleasedPayload) error {
+	p := event.OrderRetiredPayload{AccountID: saleAccount, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side, Quantity: o.Quantity,
+		LimitPrice: o.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: saleMinute(30)}
+	_, err := r.apply("retired", event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, p.RetiredAt, p)
+	return err
+}
+
+// status feeds IBKR's report of sale o's status at minute n.
+func (r *saleRun) status(n int, o event.OrderReleasedPayload, status string) error {
+	_, err := r.apply("status:"+status, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, saleMinute(n),
+		event.LimitOrderLifecyclePayload{AccountID: saleAccount, ClientOrderID: o.ClientOrderID, OrderID: "ib-1", InstrumentID: o.InstrumentID, Side: o.Side,
+			Status: status, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: saleMinute(n), Message: status})
+	return err
+}
+
 // cancel feeds IBKR's report that sale o is canceled; the engine refuses it
 // on an order never sent.
 func (r *saleRun) cancel(o event.OrderReleasedPayload) {
-	_, _ = r.apply("cancel", event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, saleMinute(50),
-		event.LimitOrderLifecyclePayload{AccountID: saleAccount, ClientOrderID: o.ClientOrderID, OrderID: "ib-1", InstrumentID: o.InstrumentID, Side: o.Side,
-			Status: event.OrderLifecycleStatusCanceled, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: saleMinute(50), Message: "canceled"})
+	_ = r.status(50, o, event.OrderLifecycleStatusCanceled)
 }
 
 // alerts is what a reporter starting now reads from the log: the alerts, and
@@ -186,9 +200,7 @@ func TestAFillTheEngineRefusesCountsNothingTowardTheSale(t *testing.T) {
 			r.fill("part", executed(o, "f1", 5), "")
 		}, 1, "5 of 20"},
 		"on a sale retired as never sent": {event.TradingModePaper, func(r *saleRun, o event.OrderReleasedPayload) {
-			p := event.OrderRetiredPayload{AccountID: saleAccount, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side, Quantity: o.Quantity,
-				LimitPrice: o.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: saleMinute(30)}
-			if _, err := r.apply("retired", event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, p.RetiredAt, p); err != nil {
+			if err := r.retire(o); err != nil {
 				r.t.Fatalf("setup: the retirement was refused: %v", err)
 			}
 			r.fill("refused", executed(o, "f1", 20), "retired")
@@ -211,6 +223,12 @@ func TestAFillTheEngineRefusesCountsNothingTowardTheSale(t *testing.T) {
 			failed := ofKind(alerts, report.KindSaleFailed)
 			if len(failed) != 1 || failed[0].Severity != report.Urgent || !strings.Contains(failed[0].Body, c.filled+" filled") {
 				t.Errorf("sale-failed pages %+v, want one urgent page saying %s filled", failed, c.filled)
+			}
+			const check = "Before selling by hand, check IBKR's executions for this order: this count leaves out any fill the engine refused."
+			for _, a := range failed {
+				if at := strings.Index(a.Body, check); at < 0 || at > strings.Index(a.Body, "left to sell by hand") {
+					t.Errorf("the page %q does not say %q before the number left to sell", a.Body, check)
+				}
 			}
 		})
 	}
@@ -269,5 +287,43 @@ func TestAnAcceptedFillOfTheSaleCountsOnceAcrossAReporterRestart(t *testing.T) {
 	}
 	if failed := ofKind(alerts, report.KindSaleFailed); len(failed) != 0 {
 		t.Errorf("a sale filled in full was paged as failed: %+v", failed)
+	}
+}
+
+// TestAFillAfterARefusedRetirementCompletesTheSale: once IBKR has named the
+// sale, by a status report or an open-order listing, the engine refuses its
+// retirement as never sent (targetweight.RetirementVerdict), so a later fill
+// counts. Read as retired, the sale would lose the fill and be paged as
+// failed, telling the owner to sell again shares already sold (ADR 0026,
+// point 2, "Boost", amended 2026-10-22).
+func TestAFillAfterARefusedRetirementCompletesTheSale(t *testing.T) {
+	for name, named := range map[string]func(*saleRun, event.OrderReleasedPayload){
+		"reported submitted": func(r *saleRun, o event.OrderReleasedPayload) {
+			if err := r.status(20, o, event.OrderLifecycleStatusSubmitted); err != nil {
+				r.t.Fatal(err)
+			}
+		},
+		"listed open": func(r *saleRun, o event.OrderReleasedPayload) {
+			r.reading(20, 0.6, event.BrokerOrder{BrokerOrderID: "ib-1", ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+				Status: event.BrokerOrderWorking, RemainingQuantity: o.Quantity})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newSaleRun(t, event.TradingModePaper)
+			o := r.sale(10)
+			named(r, o)
+			if err := r.retire(o); err == nil {
+				t.Fatal("setup: the engine read the retirement of a sale IBKR named")
+			}
+			r.fill("whole", executed(o, "f1", o.Quantity), "")
+			r.cancel(o)
+			alerts, _ := r.alerts()
+			if fills := ofKind(alerts, report.KindSaleFilled); len(fills) != 1 || !strings.Contains(fills[0].Body, "20 of 20 filled, the sale is complete") {
+				t.Errorf("fill messages %+v, want the whole fill's", fills)
+			}
+			if failed := ofKind(alerts, report.KindSaleFailed); len(failed) != 0 {
+				t.Errorf("a sale filled in full was paged as failed: %+v", failed)
+			}
+		})
 	}
 }
