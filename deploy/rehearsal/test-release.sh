@@ -42,13 +42,24 @@ esac
 fake_program() { printf "\177ELF              ${3:-$elf_byte}\000\n#!/bin/sh\n%s\n" "$2" >"$1"; }
 
 # reseal TAG: checksums.txt and the fake attestation bundle (the tag's commit,
-# its ref, and the digest of each program) for the release folder as it is.
+# its ref, and the digest of each program and of the shadow-replay result) for
+# the release folder as it is.
 reseal() {
   local tag=$1 d=$work/rel/$1 p
   : >"$d/checksums.txt"
   for p in $programs; do printf '%s  %s\n' "$(sha "$d/$p")" "$p" >>"$d/checksums.txt"; done
   { printf 'commit %s\nref refs/tags/%s\n' "$(str_sha "commit-$tag")" "$tag"
-    for p in $programs; do printf 'digest %s\n' "$(sha "$d/$p")"; done; } >"$d/attestation.sigstore.json"
+    for p in $programs; do printf 'digest %s\n' "$(sha "$d/$p")"; done
+    if test -f "$d/shadow-replay.txt"; then printf 'digest %s\n' "$(sha "$d/shadow-replay.txt")"; fi; } >"$d/attestation.sigstore.json"
+}
+# set_result TAG LAST: TAG's shadow-replay result, a report naming the tag and
+# then LAST (printf escapes read), with its checksum, sealed into the bundle.
+set_result() {
+  local d=$work/rel/$1
+  # shellcheck disable=SC2059  # LAST's escapes are read
+  printf "report of $1\n$2" >"$d/shadow-replay.txt"
+  printf '%s  shadow-replay.txt\n' "$(sha "$d/shadow-replay.txt")" >"$d/shadow-replay.sha256"
+  reseal "$1"
 }
 # set_compare TAG BODY: the API's answer to "is the tag's commit on main".
 main_sha=$(str_sha main-head)
@@ -62,7 +73,7 @@ make_release() {
   set_compare "$tag" '{"status":"behind"}'
   for p in $programs; do fake_program "$d/$p" "echo $p $tag"; done
   if test -n "$dash"; then fake_program "$d/ti-dashboard" "echo $dash"; fi
-  reseal "$tag"
+  set_result "$tag" 'PASS\n'
   printf '{"ref":"refs/tags/%s","object":{"sha":"%s","type":"tag"}}\n' "$tag" "$(str_sha "tagobj-$tag")" >"$api/ref/tags/$tag"
   printf '{"sha":"%s","object":{"sha":"%s","type":"commit"}}\n' "$(str_sha "tagobj-$tag")" "$(str_sha "commit-$tag")" >"$api/tags/$(str_sha "tagobj-$tag")"
 }
@@ -491,6 +502,136 @@ grep -q "gh" "$work/out" || fail "the refusal without gh does not name gh: $(cat
 expect "bin untouched without gh" "echo ti-engine hand" "$(installed ti-engine)"
 not_current "no release recorded without gh" v1.0.0
 
+# The shadow-replay result blocks the engine and nothing else
+# (docs/manual/shadow-replay.md, "In the release and nightly on main"): --engine
+# installs only when the release's result is there, matches its checksum, is
+# attested for this tag's commit and ends in the line PASS. Without --engine it
+# is kept, never judged, so whatever is wrong with it, the other programs
+# install; --engine --rollback makes the same check on the previous build.
+fresh_server
+make_release v0.8.0
+expect "a PASS result installs the engine" 0 "$(run --engine v0.8.0)"
+all_are "a PASS result" v0.8.0
+grep -qx 'verify shadow-replay.txt' "$work/gh.log.verified" || fail "the result's attestation was not checked"
+# result_kept TAG: the server's kept build holds TAG's result files as released.
+result_kept() {
+  local f
+  for f in shadow-replay.txt shadow-replay.sha256; do
+    cmp -s "$work/rel/$1/$f" "$TI_PREFIX/releases/$1/$f" || fail "$1: $f was not kept as released"
+  done
+}
+# refused_rollback WHAT REASON: --engine --rollback refuses for REASON with no
+# program, recorded build, window or service changed.
+refused_rollback() {
+  local before after
+  before=$(for p in $programs BUILD; do sha "$TI_PREFIX/bin/$p"; done; state current; state previous)
+  : >"$work/ctl.log"
+  expect "--engine --rollback to $1 is refused" nonzero "$(nonzero "$(run --engine --rollback)")"
+  grep -q "$2" "$work/out" || fail "the rollback refusal for $1 does not say '$2': $(cat "$work/out")"
+  grep -q 'nothing changed' "$work/out" || fail "the rollback refusal for $1 does not say nothing changed"
+  after=$(for p in $programs BUILD; do sha "$TI_PREFIX/bin/$p"; done; state current; state previous)
+  expect "the refused rollback to $1 changes nothing" "$before" "$after"
+  if grep -qE '^(restart|MAINT start)' "$work/ctl.log"; then fail "the refused rollback to $1 opened a window or restarted a service"; fi
+}
+# result_blocks_engine WHAT TAG REASON: --engine refuses TAG for REASON with
+# nothing changed, the same tag installs without --engine and keeps its result
+# files, and once it is the previous build --engine --rollback refuses it for
+# REASON while a plain --rollback works.
+result_blocks_engine() {
+  fresh_server
+  expect "--engine with $1 is refused" nonzero "$(nonzero "$(run --engine "$2")")"
+  grep -q "$3" "$work/out" || fail "the refusal for $1 does not say '$3': $(cat "$work/out")"
+  grep -q 'nothing installed' "$work/out" || fail "the refusal for $1 does not say nothing was installed"
+  all_are "bin after $1" hand
+  expect "no release recorded after $1" none "$(state current)"
+  if grep -qE '^(restart|MAINT start)' "$work/ctl.log"; then fail "$1 opened a window or restarted a service"; fi
+  expect "without --engine, $1 does not block the other programs" 0 "$(run "$2")"
+  expect "without --engine, $1: the dashboard" "echo ti-dashboard $2" "$(installed ti-dashboard)"
+  expect "without --engine, $1: the engine" "echo ti-engine hand" "$(installed ti-engine)"
+  if test -f "$work/rel/$2/shadow-replay.txt" && test -f "$work/rel/$2/shadow-replay.sha256"; then
+    result_kept "$2"
+    if grep -q 'shadow-replay' "$work/out"; then fail "without --engine, $1 is mentioned: $(cat "$work/out")"; fi
+  else
+    grep -q 'no shadow-replay result' "$work/out" || fail "without --engine, $1 is not mentioned: $(cat "$work/out")"
+    if ls "$TI_PREFIX/releases/$2"/shadow-replay.* >/dev/null 2>&1; then fail "without --engine, half of $1 was kept"; fi
+  fi
+  expect "a release after $1" 0 "$(run v1.0.0)"
+  refused_rollback "$1" "$3"
+  expect "a plain rollback to $1" 0 "$(run --rollback)"
+  expect "a plain rollback to $1: the dashboard" "echo ti-dashboard $2" "$(installed ti-dashboard)"
+  expect "a plain rollback to $1: the engine" "echo ti-engine hand" "$(installed ti-engine)"
+}
+make_release v0.8.1
+set_result v0.8.1 'FAIL\n'
+result_blocks_engine 'a FAIL result' v0.8.1 'does not end in PASS'
+# Only the exact last line PASS passes.
+n=0
+for last in '' 'PASS' 'PASS\n\n' 'PASS\nFAIL\n' 'PASS \n' ' PASS\n' 'pass\n' 'PASS: every decision matched\n' 'PASS\r\n' 'PA\000SS\n'; do
+  n=$((n + 1))
+  make_release "v0.8.2-$n"
+  set_result "v0.8.2-$n" "$last"
+  result_blocks_engine "a malformed verdict '$last'" "v0.8.2-$n" 'does not end in PASS'
+done
+make_release v0.8.2-empty
+: >"$work/rel/v0.8.2-empty/shadow-replay.txt"
+printf '%s  shadow-replay.txt\n' "$(sha "$work/rel/v0.8.2-empty/shadow-replay.txt")" >"$work/rel/v0.8.2-empty/shadow-replay.sha256"
+reseal v0.8.2-empty
+result_blocks_engine 'an empty result' v0.8.2-empty 'does not end in PASS'
+# A release made before the result existed, or with either file missing.
+make_release v0.8.3
+rm "$work/rel/v0.8.3/shadow-replay.txt" "$work/rel/v0.8.3/shadow-replay.sha256"
+result_blocks_engine 'no result' v0.8.3 'shadow-replay result'
+make_release v0.8.4
+rm "$work/rel/v0.8.4/shadow-replay.sha256"
+result_blocks_engine 'no result checksum' v0.8.4 'shadow-replay result'
+# A FAIL edited to PASS: with its old checksum, then with a new one.
+make_release v0.8.5
+set_result v0.8.5 'FAIL\n'
+printf 'report of v0.8.5\nPASS\n' >"$work/rel/v0.8.5/shadow-replay.txt"
+result_blocks_engine 'a result that does not match its checksum' v0.8.5 'does not match its checksum'
+printf '%s  shadow-replay.txt\n' "$(sha "$work/rel/v0.8.5/shadow-replay.txt")" >"$work/rel/v0.8.5/shadow-replay.sha256"
+result_blocks_engine 'an edited result that is not attested' v0.8.5 'shadow-replay.txt failed its build attestation'
+# The checksum file must hold the one line, for this file.
+for sums in '' 'not a checksum\n' 'SHA  ti-engine\n' 'SHA  shadow-replay.txt\nSHA  shadow-replay.txt\n'; do
+  make_release v0.8.6
+  # shellcheck disable=SC2059  # the escapes in the case are read
+  printf "${sums//SHA/$(sha "$work/rel/v0.8.6/shadow-replay.txt")}" >"$work/rel/v0.8.6/shadow-replay.sha256"
+  result_blocks_engine "the result checksum file '$sums'" v0.8.6 'does not match its checksum'
+done
+# Another release's PASS, with its own checksum: attested for that release's
+# commit, not for this tag's.
+make_release v0.8.7
+set_result v0.8.7 'FAIL\n'
+cp "$work/rel/v0.8.0/shadow-replay.txt" "$work/rel/v0.8.0/shadow-replay.sha256" "$work/rel/v0.8.7/"
+result_blocks_engine "another commit's attested PASS" v0.8.7 'shadow-replay.txt failed its build attestation'
+# A rollback to a build whose kept result is a PASS that verifies installs its
+# engine. What the check needs missing or failing is a refusal, and so is a
+# result changed or removed on the server.
+fresh_server
+expect "a PASS release installs without --engine" 0 "$(run v0.8.0)"
+result_kept v0.8.0
+expect "a release after the PASS one" 0 "$(run v1.0.0)"
+TI_GH=$work/stub/no-such-gh refused_rollback 'a PASS build without gh' 'gh is not installed'
+FAKE_GH_FAIL=1 refused_rollback 'a PASS build whose attestation fails' 'shadow-replay.txt failed its build attestation'
+TI_RELEASE_API=file://$work/no-api refused_rollback 'a PASS build whose commit cannot be read' 'could not read the commit v0.8.0 names'
+kept=$TI_PREFIX/releases/v0.8.0
+cp "$kept/shadow-replay.txt" "$work/kept-result"
+echo PASS >>"$kept/shadow-replay.txt"
+refused_rollback 'a build whose kept result was edited' 'does not match its checksum'
+rm "$kept/shadow-replay.txt"
+refused_rollback 'a build whose kept result is gone' 'no shadow-replay result'
+cp "$work/kept-result" "$kept/shadow-replay.txt"
+: >"$work/gh.log.verified"
+expect "--engine --rollback to a verified PASS" 0 "$(run --engine --rollback)"
+all_are "--engine --rollback to a verified PASS" v0.8.0
+grep -qx 'verify shadow-replay.txt' "$work/gh.log.verified" || fail "the rollback did not check the result's attestation"
+# The hand-installed build was never a release, so it has no result to check.
+fresh_server
+expect "a first release over the hand-installed build" 0 "$(run --engine v0.8.0)"
+expect "--engine --rollback to the hand-installed build" 0 "$(TI_GH=$work/stub/no-such-gh TI_RELEASE_API=file://$work/no-api run --engine --rollback)"
+all_are "--engine --rollback to the hand-installed build" hand
+fresh_server
+
 # A tag moved to a commit that is not on main (the workflow at that commit is
 # the attacker's, so only the server can check): refused unless the API says
 # the commit is identical to or behind main, and on any answer it cannot read.
@@ -847,8 +988,8 @@ test -L "$TI_LINK_DIR/operator" && test -L "$TI_LINK_DIR/journal-query" || fail 
 grep -q '^restart ti-dashboard' "$work/ctl.log" || fail "the dashboard was not restarted"
 if grep -E '^(restart|stop|start|kill).*ti-engine' "$work/ctl.log"; then fail "the engine was touched"; fi
 if grep -E '^(restart|stop|start).*ti-reporter' "$work/ctl.log"; then fail "the reporter was restarted"; fi
-expect "gh verified each program once" "$(for p in $programs; do echo "verify $p"; done | sort)" "$(sort "$work/gh.log.verified")"
-expect "gh was called once per program" "$(wc -w <<<"$programs" | tr -d " ")" "$(grep -c '^attestation verify' "$work/gh.log")"
+expect "gh verified each program and the shadow-replay result once" "$(for p in $programs shadow-replay.txt; do echo "verify $p"; done | sort)" "$(sort "$work/gh.log.verified")"
+expect "gh was called once per program and once for the result" "$(wc -w <<<"$programs shadow-replay.txt" | tr -d " ")" "$(grep -c '^attestation verify' "$work/gh.log")"
 grep -q "approved fresh run" "$work/out" || fail "the output does not require an approved fresh run"
 grep -q "v1.0.0" "$work/out" || fail "the output does not name the new tag"
 grep -qi "changed" "$work/out" || fail "the output does not say what changed"
