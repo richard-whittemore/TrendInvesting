@@ -925,6 +925,42 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
                 why = self.assert_released_refused([retired, fill], quantity=10, released=[sell_release()])
                 self.assertIn("names no order", why)
 
+    def test_a_lifecycle_report_that_names_no_order_counts_only_after_the_sells_first_release(self):
+        # The adapter reports on an order only once its release is committed,
+        # so a report up to the releasing input (7) is another order's, such
+        # as an earlier rebalance's; where releases repeat, the first counts.
+        fill = fill_input(9, SOLD, "AAA", 10, 100.0, 1.0, "2030-01-07T15:10:00Z")
+        for cid in self.NAMES_NO_ORDER:
+            report = self.with_id(lifecycle_input(7, SOLD, "AAA", "canceled", "2030-01-07T14:20:00Z"), cid)
+            for sequence in (7, 8):
+                with self.subTest(cid=cid, released=sequence):
+                    self.check_released([report, fill], quantity=10, released=[sell_release(sequence=sequence)])
+            for released in ([sell_release(sequence=6)], [sell_release(sequence=8), sell_release(sequence=6)]):
+                with self.subTest(cid=cid, released=released):
+                    why = self.assert_released_refused([report, fill], quantity=10, released=released)
+                    self.assertIn("names no order", why)
+
+    def test_a_lifecycle_report_whose_payload_is_no_object_names_no_order(self):
+        fill = fill_input(8, SOLD, "AAA", 10, 100.0, 1.0, "2030-01-07T15:10:00Z")
+        for payload in (None, [SOLD], SOLD, 7):
+            report = CommittedInput("in:7", "execution.order.lifecycle", 3, 7, payload)
+            with self.subTest(payload=payload):
+                why = self.assert_released_refused([report, fill], quantity=10, released=[sell_release()])
+                self.assertIn("names no order", why)
+                self.check_released([report], quantity=49, released=[sell_release()])
+
+    def test_a_retirement_that_names_no_order_leaves_fills_before_it_and_after_a_later_snapshot_counted(self):
+        # 60 more fits only with the fill of 20 netted: 0.90 of V, not 1.10.
+        for cid in self.NAMES_NO_ORDER:
+            after = [fill_input(7, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:00:00Z"),
+                     self.with_id(retired_input(8, SOLD, "AAA", "2030-01-07T15:05:00Z"), cid)]
+            before = [self.with_id(retired_input(7, SOLD, "AAA", "2030-01-04T21:01:00Z"), cid),
+                      snapshot_input(8, DECIDED, net=10000.0, positions=[("AAA", 50)], total=5000.0),
+                      fill_input(9, SOLD, "AAA", 20, 100.0, 1.0, "2030-01-07T15:00:00Z")]
+            for name, extra in (("after the fill", after), ("before the snapshot", before)):
+                with self.subTest(cid=cid, retired=name):
+                    self.check_released(extra, quantity=60, released=[sell_release()])
+
     def test_a_report_that_names_no_order_frees_no_room_when_no_fill_is_counted(self):
         # With no fill counted, AAA stays 50 held and no proceeds are added:
         # 49 more is 0.99 of V and passes, 51 is 1.01 and is refused, the same
@@ -985,7 +1021,7 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
         decided = datetime(2030, 1, 4, 21, 0, tzinfo=timezone.utc)
         released = {SOLD: Decimal("30.0001")}
         account = limits.decision_account(inputs, "total-cash", decided, REBALANCE, timedelta(minutes=30), 2,
-                                          released)
+                                          released, {SOLD: 1})
         self.assertEqual(account.cash, 7999.16)
         self.assertEqual(account.holdings["AAA"], Decimal("19.9999"))
 
