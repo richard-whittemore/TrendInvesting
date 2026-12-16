@@ -8,7 +8,9 @@
 # - a workflow with no pin fails, never skips;
 # - the install advice links the pinned release and never suggests brew;
 # - the pin is set once, at workflow level, and the job that runs make check
-#   installs the checksum-verified release.
+#   installs the checksum-verified release;
+# - the same workflow cancels only a pull request's replaced run, never one on
+#   main (docs/development.md, "Local checks").
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -105,8 +107,9 @@ printf '%s\n' "$job" | grep -q 'make check' || fail "the go-amd64 job no longer 
 printf '%s\n' "$job" | grep -q 'sha256sum -c' || fail "the go-amd64 job does not verify a checksum before make check"
 printf '%s\n' "$job" | grep -q 'SHELLCHECK_SHA256' || fail "the go-amd64 job does not install the pinned shellcheck"
 
-# CI runs once per pull-request head: a push cancels the run of the head it
-# replaced, and a run on main is never cancelled and never waits for another
+# A push to a pull request cancels the unfinished run of the head it replaced.
+# Nothing else cancels a run: a reopened pull request keeps its head's run, and
+# a run on main is never cancelled and never waits for another
 # (docs/development.md, "Local checks").
 concurrency=$(awk '/^[a-z]+:/ { in_block = ($0 == "concurrency:") } in_block' "$ci")
 # The expressions are literal workflow text.
@@ -114,7 +117,9 @@ concurrency=$(awk '/^[a-z]+:/ { in_block = ($0 == "concurrency:") } in_block' "$
 printf '%s\n' "$concurrency" | grep -qxF '  group: ci-${{ github.event.pull_request.number || github.run_id }}' \
   || fail "ci.yml does not give each pull request one concurrency group, and each run on main its own"
 # shellcheck disable=SC2016
-printf '%s\n' "$concurrency" | grep -qxF "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}" \
-  || fail "ci.yml does not cancel a pull request's replaced run, or may cancel a run on main"
+printf '%s\n' "$concurrency" | grep -qxF "  cancel-in-progress: \${{ github.event.action == 'synchronize' }}" \
+  || fail "ci.yml does not cancel a pull request's replaced run, or may cancel a current head's or main's"
+# A job's own group could cancel a run on main past the block above.
+[ "$(grep -vE '^ *#' "$ci" | grep -cE 'concurrency["'\'']?:')" -eq 1 ] || fail "ci.yml sets concurrency in more than one place"
 
 echo "test-shellcheck: ok"
