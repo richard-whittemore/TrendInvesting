@@ -67,7 +67,11 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 			Side          string `json:"side"`
 		}
 		_ = json.Unmarshal(payloads[u.InputID], &named) // one that does not decode names no order
-		what := "an order the log does not name, which may be a sale"
+		what := "an order the report does not name, which may be a sale"
+		if named.ClientOrderID != "" {
+			// Quoted: it is the report's own text, not an ID the engine released.
+			what = fmt.Sprintf("order %q, which the log does not name and which may be a sale", named.ClientOrderID)
+		}
 		var late lateStatus
 		counted := ""
 		if o, ok := released[named.ClientOrderID]; ok {
@@ -108,7 +112,7 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 		return
 	}
 	fmt.Fprintf(b, "%sthe engine refused report(s) from IBKR that may be about a sale, so it may have filled or may still be working, and the fresh run knows nothing of what they say:\n%s", first, strings.Join(lines, ""))
-	b.WriteString("before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the ID above), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash; ")
+	b.WriteString("before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the client order ID above; where a line gives none, check every order and trade), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash; ")
 	if bookStated {
 		b.WriteString("the book you stated must be the one after that")
 	} else {

@@ -570,12 +570,14 @@ first, whether the run ended normal or in an incident:
 ```
 CHECK IBKR FIRST: the engine refused report(s) from IBKR that may be about a sale, so it may have filled or may still be working, and the fresh run knows nothing of what they say:
   sale <client order ID> (20 SPY): execution.fill <input ID>, refused: <why>
-before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the ID above), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash; if it sold anything, approve again, to a new -out file, with the book after it: -positions, -cash and -currency
+before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the client order ID above; where a line gives none, check every order and trade), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash; if it sold anything, approve again, to a new -out file, with the book after it: -positions, -cash and -currency
 ```
 
 Do that before you start the engine. If you stated the book already, the
-message says instead that it must be the one after that. A report that names no order the log
-released, and cannot be read, is listed too, since it may be about a sale.
+message says instead that it must be the one after that. A report that cannot
+be read, on an order the log did not release, is listed too, since it may be
+about a sale: with the client order ID it gives, or, if it gives none, as `an
+order the report does not name`.
 One on a buy is not, unless the report itself says sell. One refused report
 on a sale is left out: a status that repeats, but for its time, one the
 engine had read, when the fills it read are the whole sale and it refused
