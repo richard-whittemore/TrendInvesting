@@ -306,7 +306,9 @@ def require_complete(results):
 
     Otherwise the report would show too few survivors. A pattern can match
     no mutant while its function still exists: mutmut skips a function with
-    any decorator but a single staticmethod or classmethod.
+    any decorator but a single staticmethod or classmethod. A class or
+    whole-file pattern still passes when only some of its functions are
+    skipped, as orders.py's partially_filled property is.
     """
     missing = unchecked(results)
     if missing:

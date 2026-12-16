@@ -68,7 +68,9 @@ run does not mutate: today `loop.py`, `real_client.py`, `connection.py`,
 
 A listed function can also exist and still not be mutated: mutmut skips a
 function with a decorator, except a single `staticmethod` or `classmethod`.
-The run itself stops when a listed name produced no mutant.
+The run stops when a listed name or a whole file produced no mutant at all.
+It doesn't notice when only some of a file's or class's functions are skipped:
+`partially_filled` in `orders.py` is a property, so it is not mutated today.
 
 ## When it runs
 
@@ -195,7 +197,7 @@ engine, the adapter or the server, and nothing pages you.
 | An issue "Mutation testing: new surviving mutants on the order path" | Lists the new survivors, links the run and its report | Triage each survivor as "What to do with a survivor" says |
 | A survivor reported as new that you recorded before | The key changed: the line, its function or the mutation's column changed | Replace the old baseline line with the new one, keeping its verdict if it still holds |
 | `make mutation` stops with "mutmut left N mutant(s) on the order path not checked" | mutmut has no result for those mutants: it ended without running them (stopped, or out of time), or pytest stopped on them ("check was interrupted by user", which includes a test file that fails to load). The report would show too few survivors, so no report is written and no issue is opened | Run `make mutation` again; if the same mutants stay unchecked, read `mutmut.log` for why |
-| `make mutation` stops with "mutmut made no mutant for N listed pattern(s)" | A listed function was given a decorator mutmut skips, or is no longer there. No report is written and no issue is opened | Take the rule out of the decorated function, or remove its name from `RELAY_FUNCTIONS` and say why |
+| `make mutation` stops with "mutmut made no mutant for N listed pattern(s)" | A listed function was given a decorator mutmut skips, or is no longer there. No report is written and no issue is opened | Take the rule out of the decorated function, or remove the name from `RELAY_FUNCTIONS` (a whole file: from `PY_SOURCES` and `PY_MUTANTS`) and say why |
 | `make mutation` stops with "baseline line N" | The baseline has a line with no verdict or an unknown one | Fix that line: `untriaged`, `equivalent: <reason>` or `not-run: <reason>` |
 
 ## Where to look
