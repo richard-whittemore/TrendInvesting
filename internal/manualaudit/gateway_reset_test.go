@@ -14,10 +14,14 @@ func TestGatewayResetManualStatesDurableBoundAndActualWait(t *testing.T) {
 	allowances, _ := goConst(t, "cmd/gateway-start/reset.go", "maxResetWaits")
 	counted, _ := goConst(t, "cmd/gateway-start/main.go", "defaultMax")
 	skew, unit := goConst(t, "cmd/gateway-start/reset.go", "resetClockSkew")
-	requireIn(t, manual, section, `at most `+countForms(int(allowances))+` uncounted reset refusals in any rolling 24 hours`, "the reset allowances in 24 hours")
-	requireIn(t, manual, section, countForms(int(counted))+` counted refusals`, "the counted refusals")
-	requireIn(t, manual, section, `consumed reset allowances M of `+countForms(int(allowances))+` in 24h`, "the allowance total in the reset-wait line")
-	requireIn(t, manual, section, durationForm(t, time.Duration(skew)*unit)+` ahead of the clock`, "the clock-skew tolerance")
+	allow, count := int(allowances), int(counted)
+	requireEvery(t, manual, section, `at most {N} uncounted reset refusals in any rolling 24 hours`, bare(allow), "the reset allowances in 24 hours")
+	requireEvery(t, manual, section, `{N} counted refusals`, bare(count), "the counted refusals")
+	requireEvery(t, manual, section, `consumed reset allowances M of {N} in 24h`, bare(allow), "the allowance total in the reset-wait line")
+	requireEvery(t, manual, section, `at most {N} refused attempts`, bare(allow+count), "the refused attempts in 24 hours (reset allowances plus counted refusals)")
+	requireEvery(t, manual, section, `cannot be configured above {N}`, bare(count), "the ceiling on the counted limit")
+	requireEvery(t, manual, section, `The {N} reset refusal counts`, ordinal(allow+1), "the reset refusal that counts")
+	requireEvery(t, manual, section, `up to {N}[ -]minutes? ahead of the clock`, bare(int(skew*int64(unit)/int64(time.Minute))), "the clock-skew tolerance")
 	for _, obsolete := range []string{"uncounted reset waits up to 4 per night", "waiting 15 minutes, not counted", "Reset refusals do not use up the bound"} {
 		if strings.Contains(manual, obsolete) {
 			t.Errorf("obsolete reset promise: %s", obsolete)

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/gatewayheal"
 )
@@ -17,19 +18,26 @@ func TestGatewayHealerManualStatesCodeBounds(t *testing.T) {
 	units := manualSection(t, "server.md", "The units and timers")
 	logout := manualSection(t, "server.md", "The Gateway is logged out")
 	restart := durationForm(t, gatewayheal.RestartInterval)
-	budget := durationForm(t, gatewayheal.RecoveryBudget)
-	margin := durationForm(t, gatewayheal.ColdRestartMargin)
-	requireIn(t, units, "The units and timers", `no more than once in `+restart, "the healer's restart interval")
-	requireIn(t, logout, "The Gateway is logged out", `one occurred in the last `+restart, "the healer's restart interval")
-	requireIn(t, logout, "The Gateway is logged out", `wait at most `+budget+` for`, "the healer's login wait")
-	requireIn(t, logout, "The Gateway is logged out", `no login within `+budget, "the healer's login timeout")
-	requireIn(t, logout, "The Gateway is logged out", `with a `+margin+` margin`, "the Sunday cold-restart margin")
+	const sec = "The Gateway is logged out"
+	requireIn(t, units, "The units and timers", `no more than once in`+restart, "the healer's restart interval")
+	requireIn(t, logout, sec, `one occurred in the last`+restart, "the healer's restart interval")
+	hours := bare(int(gatewayheal.RestartInterval / time.Hour))
+	mins := bare(int(gatewayheal.RecoveryBudget / time.Minute))
+	margins := bare(int(gatewayheal.ColdRestartMargin / time.Minute))
+	requireEvery(t, logout, sec, `the {N}-hour limit`, hours, "the restart interval")
+	requireEvery(t, logout, sec, `even after {N} hours`, hours, "the restart interval")
+	requireEvery(t, logout, sec, `wait at most {N} minutes for`, mins, "the login wait")
+	requireEvery(t, logout, sec, `no login within {N} minutes`, mins, "the login timeout")
+	for _, shape := range []string{`{N}-minute recovery deadline`, `{N}-minute bound`, `{N}-minute deadline`} {
+		requireEvery(t, logout, sec, shape, mins, "the recovery deadline")
+	}
+	requireEvery(t, logout, sec, `with a {N}[ -]minute margin`, margins, "the Sunday cold-restart margin")
 }
 
-// Kept pins, all scoped to the "The Gateway is logged out" section where the
-// healer is explained: the install consent ("owner's yes", the provision.sh
-// step) and the one-restart-per-incident rule guard what the owner must not do
-// unasked on a trading server.
+// The healer is root-owned and restarts the Gateway on a trading server. These
+// pins guard the owner's consent to install it ("owner's yes", the
+// provision.sh step) and the one-restart-per-incident rule, which keeps it from
+// restarting the Gateway again unasked.
 func TestGatewayHealerManualStatesGatesAndInstallConsent(t *testing.T) {
 	text := manualSection(t, "server.md", "The Gateway is logged out")
 	for _, want := range []string{"ti-gateway-heal@.service", "gateway-heal:", "pending.json.lock", "deploy/provision.sh services", "owner's yes", "last-restart.json", "once per incident"} {
@@ -39,8 +47,9 @@ func TestGatewayHealerManualStatesGatesAndInstallConsent(t *testing.T) {
 	}
 }
 
-// Kept pins, scoped to the healer's section: the veto and refusal reasons and
-// the login contract say when the owner must leave the Gateway alone.
+// These pins guard the instructions for when the healer stands down: the veto
+// and refusal reasons, and the login contract, tell the owner when to leave the
+// Gateway alone and what to do if IBKR asks for phone approval.
 func TestGatewayHealerVetoRecoveryAndLoginContract(t *testing.T) {
 	text := manualSection(t, "server.md", "The Gateway is logged out")
 	for _, want := range []string{
