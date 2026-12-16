@@ -1654,9 +1654,17 @@ which also needs your approval. Choose between them only with help.
 Only a file that `manifest.json`, in the same folder, does not list is moved
 out: a copy under another name, or a file the job wrote just before it stopped
 and had not listed yet. If there is no `manifest.json`, move nothing and get
-help. With the adapter stopped, move the file out (keep it), run
-`sudo systemctl start ti-data@trad-ira`, then
-`sudo systemctl start ti-adapter@trad-ira`.
+help. With the adapter stopped:
+
+1. Move the file out (keep it, never edit it).
+2. Read `manifest.json` again, before running anything. The job's timer may have listed the file just
+   before you moved it. If it is listed now, put the file back unchanged,
+   leave the adapter stopped and get help.
+3. Run `sudo systemctl start ti-data@trad-ira`. If the job says the file "is
+   missing: the job published it", now or at a later firing, do the same: put
+   it back unchanged, leave the adapter stopped (stop it if you started it)
+   and get help.
+4. Otherwise run `sudo systemctl start ti-adapter@trad-ira`.
 
 - **The file is not as the data job writes it**: a line that is not JSON or
   not complete, a field missing or extra, a kind of input, version or source

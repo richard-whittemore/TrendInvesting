@@ -511,6 +511,14 @@ class DeliveryTests(unittest.TestCase):
         for step in ("move the file out of the run's stream folder", "sudo systemctl start ti-data@trad-ira.service",
                      "sudo systemctl start ti-adapter@trad-ira"):
             self.assertIn(step, unlisted)
+        # The job's timer may list the file between the reading and the move; put back unchanged, the job runs again.
+        # The manifest is read again before the job runs, since the job then lists the file it writes in its place.
+        again = "read manifest.json again before running anything"
+        back = "put the file back unchanged, leave the adapter stopped and get help"
+        order = [unlisted.find(step) for step in ("move the file out", again, "ti-data@trad-ira", "is missing", back,
+                                                  "ti-adapter@trad-ira")]
+        self.assertNotIn(-1, order, unlisted)
+        self.assertEqual(order, sorted(order), unlisted)
         self.assertNotIn("boost", said)
         self.assertNotIn("<instance>", said)
 

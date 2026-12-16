@@ -1759,6 +1759,11 @@ class RefusedFileRemedyTest(unittest.TestCase):
             self.assertEqual(status, 1, err)
             self.assertIn("is missing: the job published it", err)
             self.assertFalse(path.exists())
+            aside.rename(path)   # listed by a firing before the move: put back unchanged, the job runs again
+            status, _, err = job.main(after_settle(D(2026, 11, 30)))
+            self.assertEqual(status, 0, err)
+            self.assertEqual(path.read_bytes(), written)
+            path.rename(aside)
             manifest_path = job.stream_dir() / "manifest.json"
             manifest = json.loads(manifest_path.read_text())
             manifest["files"].pop()   # as a stop between the file's write and the manifest's leaves it
