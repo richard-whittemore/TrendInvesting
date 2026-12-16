@@ -661,3 +661,22 @@ known limit on the first cut-off after a restart. All three limits are in
 "How it is built", above. It changes no order, sale or reconciliation rule:
 nothing reaches the engine from a reading that is not complete, and an
 unavailable balance is not zero (ADR 0019).
+
+## Status note (2026-12-16): the three tries are built for a reconciliation owed that is cut off
+
+No decision changes. The clarification of 2026-12-15 says under "Not judged
+yet: an order due" that the stop after three tries is separate work for both
+kinds of cut-off. For the reading for the reconciliation owed after a start
+or reconnect it is now built, as clarification 1 of the 2026-12-14 amendment
+says: whether an order is due is judged at each cut-off and written in the
+record's `order_due`, and the third such reading in a row with an order due
+stops the adapter for a person. With none due, that reading is taken again
+without limit and the 60-minute page stands. For the reading after the close
+the text still holds: an order due is not judged there.
+
+Build detail: a good reconcile between two such readings does not start the
+count again, since the reading owed is still unfinished; a recorded
+reconciliation does, as do a reading left incomplete with no order due, the
+wait through the nightly restart window and a restart of the adapter (the
+count is kept in memory only, as for the other start-up and reconnect reads).
+A reading left without positions or cash counts with those cut off.
