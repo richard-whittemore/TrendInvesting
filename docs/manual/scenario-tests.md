@@ -113,7 +113,7 @@ status.
 
 ## Running them
 
-They are part of `make adapter-test`, and so of `make check`. On their own,
+They are part of `make adapter-test` and of `make check`. On their own,
 from a checkout:
 
 ```sh

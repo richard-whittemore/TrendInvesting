@@ -132,25 +132,34 @@ func readSells(entries []journal.Entry) sellLog {
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
 			venue := entry.Kind == journal.KindInput && read(e, lifecycleVersions, &p) == nil
+			if entry.Kind == journal.KindInput && !venue {
+				log.refused(e)
+			}
 			if venue || entry.Kind == journal.KindDecision && read(e, syntheticVersions, &p) == nil {
 				if log.buyReleased[p.ClientOrderID] {
-					if o, err := log.buys.Lifecycle(p); err == nil && venue {
+					if o, err := log.buys.Lifecycle(p); err != nil {
+						log.refused(e)
+					} else if venue {
 						log.buysSent[o.Released.Tag] = true
 					}
-				} else if o, err := log.reports.Lifecycle(p); err == nil && o.Terminal && venue {
+				} else if o, err := log.reports.Lifecycle(p); err != nil {
+					log.refused(e)
+				} else if o.Terminal && venue {
 					log.ended[p.ClientOrderID] = sellEnd{status: p.Status, at: e}
 				}
 			}
 		case event.FillEventType:
 			var p event.TargetWeightFillPayload
-			if read(e, targetWeightFillVersions, &p) == nil {
-				if log.buyReleased[p.ClientOrderID] {
-					if o, _, err := log.buys.Fill(p); err == nil {
-						log.buysSent[o.Released.Tag] = true
-					}
+			if read(e, targetWeightFillVersions, &p) != nil {
+				log.refused(e)
+			} else if log.buyReleased[p.ClientOrderID] {
+				if o, _, err := log.buys.Fill(p); err == nil {
+					log.buysSent[o.Released.Tag] = true
 				} else {
-					_, _, _ = log.reports.Fill(p)
+					log.refused(e)
 				}
+			} else if _, _, err := log.reports.Fill(p); err != nil {
+				log.refused(e)
 			}
 		case event.OrderRetiredEventType:
 			var p event.OrderRetiredPayload
@@ -183,6 +192,14 @@ func readSells(entries []journal.Entry) sellLog {
 		}
 	}
 	return log
+}
+
+// refused reads a venue report e the engine refused in both order books: it
+// ends and fills nothing, but the order it names is never retired
+// (event.OrderReports' Refused).
+func (l *sellLog) refused(e event.Envelope) {
+	l.reports.Refused(e, l.buys)
+	l.buys.Refused(e, l.reports)
 }
 
 func incompleteSellAlert(instance string, at event.Envelope, o *event.ReportedOrder, session time.Time) Alert {

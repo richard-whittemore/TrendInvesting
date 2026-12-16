@@ -1224,11 +1224,15 @@ whole order, engine, warm-up, adapter, then the daily firings, is
   not at the ... its manifest lists": a file the job wrote for the run is
   gone or changed. Restore it from the backup, unchanged; never write it
   again.
+- "the IBKR adapter would refuse ...": the job checked a new file as the
+  adapter would and did not list it. "A file the adapter would refuse",
+  below, says what is left on disk and what to do.
 - "holds stream files but no manifest" or "the run's manifest ... cannot
   be read": restore `manifest.json` from the backup, unchanged. Without
   one, rebuild it by hand: the warm-up command above with
   `--rebuild-manifest` in place of `--backfill-from ...` takes in every
-  file in chain order, each only if it encodes again byte for byte, and
+  file in chain order, each only if it encodes again byte for byte and the
+  adapter would not refuse it, and
   refuses, writing no manifest, if any differs (then the run's history no
   longer comes from its recordings: start a fresh run with its own warm-up),
   or if a split or dividend recording appears while it runs (run it again).
@@ -1318,6 +1322,52 @@ session's.
 The IRA's adapter, `ti-adapter@trad-ira`, delivers that file to the engine
 ("Who delivers it", above). The daily summary and the dashboard have no line
 for the data job yet.
+
+### A file the adapter would refuse
+
+A file an IRA's `manifest.json` lists is never written again, so a listed
+file the adapter refuses stops that account until someone helps. To prevent
+that, the IRA's job reads each new file exactly as the adapter will **before**
+it gives the file its name or lists it. It is the same code
+(`adapter/marketdata/engine_log.py`), not a copy of the rules: the strict
+read of every line, a closing price for every stock the adapter must mark,
+a first session after the last file's, and no input an earlier file of the
+run already names (a session retraction may repeat unchanged).
+
+If the new file fails, the job fails (exit status 1, and it pages) with
+
+`ti-data refused: Refused: the IBKR adapter would refuse <file>: <reason>. ...`
+
+- **"It was not written or listed"** is the usual case. Nothing of the file is
+  left in the folder, so the adapter never sees it. The earlier files and
+  the list are as they were (a run's first try may leave a list with no files
+  in it), and no recording is changed. The firing may have added that
+  session's recordings, and the skipped-dividends list may already be that
+  session's. The next firing
+  makes the file again from the recordings and checks it again, so once the
+  cause is fixed it carries on by itself; until then every firing fails and
+  says so. The same recordings give the same file, so the cause is normally
+  a fault in the job or a recording: keep the message and get help. Do not
+  put a file in the folder by hand.
+- **"It is in the run's folder but not in its manifest"**: a job stopped after
+  it wrote the file and before it listed it, and the file fails the check.
+  This build checks first, so expect it only from a file an earlier build
+  wrote, or one put there by hand. The job never lists it, changes it or
+  writes over it, and fails at every firing until the file is moved. Follow
+  the IRA steps under "What happens to the file", below: step 4 moves the file
+  aside (keep it: it is evidence) and runs the job, which makes it again and
+  checks it.
+- **"No manifest is written ... do not move it"**: a rebuild by hand
+  (`--rebuild-manifest`) reads every file of the run this way, and one
+  failed. Without the list, the job can't tell a leftover from a file the
+  engine has already read, so leave every file where it is. Restore
+  `manifest.json` from the backup if there is one; otherwise keep the message
+  and get help.
+
+Apart from that rebuild, a file the list already holds is not read this way
+again: the job checks its length and checksum, as before. What to do with one the adapter refuses is
+under "No step here repairs a file the list holds", below. Boost's job does not
+make this check: its refused file is moved out and written again.
 
 ### What happens to the file
 
@@ -1416,7 +1466,16 @@ adapter was stopped for some days), it takes them all, oldest first.
      `reading after the close could not stand for the close`, urgent, at the
      first failed reading. It comes once, with no reminder: later failures
      in a row, for whatever reason, send nothing more, until a reading
-     stands for the close. A failed reading never sends both pages, and a
+     stands for the close. Only a run still open pages: once a later reading
+     stands for the close, a channel that was never sent the page is not sent
+     it, so a reporter reading an old log for the first time (after an
+     upgrade, for example) pages nothing for a run that is over, and pages
+     one that is not. So two failures can end without reaching you here. If a
+     channel could not be sent the page while the run lasted, it never gets
+     it, even if another channel did. And the page waits for the last
+     session's close that follows the reading in the log: if that close never
+     came, the failure pages only if the next reading fails too, and not at
+     all if the next one stands. A failed reading never sends both pages, and a
      run of failures that began with a withheld rebalance sends no second
      one. A fresh run's first failed reading pages again. The page is the
      reporter's alone: the engine withholds and orders exactly as before.
@@ -1704,8 +1763,16 @@ Do not restore the server to get the file back. A file written that morning
 is normally in no snapshot yet, and a restore takes back the whole server,
 both accounts: every engine then needs a fresh run you approve, and
 everything recorded since the snapshot is gone ([server](server.md),
-"Backups"). The other way out is a fresh run of the IRA with its own warm-up,
-which also needs your approval. Choose between them only with help.
+"Backups"). There are two ways out, and neither rewrites the file:
+
+- **The exact published bytes, from a copy.** If the file was changed or lost
+  after it was listed, a copy of it whose length and SHA-256 are the ones
+  `manifest.json` gives can be put back in its place. It does not help when
+  the file is already exactly what the list says: the adapter would refuse the
+  same bytes again.
+- **A fresh run of the IRA with its own warm-up**, which needs your approval.
+
+Choose between them only with help.
 
 - **The file is not as the data job writes it**: a line that is not JSON or
   not complete, a field missing or extra, a kind of input, version or source
@@ -2078,6 +2145,10 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
   stopping the job with no file changed, and a closure Massive refuses to
   answer for stopping a warm-up but no daily firing). The IRA's job and the
   same check: `RetractionConfirmedTest` in `test_tidata_momentum.py`.
+- A new IRA file read as the adapter reads it before it is listed:
+  `StrictReadBeforeListingTest` in `test_tidata_momentum.py`, and
+  `OneStrictReadTests` in `adapter/ibkr/tests/test_ira.py`, which puts one
+  table of broken files through both the job and the adapter.
 - The compact stream and retractions: `test_compact.py` (the stream's shape,
   a count per session showing no input is written per listed stock, each
   history against the closes the full stream's bars carry, bad data, every
@@ -2111,9 +2182,10 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
   an unlisted one, which is written again; the ranker reading the checked configuration;
   exclusions named; a holiday month-end decided by the real Go ranker; the instance
   unit and its timer against Boost's), `test_memory.py`
-  (`test_the_iras_data_job_stays_inside_the_budget`: the job itself, with the
-  real ranker, on the two-year fixture, its daily firing reading a log of a
-  year of daily universe snapshots), `BoostBytesTest` in
+  (`test_the_iras_data_job_warm_up_stays_inside_the_budget` and
+  `test_the_iras_data_job_daily_firing_stays_inside_the_budget`: the job
+  itself, with the real ranker, on the two-year fixture, its daily firing
+  reading a log of a year of daily universe snapshots), `BoostBytesTest` in
   `test_tidata.py` (Boost's files keep their bytes), and the rehearsal
   (`deploy/rehearse.sh`: the instance refused while the secrets are locked,
   paging as `ti-data@trad-ira.service`, waiting before the first run, and a

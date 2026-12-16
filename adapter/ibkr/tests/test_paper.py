@@ -36,6 +36,7 @@ from relay import (OUTBOX_SUFFIX, RELEASED, UNCHECKED, HandoverUnconfirmed, Orde
                    Relay, main as relay_main)
 from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE, LIFECYCLE_VERSION, OrderReportJournal, UnreportableOrder
 from sender import NotReconciled, PaperSender, SendRefused, SentRecord, release_to_request
+from wire import kinds
 
 TESTDATA = tests_dir / "testdata"
 CON_IDS = {"SPY": 756733}
@@ -716,6 +717,27 @@ class OrderReportJournalTests(unittest.TestCase):
                 Path(self.held_path).write_text(bad, encoding="utf-8")
                 with self.assertRaises(UnreportableOrder):
                     self.journal()
+
+    def test_a_report_held_by_an_earlier_build_is_read_after_its_version_changes(self):
+        _, written, ex = self.held_cancellation()
+        listed = {t: dict(scales) for t, scales in kinds.VENUE_REPORT_VERSIONS.items()}
+        listed[LIFECYCLE_TYPE][0] += (7,)
+        with mock.patch.object(kinds, "VENUE_REPORT_VERSIONS", listed), mock.patch("reports.LIFECYCLE_VERSION", 7):
+            after, inputs = self.journal(journalled=list(written))
+            after.on_record(ex)
+            after.on_record(CommissionReport(ex.exec_id, Decimal("1"), "USD"))
+        self.assertEqual([r.payload.get("status") for r in inputs], [None, "canceled"])
+        self.assertEqual(inputs[-1].schema_version, LIFECYCLE_VERSION, "journalled as it was held")
+        held = [dict(entry, record=dict(entry["record"], schema_version=99)) for entry in self.held_again()]
+        Path(self.held_path).write_text(json.dumps(held), encoding="utf-8")
+        with self.assertRaises(UnreportableOrder):
+            self.journal()
+
+    def held_again(self):
+        """The held reports file of a cancellation held again from the start."""
+        Path(self.held_path).unlink(missing_ok=True)
+        self.held_cancellation()
+        return json.loads(Path(self.held_path).read_text(encoding="utf-8"))
 
     @staticmethod
     def incomplete_payloads(payload):

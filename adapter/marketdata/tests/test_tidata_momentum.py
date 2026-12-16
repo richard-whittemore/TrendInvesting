@@ -1375,8 +1375,8 @@ class ManifestRecoveryTest(unittest.TestCase):
             job = MomentumJob(root, data=data, ranker=FakeRanker())
             original = tidata.encode.write_stream
 
-            def stopped(path, envelopes):
-                original(path, envelopes)
+            def stopped(path, envelopes, **kw):
+                original(path, envelopes, **kw)
                 raise RuntimeError("the job stopped here")
             with mock.patch.object(tidata.encode, "write_stream", stopped):
                 status, _, _ = job.main(after_settle(D(2026, 11, 25)), "--backfill-from", "2026-11-23")
@@ -1785,6 +1785,125 @@ class FirstSessionRetractedLaterTest(unittest.TestCase):
             self.assertIn("retraction of 2026-11-30 was recorded after", err)
             self.assertIn("A file already written differs", err)
             self.assertNotIn("is missing", err)
+
+
+class StrictReadBeforeListingTest(unittest.TestCase):
+    """A new file is listed only once it passes the read the IBKR adapter makes of it (docs/manual/market-data.md,
+    "A file the adapter would refuse"): the encoder stands in for a defect that writes a file the adapter refuses."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.job = warmed(self.tmp.name)
+        self.manifest = self.job.stream_dir() / "manifest.json"
+        self.last = D(2026, 11, 30)
+        self.path = self.job.path(self.last)
+
+    def encoder(self, change):
+        """The encoder, its file for the last session changed by ``change`` (a list of envelopes to another)."""
+        original = encode.iter_encode
+
+        def broken(data, first, last, *args, **kw):
+            envelopes = list(original(data, first, last, *args, **kw))
+            return iter(change(envelopes) if last == self.last else envelopes)
+        return mock.patch.object(tidata.encode, "iter_encode", broken)
+
+    def unlist(self, remove=True):
+        manifest = json.loads(self.manifest.read_text())
+        manifest["files"].pop()
+        self.manifest.write_text(json.dumps(manifest))
+        if remove:
+            os.remove(self.path)
+
+    def listed(self):
+        return [f["name"] for f in json.loads(self.manifest.read_text())["files"]]
+
+    @staticmethod
+    def cut(envelopes):
+        return envelopes[:-1]   # it no longer ends with its session's close
+
+    @staticmethod
+    def misnumbered(envelopes):
+        return [dict(e, sequence=n) for n, e in enumerate(envelopes, 2)]
+
+    def test_a_new_file_the_adapter_would_refuse_is_never_written_or_listed_and_the_job_fails(self):
+        self.unlist()
+        before = sorted(os.listdir(self.job.stream_dir()))
+        for change, why in ((self.cut, "its last line is not a session's close"),
+                            (self.misnumbered, "line 1 has sequence 2")):
+            with self.subTest(why), self.encoder(change):
+                for _ in range(2):   # the next firing finds no leftover and refuses again, never stuck silently
+                    status, out, err = self.job.main(after_settle(self.last))
+                    self.assertEqual((status, out), (1, ""), err)
+                    self.assertIn(str(self.path), err)
+                    self.assertIn(why, err)
+                    self.assertEqual(sorted(os.listdir(self.job.stream_dir())), before)
+                    self.assertEqual(len(self.listed()), 2)
+        status, _, err = self.job.main(after_settle(self.last))   # the defect fixed, the session is written
+        self.assertEqual(status, 0, err)
+        self.assertEqual(self.listed()[-1], self.path.name)
+
+    def test_a_runs_first_file_the_adapter_would_refuse_is_never_written_or_listed(self):
+        with tempfile.TemporaryDirectory() as root:
+            data = Path(root) / "data"
+            data.mkdir()
+            build(str(data))
+            job = MomentumJob(root, data=data, ranker=FakeRanker())
+            with self.encoder(self.cut):
+                status, _, err = job.main(after_settle(self.last), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 1, err)
+            self.assertIn(str(job.path(self.last)), err)
+            self.assertFalse(job.path(self.last).exists())
+            status, _, err = job.main(after_settle(self.last), "--backfill-from", "2026-11-23")
+            self.assertEqual(status, 0, err)
+
+    def test_a_new_file_naming_an_input_of_a_published_file_is_refused(self):
+        self.unlist()
+        taken = self.job.envelopes(D(2026, 11, 27))[1]["id"]
+        with self.encoder(lambda envelopes: [envelopes[0], dict(envelopes[1], id=taken)] + envelopes[2:]):
+            status, _, err = self.job.main(after_settle(self.last))
+        self.assertEqual(status, 1, err)
+        self.assertIn("names input {}, which trad-ira-2026-11-27.jsonl names too".format(taken), err)
+        self.assertFalse(self.path.exists())
+
+    def test_an_unlisted_leftover_the_adapter_would_refuse_is_not_listed_changed_or_written_over(self):
+        # A stop between the file's write and its listing, by a build that did not read it first: it encodes again
+        # byte for byte, so only the strict read can refuse it.
+        self.unlist()
+        with self.encoder(self.misnumbered):
+            with mock.patch.object(tidata, "_refuse_as_adapter", lambda *a, **k: None):
+                self.assertEqual(self.job.main(after_settle(self.last))[0], 0)
+            self.unlist(remove=False)
+            left = self.path.read_bytes()
+            for _ in range(2):
+                status, _, err = self.job.main(after_settle(self.last))
+                self.assertEqual(status, 1, err)
+                self.assertIn(str(self.path), err)
+                self.assertIn("line 1 has sequence 2", err)
+                self.assertIn("not in its manifest", err)
+                self.assertEqual(self.path.read_bytes(), left)
+                self.assertEqual(len(self.listed()), 2)
+
+    def test_a_listed_file_is_not_read_again(self):
+        with mock.patch.object(tidata, "_refuse_as_adapter", side_effect=AssertionError("read again")):
+            status, _, err = self.job.main(after_settle(self.last))
+        self.assertEqual(status, 0, err)
+
+    def test_a_file_refused_while_the_manifest_is_rebuilt_is_not_called_movable(self):
+        # Without its manifest the job can't tell a file the engine has read from a leftover (ADR 0027).
+        self.unlist()
+        with self.encoder(self.misnumbered):
+            with mock.patch.object(tidata, "_refuse_as_adapter", lambda *a, **k: None):
+                self.assertEqual(self.job.main(after_settle(self.last))[0], 0)
+            os.remove(self.manifest)
+            left = self.path.read_bytes()
+            status, _, err = self.job.main(after_settle(self.last), "--rebuild-manifest")
+        self.assertEqual(status, 1, err)
+        self.assertIn("line 1 has sequence 2", err)
+        self.assertIn("do not move it", err)
+        self.assertNotIn("not in its manifest", err)
+        self.assertEqual(self.path.read_bytes(), left)
+        self.assertFalse(self.manifest.exists())
 
 
 if __name__ == "__main__":

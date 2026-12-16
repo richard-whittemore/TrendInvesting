@@ -131,10 +131,15 @@ type Alert struct {
 	Acknowledged bool
 	// History marks an alert no longer current: the dashboard lists it no
 	// more, but a channel that has not taken it is still sent it once, so a
-	// page superseded before any delivery is not lost. The channel baseline
-	// alone holds it back from a channel whose state is new (ADR 0019,
-	// "Alerting").
+	// page superseded before any delivery is not lost, unless it is Ended.
+	// The channel baseline alone holds it back from a channel whose state is
+	// new (ADR 0019, "Alerting").
 	History bool
+	// Ended marks a History alert whose condition is over with nothing left
+	// for the owner to do: no channel is sent it, even if none took it while
+	// it lasted, or none could (docs/manual/market-data.md, "When a failed
+	// reading pages you"). It is never set while the condition may still hold.
+	Ended bool
 }
 
 // Due reports whether a is to be sent to a channel now: never delivered to
@@ -217,8 +222,8 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //
 //   - A run of a momentum account's readings after the close that could not
 //     stand for the close is one urgent incident, from its first failure, and
-//     is History once a reading stands; a rebalance the first failure
-//     withheld is its page instead (closeReadings).
+//     is History and Ended once a reading stands; a rebalance the first
+//     failure withheld is its page instead (closeReadings).
 //
 //   - A momentum exit or reduction skipped or cut because its shares are
 //     counted as already being sold is one urgent incident, keyed by the

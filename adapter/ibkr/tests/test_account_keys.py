@@ -5,16 +5,19 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS
-from test_connection import config
+from test_connection import Clock, config
 from test_account_shape import captured_fractional
 from account_keys import escape_text, value_shape
 from cli import main
+from connection import ACCOUNT_VALUES_ASKED, Connection
+from tws import Inbox
 
 
 class AccountKeysTests(unittest.TestCase):
@@ -26,21 +29,38 @@ class AccountKeysTests(unittest.TestCase):
         values = self.cfg._asdict()
         values["con_ids"] = dict(values["con_ids"])
         self.path.write_text(json.dumps(values))
-        self.fake = FakeTWS()
-        self.fake.ledger_rows = False
-        self.fake.summary = [(ACCOUNT, key, "987654.321", "USD") for key in
-                             ("TotalCashValue", "SettledCash", "NetLiquidation", "ExcessLiquidity")]
+        self.fake = self.scripted_fake()
         self.out = io.StringIO()
         self.err = io.StringIO()
         self.seen_config = None
+        self.clock = Clock()
+
+    def scripted_fake(self):
+        fake = FakeTWS()
+        fake.ledger_rows = False
+        fake.summary = [(ACCOUNT, key, "987654.321", "USD") for key in
+                        ("TotalCashValue", "SettledCash", "NetLiquidation", "ExcessLiquidity")]
+        return fake
 
     def run_command(self, *extra):
+        """Run the command with its deadlines on self.clock, which only a test moves.
+
+        FakeTWS queues its answers before the adapter waits for them, so no
+        queued answer can be late however slow the machine; a wait with
+        nothing queued still ends, after its own few hundredths of a second.
+        """
         def factory(cfg):
             self.seen_config = cfg
             return self.fake
-        status = main(["account-keys", "--config", str(self.path), "--client-id", "19",
-                       "--timeout", "0.01", *extra], api_factory=factory, out=self.out, err=self.err,
-                      engine_connect=lambda *args: self.fail("diagnostic connected to engine"))
+
+        class ClockedConnection(Connection):
+            def __init__(conn, *args, **kwargs):
+                super().__init__(*args, monotonic=self.clock, **kwargs)
+
+        with patch("account_keys.Connection", ClockedConnection):
+            status = main(["account-keys", "--config", str(self.path), "--client-id", "19",
+                           "--timeout", "0.01", *extra], api_factory=factory, out=self.out, err=self.err,
+                          engine_connect=lambda *args: self.fail("diagnostic connected to engine"))
         self.assertLessEqual({call[0] for call in self.fake.calls},
                              {"connect", "req_account_updates", "req_account_summary",
                               "cancel_account_summary", "disconnect"})
@@ -113,6 +133,65 @@ class AccountKeysTests(unittest.TestCase):
         self.assertNotIn(ACCOUNT, output)
         self.assertNotIn(OTHER_ACCOUNT, output)
         self.assertFalse(self.fake.connected)
+
+    def during_wait_for(self, name, act):
+        """Run act as soon as the adapter takes the callback called name, so act falls inside the wait that took it."""
+        take = Inbox.get
+
+        def get(inbox, timeout):
+            event = take(inbox, timeout)
+            if event is not None and event.name == name:
+                act()
+            return event
+        return patch.object(Inbox, "get", get)
+
+    def test_a_slow_machine_does_not_change_the_answer(self):
+        """Real time lost inside a wait whose answer is already queued must not run that wait out."""
+        slow = 2 * self.cfg.connect_timeout
+        for wait, name, refused, expected, said in (
+                ("handshake", "managed_accounts", True, 1, "2101"),
+                ("download", ACCOUNT_VALUES_ASKED, True, 1, "2101"),
+                ("summary", "account_summary", False, 0, "account-keys: summary ended")):
+            lost = []
+
+            def lose_time():
+                time.sleep(slow)
+                lost.append(wait)
+
+            with self.subTest(wait=wait), self.during_wait_for(name, lose_time):
+                self.fake = self.scripted_fake()
+                self.fake.summary_error = 2101 if refused else None
+                self.out, self.err = io.StringIO(), io.StringIO()
+                status, output = self.run_command()
+                self.assertEqual(status, expected, output)
+                self.assertIn(said, output)
+                self.assertTrue(lost, "no time was lost inside the " + wait + " wait")
+
+    def test_only_the_handshake_wait_turns_a_refused_download_into_two(self):
+        """Run each wait ahead of the refusal out: the handshake's gives 2, the download's own gives 1.
+
+        Rule: docs/manual/ibkr-adapter.md, "Listing the account's balance
+        keys": 2 for a connection failure, 1 for an unfinished or refused
+        download. A handshake past connect_timeout never asked for the
+        download, so 2 is its right answer. The one other wait, for the open
+        orders Gateway may volunteer, runs out in every run here, unanswered,
+        and leaves the status alone.
+        """
+        self.fake.summary_error = 2101
+        for wait, name, expected, said, asked in (
+                ("handshake", "managed_accounts", 2, "no handshake within connect_timeout", False),
+                ("download", ACCOUNT_VALUES_ASKED, 1, "download did NOT end within 0.01s", True)):
+            def run_out():
+                self.clock.now += self.cfg.connect_timeout + 1
+
+            with self.subTest(wait=wait), self.during_wait_for(name, run_out):
+                self.fake.calls.clear()
+                self.out, self.err = io.StringIO(), io.StringIO()
+                status, output = self.run_command()
+                self.assertEqual(status, expected, output)
+                self.assertIn(said, output)
+                self.assertNotIn("2101", output)
+                self.assertEqual(bool(self.fake.called("req_account_updates")), asked)
 
     def test_masks_accounts_even_in_key_and_currency_fields(self):
         self.fake.summary.append((ACCOUNT, "key " + ACCOUNT, "987654.321", OTHER_ACCOUNT))
@@ -291,10 +370,7 @@ class AccountKeysTests(unittest.TestCase):
         for missing in (False, True):
             for result in ("success", "error", "timeout"):
                 with self.subTest(missing=missing, result=result):
-                    self.fake = FakeTWS()
-                    self.fake.ledger_rows = False
-                    self.fake.summary = [(ACCOUNT, key, "987654.321", "USD") for key in
-                                         ("TotalCashValue", "SettledCash", "NetLiquidation", "ExcessLiquidity")]
+                    self.fake = self.scripted_fake()
                     self.out = io.StringIO()
                     self.err = io.StringIO()
                     if missing:

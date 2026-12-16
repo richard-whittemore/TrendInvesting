@@ -1153,11 +1153,13 @@ def iter_encode(directory, first, last, identity, required=("SPY", "IEF", "SHY")
                     max_sector_age_days, excluded, ranker, retracted_through, without_universe, skipped)
 
 
-def write_stream(path, envelopes):
+def write_stream(path, envelopes, check=None):
     """Writes the envelopes one per line to a new file, never overwritten,
     in full or not at all (see above). Raises FileExistsError if ``path``
     exists, and record.NotDurable if the folder sync fails after the file is
-    installed."""
+    installed. ``check``, if given, is called with the whole, synced
+    temporary file before it is installed as ``path``; if it raises, nothing
+    is installed."""
     directory = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".part")
     try:
@@ -1166,6 +1168,8 @@ def write_stream(path, envelopes):
                 f.write(json.dumps(e, separators=(",", ":"), allow_nan=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
+        if check is not None:
+            check(tmp)
         os.link(tmp, path)   # fails if the stream exists
     finally:
         os.remove(tmp)

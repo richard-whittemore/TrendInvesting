@@ -1,5 +1,8 @@
 """The engine's durable log, read as the engine writes it: the one reader the data job and the IBKR adapter share.
 
+It also holds their one strict read of a stream file, read_stream ("The
+stream file" below).
+
 internal/journal durable_log.go; ADR 0027; docs/runbooks/durable-log.md.
 The engine streams its log as it runs: a header line, then for each input
 one group (the input's record, the records of the decisions it caused, then
@@ -15,17 +18,25 @@ again and again as read reads it, parsing only what was appended since its
 last read. Fail closed (AGENTS.md): a log not as the engine writes it raises
 LogUnreadable, never read as holding no inputs.
 
+The stream file: the adapter delivers a file the data job wrote only after
+read_stream, LastCloses, check_follows and check_named_once accept it, and
+the data job puts a new IRA file through the same four before it lists it
+(docs/manual/market-data.md, "A file the adapter would refuse"), so a file
+the job lists is one the adapter takes. A refusal of a file's content
+belongs here, never in one side alone.
+
 The data job (tidata.py) imports this module from its package; the IBKR
 adapter (adapter/ibkr/relay.py) loads it by its path, installed beside it by
 provision.sh adapter, as it loads kinds.py. Standard library only, and no
-imports of the package: the adapter loads it on its own.
+imports of the package: the adapter loads it on its own, so each caller
+hands the stream file's checks the kinds table and the New York zone.
 """
 import hashlib
 import json
 import os
 import re
 from collections import namedtuple
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 LOG_VERSION = 1
 LOG_CHAIN_ALGORITHM = ("seed=sha256(canonical_log_header_bytes); "
@@ -428,3 +439,196 @@ def _payload(path, n, raw, record):
     if start < 0 or not raw.endswith(suffix) or hashlib.sha256(payload).hexdigest() != envelope["payload_hash"]:
         raise LogUnreadable(path, n, "its payload does not match its payload hash")
     return payload
+
+
+# A stream file's name: <engine>-<last session>.jsonl (tidata.py's file contract).
+STREAM_FILE = re.compile(r"[a-z][a-z0-9-]*-([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl")
+# The fields of one envelope as the data job writes it (encode._Stream.add).
+STREAM_FIELDS = ("configuration_hash", "correlation_id", "envelope_version", "event_time", "id", "payload",
+                 "payload_hash", "recorded_at", "schema_version", "sequence", "source", "strategy_version", "type")
+
+StreamRead = namedtuple("StreamRead", "name session first sha256")
+"""One stream file read_stream accepts: its name, its last session (which its name gives and its last line closes),
+the first session it closes and the SHA-256 of its bytes."""
+
+
+class StreamFault(ValueError):
+    """Why a stream file is not one the adapter delivers; each caller names the file and how to settle it."""
+
+
+def stream_session(name):
+    """The last session a stream file's name gives; StreamFault when it is not a stream file's name."""
+    matched = STREAM_FILE.fullmatch(name)
+    try:
+        session = date.fromisoformat(matched.group(1)) if matched else None
+    except ValueError:
+        session = None
+    if session is None:
+        raise StreamFault("its name is not <engine>-<session>.jsonl")
+    return session
+
+
+def read_stream(path, name, run, configuration_hash, strategy_version, kinds, new_york, keep):
+    """The stream file at path, named name, read strictly against the run it is for: a StreamRead, or StreamFault.
+
+    keep is called with each envelope, in order, once its own line is
+    checked; the file is accepted only when this returns. One line is held
+    at a time, and each input's ID, so a warm-up file of a long history is
+    read within the data job's memory budget (docs/live-trading/
+    lessons-2026-10.md L1).
+    """
+    session = stream_session(name)
+    digest, seen, n, first, closes, closed = hashlib.sha256(), set(), 0, None, False, None
+    try:
+        with open(path, "rb") as f:
+            for n, raw in enumerate(f, 1):
+                digest.update(raw)
+                if not raw.endswith(b"\n"):
+                    raise StreamFault("its last line is not complete")
+                envelope = _stream_envelope(raw, n, kinds)
+                if envelope["id"] in seen:
+                    raise StreamFault("line {} names input {} a second time".format(n, envelope["id"]))
+                seen.add(envelope["id"])
+                for field, want in (("correlation_id", run), ("configuration_hash", configuration_hash),
+                                    ("strategy_version", strategy_version)):
+                    if envelope[field] != want:
+                        raise StreamFault(
+                            "it is not this run's: line {} carries {} {!r}, and the engine now runs {!r} (a file the "
+                            "data job wrote for another run or another configuration)".format(
+                                n, field, envelope[field], want))
+                closes = (envelope["type"], envelope["schema_version"]) == kinds.SESSION_CLOSED
+                if closes:
+                    closed = closed_session(envelope["payload"], new_york)
+                    if closed is None:
+                        raise StreamFault("line {} closes a session with no period_end that can be read".format(n))
+                    first = first or closed
+                keep(envelope)
+    except OSError as err:
+        raise StreamFault("it cannot be read ({})".format(err.strerror or err)) from None
+    if n == 0:
+        raise StreamFault("it holds no envelopes")
+    if not closes:
+        raise StreamFault("its last line is not a session's close; the data job ends every file with the close of its "
+                          "last session")
+    if closed != session:
+        raise StreamFault("its name gives session {}, but its last line closes session {}".format(session, closed))
+    return StreamRead(name, session, first, digest.hexdigest())
+
+
+def closed_session(payload, new_york):
+    """The New York date of a session close's period_end, or None if it is not a time with its zone."""
+    text = payload.get("period_end")
+    if not is_time(text, TIME):
+        return None
+    zone = TIME.fullmatch(text).group(2)
+    offset = timedelta(0) if zone == "Z" else (1 if zone[0] == "+" else -1) * timedelta(
+        hours=int(zone[1:3]), minutes=int(zone[4:6]))
+    at = datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc) - offset
+    return at.astimezone(new_york).date()
+
+
+def _stream_envelope(raw, n, kinds):
+    """Line n's envelope; StreamFault when it is not one the data job writes."""
+    try:
+        envelope = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise StreamFault("line {} is not JSON".format(n)) from None
+    if not isinstance(envelope, dict):
+        raise StreamFault("line {} is not a JSON object".format(n))
+    if tuple(sorted(envelope)) != STREAM_FIELDS:
+        raise StreamFault("line {} does not carry exactly the fields {}".format(n, ", ".join(STREAM_FIELDS)))
+    if not all(is_text(envelope[k]) for k in ("id", "type", "source", "correlation_id", "strategy_version",
+                                              "configuration_hash")):
+        raise StreamFault("line {} has an empty or non-text identifying field".format(n))
+    if envelope["envelope_version"] != ENVELOPE_VERSION or not is_count(envelope["envelope_version"]):
+        raise StreamFault("line {} is not envelope version {}".format(n, ENVELOPE_VERSION))
+    if not is_count(envelope["schema_version"]):
+        raise StreamFault("line {} has no schema version".format(n))
+    if (envelope["type"], envelope["schema_version"]) not in kinds.KINDS:
+        raise StreamFault("line {} is {} version {}, which the data job does not write".format(
+            n, envelope["type"], envelope["schema_version"]))
+    if envelope["source"] != kinds.SOURCE:
+        raise StreamFault("line {} names source {!r}; the data job writes {!r}".format(
+            n, envelope["source"], kinds.SOURCE))
+    if not all(is_time(envelope[k], TIME) for k in ("event_time", "recorded_at")):
+        raise StreamFault("line {} has an event or recorded time that is not an RFC 3339 time with its zone".format(n))
+    if envelope["sequence"] != n or not is_count(envelope["sequence"]):
+        raise StreamFault("line {} has sequence {!r}; a file's envelopes are numbered 1, 2, ... in order".format(
+            n, envelope["sequence"]))
+    if not isinstance(envelope["payload"], dict):
+        raise StreamFault("line {} has a payload that is not a JSON object".format(n))
+    try:
+        payload = json.dumps(envelope["payload"], separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except ValueError:
+        raise StreamFault("line {} has a payload holding a number JSON cannot carry (NaN or infinity)".format(
+            n)) from None
+    if (not isinstance(envelope["payload_hash"], str) or not PAYLOAD_HASH.fullmatch(envelope["payload_hash"])
+            or hashlib.sha256(payload).hexdigest() != envelope["payload_hash"]):
+        raise StreamFault("line {} has a payload that does not match its payload_hash".format(n))
+    return envelope
+
+
+class LastCloses:
+    """The close each instrument of a file's last session is marked at (adapter/ibkr/delivery.py, last_session, states
+    the rule; ADR 0026 point 1, amended 2026-10-18), worked out an envelope at a time: add each, then closes()."""
+
+    def __init__(self, session, kinds, new_york):
+        self._session, self._kinds, self._new_york = session, kinds, new_york
+        self._closes, self._histories, self._universe = {}, [], {}
+
+    def add(self, envelope):
+        payload, kinds = envelope["payload"], self._kinds
+        kind = (envelope["type"], envelope["schema_version"])
+        if kind == kinds.HISTORY and payload.get("session") == self._session.isoformat():
+            if not is_text(payload.get("instrument_id")):
+                raise StreamFault("its close history {} names no instrument".format(envelope["id"]))
+            self._histories.append(payload["instrument_id"])
+        elif kind == kinds.UNIVERSE and payload.get("session") == self._session.isoformat():
+            rows = payload.get("rows")
+            self._universe = {r["instrument_id"]: r.get("close") for r in (rows if isinstance(rows, list) else [])
+                              if isinstance(r, dict) and is_text(r.get("instrument_id"))}
+        elif kind == kinds.BAR and closed_session(payload, self._new_york) == self._session:
+            raw = payload.get("raw")
+            price = raw.get("close") if isinstance(raw, dict) else None
+            if not _is_price(price) or not is_text(payload.get("instrument_id")):
+                raise StreamFault("its bar {} carries no instrument and raw close the mark can be taken from".format(
+                    envelope["id"]))
+            self._closes[payload["instrument_id"]] = price
+
+    def closes(self):
+        """{instrument: close}; StreamFault for a ranked member its session's universe gives no close."""
+        out = dict(self._closes)
+        for instrument in self._histories:
+            if instrument in out:
+                continue
+            price = self._universe.get(instrument)
+            if not _is_price(price):
+                raise StreamFault("its close history for {} ends at {}, but that session's universe snapshot gives it "
+                                  "no positive close the mark can be taken from".format(instrument, self._session))
+            out[instrument] = price
+        return out
+
+
+def _is_price(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def check_follows(first, previous):
+    """StreamFault unless a file's first session is after previous, the last session before it (None: none is)."""
+    if previous is not None and first <= previous:
+        raise StreamFault("its first session {} is not after {}, the last session before it".format(first, previous))
+
+
+def check_named_once(earlier, envelope, name, kinds):
+    """StreamFault unless envelope, whose ID the envelope earlier of the file name has too, is a retraction as it was.
+
+    A compact stream's calendar reaches back to the run's base, and every
+    file writes each recorded retraction that calendar covers under its
+    stable ID (encode.encode), so successive files repeat it. Its type,
+    schema version and payload must be the earlier one's (its times are
+    each file's own); any other input named twice is refused.
+    """
+    if ((envelope["type"], envelope["schema_version"]) != kinds.RETRACTED
+            or (earlier["type"], earlier["schema_version"], earlier["payload"]) != (
+                envelope["type"], envelope["schema_version"], envelope["payload"])):
+        raise StreamFault("it names input {}, which {} names too".format(envelope["id"], name))
