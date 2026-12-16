@@ -272,6 +272,14 @@ differs in any line but a comment from the job the test expects, or when a job
 is missing from its `needs`. So a new check is added to `check-main` and to
 that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
+The coverage floor is set in one place, `COVERAGE_MIN` in the `Makefile`; a
+`COVERAGE_MIN` variable in the environment, the one in `ci.yml` included, does
+not change it. Make's own overrides do, up or down, for that run only:
+`make check COVERAGE_MIN=95`, `make -e` and `MAKEFLAGS`; CI uses none of them.
+`scripts/check-coverage.sh` has no default of its own and refuses a floor that
+is not a plain number. The same test checks this, and that a run below the
+floor fails.
+
 ### Parallel Python suites
 
 `make adapter-test` runs each adapter suite through

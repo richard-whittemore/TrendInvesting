@@ -256,3 +256,36 @@ func TestTheDashboardsLineForAnOpenEpisode(t *testing.T) {
 		}
 	}
 }
+
+// TestACutOffReadingsPageSaysWhatTheAdapterDoes: a reading after the close,
+// or a reconciliation owed, that IBKR keeps cutting off is taken again at
+// once on a new link, so its page claims neither a kept link nor a read every
+// 30 minutes, unless an incomplete reconnect read joined the episode (ADR
+// 0025, clarification of 2026-12-15).
+func TestACutOffReadingsPageSaysWhatTheAdapterDoes(t *testing.T) {
+	const atOnce, backOff = "takes the reading again at once", "every 30 minutes"
+	for _, c := range []struct {
+		reason          string
+		atOnce, backOff bool
+	}{
+		{"IBKR's account could not be read in full (cash unread)", false, true},
+		{"the reading after the close at 2026-03-06T21:00:00Z was cut off: IBKR did not finish its positions", true, false},
+		{"the reconciliation owed after the start or reconnect was cut off: IBKR did not finish its positions", true, false},
+		{"the reading after the close at 2026-03-06T21:00:00Z was cut off: synthetic; since then, at a start or reconnect: cash unread", true, true},
+	} {
+		raw := strings.Replace(string(episodeRecord(readStart, true, readStart.Add(51*time.Minute), `"stream file synthetic"`, "")),
+			"IBKR's account could not be read in full (cash unread)", c.reason, 1)
+		alerts, err := IncompleteReadAlerts("boost", []byte(raw), readStart.Add(time.Hour))
+		if err != nil || len(alerts) != 2 {
+			t.Fatalf("%q: alerts = %+v, err = %v, want both pages", c.reason, alerts, err)
+		}
+		for _, a := range alerts {
+			if strings.Contains(a.Body, atOnce) != c.atOnce || strings.Contains(a.Body, backOff) != c.backOff || strings.Contains(a.Body, "keeps its link") == c.atOnce {
+				t.Errorf("%q: wrong account of what the adapter does: %s", c.reason, a.Body)
+			}
+		}
+		if do := WhatToDo(alerts[0].Title); strings.Contains(do, backOff) {
+			t.Errorf("the short page promises a read %s whatever the case: %s", backOff, do)
+		}
+	}
+}

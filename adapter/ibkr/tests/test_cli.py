@@ -667,6 +667,57 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.fake.called("connect"), [])
 
 
+# Boost's own units and the template each is a written-out copy of, with what the template writes where Boost's unit
+# has its own words.
+BOOST_UNITS = {"ti-adapter-boost.service": ("ti-adapter@.service", {"%i": "boost"}),
+               "ti-data.service": ("ti-data@.service", {"%i": "boost"}),
+               "ti-gateway.service": ("ti-gateway@.service", {"-%i": ""})}
+# [Service] keys that say what a unit runs and with which settings. Every other key is compared, so a hardening line
+# of a kind no unit has yet is too.
+OWN_KEYS = {"Environment", "EnvironmentFile", "ExecStart", "ExecStartPre"}
+# Lines only the template has. An IRA's Gateway runs the joint installation, and may write only the folder of
+# Gateway's own restarter.log in it; the joint Gateway's home holds that folder already (ti-gateway@.service).
+TEMPLATE_ONLY = {"ti-gateway.service": ["ReadWritePaths=-/var/lib/ti-gateway/Jts/ibgateway"]}
+
+
+def service_lines(name):
+    """A unit's [Service] lines, comments and OWN_KEYS left out."""
+    lines = (repo / "deploy" / "systemd" / name).read_text().splitlines()
+    section, found = None, []
+    for line in lines:
+        if not line.strip() or line.startswith(("#", ";")):
+            continue
+        if line.endswith("\\"):
+            raise ValueError("{}: a continued line is not read here: {}".format(name, line))
+        if line.startswith("["):
+            section = line
+        elif section == "[Service]" and line.split("=", 1)[0].strip() not in OWN_KEYS:
+            found.append(line)
+    return found
+
+
+class BoostUnitTests(unittest.TestCase):
+    """Boost's own units have their templates' [Service] lines. OWN_KEYS, an Exec line's `+` prefix included, and the
+    other sections are not compared."""
+
+    def test_each_boost_unit_has_its_templates_hardening_lines(self):
+        for name, (template, words) in BOOST_UNITS.items():
+            with self.subTest(unit=name):
+                expected = service_lines(template)
+                for line in TEMPLATE_ONLY.get(name, []):
+                    expected.remove(line)
+                for old, new in words.items():
+                    expected = [line.replace(old, new) for line in expected]
+                self.assertIn("ProtectSystem=strict", expected)
+                self.assertEqual(service_lines(name), expected)
+
+    def test_every_service_with_both_a_template_and_a_unit_of_its_own_is_compared(self):
+        names = {path.name for path in (repo / "deploy" / "systemd").glob("*.service")}
+        pairs = {(own, name) for name in names if name.endswith("@.service")
+                 for own in (name.replace("@", ""), name.replace("@", "-boost")) if own in names}
+        self.assertEqual(pairs, {(own, template) for own, (template, _) in BOOST_UNITS.items()})
+
+
 class DeployTests(unittest.TestCase):
     """The server's unit and the shipped configuration are ones the command takes."""
 
@@ -740,6 +791,12 @@ class DeployTests(unittest.TestCase):
         body = provision[provision.index("step_twsapi() {"):]
         body = body[:body.index("\n}\n")]
         installer_run = r'\bsh "[^"]*installer[^"]*" -q'
+        # A comment or a blank line inside a continued command ends it, so the next line is a command of its own, which
+        # the joining below would hide.
+        lines = body.splitlines()
+        self.assertEqual([(l, c) for l, c in zip(lines, lines[1:]) if l.endswith("\\")
+                          and ("#" in l or not c.strip() or c.lstrip().startswith("#"))], [],
+                         "no comment or blank line inside a continued command")
         # The shell never continues a comment, so comments go before continued lines are joined.
         code = "\n".join(l for l in body.splitlines() if not l.strip().startswith("#"))
         runs = [l.strip() for l in re.sub(r"\\\n\s*", "", code).splitlines() if re.search(installer_run, l)]
