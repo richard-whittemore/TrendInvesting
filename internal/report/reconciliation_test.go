@@ -320,13 +320,13 @@ func TestAnApprovalIsReadAtItsRecordedSchemaVersion(t *testing.T) {
 		},
 	}
 	v2 := newStream(t)
-	v2.add(event.OperatorRunApprovedEventType, 2, "operator-run-approved:x", day(0), payload)
+	v2.add(event.OperatorRunApprovedEventType, 2, "operator-run-approved:x", day(0), approvalAt(t, 2, payload))
 	v2.mismatchAlone(1, "reconciliation:1")
 	if _, err := report.Alerts(v2.out, "boost"); err != nil {
 		t.Errorf("a version 2 approval naming a cash scope: %v", err)
 	}
 	v1 := newStream(t)
-	v1.add(event.OperatorRunApprovedEventType, 1, "operator-run-approved:x", day(0), payload)
+	v1.add(event.OperatorRunApprovedEventType, 1, "operator-run-approved:x", day(0), approvalAt(t, 1, payload))
 	v1.mismatchAlone(1, "reconciliation:1")
 	if _, err := report.Alerts(v1.out, "boost"); err == nil || !strings.Contains(err.Error(), "cash") {
 		t.Errorf("a version 1 approval naming a cash scope was read: %v", err)

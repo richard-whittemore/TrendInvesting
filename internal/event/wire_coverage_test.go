@@ -39,6 +39,9 @@ type wireEntry struct {
 	// and so names neither type nor version; 0 for a file of records that
 	// state both.
 	version uint32
+	// decode reads fixture whole, in place of payload and version, for a file
+	// whose records are not Envelopes and have a decoder of their own.
+	decode func(raw []byte) error
 	// noBoundary is why no live program sends the type to another.
 	noBoundary string
 	// knownGap names the programs the type crosses between with no fixture
@@ -91,6 +94,9 @@ var wireCoverage = map[string]wireEntry{
 	"execution.fill":            {fixture: adapterFixtures + "paper_reports.json", test: adapterReportsTest, payload: func() any { return new(event.TargetWeightFillPayload) }},
 	"execution.order.lifecycle": {fixture: adapterFixtures + "paper_reports.json", test: adapterReportsTest, payload: func() any { return new(event.LimitOrderLifecyclePayload) }},
 	"execution.order.retired":   {fixture: adapterFixtures + "paper_retired.json", test: adapterRetiredTest, payload: func() any { return new(event.OrderRetiredPayload) }},
+	// The Flex reader's dividends file to the engine (ADR 0019): the reader's
+	// test writes exactly this file. Nothing calls the engine's decoder yet.
+	"ibkr-flex.dividend": {fixture: adapterFixtures + "flex/dividends.jsonl", test: "internal/event/flex_dividends_test.go:TestTheFileTheReaderWritesIsRead", decode: func(raw []byte) error { _, err := event.DecodeFlexDividends(raw); return err }},
 	// The engine to the IBKR adapter, which sends the order it releases.
 	"risk.order.released": {fixture: adapterFixtures + "paper_released.json", test: adapterReportsTest, payload: func() any { return new(event.OrderReleasedPayload) }, version: event.OrderReleasedSchemaVersion},
 	// The data job to the engine, through the IBKR adapter: the
@@ -333,8 +339,8 @@ func stringLiteral(n ast.Node) (string, bool) {
 }
 
 // checkFixture checks that entry's fixture exists and proves eventType's
-// wire form: a data file decodes strictly into the payload and validates, a
-// contract program decodes the type. The test entry names must still exist.
+// wire form: a data file decodes strictly into the payload and validates, or
+// is read whole by its own decoder, and a contract program decodes the type. The test entry names must still exist.
 func checkFixture(repo fs.FS, eventType, constant string, entry wireEntry) error {
 	raw, err := fs.ReadFile(repo, entry.fixture)
 	if err != nil {
@@ -350,8 +356,16 @@ func checkFixture(repo fs.FS, eventType, constant string, entry wireEntry) error
 		}
 		return checkPythonTest(repo, entry)
 	}
-	if entry.payload == nil {
-		return fmt.Errorf("the fixture %s needs the payload it decodes into", entry.fixture)
+	if entry.decode != nil && (entry.payload != nil || entry.version != 0) {
+		return fmt.Errorf("the fixture %s states both a decoder and a payload or version", entry.fixture)
+	}
+	if entry.payload == nil && entry.decode == nil {
+		return fmt.Errorf("the fixture %s needs the payload it decodes into, or its decoder", entry.fixture)
+	}
+	if entry.decode != nil {
+		if err := entry.decode(raw); err != nil {
+			return fmt.Errorf("%s is not what its decoder reads: %w", entry.fixture, err)
+		}
 	}
 	if entry.version != 0 {
 		if err := decodePayload(raw, entry.version, entry.payload()); err != nil {
@@ -369,6 +383,9 @@ func checkFixture(repo fs.FS, eventType, constant string, entry wireEntry) error
 			continue
 		}
 		found = true
+		if entry.decode != nil {
+			continue
+		}
 		if err := decodePayload(r.payload, r.version, entry.payload()); err != nil {
 			return fmt.Errorf("a record in %s is not its payload: %w", entry.fixture, err)
 		}
@@ -611,6 +628,10 @@ func TestWireCoverageRefusesEachWayATableFailsItsSource(t *testing.T) {
 		{name: "fixture without the type", entry: covered, files: map[string]string{"fixtures/cost.json": strings.Replace(record, "account.cost", "account.other", 1)}, want: "holds no record of it"},
 		{name: "fixture of another payload", entry: alone, files: map[string]string{"fixtures/cost.json": `{"price":1}`}, want: "is not its payload"},
 		{name: "record of another payload", entry: covered, files: map[string]string{"fixtures/cost.json": strings.Replace(record, "kind", "sort", 1)}, want: "is not its payload"},
+		{name: "decoder and payload", entry: wireEntry{fixture: covered.fixture, test: covered.test, payload: costs, decode: func([]byte) error { return nil }}, want: "states both a decoder and a payload or version"},
+		{name: "decoder and version", entry: wireEntry{fixture: covered.fixture, test: covered.test, version: 1, decode: func([]byte) error { return nil }}, want: "states both a decoder and a payload or version"},
+		{name: "file its own decoder refuses", entry: wireEntry{fixture: covered.fixture, test: covered.test, decode: func([]byte) error { return errors.New("refused") }}, want: "is not what its decoder reads"},
+		{name: "decoded file without the type", entry: wireEntry{fixture: covered.fixture, test: covered.test, decode: func([]byte) error { return nil }}, files: map[string]string{covered.fixture: `{}`}, want: "holds no record of it"},
 		{name: "fixture no test names", entry: covered, files: map[string]string{"internal/event/cost_test.go": strings.Replace(decodes, "cost.json", "other.json", 1)}, want: "internal/event/cost_test.go does not name fixtures/cost.json"},
 		{name: "fixture only commented on", entry: covered, files: map[string]string{"internal/event/cost_test.go": strings.Replace(decodes, `"../../fixtures/cost.json"`, "`` // \"../../fixtures/cost.json\"", 1)}, want: "internal/event/cost_test.go does not name fixtures/cost.json"},
 		{name: "missing test", entry: covered, files: map[string]string{"internal/event/cost_test.go": "package event_test\n"}, want: "declares no TestCost"},

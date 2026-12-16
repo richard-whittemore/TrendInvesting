@@ -336,8 +336,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 				notAtClose = [2]string{e.ID, p.NotAsOfClose}
 			}
 		case event.OperatorRunApprovedEventType:
-			var p event.OperatorRunApprovedPayload
-			if err := read(e, approvalVersions, &p); err != nil {
+			p, err := readApproval(e)
+			if err != nil {
 				return nil, err
 			}
 			// An approval with no incident in force starts the run clear.

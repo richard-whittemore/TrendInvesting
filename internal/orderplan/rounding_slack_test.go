@@ -50,7 +50,7 @@ func slackBuy(t *testing.T, quantity int64, price, slack float64) event.OrderPla
 // rounding allowance, independently checked against the posted cash book.
 func TestRoundingSlackCoversFourPartialExecutions(t *testing.T) {
 	o := slackBuy(t, 72500, 10.10, 0.10)
-	reserved := orderplan.BuyCost(o, 0)
+	reserved := orderplan.BuyReservation(o, 0)
 	if reserved != 73.33 {
 		t.Errorf("reservation with slack = %.2f; want 73.33", reserved)
 	}
@@ -107,7 +107,7 @@ func TestRoundingSlackBasketCoversEverySplitUpToCap(t *testing.T) {
 		}
 		remaining, worst := float64(cashCents)/100, int64(0)
 		for _, o := range kept {
-			cost := orderplan.BuyCost(o, 0)
+			cost := orderplan.BuyReservation(o, 0)
 			if cost > remaining {
 				t.Fatalf("fills %d: reservation %.17g exceeds cash %.17g", fills, cost, remaining)
 			}

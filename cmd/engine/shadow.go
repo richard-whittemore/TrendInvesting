@@ -203,10 +203,27 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 		return fail("it does not open with a live strategy's configuration input (%s), so it is not a run of %s this build can re-decide (ADR 0029, point 2)",
 			strings.Join(liveConfigurationTypes(), " or "), strings.Join(liveStrategyIDs(), " or "))
 	}
+	// The account is read before anything that can refuse the configuration,
+	// so a log this build cannot replay still counts its account in the
+	// per-account check (shadow.WriteReport).
+	report.Strategy, report.Account = strategy, recordedAccount(first)
+	// A log is classified by its header's strategy and re-decided as its
+	// configuration's, so the two must agree (fail closed, AGENTS.md). One
+	// that cannot show they do is classified under neither: with no rules
+	// recorded in the report it is never an older-rules log
+	// (shadow.ClassifyRules), so its refusal always decides the result.
+	id, err := recordedStrategyID(first)
+	if err == nil && id != strategy {
+		err = fmt.Errorf("its header records strategy %q, but its configuration names strategy_id %q, so it is not a run the engine recorded", strategy, id)
+	}
+	if err != nil {
+		report.RecordedStrategy, report.RecordedRules = "", ""
+		return fail("%v", err)
+	}
 	// The strategy is the registry entry the recorded strategy_id names, as
 	// at start (compose; ADR 0029, point 2): an id the registry does not
 	// hold is refused, with no fallback strategy.
-	recorded, err := recordedLiveStrategy(first)
+	recorded, err := recordedLiveStrategy(id, first.Type)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -284,26 +301,46 @@ func liveConfigurationTypes() []string {
 	return types
 }
 
-// recordedLiveStrategy is the registry entry the strategy_id of a recorded
-// configuration input names (ADR 0029, point 2). An id the registry does not
-// hold, or a configuration input of another strategy's type, is refused
-// (fail closed, AGENTS.md).
-func recordedLiveStrategy(configuration event.Envelope) (liveStrategy, error) {
+// recordedAccount is the account_id a recorded configuration input names,
+// read without decoding the rest, which this build may no longer read. It is
+// empty when the input names none that can be read; under older rules that
+// fails the replay (shadow.WriteReport), never drops the account.
+func recordedAccount(configuration event.Envelope) string {
+	var named struct {
+		AccountID string `json:"account_id"`
+	}
+	if err := json.Unmarshal(configuration.Payload, &named); err != nil {
+		return ""
+	}
+	return named.AccountID
+}
+
+// recordedStrategyID is the strategy_id a recorded configuration input
+// names.
+func recordedStrategyID(configuration event.Envelope) (string, error) {
 	var kind configurationKind
 	if err := json.Unmarshal(configuration.Payload, &kind); err != nil {
-		return liveStrategy{}, fmt.Errorf("its configuration input cannot be read: %w", err)
+		return "", fmt.Errorf("its configuration's strategy_id cannot be read: %w", err)
 	}
+	return kind.StrategyID, nil
+}
+
+// recordedLiveStrategy is the registry entry id names, the strategy_id of a
+// recorded configuration input of configurationType (ADR 0029, point 2). An id the registry does not
+// hold, or a configuration input of another strategy's type, is refused
+// (fail closed, AGENTS.md).
+func recordedLiveStrategy(id, configurationType string) (liveStrategy, error) {
 	for _, s := range liveStrategies {
-		if s.id != kind.StrategyID {
+		if s.id != id {
 			continue
 		}
-		if s.configurationType != configuration.Type {
-			return liveStrategy{}, fmt.Errorf("its configuration names strategy_id %q, whose configuration input is %s, but it opens with %s", kind.StrategyID, s.configurationType, configuration.Type)
+		if s.configurationType != configurationType {
+			return liveStrategy{}, fmt.Errorf("its configuration names strategy_id %q, whose configuration input is %s, but it opens with %s", id, s.configurationType, configurationType)
 		}
 		return s, nil
 	}
 	return liveStrategy{}, fmt.Errorf("its configuration's strategy_id %q is %w: this build re-decides only %s (ADR 0029, point 2)",
-		kind.StrategyID, errNotLiveStrategy, strings.Join(liveStrategyIDs(), " or "))
+		id, errNotLiveStrategy, strings.Join(liveStrategyIDs(), " or "))
 }
 
 // readShadowLog reads a copied durable log under ADR 0027's recovery rule,

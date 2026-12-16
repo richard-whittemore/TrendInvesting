@@ -73,6 +73,18 @@ func TestAJournalTheReporterCannotReadStillAlertsAndChecksTheHeartbeat(t *testin
 			},
 			account: "joint", want: "schema version 99",
 		},
+		// Every key is required (event.DecodeRecordedOperatorRunApproved).
+		"an approval with a key left out": {
+			write: func(t *testing.T, path string) {
+				approval := map[string]any{
+					"account_id": "joint", "previous_log": "run-0.log", "previous_log_final_hash": "sha256:" + strings.Repeat("0", 64),
+					"incident_id": "", "approved_by": "owner", "approved_at": t0, "boost": map[string]any{"latched": false}, "starting_book": nil,
+				}
+				entries := append(haltedEntries(t), journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, 6, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", t0, approval)})
+				writeEntries(t, path, entries)
+			},
+			account: "joint", want: "incident_in_force",
+		},
 		"an order plan at an unknown schema version": {
 			write: func(t *testing.T, path string) {
 				plan := event.OrderPlannedPayload{AccountID: "joint", ClientOrderID: "sale-1", InstrumentID: "SPY"}

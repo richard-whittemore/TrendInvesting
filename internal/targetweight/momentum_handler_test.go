@@ -201,7 +201,7 @@ func TestMomentumBuysAreBudgetedUnderTheCashRule(t *testing.T) {
 	plannedBuys := planned(t, settled.decisions)[4:]
 	full := 0.0
 	for _, o := range planned(t, total.decisions)[4:] {
-		full += orderplan.BuyCost(o, 1)
+		full += orderplan.BuyReservation(o, 1)
 	}
 	if len(plannedBuys) == 0 || !(full > first.Figures.CashAvailable) {
 		t.Errorf("settled-cash plan %d buys; total-cash buys cost %v against %v", len(plannedBuys), full, first.Figures.CashAvailable)

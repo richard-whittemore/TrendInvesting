@@ -19,7 +19,9 @@ type LogReport struct {
 	RecordedVersion, CandidateVersion string
 	// RecordedStrategy and RecordedRules are the strategy and rules version
 	// the log's header records (its strategy version, ADR 0016), empty when
-	// the header could not be read.
+	// the header could not be read, or names another strategy than the log's
+	// configuration does: such a log is never classified as older, so its
+	// Failure decides the result.
 	RecordedStrategy, RecordedRules string
 	// CurrentRules is the newest rules version any copied log of the same
 	// strategy records: the rules production runs now (ClassifyRules).
@@ -36,7 +38,8 @@ type LogReport struct {
 	// Undeclarable is set when no declaration may cover the log's
 	// differences: a run this build cannot re-decide at all.
 	Undeclarable bool
-	// Failure says why the log could not be replayed; Run is then empty.
+	// Failure says why the log could not be replayed; Run is then empty, and
+	// Account is still the one the log names when that can be read.
 	Failure string
 	// Torn is the torn tail the log ends in, left out of the replay, or nil.
 	Torn *journal.TornTail
@@ -129,13 +132,15 @@ type tally struct {
 
 // WriteReport writes the replay's result, every line masked (Mask), and
 // reports whether it passes: every log under the current rules replayed,
-// every account among them with at least one session compared, and every
-// difference declared. A log that cannot be read or replayed fails the
-// replay; it is never read as a log with no sessions
+// every account named by a log under the current or older rules with at
+// least one session compared under the current rules of that log's strategy,
+// and every difference declared. A log that cannot be read or replayed
+// fails the replay; it is never read as a log with no sessions
 // (docs/manual/shadow-replay.md, "Reading the result"). Logs recorded under
-// older rules (ClassifyRules) are reported in a section of their own and do
-// not decide it; an abandoned start is reported as nothing to compare.
-// Declarations that covered no difference are listed, and do not fail it.
+// older rules (ClassifyRules) are reported in a section of their own and
+// their replay does not decide it, but one naming no account fails it, since
+// an account with nothing compared may be the one it holds; an abandoned
+// start is reported as nothing to compare. Declarations that covered no difference are listed, and do not fail it.
 func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declaration) (bool, error) {
 	var b strings.Builder
 	line := func(format string, args ...any) {
@@ -144,24 +149,27 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 	}
 	line("shadow replay of build %s against %d durable log(s)", build, len(logs))
 	var t tally
-	gating, older := 0, 0
-	// sessions holds each account's distinct sessions compared: a resumed
-	// run's log begins with a copy of the log it resumed (ADR 0027 §6), so
-	// one session may be in several logs and is counted once.
-	sessions := map[string]map[string]bool{}
-	var accounts []string
-	strategyOf := map[string]string{}
-	// Every account a replayed log names is checked, an older-rules one's
-	// too: rules are classified per strategy, so another account's newer
-	// log can make all of one account's logs older, and that account must
-	// then fail for want of a session under the current rules, never drop
-	// out of the check.
-	account := func(l LogReport) {
-		if _, seen := sessions[l.Account]; !seen {
-			sessions[l.Account] = map[string]bool{}
-			accounts = append(accounts, l.Account)
-			strategyOf[l.Account] = l.Strategy
+	gating, older, unnamed := 0, 0, 0
+	// sessions holds the distinct sessions compared for each account under
+	// each strategy: rules are classified per strategy, so a session under
+	// one proves nothing under another. A resumed run's log begins with a
+	// copy of the log it resumed (ADR 0027 §6), so one session may be in
+	// several logs and is counted once.
+	type run struct{ strategy, account string }
+	sessions := map[run]map[string]bool{}
+	var accounts []run
+	// Every account an older-rules log names is checked too, whether or not
+	// this build can replay that log: rules are classified per strategy, so
+	// another account's newer log can make all of one account's logs older,
+	// and that account must then fail for want of a session under the current
+	// rules, never drop out of the check.
+	account := func(l LogReport) run {
+		r := run{l.Strategy, l.Account}
+		if _, seen := sessions[r]; !seen {
+			sessions[r] = map[string]bool{}
+			accounts = append(accounts, r)
 		}
+		return r
 	}
 	for _, l := range logs {
 		switch {
@@ -173,7 +181,9 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			continue
 		case l.OlderRules:
 			older++
-			if l.Failure == "" {
+			if l.Account == "" {
+				unnamed++
+			} else {
 				account(l)
 			}
 			continue
@@ -183,26 +193,31 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		if l.Failure != "" {
 			continue
 		}
-		account(l)
+		r := account(l)
+		// A log naming no strategy proves nothing for any, so its sessions
+		// are not counted and the check below fails.
+		if l.Strategy == "" {
+			continue
+		}
 		for _, s := range l.Run.Sessions {
-			sessions[l.Account][s] = true
+			sessions[r][s] = true
 		}
 	}
 	total := 0
 	var empty []string
-	for _, name := range accounts {
-		days := make([]string, 0, len(sessions[name]))
-		for s := range sessions[name] {
+	for _, r := range accounts {
+		days := make([]string, 0, len(sessions[r]))
+		for s := range sessions[r] {
 			days = append(days, s)
 		}
 		if len(days) == 0 {
-			empty = append(empty, name)
-			line("account %s (%s): no session compared under the current rules", name, strategyOf[name])
+			empty = append(empty, fmt.Sprintf("%s (%s)", r.account, r.strategy))
+			line("account %s (%s): no session compared under the current rules", r.account, r.strategy)
 			continue
 		}
 		sort.Strings(days)
 		total += len(days)
-		line("account %s (%s): %d session(s) compared, the first %s, the last %s", name, strategyOf[name], len(days), days[0], days[len(days)-1])
+		line("account %s (%s): %d session(s) compared, the first %s, the last %s", r.account, r.strategy, len(days), days[0], days[len(days)-1])
 	}
 	if older > 0 {
 		line("Logs recorded under older rules: reported, and they do not decide the result (docs/manual/shadow-replay.md, \"Logs recorded under older rules\")")
@@ -210,13 +225,16 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		for _, l := range logs {
 			if l.OlderRules && !l.Abandoned {
 				writeLog(line, l, "reported difference", &ignored)
+				if l.Account == "" {
+					line("  names no account that can be read, so this log fails the replay")
+				}
 			}
 		}
 	}
 	for _, d := range unused {
 		line("declared but not seen: %s %s (%s): %s", d.Strategy, d.RecordType, d.Reference, d.Reason)
 	}
-	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && len(empty) == 0
+	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && len(empty) == 0 && unnamed == 0
 	olderNote := ""
 	if older > 0 {
 		olderNote = fmt.Sprintf("; %d log(s) recorded under older rules are reported above", older)
@@ -239,6 +257,9 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		}
 		if len(empty) > 0 {
 			why = append(why, "no session was compared for account(s) "+strings.Join(empty, ", ")+", so nothing was proved for them")
+		}
+		if unnamed > 0 {
+			why = append(why, fmt.Sprintf("%d log(s) recorded under older rules name no account, so an account with no session compared may be missed", unnamed))
 		}
 		line("FAIL: %s. Do not approve installing this build until every difference is explained and declared (docs/manual/shadow-replay.md)", strings.Join(why, "; "))
 	}
