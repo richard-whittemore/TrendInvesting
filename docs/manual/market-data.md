@@ -1416,7 +1416,11 @@ adapter was stopped for some days), it takes them all, oldest first.
      `reading after the close could not stand for the close`, urgent, at the
      first failed reading. It comes once, with no reminder: later failures
      in a row, for whatever reason, send nothing more, until a reading
-     stands for the close. A failed reading never sends both pages, and a
+     stands for the close. Only a run still open pages: once a later reading
+     stands for the close, a channel that was never sent the page is not sent
+     it, so a reporter reading an old log for the first time (after an
+     upgrade, for example) pages nothing for a run that is over, and pages
+     one that is not. A failed reading never sends both pages, and a
      run of failures that began with a withheld rebalance sends no second
      one. A fresh run's first failed reading pages again. The page is the
      reporter's alone: the engine withholds and orders exactly as before.

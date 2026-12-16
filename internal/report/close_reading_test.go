@@ -118,7 +118,7 @@ func TestAFailedReadingPagesTheIRAOnADayWithNoDecision(t *testing.T) {
 	}
 	a := got[0]
 	if a.Title != iraInstance+": reading after the close could not stand for the close" || a.Severity != report.Urgent || a.Class(false) != report.CapitalSafety ||
-		a.Repeat || a.History || !a.Standing || !a.At.Equal(day(1).Add(12*time.Hour)) {
+		a.Repeat || a.History || a.Ended || !a.Standing || !a.At.Equal(day(1).Add(12*time.Hour)) {
 		t.Errorf("page = %+v, want the urgent page, once, still standing", a)
 	}
 	for _, want := range []string{openOrder, "broker:1", "no reminder"} {
@@ -149,12 +149,54 @@ func TestARunOfFailedReadingsIsOnePageUntilOneStands(t *testing.T) {
 	}
 	s.batch(3, "", "")
 	got := closeReadingPages(t, s)
-	if len(got) != 1 || got[0].Key != first.Key || !got[0].History || got[0].Standing || !strings.Contains(got[0].Body, "broker:3") {
+	if len(got) != 1 || got[0].Key != first.Key || !got[0].History || !got[0].Ended || got[0].Standing || !strings.Contains(got[0].Body, "broker:3") {
 		t.Fatalf("pages = %+v, want the one ended by broker:3", got)
 	}
 	s.batch(4, openOrder, "")
-	if got = closeReadingPages(t, s); len(got) != 2 || !got[0].History || got[1].History || got[1].Key == first.Key {
+	if got = closeReadingPages(t, s); len(got) != 2 || !got[0].Ended || got[1].History || got[1].Ended || got[1].Key == first.Key {
 		t.Errorf("pages = %+v, want one ended and a new one", got)
+	}
+}
+
+// TestOnlyAnOpenRunOfFailedReadingsIsForAChannel: however many runs a log
+// holds, the one page not marked ended is the run no later reading has ended,
+// named by its first failure (docs/manual/market-data.md, "When a failed
+// reading pages you").
+func TestOnlyAnOpenRunOfFailedReadingsIsForAChannel(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		readings string // one session each: f failed, s stood for the close
+		want     string // the open run's broker snapshot, or "" for none
+	}{
+		{"one failure, then one that stands", "fs", ""},
+		{"one failure, then several that stand", "sfssss", ""},
+		{"two runs, both ended", "fsffs", ""},
+		{"an ended run, then an open one", "fssff", "broker:3"},
+		{"one run, still open", "sfff", "broker:1"},
+		{"the last reading failed", "ssf", "broker:2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newIRAStream(t)
+			for n, reading := range c.readings {
+				why := ""
+				if reading == 'f' {
+					why = openOrder
+				}
+				s.batch(n, why, "")
+			}
+			var open []report.Alert
+			for _, a := range closeReadingPages(t, s) {
+				if !a.Ended {
+					open = append(open, a)
+				}
+			}
+			if c.want == "" && len(open) != 0 {
+				t.Errorf("open pages = %+v, want none", open)
+			}
+			if c.want != "" && (len(open) != 1 || !open[0].Standing || open[0].History || !strings.Contains(open[0].Body, "broker snapshot "+c.want+",")) {
+				t.Errorf("open pages = %+v, want %s's, still standing", open, c.want)
+			}
+		})
 	}
 }
 
@@ -302,7 +344,7 @@ func TestAFailedReadingWhoseBatchNeverFinishedPagesAtTheNextReading(t *testing.T
 		t.Fatalf("paged before the batch's last close: %+v", got)
 	}
 	s.batch(1, "", "")
-	if got := closeReadingPages(t, s); len(got) != 1 || !got[0].History || !strings.Contains(got[0].Body, "broker:0") {
+	if got := closeReadingPages(t, s); len(got) != 1 || !got[0].Ended || !strings.Contains(got[0].Body, "broker:0") {
 		t.Errorf("pages = %+v, want broker:0's, ended", got)
 	}
 }
@@ -334,7 +376,7 @@ func TestAFailedReadingPagesWhenItsAccountSnapshotDoesNotRead(t *testing.T) {
 			beside = len(s.out)
 			s.batch(2, "", "")
 			spoil(&s.out[beside])
-			if got := onlyCloseReadingPage(t, s); !got.History {
+			if got := onlyCloseReadingPage(t, s); !got.Ended {
 				t.Errorf("a reading that stands for the close did not end the run: %+v", got)
 			}
 			s.duringSession("broker:extra:2", day(3).Add(-time.Hour))

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -109,6 +110,73 @@ func TestAFailedReadingPagesTheIRAOnceAcrossFiringsAndRuns(t *testing.T) {
 		if got := fire(second, state); len(got) != 0 {
 			t.Errorf("%s: paged %q after a reading stood for the close", state, got)
 		}
+	}
+}
+
+// TestOnlyAnOpenRunPagesWhenTheReporterFirstReadsAnOldLog: a channel that
+// took alerts before this page existed is sent everything the log has held
+// since its baseline, so a run of failed readings that a later one ended must
+// be no page by then; one still open pages, on such a channel and on a new
+// one, and only once (ADR 0019, "Alerting"; docs/manual/market-data.md, "When
+// a failed reading pages you").
+func TestOnlyAnOpenRunPagesWhenTheReporterFirstReadsAnOldLog(t *testing.T) {
+	withBaseline(t)
+	const why = "IBKR's executions could not be read in full"
+	for _, c := range []struct {
+		name     string
+		readings string // the sessions after the state file's first: f failed, s stood
+		want     string // the one page's broker snapshot, or "" for none
+	}{
+		{"one failure ended by the next reading", "fs", ""},
+		{"one failure days ago, ended by the first of four", "fssss", ""},
+		{"an ended run, then one still open", "fsff", "broker:3"},
+		{"a run still open", "sff", "broker:2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "ira.journal")
+			day := func(n int) time.Time { return t0.Add(time.Duration(n) * 24 * time.Hour) }
+			now := day(0).Add(13 * time.Hour)
+			r := &relay{sent: map[string][]string{}}
+			fire := func(state string) (pages []string) {
+				t.Helper()
+				before := len(r.to("ntfy.test"))
+				args := []string{"-journal", path, "-account", "trad-ira", "-state", filepath.Join(dir, state), "-channel", "ntfy"}
+				if err := run(args, env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.test"}),
+					func() time.Time { return now }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+					t.Fatal(err)
+				}
+				for _, body := range r.to("ntfy.test")[before:] {
+					if title, _, _ := strings.Cut(body, "\n"); strings.Contains(title, "reading after the close could not stand for the close") {
+						pages = append(pages, body)
+					}
+				}
+				return pages
+			}
+			add := iraReadings(t, path)
+			add("broker:0", day(0), "")
+			fire("old.json") // the channel's baseline, before every failure
+			for i, reading := range c.readings {
+				reason := ""
+				if reading == 'f' {
+					reason = why
+				}
+				add(fmt.Sprintf("broker:%d", i+1), day(i+1), reason)
+			}
+			now = day(len(c.readings)).Add(13 * time.Hour)
+			for _, state := range []string{"old.json", "new.json"} {
+				got := fire(state)
+				if c.want == "" && len(got) != 0 {
+					t.Errorf("%s: paged %q for an ended run", state, got)
+				}
+				if c.want != "" && (len(got) != 1 || !strings.Contains(got[0], "broker snapshot "+c.want+",")) {
+					t.Errorf("%s: paged %q, want %s's page", state, got, c.want)
+				}
+				if got := fire(state); len(got) != 0 {
+					t.Errorf("%s: paged again: %q", state, got)
+				}
+			}
+		})
 	}
 }
 
