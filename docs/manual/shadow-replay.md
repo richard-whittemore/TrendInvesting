@@ -295,7 +295,9 @@ the copied logs records** as the rules production runs now:
   it, because either can hide an account nothing was proved for: the account
   one names, replayable or not, has no session compared under the current
   rules; or no account can be read from one, which the log's own line then
-  says (`names no account that can be read`). An account is checked under
+  says (`names no account that can be read`). And a log whose header and
+  configuration name different strategies is never counted as older: it
+  always fails. An account is checked under
   each strategy its logs name: its sessions under one strategy prove
   nothing for another.
 
@@ -432,7 +434,9 @@ the engine's registry has a synthetic run that replays, the replay composes
 each log through the registry entry its `strategy_id` names, a log
 naming a strategy the registry does not hold is refused, a log whose
 `strategy_id` names one registry strategy but which opens with another's
-configuration input type is refused, and a log opening with no live
+configuration input type is refused, a log whose header names another
+strategy than its configuration is refused under current and older rules
+alike, and a log opening with no live
 strategy's configuration input is refused with the registry's types and ids
 named; every registry entry reads a recorded configuration back with no
 load-time default applied (a Momentum configuration with no cash buffer
@@ -491,6 +495,7 @@ committed logs' replay.
 | `left out a torn tail of N byte(s) at byte M` | Re-decides the committed records before the tail, as a resume does (ADR 0027); the tail itself was never committed and nothing of it was released | Nothing, if the run crashed or the log was copied while its engine ran. If the engine had stopped cleanly, copy the log again: the copy is incomplete |
 | `cannot be replayed: the folder holds no durable log` | Fails the replay | Name the folder the logs were copied into |
 | `it does not open with a live strategy's configuration input (…)` | Fails the replay: it is not a run of any strategy in this build's registry (today Boost or Momentum, whose configuration input is `strategy.target-weight.configuration`); the message lists the input types and strategy ids the registry holds | Leave out files that are not engine logs |
+| `its header records strategy "…", but its configuration names strategy_id "…"`, or `its configuration's strategy_id cannot be read` | Fails the replay, whatever rules version the header records: rules are classified by the header's strategy and the sessions are re-decided as the configuration's, so a log whose two names cannot be shown to agree proves nothing for either. The engine writes both from one configuration | Copy the log again from the server, never edited. If the server's copy is the same, do not approve the install, and report it as a defect |
 | `its configuration's strategy_id "…" is not a live strategy` | Fails the replay: the log names a strategy this build's registry does not hold (ADR 0029, point 2), so there is nothing to re-decide it with; there is no fallback strategy | Check the log came from this system's engine; a strategy removed from the build cannot be shadow-replayed by it |
 | `difference: …` and `FAIL` | Fails the replay; lists every difference | Do not approve the install; fix the build, or declare an intended change in its PR and run again |
 | `input not recorded` and `stopped:` | Fails the replay: the candidate refused an input production read, so the rest of that log is not compared | Treat it as a defect in the candidate (often an input version it no longer reads, ADR 0015) |

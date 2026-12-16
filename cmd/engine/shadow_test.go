@@ -555,6 +555,42 @@ func TestAnOlderLogWithNoConfigurationNamesNoAccount(t *testing.T) {
 	}
 }
 
+// TestALogWhoseHeaderNamesAnotherStrategyIsRefused: a log is classified by
+// its header's strategy and re-decided as its configuration's, so one whose
+// two names differ is refused naming both, its rules never classified. It
+// fails the replay whatever rules its header records, beside current logs
+// of both strategies included (fail closed, AGENTS.md).
+func TestALogWhoseHeaderNamesAnotherStrategyIsRefused(t *testing.T) {
+	boost, momentum := boostDryRunLog(t), momentumDryRunLog(t)
+	recovery := recoverFile(t, boost)
+	_, rules, build, err := event.DecomposeStrategyVersion(recovery.Header.StrategyVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatched := func(rules string, change func([]journal.Entry)) string {
+		header := recovery.Header
+		header.StrategyVersion = event.ComposeStrategyVersion(event.TargetWeightStrategyMomentum, rules, build)
+		return rewriteLog(t, "mismatched.log", recoverFile(t, boost), header, nil, change)
+	}
+	unreadable := withRecordedConfiguration(t, func(payload map[string]any) { payload["strategy_id"] = 7 })
+	const differs = `its header records strategy "momentum", but its configuration names strategy_id "boost"`
+	for name, tc := range map[string]struct {
+		logs []string
+		want string
+	}{
+		"alone":                          {[]string{mismatched(rules, nil)}, differs},
+		"under the current rules":        {[]string{boost, momentum, mismatched(rules, nil)}, differs},
+		"under older rules":              {[]string{boost, momentum, mismatched("1.20.0", nil)}, differs},
+		"a strategy that cannot be read": {[]string{boost, momentum, mismatched("1.20.0", unreadable)}, "its configuration's strategy_id cannot be read"},
+	} {
+		report, err := shadowReplayOf(t, tc.logs...)
+		if err == nil || !strings.Contains(report, tc.want) || !strings.Contains(report, "FAIL: 1 log(s) cannot be replayed") ||
+			strings.Contains(report, "Logs recorded under older rules") {
+			t.Errorf("%s: shadow-replay = %v, want it to fail stating %q:\n%s", name, err, tc.want, report)
+		}
+	}
+}
+
 // TestAChangedConfigurationHashCanNeverBeDeclared: a log recorded under a
 // configuration hash this build does not compute for its configuration
 // cannot be re-decided and fails under the current rules, whatever is
@@ -764,7 +800,13 @@ func withRecordedConfiguration(t *testing.T, change func(map[string]any)) func([
 // replay (fail closed, AGENTS.md; ADR 0029, point 2).
 func TestAShadowReplayOfAnUnknownStrategyIsRefusedByTheRegistry(t *testing.T) {
 	recovery := recoverFile(t, boostDryRunLog(t))
-	unknown := rewriteLog(t, "unknown.log", recovery, recovery.Header, nil, withRecordedStrategyID(t, "mean-reversion"))
+	header := recovery.Header
+	_, rules, build, err := event.DecomposeStrategyVersion(header.StrategyVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header.StrategyVersion = event.ComposeStrategyVersion("mean-reversion", rules, build)
+	unknown := rewriteLog(t, "unknown.log", recovery, header, nil, withRecordedStrategyID(t, "mean-reversion"))
 	report, err := shadowReplayOf(t, unknown)
 	if err == nil || !strings.Contains(report, `strategy_id "mean-reversion" is not a live strategy`) || !strings.Contains(report, "boost or momentum") {
 		t.Fatalf("shadow-replay of an unknown strategy = %v\n%s", err, report)

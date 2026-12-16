@@ -19,7 +19,9 @@ type LogReport struct {
 	RecordedVersion, CandidateVersion string
 	// RecordedStrategy and RecordedRules are the strategy and rules version
 	// the log's header records (its strategy version, ADR 0016), empty when
-	// the header could not be read.
+	// the header could not be read, or names another strategy than the log's
+	// configuration does: such a log is never classified as older, so its
+	// Failure decides the result.
 	RecordedStrategy, RecordedRules string
 	// CurrentRules is the newest rules version any copied log of the same
 	// strategy records: the rules production runs now (ClassifyRules).
@@ -132,14 +134,13 @@ type tally struct {
 // reports whether it passes: every log under the current rules replayed,
 // every account named by a log under the current or older rules with at
 // least one session compared under the current rules of that log's strategy,
-// and every difference declared. A log that cannot be read or replayed fails the replay; it is
-// never read as a log with no sessions (docs/manual/shadow-replay.md,
-// "Reading the result"). Logs recorded under older rules (ClassifyRules) are
-// reported in a section of their own and their replay does not decide it,
-// but one naming no account fails it, since an account with nothing compared
-// may be the one it holds; an abandoned start is reported as nothing to
-// compare.
-// Declarations that covered no difference are listed, and do not fail it.
+// and every difference declared. A log that cannot be read or replayed
+// fails the replay; it is never read as a log with no sessions
+// (docs/manual/shadow-replay.md, "Reading the result"). Logs recorded under
+// older rules (ClassifyRules) are reported in a section of their own and
+// their replay does not decide it, but one naming no account fails it, since
+// an account with nothing compared may be the one it holds; an abandoned
+// start is reported as nothing to compare. Declarations that covered no difference are listed, and do not fail it.
 func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declaration) (bool, error) {
 	var b strings.Builder
 	line := func(format string, args ...any) {
@@ -210,7 +211,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			days = append(days, s)
 		}
 		if len(days) == 0 {
-			empty = append(empty, r.account)
+			empty = append(empty, fmt.Sprintf("%s (%s)", r.account, r.strategy))
 			line("account %s (%s): no session compared under the current rules", r.account, r.strategy)
 			continue
 		}
