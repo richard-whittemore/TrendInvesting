@@ -12,7 +12,8 @@
 #                              changed
 #   sudo ti-release --engine v1.2.3
 #                              also install the engine, only with all engine
-#                              instances stopped for an approved fresh run
+#                              instances stopped for an approved fresh run, and
+#                              only when the release's shadow replay says PASS
 #   sudo ti-release --rollback put the previous non-engine build back
 #   sudo ti-release --engine --rollback install the previous programs release's engine
 #   ti-release --programs      print the programs a release carries and
@@ -34,7 +35,8 @@
 #
 # The release is built by .github/workflows/release.yml from the tagged commit
 # with deploy/build-engine.sh, stamped (ADR 0016), and carries checksums.txt
-# and a build attestation. The programs are installed the way
+# and a build attestation, with the result of its engine's shadow replay
+# (shadow-replay.txt), which only --engine reads. The programs are installed the way
 # `provision.sh services` installs them: refused unless each is a Linux ELF
 # program for this machine, then /opt/trend-investing/bin, mode 0755, with
 # operator and journal-query linked into /usr/local/bin.
@@ -627,6 +629,23 @@ commit_on_main() {
   test "$main_status" = identical || test "$main_status" = behind || return 1
 }
 
+# check_replay_result DIR: DIR/shadow-replay.txt matches the one line of
+# DIR/shadow-replay.sha256 and its last line is exactly PASS: the release's
+# engine re-decided the committed logs as recorded (docs/manual/shadow-replay.md,
+# "In the release and nightly on main"). Anything else is no PASS (fail
+# closed). The bytes are compared, not a shell's copy of them, which drops NULs.
+check_replay_result() {
+  local f=$1/shadow-replay.txt
+  if ! printf '%s  shadow-replay.txt\n' "$(sha "$f")" | cmp -s - "$1/shadow-replay.sha256"; then
+    echo "shadow-replay.txt does not match its checksum" >&2
+    return 1
+  fi
+  if ! tail -n 1 "$f" | cmp -s - <(echo PASS); then
+    echo "shadow-replay.txt does not end in PASS: this release's engine did not pass its shadow replay" >&2
+    return 1
+  fi
+}
+
 # install_from DIR: install the selected programs DIR/checksums.txt lists.
 # Every engine-class program, and BUILD, moves only with --engine (server
 # manual, "Installing a release"); recovery can explicitly exclude them. Each is
@@ -947,6 +966,17 @@ if test "$mode" = release; then
     fetch "$base_url/$tag/$f" "$stage/$f" || die "could not fetch $base_url/$tag/$f (or it is over $max_bytes bytes); nothing installed"
   done
   check_dir "$stage" strict || die "$tag failed its checksums; nothing installed"
+  # The shadow-replay result blocks the engine alone, so it is fetched, checked
+  # and verified only with --engine (docs/manual/server.md, "Installing a
+  # release").
+  replay_result=
+  if test "$engine" = 1; then
+    replay_result=shadow-replay.txt
+    for f in shadow-replay.txt shadow-replay.sha256; do
+      fetch "$base_url/$tag/$f" "$stage/$f" || die "could not fetch $base_url/$tag/$f, so there is no shadow-replay result to allow the engine (a release made before results were published has none); nothing installed. The other programs install without --engine"
+    done
+    check_replay_result "$stage" || die "the engine in $tag is not installable (docs/manual/shadow-replay.md); nothing installed. The other programs install without --engine"
+  fi
   printf 'eight\n' >"$stage/.programs" || die "could not mark the build $tag as a full release build; nothing installed"
   require_native_programs "$stage"
   if test "$unverified" = 0; then
@@ -958,7 +988,7 @@ if test "$mode" = release; then
       1) die "$tag names commit $commit, which is not on main (the API's status is '$main_status'); nothing installed" ;;
       *) die "could not ask the GitHub API whether $commit is on main (a rate limit or the network); nothing installed; try again later" ;;
     esac
-    for p in $programs; do
+    for p in $programs $replay_result; do
       "$gh" attestation verify "$stage/$p" --repo "$repo_slug" --bundle "$stage/attestation.sigstore.json" \
         --signer-workflow "$repo_slug/.github/workflows/release.yml" --source-ref "refs/tags/$tag" \
         --source-digest "$commit" --deny-self-hosted-runners >/dev/null 2>"$stage/gh.err" \

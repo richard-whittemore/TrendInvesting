@@ -58,7 +58,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   recorded under the current rules blocks the install, and logs recorded
   under older rules versions are reported without blocking it. Every
   release replays the Linux program it built against committed synthetic
-  logs before publishing it, and a difference fails that release; a
+  logs and publishes the attested result: `ti-release --engine` refuses an
+  engine without a PASS, and the other programs install either way; a
   nightly run builds `main` the same way and replays it, and a difference
   fails that run only.
 - The joint account's **margin alarm** watches IBKR's Excess Liquidity. Its

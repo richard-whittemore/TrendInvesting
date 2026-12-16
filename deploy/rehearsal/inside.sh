@@ -1000,6 +1000,10 @@ for b in "${release_programs[@]}"; do
   { cat "/root/dist/$b"; printf 'rehearsal-release'; } >"$rel/v9.9.9/$b"
 done
 (cd "$rel/v9.9.9" && sha256sum "${release_programs[@]}" >checksums.txt && echo '{}' >attestation.sigstore.json)
+# Its shadow-replay result says FAIL at first: the other programs install from
+# it, and the engine only once it says PASS.
+replay_result() { (cd "$rel/v9.9.9" && printf 'fake report\n%s\n' "$1" >shadow-replay.txt && sha256sum shadow-replay.txt >shadow-replay.sha256); }
+replay_result FAIL
 ctl_stub=$(mktemp -d)
 cat >"$ctl_stub/systemctl" <<'STUB'
 #!/bin/bash
@@ -1044,6 +1048,10 @@ if /root/deploy/release.sh --unverified --engine v9.9.9 >/root/release.out 2>&1;
 grep -q 'fresh run' /root/release.out || fail "active refusal lacks remedy"
 cmp /root/dist/ti-engine /opt/trend-investing/bin/ti-engine || fail "active refusal changed engine"
 rm /root/release-engine-active
+if /root/deploy/release.sh --unverified --engine v9.9.9 >/root/release.out 2>&1; then fail "an engine whose shadow replay says FAIL was installed"; fi
+grep -q 'does not end in PASS' /root/release.out || fail "the shadow-replay refusal does not say why: $(cat /root/release.out)"
+cmp /root/dist/ti-engine /opt/trend-investing/bin/ti-engine || fail "the shadow-replay refusal changed engine"
+replay_result PASS
 /root/deploy/release.sh --unverified --engine v9.9.9 >/root/release.out 2>&1 || fail "explicit engine release failed"
 cmp "$rel/v9.9.9/ti-engine" /opt/trend-investing/bin/ti-engine || fail "explicit engine release did not install engine"
 /root/deploy/release.sh --status >/root/release.out

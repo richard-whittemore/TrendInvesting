@@ -35,7 +35,8 @@ procedure. An upgrade is always a new run.
 3. **Stop the old engine** with SIGINT or SIGTERM, so it writes its journal.
 4. **Keep the old durable log and journal.** They are recorded evidence and
    are never edited or deleted (ADR 0018).
-5. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs.
+5. **Install the new build** with `sudo ti-release --engine vX.Y.Z` and its pinned inputs. It refuses a release
+   whose own shadow-replay result is missing or is not a PASS ([shadow replay](../manual/shadow-replay.md), "In the release and nightly on main").
 6. **Reconcile.** Start the new run from a reconciled baseline under ADR 0019's
    recovery procedure (`reconciliation.md`, *Recover*): the broker's positions,
    cash and open orders are compared and the baseline is journalled before any
