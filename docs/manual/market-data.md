@@ -1632,14 +1632,38 @@ evidence; never edit it), run the data job again (`sudo systemctl start
 ti-data`), which writes the sessions again from its recordings, and start the
 adapter (`sudo systemctl start ti-adapter-boost`).
 
-**For the Traditional IRA, do not move a file its job wrote**; the adapter's
-message says so too. That job keeps a list of the files it published
-(`manifest.json`) and never writes one again: with the file gone it stops
-too ("... is missing: the job published it"). With the adapter stopped,
-start `ti-data@trad-ira`; it checks every file against the list, and refuses
-with "changed since it was published" if the file is not as the job wrote it.
-With or without that message, **there is no step here that repairs it**: leave the
-file where it is, leave the adapter stopped, keep both messages and get help
+**For the Traditional IRA, do not move the file yet.** Its job keeps a list of
+the files it published (`manifest.json`) and never writes one again: with a
+listed file gone it stops too ("... is missing: the job published it"). A run
+of the job that is still going may add the file to the list only when it ends,
+so stop the timer and let the job finish before you look. Leave the adapter
+stopped, run nothing else of the data job by hand meanwhile, and follow these
+steps in order. **Whatever you find, step 6 is not optional: until the timer
+runs again, the account gets no new prices.**
+
+1. `sudo systemctl stop ti-data@trad-ira.timer`. Do not stop the job itself.
+2. `systemctl is-active ti-data@trad-ira.service`. Repeat it until it says
+   `inactive` or `failed`: both mean the job is not running. `activating`
+   means it still is; it can take up to an hour.
+3. Read `manifest.json`, in the same folder as the file, once. If it lists the
+   file, or there is no `manifest.json`, leave the file where it is, go to
+   step 6, and get help.
+4. If it does not list the file (a copy under another name, or a file the job
+   wrote just before it stopped), move the file out of the folder (keep it,
+   never edit it) and run `sudo systemctl start ti-data@trad-ira.service`,
+   which returns when the job has ended.
+5. Check that it worked: the command gave no error, and `manifest.json` now
+   lists a file that ends at the refused file's session or a later one. Then
+   run `sudo systemctl start ti-adapter@trad-ira.service`. If either is not so,
+   leave the adapter stopped and get help.
+6. **Always, at the end:** `sudo systemctl start ti-data@trad-ira.timer`, and
+   check that `systemctl is-active ti-data@trad-ira.timer` says `active`. It
+   may run the job at once if a firing was missed.
+
+**No step here repairs a file the list holds.** The job checks such a file at
+each firing, and refuses with "changed since it was published" if it is not as
+the job wrote it. With or without that message, leave the file where it is,
+leave the adapter stopped, keep every message and get help
 before doing anything more. Until it is settled the account gets no new
 prices and orders nothing, and over a month-end that month's rebalance can be
 lost.
@@ -1650,21 +1674,6 @@ both accounts: every engine then needs a fresh run you approve, and
 everything recorded since the snapshot is gone ([server](server.md),
 "Backups"). The other way out is a fresh run of the IRA with its own warm-up,
 which also needs your approval. Choose between them only with help.
-
-Only a file that `manifest.json`, in the same folder, does not list is moved
-out: a copy under another name, or a file the job wrote just before it stopped
-and had not listed yet. If there is no `manifest.json`, move nothing and get
-help. With the adapter stopped:
-
-1. Move the file out (keep it, never edit it).
-2. Read `manifest.json` again, before running anything. The job's timer may have listed the file just
-   before you moved it. If it is listed now, put the file back unchanged,
-   leave the adapter stopped and get help.
-3. Run `sudo systemctl start ti-data@trad-ira`. If the job says the file "is
-   missing: the job published it", now or at a later firing, do the same: put
-   it back unchanged, leave the adapter stopped (stop it if you started it)
-   and get help.
-4. Otherwise run `sudo systemctl start ti-adapter@trad-ira`.
 
 - **The file is not as the data job writes it**: a line that is not JSON or
   not complete, a field missing or extra, a kind of input, version or source
@@ -1681,8 +1690,8 @@ help. With the adapter stopped:
   run's start, so every file writes each recorded session retraction
   (`market.session.retracted`) again under the same name. A repeat with the
   same contents is sent once; one whose contents differ is refused.
-  The message names the later file; move it out as below (the earlier one
-  is then delivered).
+  The message names the later file; settle it by its account's steps above
+  (once it is moved out, the earlier one is delivered).
 - **The file is not this run's** ("it is not this run's"): it carries
   another run's name, configuration hash or build than the engine now
   running. A file copied from another run's folder, or a run restarted under

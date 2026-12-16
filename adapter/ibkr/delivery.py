@@ -212,26 +212,19 @@ def _settle(path):
 
     Boost's data job writes a file moved out again from its recordings. An
     IRA's never writes one its manifest lists again, and stops while one is
-    gone (ADR 0027: an input the engine may have read is never rewritten), so
-    only a file the manifest does not list may be moved out; without a
-    manifest nothing shows which files the job published. The job's timer may
-    list the file between the reading and the move, so one found listed
-    afterwards is put back.
+    gone (ADR 0027: an input the engine may have read is never rewritten). A
+    run of it still going may list the file only when it ends, so the message
+    gives no step that moves it: the manual's steps stop the job's timer and
+    wait for a running job before the manifest is read.
     """
-    move = "move the file out of the run's stream folder (keep it: it is evidence, never edit it), "
     manual = " (docs/manual/market-data.md, \"What happens to the file\")"
     instance = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(path))))
     if instance == BOOST:
-        return ("with the adapter stopped, " + move + "run the data job again (sudo systemctl start ti-data.service), "
-                "and start the adapter again (sudo systemctl start ti-adapter-boost)" + manual)
-    return ("with the adapter stopped, read manifest.json in the file's folder, the data job's list of the files it "
-            "published. If manifest.json lists the file, or is missing, do not move it: the data job never writes a "
-            "published file again and stops while one is gone, so no step here repairs it; leave the adapter stopped "
-            "and get help. Only if manifest.json is there and does not list it, "
-            + move + "and read manifest.json again before running anything; if it still does not list the file, run the "
-            "data job again (sudo systemctl start ti-data@{0}.service). If it now lists the file, or the job says the "
-            "file is missing, put the file back unchanged, leave the adapter stopped and get help; otherwise start the "
-            "adapter again (sudo systemctl start ti-adapter@{0})".format(instance) + manual)
+        return ("with the adapter stopped, move the file out of the run's stream folder (keep it: it is evidence, "
+                "never edit it), run the data job again (sudo systemctl start ti-data.service), and start the adapter "
+                "again (sudo systemctl start ti-adapter-boost)" + manual)
+    return ("do not move the file, leave the adapter ti-adapter@{} stopped, and start nothing by hand until you have "
+            "followed the Traditional IRA's steps".format(instance) + manual)
 
 
 def _refused(path, why):

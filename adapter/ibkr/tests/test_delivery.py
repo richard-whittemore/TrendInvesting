@@ -499,28 +499,17 @@ class DeliveryTests(unittest.TestCase):
         for wrong in ("ti-data@", "ti-adapter@", "manifest.json"):
             self.assertNotIn(wrong, said)
 
-    def test_an_iras_refused_file_is_moved_out_only_if_its_manifest_does_not_list_it(self):
-        # The IRA's data job never writes a file its manifest lists again, and stops while one is gone (ADR 0027),
-        # so moving such a file out settles nothing (docs/manual/market-data.md, "What happens to the file").
+    def test_an_iras_refused_file_is_left_where_it_is_and_the_manual_followed(self):
+        # The IRA's data job never writes a file its manifest lists again, and stops while one is gone (ADR 0027). A
+        # run of it may be about to list this one, so a file is moved only by the manual's steps, which stop the
+        # job's timer and wait for a running job first (docs/manual/market-data.md, "What happens to the file").
         said = self.refused_in("trad-ira")
-        listed, _, unlisted = said.partition("Only if manifest.json is there and does not list it")
-        self.assertIn("If manifest.json lists the file, or is missing, do not move it", listed)
-        self.assertIn("leave the adapter stopped and get help", listed)
-        self.assertNotIn("systemctl", listed)
-        self.assertNotIn("move the file out", listed)
-        for step in ("move the file out of the run's stream folder", "sudo systemctl start ti-data@trad-ira.service",
-                     "sudo systemctl start ti-adapter@trad-ira"):
-            self.assertIn(step, unlisted)
-        # The job's timer may list the file between the reading and the move; put back unchanged, the job runs again.
-        # The manifest is read again before the job runs, since the job then lists the file it writes in its place.
-        again = "read manifest.json again before running anything"
-        back = "put the file back unchanged, leave the adapter stopped and get help"
-        order = [unlisted.find(step) for step in ("move the file out", again, "ti-data@trad-ira", "is missing", back,
-                                                  "ti-adapter@trad-ira")]
-        self.assertNotIn(-1, order, unlisted)
-        self.assertEqual(order, sorted(order), unlisted)
-        self.assertNotIn("boost", said)
-        self.assertNotIn("<instance>", said)
+        for part in ("do not move the file", "leave the adapter ti-adapter@trad-ira stopped",
+                     "start nothing by hand until you have followed the Traditional IRA's steps",
+                     "docs/manual/market-data.md, \"What happens to the file\""):
+            self.assertIn(part, said)
+        for wrong in ("move the file out", "systemctl", "read manifest.json", "boost", "<instance>"):
+            self.assertNotIn(wrong, said)
 
     def test_a_file_older_than_one_already_delivered_is_refused(self):
         write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
