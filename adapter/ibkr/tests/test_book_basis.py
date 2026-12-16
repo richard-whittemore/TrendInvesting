@@ -45,7 +45,7 @@ class BookBasisTests(unittest.TestCase):
 
     def test_a_first_runs_starting_book_is_the_basis_with_the_fills_since(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({"SPY": 1}, 500.0)))
-        commit(engine, "fill", kind="execution.fill", payload=FILL)
+        commit(engine, "fill", kind="execution.fill", version=5, payload=FILL)
         daily, unexplained = previous_close(str(self.root / "a.log"))
         self.assertEqual((daily.positions, daily.cash, daily.fills, daily.own), ({"SPY": 1}, Decimal("500.0"), [FILL],
                                                                                  False))
@@ -55,10 +55,10 @@ class BookBasisTests(unittest.TestCase):
     def test_a_fresh_run_reads_back_to_the_earlier_runs_last_snapshot(self):
         first = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         snapshot(first, "b1", {"SPY": 2}, 90.0)
-        commit(first, "fill", kind="execution.fill", payload=FILL)
+        commit(first, "fill", kind="execution.fill", version=5, payload=FILL)
         fresh = LoggedEngine(str(self.root / "b.log"), approval=run_approval(
             ACCOUNT, previous_log="a.log", previous_log_final_hash=final_hash(self.root / "a.log")))
-        commit(fresh, "fill-2", kind="execution.fill", payload=dict(FILL, fill_id="f2"))
+        commit(fresh, "fill-2", kind="execution.fill", version=5, payload=dict(FILL, fill_id="f2"))
         daily, unexplained = previous_close(str(self.root / "b.log"))
         self.assertEqual((daily.positions, daily.cash, len(daily.fills), daily.own), ({"SPY": 2}, Decimal("90.0"), 2,
                                                                                      False))
@@ -218,10 +218,10 @@ class BookBasisTests(unittest.TestCase):
         """a.log, the account's first run, with a snapshot and a fill; b.log, a fresh run approving it, with a fill."""
         first = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         snapshot(first, "b1", {"SPY": 2}, 90.0)
-        commit(first, "fill", kind="execution.fill", payload=FILL)
+        commit(first, "fill", kind="execution.fill", version=5, payload=FILL)
         fresh = LoggedEngine(str(self.root / "b.log"), approval=run_approval(
             ACCOUNT, previous_log="a.log", previous_log_final_hash=final_hash(self.root / "a.log")))
-        commit(fresh, "fill-2", kind="execution.fill", payload=dict(FILL, fill_id="f2"))
+        commit(fresh, "fill-2", kind="execution.fill", version=5, payload=dict(FILL, fill_id="f2"))
         return fresh
 
     def test_the_runs_before_this_one_are_read_once_and_the_basis_kept(self):
@@ -232,7 +232,7 @@ class BookBasisTests(unittest.TestCase):
         # its walk found is kept beside the adapter's files.
         (self.root / "a.log").unlink()
         self.assertEqual(previous_close(str(self.root / "b.log"), cache), walked)
-        commit(fresh, "fill-3", kind="execution.fill", payload=dict(FILL, fill_id="f3"))
+        commit(fresh, "fill-3", kind="execution.fill", version=5, payload=dict(FILL, fill_id="f3"))
         daily, unexplained = previous_close(str(self.root / "b.log"), cache)
         self.assertEqual((daily.positions, daily.cash, len(daily.fills)), ({"SPY": 2}, Decimal("90.0"), 3),
                          "this run's own log is read every time; only the runs before it are kept")
@@ -324,8 +324,8 @@ class BookBasisTests(unittest.TestCase):
         # adapter then replays after the approval (run_approval's approved_at
         # is 2026-10-17T14:00:00Z): it is in the book, never added to it.
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({"SPY": 9}, 500.0)))
-        commit(engine, "fill", kind="execution.fill", payload=dict(FILL, filled_at="2026-10-17T13:59:59Z"))
-        commit(engine, "fill-2", kind="execution.fill", payload=dict(FILL, fill_id="f2", filled_at="2026-10-17T14:00:00Z"))
+        commit(engine, "fill", kind="execution.fill", version=5, payload=dict(FILL, filled_at="2026-10-17T13:59:59Z"))
+        commit(engine, "fill-2", kind="execution.fill", version=5, payload=dict(FILL, fill_id="f2", filled_at="2026-10-17T14:00:00Z"))
         daily, unexplained = previous_close(str(self.root / "a.log"))
         self.assertEqual([f["fill_id"] for f in daily.fills], ["f2"])
         self.assertEqual([f["fill_id"] for f in unexplained.fills], ["f2"])
@@ -333,8 +333,8 @@ class BookBasisTests(unittest.TestCase):
     def test_a_fill_before_the_snapshots_as_of_time_is_in_the_snapshot(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         snapshot(engine, "b1", {"SPY": 2}, 90.0)  # as of 2027-01-13T21:00:00Z
-        commit(engine, "fill", kind="execution.fill", payload=dict(FILL, filled_at="2027-01-13T20:59:59Z"))
-        commit(engine, "fill-2", kind="execution.fill", payload=dict(FILL, fill_id="f2"))
+        commit(engine, "fill", kind="execution.fill", version=5, payload=dict(FILL, filled_at="2027-01-13T20:59:59Z"))
+        commit(engine, "fill-2", kind="execution.fill", version=5, payload=dict(FILL, fill_id="f2"))
         daily, _ = previous_close(str(self.root / "a.log"))
         self.assertEqual([f["fill_id"] for f in daily.fills], ["f2"])
 
@@ -484,10 +484,10 @@ class BookedFillsTests(unittest.TestCase):
     def test_an_orders_fills_before_the_book_are_its_base(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")
-        commit(engine, "fill-1", kind="execution.fill", payload=before)
+        commit(engine, "fill-1", kind="execution.fill", version=5, payload=before)
         snapshot(engine, "b1", {"TLT": 1}, 98.99)  # as of 2027-01-13T21:00:00Z
         after = order_fill("tw-1", "exec-2", 0.004, 1)
-        commit(engine, "fill-2", kind="execution.fill", payload=after)
+        commit(engine, "fill-2", kind="execution.fill", version=5, payload=after)
         daily, unexplained = previous_close(str(self.root / "a.log"))
         self.assertEqual(daily.fills, [after])
         self.assertEqual(daily.booked, [before, after])
@@ -498,9 +498,9 @@ class BookedFillsTests(unittest.TestCase):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         snapshot(engine, "b1", {"TLT": 1}, 98.99)
         replayed = order_fill("tw-1", "exec-1", 0.004, 59, day="2027-01-13T20")
-        commit(engine, "fill-1", kind="execution.fill", payload=replayed)
+        commit(engine, "fill-1", kind="execution.fill", version=5, payload=replayed)
         after = order_fill("tw-1", "exec-2", 0.004, 1)
-        commit(engine, "fill-2", kind="execution.fill", payload=after)
+        commit(engine, "fill-2", kind="execution.fill", version=5, payload=after)
         daily, _ = previous_close(str(self.root / "a.log"))
         self.assertEqual(daily.fills, [after])
         self.assertEqual(cash_change(daily.fills, daily.booked), Decimal("-1.01"))
@@ -509,12 +509,12 @@ class BookedFillsTests(unittest.TestCase):
         cache = str(self.root / "pending.json.basis")
         first = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")
-        commit(first, "fill-1", kind="execution.fill", payload=before)
+        commit(first, "fill-1", kind="execution.fill", version=5, payload=before)
         snapshot(first, "b1", {"TLT": 1}, 98.99)
         fresh = LoggedEngine(str(self.root / "b.log"), approval=run_approval(
             ACCOUNT, previous_log="a.log", previous_log_final_hash=final_hash(self.root / "a.log")))
         after = order_fill("tw-1", "exec-2", 0.004, 1)
-        commit(fresh, "fill-2", kind="execution.fill", payload=after)
+        commit(fresh, "fill-2", kind="execution.fill", version=5, payload=after)
         for _ in range(2):  # walked, then kept
             daily, _ = previous_close(str(self.root / "b.log"), cache)
             self.assertEqual(daily.fills, [after])
@@ -534,14 +534,14 @@ class BookedFillsTests(unittest.TestCase):
         commit(first, "bar1", kind="market.bar.completed", version=2)
         commit(first, "bar2", kind="market.bar.completed", version=2)
         x1 = order_fill("tw-X", "x1", 0.004, 30, day="2027-01-13T20")
-        commit(first, "fill-x1", kind="execution.fill", payload=x1)
+        commit(first, "fill-x1", kind="execution.fill", version=5, payload=x1)
         snapshot(first, "b1", {"TLT": 1}, 98.99)
         y1 = order_fill("tw-Y", "y1", 0.004, 59, day="2027-01-13T21")
-        commit(first, "fill-y1", kind="execution.fill", payload=y1)
+        commit(first, "fill-y1", kind="execution.fill", version=5, payload=y1)
         fresh = LoggedEngine(str(self.root / "b.log"), approval=run_approval(
             ACCOUNT, previous_log="a.log", previous_log_final_hash=final_hash(self.root / "a.log")))
         x2 = order_fill("tw-X", "x2", 0.004, 1)
-        commit(fresh, "fill-x2", kind="execution.fill", payload=x2)
+        commit(fresh, "fill-x2", kind="execution.fill", version=5, payload=x2)
         for _ in range(2):  # walked, then kept
             daily, _ = previous_close(str(self.root / "b.log"), cache)
             self.assertEqual([f["fill_id"] for f in daily.booked], ["x1", "y1", "x2"])
@@ -550,7 +550,7 @@ class BookedFillsTests(unittest.TestCase):
     def test_an_order_named_only_by_a_fill_not_yet_journalled_takes_its_journalled_fills_as_its_base(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")
-        commit(engine, "fill-1", kind="execution.fill", payload=before)
+        commit(engine, "fill-1", kind="execution.fill", version=5, payload=before)
         snapshot(engine, "b1", {"TLT": 1}, 98.99)
         pending = order_fill("tw-1", "exec-2", 0.004, 1)
         daily, _ = previous_close(str(self.root / "a.log"), orders={"tw-1"})
@@ -567,10 +567,10 @@ class BookedFillsTests(unittest.TestCase):
                                                                   "cash_compared": True}}]})
         commit(fresh, "bar", kind="market.bar.completed", version=2)
         before = order_fill("tw-1", "exec-1", 0.004, 30, day="2027-01-13T20")
-        commit(fresh, "fill-1", kind="execution.fill", payload=before)
+        commit(fresh, "fill-1", kind="execution.fill", version=5, payload=before)
         snapshot(fresh, "b1", {"TLT": 1}, 98.99)
         after = order_fill("tw-1", "exec-2", 0.004, 1)
-        commit(fresh, "fill-2", kind="execution.fill", payload=after)
+        commit(fresh, "fill-2", kind="execution.fill", version=5, payload=after)
         # Both bases are this run's, and the order was released in it: the
         # run before is never read.
         (self.root / "a.log").unlink()

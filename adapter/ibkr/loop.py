@@ -209,6 +209,7 @@ from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFF
                    released_orders, released_quantity, run_logs)
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL, OrderReportJournal
 from quantities import quantity_scale, shares
+import report_versions
 from sender import NotReconciled, make_sender, release_to_request
 from engine_config import load_limits
 from limits import LimitCheck
@@ -1683,6 +1684,9 @@ class AdapterLoop:
         for where, input_id, event_type, schema_version, payload in sources:
             if event_type not in EVENT_TIME_FIELD:
                 continue
+            unlisted = report_versions.unlisted(input_id, event_type, schema_version, payload)
+            if unlisted:
+                raise ReportRecordInvalid("{} cannot be read: {}".format(where, unlisted))
             field = EVENT_TIME_FIELD[event_type]
             if not _event_time_readable(payload, field):
                 raise ReportRecordInvalid(
