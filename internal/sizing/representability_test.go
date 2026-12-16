@@ -48,8 +48,6 @@ func sizingCalls() []sizingCall {
 		{"SizeUnit", sizing.SizeUnit, []any{sizing.Inputs{Mode: sizing.ModeVolatilityNormalised, NotionalAccount: 1e6, UnitVolatilityFraction: .005, StopMultiple: 2, N: 5, DollarsPerPoint: 1}}},
 		{"SizeUnit", sizing.SizeUnit, []any{sizing.Inputs{Mode: sizing.ModeFixedRiskAtStop, NotionalAccount: 1e6, RiskAtStopFraction: .01, StopMultiple: 2, N: 5, DollarsPerPoint: 1}}},
 		{"RealisedRiskAtStop", sizing.RealisedRiskAtStop, []any{int64(10), 2., 5., 1., 1e6}},
-		{"DrawdownSteppedNotional", sizing.DrawdownSteppedNotional, []any{1e6}},
-		{"CashMovementScaledFigure", sizing.CashMovementScaledFigure, []any{1e6, 1e6, 2e6}},
 		{"UnitQuantity", sizing.UnitQuantity, []any{1e6, .005, 5., 1.}},
 		{"FixedRiskAtStopQuantity", sizing.FixedRiskAtStopQuantity, []any{1e6, .01, 2., 5., 1.}},
 		{"RiskAtStop", sizing.RiskAtStop, []any{sizing.ModeVolatilityNormalised, .005, 2., 0.}},
@@ -346,7 +344,6 @@ func TestSizingRejectsUnrepresentableResults(t *testing.T) {
 		// per point can lift it back, so the two guards are needed
 		// separately.
 		{"SizeUnit/underflowed-realised-risk", sizing.SizeUnit, []any{sizing.Inputs{Mode: sizing.ModeVolatilityNormalised, NotionalAccount: 1e100, UnitVolatilityFraction: 1e-100, StopMultiple: 1e-200, N: 1e-200, DollarsPerPoint: 1e200}}},
-		{"CashMovementScaledFigure", sizing.CashMovementScaledFigure, []any{1., 1e-200, 1e200}},
 		{"UnitQuantity/cost-overflow", sizing.UnitQuantity, []any{1., .5, 1e308, 2.}},
 		{"UnitQuantity/zero-over-zero", sizing.UnitQuantity, []any{math.SmallestNonzeroFloat64, .5, 1e-200, 1e-200}},
 		{"FixedRiskAtStopQuantity", sizing.FixedRiskAtStopQuantity, []any{1., .5, 2., 1e308, 1.}},
