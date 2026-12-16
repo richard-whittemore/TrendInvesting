@@ -12,11 +12,16 @@
 #   engine runs: a log cut or edited, a log the list does not name, a listed
 #   log that is missing, a name listed twice, a malformed line or no list at
 #   all fails, and the engine is never run;
-# - the release workflow replays the program it built, before it attests or
-#   publishes it, and the nightly workflow replays main's own Linux build;
-#   in both, the script's result is the step's and the job's: nothing after
-#   it, no `|| true`, no continue-on-error and no if: on the step, on any
-#   step after it or on the job, and the step has a timeout.
+# - write-release-result.sh records that replay for a release: the report,
+#   then PASS only when the replay exited 0 and its report ends in the
+#   engine's own PASS line, else FAIL, with the result's SHA-256; a FAIL is
+#   recorded and exits 0, and a result that cannot be written fails;
+# - the release workflow records the replay of the program it built, before
+#   it attests or publishes, attests and publishes the result, and keeps it
+#   out of checksums.txt; the nightly workflow replays main's own Linux
+#   build; in both, the script's status is the step's and the job's: nothing
+#   after it, no `|| true`, no continue-on-error and no if: on the step, on
+#   any step after it or on the job, and the step has a timeout.
 # The workflows and the stand-in hold literal $ expressions, matched as text.
 # shellcheck disable=SC2016
 set -euo pipefail
@@ -142,10 +147,66 @@ s=0
 "$script" >"$work/out" 2>&1 || s=$?
 test "$s" != 0 || fail "no engine named passed"
 
-# The release workflow replays the program it built, before the attestation
-# and the release, so a build that fails is never published.
+# A release's result (docs/manual/shadow-replay.md, "In the release and
+# nightly on main"): the last line is PASS only for a replay that exited 0
+# and whose report ends in the engine's PASS line.
+writer=$here/write-release-result.sh
+# result WHAT REPORT STATUS WANT: an engine that prints REPORT and exits
+# STATUS is recorded as WANT, and the writer exits 0 whichever it is.
+result() {
+  local what=$1 want=$4 last
+  rm -rf "$work/result"
+  mkdir "$work/result"
+  printf '%s\n' '#!/bin/bash' "printf '$2'" "exit $3" >"$work/says"
+  chmod +x "$work/says"
+  s=0
+  "$writer" "$work/says" "$work/result" >"$work/out" 2>&1 || s=$?
+  test "$s" = 0 || fail "recording $what exited $s: $(cat "$work/out")"
+  last=$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null || true)
+  test "$last" = "$want" || fail "$what is recorded as '$last', want $want"
+  test "$(grep -cxE 'PASS|FAIL' "$work/result/shadow-replay.txt" 2>/dev/null)" = 1 || fail "$what has more or less than one verdict line"
+  test "$(cat "$work/result/shadow-replay.sha256" 2>/dev/null)" = "$(sum_of "$work/result/shadow-replay.txt")  shadow-replay.txt" || fail "the checksum file for $what is not the result's"
+  test "$(find "$work/result" -type f | wc -l | tr -d ' ')" = 2 || fail "recording $what left other files: $(ls -A "$work/result")"
+}
+result 'a passing replay' 'compared\nPASS: every decision matched\n' 0 PASS
+grep -qx 'compared' "$work/result/shadow-replay.txt" 2>/dev/null || fail "the result does not hold the report"
+grep -q 'compared' "$work/out" || fail "the report is not printed when the result is recorded"
+result 'a failing replay' 'FAIL: 1 undeclared difference(s)\n' 1 FAIL
+grep -q '1 undeclared' "$work/result/shadow-replay.txt" 2>/dev/null || fail "a FAIL result does not hold the report"
+result 'a PASS line with a failing exit status' 'PASS: every decision matched\n' 1 FAIL
+result 'an engine that could not run' 'cannot execute\n' 126 FAIL
+result 'a report with no verdict' 'compared\n' 0 FAIL
+result 'an empty report' '' 0 FAIL
+result 'a FAIL line with a passing exit status' 'PASS: one\nFAIL: two\n' 0 FAIL
+result 'a report that goes on after its PASS line' 'PASS: one\nmore\n' 0 FAIL
+result 'a PASS line with no newline' 'PASS: every decision matched' 0 PASS
+# An engine named by a relative path is found from the caller's folder.
+(cd "$work" && "$writer" ./says result) >"$work/out" 2>&1 || fail "recording an engine named by a relative path failed"
+test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = PASS || fail "an engine named by a relative path was not run"
+# A replay refused before the engine runs is a FAIL too.
+cp "$writer" "$fake/scripts/shadow-replay/" 2>/dev/null || fail "write-release-result.sh is missing"
+printf '%s\n' '#!/bin/bash' "echo 'PASS: every decision matched'" >"$work/says"
+echo 'an edited log' >"$flogs/a-1.0.0.log"
+rm -rf "$work/result" && mkdir "$work/result"
+"$fake/scripts/shadow-replay/write-release-result.sh" "$work/says" "$work/result" >"$work/out" 2>&1 || fail "recording a refused replay failed: $(cat "$work/out")"
+test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = FAIL || fail "a replay refused before the engine ran is not a FAIL"
+cp "$work/a.saved" "$flogs/a-1.0.0.log"
+s=0
+"$writer" "$work/missing" "$work/result" >"$work/out" 2>&1 || s=$?
+test "$(tail -n 1 "$work/result/shadow-replay.txt" 2>/dev/null)" = FAIL || fail "a missing engine is not a FAIL"
+# No result can be written, or none is asked for: the step fails.
+s=0
+"$writer" "$work/says" "$work/no-such-folder" >"$work/out" 2>&1 || s=$?
+test "$s" != 0 || fail "a result that cannot be written passed"
+s=0
+"$writer" "$work/says" >"$work/out" 2>&1 || s=$?
+test "$s" != 0 || fail "no folder named passed"
+
+# The release workflow records the replay of the program it built, before
+# the attestation and the release, and attests and publishes the result.
 wf=$root/.github/workflows/release.yml
-replay=$(grep -n 'scripts/shadow-replay/replay-committed-logs.sh "$RUNNER_TEMP/release/$engine"' "$wf" | head -1 | cut -d: -f1 || true)
+release_cmd='scripts/shadow-replay/write-release-result.sh "$RUNNER_TEMP/release/$engine" "$RUNNER_TEMP/release"'
+replay=$(grep -nF "$release_cmd" "$wf" | head -1 | cut -d: -f1 || true)
 build=$(grep -n 'deploy/build-engine.sh --out "$RUNNER_TEMP/release"' "$wf" | head -1 | cut -d: -f1 || true)
 attest=$(grep -n 'actions/attest-build-provenance@' "$wf" | head -1 | cut -d: -f1 || true)
 if test -z "$replay"; then
@@ -153,13 +214,26 @@ if test -z "$replay"; then
 elif test -z "$build" || test -z "$attest" || test "$replay" -le "$build" || test "$replay" -ge "$attest"; then
   fail "the release workflow's shadow replay is not between the build and the attestation"
 fi
+# The attested list is checksums.txt and the result's two files, written
+# after the replay; checksums.txt itself, which ti-release checks strictly,
+# is written before the result exists, so it cannot list it.
+grep -qxF '          subject-checksums: ${{ runner.temp }}/attest-subjects.txt' "$wf" || fail "the attestation does not cover attest-subjects.txt"
+subjects=$(grep -nxF '          { cat checksums.txt && sha256sum shadow-replay.txt shadow-replay.sha256; } >"$RUNNER_TEMP/attest-subjects.txt"' "$wf" | cut -d: -f1 || true)
+if test -z "$subjects"; then
+  fail "the attested list is not checksums.txt and the shadow-replay result"
+elif test -z "$replay" || test -z "$attest" || test "$subjects" -le "$replay" || test "$subjects" -ge "$attest"; then
+  fail "the attested list is not written between the replay and the attestation"
+fi
+sums=$(grep -nF '>checksums.txt' "$wf" | cut -d: -f1)
+test "$(printf '%s\n' "$sums" | grep -c .)" = 1 && test "$sums" -lt "${replay:-0}" || fail "checksums.txt is not written once, before the replay's result"
+grep -qF '"${programs[@]}" checksums.txt attestation.sigstore.json shadow-replay.txt shadow-replay.sha256' "$wf" || fail "the release does not publish the shadow-replay result"
 
 # replay_step_decides WORKFLOW COMMAND: the step that runs COMMAND ends with
 # it, so its exit status is the step's (the run block's shell is bash -e),
 # with nothing after it on its line (no `|| true`, no `|| status=$?`), and
 # neither the step, any step after it nor any job carries
-# continue-on-error or an if:, so a FAIL always fails the job and nothing
-# after it runs; the step has its own timeout-minutes. The release workflow's
+# continue-on-error or an if:, so a nightly FAIL, or a release result that
+# could not be recorded, always fails the job and nothing after it runs; the step has its own timeout-minutes. The release workflow's
 # alert job is left out: it must run after a failure, and
 # scripts/release-tag/test_alert_failed_release.py pins it whole, so it
 # cannot publish.
@@ -191,10 +265,9 @@ replay_step_decides() {
   last=$(printf '%s\n' "$step" | grep -v '^\s*$' | tail -1 | sed 's/^ *//')
   test "$last" = "$cmd" || fail "$wf: the replay step does not end with the replay itself (its last line is: $last)"
 }
-replay_step_decides "$wf" 'scripts/shadow-replay/replay-committed-logs.sh "$RUNNER_TEMP/release/$engine"'
+replay_step_decides "$wf" "$release_cmd"
 
 # The check itself catches each way the step could stop deciding the job.
-release_cmd='scripts/shadow-replay/replay-committed-logs.sh "$RUNNER_TEMP/release/$engine"'
 mutant() {
   local what=$1 expr=$2
   perl -pe "$expr" "$wf" >"$work/mutant.yml"
@@ -209,12 +282,12 @@ mutant() {
     failures=$before
   fi
 }
-mutant '`|| true` after the replay' 's{(replay-committed-logs\.sh "\$RUNNER_TEMP/release/\$engine")$}{$1 || true}'
-mutant 'a command after the replay' 's{^(\s+)(scripts/shadow-replay/replay-committed-logs\.sh .*)$}{$1$2\n$1true}'
+mutant '`|| true` after the replay' 's{(write-release-result\.sh "\$RUNNER_TEMP/release/\$engine" "\$RUNNER_TEMP/release")$}{$1 || true}'
+mutant 'a command after the replay' 's{^(\s+)(scripts/shadow-replay/write-release-result\.sh .*)$}{$1$2\n$1true}'
 # Escapes in the step's text are read as written: a literal \n that would
 # split an echo line in two must not make the echo's argument look like the
 # step's last command.
-mutant 'the replay only echoed, behind a literal backslash-n' 's{^(\s+)(scripts/shadow-replay/replay-committed-logs\.sh .*)$}{$1echo \\n$1$2}'
+mutant 'the replay only echoed, behind a literal backslash-n' 's{^(\s+)(scripts/shadow-replay/write-release-result\.sh .*)$}{$1echo \\n$1$2}'
 mutant 'continue-on-error on the step' 's{^(      - name: Shadow-replay.*)$}{$1\n        continue-on-error: true}'
 mutant 'an if: on the step' 's{^(      - name: Shadow-replay.*)$}{$1\n        if: false}'
 mutant 'continue-on-error on the job' 's{^(    runs-on:.*)$}{$1\n    continue-on-error: true}'

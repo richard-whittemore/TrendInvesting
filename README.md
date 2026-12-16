@@ -62,7 +62,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   recorded under the current rules blocks the install, and logs recorded
   under older rules versions are reported without blocking it. Every
   release replays the Linux program it built against committed synthetic
-  logs before publishing it, and a difference fails that release; a
+  logs and publishes the attested result: `ti-release --engine` refuses an
+  engine without a PASS, and the other programs install either way; a
   nightly run builds `main` the same way and replays it, and a difference
   fails that run only.
 - The joint account's **margin alarm** watches IBKR's Excess Liquidity. The
@@ -139,7 +140,9 @@ and re-running a run that tagged but started no release starts it. A file a
 program embeds (`//go:embed`, subdirectories included) counts as a change to
 it. A merge that needs no tag starts the last version tag's release again if
 that release run failed. A failed "Release" run opens or updates one issue in
-this repository; the manual's "When a release fails" says what to do. A version
+this repository; the manual's "When a release fails" says what to do. A release
+whose shadow replay says FAIL is still published and opens or updates an issue
+of its own: only its engine is held back. A version
 tag that is lightweight or not on main stops the tagging, naming it, until
 the owner deletes it.
 Releases are installed on the server with
