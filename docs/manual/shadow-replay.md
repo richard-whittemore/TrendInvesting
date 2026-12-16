@@ -96,19 +96,48 @@ build, so that program is replayed too, in GitHub's runners, before anyone
 can install it:
 
 - **In the release.** The release workflow (`release.yml`) builds the
-  programs, then runs the engine it just built with
-  `scripts/shadow-replay/replay-committed-logs.sh`, before it attests or
-  publishes anything; the step stops after 10 minutes (the replay takes
-  under a second), and no step after it runs on a failure. A FAIL stops
-  the release: no release is published for
-  that tag, so `ti-release` has nothing to install, the engine or the other
-  programs. A retry, by hand or by the next merge's tag run (server,
-  "Tagging a release"), replays the same tag's tree, so a FAIL stays a
-  FAIL for that tag. The fix, or the declaration, is merged as a new
-  change: a merge that changes the committed logs, their declarations or
-  `scripts/shadow-replay/replay-committed-logs.sh` is tagged like a
+  programs, then replays the logs with the engine it just built, before it
+  attests or publishes anything, and publishes the result with the release:
+  `shadow-replay.txt`, the report followed by one last line, `PASS` or
+  `FAIL`, and its checksum, `shadow-replay.sha256`
+  (`scripts/shadow-replay/write-release-result.sh`). The attestation covers
+  both. The last line is `PASS` only when the replay exited cleanly and its
+  report ends in the engine's own PASS line; a replay that could not run, or
+  that gave no verdict, is a `FAIL`.
+  **A FAIL blocks the engine and nothing else.** The release is still
+  published, and `sudo ti-release <tag>` installs the other programs from it
+  whatever the result says: it keeps the two files with the build on the
+  server, in `/opt/trend-investing/releases/<tag>/`, and does not judge them. `sudo ti-release --engine <tag>` installs
+  nothing unless the result is there, matches its checksum, is attested for
+  the tag's commit and ends in `PASS`. A release made before results were
+  published has none, so its engine is refused too.
+  A step that hangs is stopped after 10 minutes (the replay takes under a
+  second), and that, or a result that cannot be written, does fail the whole
+  release: nothing is published. A FAIL opens an issue in this
+  repository titled "Shadow replay FAIL: the release's engine is held back",
+  or adds a comment to the one already open; it does not page. You also see
+  it in the file, in the run's summary, and when `--engine` refuses.
+  A retry replays the same tag's tree, so a FAIL stays a FAIL for that tag.
+  The fix, or the declaration, is merged as a new change: a merge that
+  changes the committed logs, their declarations or either of the two scripts
+  (`replay-committed-logs.sh`, `write-release-result.sh`) is tagged like a
   program change, so it gets a new tag and its own release, with no hand
   tag needed.
+  **There is no override in `ti-release`.** The one exception to a missing or
+  failed result is a fresh shadow replay on the Mac mini, above, recorded in
+  the install note. `ti-release` cannot read that note and has no way to
+  install the engine on it, so in practice the engine waits for a release
+  that says `PASS`. `sudo ti-release --engine --rollback` makes the same
+  check on the result kept with the previous build, and changes nothing
+  unless it is there, matches its checksum, is attested for that release's
+  commit and ends in `PASS`. The hand-installed build (`initial`) is the one
+  exception: it was never a release, so it has no result. A release made
+  before results were published has none either. One installed without
+  `--engine` by a `ti-release` from before this check, or whose result files
+  failed to download, has none kept. A rollback to any of these engines is
+  refused; the runbook says how to fetch a result that failed to download,
+  and how to put an engine back by hand
+  (`docs/runbooks/lightsail-deployment.md`, "Rolling back").
 - **Every night on main** (`shadow-replay-nightly.yml`, 06:30 UTC, or
   started by hand), main's own Linux program is built the same way and
   replayed the same way. A merge that changes a release program is tagged
@@ -393,13 +422,22 @@ listed but missing, a name listed twice, a malformed line, or no list at
 all); that it runs the named engine on
 those logs, passes the declarations only when they exist, prints the report
 and writes it to the run's summary page, and exits with the engine's
-status; that the release workflow replays the engine it built before
-attesting it and the nightly workflow replays main's build; and that in
+status; that the release's recorded result says `PASS` only for a replay
+that exited cleanly and ended in the engine's PASS line, and `FAIL` for a
+difference, an engine that could not run, a refused log or a report with no
+verdict; that the release workflow records the replay of the engine it built
+before attesting it, attests and publishes the result and keeps it out of
+`checksums.txt`, and the nightly workflow replays main's build; and that in
 both the replay is the step's last command, with no `|| true`, no
 continue-on-error and no `if:` on the step, on any later step or on the
 job (the release's separate failure alert job apart, which cannot publish),
 and the step has its own `timeout-minutes`, checked against copies of
-the release workflow broken each of those ways. In
+the release workflow broken each of those ways.
+`deploy/rehearsal/test-release.sh` checks what `ti-release` does with the
+result: with `--engine` a PASS installs, and a FAIL, a missing or malformed
+result, one that does not match its checksum and one attested for another
+commit are each refused with nothing changed, while the same release installs
+without `--engine`. In
 `cmd/engine/shadow_fixtures_test.go`, `TestTheCommittedDeclarationsAreNarrow`
 refuses a committed declaration that does not name its session and record,
 and `TestACommittedDeclarationNoGatedLogUsesFailsTheReplay` checks that a
@@ -426,4 +464,6 @@ committed logs' replay.
 | `declared but not seen` | Lists the declaration; does not fail the replay. For the committed logs' `expected.json`, `make check` fails on it | Check the change does what its declaration says; for the committed logs, remove the entry |
 | `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |
 | `declaration 1 cites section "…" of …, which has no heading with that anchor` | Stops before reading any log | Cite the heading's anchor as GitHub links it (lower case, punctuation dropped, spaces as `-`) |
-| The release run fails at `Shadow-replay the engine it built`, or the nightly run fails | No release is published for the tag (the release); nothing is published either way | Read the report in the run's summary. A defect: fix it in a pull request. An intended change: declare it in `cmd/engine/testdata/shadow-replay/expected.json`, naming its session and record, or, for a new rules version, add its logs with `-add-shadow-logs`. That merge gets a new tag and its own release; re-running the failed release replays the same tag and fails again |
+| `ti-release --engine` says `shadow-replay.txt does not end in PASS`, or the nightly run fails | Installs nothing. The release's other programs still install without `--engine` | Read the report: the release's `shadow-replay.txt`, or the run's summary. A defect: fix it in a pull request. An intended change: declare it in `cmd/engine/testdata/shadow-replay/expected.json`, naming its session and record, or, for a new rules version, add its logs with `-add-shadow-logs`. That merge gets a new tag and its own release; running the same tag's release again gives the same FAIL |
+| `ti-release --engine` says it could not fetch `shadow-replay.txt` | Installs nothing: the release was made before results were published, or the download failed | Try again if the network failed; otherwise install the engine from a newer release |
+| The release run fails at `Shadow-replay the engine it built` | No release is published: the replay hung past 10 minutes, or its result could not be written | Read the run's log; re-run it if the fault was passing |

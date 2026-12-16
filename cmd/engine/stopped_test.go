@@ -199,11 +199,6 @@ func TestAResumeOfACleanlyStoppedLogIsRefused(t *testing.T) {
 		"with an approval": func(o *options) {
 			o.approvalPath = writeApproval(t, dir, "run-1.log", log.FinalRecordHash, latch)
 		},
-		"a backtest": func(o *options) { o.mode, o.configPath = modeBacktest, testConfigPath },
-		"a backtest with an approval": func(o *options) {
-			o.mode, o.configPath = modeBacktest, testConfigPath
-			o.approvalPath = writeApproval(t, dir, "run-1.log", log.FinalRecordHash, latch)
-		},
 	} {
 		opts := resume
 		change(&opts)
@@ -423,24 +418,24 @@ func TestACleanlyStoppedLogIsShadowReplayedWhole(t *testing.T) {
 	}
 }
 
-// TestAnExistingStoppedLogIsRefusedWithTheStepItsModeTakes: a -log whose run
-// was stopped cleanly is never resumed, and a backtest, which takes no
-// approval, is not told to pass one.
-func TestAnExistingStoppedLogIsRefusedWithTheStepItsModeTakes(t *testing.T) {
+// TestAnExistingStoppedLogIsRefusedWithTheFreshRunsStep: a -log whose run was
+// stopped cleanly is never resumed, so an approved fresh run naming it again
+// is told to name a new one, and never to resume.
+func TestAnExistingStoppedLogIsRefusedWithTheFreshRunsStep(t *testing.T) {
 	dir := t.TempDir()
-	first, _ := firstBoostRun(t, dir)
+	first, log := firstBoostRun(t, dir)
+	latch, _ := lastLatch(t, log.Entries)
 	again := nextRun(t, dir, "1")
-	again.mode, again.configPath, again.outPath = modeBacktest, testConfigPath, filepath.Join(dir, "run-2.journal")
+	again.outPath, again.asOf = filepath.Join(dir, "run-2.journal"), laterAsOf
+	again.approvalPath = writeApproval(t, dir, "run-1.log", log.FinalRecordHash, latch)
 	got := refusal(t, again)
-	for _, want := range []string{first.logPath, "already exists", "stopped cleanly", "a new -log", "a new -as-of"} {
+	for _, want := range []string{first.logPath, "already exists", "stopped cleanly", "a new -log", "a new -as-of", "-approval naming the latest run"} {
 		if !strings.Contains(got, want) {
-			t.Errorf("a backtest is refused with %q, want it to say %q", got, want)
+			t.Errorf("the fresh run is refused with %q, want it to say %q", got, want)
 		}
 	}
-	for _, wrong := range []string{"-approval", "-resume"} {
-		if strings.Contains(got, wrong) {
-			t.Errorf("a backtest is refused with %q, want no %s", got, wrong)
-		}
+	if strings.Contains(got, "-resume") {
+		t.Errorf("the fresh run is refused with %q, want no -resume", got)
 	}
 }
 

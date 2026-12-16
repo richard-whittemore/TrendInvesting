@@ -5,8 +5,9 @@ A merge is tagged when it changed go.mod, go.sum, any file directly in a
 Go package that a release program is built from (its own package or one it
 imports), other than a _test.go file, any file such a package's
 //go:embed patterns name, in a subdirectory too, or an input of the
-release's shadow replay: a file under cmd/engine/testdata/shadow-replay/ or
-scripts/shadow-replay/replay-committed-logs.sh (docs/manual/server.md,
+release's shadow replay: a file under cmd/engine/testdata/shadow-replay/,
+scripts/shadow-replay/replay-committed-logs.sh or
+scripts/shadow-replay/write-release-result.sh (docs/manual/server.md,
 "Tagging a release"). The programs are ti-release's one list, read with
 `deploy/release.sh --programs`, the same list the release workflow builds,
 so the two cannot drift. The next tag is the patch after the highest
@@ -49,12 +50,14 @@ import sys
 SEMVER = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 BUILD_FILES = {"go.mod", "go.sum"}
 # What the release's shadow replay reads besides the engine it built: the
-# committed logs with their declarations, and the script that replays them
+# committed logs with their declarations, and the scripts that replay them
+# and record the result
 # (docs/manual/shadow-replay.md, "In the release and nightly on main"). A
 # merge that changes only these, such as a declared difference that clears a
 # failed replay, must get a tag: the retry of the last tag replays that tag's
 # own tree and would fail the same way.
-REPLAY_FILES = {"scripts/shadow-replay/replay-committed-logs.sh"}
+REPLAY_FILES = {"scripts/shadow-replay/replay-committed-logs.sh",
+                "scripts/shadow-replay/write-release-result.sh"}
 REPLAY_DIRS = ("cmd/engine/testdata/shadow-replay/",)
 
 

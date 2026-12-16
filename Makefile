@@ -128,12 +128,16 @@ scenario-test:
 # The research checks that stay in the build: research/edge-search, the
 # search that produced Boost and Momentum. Its scripts that import
 # AlgorithmImports cannot be imported outside QuantConnect's own
-# environment, so they are syntax-checked here with python3 -m py_compile;
+# environment, so every file under it is syntax-checked here with
+# python3 -m compileall (a new script needs no list entry);
 # its timing script is also run against a stand-in AlgorithmImports
 # (research/edge-search/README.md).
 # The Turtle, Sublime and futures research (research/history/) is kept as
-# history and is not built or tested here; to run it, check out the tag
-# turtle-final (research/history/README.md).
+# history and is not built or tested here, with one exception: the futures
+# studies in research/edge-search/futures import research/history/futures-local
+# (and, through it, qc-cloud-futures/rules.py), and test_followup runs them, so
+# those files must keep importing (research/history/README.md). To run the
+# rest of history, check out the tag turtle-final.
 research-test:
 	cd research/edge-search/timing && python3 -m unittest discover -s . -p "test_*.py"
 	cd research/edge-search && python3 -m unittest test_followup test_parity_remaining
@@ -141,21 +145,7 @@ research-test:
 	cd research/edge-search/universe && python3 -m unittest test_universe
 	cd research/edge-search/portfolio && python3 -m unittest test_blend
 	cd research/edge-search/sectors && python3 -m unittest test_sectors
-	python3 -m py_compile research/edge-search/boost/template.py research/edge-search/boost/mix_template.py \
-		research/edge-search/shorting/trend_template.py research/edge-search/shorting/factors_ls.py \
-		research/edge-search/futures/carry.py research/edge-search/futures/blend.py \
-		research/edge-search/momentum/momentum.py research/edge-search/boost/lev_etf_template.py \
-		research/edge-search/momentum/defensive.py research/edge-search/momentum/scores.py \
-		research/edge-search/etf/rotation.py research/edge-search/momentum/defensive_v2.py \
-		research/edge-search/momentum/universe_parity.py research/edge-search/momentum/parity_compare.py \
-		research/edge-search/momentum/glide_path.py research/edge-search/momentum/golden_log.py \
-		research/edge-search/boost/golden_log.py research/edge-search/momentum/fresh_universe.py \
-		research/edge-search/momentum/parity_log.py research/edge-search/boost/parity_log.py \
-		research/edge-search/momentum/parity_export.py research/edge-search/momentum/glide_parity_log.py \
-		research/edge-search/momentum/minimum_lot_parity_log.py research/edge-search/momentum/ira_parity_log.py
-	python3 -m py_compile research/edge-search/etf-trend/main.py research/edge-search/etf-trend/main_oos.py \
-		research/edge-search/factors/main.py research/edge-search/timing/main.py \
-		research/edge-search/riskparity/main.py research/edge-search/bh-rsp/main.py
+	python3 -m compileall -q -f research/edge-search
 
 # Shell tests for the deploy rehearsal, the provisioner's architecture
 # rules and the server's build (no Docker needed; test-build.sh
@@ -185,7 +175,7 @@ deploy-test:
 
 # Mutation testing of the order path (docs/manual/mutation-testing.md):
 # gremlins over the engine's order packages and mutmut over the adapter's
-# sending, relay and order-mapping files, both pinned
+# sending, limit-check, relay and order-mapping files, both pinned
 # (docs/dependency-policy.md, "Mutation testers"). Slow, so it is not part
 # of check: the weekly workflow (.github/workflows/mutation.yml) runs it.
 # Writes .mutation/report.md. MUTATION_PYTHON names a Python 3.12 for

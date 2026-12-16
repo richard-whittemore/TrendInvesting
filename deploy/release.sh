@@ -12,9 +12,12 @@
 #                              changed
 #   sudo ti-release --engine v1.2.3
 #                              also install the engine, only with all engine
-#                              instances stopped for an approved fresh run
+#                              instances stopped for an approved fresh run, and
+#                              only when the release's shadow replay says PASS
 #   sudo ti-release --rollback put the previous non-engine build back
-#   sudo ti-release --engine --rollback install the previous programs release's engine
+#   sudo ti-release --engine --rollback install the previous programs release's
+#                              engine too, only when its shadow replay says PASS
+#                              (the hand-installed build has none and needs none)
 #   ti-release --programs      print the programs a release carries and
 #                              each one's install class; read-only
 #   ti-release --status        print the programs and engine builds separately,
@@ -34,7 +37,9 @@
 #
 # The release is built by .github/workflows/release.yml from the tagged commit
 # with deploy/build-engine.sh, stamped (ADR 0016), and carries checksums.txt
-# and a build attestation. The programs are installed the way
+# and a build attestation, with the result of its engine's shadow replay
+# (shadow-replay.txt), which every install keeps with the build and only
+# --engine judges. The programs are installed the way
 # `provision.sh services` installs them: refused unless each is a Linux ELF
 # program for this machine, then /opt/trend-investing/bin, mode 0755, with
 # operator and journal-query linked into /usr/local/bin.
@@ -597,11 +602,11 @@ fetch() {
   bounded_fetch "$1" "$2" "$max_time" "$max_bytes"
 }
 
-# tag_commit: the commit the tag names, from the GitHub API, following an
+# tag_commit TAG: the commit TAG names, from the GitHub API, following an
 # annotated tag to its commit.
 tag_commit() {
   local out=$releases/.staging/api.json kind sha i
-  fetch "$api_url/repos/$repo_slug/git/ref/tags/$tag" "$out" || return 1
+  fetch "$api_url/repos/$repo_slug/git/ref/tags/$1" "$out" || return 1
   for i in 1 2 3; do
     read -r kind sha < <(python3 -I -c 'import json, sys; o = json.load(open(sys.argv[1]))["object"]; print(o["type"], o["sha"])' "$out") || return 1
     [[ $sha =~ ^[0-9a-f]{40}$ ]] || return 1
@@ -626,6 +631,47 @@ commit_on_main() {
   fetch "$api_url/repos/$repo_slug/compare/$main...$1" "$out" || return 2
   main_status=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["status"])' "$out" 2>/dev/null) || return 2
   test "$main_status" = identical || test "$main_status" = behind || return 1
+}
+
+# check_replay_result DIR: DIR/shadow-replay.txt matches the one line of
+# DIR/shadow-replay.sha256 and its last line is exactly PASS: the release's
+# engine re-decided the committed logs as recorded (docs/manual/shadow-replay.md,
+# "In the release and nightly on main"). Anything else is no PASS (fail
+# closed). The bytes are compared, not a shell's copy of them, which drops NULs.
+check_replay_result() {
+  local f=$1/shadow-replay.txt
+  if test ! -f "$f" || test ! -f "$1/shadow-replay.sha256"; then
+    echo "no shadow-replay result in $1" >&2
+    return 1
+  fi
+  if ! printf '%s  shadow-replay.txt\n' "$(sha "$f")" | cmp -s - "$1/shadow-replay.sha256"; then
+    echo "shadow-replay.txt does not match its checksum" >&2
+    return 1
+  fi
+  if ! tail -n 1 "$f" | cmp -s - <(echo PASS); then
+    echo "shadow-replay.txt does not end in PASS: this release's engine did not pass its shadow replay" >&2
+    return 1
+  fi
+}
+
+# require_gh: gh is there to check an attestation; the caller says what a
+# refusal left as it was.
+require_gh() {
+  command -v "$gh" >/dev/null 2>&1 || die "gh is not installed, so the build attestation cannot be checked; $1. Install gh as in docs/runbooks/lightsail-deployment.md"
+}
+
+# verify_attested DIR FILE TAG COMMIT: DIR/FILE is attested, in DIR's bundle, by
+# this repository's release workflow on a GitHub-hosted runner for TAG's ref
+# and COMMIT. On a failure it shows gh's message, which says why (an older gh,
+# a login prompt, no route to the trust root), with a token-shaped string
+# masked. $releases/.staging must exist.
+verify_attested() {
+  local err=$releases/.staging/gh.err
+  "$gh" attestation verify "$1/$2" --repo "$repo_slug" --bundle "$1/attestation.sigstore.json" \
+    --signer-workflow "$repo_slug/.github/workflows/release.yml" --source-ref "refs/tags/$3" \
+    --source-digest "$4" --deny-self-hosted-runners >/dev/null 2>"$err" && return 0
+  head -c 2000 "$err" | sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/\1***/g; s/^/gh: /' >&2
+  return 1
 }
 
 # install_from DIR: install the selected programs DIR/checksums.txt lists.
@@ -949,7 +995,7 @@ if test "$mode" = release; then
   fi
   command -v curl >/dev/null 2>&1 || die "curl is not installed"
   if test "$unverified" = 0; then
-    command -v "$gh" >/dev/null 2>&1 || die "gh is not installed, so the build attestation cannot be checked; nothing installed. Install gh as in docs/runbooks/lightsail-deployment.md"
+    require_gh "nothing installed"
   fi
   stage=$releases/.staging
   rm -rf "$stage"
@@ -959,10 +1005,26 @@ if test "$mode" = release; then
     fetch "$base_url/$tag/$f" "$stage/$f" || die "could not fetch $base_url/$tag/$f (or it is over $max_bytes bytes); nothing installed"
   done
   check_dir "$stage" strict || die "$tag failed its checksums; nothing installed"
+  # The shadow-replay result blocks the engine alone (docs/manual/server.md,
+  # "Installing a release"): --engine checks and verifies it here; any other
+  # install keeps it as released, unjudged, for a later --engine --rollback to
+  # this build, and goes on without it.
+  replay_result=
+  if test "$engine" = 1; then
+    replay_result=shadow-replay.txt
+    for f in shadow-replay.txt shadow-replay.sha256; do
+      fetch "$base_url/$tag/$f" "$stage/$f" || die "could not fetch $base_url/$tag/$f, so there is no shadow-replay result to allow the engine (a release made before results were published has none); nothing installed. The other programs install without --engine"
+    done
+    check_replay_result "$stage" || die "the engine in $tag is not installable (docs/manual/shadow-replay.md); nothing installed. The other programs install without --engine"
+  elif ! fetch "$base_url/$tag/shadow-replay.txt" "$stage/shadow-replay.txt" \
+    || ! fetch "$base_url/$tag/shadow-replay.sha256" "$stage/shadow-replay.sha256"; then
+    rm -f "$stage/shadow-replay.txt" "$stage/shadow-replay.sha256" || true
+    log "no shadow-replay result could be fetched for $tag, so --engine --rollback will refuse this build; the other programs do not need it"
+  fi
   printf 'eight\n' >"$stage/.programs" || die "could not mark the build $tag as a full release build; nothing installed"
   require_native_programs "$stage"
   if test "$unverified" = 0; then
-    commit=$(tag_commit) || die "could not read the commit $tag names from $api_url (a rate limit, the network, or a bad answer); nothing installed; try again later"
+    commit=$(tag_commit "$tag") || die "could not read the commit $tag names from $api_url (a rate limit, the network, or a bad answer); nothing installed; try again later"
     on_main=0
     commit_on_main "$commit" || on_main=$?
     case $on_main in
@@ -970,16 +1032,8 @@ if test "$mode" = release; then
       1) die "$tag names commit $commit, which is not on main (the API's status is '$main_status'); nothing installed" ;;
       *) die "could not ask the GitHub API whether $commit is on main (a rate limit or the network); nothing installed; try again later" ;;
     esac
-    for p in $programs; do
-      "$gh" attestation verify "$stage/$p" --repo "$repo_slug" --bundle "$stage/attestation.sigstore.json" \
-        --signer-workflow "$repo_slug/.github/workflows/release.yml" --source-ref "refs/tags/$tag" \
-        --source-digest "$commit" --deny-self-hosted-runners >/dev/null 2>"$stage/gh.err" \
-        || {
-          # gh's message says why (an older gh, a login prompt, no route to the
-          # trust root); a token-shaped string is masked before it is shown.
-          head -c 2000 "$stage/gh.err" | sed -E 's/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/\1***/g; s/^/gh: /' >&2
-          die "$p failed its build attestation for $tag (commit $commit); nothing installed"
-        }
+    for p in $programs $replay_result; do
+      verify_attested "$stage" "$p" "$tag" "$commit" || die "$p failed its build attestation for $tag (commit $commit); nothing installed"
     done
     log "checksums and build attestation verified ($tag, commit $commit)"
   else
@@ -1069,6 +1123,19 @@ check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) fai
 drop_legacy_starter "$cur"
 check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing changed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
 check_kept "$prev" || die "a copy kept with the previous build ($prev) failed its check, so it could not be installed; nothing changed. Roll forward instead, or remove that copy and its .sha256 by hand and install the program it stood for with provision.sh services"
+# The previous build's engine passes the check an --engine install makes
+# (docs/manual/shadow-replay.md, "In the release and nightly on main"). Only
+# the hand-installed build is exempt: it was never a release, and no tag can be
+# named initial.
+if test "$engine" = 1 && test "$prev" != initial; then
+  refusal="the engine of the previous build ($prev) is not installable (docs/manual/shadow-replay.md); nothing changed. sudo ti-release --rollback puts back its other programs"
+  check_replay_result "$releases/$prev" || die "$refusal"
+  require_gh "nothing changed"
+  rm -rf "$releases/.staging"
+  mkdir -p "$releases/.staging"
+  commit=$(tag_commit "$prev") || die "could not read the commit $prev names from $api_url (a rate limit, the network, or a bad answer); nothing changed; try again later"
+  verify_attested "$releases/$prev" shadow-replay.txt "$prev" "$commit" || die "shadow-replay.txt failed its build attestation for $prev (commit $commit): $refusal"
+fi
 if test "$engine" = 1 && test "$(cat "$bin/BUILD" 2>/dev/null || true)" != "$cur"; then
   log "WARNING: installed engine build $(cat "$bin/BUILD" 2>/dev/null || echo unknown) differs from current programs build $cur; --engine --rollback installs the engine from previous programs release $prev, which may not be the engine that was running. Compare engine: with previous: in --status first."
 fi

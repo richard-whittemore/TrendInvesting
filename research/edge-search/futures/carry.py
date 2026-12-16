@@ -1,5 +1,6 @@
 # Research script, not production code: no ADR citations. Runs locally on
-# the research/history/futures-local engine and Pinnacle CLC files (never committed);
+# the research/history/futures-local engine and Pinnacle CLC files (never committed),
+# found through the PINNACLE_DIR and TB3MS_CSV environment variables;
 # see docs/research/boost-followup-2026-09.md.
 """Futures carry (Koijen, Moskowitz, Pedersen & Vrugt 2018, "Carry", JFE),
 time-series version, on the TSMOM engine: same universe, 40%/sigma sizing,
@@ -22,8 +23,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 sys.path.insert(0, os.path.join(ROOT, "research", "history", "futures-local"))
 import tsmom, tsmom_markets, loader, rates  # noqa: E402
 
-DATA = os.environ.get("PINNACLE_DIR", os.path.expanduser("~/Desktop/Trend_Investing/data/pinnacle/DATA/CLCDATA"))
-TB3MS = os.environ.get("TB3MS_CSV", os.path.expanduser("~/Desktop/Trend_Investing/data/rates/TB3MS.csv"))
+def _required(name):
+    """The path in environment variable ``name``; there is no default, so a
+    run never reaches for anyone's home folder."""
+    value = os.environ.get(name)
+    if not value:
+        raise SystemExit("set %s: PINNACLE_DIR is the Pinnacle CLC directory, TB3MS_CSV the TB3MS rate CSV" % name)
+    return value
 
 def carry_series(rows):
     out, last_roll = [], None
@@ -42,7 +48,7 @@ def carry_series(rows):
 def load(end):
     series = {}
     for s in sorted(tsmom_markets.TSMOM_MARKETS):
-        paths = [loader.find_market_file(DATA, s + '_' + k) for k in ('REV', 'NON')]
+        paths = [loader.find_market_file(_required('PINNACLE_DIR'), s + '_' + k) for k in ('REV', 'NON')]
         if None in paths: continue
         rev, non = (loader.load_series(p, end=end) for p in paths)
         series[s] = tsmom.join_rows(rev, non, s)
@@ -70,7 +76,7 @@ def run(start, end, holdout, mode):
     tsmom.trailing_return, tsmom.signal = tr, sig
     try:
         cfg = tsmom.Config(start=start, end=end, allow_holdout=holdout, portfolio_target=0.10,
-                           interest_rates=rates.load_rate_curve(TB3MS))
+                           interest_rates=rates.load_rate_curve(_required('TB3MS_CSV')))
         bt = tsmom.Backtester(cfg, tsmom_markets.TSMOM_MARKETS, series)
         for s, st in bt.states.items(): owner[id(st.history)] = s
         tsmom.check_dates(cfg)

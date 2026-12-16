@@ -15,6 +15,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 ALERT = os.path.join(HERE, "alert-failed-release.sh")
 WORKFLOW = os.path.join(ROOT, ".github", "workflows", "release.yml")
 TITLE = "Release run failed"
+REPLAY_TITLE = "Shadow replay FAIL: the release's engine is held back"
 BOT = "app/github-actions"
 
 # The three gh commands the alert uses; any other fails. The list's --jq is
@@ -118,6 +119,43 @@ class Alert(unittest.TestCase):
         self.alert()
         self.assertNotEqual(self.alert(FAIL="issue comment").returncode, 0)
 
+    def test_a_replay_fail_opens_an_issue_of_its_own(self):
+        self.alert()
+        result = self.alert(TAG="v0.1.1", RESULT="success", REPLAY="FAIL")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = self.data()
+        self.assertEqual([i["title"] for i in data["issues"]], [TITLE, REPLAY_TITLE])
+        self.assertEqual(data["comments"], [])
+        body = data["issues"][1]["body"]
+        for want in ["v0.1.1", "FAIL", "https://example.invalid/runs/1", "A shadow-replay FAIL holds back the engine"]:
+            self.assertIn(want, body)
+        self.assertNotIn("When a release fails", body)
+
+    def test_the_next_replay_fail_comments_on_its_own_issue(self):
+        self.alert(RESULT="success", REPLAY="FAIL")
+        self.alert(TAG="v0.1.1", RESULT="success", REPLAY="FAIL")
+        data = self.data()
+        self.assertEqual(len(data["issues"]), 1)
+        self.assertEqual([n for n, _ in data["comments"]], [100])
+        self.assertIn("v0.1.1", data["comments"][0][1])
+
+    def test_a_published_release_with_no_known_verdict_is_a_replay_alert(self):
+        self.assertEqual(self.alert(RESULT="success", REPLAY="").returncode, 0)
+        issue = self.data()["issues"][0]
+        self.assertEqual(issue["title"], REPLAY_TITLE)
+        self.assertIn("not recorded", issue["body"])
+
+    def test_a_failed_run_is_a_failed_run_whatever_the_replay_said(self):
+        for replay in ["PASS", "FAIL", ""]:
+            with self.subTest(replay=replay):
+                self.issues([])
+                self.assertEqual(self.alert(REPLAY=replay).returncode, 0)
+                self.assertEqual([i["title"] for i in self.data()["issues"]], [TITLE])
+
+    def test_a_release_whose_replay_passed_raises_nothing(self):
+        self.assertEqual(self.alert(RESULT="success", REPLAY="PASS").returncode, 0)
+        self.assertEqual(self.data()["calls"], [])
+
     def test_a_tag_is_text_never_a_command(self):
         tag = "v1$(touch${IFS}pwned)`touch${IFS}pwned`"
         self.assertEqual(self.alert(TAG=tag).returncode, 0)
@@ -173,13 +211,21 @@ class Workflow(unittest.TestCase):
         self.assertEqual(lines[start + 1:lines.index("    steps:")],
                          ["      contents: write", "      id-token: write", "      attestations: write"])
 
+    def test_the_release_job_hands_on_the_recorded_verdict(self):
+        lines = self.jobs["release"]
+        start = lines.index("    outputs:")
+        self.assertEqual(lines[start + 1], "      replay: ${{ steps.replay.outputs.verdict }}")
+        self.assertIn("        id: replay", lines)
+        self.assertIn('          verdict=$(tail -n 1 "$RUNNER_TEMP/release/shadow-replay.txt")', lines)
+        self.assertIn("""          printf 'verdict=%s\\n' "$verdict" >>"$GITHUB_OUTPUT\"""", lines)
+
     def test_the_alert_job_is_exactly_the_alert(self):
         # Pinned whole: it runs after a failed release, so it must hold no
         # permission or step that could publish one.
         lines = [re.sub(r"@[0-9a-f]{40} # v[\d.]+$", "@PINNED", x) for x in self.jobs["alert"]]
         self.assertEqual(lines, """\
     needs: release
-    if: always() && needs.release.result != 'success'
+    if: always() && (needs.release.result != 'success' || needs.release.outputs.replay != 'PASS')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -190,12 +236,13 @@ class Workflow(unittest.TestCase):
         uses: actions/checkout@PINNED
         with:
           persist-credentials: false
-      - name: Open or update the failed-release issue
+      - name: Open or update the failed-release or replay-FAIL issue
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           RESULT: ${{ needs.release.result }}
+          REPLAY: ${{ needs.release.outputs.replay }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
         run: scripts/release-tag/alert-failed-release.sh""".splitlines())
 

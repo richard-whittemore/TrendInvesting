@@ -85,27 +85,11 @@ const durableLogSuffix = ".log"
 // the runbook's journal check shows a later run superseded it.
 //
 // freshRunApproval applies these rules to one invocation and returns the
-// approval to record, or nil when none is needed: a backtest, a resume of a
-// log whose start is complete, or the first run in the directory. It runs
+// approval to record, or nil when none is needed: a resume of a log
+// whose start is complete, or the first run in the directory. It runs
 // before this process creates its log, so a refused start leaves nothing
 // new behind.
 func freshRunApproval(opts options, comp composition) (*event.OperatorRunApprovedPayload, error) {
-	if opts.mode == modeBacktest {
-		// A backtest has no latest-run check, so this refusal comes first.
-		if opts.resumePath != "" {
-			recovery, err := recoverLogFile(opts.resumePath)
-			if err != nil {
-				return nil, err
-			}
-			if recovery.Stopped {
-				return nil, stoppedRefusal(opts)
-			}
-		}
-		if opts.approvalPath != "" {
-			return nil, errors.New("engine: -approval applies to a run that can reach a broker; a backtest is never approved")
-		}
-		return nil, nil
-	}
 	if opts.resumePath != "" {
 		return resumeApproval(opts, comp)
 	}
@@ -229,12 +213,8 @@ func runBeforeStart(opts options, comp composition, resumed string) (string, err
 // only a crash resumes, and every other restart is a fresh run the owner
 // approves. Nothing overrides it (ADR 0027, amended 2026-12-15).
 func stoppedRefusal(opts options) error {
-	note := ""
-	if opts.mode == modeBacktest {
-		note = "; a backtest takes no -approval, so its fresh run needs only the new -log and -as-of"
-	}
-	return fmt.Errorf("engine: -resume names %s, whose run was stopped cleanly and did not crash, so it is not resumed (ADR 0027, amended 2026-12-15): start a fresh run with a new -log, a new -as-of and -approval naming this log, written with `operator approve -log %s` (docs/runbooks/durable-log.md, \"Start a fresh run after an earlier one\")%s",
-		opts.resumePath, opts.resumePath, note)
+	return fmt.Errorf("engine: -resume names %s, whose run was stopped cleanly and did not crash, so it is not resumed (ADR 0027, amended 2026-12-15): start a fresh run with a new -log, a new -as-of and -approval naming this log, written with `operator approve -log %s` (docs/runbooks/durable-log.md, \"Start a fresh run after an earlier one\")",
+		opts.resumePath, opts.resumePath)
 }
 
 // resumeApproval checks a -resume and returns the approval it records: nil,

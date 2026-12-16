@@ -196,17 +196,13 @@ func TestAMarketDataEnvelopeFirstAfterAReconnectIsAccepted(t *testing.T) {
 }
 
 // TestTheIdentityCheckIsComposedInEveryServingMode: dry-run, paper and live
-// compose the check; a backtest, whose adapter is the retired LEAN one,
-// does not. Live is checked here because the engine does not start in it
-// yet (checkSendingGate).
+// compose the check. Live is checked here because the engine does not start
+// in it yet (checkSendingGate).
 func TestTheIdentityCheckIsComposedInEveryServingMode(t *testing.T) {
-	for mode, checked := range map[string]bool{modeDryRun: true, modePaper: true, modeLive: true, modeBacktest: false} {
+	for _, mode := range []string{modeDryRun, modePaper, modeLive} {
 		identity := servingIdentity(composition{mode: mode, adapter: event.AdapterIBKR})
-		if (identity != nil) != checked {
-			t.Errorf("%s composes the check: %v, want %v", mode, identity != nil, checked)
-		}
 		if identity == nil {
-			continue
+			t.Fatalf("%s composes no identity check", mode)
 		}
 		for source, accepted := range map[string]bool{
 			event.AdapterIBKR: true, sourceMarketData: true,

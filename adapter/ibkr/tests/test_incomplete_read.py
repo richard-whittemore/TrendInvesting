@@ -624,12 +624,124 @@ class EpisodeRecordTests(unittest.TestCase):
                 self.assertEqual(read_episode(self.path)["started"], "2026-10-17T14:00:00Z")
                 wait.complete()
 
+    def stuck(self):
+        return mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied"))
+
     def test_a_reconcile_after_a_record_that_stays_leaves_the_next_back_off_whole(self):
         wait = self.left_over("finished", reads=6)
-        wait.reconciled()
+        with self.stuck(), self.assertLogs("ibkr", "ERROR"):
+            wait.reconciled()
         for pause in (60, 300):
             wait.incomplete("positions unread")
             self.assertEqual(wait.remaining(), pause)
+
+    def test_a_record_a_good_reconcile_cannot_remove_stops_nothing_and_is_tried_again(self):
+        # ADR 0025, "How it is built": a removal that fails is logged and decides nothing else.
+        for reads_after_close in (True, False):
+            with self.subTest(reads_after_close=reads_after_close):
+                self.clock = Clock()
+                wait = IncompleteReadWait(self.path, self.clock.now, self.clock.monotonic, reads_after_close)
+                wait.incomplete("positions unread")
+                with self.stuck(), self.assertLogs("ibkr", "ERROR") as logs:
+                    wait.reconciled()
+                self.assertIn("could not be removed", logs.output[0])
+                self.assertIsNotNone(read_episode(self.path), "setup: the record stays")
+                wait.reconciled()
+                self.assertIsNone(read_episode(self.path))
+
+    def test_a_removal_tried_again_does_not_say_again_that_the_episode_closed(self):
+        wait = self.left_over("finished")
+        with self.stuck(), self.assertLogs("ibkr", "INFO") as logs:
+            wait.reconciled()
+        self.assertEqual([line for line in logs.output if "the episode is closed" in line], [])
+        self.assertIn("could not be removed", logs.output[0])
+
+    def test_a_good_reconcile_removes_the_record_of_a_finished_episode_that_stayed(self):
+        for end in ("finished", "stopped"):
+            with self.subTest(end=end):
+                self.clock = Clock()
+                self.left_over(end).reconciled()
+                self.assertFalse(os.path.exists(self.path))
+                restarted = self.wait()
+                restarted.cut_off("at D was cut off")
+                self.assertEqual(read_episode(self.path)["started"], "2026-10-17T14:00:00Z",
+                                 "a restart has no finished episode to resume, so the reporter pages again")
+                restarted.complete()
+
+    def test_a_removal_that_fails_again_stops_nothing_and_is_tried_at_the_next_good_reconcile(self):
+        wait = self.left_over("finished")
+        with self.stuck() as remove, self.assertLogs("ibkr", "ERROR") as logs:
+            wait.reconciled()
+            wait.reconciled()
+        self.assertEqual(remove.call_count, 2)
+        self.assertIn("could not be removed", logs.output[0])
+        self.assertTrue(os.path.exists(self.path), "setup: the record is still there")
+        wait.reconciled()
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_a_good_reconcile_keeps_the_episode_begun_after_a_record_that_stayed(self):
+        wait = self.left_over("finished")
+        wait.cut_off("at D was cut off")
+        wait.reconciled()
+        self.assertEqual(read_episode(self.path)["started"], "2026-10-17T14:00:00Z", "it is open: its 60 minutes run on")
+
+    def test_after_a_restart_only_a_finished_reading_shows_the_episode_is_over(self):
+        # On disk an open episode and a finished one whose record stayed are the same, so a start keeps both.
+        self.left_over("finished")
+        before = read_episode(self.path)
+        restarted = self.wait()
+        restarted.reconciled()
+        self.assertEqual(read_episode(self.path), before, "it may be open: its 60 minutes are never restarted")
+        with self.stuck(), self.assertLogs("ibkr", "ERROR"):
+            restarted.finished()
+        restarted.reconciled()
+        self.assertFalse(os.path.exists(self.path), "this run knows it is over, so its good reconcile tries again")
+
+    def test_a_recorded_reconciliation_whose_record_stays_stops_nothing_and_is_tried_again(self):
+        # ADR 0025, "How it is built": the two kinds of episode share one record, and a removal that fails is
+        # logged and decides nothing else, whichever kind the record is of.
+        for reads_after_close in (True, False):
+            with self.subTest(reads_after_close=reads_after_close):
+                self.clock = Clock()
+                wait = IncompleteReadWait(self.path, self.clock.now, self.clock.monotonic, reads_after_close)
+                for _ in range(2):
+                    wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                with self.stuck(), self.assertLogs("ibkr", "ERROR") as logs:
+                    wait.reconciled()
+                self.assertIn("could not be removed", logs.output[0])
+                self.assertEqual(self.named(), self.BEHIND, "setup: the record stays")
+                wait.reconciled()
+                self.assertIsNone(read_episode(self.path))
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), [], "the first of a new row")
+                wait.complete()
+
+    def test_a_record_that_stays_never_joins_an_episode_of_the_other_kind(self):
+        # Each way round: the new episode has its own start, count and row, and ends only as its own kind does.
+        for first, then in (("cut_off", "owed_cut_off"), ("owed_cut_off", "cut_off")):
+            with self.subTest(first=first, then=then):
+                self.clock = Clock()
+                wait = self.wait()
+                for _ in range(3):
+                    getattr(wait, first)(self.UNENDED)
+                with self.stuck(), self.assertLogs("ibkr", "ERROR"):
+                    (wait.finished if first == "cut_off" else wait.reconciled)()
+                    wait.reconciled()
+                self.clock.advance(24 * 3600)
+                getattr(wait, then)(self.UNENDED)
+                record = read_episode(self.path)
+                self.assertEqual((record["started"], record["attempts"]), ("2026-10-17T14:00:00Z", 1))
+                self.assertNotIn("; since then", record["reason"])
+                wait.reconciled()
+                if then == "owed_cut_off":
+                    self.assertIsNone(read_episode(self.path), "a recorded reconciliation ends its own kind")
+                else:
+                    self.assertEqual(read_episode(self.path), record, "only a finished reading after the close ends it")
+                    wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                    self.assertEqual(self.named(), [], "the first of its own row")
+                    self.assertEqual(read_episode(self.path)["started"], record["started"])
+                    wait.finished()
+                    self.assertIsNone(read_episode(self.path))
 
     def test_the_clock_judged_after_a_restart_leaves_the_back_off_as_it_was(self):
         for step_back in (False, True):
