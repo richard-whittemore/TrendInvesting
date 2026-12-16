@@ -215,3 +215,55 @@ func TestAMomentumRefusedVenueRecordRefusesTheRetirementOfItsOrder(t *testing.T)
 	}
 	check("no order named", refusedRecord{event.FillEventType, 99, map[string]any{}}, orders, held)
 }
+
+// TestADryRunsRefusedVenueRecordNamesNoOrder: a dry-run's orders reach no
+// venue, so a venue record it refuses names none, and its next decision
+// lists no named order, which one of a dry-run may never do (BoostFigures'
+// NoVenue; ADR 0026, point 3, "Mode", amended 2026-10-22). It holds for an
+// order the run released and for one watched in the decision it was restarted
+// from: the run itself watches none, but a recovered dry-run decision that
+// states one is read, and only a watched, undecided or working order could
+// be listed.
+func TestADryRunsRefusedVenueRecordNamesNoOrder(t *testing.T) {
+	closes, at := syntheticCloses()[:18], sessionEnd(17).Add(-4*time.Hour)
+	full := simulate(t, options{mutate: boostDryRun, startHeld: 58, closes: closes})
+	entry := releasedBy(t, full.decisions, 16)
+	if len(entry) != 1 {
+		t.Fatalf("setup: session 16 releases %+v, want Boost's entry", entry)
+	}
+	o := entry[0]
+	decision := ofType(full.decisions, event.TargetsDecidedEventType)[16]
+	var d event.TargetsDecidedPayload
+	decode(t, decision, &d)
+	d.Boost.Watched = event.BoostWatchedOrder{ClientOrderID: o.ClientOrderID, Side: o.Side, Released: o.Quantity, LimitPrice: o.LimitPrice}
+	recovery := reencode(t, decision, d)
+
+	for from, c := range map[string]struct {
+		opts    options
+		watched string // the order the decision after the record watches
+	}{
+		"an order the run released":            {options{mutate: boostDryRun, startHeld: 58, closes: closes}, ""},
+		"an order its recovered decision held": {options{mutate: boostDryRun, startHeld: 58, closes: closes, recovery: &recovery, snapshots: full.inputs}, o.ClientOrderID},
+	} {
+		for name, record := range refusedRecords(o, at) {
+			t.Run(from+", "+name, func(t *testing.T) {
+				opts := c.opts
+				var refusal error
+				opts.intrude = map[int]func(func(string, uint32, string, time.Time, any) error){17: func(apply func(string, uint32, string, time.Time, any) error) {
+					refusal = apply(record.typ, record.version, "refused", at, record.payload)
+				}}
+				all := targets(t, simulate(t, opts).decisions)
+				if refusal == nil {
+					t.Fatal("setup: the record was read, want it refused")
+				}
+				next := all[len(all)-1]
+				if !next.SessionPeriodEnd.Equal(sessionEnd(17)) || next.Boost.Watched.ClientOrderID != c.watched {
+					t.Fatalf("setup: the last decision is of %v and watches %q, want session 17's watching %q", next.SessionPeriodEnd, next.Boost.Watched.ClientOrderID, c.watched)
+				}
+				if len(next.Boost.NamedOrders) != 0 {
+					t.Errorf("the decision after the refused record names %v, want none", next.Boost.NamedOrders)
+				}
+			})
+		}
+	}
+}

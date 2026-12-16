@@ -85,7 +85,16 @@ func (r *handlerRun) retire(o event.OrderReleasedPayload) {
 
 // refused is a fill at a schema version no build reads, which the run refuses.
 func (r *handlerRun) refused(payload any) {
-	r.apply("refused", event.FillEventType, 99, r.hash, afterMonth, payload)
+	r.refusedRecord(event.FillEventType, 99, payload)
+}
+
+// refusedRecord is a venue record the run must refuse.
+func (r *handlerRun) refusedRecord(typ string, version uint32, payload any) {
+	r.t.Helper()
+	r.apply("refused", typ, version, r.hash, afterMonth, payload)
+	if r.errs["refused"] == nil {
+		r.t.Fatal("setup: the venue record was read, want it refused")
+	}
 }
 
 func (r *handlerRun) clear(account, decision string, orders []string) {
@@ -155,6 +164,25 @@ func TestTheRebalanceInProgressIsReadFromTheLog(t *testing.T) {
 		"a buy retired after a venue record the run refused named it": func(r *handlerRun) *event.RebalanceInProgress {
 			orders := r.month()
 			r.refused(map[string]any{"client_order_id": orders[0].ClientOrderID})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders[:1])
+		},
+		"a buy retired after a status report at an unknown version named it": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			r.refusedRecord(event.OrderLifecycleEventType, 99, map[string]any{"client_order_id": orders[0].ClientOrderID})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders[:1])
+		},
+		"a buy retired after a status report for another account named it": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			o := orders[0]
+			r.refusedRecord(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, event.LimitOrderLifecyclePayload{
+				AccountID: "DUOTHER", ClientOrderID: o.ClientOrderID, OrderID: "ib-" + o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+				Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: afterMonth})
 			for _, o := range orders {
 				r.retire(o)
 			}

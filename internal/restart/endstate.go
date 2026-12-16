@@ -365,10 +365,8 @@ func newRetirements(account string) *retirements {
 // engine read it or refused it, names its order, or every order released
 // before it when it names none (event.VenueReportNames); and a broker
 // snapshot of its account names each order it lists under its instrument. A
-// report or execution on an order retired already contradicts the
-// retirement and is refused, naming nothing. A record that cannot be
-// decoded refuses, through decode, and so does a release that does not read
-// at its schema version (readDecision).
+// record that cannot be decoded refuses, through decode, and so does a
+// release that does not read at its schema version (readDecision).
 //
 // Invariant: none of the three is validated beyond the above. One that does
 // not validate, at any version, still names its order: it is evidence that
@@ -394,7 +392,7 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 		// Read or refused, it names its order (event.VenueReportNames).
 		names, _ := event.VenueReportNames(env)
 		for id := range r.released {
-			if !r.retired[id] && names(id) {
+			if names(id) {
 				r.named[id] = true
 			}
 		}
