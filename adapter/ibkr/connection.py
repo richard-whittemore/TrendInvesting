@@ -82,6 +82,8 @@ PROTOBUF_CONTRACT_DATA = 205
 # that arrive meanwhile are applied (and fanned out) at least this often;
 # a link change ends the wait early (ADR 0025 point 5).
 PAUSE_SLICE = 1.0
+# The longest slice of a wait that while_waiting asks to be cut (Connection._wait).
+WAIT_SLICE = 1.0
 
 ConnectionStatus = namedtuple(
     "ConnectionStatus", "state reason client_id at attempt ibkr_code data_lost")
@@ -157,7 +159,7 @@ class Connection:
     """
 
     def __init__(self, api, config, status_sink, sleep=time.sleep, monotonic=time.monotonic,
-                 wall_clock=_utc_now, maintenance=None, stop_event=None):
+                 wall_clock=_utc_now, maintenance=None, stop_event=None, while_waiting=None):
         self.api = api
         self.maintenance = maintenance or MaintenanceSchedule()
         self._nightly_restart = config.nightly_restart_schedule()
@@ -173,6 +175,8 @@ class Connection:
         self.config = config
         self._status_sink = status_sink
         self._sleep = sleep
+        # Called before each slice of a wait longer than WAIT_SLICE (_wait): false leaves the rest whole. None: never cut.
+        self._while_waiting = while_waiting
         # The times of the paced messages sent in the last PACE_WINDOW (paced).
         self._paced = deque()
         self._monotonic = monotonic
@@ -254,6 +258,14 @@ class Connection:
             raise StopRequested()
 
     def _wait(self, seconds):
+        """Wait seconds, ending at once on a stop. A long one, as for the nightly restart window, is cut into slices
+        while while_waiting, called before each, says so, since no step of the loop runs meanwhile."""
+        while self._while_waiting is not None and seconds > WAIT_SLICE and self._while_waiting():
+            self._wait_slice(WAIT_SLICE)
+            seconds -= WAIT_SLICE
+        self._wait_slice(seconds)
+
+    def _wait_slice(self, seconds):
         self._check_stop()
         if self.stop_event is None:
             self._sleep(seconds)

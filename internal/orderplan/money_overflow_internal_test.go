@@ -27,7 +27,7 @@ func TestBuyCostAndFractionalScalingRefuseUnrepresentableDebits(t *testing.T) {
 				Quantity: tc.quantity, QuantityScale: event.FractionalQuantityScale,
 				FractionalIncrement: "0.0001", LimitPrice: tc.price, RoundingSlack: 0.1,
 			}
-			if cost := BuyCost(order, tc.fees); !math.IsInf(cost, 1) {
+			if cost := BuyReservation(order, tc.fees); !math.IsInf(cost, 1) {
 				t.Fatalf("buy cost = %v; want +Inf refusal", cost)
 			}
 			// ScaleBuys exposes refusal as a nil basket and zero scale.

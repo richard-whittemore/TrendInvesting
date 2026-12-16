@@ -150,7 +150,6 @@ type options struct {
 	// decisions. Every mode requires logPath (ADR 0027).
 	mode            string
 	build           string
-	maxFrameBytes   int
 	decisionTimeout time.Duration
 }
 
@@ -430,7 +429,7 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	defer stopServing(nil)
 	guard := &wireGuard{stop: stopServing, ledger: ledger, identity: servingIdentity(comp)}
 	server, err := transport.Listen(opts.socketPath, newDecider(guard, wireEngine, recorder, strategyVersion, configurationHash, inbox), transport.ServerConfig{
-		MaxFrameBytes:   opts.maxFrameBytes,
+		MaxFrameBytes:   transport.DefaultMaxFrameBytes,
 		DecisionTimeout: opts.decisionTimeout,
 		// Decision 4: at most one connection may be open at a time (see
 		// decider.go's newDecider for why this belongs here and not inside

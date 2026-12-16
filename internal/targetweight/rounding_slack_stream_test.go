@@ -41,7 +41,7 @@ func TestRoundingSlackFlowsFromConfigurationToDecisions(t *testing.T) {
 				t.Fatalf("configured slack missing from decision: %s", raw)
 			}
 		}
-		if p.Figures.BuyCost != orderplan.BuyCost(plans[p.ClientOrderID], 1) || p.Figures.BuyCost > p.Figures.CashAvailable {
+		if p.Figures.BuyCost != orderplan.BuyReservation(plans[p.ClientOrderID], 1) || p.Figures.BuyCost > p.Figures.CashAvailable {
 			t.Fatalf("planner/gate disagree: %+v", p)
 		}
 	}
