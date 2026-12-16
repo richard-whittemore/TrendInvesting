@@ -71,7 +71,8 @@ PY_NOT_COVERED = {
     "loop.py": "on the send path: wires the sender, the limit check and the relay together and decides when they run; "
                "left out for its size and its waits, and the whole-day scenarios that test it are too slow per mutant",
     "maintenance.py": "reads the scheduled interruption windows; sends no order",
-    "margin_reading.py": "sends the engine a margin account's Excess Liquidity reading for its alarm; carries no holding, order or price, so sizes and sends no order",
+    "margin_reading.py": "on the send path: reports Excess Liquidity during the session, and an urgent reading makes the engine sell; "
+        "it also holds back a reading that would spend that sale's one attempt; not mutated yet",
     "masking.py": "masks account numbers in text; decides no order",
     "probe.py": "reads logs after an install; sends no order",
     "quantities.py": "on the send path: converts shares and units for the sender; small, and reached through the covered files' tests, "
