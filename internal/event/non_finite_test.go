@@ -34,109 +34,6 @@ func TestNonFiniteFiguresAreRejected(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name: "unit added fill price is nan",
-			payload: mutateUnitAdded(func(p *event.CampaignUnitAddedPayload) {
-				p.FillPrice = math.NaN()
-			}),
-			wantErr: "fill price must be finite",
-		},
-		{
-			name: "unit added campaign n is positive infinity",
-			payload: mutateUnitAdded(func(p *event.CampaignUnitAddedPayload) {
-				p.CampaignN = math.Inf(1)
-			}),
-			wantErr: "campaign n must be finite",
-		},
-		{
-			name: "unit added stop multiple is negative infinity",
-			payload: mutateUnitAdded(func(p *event.CampaignUnitAddedPayload) {
-				p.StopMultiple = math.Inf(-1)
-			}),
-			wantErr: "stop multiple must be finite",
-		},
-		{
-			name: "unit added protective stop is nan",
-			payload: mutateUnitAdded(func(p *event.CampaignUnitAddedPayload) {
-				p.ProtectiveStop = math.NaN()
-			}),
-			wantErr: "protective stop must be finite",
-		},
-		{
-			name: "campaign evaluated unit index below one",
-			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
-				p.Units[0].UnitIndex = 0
-			}),
-			wantErr: "unit_index = 0, must be at least 1",
-		},
-		{
-			name: "campaign evaluated unit entry price is nan",
-			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
-				p.Units[0].EntryPrice = math.NaN()
-			}),
-			wantErr: "units[0]: entry price must be finite",
-		},
-		{
-			name: "campaign evaluated unit entry price is not positive",
-			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
-				p.Units[0].EntryPrice = 0
-			}),
-			wantErr: "units[0]: entry price must be positive",
-		},
-		{
-			// This check is wired through sizing.ValidStopLevel, which
-			// wraps the reason with the predicate's own name — the unit
-			// index and the reason are both still present, just no longer
-			// contiguous as one substring.
-			name: "campaign evaluated unit protective stop is positive infinity",
-			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
-				p.Units[0].ProtectiveStop = math.Inf(1)
-			}),
-			wantErr: "units[0]: sizing: invalid protective stop level: protective stop level must be finite",
-		},
-		{
-			name: "campaign evaluated unit protective stop is not positive",
-			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
-				p.Units[0].ProtectiveStop = -1
-			}),
-			wantErr: "units[0]: sizing: invalid protective stop level: protective stop level must be positive",
-		},
-		{
-			name: "campaign evaluated unit quantity is not positive",
-			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
-				p.Units[0].Quantity = 0
-			}),
-			wantErr: "units[0]: quantity must be a positive whole number",
-		},
-		{
-			name: "campaign evaluated dollars per point is nan",
-			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
-				p.DollarsPerPoint = math.NaN()
-			}),
-			wantErr: "dollars per point must be finite",
-		},
-		{
-			name: "campaign evaluated notional account is positive infinity",
-			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
-				p.NotionalAccount = math.Inf(1)
-			}),
-			wantErr: "notional account must be finite",
-		},
-		{
-			name: "campaign evaluated aggregate open risk is nan",
-			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
-				p.AggregateOpenRisk = math.NaN()
-			}),
-			wantErr: "aggregate open risk must be finite",
-		},
-		{
-			name: "campaign evaluated aggregate open risk fraction is nan",
-			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
-				p.AggregateOpenRiskFraction = math.NaN()
-			}),
-			wantErr: "aggregate open risk fraction must be finite",
-		},
-
-		{
 			name: "cash movement equity before is nan",
 			payload: mutateCashMovement(func(p *event.CashMovementPayload) {
 				p.EquityBefore = math.NaN()
@@ -158,18 +55,6 @@ func TestNonFiniteFiguresAreRejected(t *testing.T) {
 			}
 		})
 	}
-}
-
-func mutateUnitAdded(mutate func(*event.CampaignUnitAddedPayload)) event.CampaignUnitAddedPayload {
-	payload := validCampaignUnitAdded()
-	mutate(&payload)
-	return payload
-}
-
-func mutateEvaluated(mutate func(*event.CampaignEvaluatedPayload)) event.CampaignEvaluatedPayload {
-	payload := validCampaignEvaluated()
-	mutate(&payload)
-	return payload
 }
 
 func mutateCashMovement(mutate func(*event.CashMovementPayload)) event.CashMovementPayload {

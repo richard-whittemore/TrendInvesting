@@ -125,17 +125,16 @@ type FillPayload struct {
 	// second, genuinely different one. Reusing it for different contents is
 	// therefore a producer defect, not a duplicate.
 	FillID string `json:"fill_id"`
-	// UnitIDs names, for FillKindStop ONLY, the opening fill ids
-	// (unitState.openingFillID, via CampaignOpenedPayload.FillID for Unit 1
-	// or CampaignUnitAddedPayload.FillID for a later Unit) of the Units this
-	// stop fill closes. Required and non-empty for FillKindStop: the Stop
-	// Ladder can leave Units at genuinely different levels (the gap case,
-	// The Turtle Rules p.23), so a stop fill must say which Units traded
-	// through their OWN stop rather than assuming it closed every Unit — and
-	// must be empty for every other Kind, since only a stop fill can close a
-	// subset. Quantity must equal the sum of the named Units' own quantities
-	// (checked by internal/strategy against the Campaign's actual Unit
-	// state, which this package does not have visibility into).
+	// UnitIDs names, for FillKindStop ONLY, the opening fill ids (the entry
+	// fill's FillID for Unit 1, the Add fill's for a later Unit) of the Units
+	// this stop fill closes. Required and non-empty for FillKindStop: the
+	// Stop Ladder can leave Units at genuinely different levels (the gap
+	// case, The Turtle Rules p.23), so a stop fill must say which Units
+	// traded through their OWN stop rather than assuming it closed every Unit
+	// — and must be empty for every other Kind, since only a stop fill can
+	// close a subset. Quantity must equal the sum of the named Units' own
+	// quantities (checked by internal/strategy against the Campaign's actual
+	// Unit state, which this package does not have visibility into).
 	//
 	// Whether a named Unit's stop level was ACTUALLY reached by this fill's
 	// price is deliberately not checked here, or anywhere in this package:

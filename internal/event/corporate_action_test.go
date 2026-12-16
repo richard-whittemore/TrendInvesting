@@ -80,7 +80,7 @@ func TestCorporateActionPayloadValidate(t *testing.T) {
 }
 
 // TestCorporateActionPayloadValidateAggregatesEveryField mirrors this
-// package's own convention (e.g. TestCampaignOpenedPayloadValidateAggregatesEveryField):
+// package's own convention (e.g. TestCampaignExitedPayloadValidateAggregatesEveryField):
 // every field's own error is reported at once, not just the first.
 func TestCorporateActionPayloadValidateAggregatesEveryField(t *testing.T) {
 	t.Parallel()
