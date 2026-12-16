@@ -281,10 +281,12 @@ func TestAnUntrackedOnlyChangeIsStampedDirty(t *testing.T) {
 
 // TestRequireCleanRefusesADirtyTree: `build-stamp.sh --require-clean` prints
 // a clean tree's stamp, and for a dirty one prints no stamp and fails,
-// unless TI_ALLOW_DIRTY=1 (docs/manual/server.md, "Installing a build"). It
-// reads the tree's state, not the stamp's text, so a clean commit whose tag
-// merely contains "-dirty-" is accepted. deploy/build-engine.sh refuses on
-// its answer before it builds anything.
+// unless TI_ALLOW_DIRTY=1 (docs/manual/server.md, "Installing a build"). A
+// clean commit whose tag contains "-dirty" before its end is accepted; one
+// whose tag ends in "-dirty" is refused, since its stamp reads as a dirty
+// tree's. When git cannot say whether the tree is clean it is refused,
+// TI_ALLOW_DIRTY=1 or not. deploy/build-engine.sh refuses on its answer
+// before it builds anything.
 func TestRequireCleanRefusesADirtyTree(t *testing.T) {
 	repo := t.TempDir()
 	write := func(name string, content []byte, mode os.FileMode) {
@@ -317,11 +319,13 @@ func TestRequireCleanRefusesADirtyTree(t *testing.T) {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
+	var extraEnv []string
 	run := func(allowDirty, script string, args ...string) (stdout, stderr string, code int) {
 		t.Helper()
 		cmd := exec.Command(filepath.Join(repo, script), args...)
 		cmd.Dir = repo
 		cmd.Env = append(os.Environ(), "TI_ALLOW_DIRTY="+allowDirty, "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd.Env = append(cmd.Env, extraEnv...)
 		var out, errs strings.Builder
 		cmd.Stdout, cmd.Stderr = &out, &errs
 		if err := cmd.Run(); err != nil {
@@ -362,5 +366,47 @@ func TestRequireCleanRefusesADirtyTree(t *testing.T) {
 		if stdout, _, code := run("", stamp, args...); code == 0 || stdout != "" {
 			t.Errorf("build-stamp.sh %q: exit %d, stdout %q, want it refused", args, code, stdout)
 		}
+	}
+
+	// The untracked file is still there; a git that cannot list it must not
+	// make the tree look clean, in either form.
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := "#!/bin/sh\nif test \"$1\" = ls-files; then exit 128; fi\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(tools, "git"), []byte(wrapper), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--require-clean"}, nil} {
+		if stdout, stderr, code := run("1", stamp, args...); code != 1 || stdout != "" || !strings.Contains(stderr, "cannot list") {
+			t.Errorf("build-stamp.sh %q when git ls-files fails: exit %d, stdout %q, stderr %q, want a refusal", args, code, stdout, stderr)
+		}
+	}
+	if err := os.Remove(filepath.Join(tools, "git")); err != nil {
+		t.Fatal(err)
+	}
+
+	extraEnv = []string{"GIT_DIR=" + filepath.Join(out, "none")}
+	for _, allow := range []string{"", "1"} {
+		if stdout, stderr, code := run(allow, stamp, "--require-clean"); code != 1 || stdout != "" || !strings.Contains(stderr, "git cannot describe") {
+			t.Errorf("no git answer with TI_ALLOW_DIRTY=%q: exit %d, stdout %q, stderr %q, want a refusal", allow, code, stdout, stderr)
+		}
+		if stdout, _, code := run(allow, engine, "--out", out); code != 1 || strings.Contains(stdout, "make reached") {
+			t.Errorf("build-engine.sh with no git answer, TI_ALLOW_DIRTY=%q: exit %d, stdout %q, want a refusal before make", allow, code, stdout)
+		}
+	}
+	if stdout, stderr, code := run("", stamp); code != 0 || stdout != "dev\n" {
+		t.Errorf("the bare form with no git answer: exit %d, stdout %q, stderr %q, want dev", code, stdout, stderr)
+	}
+	extraEnv = nil
+
+	if err := os.Remove(filepath.Join(repo, "untracked.go")); err != nil {
+		t.Fatal(err)
+	}
+	git("tag", "-d", "v1-dirty-fix")
+	git("tag", "-a", "-m", "a clean tag", "v1-dirty")
+	if stdout, stderr, code := run("", stamp, "--require-clean"); code != 1 || stdout != "" {
+		t.Errorf("a clean tag ending in -dirty: exit %d, stdout %q, stderr %q, want a refusal", code, stdout, stderr)
 	}
 }

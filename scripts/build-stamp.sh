@@ -17,7 +17,10 @@
 #                                           "Installing a build").
 #                                           TI_ALLOW_DIRTY=1 overrides that for
 #                                           a local experiment; never install
-#                                           such a build.
+#                                           such a build. A tree git cannot
+#                                           describe is refused whatever
+#                                           TI_ALLOW_DIRTY says: it allows a
+#                                           dirty tree, not an unidentified one.
 set -euo pipefail
 
 require_clean=0
@@ -28,13 +31,21 @@ case $#:${1-} in
 esac
 
 if ! stamp=$(git describe --always --dirty 2>/dev/null); then
+  if test "$require_clean" = 1; then
+    echo "build-stamp: git cannot describe this tree, so it cannot be shown to be clean; build from a git checkout where \`git describe --always --dirty\` works" >&2
+    exit 1
+  fi
   echo dev
   exit 0
 fi
 # `git describe --dirty` ignores untracked files, but `go build` compiles an
 # untracked Go file, so an untracked file that is not ignored makes the tree
-# dirty too.
-if test "${stamp%-dirty}" = "$stamp" && test -n "$(git ls-files --others --exclude-standard)"; then
+# dirty too. A listing that fails is refused, never read as "none".
+if ! untracked=$(git ls-files --others --exclude-standard); then
+  echo "build-stamp: git cannot list the untracked files, so the tree cannot be stamped" >&2
+  exit 1
+fi
+if test "${stamp%-dirty}" = "$stamp" && test -n "$untracked"; then
   stamp=$stamp-dirty
 fi
 case $stamp in
