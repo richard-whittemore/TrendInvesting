@@ -99,8 +99,10 @@ const handSaleGuard = "stop the adapter, then the engine"
 const handSaleCitation = "\"Selling by hand safely\""
 
 // handSaleConditional is a sale stated as a condition whose first step is the
-// guard ("if ... you must sell, first stop the adapter, then the engine").
-var handSaleConditional = regexp.MustCompile(`(?i)\bif [^.;()]*\bsell\b[^.;()]*, first ` + handSaleGuard)
+// guard ("if you must sell, first stop the adapter, then the engine"), or the
+// last of several conditions ("..., or that you must sell, first stop ...").
+// It stops at a comma, so a sale in an earlier clause is still found.
+var handSaleConditional = regexp.MustCompile(`(?i)\b(?:if|or that) [^.;(),]*\bsell\b[^.;(),]*, first ` + handSaleGuard)
 
 // handSaleWords finds the words of a sale: the word sell or sale in any
 // case and form, "by hand" and "hand sale".
@@ -289,6 +291,7 @@ func TestAHandSalePageNeedsItsMarkItsGuardOrAReasonedExemption(t *testing.T) {
 		{"marked with the guard", whatToDoEntry{"%s: a", guarded, nil, &byHand{}}, ""},
 		{"marked, no guard, no hand wording", whatToDoEntry{"%s: b", "Place an order at IBKR yourself.", nil, &byHand{}}, "does not carry the guard"},
 		{"marked, sells before the guard", whatToDoEntry{"%s: c", "Sell by hand, then stop the adapter, then the engine.", nil, &byHand{}}, "before the guard"},
+		{"marked, an earlier condition's sale before the guard", whatToDoEntry{"%s: c7", "If the account is above 98%, sell back to 98% at IBKR now, and if you must sell more, first stop the adapter, then the engine.", nil, &byHand{}}, "before the guard"},
 		{"marked, sell with no hand wording, guard after", whatToDoEntry{"%s: c2", "Sell the shares at IBKR, then stop the adapter, then the engine.", nil, &byHand{}}, "before the guard"},
 		{"marked, a condition names the guard first", whatToDoEntry{"%s: c3", "If you must sell, first stop the adapter, then the engine.", nil, &byHand{}}, ""},
 		{"marked, describes a sale before the guard with a reason", whatToDoEntry{"%s: c4", "The sale may wait; if you must sell, first stop the adapter, then the engine.", nil,
