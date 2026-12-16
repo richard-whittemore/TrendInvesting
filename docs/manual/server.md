@@ -122,7 +122,7 @@ upgraded to 4 GB on 2026-12-10 ("Memory", below).
 | --- | --- | --- |
 | `ti-gateway` | IB Gateway and IBC | the IBKR login, handed to it alone |
 | `ti-ntfy` | your own ntfy server (below) | its own cache folder, `/var/lib/ntfy`, and nothing else |
-| `ti-trader` | the data step, the engines, the Boost adapter, the reporter, the dashboard, and the `operator` and `journal-query` tools when you run them | the market data, the engines' logs; a private copy of the secrets file (the data step, the engines, the reporter) or of the Boost account's file (the Boost adapter), each handed only to the units that need it; never the IBKR login |
+| `ti-trader` | the data step, the Flex readers, the engines, the adapters, the reporter, the failed-unit page, the dashboard, the memory sampler, and the `operator` and `journal-query` tools when you run them | the market data, the engines' logs; a private view of the secrets file holding only the keys it reads (the data step, the Flex readers, the reporter, the failed-unit page; "Where the secrets live", below) or a private copy of its own account's file (the adapters, the Flex readers), each handed only to the units that need it; never the IBKR login |
 
 All are system users with no login shell. You log in as `ubuntu` and use
 `sudo`.
@@ -140,7 +140,8 @@ Times below are New York time unless marked UTC (the memory timer uses UTC).
 | `ti-reporter@boost.timer` and `ti-reporter@boost.service` | The reporter: alerts and the daily summary ([alerts and dashboard](alerts-and-dashboard.md)). One instance per account; Boost's and both IRA reporter timers are enabled | **Every 5 minutes, around the clock, seven days a week**, so an alert reaches you within 5 minutes, overnight and at weekends too. A firing missed while the server was down runs at boot. A run is stopped after 4 minutes | Built and installed by `provision.sh services`. It reads the log named by the Boost engine's `run.env` at every firing, until the engine has been started once it logs that it is waiting for the account's first run, skips only the reading of the log, and otherwise runs as usual ("The reporter before the first run", below); it fails, with a message, until the `secrets.env` entries below are filled in |
 | `ti-memory.timer` | Triggers the memory sampler ([Measuring the server](#measuring-the-server)) | Every five minutes in UTC; the sampler appends only within the selected week | Installed; the owner enables it for the measurement week |
 | `ti-memory.service` | Records server total memory, unit counters and installed schedules | On each memory timer firing or a manual start; stopped after two minutes | Requires `memory.env`; failed samples page once and a good run resolves the episode |
-| `ti-unit-failed@.service` | The page that a unit failed: the engine, the adapter, the reporter, the Gateways, the data jobs, the Flex readers, the memory sampler and the Gateway port guard each name it in `OnFailure=`, so systemd starts one instance, named after the failed unit (for the engine, `ti-unit-failed@ti-engine@boost.service.service`), the moment that unit fails. It sends one urgent page through the reporter's channels naming the unit, the failed run's last journal line and the manual row to read ("A failed unit", below) | Only when one of those units fails; never by itself otherwise | Installed by `provision.sh services` with the other units |
+| `ti-network-watchdog.timer` and `ti-network-watchdog.service` | Restarts networking, never the machine, when the primary interface has failed or lost its address, and pages once it is back ([The network watchdog](#the-network-watchdog)) | Every minute, from three minutes after boot | Built, not yet installed on the server. `provision.sh services` installs and enables it |
+| `ti-unit-failed@.service` | The page that a unit failed: the engine, the adapter, the reporter, the Gateways, the data jobs, the Flex readers, the memory sampler, the network watchdog and the Gateway port guard each name it in `OnFailure=`, so systemd starts one instance, named after the failed unit (for the engine, `ti-unit-failed@ti-engine@boost.service.service`), the moment that unit fails. It sends one urgent page through the reporter's channels naming the unit, the failed run's last journal line and the manual row to read ("A failed unit", below) | Only when one of those units fails; never by itself otherwise | Installed by `provision.sh services` with the other units |
 | `ti-dashboard.service` | The read-only dashboard, on loopback port 8088 | Starts at boot (enabled) | Built and installed by `provision.sh services`; it finds the Boost engine's current run, the newest link of its chain of runs, on every request and follows the chain of runs back to the first, so a restart or an upgrade of the engine needs no dashboard restart. It shows a message, not a figure, until the engine has run once. Install order when a release adds a flag to its unit (the skipped-dividends and incomplete-read flags): release the dashboard build first, then install the unit with `provision.sh services`; an older binary refuses an unknown flag and the unit fails, and so does a rollback to a build from before the flag while the new unit is installed (roll the unit back with it) |
 | `ti-ntfy.service` | Your own ntfy server: the only place the daily summary goes ("Your own ntfy server", below). Listens on the server's Tailscale address, port 2586, and nowhere else | Starts at boot once `provision.sh ntfy` has enabled it; tried again every 10 seconds if the Tailscale address is not up yet | Installed by `provision.sh ntfy`, which you run after joining Tailscale. Not part of `provision.sh all` |
 | `tailscaled` | Tailscale | At boot | Installed by `provision.sh base` |
@@ -738,8 +739,8 @@ the data jobs, the Flex readers, the reporter, the failed-unit page, the
 dashboard and the memory sampler) and the Gateways use `0027`: a file they
 make is the owner's to write and its group's to read (the units that read
 each other's logs share `ti-trader`, and `ti-operator` is in that group),
-and no one else's. `ti-ntfy`, the port guard, the Gateway healer and
-the Mac mini's clock check use `0077`: no one else reads what they write. Files made before this setting
+and no one else's. `ti-ntfy`, the port guard, the Gateway healer, the
+network watchdog and the Mac mini's clock check use `0077`: no one else reads what they write. Files made before this setting
 keep their modes; it applies to files made from the next start on. To read
 a record by hand, use `sudo` (for example `sudo -u ti-trader`).
 
@@ -1010,6 +1011,62 @@ they include the whole host, and are never a sum of non-simultaneous unit
 peaks. Compare these figures and coverage with `capacity_bytes`, and retain
 the schedule under which they were taken before making the owner's sizing
 decision.
+
+## The network watchdog
+
+**Built, not yet installed on the server.**
+
+`ti-network-watchdog.timer` checks the primary network interface every
+minute. It does nothing in the first three minutes after a boot. The primary
+interface is the one that carries the default route. After a boot with
+no route it is the only Ethernet interface that `systemd-networkd` manages.
+
+- **Down** means `networkctl` calls the interface `failed`, or it has no IPv4
+  address. Two down readings in a row restart `systemd-networkd`. The
+  watchdog never reboots the machine and touches no Gateway, engine or
+  adapter.
+- **If that does not help** it tries again after 5, 10, 20 and 40 minutes,
+  then once an hour. The waits start over only after an unbroken hour with the
+  network up, so an interface that comes and goes is not restarted in a loop.
+  A reading that is down, unknown or without a default route starts that hour
+  again.
+- **Unknown** means a command did not answer, or more than one interface
+  could be the primary one. It is logged, and nothing is done. While a
+  page is being repeated (below), it keeps the page open and uses up no
+  repeat. From the 30th unknown reading in a row (about half an hour) the
+  unit fails, which pages you once, with the line "no reading has worked for
+  30 runs in a row, so the network is not being watched". It stays failed
+  until a reading works.
+- **The page** comes once the network is back: the unit fails with the line
+  "... was restarted 1 time(s) and the network is back". It fails for three
+  runs, so that a page lost while the network settles is sent again; each
+  channel still gets one. The next good run ends the incident. If a restart
+  does not clear the failure but the network still works, you are paged then
+  ("still failed"). The unit goes on failing until the interface recovers, so
+  the recovery is part of the same incident and is not paged again: the
+  incident ending is the news, and the journal has the "network is back" line.
+- **While the server is offline nothing can be sent from it.** The outside
+  heartbeat tells you ([The outside heartbeat](#the-outside-heartbeat)).
+
+`journalctl -u ti-network-watchdog` has every reading and restart.
+
+**Installing it.** Install a release of the programs that knows the unit
+first ("Upgrading the programs"), then run `sudo deploy/provision.sh
+services`. An older reporter refuses the new name in its unit file and would
+fail at every firing, so `services` installs nothing beside one and says
+"does not know". For the same reason `sudo ti-release --rollback` refuses a
+previous build whose reporter does not know the name, and `sudo ti-release
+vX.Y.Z` refuses such a tag: roll forward instead.
+
+Then check that it can read the network. Once the server has been up for
+three minutes, run `sudo systemctl start ti-network-watchdog.service` and
+`journalctl -u ti-network-watchdog -n 5`. The last reading must say "... is
+up", not "unknown reading".
+
+To turn it off: `sudo systemctl disable --now
+ti-network-watchdog.timer`; the next
+`provision.sh services` enables it again. The Mac mini's container installs
+the units and does not enable the timer.
 
 ## The clock
 
@@ -1962,7 +2019,7 @@ already at IBKR in IBKR's own app.
 ## A failed unit
 
 The engine, the adapter, the reporter, the Gateways, the data jobs, the Flex
-readers, the memory sampler and the Gateway port guard each name
+readers, the memory sampler, the network watchdog and the Gateway port guard each name
 `ti-unit-failed@%n.service` in `OnFailure=`. When one fails, systemd starts that unit under the failed
 unit's name (for the engine, `ti-unit-failed@ti-engine@boost.service.service`;
 the rehearsal starts it under a real systemd), which runs `ti-reporter
@@ -2054,6 +2111,7 @@ stop, not after two sessions of silence.
 | The journal of `ti-data` or `ti-reporter@boost` says "waiting for the account's first run" (the unit is not failed) | No engine run has been started, so there is nothing to record or report. The data job writes nothing; the reporter sends no alert and, if nothing else is wrong, pings the heartbeat. Nothing is paged ("The reporter before the first run", below) | Start the Boost engine once (`docs/runbooks/durable-log.md`, "Restarting an engine") |
 | A unit failed because its program is missing from `/opt/trend-investing/bin/` (`provision.sh services` printed "no .../dist/...: ... is not installed") | Nothing of that program runs | Build it on the Mac (`deploy/build-engine.sh`, `deploy/build-data.sh`), copy `dist/` beside `deploy/`, run `sudo deploy/provision.sh services` again |
 | `ti-engine@<instance>`, `ti-adapter-boost` or `ti-adapter@<instance>` was skipped, not failed (`systemctl status` says its start condition was not met) | It did not start: the engine has no binary, `.env` or `.config` for that account; the adapter's `ibapi`, code or configuration is not installed | Install what is missing (`provision.sh twsapi`, `provision.sh adapter`, `provision.sh services`) before starting it |
+| The network failed and was restarted (you are paged: "ti-network-watchdog.service failed") | The primary interface had failed or lost its address, and the watchdog restarted networking; `journalctl -u ti-network-watchdog` says for how long. If its last line says "still failed", the restart did not help. If it says "no reading has worked", nothing had failed that it could see: it cannot read the network, and is not watching it | Check that the Gateways and adapters reconnected (the dashboard). If it is "still failed", read `networkctl status` and `journalctl -u systemd-networkd`; a reboot is your decision ("After a reboot"). If it is "no reading has worked", the same line names the command that did not answer, or why its answer was no use |
 | The memory sample fails (you are paged: "ti-memory.service failed") | Nothing complete is appended: a fault before the write adds no row, and a half-written last row is refused by the report, which names it; `journalctl -u ti-memory.service` says why | Check `memory.env`, memory accounting and the record directory permissions, then `sudo systemctl start ti-memory.service`. Its timer retries every five minutes; one page covers the episode, the reporter pages if the hook could not, and a good run resolves it. Keep any measurement gaps visible |
 | The data job fails (you are paged: "ti-data.service failed") | The unit shows failed; `journalctl -u ti-data` says why (a 403 that is still there at 08:05 reads "Massive still refuses session ..."); no file is written for the session | Fix the cause and `sudo systemctl start ti-data` ([market data](market-data.md)); you are paged once, not reminded, and the incident ends when a run ends well, so wait for that run to finish ("A failed unit") |
 | The end-to-end test (step 5 of "Your own ntfy server") shows nothing on the phone | The phone is not on the tailnet (Tailscale off, or not set to stay on), the app is subscribed on another server, or the server cannot reach ntfy.sh to wake an iPhone (`journalctl -u ti-ntfy` names the upstream) | Turn Tailscale on and set it to stay on (step 3); check the subscription's server URL is exactly `TI_NTFY_SERVER`; check the server reaches the internet (`curl -sI https://ntfy.sh`) |

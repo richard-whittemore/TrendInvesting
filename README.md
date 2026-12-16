@@ -125,7 +125,9 @@ adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
 ntfy server. Alerts go to Pushover (urgent pages: a short page with the title, what to do
 now and the alert key; the full text is on the reporter's other channels, and the dashboard for an alert it lists), a Healthchecks heartbeat,
 the project's own ntfy (the daily summary) and issues in a private alerts
-repository. When something goes wrong, start with `docs/runbooks/halted-account.md`.
+repository. Built, not yet installed there: a watchdog that restarts
+networking when the server's network interface fails. When something goes
+wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
 `.github/workflows/release.yml`). A merge that changes one of them, or
@@ -176,8 +178,8 @@ short hash of the worktree's path, emptied at the start and the end of each
 run; the empty folder is kept, so a later run keeps `go test`'s cached
 results. A second `make check` in the same worktree while one is live is
 refused (`docs/development.md`, "Local checks").
-`CONTRIBUTING.md` covers the toolchain. CI runs `make check` on every pull
-request, and `make mutation` once a week
+`CONTRIBUTING.md` covers the toolchain. CI runs all of `make check` on
+every pull request, split over two jobs, and `make mutation` once a week
 ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety

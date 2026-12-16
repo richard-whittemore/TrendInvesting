@@ -108,7 +108,7 @@ class MemoryBudgetTest(unittest.TestCase):
 MOMENTUM_INSTRUMENTS = 2000   # listed stocks in each session (the real day lists ~5,000)
 RANKED = 500                  # the configured universe size
 WINDOW = 260                  # closes kept per ranked name (the Go ranker's window)
-# Two years (502 sessions) when TI_MOMENTUM_MEMORY_FULL=1, as make check sets it (Makefile, check-run);
+# Two years (502 sessions) when TI_MOMENTUM_MEMORY_FULL=1, as make check sets it (Makefile, check-main);
 # otherwise fourteen months (291 sessions), still longer than the window, so
 # the ordinary unit run checks the same bound in about half the time.
 FULL = os.environ.get("TI_MOMENTUM_MEMORY_FULL") == "1"

@@ -117,7 +117,8 @@ for the exposed sites and regression evidence.
 The guard does not trace products across statements or function calls, including
 inlined callees. CI runs the Go suite on amd64 and arm64 against the same committed
 goldens; sensitive fixtures remain necessary to expose semantic divergence.
-The required check `go` succeeds only when both architecture jobs succeed.
+The required check `go` succeeds only when every job that gates a merge succeeds
+("What CI runs", below), both architectures' among them.
 
 ## Source comment standard
 
@@ -176,7 +177,7 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 
 ## Shell lint
 
-`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check`). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check`, and that the same workflow cancels only the jobs of a pull request's replaced head.
+`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check-main`, whose lint this is). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check-main`, and that the same workflow cancels only the jobs of a pull request's replaced head.
 
 ## Local checks
 
@@ -298,6 +299,66 @@ kept at the `turtle-final` tag (ADR 0029; `docs/running-a-backtest.md`).
 
 Go code must be formatted with `gofmt`. New behavior should include focused tests, including failure cases and invariant checks.
 
+### What CI runs
+
+CI runs all of `make check` on amd64, in two jobs at once so that the merge
+waits for the longer one, not for their sum:
+
+| Job | Runs |
+|---|---|
+| `go-amd64` | `make check-main`: every check of `make check` but the deploy tests |
+| `deploy-amd64` | `make deploy-test`: the shell and Python tests of `deploy/` |
+| `go-arm64` | the race-enabled Go tests and `make adapter-test` |
+| `workflow-and-shell-lint` | actionlint and shellcheck |
+| `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
+
+Both amd64 jobs use the same wrapper and `TMPDIR` rule as a local
+`make check`, whose `check-run` is `check-main` and then `deploy-test`. The
+main-branch ruleset requires only the job `go`, which needs all five and
+fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
+the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
+job that `go` needs, when a check in the test's own list is gone from
+`check-run`, when a step that runs one has a condition or may fail
+unnoticed, when `adapter-test` no longer runs both adapter suites, when `go`
+differs in any line but a comment from the job the test expects, or when a job
+is missing from its `needs`. So a new check is added to `check-main` and to
+that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
+
+### Parallel Python suites
+
+`make adapter-test` runs each adapter suite through
+`scripts/parallel-tests/run.py`: every `test_*.py` in a process of its own, at
+most four at once (or one per processor, if fewer; `-j` sets it). Standard
+library only. Each process discovers its module as `python3 -m unittest
+discover` does, has its own temporary folder under `TMPDIR`, removed when it
+ends. The run prints its name when it starts, so a log cut short still names a
+hung one, and its time and test and skip counts when it ends; a failing one, or
+one still running when the run is interrupted, prints its whole output.
+
+The run fails closed. It passes only when every process exited 0 and reported
+at least one test, and the ids of the tests that started are exactly those
+one discovery of the whole suite finds. So an import error, a crash, a
+signal, an early `os._exit(0)`, a module with no tests, and a class skipped in
+its `setUpClass` each fail it. (The last means `make adapter-test` needs Go
+installed, as the engine tests do.)
+
+The `Makefile` names the exceptions:
+
+- `--split MODULE` gives each class of a module its own process, and
+  `--split MODULE.CLASS` each test of that class: `test_memory`, which takes
+  most of the market-data suite's time, and its `MomentumMemoryBudgetTest`,
+  which takes most of that; and `test_ira` and `test_rehearsal`, two of
+  the longest IBKR modules, whose time is mostly waits. A split module also
+  starts before the others. A class split by test runs its `setUpClass` once
+  in each process.
+- `--alone MODULE` runs a module after the others, with nothing beside it.
+  Use it for a module that asserts a bound of about a second or less on real
+  elapsed time (`test_maintenance`, `test_real_client`, `test_shutdown`,
+  `test_bounded_read`), rather than loosening the bound.
+
+Interrupted by a TERM, HUP or INT, the runner ends only the processes it
+started ("Ending processes", below). `make parallel-tests-test` runs its tests.
+
 ## The uncovered-branch audit
 
 A coverage percentage cannot detect a branch that has become unreachable: dead code raises the denominator and moves the score by a fraction of a point, so a defect that makes a path impossible to execute — and any second defect sitting on that path — passes a coverage floor unremarked. That has happened here twice.
@@ -418,10 +479,14 @@ session):
   by its exact pid: TERM or HUP with a `sleep` as the command, asking `ps`
   whether that `sleep` still runs, and KILL to stand for a crash, where the
   command left running ends on a go-ahead file, never on a signal.
+- `scripts/parallel-tests/run.py` signals only the test processes it started
+  and has not reaped, each through its own `Popen` handle, and only when it is
+  itself interrupted: TERM, then KILL after ten seconds. Its test sends TERM
+  to one run it started, the same way.
 - No other source names `kill`, `pkill` or `killall` as a command, and none
   passes `-1` beside one.
-- A test never reaches either for real, and, apart from that one wrapper
-  test, signals nothing itself (it
+- A test never reaches either for real, and, apart from that wrapper
+  test and the parallel runner's, signals nothing itself (it
   asks `ps` whether a process it started still runs): a stand-in `sudo` or
   `sandbox-exec` refuses (exit 97) any command line naming `kill`, `pkill`
   or `killall` anywhere in any argument, a `sh -c` payload included; a gate
