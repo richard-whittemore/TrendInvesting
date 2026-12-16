@@ -2,10 +2,10 @@
 
 *For the owner. What share of each IRA the program means for bonds at your
 age, how it is worked out each month, where you can see it, and what can go
-wrong. The IRAs cannot trade yet: the Traditional IRA's engine runs only in
-dry-run on a synthetic month, and your birth month is named in its
-configuration on the server, never in the repository ([momentum](momentum.md),
-"Where this stands"). Terms are in
+wrong. The Traditional IRA has traded on IBKR paper since 2026-11-30, never
+on the real account, and the Roth IRA is on hold ([momentum](momentum.md),
+"Where this stands"). Your birth month is named in the IRA's configuration on
+the server, never in the repository. Terms are in
 the [glossary](glossary.md).*
 
 ## What it does and why it exists
@@ -133,8 +133,8 @@ bar as the momentum chapter's withheld month.
 | The engine will not start, with "birth value implies an age of N months, outside 18 to 110 years" | A birth value that makes you younger than 18 or older than 110 at the configured first decision time is refused as a likely typo | Correct the birth value and start again |
 | The engine stops at a month's close with the same age error; once sessions pass with nothing recorded, the reporter's no-heartbeat alert follows ([alerts and dashboard](alerts-and-dashboard.md)) | At every decision the age is checked again on the rebalance session; a run that reaches an age above 110 stops with an error instead of deciding. No decision is recorded for that month | Check the birth value. If it was wrong, correct it and start a fresh run (next row) |
 | You find the birth month was wrong after the run started | The birth value is part of the configuration, so it is part of the configuration's hash. The engine resumes a log only under the configuration that recorded it ("the durable log opens with a different configuration input"), so a corrected birth month cannot be slipped into a running run | Correct the configuration and start a fresh run with your approval ([restart](restart.md); `docs/runbooks/durable-log.md`, "Restarting an engine"). Not mid-rebalance ([momentum](momentum.md), "What can go wrong"). The earlier decisions keep the b they recorded |
-| Alert `<account>: decision withheld (missing-bars)` (urgent) in a month when b is above 0, naming SHY or IEF | SHY and IEF need their final bar of the month like every other fund that is held or targeted. Whenever b is above 0 the bond sleeve targets both, so if either has no final bar the month is withheld and nothing trades. See [engine](engine.md), "What can go wrong" | Fix the feed; the next month decides as usual |
-| Alert `<account>: decision withheld (missing-bars)` after a month-end session that never closed | The next close records that month's decision as withheld, still with its glide figures for the rebalance day it would have used. If that age is out of bounds, the run stops there too | As for the row above |
+| Alert `<account>: rebalance withheld (missing-bars)` (urgent, repeated until you acknowledge it) in a month when b is above 0, naming SHY or IEF | SHY and IEF need their final bar of the month like every other fund that is held or targeted. Whenever b is above 0 the bond sleeve targets both, so if either has no final bar the month is withheld and nothing trades. See [engine](engine.md), "What can go wrong" | Fix the feed; the next month decides as usual |
+| Alert `<account>: rebalance withheld (missing-bars)` (urgent, repeated until you acknowledge it) after a month-end session that never closed | The next close records that month's decision as withheld, still with its glide figures for the rebalance day it would have used. If that age is out of bounds, the run stops there too | As for the row above |
 | The engine will not start: "momentum invested … is above the bond sleeve's 0.98" | The bond sleeve is fixed at 98% of b, so a momentum book invested above 98% could not be combined with it. A book invested below 98% is accepted, and its bond sleeve stays at 98% of b | Set `momentum.invested` to 0.98 or below |
 | The engine stops and you restart it | b needs no memory: it is worked out afresh each month from the birth value and the rebalance session. After a **crash**, the engine resumes: it replays its whole log, so it is exactly where it was, book, b and sleeve shares included. A **fresh run** reads nothing of the previous run's book from its journal: its first decision works from IBKR's account snapshot, and b from your birth value as always ([restart](restart.md)) | After a crash, resume; otherwise start a fresh run with your approval (`docs/runbooks/durable-log.md`, "Restarting an engine") |
 
