@@ -683,7 +683,7 @@ previous-close books (`.basis`) sit beside the pending file too.
 An order can end while the adapter is down: IBKR then no longer lists it,
 and never says again how it ended. Until that is recorded the order counts as
 due, and an incomplete start-up or reconnect reading stops the adapter after
-three tries. `resolve-ended` records the end from IBKR's own record.
+three tries. `resolve-ended` records the end you read in IBKR's own record.
 
 1. Find the order in IBKR's own record: TWS, Client Portal's order history
    or the Flex statement. Note its final state, how many shares it filled,
@@ -717,7 +717,8 @@ sudo systemd-run --unit=ti-resolve-ended-boost --wait --pipe --collect \
    data, and the order is no longer due. **Do not clear the order** with
    `operator rebalance-cleared` between the command and this start: the
    engine refuses a report on a cleared order, and the run stops. The command
-   can only refuse a clearance recorded before it ran.
+   looks for a clearance before it reads IBKR and again just before it
+   records the end; it cannot see one made later.
 
 **What it checks first.** With the adapter's lock held, it reads IBKR's open
 orders (twice, until two readings agree), the day's trades and the account's
@@ -752,6 +753,12 @@ within 5 minutes of the book's or later), or when a corporate action on the
 instrument is recorded since. After any of these, reconcile the account
 ([reconciliation](../runbooks/reconciliation.md)).
 
+The 5-minute rule can refuse an order that did end unfilled: when another
+order in the same instrument filled in the last 5 minutes of the session, and
+that fill was recorded before the close's snapshot. Running the command again
+does not help, because the starting book stays the same. Reconciliation is
+the way out.
+
 It cannot see two changes that cancel out exactly and were never recorded,
 such as a missed purchase and a sale of the same shares by hand with no
 snapshot between them. That is why step 1 still matters.
@@ -770,10 +777,13 @@ A trade on the order is never counted: the adapter stops, as for any trade
 after an order ended (`acknowledge-late-fill`, above). IBKR showing the order
 working again stops it too.
 
-**What it does not settle.** An order that filled without the engine being
-told (`--state filled` only explains what to do), and an order of an earlier,
-ended run: the engine now running never released it and would refuse the
-report, so that order stays due.
+**What it does not settle.** It does not ask IBKR how the order ended, only
+whether the order still works and what it traded: the final state is the one
+you read. If IBKR's record does not show you how the order ended, do not use
+the command; the order stays due. It also does not settle an order that
+filled without the engine being told (`--state filled` only explains what to
+do), or an order of an earlier, ended run: the engine now running never
+released it and would refuse the report, so that order stays due.
 
 ### The engine side after `--never-sent`
 

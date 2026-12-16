@@ -368,7 +368,9 @@ class ResolveEndedTests(unittest.TestCase):
         for held in (4, 0):  # 0: sold again by hand since, so the position alone would agree
             with self.subTest(held=held):
                 self.held = {"SPY": held}
-                self.refused("later", "shows 4")
+                output = self.refused("later", "shows 4")
+                self.assertNotIn("a record does not read", output)
+                self.assertEqual(output.count("cannot be worked out"), 1, output)
 
     def test_the_position_is_the_last_book_before_the_order_and_the_fills_since(self):
         self.engine_log = str(self.folder / "run-fills.log")
@@ -410,6 +412,22 @@ class ResolveEndedTests(unittest.TestCase):
         self.refused("come to 5")
         self.held = {"SPY": 5}
         self.assertEqual(self.run_command()[0], 0)
+
+    def test_an_earlier_log_that_breaks_its_hash_chain_keeps_its_own_refusal(self):
+        before = str(self.folder / "run-0.log")
+        LoggedEngine(before, approval=run_approval(ACCOUNT, starting_book=({"SPY": 5}, 10000.0)))
+        self.engine_log = str(self.folder / "run-fresh.log")
+        self.engine = LoggedEngine(self.engine_log, {"session:1": [t.released_order()]},
+                                   approval=run_approval(ACCOUNT, "run-0.log", final_hash(before)))
+        self.sent()
+        self.held = {"SPY": 5}
+        text = Path(before).read_text(encoding="utf-8")
+        tampered = text.replace('"envelope_version":1,"schema_version":3', '"envelope_version":1,"schema_version":4')
+        self.assertNotEqual(tampered, text, "setup: the approval's record")
+        Path(before).write_text(tampered, encoding="utf-8")
+        output = self.refused("breaks its record hash chain", "docs/runbooks/durable-log.md")
+        self.assertNotIn("a record does not read", output)
+        self.assertNotIn("docs/runbooks/reconciliation.md", output)
 
     def test_records_the_expected_position_cannot_be_derived_from_are_refused(self):
         def no_book():
@@ -519,6 +537,18 @@ class ResolveEndedTests(unittest.TestCase):
             "id": "clearance-outbox", "event_type": "operator.rebalance.cleared", "schema_version": 1,
             "event_time": t.SESSION_CLOSED, "payload": {"client_order_ids": ["tw-x", CID]}})
         self.refused("clearance-outbox")
+
+    def test_a_clearance_committed_while_ibkr_is_read_is_refused(self):
+        # The engine runs on during the read, and refuses a report on a cleared order.
+        self.sent()
+        fake = self.gateway()
+        read = fake.req_positions
+
+        def cleared_meanwhile():
+            self.commit("clearance-during", "operator.rebalance.cleared", {"client_order_ids": [CID]})
+            read()
+        fake.req_positions = cleared_meanwhile
+        self.refused("clearance-during", fake=fake)
 
     def test_records_that_disagree_on_the_order_are_refused(self):
         self.sent()

@@ -124,6 +124,8 @@ def resolve_ended(cfg, api_factory, pending_path, engine_log_path, client_order_
         broker, positions = _read_ibkr(cfg, api_factory)
         _refuse_if_shown(broker, acknowledged.payload, fills)
         _refuse_other_position(positions, instrument, expected, book, client_order_id)
+        # The engine ran on during IBKR's read, so its log is read again for a clearance or an end recorded since.
+        _sent_order(pending, unsent, engine_log_path, client_order_id, cfg.account_id)
         stamp = relay._stamp((now or relay._utc_now)())
         message = ("recorded by {} from IBKR's own record ({}), not a report from IBKR's API: {}, filled {}, IBKR ID "
                    "{}; {}").format(by, source, state, format(filled.normalize(), "f"), reference, reason)
@@ -335,6 +337,8 @@ def _expected_position(engine_log_path, unsent, cid, instrument):
                     refuse("the account snapshot {} shows {}, where the records come to {}".format(
                         input_id, shown, expected))
             released |= releases
+    except ResolveRefused:  # a ValueError too, but it already states its own cause and runbook
+        raise
     except (AttributeError, KeyError, StopIteration, TypeError, ValueError) as err:
         refuse("a record does not read: {}: {}".format(type(err).__name__, err))
     return _after(held, counted), book[0][2]["id"]
