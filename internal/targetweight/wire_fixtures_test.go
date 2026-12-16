@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
 )
 
@@ -99,4 +100,61 @@ func TestTheHandlerJournalsTheMatchedCashResultTheAdapterReads(t *testing.T) {
 		t.Fatalf("want the result alone, got %+v", out)
 	}
 	holdWireFixture(t, "reconciliation-result-matched.json", in, out[0])
+}
+
+// causeOf returns the input of r that caused the decision id: the last one
+// journalled before it.
+func causeOf(t *testing.T, r run, id string) event.Envelope {
+	t.Helper()
+	var in event.Envelope
+	for _, e := range r.entries {
+		if e.Kind == journal.KindInput {
+			in = e.Envelope
+		} else if e.Envelope.ID == id {
+			return in
+		}
+	}
+	t.Fatalf("the run journalled no decision %s", id)
+	return event.Envelope{}
+}
+
+// TestTheHandlerJournalsTheMonthsDecisionSkipAndRefusalTheReporterReads: a
+// momentum month whose first pick has no mark and whose risk-off instrument
+// costs more by the share than its scaled target journals the decision with
+// its withheld pick, the skipped trade and the missing-mark refusal that the
+// fixtures hold (ADR 0026, point 8 and the amendment of 2026-10-29). The
+// IBKR adapter's probe is held to the decision and the refusal too
+// (adapter/ibkr/tests/test_decision_fixtures.py).
+func TestTheHandlerJournalsTheMonthsDecisionSkipAndRefusalTheReporterReads(t *testing.T) {
+	r := simulateMomentum(t, momentumOptions{noMark: map[string]string{"2025-02-28": "BBB"}, rawScale: map[string]float64{"IEF": 40}})
+	for _, c := range []struct{ name, eventType string }{
+		{"targets-decided.json", event.TargetsDecidedEventType},
+		{"order-skipped.json", event.OrderSkippedEventType},
+		{"order-refused.json", event.OrderRefusedEventType},
+	} {
+		var month []event.Envelope
+		for _, e := range ofType(r.decisions, c.eventType) {
+			var p struct {
+				Tag string `json:"tag"`
+			}
+			decode(t, e, &p)
+			if e.ID == febDecisionID || p.Tag == febDecisionID {
+				month = append(month, e)
+			}
+		}
+		if len(month) != 1 {
+			t.Fatalf("February journalled %d %s, want one", len(month), c.eventType)
+		}
+		holdWireFixture(t, c.name, causeOf(t, r.run, month[0].ID), month[0])
+	}
+}
+
+// TestTheHandlerJournalsTheLatchedDecisionTheRestartCheckReads: the Boost
+// decision of a session spent boosted journals the latch the restart check
+// compares an approval with (ADR 0026, point 5; internal/restart,
+// TestTheRestartCheckReadsTheLatchOfTheEnginesWireFixture).
+func TestTheHandlerJournalsTheLatchedDecisionTheRestartCheckReads(t *testing.T) {
+	r := simulate(t, options{})
+	latched := ofType(r.decisions, event.TargetsDecidedEventType)[17]
+	holdWireFixture(t, "targets-decided-latched.json", causeOf(t, r, latched.ID), latched)
 }

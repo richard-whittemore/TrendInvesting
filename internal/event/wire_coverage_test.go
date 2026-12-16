@@ -71,6 +71,8 @@ const (
 	// The engine's wire fixtures, as the reporter reads them.
 	engineWire     = "internal/targetweight/testdata/wire/"
 	engineWireTest = "internal/report/wire_fixtures_test.go:TestTheReporterReadsTheEnginesWireFixtures"
+	// engineDecisionTest reads a momentum month's decision, skip and refusal.
+	engineDecisionTest = "internal/report/wire_fixtures_test.go:TestTheReporterReadsTheEnginesDecisionFixtures"
 
 	// turtleOnly holds for a type only the Turtle reducer (internal/strategy)
 	// or a backtest of it makes: cmd/engine's registry of live strategies
@@ -133,14 +135,19 @@ var wireCoverage = map[string]wireEntry{
 	"risk.margin.alarm":          {fixture: engineWire + "margin-alarm.json", test: engineWireTest, payload: func() any { return new(event.MarginAlarmPayload) }},
 	"risk.sale.withheld":         {fixture: engineWire + "sale-withheld.json", test: engineWireTest, payload: func() any { return new(event.SaleWithheldPayload) }},
 	"risk.reconciliation.result": {fixture: engineWire + "reconciliation-result.json", test: engineWireTest, payload: func() any { return new(event.ReconciliationResultPayload) }},
+	// The IBKR adapter's probe is held to the decision and the refusal
+	// (adapter/ibkr/tests/test_decision_fixtures.py), and the restart
+	// check's latch to a Boost decision beside them
+	// (internal/restart/latch_test.go). Not yet held to them: the restart
+	// check's rebalance in progress and journal-query.
+	"strategy.targets.decided": {fixture: engineWire + "targets-decided.json", test: engineDecisionTest, payload: func() any { return new(event.TargetsDecidedPayload) }},
+	"strategy.order.skipped":   {fixture: engineWire + "order-skipped.json", test: engineDecisionTest, payload: func() any { return new(event.OrderSkippedPayload) }},
+	"risk.order.refused":       {fixture: engineWire + "order-refused.json", test: engineDecisionTest, payload: func() any { return new(event.OrderRefusedPayload) }},
 	// Known gaps: sent between live programs, with no fixture that both
 	// sides are held to.
-	"strategy.targets.decided":       {knownGap: "the engine logs it; the reporter, the operator tool's restart check and the IBKR adapter's probe read it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and no reader's test decodes it"},
 	"market.mark.unavailable":        {knownGap: "the IBKR adapter (snapshot.py) sends it to the engine"},
 	"account.flex-status":            {knownGap: "the Flex reader (flex.py) writes the status file the engine reads it from"},
 	"strategy.run.approval-accepted": {knownGap: "the engine logs it; the operator tool's restart check reads it"},
-	"strategy.order.skipped":         {knownGap: "the engine logs it; the reporter reads it"},
-	"risk.order.refused":             {knownGap: "the engine logs it; the reporter and the IBKR adapter's probe read it"},
 	// No live program sends these to another.
 	"market.corporate-action":                 {noBoundary: "no live program writes one: the Flex reader keeps dividends in a file of its own (ADR 0019)"},
 	"market.instrument-classification":        {noBoundary: "no program writes one: only the retired Turtle reducer reads it (ADR 0009, ADR 0029)"},
@@ -174,7 +181,7 @@ var wireCoverage = map[string]wireEntry{
 
 // wireGaps is how many known gaps wireCoverage holds. Only ever lower it: a
 // new type that crosses a boundary comes with its fixture.
-const wireGaps = 6
+const wireGaps = 3
 
 // TestEveryEventTypeHasAWireFixtureOrAStatedReason holds wireCoverage to the
 // source: the event types internal/event declares, the fixtures that prove

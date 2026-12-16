@@ -1,0 +1,34 @@
+{
+  "id": "targets-decided:joint:2025-01-27T21:00:00Z",
+  "type": "strategy.targets.decided",
+  "schema_version": 10,
+  "event_time": "2025-01-27T21:00:00Z",
+  "causation_id": "session:17",
+  "payload": {
+    "account_id": "joint",
+    "strategy_id": "boost",
+    "decision_time": "2025-01-27T21:00:00Z",
+    "session_period_end": "2025-01-27T21:00:00Z",
+    "outcome": "decided",
+    "targets": [
+      {
+        "instrument_id": "SPY",
+        "weight": 1.47
+      }
+    ],
+    "boost": {
+      "instrument_id": "SPY",
+      "close": 147,
+      "rsi": 22.222222222222214,
+      "rsi_ready": true,
+      "trend_mean": 145.3,
+      "trend_mean_ready": true,
+      "exit_mean": 148.33333333333334,
+      "exit_mean_ready": true,
+      "latched_before": true,
+      "latched_after": true,
+      "target_in_force": 1.47,
+      "target_in_force_set": true
+    }
+  }
+}
