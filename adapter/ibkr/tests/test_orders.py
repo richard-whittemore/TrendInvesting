@@ -13,7 +13,7 @@ if tests_dir not in sys.path:
 from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS, contract, order, execution
 from test_connection import Harness
 from connection import REQUEST_ID_BASE, NotConnected
-from orders import (BrokerOrdersIncomplete, OrderTracker, OrderStatusReport, OpenOrderRecord, ExecutionReport,
+from orders import (AccountNotNamed, BrokerOrdersIncomplete, OrderTracker, OrderStatusReport, OpenOrderRecord, ExecutionReport,
                     CommissionReport, OpenOrdersUnsettled, UnrecognisedOrderReport, collect_broker_orders,
                     collect_settled_broker_orders, execution_report, match_on_reconnect, open_order_record,
                     parse_execution_time)
@@ -705,6 +705,98 @@ class AnotherAccountsRowsTests(unittest.TestCase):
                     h = self.harness(open_orders=[(7, order(account=account, **{field: value}))])
                     with self.assertRaises(ValueError):
                         collect_broker_orders(h.conn)
+
+
+class UnnamedAccountTests(unittest.TestCase):
+    """An open order or execution naming no account stops every path that reads one, before its numbers are read:
+    nobody can tell whose it is (ADR 0025 point 5; AGENTS.md: fail closed)."""
+
+    READS = (collect_broker_orders, collect_settled_broker_orders)
+    UNNAMED = ("", None, " ", "\t", "\u200b", 0, 7)  # nothing a person could read as an account
+
+    def assert_names_the_row(self, err, *parts):
+        self.assertIsInstance(err, ValueError)
+        for part in parts:
+            self.assertIn(part, str(err))
+        for number in (ACCOUNT, OTHER_ACCOUNT):
+            self.assertNotIn(number, str(err))
+
+    def harness(self, executions=(), open_orders=()):
+        h = Harness()
+        h.conn.connect()
+        h.fake.executions = [(contract(), row) for row in executions]
+        h.fake.open_orders = [(7, contract(), row, STATE) for row in open_orders]
+        return h
+
+    def test_the_account_read_of_orders_stops_on_an_unnamed_execution(self):
+        for read in self.READS:
+            for account in self.UNNAMED:
+                for fields in ({}, {"price": float("nan")}, {"time": "no time"}):
+                    with self.subTest(read=read.__name__, account=account, fields=fields):
+                        h = self.harness(executions=[execution(exec_id="x.01", account=account, **fields)])
+                        with self.assertRaises(AccountNotNamed) as caught:
+                            read(h.conn)
+                        self.assert_names_the_row(caught.exception, "order 7", "client 11", "'tag-1'", "'x.01'")
+
+    def test_the_account_read_of_orders_stops_on_an_unnamed_open_order(self):
+        for read in self.READS:
+            for account in self.UNNAMED:
+                for fields in ({}, {"total_quantity": None}):
+                    with self.subTest(read=read.__name__, account=account, fields=fields):
+                        h = self.harness(open_orders=[order(account=account, **fields)])
+                        with self.assertRaises(AccountNotNamed) as caught:
+                            read(h.conn)
+                        self.assert_names_the_row(caught.exception, "order 7", "client 11", "'tag-1'")
+
+    def test_a_live_unnamed_execution_stops_and_records_nothing(self):
+        for account in self.UNNAMED:
+            for price in (101.25, *UNUSABLE_PRICES):
+                with self.subTest(account=account, price=price):
+                    t = Tracked()
+                    t.cb.exec_details(-1, contract(), execution(exec_id="x.01", account=account, price=price))
+                    with self.assertRaises(AccountNotNamed) as caught:
+                        t.drain()
+                    self.assert_names_the_row(caught.exception, "order 7", "client 11", "'tag-1'", "'x.01'")
+                    self.assertEqual(t.reports, [])
+
+    def test_a_live_unnamed_execution_stops_even_when_its_execution_is_already_recorded(self):
+        t = Tracked()
+        t.cb.exec_details(-1, contract(), execution(exec_id="x.01"))
+        t.drain()
+        t.cb.exec_details(-1, contract(), execution(exec_id="x.01", account=""))
+        with self.assertRaises(AccountNotNamed):
+            t.drain()
+
+    def test_a_live_unnamed_open_order_stops_and_is_not_taken_as_another_accounts(self):
+        for account in self.UNNAMED:
+            for quantity in ("10", None):
+                with self.subTest(account=account, quantity=quantity):
+                    t = Tracked()
+                    status(t.cb, 7, "Submitted", "0", "10")
+                    t.cb.open_order(7, contract(), order(account=account, total_quantity=quantity), STATE)
+                    with self.assertRaises(AccountNotNamed) as caught:
+                        t.drain()
+                    self.assert_names_the_row(caught.exception, "order 7", "client 11", "'tag-1'")
+                    self.assertEqual(t.reports, [])
+                    t.cb.open_order(7, contract(), order(), STATE)
+                    t.drain()
+                    self.assertEqual([r.ibkr_status for r in t.of(OrderStatusReport)], ["Submitted"],
+                                     "the status held before it is this account's, kept")
+
+    def test_an_account_number_inside_an_order_reference_is_masked(self):
+        for account in (ACCOUNT, OTHER_ACCOUNT):
+            with self.subTest(account=account):
+                h = self.harness(open_orders=[order(account="", order_ref="by hand " + account)])
+                with self.assertRaises(AccountNotNamed) as caught:
+                    collect_broker_orders(h.conn)
+                self.assert_names_the_row(caught.exception, "by hand <account>")
+
+    def test_live_rows_naming_another_account_are_skipped_bad_numbers_included(self):
+        t = Tracked()
+        t.cb.open_order(8, contract(), order(account=OTHER_ACCOUNT, perm_id=9002, total_quantity=None), STATE)
+        t.cb.exec_details(-1, contract(), execution(exec_id="x.01", account=OTHER_ACCOUNT, price=float("nan")))
+        t.drain()
+        self.assertEqual(t.reports, [])
 
 
 class RequestIdTests(unittest.TestCase):

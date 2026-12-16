@@ -57,6 +57,7 @@ from book_basis import Basis
 from delivery import SnapshotRefused, nyse_calendar
 from incomplete_read import read_episode
 import loop as loop_module
+from orders import AccountNotNamed
 from loop import UNCHECKED, AdapterLoop, ReconcileIncomplete
 from orders import BrokerOrdersIncomplete
 from relay import OUTBOX_SUFFIX, RELEASED
@@ -1653,6 +1654,22 @@ class PostCloseTests(unittest.TestCase):
         for _ in range(40):
             loop.step()
         self.assert_stamped_at_read_time("open order", "perm:4242")
+
+    def test_a_row_naming_no_account_after_the_close_stops_the_adapter_and_delivers_nothing(self):
+        # Nobody can tell whose it is, so no reading can say no order or trade is this account's (ADR 0025 point 5).
+        working = (7, contract(), order(account=""), SimpleNamespace(status="Submitted"))
+        for kind, row in (("open_orders", working),
+                          ("executions", (contract(), execution(exec_id="x.01", account="")))):
+            with self.subTest(kind=kind):
+                self.setUp()
+                loop = self.loop()
+                loop.start()
+                setattr(self.fake, kind, [row])
+                write_stream(self.folder, FRIDAY, session_envelopes([FRIDAY]))
+                with self.assertRaises(AccountNotNamed):
+                    for _ in range(40):
+                        loop.step()
+                self.assertEqual(self.sent(BROKER_SNAPSHOT_TYPE), [])
 
     def test_an_execution_since_the_close_stamps_the_read_time(self):
         loop = self.loop()

@@ -62,7 +62,8 @@ const (
 // moment — its signed quantity and stop price — so a reader can see which
 // order changed and to what, without joining back to the decision that
 // placed it. Tag is that join: the id of the decision the order carries
-// (the proposal, or the strategy.exit-order.set in force).
+// (the proposal, or Turtle's retired strategy.exit-order.set; ADR 0029,
+// point 4).
 type OrderLifecyclePayload struct {
 	InstrumentID string `json:"instrument_id"`
 	// OrderID is the venue's own identifier for the order, as text so any

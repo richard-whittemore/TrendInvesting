@@ -10,7 +10,8 @@ import (
 // TestATransactionIDHoldingTheRestatementMarkRefusesTheLedger: the costs and
 // dividends readers split a record's ID at event.FlexCostRestated, so a
 // posting whose own transaction ID holds that mark would read as another
-// posting's restatement. The whole ledger is refused, and the Flex reader
+// posting's restatement, and a transfer's record would share a cost
+// restatement's record ID. The whole ledger is refused, and the Flex reader
 // writes no such ID (docs/manual/reconciliation.md, "The costs ledger").
 func TestATransactionIDHoldingTheRestatementMarkRefusesTheLedger(t *testing.T) {
 	t.Parallel()
@@ -19,6 +20,10 @@ func TestATransactionIDHoldingTheRestatementMarkRefusesTheLedger(t *testing.T) {
 		name, line, id string
 		decode         func([]byte) (int, error)
 	}{
+		{"cash", ledgerLine, "T1", func(raw []byte) (int, error) {
+			records, err := event.DecodeFlexLedger(raw)
+			return len(records), err
+		}},
 		{"costs", costLine, "C1", func(raw []byte) (int, error) {
 			records, err := event.DecodeFlexCosts(raw)
 			return len(records), err

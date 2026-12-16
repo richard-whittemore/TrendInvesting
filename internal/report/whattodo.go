@@ -83,6 +83,8 @@ var whatToDo = []whatToDoEntry{
 		"Before any restart, restore the log again from its backup with sudo rsync -a --chown=ti-trader:ti-trader (or sudo cp -p then sudo chown ti-trader:ti-trader), or set its time back with sudo touch -d '<a time before the current log's>' <restored log>, and check with ls -l --time-style=full-iso that it is older than the current log (alerts and dashboard, \"The history across restarts\").", nil, nil},
 	{"%s: rebalance withheld (%s)",
 		"Read the reason in the title and the row of that reason in the chapter that explains it.", nil, nil},
+	{"%s: reading after the close could not stand for the close",
+		"Read this alert's full text on the reporter's other channels for the reason, and fix its cause before the month's last session.", nil, nil},
 	{"%s: %s withheld this month (missing mark: %s — %s)",
 		"Acknowledge the page.", nil, nil},
 	{"%s: the server's clock failed its check",

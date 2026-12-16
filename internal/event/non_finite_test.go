@@ -61,7 +61,6 @@ func TestNonFiniteFiguresAreRejected(t *testing.T) {
 			}),
 			wantErr: "protective stop must be finite",
 		},
-
 		{
 			name: "campaign evaluated unit index below one",
 			payload: mutateEvaluated(func(p *event.CampaignEvaluatedPayload) {
@@ -138,145 +137,11 @@ func TestNonFiniteFiguresAreRejected(t *testing.T) {
 		},
 
 		{
-			name: "cash adjusted amount is nan",
-			payload: mutateCashAdjusted(func(p *event.NotionalAccountCashAdjustedPayload) {
-				p.Amount = math.NaN()
-			}),
-			wantErr: "amount must be finite",
-		},
-		{
-			name: "cash adjusted equity before is nan",
-			payload: mutateCashAdjusted(func(p *event.NotionalAccountCashAdjustedPayload) {
-				p.EquityBefore = math.NaN()
-			}),
-			wantErr: "equity before must be finite",
-		},
-		{
-			name: "cash adjusted equity after is positive infinity",
-			payload: mutateCashAdjusted(func(p *event.NotionalAccountCashAdjustedPayload) {
-				p.EquityAfter = math.Inf(1)
-			}),
-			wantErr: "equity after must be finite",
-		},
-		{
-			// A withdrawal that empties the account: the figure is finite and
-			// arithmetically consistent with the amount, and is refused for
-			// being non-positive rather than for being unreadable.
-			name: "cash adjusted equity after is not positive",
-			payload: mutateCashAdjusted(func(p *event.NotionalAccountCashAdjustedPayload) {
-				p.Amount = -p.EquityBefore
-				p.EquityAfter = 0
-			}),
-			wantErr: "equity after must be positive",
-		},
-		{
-			name: "cash adjusted starting figure before is nan",
-			payload: mutateCashAdjusted(func(p *event.NotionalAccountCashAdjustedPayload) {
-				p.StartingFigureBefore = math.NaN()
-			}),
-			wantErr: "starting figure before must be finite",
-		},
-		{
-			name: "cash adjusted starting figure after is negative infinity",
-			payload: mutateCashAdjusted(func(p *event.NotionalAccountCashAdjustedPayload) {
-				p.StartingFigureAfter = math.Inf(-1)
-			}),
-			wantErr: "starting figure after must be finite",
-		},
-		{
-			name: "cash adjusted starting figure after is not positive",
-			payload: mutateCashAdjusted(func(p *event.NotionalAccountCashAdjustedPayload) {
-				p.StartingFigureAfter = 0
-			}),
-			wantErr: "starting figure after must be positive",
-		},
-		{
-			name: "cash adjusted notional before is nan",
-			payload: mutateCashAdjusted(func(p *event.NotionalAccountCashAdjustedPayload) {
-				p.NotionalBefore = math.NaN()
-			}),
-			wantErr: "notional before must be finite",
-		},
-		{
-			name: "cash adjusted notional after is nan",
-			payload: mutateCashAdjusted(func(p *event.NotionalAccountCashAdjustedPayload) {
-				p.NotionalAfter = math.NaN()
-			}),
-			wantErr: "notional after must be finite",
-		},
-		{
-			name: "cash adjusted notional after is not positive",
-			payload: mutateCashAdjusted(func(p *event.NotionalAccountCashAdjustedPayload) {
-				p.NotionalAfter = -1
-			}),
-			wantErr: "notional after must be positive",
-		},
-
-		{
 			name: "cash movement equity before is nan",
 			payload: mutateCashMovement(func(p *event.CashMovementPayload) {
 				p.EquityBefore = math.NaN()
 			}),
 			wantErr: "equity before must be finite",
-		},
-
-		{
-			name: "drawdown step notional before is nan",
-			payload: mutateDrawdownStep(func(p *event.DrawdownStepAppliedPayload) {
-				p.NotionalBefore = math.NaN()
-			}),
-			wantErr: "notional before must be finite",
-		},
-		{
-			name: "drawdown step notional after is positive infinity",
-			payload: mutateDrawdownStep(func(p *event.DrawdownStepAppliedPayload) {
-				p.NotionalAfter = math.Inf(1)
-			}),
-			wantErr: "notional after must be finite",
-		},
-
-		{
-			name: "rebase previous starting figure is nan",
-			payload: mutateRebased(func(p *event.NotionalAccountRebasedPayload) {
-				p.PreviousStartingFigure = math.NaN()
-			}),
-			wantErr: "previous starting figure must be finite",
-		},
-		{
-			name: "rebase new starting figure is nan",
-			payload: mutateRebased(func(p *event.NotionalAccountRebasedPayload) {
-				p.NewStartingFigure = math.NaN()
-			}),
-			wantErr: "new starting figure must be finite",
-		},
-		{
-			name: "rebase equity is positive infinity",
-			payload: mutateRebased(func(p *event.NotionalAccountRebasedPayload) {
-				p.Equity = math.Inf(1)
-			}),
-			wantErr: "equity must be finite",
-		},
-
-		{
-			name: "recovery equity is nan",
-			payload: mutateRecovered(func(p *event.NotionalAccountRecoveredPayload) {
-				p.Equity = math.NaN()
-			}),
-			wantErr: "equity must be finite",
-		},
-		{
-			name: "recovery starting figure is nan",
-			payload: mutateRecovered(func(p *event.NotionalAccountRecoveredPayload) {
-				p.StartingFigure = math.NaN()
-			}),
-			wantErr: "starting figure must be finite",
-		},
-		{
-			name: "recovery notional before is negative infinity",
-			payload: mutateRecovered(func(p *event.NotionalAccountRecoveredPayload) {
-				p.NotionalBefore = math.Inf(-1)
-			}),
-			wantErr: "notional before must be finite",
 		},
 	}
 
@@ -307,32 +172,8 @@ func mutateEvaluated(mutate func(*event.CampaignEvaluatedPayload)) event.Campaig
 	return payload
 }
 
-func mutateCashAdjusted(mutate func(*event.NotionalAccountCashAdjustedPayload)) event.NotionalAccountCashAdjustedPayload {
-	payload := validNotionalAccountCashAdjusted()
-	mutate(&payload)
-	return payload
-}
-
 func mutateCashMovement(mutate func(*event.CashMovementPayload)) event.CashMovementPayload {
 	payload := validCashMovement()
-	mutate(&payload)
-	return payload
-}
-
-func mutateDrawdownStep(mutate func(*event.DrawdownStepAppliedPayload)) event.DrawdownStepAppliedPayload {
-	payload := validDrawdownStepApplied()
-	mutate(&payload)
-	return payload
-}
-
-func mutateRebased(mutate func(*event.NotionalAccountRebasedPayload)) event.NotionalAccountRebasedPayload {
-	payload := validNotionalAccountRebased()
-	mutate(&payload)
-	return payload
-}
-
-func mutateRecovered(mutate func(*event.NotionalAccountRecoveredPayload)) event.NotionalAccountRecoveredPayload {
-	payload := validNotionalAccountRecovered()
 	mutate(&payload)
 	return payload
 }

@@ -12,13 +12,6 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// The Flex reader's ledger record: its source and the prefix of its ID
-// (adapter/ibkr/flex.py, SOURCE and ID_PREFIX).
-const (
-	flexSource   = "ibkr-flex"
-	flexIDPrefix = "ibkr-flex:"
-)
-
 // CashMovement is one deposit (a positive Amount) or withdrawal (a negative
 // one) the Flex reader recorded, as of its broker time.
 type CashMovement struct {
@@ -119,23 +112,12 @@ func coveredToOf(path string, readFile func(string) ([]byte, error)) string {
 	return day.Format(time.DateOnly)
 }
 
-// ledgerRecord is one line of the ledger, as the Flex reader writes it.
-type ledgerRecord struct {
-	ID            string          `json:"id"`
-	Type          string          `json:"type"`
-	SchemaVersion uint32          `json:"schema_version"`
-	EventTime     time.Time       `json:"event_time"`
-	Source        string          `json:"source"`
-	Payload       json.RawMessage `json:"payload"`
-	Note          string          `json:"note,omitempty"`
-}
-
 // ParseCashLedger reads a ledger's bytes. Every line must be a cash movement
-// at version 2 from the Flex reader that validates at its version
-// (event.CashMovementPayload.ValidateSchema), whose ID is its transaction ID
-// and is not repeated, and the file must end with a whole line: one line
-// that is not refuses the whole ledger, as the reader itself refuses to
-// append to it, so a part of the record is never taken for all of it.
+// as the Flex reader writes it, by the engine's own rule
+// (event.DecodeFlexLedgerLine), whose ID is not repeated, and the file must
+// end with a whole line: one line that is not refuses the whole ledger, as
+// the reader itself refuses to append to it, so a part of the record is
+// never taken for all of it.
 func ParseCashLedger(raw []byte) CashLedger {
 	if len(raw) == 0 {
 		return CashLedger{Read: true}
@@ -156,18 +138,13 @@ func ParseCashLedger(raw []byte) CashLedger {
 	return CashLedger{Read: true, Movements: movements}
 }
 
-// readLedgerLine reads one line by the reader's own field set, strictly:
-// the envelope's RECORD_FIELDS and OPTIONAL_RECORD_FIELDS (the note) and the
-// payload's PAYLOAD_FIELDS and OPTIONAL_PAYLOAD_FIELDS (adapter/ibkr/flex.py,
-// read_ledger), the same set the reader refuses to append past.
+// readLedgerLine is a ledger line's movement, and whether it is a cash
+// movement as the Flex reader writes it (event.DecodeFlexLedgerLine).
 func readLedgerLine(line []byte) (CashMovement, bool) {
-	var r ledgerRecord
-	if event.DecodeStrict(line, &r) != nil || r.Type != event.CashMovementEventType || r.SchemaVersion != event.CashMovementTransferVersion || r.Source != flexSource {
+	r, err := event.DecodeFlexLedgerLine(line)
+	if err != nil {
 		return CashMovement{}, false
 	}
-	var p event.CashMovementPayload
-	if event.DecodeStrict(r.Payload, &p) != nil || p.ValidateSchema(r.SchemaVersion) != nil || r.ID != flexIDPrefix+p.TransactionID || !r.EventTime.Equal(p.AsOf) {
-		return CashMovement{}, false
-	}
+	p := r.Payload
 	return CashMovement{AsOf: p.AsOf, Amount: p.Amount, TransactionID: p.TransactionID}, true
 }

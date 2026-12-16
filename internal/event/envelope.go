@@ -1,5 +1,5 @@
 // Package event defines the transport-neutral contract shared by the Go
-// application, the LEAN adapter, persistence, and deterministic replay.
+// application, the Python adapters, persistence, and deterministic replay.
 //
 // Schema version names. Each payload type's versions are named constants
 // whose values are fixed by the journals that recorded them (ADR 0015), so a

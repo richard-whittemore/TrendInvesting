@@ -12,6 +12,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 tests_dir = Path(__file__).resolve().parent
@@ -22,7 +23,7 @@ import test_margin_reading as margin
 from connection import StopRequested
 from engine_client import EngineRejected
 from engine_double import LoggedEngine
-from fake_tws import ACCOUNT, FakeTWS, contract
+from fake_tws import ACCOUNT, FakeTWS, contract, execution, order
 from incomplete_read import EPISODE_SUFFIX
 from margin_reading import MARGIN_READING_TYPE
 from relay import EngineUnavailable
@@ -30,6 +31,7 @@ from account import EXCESS_LIQUIDITY, NET_LIQUIDATION, Money
 from snapshot import (ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, AccountReading,
                       broker_snapshot_record)
 from delivery import nyse_calendar
+from orders import AccountNotNamed
 from test_delivery import RUN, SPY_CON_ID
 from test_loop import SUMMARY, Ids
 from scenario_harness import close_id
@@ -208,6 +210,20 @@ class ExtraSnapshotTests(unittest.TestCase):
             loop.step()
         snap, = self.full()
         self.assertEqual(snap["payload"]["positions"][0]["quantity"], 100)
+
+    def test_a_row_naming_no_account_stops_the_adapter_and_sends_no_snapshot(self):
+        # ADR 0025 point 5: unlike a read that fails, it is an order or trade nobody can place in an account.
+        working = (7, contract(), order(account=""), SimpleNamespace(status="Submitted"))
+        for kind, row in (("open_orders", working),
+                          ("executions", (contract(), execution(exec_id="x.01", account="")))):
+            with self.subTest(kind=kind):
+                self.setUp()
+                loop = self.started()
+                self.withheld_only(loop)
+                setattr(self.fake, kind, [row])
+                with self.assertRaises(AccountNotNamed):
+                    loop.step()
+                self.assertEqual((self.full(), self.planned()), ([], []))
 
     # -- a read that fails ------------------------------------------------------
     def test_a_failed_read_sends_nothing_is_not_repeated_and_never_stops_the_adapter(self):

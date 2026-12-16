@@ -196,8 +196,8 @@ from decimal import Decimal
 from connection import Connection, LinkChanged, NotConnected, StopRequested
 from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, market_open,
                       nyse_calendar, run_name)
-from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
-                    OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
+from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, AccountNotNamed,
+                    BrokerOrdersIncomplete, OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
@@ -1575,6 +1575,12 @@ class AdapterLoop:
                 self.step()
         except StopRequested:
             pass
+        except AccountNotNamed:
+            # A stop for a person ends the episode (ADR 0025, amended
+            # 2026-12-14, clarification 4). Ended here, not in reconcile: the
+            # row can arrive at any callback taken, the back-off's included.
+            self._incomplete.stopped()
+            raise
         finally:
             self.close()
 
