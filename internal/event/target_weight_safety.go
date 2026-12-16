@@ -7,7 +7,6 @@ import (
 	"math"
 	"math/big"
 	"slices"
-	"strconv"
 	"time"
 )
 
@@ -438,10 +437,7 @@ func withinCashDriftBound(drift, netLiquidation float64) bool {
 	if !isFinite(drift) || !isFinite(netLiquidation) {
 		return true
 	}
-	exact := func(x float64) *big.Rat {
-		r, _ := new(big.Rat).SetString(strconv.FormatFloat(math.Abs(x), 'g', -1, 64))
-		return r
-	}
+	exact := func(x float64) *big.Rat { return DecimalRat(math.Abs(x)) }
 	bound := new(big.Rat).Mul(exact(CashDriftBound), exact(netLiquidation))
 	return exact(drift).Cmp(bound) <= 0
 }
