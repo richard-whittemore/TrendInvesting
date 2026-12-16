@@ -40,9 +40,11 @@ It has four commands:
 
 **`-account` is the account's name in the engine's configuration**, its
 `account_id`: `joint` for Boost (`/etc/trend-investing/engines/boost.config`).
+For an IRA, read it in that account's own file (`trad-ira.config` for the
+Traditional IRA).
 It is not the IBKR account number, which only the adapter holds. The alerts
 use the same name (`joint: engine halted (...)`), and every alert key ends
-with `@joint`. An instruction for any other name is refused by the engine
+with `@` and that name (`@joint`). An instruction for any other name is refused by the engine
 with no effect (see "What can go wrong" below).
 
 ## Who can write an instruction
@@ -300,9 +302,9 @@ Degraded on that holding, the run's approval must also clear that incident
 For an IRA, clear only after IBKR shows the order finished. A later IBKR
 report on a cleared IRA order is refused, which stops the engine until you
 reconcile. The reporter reads the clearance the same way, so that report
-also raises the urgent "venue report not read" alert. The momentum engine
-is not composed into the running program yet (only Boost is), so today an
-IRA's clearance is read by the momentum strategy and its tests only.
+also raises the urgent "venue report not read" alert. The Traditional IRA's
+running engine reads a clearance this way, including one for a rebalance
+that a fresh run's approval carried in.
 
 For Boost (the joint account), a clearance means something else: it
 settles one order the adapter **never sent**, after `relay.py resolve
@@ -331,9 +333,11 @@ the order never leaves the adapter (the owner's decision of 2026-10-22;
 
 - **Its session is over** (it was for a day that has ended). The adapter
   retires it **by itself**. You do nothing; you get a routine message.
-- **IBKR can never accept it as it stands**: it is not a limit order, it is
-  for a fraction of a share, or the stock has no IBKR contract number in
-  the adapter's configuration. The adapter **stops at that order** and you
+- **IBKR can never accept it as it stands**: it is not a limit order, its
+  quantity is finer than the account's configuration allows (for Boost, any
+  fraction of a share), or there is no usable IBKR contract number for the
+  stock (neither the adapter's configuration nor a recorded mark names one,
+  or what they name is invalid or disagrees). The adapter **stops at that order** and you
   are paged ("order ... not acknowledged"). Once you have found the cause,
   you retire it yourself.
 - **It is outside a hard limit** (`adapter-limit:<name>`, the adapter's
@@ -344,9 +348,11 @@ the order never leaves the adapter (the owner's decision of 2026-10-22;
   order and pages again, even after that order's session is over: that is
   expected, not a new fault.
 
-For either stop, retire the order with the adapter's own command:
+For either stop, retire the order with the adapter's own command, run on the
+server from the folder that holds the adapter's code:
 
 ```
+cd /opt/trend-investing/adapter
 sudo -u ti-trader python3 adapter/ibkr/relay.py retire \
   /var/lib/trend-investing/adapters/boost/pending.json <client order id> \
   --by <your name> --reason "no contract number for SPY; added to con_ids"
@@ -383,7 +389,8 @@ its next decision. You then get one routine message, "order ... retired
 
 ## Acknowledging an alert
 
-A Degraded, Halted or reconciliation alert is sent again every
+A Degraded, Halted or reconciliation alert, and for an IRA a withheld month,
+a withheld pick or a sell held back, is sent again every
 `-repeat-interval` (30 minutes on the server), around the clock, overnight
 and at weekends included, until you acknowledge it
 ([alerts](alerts-and-dashboard.md), "Repeated until you acknowledge it" and
@@ -464,7 +471,8 @@ wrote <file>: start the fresh run with -approval <file> (docs/runbooks/durable-l
 For an IRA (the log is a momentum run's), the approval states no latch: it
 states the rebalance the log ends with in progress, read from the log's
 orders and the run's record of the approval it accepted, or that none is
-(`operator.run.approved` schema version 6; ADR 0026, point 5). A restart
+(`operator.run.approved` from schema version 6; this build writes version 8;
+ADR 0026, point 5). A restart
 mid-rebalance sends nothing for that decision time until you clear it, so a
 log that ends mid-rebalance prints the rebalance, its phase (`sells-working`:
 its sells were working and its buys never planned; `buys-working`: its buys
@@ -478,7 +486,10 @@ run-2026-10-30.log ends mid-rebalance: targets-decided:<account>:2026-10-30T20:0
 The engine checks the approval's rebalance against the log before it starts
 ([restart](restart.md), "Starting a fresh run"). An IRA's first run is
 approved with `operator approve -first-run -strategy momentum ...` (the
-default `-strategy` is `boost`); a dry-run first run needs no approval.
+default `-strategy` is `boost`). The engine starts a dry-run first run
+without an approval, but approve it too when an adapter feeds it: with no
+starting book to compare, its first reading halts the account
+([first dry-run day](../runbooks/first-dry-run-day.md)).
 
 If the kill switch was engaged when the previous run ended, it also says so:
 a fresh run starts with the switch released, so record it again with
@@ -527,7 +538,7 @@ since there is no previous log to read. Check the paper account's holdings
 and total cash (`TotalCashValue`) in IBKR, then:
 
 ```
-operator approve -first-run -account <IBKR account> -by owner \
+operator approve -first-run -account joint -by owner \
   -positions SPY=<shares> -cash <total cash> -currency USD \
   -out /var/lib/trend-investing/engines/boost/first-run-approval.json
 ```
@@ -550,7 +561,7 @@ prints that book back before the next step. A first run in paper or live
 mode does not start without its approval.
 
 The engine checks the approval against the same log when the fresh run
-starts (see [restart](restart.md), "What the engine checks"). One more check
+starts (see [restart](restart.md), "Starting a fresh run"). One more check
 is new: an approval that carries the incident in force and says its sale
 was **not** attempted is refused when the log records an attempt, because the
 new run would otherwise try the sale a second time (ADR 0019, amended
@@ -615,7 +626,8 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `operator: invalid alert acknowledged payload: account id is required` (or `alert key is required`, `acknowledged by is required`) | Nothing written | Add `-account`, `-alert` or `-by` |
 | `operator: -alert must hold no newline: ...` | Nothing written (spaces around the key are trimmed, a line break inside it is refused) | Copy the key from the alert again, in single quotes, on one line |
 | `operator: -log is required: the previous run's durable log (or -first-run for an account's first run)` or `operator: -out is required: where to write the approval` (`approve`) | Nothing written | Name the previous run's log with `-log`, or, for the account's first run (no previous log), add `-first-run` with `-positions`, `-cash` and `-currency`; and name where to write the approval with `-out` |
-| `operator: -first-run approves an account's first run, which has no previous log: leave out -log`, `... which has no incident to clear: leave out -clear-incident`, or `... which has no incident whose sale to state: leave out -sale-attempted` (`approve`) | Nothing written | Run it again for the first run with only `-account`, `-by`, `-positions`, `-cash`, `-currency` and `-out` |
+| `operator: -first-run approves an account's first run, which has no previous log: leave out -log`, `... which has no incident to clear: leave out -clear-incident`, `... which no earlier run left an order for: leave out -never-sent`, or `... which has no incident whose sale to state: leave out -sale-attempted` (`approve`) | Nothing written | Run it again for the first run with only `-account`, `-by`, `-positions`, `-cash`, `-currency` and `-out`, and `-strategy momentum` for an IRA |
+| `operator: -strategy names a first run's strategy; a fresh run's is read from -log`, or `operator: -strategy "...": the configuration's strategy_id is boost or momentum` (`approve`) | Nothing written | Leave `-strategy` out with `-log`; with `-first-run`, give `boost` or `momentum` |
 | `operator: -<positions, cash or currency> is required: a starting book states the holdings (-positions, empty when none), the total cash (-cash) and its currency (-currency) checked in IBKR` | Nothing written: a starting book is all three or none | Read the holdings and `TotalCashValue` in IBKR and give all three |
 | `operator: -positions "...": "..." is not SYM=shares, a whole number of shares`, `... names <SYM> twice`, or `operator: -cash "..." is not an amount of cash` | Nothing written | Write holdings as `SPY=100` (several as `SPY=100,QQQ=5`), whole shares, each symbol once, and cash as a plain number |
 | `operator: starting book position <SYM> states a zero quantity; an instrument not held is left out` (`approve`) | Nothing written: a holding of zero shares is stated by leaving the instrument out | Leave that instrument out of `-positions` (`-positions ""` when nothing is held) |
@@ -632,7 +644,9 @@ When the tool refuses, it writes nothing; run it again once fixed.
 | `engine: decode <id> in <log>: ...`, or `engine: <id> in <log>: ...` naming what is invalid in an engine-state, order or withheld-sale record (`approve`; the engine's own check of an approval says the same) | Nothing written: a record the approval depends on cannot be read | Treat the log as damaged: `docs/runbooks/durable-log.md` |
 | `engine: the rebalance in progress of <log> cannot be read back: ...` (`approve`, an IRA's log) | Nothing written: a record the IRA's rebalance in progress is read from cannot be read, or the run refused its only approval and accepted none, so the state in force is not that log's | For a refused approval: move the log, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then approve the run before it (the message names it when the refused approval reads as this account's, else the latest run left in the folder), or, after an account's first run, start again with `operator approve -first-run -strategy momentum`. Otherwise treat the log as damaged: `docs/runbooks/durable-log.md` |
 | `engine: <log> is not a momentum run's log: its configuration names strategy "...", so it is not this IRA's run` (the engine's refusal of an IRA approval at its start) | The run does not start: the latest log in the IRA's folder is another strategy's | If the log does not belong in this folder, move it, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then write the approval from the IRA's own latest log |
+| `engine: <log> is the run of "...", not of "..."` (`approve`, an IRA's log) | Nothing written: `-account` is not the account that log ran for | Give the name in that account's configuration, or the right account's log |
 | `operator: <file> already exists; an approval is evidence and is never overwritten (ADR 0018)` | Nothing written | Choose a new `-out` name |
+| `operator: create the approval: ... permission denied` | Nothing written: the user you ran it as cannot write that folder | Run `approve` as `sudo -u ti-trader`, with `-out` in the account's engine folder |
 | The approval prints `the kill switch was engaged when it ended; a fresh run starts with it released ...` | The approval is written; the fresh run will start with the switch off | Record `operator kill-switch -state engaged` before starting the engine |
 
 ### When you retire an order
@@ -719,7 +733,7 @@ tool records); `TestTheOperatorsKillSwitchStopsAndReleasesOrders`,
 `TestTheOperatorInboxMustNotBeWritableByOthers`,
 `TestTheOperatorInboxBelongsToAUserTheEngineDoesNotRunAs`,
 `TestTheEngineWritesNothingIntoTheOperatorInbox`,
-`TestTheEnginesNotesFolderIsItsOwn`, `TestAMarkerInTheInboxDoesNotSettleARecord`,
+`TestTheEnginesNotesFolderIsItsOwn`, `TestAMarkerInTheInboxIsRefusedAtTheStart`,
 `TestARecordAnEarlierLayoutDeliveredIsNotRecordedTwice`,
 `TestARecordUnreadableAtRunTimeStopsTheDelivery`,
 `TestAnUnlistableInboxAtRunTimeStopsTheDelivery`,

@@ -41,7 +41,8 @@ state the account was in.
 
 A small file `operator approve` writes for you from the previous log
 ([operator](operator.md)), or that you write by hand (the durable log
-runbook has the template). `operator` is installed on the server: run it as
+runbook has the template; the file must also hold the key `starting_book`,
+`null` when you state no book). `operator` is installed on the server: run it as
 `sudo -u ti-trader operator approve ...`. It holds:
 
 - the account;
@@ -52,7 +53,8 @@ runbook has the template). `operator` is installed on the server: run it as
 - who approved and when;
 - the state in force: whether Boost's boost was on ("latched") when the
   previous run ended. The new run starts from that, rather than working it
-  out again from prices;
+  out again from prices. An IRA's approval states no latch: it states the
+  rebalance the previous run left in progress, or that there was none;
 - the incident still in force, if the previous run ended in one (otherwise
   `null`): whether it holds the account Degraded (and on which instruments,
   orders and cash) or Halted, so the new run starts under the same
@@ -161,7 +163,10 @@ runbook"); the section is named where there is one.
 | What you see | What the program does | What you do |
 | --- | --- | --- |
 | `... already holds an earlier run's durable log, ..., so this is a fresh run, and a fresh run decides nothing until the owner's approval is recorded` | Refuses to start, naming the latest log. | Write the approval with `operator approve` and set `TI_RESTART_ARGS=-approval <file>` (durable log runbook, "Start a fresh run after an earlier one"). After a crash, resume instead; the message ends `that run was stopped cleanly, so it is not resumed` when the latest run did not crash. |
-| `-approval names an earlier run, but ... holds no earlier run's durable log` | Refuses: a first run needs no approval. | Leave `TI_RESTART_ARGS` empty. |
+| `... holds no earlier run, so this is the account's first run, and a first paper run decides nothing until the owner's approval states the starting book ...` | Refuses: a paper or live account's first run needs an approval that states the book you checked in IBKR. | Write it with `operator approve -first-run` ([operator](operator.md), "An approval") and set `TI_RESTART_ARGS=-approval <file>`. |
+| `the approval in ... names an earlier run, "...", but ... holds no earlier run's durable log (*.log): this is a first run ...` | Refuses: the approval is a fresh run's, and the folder holds no run. | Check the folder first: if the account has run before, its logs are missing, so find them. For a true first run, write the approval with `operator approve -first-run`. |
+| `the approval in ... is a first run's, but ... holds an earlier run, ...` | Refuses: a first run's approval never starts a run after another. | Approve the latest run with `operator approve -log`. |
+| `another engine of this instance runs: it holds ..., the instance lock ...` | Refuses: one engine at a time for each account. | Stop the running engine first, or leave it running. |
 | `-approval and -resume cannot both be given` | Refuses: a crash resume needs no approval. The one exception is a cut-short start (below). | Pass one or the other. |
 | `the approval in ... is for account "..."; this configuration decides "..."` | Refuses. | Approve the right account's log. |
 | `the approval in ... names ..., but the latest earlier run in ... is ...; approve the latest run` | Refuses, naming the latest run. | Approve that log. |
@@ -181,6 +186,8 @@ runbook"); the section is named where there is one.
 | `the approval clears incident "...", but ... ended ... in incident ...: an approval clears only that incident, by its ID`, or `the approval carries incident "..." in force, but ... the incident in force is that one, under its ID` | Refuses, naming the log's incident: the continued incident's ID, or else the ID of the first `strategy.engine.state` record out of Normal. | Use that ID. |
 | `the approval clears incident "...", but ... records no incident: it ended normal`, or `the approval carries incident "..." in force, but ... records no incident: it ended normal` | Refuses: there is nothing to clear or continue. | Write `"incident_id": ""` and `"incident_in_force": null`. |
 | `... records an attempt of incident ...'s one sale back to 98% ..., but the approval states it not attempted` | Refuses: the new run would try the sale again, and the rule is one attempt per incident (ADR 0019, amended 2026-10-15). Saying attempted is always accepted. | Write the approval again with `operator approve`, without hand edits and without `-sale-attempted`: the tool takes the recorded attempt from the log and carries it attempted (it refuses the flag here, since the log already records the attempt) ([operator](operator.md), "An approval"). |
+| `the approval carries the settlement of order(s) ... as never sent, which ... does not record as a sale of incident ...`, or `... records <n> of incident ...'s sales back to 98% retired as never sent, but the approval states <m>` | Refuses: the approval's account of the incident's sales is not the log's. | Write the approval again with `operator approve`, without hand edits. |
+| `... ends with a cash difference pending a reading of IBKR's statement and not yet decided: ...` | Refuses an approval that states no starting book: the fresh run would forget the difference (ADR 0019, amended 2026-10-21). | Write the approval again with the book you checked in IBKR (`-positions`, `-cash`, `-currency`). Next time, stop the engine only once the difference is decided ([operator](operator.md), "When you run the tool"). |
 | `... holds nothing past its configuration, and this run's configuration input is the one it opens with ...: resume ... with -resume, or declare a new start with -as-of` | Refuses: the latest log is a start cut short with this very start (configuration and `-as-of`), and a crash of this run before its approval was recorded could not be told apart from it. | Resume that log, or pick a new `TI_AS_OF`. |
 | `... opens with this run's configuration input, so a crash of this run before its approval was recorded would leave a log no resume could tell from a resume of ... abandoned after its configuration` | Refuses: `TI_AS_OF` repeats the start of an earlier run in the folder. | Pick a new `TI_AS_OF`. |
 | `... already exists: a durable log is recorded evidence and is never appended to or overwritten` | Refuses: `TI_RUN` names an existing log. The message says whether that log's run can be resumed or was stopped cleanly. | Set `TI_RUN` to a new name. |
@@ -196,7 +203,7 @@ runbook"); the section is named where there is one.
 | `-resume names ..., whose run was stopped cleanly and did not crash, so it is not resumed` | Refuses, whatever else is set: the log ends in the mark a clean stop leaves, so the run did not crash. Nothing is created, and nothing overrides it. | Start a fresh run: a new `TI_RUN`, a new `TI_AS_OF`, and `TI_RESTART_ARGS=-approval <file>` with the approval `operator approve -log <that log>` writes (durable log runbook, "Start a fresh run after an earlier one"). |
 | `-resume names ..., but the latest run in ..., the directory of -log, is "..."` | Refuses: only the crashed run, which is the latest run, is resumed. | Resume that log, or start a fresh run with an approval; when the message says that run was stopped cleanly, only the fresh run. |
 | `-resume names ..., a resume of ... abandoned partway: its committed records are a prefix of that log's` | Refuses: a newer log holding an exact copy of the start of an older log's records is a resume that stopped partway (refused for divergence, or crashed), not a run. The engine skips it when finding the latest run and names the run it copied (the newest one, never another such copy). | Resume or approve the named run (approve it only, when the message says it was stopped cleanly); keep the copy as evidence (ADR 0027 §6). |
-| `-resume names ..., which holds no committed record` | Refuses: a log with only its header is an abandoned start (a fresh run or a resume that crashed before its first record), and nothing in it tells which. | Start the fresh run again with its `-as-of` and approval (a first run needs none); only if the latest run itself crashed, resume that. Keep the empty log. |
+| `-resume names ..., which holds no committed record` | Refuses: a log with only its header is an abandoned start (a fresh run or a resume that crashed before its first record), and nothing in it tells which. | Start the fresh run again with its `-as-of` and approval (only a dry run's first run needs none, though the message says so of any first run); only if the latest run itself crashed, resume that. Keep the empty log. |
 | `... holds nothing past its configuration, and ... holds an earlier run, ..., so its start was a fresh run whose approval was never recorded: resume it with -approval naming ...` | Refuses the resume without the approval: the fresh run crashed before recording it. | Resume with `-resume` and the same `-approval`; the engine checks it against the earlier run and records it. If that crashed too, resume the same cut-short log again with the same approval. |
 | `the durable log opens with a different configuration input from the one this invocation composed; resume with the -config and -as-of the logged run started with` | Refuses. | Keep `TI_AS_OF` as the crashed run had it, and the configuration unchanged. |
 | `the durable log was recorded by run ... / ..., not this run ... / ...` | Refuses: the configuration changed, so this is not the same run. | Start a fresh run you approve instead. |
