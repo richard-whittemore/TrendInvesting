@@ -15,7 +15,8 @@ from test_connection import Harness
 from connection import REQUEST_ID_BASE, NotConnected
 from orders import (BrokerOrdersIncomplete, OrderTracker, OrderStatusReport, OpenOrderRecord, ExecutionReport,
                     CommissionReport, OpenOrdersUnsettled, UnrecognisedOrderReport, collect_broker_orders,
-                    collect_settled_broker_orders, execution_report, match_on_reconnect, parse_execution_time)
+                    collect_settled_broker_orders, execution_report, match_on_reconnect, open_order_record,
+                    parse_execution_time)
 
 STATE = SimpleNamespace(status="Submitted")
 # ibapi marks an unset price with sys.float_info.max (ibapi.const.UNSET_DOUBLE).
@@ -100,6 +101,26 @@ class OrderStatusTests(unittest.TestCase):
         self.assertEqual((report.shares, report.cum_qty), (Decimal("4"), Decimal("4")))
         normal = execution_report(contract(), execution(price=101.25, avg_price=101.3))
         self.assertEqual((normal.price, normal.avg_price), (Decimal("101.25"), Decimal("101.3")))
+
+    def test_a_fill_price_that_is_infinite_or_none_is_refused_not_read_as_unset(self):
+        for value in (float("inf"), float("-inf"), float("nan"), None):
+            for field in ("avg", "last"):
+                with self.subTest(value=value, status_field=field):
+                    t = Tracked()
+                    t.cb.open_order(7, contract(), order(total_quantity=Decimal("10")), STATE)
+                    status(t.cb, 7, "Submitted", "4", "6", **{field: value})
+                    with self.assertRaises(ValueError):
+                        t.drain()
+                    self.assertEqual(t.of(OrderStatusReport), [])
+            for field in ("price", "avg_price"):
+                with self.subTest(value=value, execution_field=field), self.assertRaises(ValueError):
+                    execution_report(contract(), execution(**{field: value}))
+
+    def test_an_orders_limit_and_aux_price_are_absent_when_unset_infinite_or_none(self):
+        for value in (UNSET_DOUBLE, float("inf"), None):
+            with self.subTest(value=value):
+                record = open_order_record(7, contract(), order(lmt_price=value, aux_price=value), STATE)
+                self.assertEqual((record.limit_price, record.aux_price), (None, None))
 
     def test_open_order_record_carries_ibkr_ids_and_the_tag(self):
         t = Tracked()

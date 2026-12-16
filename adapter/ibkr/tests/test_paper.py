@@ -1012,7 +1012,7 @@ class OrderReportJournalTests(unittest.TestCase):
                 j.on_record(commission)
             self.assertEqual(inputs, [])
 
-    def tracked(self, execution_price, status_price):
+    def tracked(self, execution_price, status_price, execution_avg_price=401.75):
         """IBKR's callbacks for one order of 3 shares, filled, through the tracker to the journal.
 
         Returns a function that delivers the callbacks, and the list the journalled records go to.
@@ -1023,7 +1023,7 @@ class OrderReportJournalTests(unittest.TestCase):
         h.conn.subscribe(OrderTracker(ACCOUNT, 11, j.on_record, unverified_receipt=lambda: None).on_event)
         cb = h.fake.callbacks
         ex = execution(order_ref="tw-1", side="SLD", shares="3", cum_qty="3", price=execution_price,
-                       avg_price=status_price)
+                       avg_price=execution_avg_price)
 
         def status(name, filled, remaining, price):
             cb.order_status(7, name, Decimal(filled), Decimal(remaining), price, 9001, 0, price, 11, "", 0.0)
@@ -1048,13 +1048,14 @@ class OrderReportJournalTests(unittest.TestCase):
         self.assertEqual(inputs[1].payload["price"], 401.75)
 
     def test_a_filled_order_whose_execution_has_no_price_stops_with_no_fill_recorded(self):
-        # The status's own average is never taken in the execution's place.
+        # Neither average, the status's or the execution's, is taken in the execution price's place.
         for status_price in (401.75, sys.float_info.max):
             deliver, inputs = self.tracked(execution_price=sys.float_info.max, status_price=status_price)
-            with self.subTest(status_price=status_price), self.assertRaises(UnreportableOrder) as raised:
-                deliver()
-            self.assertIn("has price None", str(raised.exception))
-            self.assertEqual([r.event_type for r in inputs], [LIFECYCLE_TYPE])
+            with self.subTest(status_price=status_price):
+                with self.assertRaises(UnreportableOrder) as raised:
+                    deliver()
+                self.assertIn("has price None", str(raised.exception))
+                self.assertEqual([r.event_type for r in inputs], [LIFECYCLE_TYPE])
 
     def test_the_commission_is_bounded_by_the_orders_notional_when_the_order_is_known(self):
         # The order sent was 3 shares at 401.5, a notional of 1204.5.
