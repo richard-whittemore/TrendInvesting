@@ -1009,10 +1009,17 @@ input it stopped on. Then:
 - **Boost:** do not clear it. A Boost clearance says the order was never sent,
   and here you do not know that. After the session's end, reconcile and start
   a fresh run you approve: it does not wait for the earlier run's order, and
-  it plans to the target from the account as it stands. If the order was the
-  sale back to 98%, its one attempt counts as used: `settle-ended-run` does
-  not settle an order marked sent. Sell by hand if the sale is still needed,
-  with nothing of the program's working.
+  it plans to the target from the account as it stands.
+- **Boost, when the order was the sale back to 98%** and the sale is still
+  needed: sell by hand **before** the fresh run, and do not wait for the
+  session's end. An incident's one attempt counts as used, so the fresh run
+  does not make that sale again (`settle-ended-run` does not settle an order
+  marked sent). Follow "Selling by hand safely"
+  ([states and kill switch](states-and-kill-switch.md#selling-by-hand-safely)):
+  stop the adapter, then the engine; confirm at IBKR that nothing is working;
+  sell. Once your sale has filled, read the holdings and the total cash in
+  IBKR, and approve the fresh run with that book (`-positions`, `-cash`,
+  `-currency`). Start its engine, then the adapter.
 
 If IBKR reports on the order after the clearance or the fresh run, the engine
 refuses the report and the adapter stops: reconcile ([operator](operator.md), "A report on a cleared
@@ -1020,9 +1027,10 @@ order").
 
 **What stays open after `--sent` with no trace.** The adapter itself goes on
 counting the order as due, even after a clearance or a fresh run, and no
-command ends that today. Orders still go out. But if IBKR leaves the positions
-or the cash out of a start or reconnect reading, the adapter stops after three
-readings instead of waiting ("What can go wrong", below).
+command ends that today. Orders still go out. But the adapter stops after three
+readings in a row, instead of going on trying, when IBKR leaves the positions
+or the cash out of a start or reconnect reading, or when the reading for the
+reconciliation owed after it keeps being cut off ("What can go wrong", below).
 
 ## Nightly Gateway restart
 
