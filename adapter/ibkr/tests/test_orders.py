@@ -654,6 +654,16 @@ class AnotherAccountsRowsTests(unittest.TestCase):
                             execution(exec_id="x.02")])
                         self.assertEqual([e.exec_id for e in read(h.conn).executions], ["x.02"])
 
+    def test_another_accounts_execution_with_an_unreadable_time_is_ignored_and_this_accounts_stops(self):
+        for read in self.READS:
+            with self.subTest(read=read.__name__):
+                h = self.harness(executions=[
+                    execution(exec_id="x.01", account=OTHER_ACCOUNT, time="no time"), execution(exec_id="x.02")])
+                self.assertEqual([e.exec_id for e in read(h.conn).executions], ["x.02"])
+                h = self.harness(executions=[execution(time="no time")])
+                with self.assertRaises(ValueError):
+                    read(h.conn)
+
     def test_this_accounts_execution_with_an_unusable_price_still_stops(self):
         for read in self.READS:
             for field in ("price", "avg_price"):

@@ -494,10 +494,10 @@ def collect_broker_orders(conn):
     reads through collect_settled_broker_orders, which takes a list as
     whole only once two reads agree.
 
-    A row's account is checked before its numbers are read
-    (_names_another_account): a number of another account's that cannot be
-    read must not stop this account's start or reconnect, and one of this
-    account's, or on a row naming no account, raises ValueError.
+    A row's account is checked before its numbers and times are read
+    (_names_another_account): one of another account's that cannot be read
+    must not stop this account's adapter, and one of this account's, or on a
+    row naming no account, raises ValueError.
     """
     conn.require_connected()
     account = conn.config.account_id
