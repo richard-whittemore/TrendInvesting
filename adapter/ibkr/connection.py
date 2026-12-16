@@ -82,7 +82,7 @@ PROTOBUF_CONTRACT_DATA = 205
 # that arrive meanwhile are applied (and fanned out) at least this often;
 # a link change ends the wait early (ADR 0025 point 5).
 PAUSE_SLICE = 1.0
-# The longest slice of a wait between two calls of while_waiting (Connection._wait).
+# The longest slice of a wait that while_waiting asks to be cut (Connection._wait).
 WAIT_SLICE = 1.0
 
 ConnectionStatus = namedtuple(
@@ -175,7 +175,7 @@ class Connection:
         self.config = config
         self._status_sink = status_sink
         self._sleep = sleep
-        # Called between the slices of a wait longer than WAIT_SLICE (_wait), None for nothing.
+        # Called before each slice of a wait longer than WAIT_SLICE (_wait): false leaves the rest whole. None: never cut.
         self._while_waiting = while_waiting
         # The times of the paced messages sent in the last PACE_WINDOW (paced).
         self._paced = deque()
@@ -259,11 +259,10 @@ class Connection:
 
     def _wait(self, seconds):
         """Wait seconds, ending at once on a stop. A long one, as for the nightly restart window, is cut into slices
-        with while_waiting called between them, since no step of the loop runs meanwhile."""
-        while self._while_waiting is not None and seconds > WAIT_SLICE:
+        while while_waiting, called before each, says so, since no step of the loop runs meanwhile."""
+        while self._while_waiting is not None and seconds > WAIT_SLICE and self._while_waiting():
             self._wait_slice(WAIT_SLICE)
             seconds -= WAIT_SLICE
-            self._while_waiting()
         self._wait_slice(seconds)
 
     def _wait_slice(self, seconds):

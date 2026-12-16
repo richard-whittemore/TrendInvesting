@@ -274,6 +274,7 @@ class IncompleteReadWait:
 
     def judge_clock(self):
         """Mark the start of the open episode, of either kind, unknown if the wall clock stepped back (clarification 4).
+        Returns whether an episode is open, its record readable.
 
         The adapter calls it at every step and through its long waits,
         whatever the link does, so a step back never waits for a read to be
@@ -286,9 +287,11 @@ class IncompleteReadWait:
         try:
             record = held if held is not None else read_episode(self._path)
         except EpisodeInvalid:
-            return  # the reporter says it cannot be read
-        if record is None or not self._clock_stepped_back(record):
-            return
+            return False  # the reporter says it cannot be read
+        if record is None:
+            return False
+        if not self._clock_stepped_back(record):
+            return True
         try:
             self._write(record)
         except OSError as err:
@@ -301,6 +304,7 @@ class IncompleteReadWait:
                           "the wall clock's step back", self._path, type(err).__name__)
         if held is None:
             self._record = None  # still an earlier run's record: record() starts its back-off afresh
+        return True
 
     def record(self, reason, deliveries, order_due):
         """Write the episode record for one incomplete start-up or reconnect read, durably, and return it.
