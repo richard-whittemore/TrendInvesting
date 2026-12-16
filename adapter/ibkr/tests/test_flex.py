@@ -2057,6 +2057,14 @@ class DividendTests(ReadOnceHarness):
         self.assertEqual(self.dividends_status()["state"], "read")
         self.assertEqual(self.dividends_status()["dividends_written"], 2)
 
+    def test_the_file_is_byte_for_byte_the_one_the_engines_decoder_is_tested_on(self):
+        # internal/event TestTheFileTheReaderWritesIsRead decodes the same file, so the two sides cannot drift apart.
+        tax = ("900000302", "Withholding Tax", "20270113", "-15.00", "SPY")
+        for amount in ("100.00", "90.00"):
+            self.assertTrue(self.read_dividends(self.with_dividends(
+                ("900000301", "Dividends", "20270113", amount, "SPY"), tax)), self.out.getvalue())
+        self.assertEqual(self.dividends_file.read_bytes(), fixture("dividends.jsonl"))
+
     def test_re_reading_the_same_statement_records_nothing_new(self):
         statement = self.with_dividends(("900000301", "Dividends", "20270113", "100.00", "SPY"),
                                         ("900000302", "Withholding Tax", "20270113", "-15.00", "SPY"))

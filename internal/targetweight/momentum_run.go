@@ -1033,7 +1033,7 @@ func (r *momentumRun) planBuys(b *emissions) {
 	r.skipped(b, skipped)
 	var released []string
 	for _, o := range r.check(b, reb, buys, reb.sellsPlanned) {
-		reb.budget.Release(o.ClientOrderID, orderplan.BuyCost(o, r.exec.MaxFeesPerOrder))
+		reb.budget.Release(o.ClientOrderID, orderplan.BuyReservation(o, r.exec.MaxFeesPerOrder))
 		released = append(released, o.ClientOrderID)
 	}
 	r.endUnsent(b, released)

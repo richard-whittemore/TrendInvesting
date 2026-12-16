@@ -64,17 +64,17 @@ func TestFractionalIRABudgetUsesDecimalValueAndIncrement(t *testing.T) {
 	in.Decision.QuantityScale = 10000
 	in.FractionalIncrement = "0.25"
 	buys := planIRA(t, in).Buys
-	if got := orderplan.BuyCost(buys[0], 1); got != 53.5 {
+	if got := orderplan.BuyReservation(buys[0], 1); got != 53.5 {
 		t.Fatalf("cost %v, want 53.5", got)
 	}
 	kept, skipped, _ := orderplan.ScaleBuys(buys, 27.25, 1)
 	sameLegs(t, "budget", kept, leg{"AAA", event.OrderSideBuy, 25000})
-	if len(skipped) != 0 || orderplan.BuyCost(kept[0], 1) > 27.25 {
+	if len(skipped) != 0 || orderplan.BuyReservation(kept[0], 1) > 27.25 {
 		t.Fatalf("budget result %+v %+v", kept, skipped)
 	}
 	kept, skipped, _ = orderplan.ScaleBuys(buys, 36.25, 10)
 	sameLegs(t, "fee-corrected budget", kept, leg{"AAA", event.OrderSideBuy, 25000})
-	if len(skipped) != 0 || orderplan.BuyCost(kept[0], 10) > 36.25 {
+	if len(skipped) != 0 || orderplan.BuyReservation(kept[0], 10) > 36.25 {
 		t.Fatalf("fee-corrected budget result %+v %+v", kept, skipped)
 	}
 	kept, skipped, _ = orderplan.ScaleBuys(buys, 1.5, 1)
@@ -147,7 +147,7 @@ func TestFractionalIRAScalingNeverRoundsBeyondCash(t *testing.T) {
 	} {
 		order := event.OrderPlannedPayload{AccountID: "ira", Tag: iraTag, ClientOrderID: "synthetic-buy", InstrumentID: "AAA", Side: event.OrderSideBuy, Phase: event.OrderSideBuy, OrderType: event.OrderTypeLimit, Quantity: tt.quantity, QuantityScale: 10000, FractionalIncrement: "0.0001", LimitPrice: tt.price, ReferencePrice: tt.price, NetLiquidation: 1e18, PriceBand: 0.05}
 		kept, _, _ := orderplan.ScaleBuys([]event.OrderPlannedPayload{order}, tt.budget, tt.fees)
-		if len(kept) != 1 || kept[0].Quantity != tt.want || orderplan.BuyCost(kept[0], tt.fees) > tt.budget {
+		if len(kept) != 1 || kept[0].Quantity != tt.want || orderplan.BuyReservation(kept[0], tt.fees) > tt.budget {
 			t.Fatalf("scaled q=%d at %v fees%v budget%.17g: %+v", tt.quantity, tt.price, tt.fees, tt.budget, kept)
 		}
 	}
@@ -177,7 +177,7 @@ func TestFractionalIRAScalingAlsoFitsRoundedMonetarySum(t *testing.T) {
 	kept, _, _ := orderplan.ScaleBuys(orders, 0.3, 0)
 	sum := 0.0
 	for i, b := range kept {
-		sum += orderplan.BuyCost(b, 0)
+		sum += orderplan.BuyReservation(b, 0)
 		if b.Quantity > orders[i].Quantity {
 			t.Fatal("scaling increased an order")
 		}
@@ -231,7 +231,7 @@ func TestFractionalIRAScaleEdges(t *testing.T) {
 	kept, _, _ := orderplan.ScaleBuys(orders, 3.000000000000001, 0)
 	sum := 0.0
 	for _, b := range kept {
-		sum += orderplan.BuyCost(b, 0)
+		sum += orderplan.BuyReservation(b, 0)
 		if b.Quantity > 1000 {
 			t.Fatal("scaling increased quantity")
 		}
@@ -258,7 +258,7 @@ func TestFractionalIRANoHoldingAndCommittedHolding(t *testing.T) {
 // ADR 0026, Worst-case cost: two half-cent executions must not borrow a cent.
 func TestFractionalBuyReservationsCoverPostedDebits(t *testing.T) {
 	o := event.OrderPlannedPayload{Quantity: 72500, QuantityScale: 10000, FractionalIncrement: "0.0001", LimitPrice: 10.10}
-	if got := orderplan.BuyCost(o, 0) * 2; got != 146.46 {
+	if got := orderplan.BuyReservation(o, 0) * 2; got != 146.46 {
 		t.Errorf("two reservations = %.8f; want 146.46", got)
 	}
 	kept, _, _ := orderplan.ScaleBuys([]event.OrderPlannedPayload{o, o}, 146.45, 0)
@@ -272,7 +272,7 @@ func TestFractionalBuyReservationsCoverPostedDebits(t *testing.T) {
 		}
 		f := event.TargetWeightFillPayload{Quantity: b.Quantity, QuantityScale: b.QuantityScale, Price: b.LimitPrice, Side: event.OrderSideBuy}
 		debit := -reconcile.FillChange(f).Cash
-		if orderplan.BuyCost(b, 0)*100 < float64(debit) {
+		if orderplan.BuyReservation(b, 0)*100 < float64(debit) {
 			t.Errorf("reservation below booked debit %d", debit)
 		}
 		cash -= debit
@@ -296,7 +296,7 @@ func TestFractionalBasketFitsRunningCash(t *testing.T) {
 	kept, _, _ := orderplan.ScaleBuys(orders, 1, 0)
 	cash := 1.0
 	for _, o := range kept {
-		cost := orderplan.BuyCost(o, 0)
+		cost := orderplan.BuyReservation(o, 0)
 		if cost > cash {
 			t.Fatalf("cost %.17g exceeds running cash %.17g", cost, cash)
 		}
@@ -329,7 +329,7 @@ func TestFractionalIRAWholeShareIncrementPlansWholeShares(t *testing.T) {
 	}
 	kept, skipped, _ := orderplan.ScaleBuys(plan.Buys, 15, 1)
 	sameLegs(t, "scaled whole-share buys", kept, leg{"AAA", event.OrderSideBuy, 10000})
-	if len(skipped) != 0 || orderplan.BuyCost(kept[0], 1) > 15 {
+	if len(skipped) != 0 || orderplan.BuyReservation(kept[0], 1) > 15 {
 		t.Fatalf("scaled result %+v %+v", kept, skipped)
 	}
 	for _, o := range append(append(plan.Buys, plan.Sells...), kept...) {

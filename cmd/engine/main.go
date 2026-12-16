@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/buildinfo"
-	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
 // main wires the run to an interrupt that cancels it rather than ending it:
@@ -55,7 +54,6 @@ func parseAndRunWithBuild(ctx context.Context, args []string, out io.Writer, bui
 	operatorDir := flags.String("operator", "", "path of the operator inbox, where the operator tool records the owner's kill switch and rebalance clearances")
 	asOf := flags.String("as-of", "", "required nonzero run start as an RFC 3339 time; warm-up bars may precede it (ADR 0012)")
 	mode := flags.String("mode", "", "required: what the adapter does with decisions: dry-run, paper or live (live is refused until the limited-live gate)")
-	maxFrame := flags.Int("max-frame", transport.DefaultMaxFrameBytes, "maximum frame size in bytes")
 	decisionTimeout := flags.Duration("decision-timeout", 5*time.Second, "per-decision timeout; 0 disables")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -72,7 +70,6 @@ func parseAndRunWithBuild(ctx context.Context, args []string, out io.Writer, bui
 		asOf:            *asOf,
 		mode:            *mode,
 		build:           build,
-		maxFrameBytes:   *maxFrame,
 		decisionTimeout: *decisionTimeout,
 	}, out)
 }
