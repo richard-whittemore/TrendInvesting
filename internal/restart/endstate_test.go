@@ -349,6 +349,50 @@ func TestAVenueRecordTheEngineCannotReadStillNamesTheSale(t *testing.T) {
 	}
 }
 
+// TestALaterAttemptShowsTheEarlierSaleWasRetired: the engine plans an
+// incident's sale again only once it has applied the retirement of the one
+// before (risklimit.Gate.Sale and RetireSale). So where a venue record the
+// engine refused, and went on from, names the first sale, the second
+// attempt's plan counts the first as retired: otherwise the next attempt
+// would reuse the second's client order ID (ADR 0026, point 2, "Order
+// identity"). Each is counted once, a repeated retirement the engine refused
+// included, and the operator's reading and the engine's check agree.
+func TestALaterAttemptShowsTheEarlierSaleWasRetired(t *testing.T) {
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+	fill := fillOf(t, "joint-sale-1", "joint")
+	fill.Envelope.SchemaVersion = 99
+	first := []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1")}
+	again := []journal.Entry{retiredEntry(t, "joint-sale-1"), incidentSaleAgain(t, incidentID), saleReleased(t, "joint-sale-2")}
+	repeated := retiredEntry(t, "joint-sale-1")
+	repeated.Envelope.ID = "retired-again:joint-sale-1"
+	for _, c := range []struct {
+		name    string
+		entries []journal.Entry
+		retired int
+		live    string // the attempt still in force, "" when none
+	}{
+		{"the second attempt live", slices.Concat(first, []journal.Entry{fill}, again), 1, "joint-sale-2"},
+		{"the second attempt retired too", slices.Concat(first, []journal.Entry{fill}, again, []journal.Entry{retiredEntry(t, "joint-sale-2")}), 2, ""},
+		{"the first's retirement repeated", slices.Concat(first, []journal.Entry{fill}, again, []journal.Entry{repeated, retiredEntry(t, "joint-sale-2")}), 2, ""},
+		{"no refused record", slices.Concat(first, again, []journal.Entry{retiredEntry(t, "joint-sale-2")}), 2, ""},
+	} {
+		end, err := restart.ReadEndState(c.entries, "joint", "run-1.log")
+		if err != nil || end.SaleRetiredAttempts != c.retired || end.SaleAttempted != (c.live != "") || end.SaleClientOrderID != c.live {
+			t.Errorf("%s: ReadEndState = %+v, %v, want %d retired and %q in force", c.name, end, err, c.retired, c.live)
+		}
+		if c.live != "" {
+			continue
+		}
+		for stated := range c.retired + 1 {
+			err := restart.CheckSaleAttempt(c.entries, event.OperatorRunApprovedPayload{AccountID: "joint", IncidentInForce: &event.IncidentInForce{
+				IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false), SaleRetiredAttempts: stated}}, "run-1.log")
+			if (err != nil) != (stated < c.retired) {
+				t.Errorf("%s: CheckSaleAttempt of an approval stating %d retired = %v, want a refusal only below %d", c.name, stated, err, c.retired)
+			}
+		}
+	}
+}
+
 // TestCheckSaleAttemptRefusesAnUnreadableInheritedApproval: the approved
 // log's own approval may carry the incident's sale as attempted, so one that
 // cannot be read refuses by its ID, with no other check before this one,

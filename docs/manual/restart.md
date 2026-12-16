@@ -73,7 +73,12 @@ runbook has the template; the file must also hold the key `starting_book`,
   whether
   its one sale back to 98% was already attempted, with
   that sale's client order ID if it was sent. The rule is one attempt per
-  incident (ADR 0019), so a new run told "attempted" never tries it again;
+  incident (ADR 0019), so a new run told "attempted" never tries it again.
+  It also states how many of the incident's sales were retired as never sent,
+  so the next attempt gets a client order ID of its own. A later attempt in
+  the log counts the one before it as retired, even if the engine refused a
+  report from IBKR that names that one: the engine plans the sale again only
+  after it has retired the attempt before;
 - the **starting book**, or `null`: the holdings and total cash you checked
   in IBKR. A fresh run's approval states it after a change no fill the
   program recorded explains: you moved shares or cash in or out, or you
@@ -318,6 +323,7 @@ Degraded and Halted; one sale back to 98% per incident). Tests:
 `TestTheLatchIsReadAtEveryVersionARetainedBoostLogHolds`,
 `TestAReconciliationResultThatCannotBeReadRefusesTheFreshRun`,
 `TestAKillSwitchAtAnUnknownVersionRefusesTheReading`,
+`TestALaterAttemptShowsTheEarlierSaleWasRetired`,
 `TestACashReadingAtAnUnknownVersionRefusesTheReading`,
 `TestAnApprovalNeverUnderstatesTheSaleAttempt`,
 `TestALogDirectoryIsClassifiedIntoRunsAttemptsAndEmptyStarts`,

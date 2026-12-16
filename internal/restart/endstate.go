@@ -233,7 +233,10 @@ type saleAttempt struct {
 // and how many of the incident's sales were retired, counting those the
 // log's own approval carried, so the next attempt's client order ID is never
 // a retired order's (ADR 0026, point 2, "Order identity"), with the
-// settlements that retired the incident's sales. A log that ended Normal has
+// settlements that retired the incident's sales. A later attempt planned
+// counts the one before as retired, even where a venue record the engine
+// refused names it: the engine plans the sale again only once it has applied
+// that retirement (risklimit.Gate.RetireSale). A log that ended Normal has
 // no incident and no attempt; its settlements are still checked.
 func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName string, settlements []event.NeverSentSettlement) (saleAttempt, error) {
 	if incident == "" && len(settlements) == 0 {
@@ -273,6 +276,12 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				return saleAttempt{}, err
 			}
 			if p.Sale != (event.SaleFigures{}) && incident != "" && p.Tag == incident {
+				// The engine plans the sale again only once it has retired the
+				// attempt before, whatever this reading made of that.
+				if before := a.clientOrderID; sales[before] && before != p.ClientOrderID {
+					r.retired[before] = true
+					a.retireSale(before)
+				}
 				a.attempted, a.clientOrderID = true, p.ClientOrderID
 				sales[p.ClientOrderID] = true
 			}
