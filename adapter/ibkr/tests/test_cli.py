@@ -256,6 +256,20 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("adapter stopped: MaintenanceExpired", self.err.getvalue())
         self.assert_failed_close_logged("MaintenanceExpired")
 
+    def test_a_kind_of_scheduled_expiry_whose_relay_does_not_close_is_left_for_a_person(self):
+        # cli.main gives exit 3 to every kind of MaintenanceExpired, so every
+        # kind raises its failed close.
+        from connection import MaintenanceExpired
+        from loop import AdapterLoop
+
+        class NarrowerExpiry(MaintenanceExpired):
+            pass
+
+        with self.unclean_close(), mock.patch.object(AdapterLoop, "step", side_effect=NarrowerExpiry("synthetic")):
+            self.assertEqual(self.run_main(self.argv()), 1, self.err.getvalue())
+        self.assertIn("adapter stopped: RelayCloseTimeout: synthetic", self.err.getvalue())
+        self.assert_failed_close_logged("NarrowerExpiry")
+
     def test_run_connects_reconciles_and_stops_cleanly(self):
         self.assertEqual(self.run_main(self.argv()), 0, self.err.getvalue())
         self.assertEqual(len(self.made), 1)

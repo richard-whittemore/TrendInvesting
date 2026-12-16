@@ -1630,7 +1630,7 @@ class AdapterLoop:
             log.error("ibkr relay did not close at the stop (%s): %s: %s",
                       "requested" if stopped is None else stopped.__name__, type(err).__name__,
                       mask_accounts(str(err), self.config.account_id))
-            if stopped is MaintenanceExpired:
+            if stopped is not None and issubclass(stopped, MaintenanceExpired):
                 raise
 
     def close(self):

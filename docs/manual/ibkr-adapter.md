@@ -1102,9 +1102,13 @@ adapter's record). If that step never ends, the close fails, and the journal
 always says so: `ibkr relay did not close at the stop (<the stop>):
 RelayCloseTimeout: ...`. What the adapter was stopping for decides the rest:
 
-- A stop you asked for is still exit 0, `ibkr adapter stopped on request`.
-  On the server `TimeoutStopSec=60` can end first: systemd then kills the
-  adapter and shows the unit as failed, with no line about the close.
+- A stop you asked for with `systemctl stop`: `TimeoutStopSec=60` starts
+  first, so it should end first. systemd then kills the adapter and shows the
+  unit as failed, with no line about the close (not rehearsed on the server).
+  If the close fails sooner, for another reason (an error closing a file, say),
+  the stop is still exit 0, `ibkr adapter stopped on request`: the unit does
+  not show as failed and **nothing pages**, so the journal line is the only
+  sign.
 - A stop for a person is still exit 1, and its last line still gives its own
   reason, not the close.
 - A scheduled expiry is **not** exit 3. It exits 1 with `adapter stopped:
