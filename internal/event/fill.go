@@ -196,11 +196,10 @@ type FillPayload struct {
 	//
 	// Required to be finite and non-negative, and permitted to be zero. ADR
 	// 0013's "never zero" is a rule about a RUN's configuration, enforced
-	// where the run is configured (ConfigurationPayload.SlippageN and
-	// internal/fills' own constructor both refuse a non-positive value), not
-	// a claim this contract can make about every producer: an adapter fill
-	// reports what a real venue did, and a venue that executed exactly at
-	// the level moved the price by nothing.
+	// where the run is configured (ConfigurationPayload.SlippageN
+	// refuses a non-positive value), not a claim this contract can make about
+	// every producer: an adapter fill reports what a real venue did, and a
+	// venue that executed exactly at the level moved the price by nothing.
 	SlippageApplied float64 `json:"slippage_applied"`
 	// Commission is what this execution cost in fees (ADR 0013's
 	// Interactive-Brokers-style per-share model, configured as

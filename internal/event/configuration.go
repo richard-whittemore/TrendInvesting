@@ -105,8 +105,8 @@ const (
 // number in this payload is: a Variant that runs a different broker's
 // schedule is a declared experiment (ADR 0012), never an edit to the code.
 // The Baseline's own values are declared by whoever owns the Baseline
-// configuration; see internal/fills for the arithmetic that applies them,
-// which is where the ordering of floor and ceiling is decided and tested.
+// configuration; sizing.Commission applies them, and is where the ordering of
+// floor and ceiling is decided and tested.
 type CommissionConfig struct {
 	// PerShare is the rate charged per share or contract executed. May be
 	// zero: a commission-free venue is a legitimate Variant, and unlike

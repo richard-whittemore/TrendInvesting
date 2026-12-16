@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -306,6 +307,145 @@ func TestAUnitRecoveryWhileIssuesAreSetAsideClosesTheIssueWhenTheyWork(t *testin
 	}
 }
 
+// The same failed run is delivered again after its recovery, with the channel
+// still set aside: its open issue stands for the new episode. Every reminder
+// then names the new episode's start, and the issue's next reminder is
+// written under its own ordinal, not taken for one the first episode wrote
+// (ADR 0019, "Alerting": a fault that persists is not left silent).
+func TestAReopenedRunRemindsItsKeptIssueOfTheNewEpisode(t *testing.T) {
+	const unit = "ti-reporter@boost.service"
+	const unitIssue = unit + " failed"
+	b, systemd, dir := newAsideBench(t), newStandInSystemd(t), t.TempDir()
+	state := filepath.Join(dir, "unit-failures.json")
+	at := func(minutes int) time.Time { return t0.Add(time.Hour + time.Duration(minutes)*time.Minute) }
+	fails := func(aside bool, run string, minutes int) {
+		t.Helper()
+		settings := b.settings(aside)
+		settings["MONITOR_UNIT"], settings["MONITOR_INVOCATION_ID"] = unit, run
+		ranAs(t, aside, notifyAt(t, b, dir, systemd, env(settings), at(minutes), unit, "-channel", "ntfy,github-issues"))
+	}
+	well := func(aside bool, minutes int) {
+		t.Helper()
+		senders, setAside, err := buildSenders("ntfy,github-issues", env(b.settings(aside)), &http.Client{Transport: b}, &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := clearUnit(state, unit, "", senders, setAside, at(minutes)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	since := func(minutes int) string { return "still failing since " + at(minutes).UTC().Format(time.RFC3339) }
+	reminders := func(when string, first, second int) {
+		t.Helper()
+		comments := b.issues(unitIssue)[0].comments
+		if got := count(comments, since(0)); got != first {
+			t.Errorf("%s: %d reminders on the issue name the first episode's start, want %d", when, got, first)
+		}
+		if got := count(comments, since(180)); got != second {
+			t.Errorf("%s: %d reminders on the issue name the new episode's start, want %d", when, got, second)
+		}
+	}
+	fails(false, firstRun, 0)
+	fails(false, secondRun, 65)
+	reminders("in the first episode", 1, 0)
+	well(true, 70)
+	b.want(t, "recovered while set aside", unitIssue, true)
+
+	fails(true, firstRun, 180)
+	fails(false, fmt.Sprintf("%032x", 3), 185)
+	b.want(t, "the channel back during the new episode", unitIssue, true)
+	reminders("the channel back", 1, 1)
+	fails(false, fmt.Sprintf("%032x", 4), 190)
+	reminders("within the hour", 1, 1)
+	fails(false, fmt.Sprintf("%032x", 5), 246)
+	reminders("an hour on", 1, 2)
+	ntfy := b.relay.to("ntfy.private.test")
+	if first, second := count(ntfy, since(0)), count(ntfy, since(180)); first != 1 || second != 1 {
+		t.Errorf("ntfy took %d reminders naming the first episode's start and %d the new one's, want 1 of each", first, second)
+	}
+
+	well(false, 250)
+	b.want(t, "the second recovery", unitIssue, false)
+	seen, sent, repeats, _, err := loadState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := len(seen) + len(sent)
+	for k := range repeats {
+		if strings.Contains(k, report.UnitFailedKeyPrefix(unit)) {
+			left++
+		}
+	}
+	if left != 0 {
+		t.Errorf("the ended episode left a record: %v %v %v", seen, sent, repeats)
+	}
+}
+
+// The issues channel is back in the very firing in which another channel first
+// takes the new episode's page: that page's time is not the issue's, so the
+// issue is told of the new episode then, once, and next an hour later.
+func TestAKeptIssueIsRemindedInTheFiringInWhichAnotherChannelTakesThePage(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	b := newAsideBench(t)
+	at := func(minutes int) time.Time { return t0.Add(time.Hour + time.Duration(minutes)*time.Minute) }
+	u := &unitState{path: filepath.Join(t.TempDir(), "unit-failures.json"), seen: map[string]bool{}, sent: map[string]time.Time{}, repeats: map[string]int{}, baselines: map[string]time.Time{}}
+	pager := &policyRecorder{channel: "pushover"}
+	// fails is one firing that finds firstRun failed: the issues channel set
+	// aside or not, and Pushover refusing (held back) or not.
+	fails := func(aside, held bool, minutes int) {
+		t.Helper()
+		senders, setAside, err := buildSenders("ntfy,github-issues", env(b.settings(aside)), &http.Client{Transport: b}, &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !held {
+			senders = append(senders, pager)
+		}
+		if err := failedRun(u, unit, firstRun, newStandInSystemd(t).journalctl(), nil, senders, setAside, at(minutes), time.Time{}, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := report.UnitFailedKey(unit, firstRun)
+	fails(false, false, 0)
+	senders, setAside, err := buildSenders("ntfy,github-issues", env(b.settings(true)), &http.Client{Transport: b}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resolveKey(u, key, append(senders, pager), setAside, at(5)); err != nil {
+		t.Fatal(err)
+	}
+	fails(true, true, 180)
+	if len(pager.alerts) != 1 {
+		t.Fatalf("pushover took %d alerts before the new page, want the first episode's one", len(pager.alerts))
+	}
+	for _, step := range []struct{ minutes, reminders, paged int }{{185, 1, 2}, {190, 1, 2}, {244, 1, 2}, {245, 2, 3}} {
+		fails(false, false, step.minutes)
+		comments := b.issues(unit + " failed")[0].comments
+		if got := count(comments, "still failing since "); got != step.reminders {
+			t.Errorf("minute %d: %d reminders on the kept issue, want %d", step.minutes, got, step.reminders)
+		}
+		if len(pager.alerts) != step.paged {
+			t.Errorf("minute %d: pushover took %d alerts, want %d", step.minutes, len(pager.alerts), step.paged)
+		}
+	}
+	b.want(t, "while the unit is failed", unit+" failed", true)
+}
+
+// With neither an observation nor any channel's delivery time on record, a
+// reminder says the unit is failing since this firing, never since year 1.
+func TestAReminderWithNoStartOnRecordIsDatedFromItsFiring(t *testing.T) {
+	const unit = "ti-engine@boost.service"
+	key := report.UnitFailedKey(unit, firstRun)
+	pager := &policyRecorder{channel: "pushover"}
+	u := &unitState{path: filepath.Join(t.TempDir(), "unit-failures.json"), seen: map[string]bool{channelKey("pushover", key): true}, sent: map[string]time.Time{}, repeats: map[string]int{}, baselines: map[string]time.Time{}}
+	if err := remindRun(u, unit, firstRun, "", []sender{pager}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if len(pager.alerts) != 1 || !strings.Contains(pager.alerts[0].Body, "still failing since "+t0.UTC().Format(time.RFC3339)) {
+		t.Errorf("reminders = %+v, want one dated from the firing", pager.alerts)
+	}
+}
+
 func TestTheSummaryNoticeClearedWhileIssuesAreSetAsideClosesItsIssueWhenTheyWork(t *testing.T) {
 	const notice = "the daily summary has no channel"
 	b, dir := newAsideBench(t), t.TempDir()
@@ -327,9 +467,9 @@ func TestTheSummaryNoticeClearedWhileIssuesAreSetAsideClosesItsIssueWhenTheyWork
 func TestEveryChannelSetAsideIsKeptExactlyWhenItsSenderCanResolve(t *testing.T) {
 	settings := issuesEnv("https://github.private.test")
 	settings["TI_NTFY_TOPIC"] = "t"
-	settings["TI_PAGERDUTY_ROUTING_KEY"] = "k"
+	settings["TEST_INCIDENTS_KEY"], settings["TEST_INCIDENTS_URL"] = "k", "https://incidents.test"
 	settings["TI_PUSHOVER_APP_TOKEN"], settings["TI_PUSHOVER_USER_KEY"] = "a", "u"
-	resolves := map[string]bool{"ntfy": false, "pushover": false, "pagerduty": true, issuesChannel: true}
+	resolves := map[string]bool{"ntfy": false, "pushover": false, issuesChannel: true, "incidents": true}
 	if len(channelKinds) != len(resolves) {
 		t.Errorf("%d channels, want the %d this test knows", len(channelKinds), len(resolves))
 	}

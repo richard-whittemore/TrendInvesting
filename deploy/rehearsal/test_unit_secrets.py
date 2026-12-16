@@ -45,6 +45,7 @@ UMASK_OF_UNIT = {
     "ti-gateway.service": "0027",
     "ti-gateway@.service": "0027",
     "ti-memory.service": "0027",
+    "ti-network-watchdog.service": "0077",
     "ti-ntfy.service": "0077",
     "ti-reporter@.service": "0027",
     "ti-unit-failed@.service": "0027",

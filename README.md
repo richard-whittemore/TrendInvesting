@@ -20,8 +20,9 @@ source-verified **Turtle** control adapted to stocks, a rules-based
 **Sublime** control and futures tests, found no edge and are kept as history
 in `research/history` (its README gives each one's result). Turtle and the
 LEAN backtest path built for it are retired (ADR 0029): the git tag
-`turtle-final` keeps all of it. The LEAN adapter, the backtest command and
-its run registry have left the live tree; the Turtle reducer leaves in later
+`turtle-final` keeps all of it; `docs/running-a-backtest.md` says what the
+tag lacks. The LEAN adapter, the backtest command, its run registry and its
+fill simulator have left the live tree; the Turtle reducer leaves in later
 changes (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
@@ -123,7 +124,9 @@ adapters, the `ti-data@` market-data jobs, the `ti-flex@` Flex reader and the
 ntfy server. Alerts go to Pushover (urgent pages: a short page with the title, what to do
 now and the alert key; the full text is on the reporter's other channels, and the dashboard for an alert it lists), a Healthchecks heartbeat,
 the project's own ntfy (the daily summary) and issues in a private alerts
-repository. When something goes wrong, start with `docs/runbooks/halted-account.md`.
+repository. Built, not yet installed there: a watchdog that restarts
+networking when the server's network interface fails. When something goes
+wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
 `.github/workflows/release.yml`). A merge that changes one of them, or
@@ -174,8 +177,8 @@ short hash of the worktree's path, emptied at the start and the end of each
 run; the empty folder is kept, so a later run keeps `go test`'s cached
 results. A second `make check` in the same worktree while one is live is
 refused (`docs/development.md`, "Local checks").
-`CONTRIBUTING.md` covers the toolchain. CI runs `make check` on every pull
-request, and `make mutation` once a week
+`CONTRIBUTING.md` covers the toolchain. CI runs all of `make check` on
+every pull request, split over two jobs, and `make mutation` once a week
 ([mutation testing](docs/manual/mutation-testing.md)).
 
 ## Safety

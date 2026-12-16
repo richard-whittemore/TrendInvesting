@@ -258,14 +258,14 @@ func TestAUnitReminderPagesFirstAndCommentsOnTheIssue(t *testing.T) {
 	tr := &fakeTracker{}
 	tr.onCall = func() { log = append(log, issuesChannel) }
 	s := newIssues(tr)
-	pager := orderSender{label: "pagerduty", log: &log}
+	pager := orderSender{label: "incidents", log: &log}
 	unit, episode := "ti-adapter-boost.service", "run-a"
 	key := report.UnitFailedKey(unit, episode)
 	u := &unitState{path: filepath.Join(t.TempDir(), "unit-failures.json"), seen: map[string]bool{}, sent: map[string]time.Time{}, repeats: map[string]int{}, baselines: map[string]time.Time{}}
 	if err := s.send(report.UnitFailedAlert("host", unit, episode, "it failed", t0), 0); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{issuesChannel, "pagerduty"} {
+	for _, name := range []string{issuesChannel, "incidents"} {
 		u.seen[channelKey(name, key)], u.sent[channelKey(name, key)] = true, t0
 	}
 	senders := []sender{s, pager}
@@ -274,8 +274,8 @@ func TestAUnitReminderPagesFirstAndCommentsOnTheIssue(t *testing.T) {
 		if err := remindRun(u, unit, episode, "", senders, at); err != nil {
 			t.Fatal(err)
 		}
-		if len(log) == 0 || log[0] != "pagerduty" {
-			t.Fatalf("reminder %d went out in the order %v, want PagerDuty first", n+1, log)
+		if len(log) == 0 || log[0] != "incidents" {
+			t.Fatalf("reminder %d went out in the order %v, want the incidents channel first", n+1, log)
 		}
 		if got := len(tr.issues[0].comments); got != n+1 {
 			t.Fatalf("after reminder %d the issue has %d comments, want %d", n+1, got, n+1)

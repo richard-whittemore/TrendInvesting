@@ -59,7 +59,7 @@ func TestAnAcknowledgementTheOperatorToolRecordsStopsTheRepeats(t *testing.T) {
 		}
 	}
 	write()
-	args := []string{"-journal", logPath, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-repeat-interval", "30m"}
+	args := []string{"-journal", logPath, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-repeat-interval", "30m"}
 	runAt := func(after time.Duration) {
 		t.Helper()
 		if err := run(args, twoChannels(), func() time.Time { return t0.Add(after) }, &bytes.Buffer{}, client); err != nil {
@@ -70,7 +70,7 @@ func TestAnAcknowledgementTheOperatorToolRecordsStopsTheRepeats(t *testing.T) {
 
 	runAt(time.Hour)
 	runAt(time.Hour + 31*time.Minute)
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		if got := halts(host); got != 2 {
 			t.Fatalf("%s: the halt and one repeat before the acknowledgement, got %d:\n%s", host, got, strings.Join(r.to(host), "\n---\n"))
 		}
@@ -106,7 +106,7 @@ func TestAnAcknowledgementTheOperatorToolRecordsStopsTheRepeats(t *testing.T) {
 
 	runAt(2*time.Hour + 2*time.Minute)
 	runAt(3 * time.Hour)
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		if got := halts(host); got != 2 {
 			t.Errorf("%s: an acknowledged alert is never repeated, got %d halts:\n%s", host, got, strings.Join(r.to(host), "\n---\n"))
 		}

@@ -1,0 +1,206 @@
+"""CI's gating jobs together run all of make check, and the required check `go` fails unless each of them passed
+(docs/development.md, "What CI runs"). Reads the Makefile and ci.yml as text, in the plain form both are written in;
+a form it cannot read counts as a check no job runs, so it fails."""
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+# What make check must run (AGENTS.md, rule 2; docs/development.md, "What CI runs"): a check removed from the
+# Makefile's lists fails here, and is removed from this one only on purpose.
+CHECKS = ("deps", "fmt-check", "vet", "staticcheck", "golangci", "comment-refs", "shellcheck", "shellcheck-test",
+          "test", "coverage", "vuln", "build", "adapter-test", "research-test", "deploy-test", "mutation-test",
+          "release-tag-test", "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test", "ci-jobs-test")
+RUN = re.compile(r"(?:\./scripts/isolated-tmp/run\.sh )?make ([a-z0-9-]+)")
+
+
+def prerequisites(makefile, target):
+    """The targets named on target's own rule line; a target-specific variable's line is not one."""
+    found = re.findall(r"^{}:((?: [a-z0-9-]+)*)$".format(re.escape(target)), makefile, re.M)
+    return [name for line in found for name in line.split()]
+
+
+def checks(makefile, target):
+    """target and every target it runs."""
+    return {target}.union(*(checks(makefile, name) for name in prerequisites(makefile, target)))
+
+
+def jobs(workflow):
+    """{job name: its lines}, comments left out."""
+    lines = [line for line in workflow.split("\njobs:\n", 1)[1].splitlines() if not line.lstrip().startswith("#")]
+    found, name = {}, None
+    for line in lines:
+        heading = re.fullmatch(r"  ([a-z0-9-]+):", line)
+        if heading:
+            name = heading.group(1)
+            found[name] = []
+        elif name:
+            found[name].append(line)
+    return found
+
+
+def needed(workflow):
+    return re.search(r"^    needs: \[(.*)\]$", "\n".join(jobs(workflow)["go"]), re.M).group(1).split(", ")
+
+
+def targets_run(job):
+    """The make targets a job always runs, each as a step's whole command. A job or step with a condition, or one
+    whose failure is ignored or could be hidden (by its shell, its container or make's own flags), runs none."""
+    steps = re.split(r"(?m)^      - ", "\n".join(job))
+    if re.search(r"(?m)^    (if|continue-on-error|defaults|container):", steps[0]) or "MAKEFLAGS" in "\n".join(job):
+        return set()
+    found = set()
+    for step in steps[1:]:
+        if re.search(r"(?m)^(?:        )?(if|continue-on-error|working-directory|shell):", step):
+            continue
+        command = re.search(r"(?m)^(?:        )?run: (.*)$", step)
+        target = command and RUN.fullmatch(command.group(1))
+        if target:
+            found.add(target.group(1))
+    return found
+
+
+def unrun(makefile, workflow):
+    """make check's targets that no job `go` needs runs: all of them, if a setting of the whole workflow could hide a
+    failure."""
+    found = jobs(workflow)
+    if re.search(r"(?m)^defaults:|MAKEFLAGS", workflow.split("\njobs:\n", 1)[0]):
+        found = dict.fromkeys(found, [])
+    run = set().union(*(targets_run(found[name]) for name in needed(workflow)))
+    covered = set().union(*(checks(makefile, target) for target in run))
+
+    def missing(target):
+        if target in covered:
+            return set()
+        below = prerequisites(makefile, target)
+        # A target with a recipe of its own is not covered by its prerequisites alone.
+        own = re.search(r"^{}:.*\n\t".format(re.escape(target)), makefile, re.M)
+        return set().union(*(missing(name) for name in below)) if below and not own else {target}
+    return missing("check-run")
+
+
+# Each job the required check needs, and the variable its result is tested in.
+RESULTS = {"go-amd64": "AMD64_RESULT", "go-arm64": "ARM64_RESULT", "deploy-amd64": "DEPLOY_RESULT",
+           "workflow-and-shell-lint": "LINT_RESULT", "rule-surface-append-only": "RULE_SURFACE_RESULT"}
+# The one job that runs only on a pull request: its result must be success there, and skipped on main.
+ON_PULL_REQUESTS = "rule-surface-append-only"
+GATE = """    if: always()
+    needs: [{needs}]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every gating job
+        env:
+{env}
+          EVENT_NAME: ${{{{ github.event_name }}}}
+        run: |
+          set -eu
+{tests}
+          if test "$EVENT_NAME" = pull_request; then
+            test "${on_pull_requests}" = success
+          else
+            test "${on_pull_requests}" = skipped
+          fi"""
+
+
+def required_check(workflow):
+    """The required check's lines, comments and blank lines left out."""
+    return [line for line in jobs(workflow)["go"] if line.strip()]
+
+
+def expected_check():
+    """The lines required_check must give: the job that fails unless every job in RESULTS passed. Compare them whole,
+    since a line added anywhere in the job could make it pass regardless."""
+    return GATE.format(
+        needs=", ".join(RESULTS),
+        env="\n".join("          {}: ${{{{ needs.{}.result }}}}".format(var, job) for job, var in RESULTS.items()),
+        tests="\n".join('          test "${}" = success'.format(var) for job, var in RESULTS.items()
+                        if job != ON_PULL_REQUESTS),
+        on_pull_requests=RESULTS[ON_PULL_REQUESTS]).splitlines()
+
+
+# The folder and start folder of each suite adapter-test must run.
+ADAPTER_SUITES = {("adapter/ibkr", "tests"), ("adapter", "marketdata/tests")}
+
+
+def adapter_suites(makefile):
+    """The suites adapter-test's recipe runs through the parallel runner."""
+    recipe = re.search(r"(?m)^adapter-test:.*\n((?:\t.*\n)+)", makefile).group(1)
+    return set(re.findall(r"(?m)^\tcd (\S+) && python3 \S+/parallel-tests/run\.py -s (\S+)", recipe))
+
+
+class CIJobsTest(unittest.TestCase):
+    def setUp(self):
+        self.makefile = (ROOT / "Makefile").read_text()
+        self.workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+
+    def changed(self, text, old, new):
+        self.assertEqual(text.count(old), 1, old)
+        return text.replace(old, new)
+
+    def test_the_gating_jobs_run_every_check(self):
+        self.assertEqual(unrun(self.makefile, self.workflow), set())
+
+    def test_the_required_check_is_exactly_the_one_expected(self):
+        self.assertEqual(required_check(self.workflow), expected_check())
+
+    def test_make_check_runs_every_expected_check(self):
+        self.assertEqual(set(CHECKS) - checks(self.makefile, "check-run"), set())
+
+    def test_any_change_to_the_required_check_is_found(self):
+        step = "      - name: Require every gating job\n"
+        first, deploy = '          test "$AMD64_RESULT" = success\n', '          test "$DEPLOY_RESULT" = success\n'
+        rule = '            test "$RULE_SURFACE_RESULT" = success\n'
+        runs_on = "rule-surface-append-only]\n"
+        for old, new in (("    if: always()\n    needs:", "    needs:"),
+                         ("          set -eu\n" + first, first),
+                         (deploy, ""),
+                         (deploy, "  " + deploy),
+                         (rule, "            true\n"),
+                         (step, step + "        continue-on-error: true\n"),
+                         (step, step + "        if: false\n"),
+                         (runs_on, runs_on + "    continue-on-error: true\n"),
+                         (first, "          exit 0\n" + first),
+                         (first, "          set +e\n" + first),
+                         (first, "          if false; then\n" + first + "          fi\n")):
+            with self.subTest(old=old, new=new):
+                self.assertNotEqual(required_check(self.changed(self.workflow, old, new)), expected_check())
+
+    def test_every_job_is_needed_by_the_required_check(self):
+        self.assertEqual(set(jobs(self.workflow)) - {"go"}, set(needed(self.workflow)))
+
+    def test_a_check_no_job_runs_is_found(self):
+        makefile = re.sub(r"(?m)^(check-run: check-main .*)$", r"\1 new-check", self.makefile)
+        self.assertEqual(unrun(makefile, self.workflow), {"new-check"})
+
+    def test_a_job_that_no_longer_runs_or_gates_its_checks_is_found(self):
+        run = "        run: ./scripts/isolated-tmp/run.sh make deploy-test\n"
+        for new in ("        run: ./scripts/isolated-tmp/run.sh make deploy-test || true\n",
+                    "        if: false\n" + run, "        continue-on-error: true\n" + run, ""):
+            with self.subTest(new=new):
+                self.assertEqual(unrun(self.makefile, self.changed(self.workflow, run, new)), {"deploy-test"})
+        self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "go-arm64, deploy-amd64,", "go-arm64,")),
+                         {"deploy-test"})
+
+    def test_a_setting_that_could_hide_a_failed_make_is_found(self):
+        job = "  deploy-amd64:\n"
+        step = "      - name: Run the deploy tests\n"
+        for old, new in ((job, job + "    defaults:\n      run:\n        shell: bash +e {0}\n"),
+                         (job, job + "    container: example\n"),
+                         (job, job + "    env:\n      MAKEFLAGS: -i\n"),
+                         (step, step + "        env:\n          MAKEFLAGS: -i\n"),
+                         ("\nenv:\n", "\nenv:\n  MAKEFLAGS: -i\n"),
+                         ("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash +e {0}\nenv:\n")):
+            with self.subTest(new=new):
+                self.assertIn("deploy-test", unrun(self.makefile, self.changed(self.workflow, old, new)))
+
+    def test_adapter_test_runs_both_adapter_suites(self):
+        self.assertEqual(adapter_suites(self.makefile), ADAPTER_SUITES)
+        for folder in ("adapter/ibkr", "adapter"):
+            with self.subTest(folder=folder):
+                makefile = re.sub(r"(?m)^\tcd {} && .*\\\n.*\n".format(folder), "", self.makefile, count=1)
+                self.assertNotEqual(makefile, self.makefile)
+                self.assertNotEqual(adapter_suites(makefile), ADAPTER_SUITES)
+
+
+if __name__ == "__main__":
+    unittest.main()

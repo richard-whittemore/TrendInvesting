@@ -1,0 +1,309 @@
+"""Tests of run.py: a unittest suite run one module (or class) to a process passes only when every discovered
+test ran once and passed (docs/development.md, "Parallel Python suites"). Each test runs run.py on a small suite
+it writes itself."""
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from unittest import mock
+
+RUN = Path(__file__).resolve().parent / "run.py"
+
+PASSING = """
+    import unittest
+    class A(unittest.TestCase):
+        def test_one(self): pass
+        def test_two(self): pass
+    class B(unittest.TestCase):
+        def test_three(self): pass
+"""
+
+
+class RunTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.suite = self.root / "suite"
+        self.suite.mkdir()
+        self.tmp = self.root / "tmp"
+        self.tmp.mkdir()
+
+    def write(self, name, source):
+        (self.suite / name).write_text(textwrap.dedent(source))
+
+    def run_suite(self, *extra, start="suite"):
+        done = subprocess.run([sys.executable, str(RUN), "-s", start, "-j", "2", *extra], cwd=self.root,
+                              env=dict(os.environ, TMPDIR=str(self.tmp)), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, timeout=60)
+        return done.returncode, done.stdout
+
+    def assertFails(self, *wanted, extra=()):
+        status, out = self.run_suite(*extra)
+        self.assertEqual(status, 1, out)
+        for text in wanted:
+            self.assertIn(text, out)
+        self.assertNotIn("parallel-tests: ok", out)
+
+    def test_an_all_pass_run_reports_each_module_and_the_discovered_total(self):
+        self.write("test_a.py", PASSING)
+        self.write("test_b.py", PASSING)
+        status, out = self.run_suite()
+        self.assertEqual(status, 0, out)
+        self.assertRegex(out, r"(?m)^ok +[0-9.]+s +3 tests +test_a$")
+        self.assertRegex(out, r"(?m)^ok +[0-9.]+s +3 tests +test_b$")
+        self.assertIn("parallel-tests: ok: 6 tests run, 6 discovered", out)
+
+    def test_a_failing_module_fails_the_run_with_its_whole_output(self):
+        self.write("test_a.py", PASSING)
+        self.write("test_bad.py", """
+            import unittest
+            class Bad(unittest.TestCase):
+                def test_bad(self):
+                    print("the module's own output")
+                    self.assertEqual(1, 2)
+        """)
+        self.assertFails("test_bad", "the module's own output", "AssertionError: 1 != 2")
+
+    def test_skipped_tests_are_counted_in_the_output(self):
+        self.write("test_a.py", """
+            import unittest
+            class A(unittest.TestCase):
+                @unittest.skip("not here")
+                def test_one(self): pass
+                def test_two(self): pass
+        """)
+        status, out = self.run_suite()
+        self.assertEqual(status, 0, out)
+        self.assertRegex(out, r"(?m)^ok +[0-9.]+s +2 tests +test_a \(1 skipped\)$")
+        self.assertIn("parallel-tests: ok: 2 tests run, 2 discovered, 1 skipped", out)
+
+    def test_an_unexpected_success_fails_the_run(self):
+        self.write("test_a.py", """
+            import unittest
+            class A(unittest.TestCase):
+                @unittest.expectedFailure
+                def test_one(self): pass
+        """)
+        self.assertFails("test_a")
+
+    def test_a_child_that_exits_zero_midway_fails_the_run(self):
+        self.write("test_a.py", """
+            import os, unittest
+            class A(unittest.TestCase):
+                def test_one(self): os._exit(0)
+        """)
+        self.assertFails("test_a", "no report")
+
+    def test_a_child_killed_by_a_signal_fails_the_run(self):
+        self.write("test_a.py", """
+            import signal, unittest
+            class A(unittest.TestCase):
+                def test_one(self): signal.raise_signal(signal.SIGKILL)
+        """)
+        self.assertFails("test_a", "exit status -9")
+
+    def test_a_child_that_fails_after_its_tests_passed_fails_the_run(self):
+        self.write("test_a.py", """
+            import atexit, os, unittest
+            class A(unittest.TestCase):
+                def test_one(self): atexit.register(os._exit, 3)
+        """)
+        self.assertFails("test_a", "exit status 3")
+
+    def test_a_module_that_cannot_be_imported_fails_the_run(self):
+        self.write("test_a.py", PASSING)
+        self.write("test_broken.py", "import no_such_module_anywhere\n")
+        self.assertFails("test_broken", "no_such_module_anywhere")
+
+    def test_a_module_with_no_tests_fails_the_run(self):
+        self.write("test_a.py", PASSING)
+        self.write("test_empty.py", "import unittest\n")
+        self.assertFails("test_empty", "no tests")
+
+    def test_a_suite_with_no_modules_fails_the_run(self):
+        self.assertFails("no test")
+
+    def test_a_discovered_test_no_child_ran_fails_the_run(self):
+        # Discovery descends into a package; the runner starts only the start folder's own modules.
+        self.write("test_a.py", PASSING)
+        (self.suite / "sub").mkdir()
+        self.write("sub/__init__.py", "")
+        self.write("sub/test_c.py", PASSING)
+        self.assertFails("3 tests run, 6 discovered", "test_c.A.test_one")
+
+    def test_a_module_whose_tests_differ_in_its_child_fails_the_run(self):
+        self.write("test_a.py", """
+            import os, unittest
+            from pathlib import Path
+            seen = Path(__file__).with_name("seen")
+            class A(unittest.TestCase):
+                def test_one(self): pass
+                if not seen.exists():
+                    def test_two(self): pass
+            seen.touch()
+        """)
+        self.assertFails("1 tests run, 2 discovered", "test_a.A.test_two")
+
+    def test_a_class_skipped_before_its_tests_start_is_not_counted_as_run(self):
+        self.write("test_a.py", """
+            import unittest
+            class A(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): raise unittest.SkipTest("not here")
+                def test_one(self): pass
+        """)
+        self.assertFails("0 tests run, 1 discovered", "test_a.A.test_one")
+
+    def test_a_split_module_runs_each_class_in_its_own_process(self):
+        self.write("test_a.py", PASSING)
+        status, out = self.run_suite("--split", "test_a")
+        self.assertEqual(status, 0, out)
+        self.assertRegex(out, r"(?m)^ok +[0-9.]+s +2 tests +test_a\.A$")
+        self.assertRegex(out, r"(?m)^ok +[0-9.]+s +1 tests +test_a\.B$")
+        self.assertIn("3 tests run, 3 discovered", out)
+
+    def test_a_split_class_runs_each_test_in_its_own_process(self):
+        self.write("test_a.py", PASSING)
+        status, out = self.run_suite("--split", "test_a.A")
+        self.assertEqual(status, 0, out)
+        for count, name in ((1, r"test_a\.A\.test_one"), (1, r"test_a\.A\.test_two"), (1, r"test_a\.B")):
+            self.assertRegex(out, r"(?m)^ok +[0-9.]+s +{} tests +{}$".format(count, name))
+        self.assertIn("3 tests run, 3 discovered", out)
+
+    def test_a_split_class_that_does_not_exist_is_refused(self):
+        self.write("test_a.py", PASSING)
+        self.assertFails("test_a.Gone", extra=("--split", "test_a.Gone"))
+
+    def test_a_split_module_that_cannot_be_imported_shows_its_error(self):
+        self.write("test_a.py", "import no_such_module_anywhere\n")
+        self.assertFails("test_a", "no_such_module_anywhere", extra=("--split", "test_a"))
+
+    def interrupt(self, *modules, on_term="", before=lambda run: None):
+        """Run modules whose one test hangs (first doing on_term), interrupt the run once each is hanging, and
+        return its output; before(run) is called just before. Fails unless the run failed, every child ended and
+        no temporary folder is left."""
+        for name in modules:
+            self.write(name + ".py", """
+                import fcntl, os, signal, time, unittest
+                from pathlib import Path
+                here = Path(__file__)
+                class A(unittest.TestCase):
+                    def test_one(self):
+                        lock = open(here.with_suffix(".lock"), "w")  # held until this process ends
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                        {}
+                        print("printed before it hung", flush=True)
+                        here.with_suffix(".hung").touch()
+                        time.sleep(30)
+            """.format(on_term))
+        run = subprocess.Popen([sys.executable, str(RUN), "-s", "suite", "-j", "2"], cwd=self.root,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                               env=dict(os.environ, TMPDIR=str(self.tmp)))
+        self.addCleanup(run.stdout.close)
+        for name in modules:
+            self.wait_for(name + ".hung")
+        before(run)
+        run.terminate()  # the run this test started, and nothing else
+        out = "" if run.stdout.closed else run.stdout.read()
+        self.assertNotEqual(run.wait(20), 0, out)
+        for name in modules:
+            with open(self.suite / (name + ".lock")) as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    self.fail("{}'s process is still running".format(name))
+        self.assertEqual(os.listdir(self.tmp), [])
+        return out
+
+    def wait_for(self, name):
+        deadline = time.monotonic() + 20
+        while not (self.suite / name).exists():
+            self.assertLess(time.monotonic(), deadline, name)
+            time.sleep(.02)
+
+    def test_an_interrupted_run_fails_and_ends_the_child_it_started(self):
+        out = self.interrupt("test_a")
+        self.assertIn("ending test_a", out)
+        self.assertIn("printed before it hung", out)
+        # The start line alone names a hung test when the run is killed outright.
+        self.assertRegex(out, r"(?m)^start +test_a$")
+
+    def test_an_interrupted_run_whose_output_is_closed_ends_every_child(self):
+        self.interrupt("test_a", "test_b", before=lambda run: run.stdout.close())
+
+    def test_a_run_interrupted_twice_ends_every_child(self):
+        def first(run):
+            run.terminate()
+            self.wait_for("test_a.ending")
+
+        self.interrupt("test_a", "test_b", before=first, on_term="signal.signal(signal.SIGTERM, lambda *_: "
+                       "(here.with_suffix('.ending').touch(), time.sleep(1), os._exit(1)))")
+
+    def test_a_child_keeps_an_import_path_that_lacks_the_script_folder(self):
+        # PYTHONSAFEPATH (Python 3.11) leaves the script's folder out, so the first entry is another one.
+        (self.root / "lib").mkdir()
+        (self.root / "lib" / "only_on_pythonpath.py").touch()
+        self.write("test_a.py", "import only_on_pythonpath\n" + textwrap.dedent(PASSING))
+        with mock.patch.dict(os.environ, PYTHONSAFEPATH="1", PYTHONPATH=str(self.root / "lib")):
+            status, out = self.run_suite()
+        self.assertEqual(status, 0, out)
+
+    def test_an_option_naming_no_module_is_refused(self):
+        self.write("test_a.py", PASSING)
+        for option in ("--split", "--alone"):
+            status, out = self.run_suite(option, "test_gone")
+            self.assertNotEqual(status, 0, out)
+            self.assertIn("test_gone", out)
+
+    def test_an_alone_module_shares_no_time_with_another(self):
+        stamp = """
+            import time, unittest
+            from pathlib import Path
+            class A(unittest.TestCase):
+                def test_one(self):
+                    start = time.time(); time.sleep(.3)
+                    Path(__file__).with_suffix(".span").write_text("{} {}".format(start, time.time()))
+        """
+        for name in ("test_a.py", "test_b.py", "test_c.py"):
+            self.write(name, stamp)
+        status, out = self.run_suite("--alone", "test_b")
+        self.assertEqual(status, 0, out)
+        spans = {n: [float(x) for x in (self.suite / (n + ".span")).read_text().split()]
+                 for n in ("test_a", "test_b", "test_c")}
+        for other in ("test_a", "test_c"):
+            self.assertTrue(spans["test_b"][0] >= spans[other][1] or spans["test_b"][1] <= spans[other][0], spans)
+
+    def test_each_child_has_its_own_temporary_folder_removed_afterwards(self):
+        source = """
+            import tempfile, unittest
+            from pathlib import Path
+            class A(unittest.TestCase):
+                def test_one(self):
+                    self.assertFalse((Path(tempfile.gettempdir()) / "left").exists())
+                    (Path(tempfile.gettempdir()) / "left").touch()
+        """
+        self.write("test_a.py", source)
+        self.write("test_b.py", source)
+        status, out = self.run_suite()
+        self.assertEqual(status, 0, out)
+        self.assertEqual(os.listdir(self.tmp), [])
+
+    def test_a_package_suite_runs_from_its_top_level_folder(self):
+        package = self.root / "pkg" / "tests"
+        package.mkdir(parents=True)
+        (self.root / "pkg" / "__init__.py").touch()
+        (package / "__init__.py").touch()
+        (package / "test_a.py").write_text(textwrap.dedent(PASSING))
+        status, out = self.run_suite("-t", ".", start="pkg/tests")
+        self.assertEqual(status, 0, out)
+        self.assertIn("3 tests run, 3 discovered", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

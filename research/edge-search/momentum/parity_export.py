@@ -340,7 +340,7 @@ def scale_buys(buys, budget, fees):
 
 
 def _money(value):
-    """orderplan.moneyRat: a monetary float's shortest decimal, exactly."""
+    """event.DecimalRat: a monetary float's shortest decimal, exactly."""
     return Fraction(repr(float(value)))
 
 

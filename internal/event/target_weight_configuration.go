@@ -662,7 +662,7 @@ func validTradingMode(mode string) bool {
 // Turtle configuration and a target-weight one can never share a hash.
 func TargetWeightConfigurationHash(payload TargetWeightConfigurationPayload) string {
 	if payload.Execution.ShareQuantity == ShareQuantityFractional && payload.Execution.FractionalIncrement == "" {
-		payload.Execution.FractionalIncrement = "0.0001"
+		payload.Execution.FractionalIncrement = DefaultFractionalIncrement
 	}
 	if payload.Execution.ShareQuantity == ShareQuantityFractional {
 		slack := payload.Execution.RoundingSlack()

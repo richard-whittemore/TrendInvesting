@@ -525,6 +525,86 @@ class EpisodeRecordTests(unittest.TestCase):
             wait.judge_clock()
         self.assertEqual(Path(self.path).read_text(), "{part")
 
+    def test_a_record_that_is_not_utf_8_is_unreadable_and_fails_closed(self):
+        raw = b'{"version": 1, "reason": "\xff"}'
+        Path(self.path).write_bytes(raw)
+        with self.assertRaises(EpisodeInvalid):
+            read_episode(self.path)
+        wait = self.wait()
+        self.assertFalse(wait.judge_clock(), "no step, start or wait to connect stops for it")
+        wait.no_reading("the batch is held")
+        wait.reconciled()
+        self.assertEqual(Path(self.path).read_bytes(), raw, "kept: the reporter says it cannot be read")
+        wait.cut_off("at C was cut off")
+        self.assertFalse(read_episode(self.path)["start_known"], "the reporter pages at once")
+
+    def test_a_finished_episode_whose_record_stays_is_neither_marked_nor_named_until_the_next_one(self):
+        for end in ("finished", "stopped"):
+            with self.subTest(end=end):
+                self.clock = Clock()
+                wait = self.wait()
+                wait.cut_off("at C was cut off")
+                before = read_episode(self.path)
+                with mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")), \
+                        self.assertLogs("ibkr", "ERROR") as logs:
+                    getattr(wait, end)()
+                self.assertIn("could not be removed", logs.output[0])
+                self.clock.wall -= timedelta(minutes=5)
+                self.assertFalse(wait.judge_clock(), "no episode is open")
+                wait.no_reading("the batch is held")
+                self.assertEqual(read_episode(self.path), before, "a step back brings no page forward")
+                wait.cut_off("at D was cut off")
+                self.assertTrue(wait.judge_clock(), "an episode is open again")
+                self.clock.wall -= timedelta(minutes=5)
+                wait.judge_clock()
+                self.assertFalse(read_episode(self.path)["start_known"], "and its clock is judged as ever")
+                wait.complete()
+
+    def left_over(self, end, reads=1):
+        """A wait whose episode of reads cut-offs, begun at START, ended (end) with its record not removed."""
+        wait = self.wait()
+        for _ in range(reads):
+            wait.cut_off("at C was cut off")
+        with mock.patch("incomplete_read.os.remove", side_effect=PermissionError(13, "denied")), \
+                self.assertLogs("ibkr", "ERROR"):
+            getattr(wait, end)()
+        self.clock.advance(24 * 3600)
+        return wait
+
+    def test_a_new_episode_never_takes_the_start_of_a_finished_one_whose_record_stays(self):
+        # The reporter pages once per start, so a start it has paged would page nobody again.
+        for end in ("finished", "stopped"):
+            for read in ("cut_off", "incomplete"):
+                with self.subTest(end=end, read=read):
+                    self.clock = Clock()
+                    wait = self.left_over(end)
+                    getattr(wait, read)("at D was cut off")
+                    record = read_episode(self.path)
+                    self.assertEqual((record["started"], record["attempts"], record["start_known"]),
+                                     ("2026-10-17T14:00:00Z", 1, True))
+                    self.assertNotIn("at C", record["reason"])
+                    wait.complete()
+
+    def test_a_new_episode_after_a_record_that_stays_keeps_its_own_start_through_a_refused_write(self):
+        for end in ("finished", "stopped"):
+            with self.subTest(end=end):
+                self.clock = Clock()
+                wait = self.left_over(end)
+                with self.refused(), self.assertRaises(OSError):
+                    wait.cut_off("at D was cut off")
+                self.assertEqual(read_episode(self.path)["started"], "2026-10-16T14:00:00Z", "setup: not written")
+                self.clock.advance(60)
+                wait.cut_off("at D was cut off")
+                self.assertEqual(read_episode(self.path)["started"], "2026-10-17T14:00:00Z")
+                wait.complete()
+
+    def test_a_reconcile_after_a_record_that_stays_leaves_the_next_back_off_whole(self):
+        wait = self.left_over("finished", reads=6)
+        wait.reconciled()
+        for pause in (60, 300):
+            wait.incomplete("positions unread")
+            self.assertEqual(wait.remaining(), pause)
+
     def test_the_clock_judged_after_a_restart_leaves_the_back_off_as_it_was(self):
         for step_back in (False, True):
             with self.subTest(step_back=step_back):
