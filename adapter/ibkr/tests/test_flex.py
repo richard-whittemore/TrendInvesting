@@ -297,8 +297,9 @@ def damaged_lines(line, amount, again):
     same record in Python: a field twice or in another case, a version that only equals the whole number, a time
     without its leading zeros. amount is its amount field as written, again another value of it.
 
-    Go's decoder matches a name in any case and keeps the last of two, so its costs and dividends decoders refuse
-    those (internal/event decodeFlexObject); its integer schema_version and its times refuse the rest."""
+    Go's decoder matches a name in any case and keeps the last of two, so its three ledger decoders refuse those
+    (internal/event decodeFlexObject); its integer schema_version and its times, read only as _stamp writes them
+    (parseFlexStamp), refuse the rest."""
     name, value = amount.split(":")
     version = re.search(r'"schema_version":(\d+)', line).group(0)
     other = '"' + name[1].upper() + name[2:]
@@ -1026,6 +1027,46 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertTrue(self.read(FakeFlex()), "put back, the ledger is read and appended to again")
         self.assertEqual(len(self.records()), 2)
 
+    def test_a_ledger_line_whose_transaction_id_reads_as_a_restatement_is_never_appended_to(self):
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_text()
+        for suffix in (":restated:1", ":restated:x", ":restated:"):
+            with self.subTest(suffix):
+                self.ledger.write_text(good.replace("900000101", "900000101" + suffix))
+                self.assert_set_aside(fixture("statement.xml"), "line 1 is not a cash movement")
+
+    def test_a_ledger_value_not_written_as_the_reader_writes_it_is_never_appended_to(self):
+        # The engine's decoder refuses the same lines (internal/event DecodeFlexLedgerLine).
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_text()
+        for old, new in (('"source":', '"note":null,"source":'), ('"source":', '"note":"","source":'),
+                         ('"currency":', '"equity_before_basis":null,"currency":'),
+                         ('"currency":', '"equity_before_basis":"","currency":'),
+                         ('"USD"', '"usd"'), ('"USD"', '"USDT"'),
+                         ("T05:00:00Z", "T00:00:00-05:00"), ("T05:00:00Z", "T05:00:00+00:00"),
+                         ("T05:00:00Z", "T05:00:00.000Z"), ("2027-01-14T05:00:00Z", "0001-01-01T00:00:00Z")):
+            with self.subTest(new):
+                self.assertIn(old, good)
+                if "basis" in new:  # this ledger may state one already
+                    good_line = re.sub(r',"equity_before_basis":"[^"]*"', "", good)
+                else:
+                    good_line = good
+                self.ledger.write_text(good_line.replace(old, new))
+                self.assert_set_aside(fixture("statement.xml"), "line 1 is not a cash movement")
+
+    def test_every_form_of_line_is_byte_for_byte_the_one_the_engines_decoder_is_tested_on(self):
+        # internal/event TestTheCashLedgerTheReaderWritesIsRead decodes the same file, so the two sides cannot drift.
+        lines = []
+        for basis in (None,) + flex.BASES:
+            for note in (None,) + flex.NOTES:
+                posting = flex.Posting(str(900000401 + len(lines)), flex.TRANSFER, "Deposits/Withdrawals",
+                                       datetime(2027, 1, 14, 5, len(lines), tzinfo=timezone.utc),
+                                       Decimal("2500" if note is None else "-400.50"), "USD", False)
+                lines.append(flex._line(flex._record(posting, Decimal("20000.25"), "USD", basis, note)))
+        self.ledger.write_text("".join(lines))
+        self.assertEqual(self.ledger.read_bytes(), fixture("cash-movements.jsonl"))
+        self.assertEqual(len(flex.read_ledger(self.ledger)), 9)
+
     def test_a_transfer_whose_id_reads_as_a_restatement_is_refused_and_the_costs_still_read(self):
         # Its record would share an ID with a cost's restatement, and the engine journals both ledgers by ID.
         self.assert_set_aside(self.statement(("900000107:restated:1", "20270114", "2500"),
@@ -1318,6 +1359,41 @@ class ReadOnceTests(ReadOnceHarness):
                 record["payload"][field] = value
                 self.costs_ledger.write_text(good[0] + "\n" + json.dumps(record) + "\n")
                 self.assert_costs_set_aside(fixture("statement.xml"), "line 2")
+
+    def test_a_year_before_1000_is_written_with_four_digits_on_every_platform(self):
+        # Linux's strftime before Python 3.13 writes %Y unpadded, a form the engine refuses (internal/event
+        # parseFlexStamp, which accepts both times here).
+        for moment, text in ((datetime(1, 1, 1, 0, 0, 1, tzinfo=timezone.utc), "0001-01-01T00:00:01Z"),
+                             (datetime(999, 6, 1, tzinfo=timezone.utc), "0999-06-01T00:00:00Z")):
+            with self.subTest(text):
+                self.assertEqual(flex._stamp(moment), text)
+                self.assertTrue(flex._stamp_as_written(text))
+
+    def test_a_costs_line_at_the_first_second_of_the_year_1_is_never_appended_to(self):
+        # Go's zero time, which the engine's decoder refuses (internal/event parseFlexStamp).
+        self.read(FakeFlex())
+        good = self.costs_ledger.read_text().splitlines()[0]
+        self.assertEqual(good.count("2027-01-13T05:00:00Z"), 2)
+        self.costs_ledger.write_text(good.replace("2027-01-13T05:00:00Z", "0001-01-01T00:00:00Z") + "\n")
+        self.assert_costs_set_aside(fixture("statement.xml"), "line 1")
+
+    def test_every_form_of_costs_line_is_byte_for_byte_the_one_the_engines_decoder_is_tested_on(self):
+        # internal/event TestTheCostsLedgerTheReaderWritesIsRead and internal/report
+        # TestEveryCostsLineTheFlexReaderWritesIsRead decode the same file, so the two sides cannot drift.
+        def posting(n, kind, amount):
+            return flex.Posting(str(900000500 + n), kind, "", datetime(2027, 1, 14, 5, n, tzinfo=timezone.utc),
+                                Decimal(amount), "USD", False)
+
+        lines = [flex._line(flex._cost_record(posting(n, kind, amount))) for n, (kind, amount) in enumerate(
+            zip(flex.COST_KINDS, ("-1.25", "-10", "-3.5", "0.75"), strict=True), 1)]
+        # A cost restated, then reversed: each restatement follows the latest record as read back.
+        for amount in ("-11.5", "0"):
+            self.costs_ledger.write_text("".join(lines))
+            latest = flex.read_costs(self.costs_ledger)["ibkr-flex:900000502"]
+            lines.append(flex._line(flex._cost_record(posting(2, "fee", amount), restates=latest)))
+        self.costs_ledger.write_text("".join(lines))
+        self.assertEqual(self.costs_ledger.read_bytes(), fixture("costs.jsonl"))
+        self.assertEqual(flex.read_costs(self.costs_ledger)["ibkr-flex:900000502"]["restatements"], 2)
 
     def test_the_cost_status_file_says_how_far_the_costs_are_recorded(self):
         self.read(FakeFlex())

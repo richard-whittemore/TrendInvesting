@@ -838,7 +838,9 @@ def fetch_statement(token, query_id, get=_get, sleep=time.sleep, period=None, mo
 
 
 def _stamp(moment):
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    utc = moment.astimezone(timezone.utc)
+    # Not %Y: Linux before Python 3.13 leaves off a year's leading zeros.
+    return f"{utc.year:04d}" + utc.strftime("-%m-%dT%H:%M:%SZ")
 
 
 def _parse_stamp(text):
@@ -850,9 +852,9 @@ def _parse_stamp(text):
 
 def _stamp_as_written(text):
     """Whether text is a time exactly as _stamp writes it: strptime also takes one without its leading zeros, which
-    the engine refuses."""
+    the engine refuses, as it does the first second of the year 1, Go's zero time (internal/event parseFlexStamp)."""
     moment = _parse_stamp(text)
-    return moment is not None and _stamp(moment) == text
+    return moment is not None and moment != datetime.min.replace(tzinfo=timezone.utc) and _stamp(moment) == text
 
 
 def _strict_stamp(text):
@@ -1028,14 +1030,14 @@ def _record(posting, equity, currency, basis, note=None):
 
 
 def _payload_as_written(payload):
-    """Whether payload holds the fields _record writes, each of the type it writes: a transaction ID, an as-of
-    stamp, a finite non-zero amount, a finite positive equity before that the amount leaves positive, a three-letter
-    currency, and a named basis or none (internal/event CashMovementPayload.ValidateSchema at version 2)."""
+    """Whether payload holds the fields _record writes, each of the type it writes: a transaction ID
+    (_own_transaction_id), an as-of stamp, a finite non-zero amount, a finite positive equity before that the amount
+    leaves positive, a three-letter currency, and a named basis or none (internal/event DecodeFlexLedgerLine)."""
     fields = set(payload) - set(OPTIONAL_PAYLOAD_FIELDS)
     if fields != set(PAYLOAD_FIELDS):
         return False
     amount, equity = payload["amount"], payload["equity_before"]
-    return (isinstance(payload["transaction_id"], str) and bool(payload["transaction_id"])
+    return (_own_transaction_id(payload["transaction_id"])
             and _stamp_as_written(payload["as_of"])
             and _number(amount) and amount != 0 and _number(equity) and equity > 0 and equity + amount > 0
             and isinstance(payload["currency"], str) and re.fullmatch(r"[A-Z]{3}", payload["currency"]) is not None
@@ -1044,7 +1046,7 @@ def _payload_as_written(payload):
 
 def _stated_once(pairs):
     """The object of pairs, its (name, value) fields; ValueError when one name is stated twice. json.loads alone
-    keeps the last of two, and the engine's costs and dividends decoders refuse the line (internal/event
+    keeps the last of two, and the engine's decoders of the three ledgers refuse the line (internal/event
     decodeFlexObject). A name in another case is another name here, refused by the caller's check of the fields."""
     stated = dict(pairs)
     if len(stated) != len(pairs):
@@ -1220,9 +1222,9 @@ def costs_path(ledger_path):
 
 
 def _own_transaction_id(value):
-    """Whether value is a transaction ID a costs or dividends record can state: text, not empty, and not holding
-    RESTATED, at which the engine splits a restatement's record ID (internal/event FlexCostID), so it refuses a
-    ledger holding one."""
+    """Whether value is a transaction ID a cash, costs or dividends record can state: text, not empty, and not
+    holding RESTATED, at which the engine splits a restatement's record ID (internal/event FlexCostID), so it
+    refuses a ledger holding one."""
     return isinstance(value, str) and bool(value) and RESTATED not in value
 
 

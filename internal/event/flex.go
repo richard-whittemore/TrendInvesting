@@ -49,13 +49,11 @@ var flexLedgerNotes = map[string]bool{
 }
 
 // DecodeFlexLedger reads the Flex reader's ledger, raw, one record a line,
-// each checked as the reader writes it (adapter/ibkr/flex.py read_ledger):
-// exactly its fields, account.cash-movement at version 2 from ibkr-flex, a
-// payload valid at that version with no field it does not write, its ID the
-// prefix and the payload's transaction ID, its event time the payload's as
-// of, and no ID twice. The ledger is refused whole, naming the line, when one
-// line is not so, and when it does not end with a whole line: a cash movement
-// the engine cannot read is never skipped (ADR 0019, "Explained means").
+// each checked as the reader writes it (adapter/ibkr/flex.py read_ledger;
+// DecodeFlexLedgerLine), and no ID twice. The ledger is refused whole, naming
+// the line, when one line is not so, and when it does not end with a whole
+// line: a cash movement the engine cannot read is never skipped (ADR 0019,
+// "Explained means").
 func DecodeFlexLedger(raw []byte) ([]FlexLedgerRecord, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -67,7 +65,7 @@ func DecodeFlexLedger(raw []byte) ([]FlexLedgerRecord, error) {
 	records := make([]FlexLedgerRecord, 0, len(lines))
 	seen := map[string]bool{}
 	for n, line := range lines {
-		r, err := decodeFlexLedgerLine(line)
+		r, err := DecodeFlexLedgerLine(line)
 		if err == nil && seen[r.ID] {
 			err = fmt.Errorf("%s is written twice", r.ID)
 		}
@@ -80,23 +78,47 @@ func DecodeFlexLedger(raw []byte) ([]FlexLedgerRecord, error) {
 	return records, nil
 }
 
-func decodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
+// DecodeFlexLedgerLine reads one line of the Flex reader's ledger as the
+// reader writes it: exactly its fields, each spelled as written and stated
+// once (decodeFlexObject), account.cash-movement at version 2 from
+// ibkr-flex, a note the reader writes or none, a payload valid at that
+// version with a named basis or none stated, its currency and both times as
+// written (flexValuesAsWritten), its ID the prefix and the payload's transaction ID, and its event
+// time the payload's as of. A transaction ID holding FlexCostRestated is
+// refused: its record could share an ID with a cost's restatement, and the
+// engine journals both ledgers by record ID (docs/manual/reconciliation.md,
+// "The costs ledger"). It cannot see the lines before this one, so the
+// caller must check that the ID is not repeated (DecodeFlexLedger). The
+// engine and the reports (internal/report, ParseCashLedger) read the ledger
+// by this one rule.
+func DecodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 	var l flexLedgerLine
-	if err := DecodeStrict(line, &l); err != nil {
+	recordStates, err := decodeFlexObject(line, flexRecordFields, &l)
+	if err != nil {
 		return FlexLedgerRecord{}, err
 	}
 	if l.Type != CashMovementEventType || l.SchemaVersion != CashMovementTransferVersion || l.Source != FlexSource {
 		return FlexLedgerRecord{}, fmt.Errorf("it is %s version %d from %q, not %s version %d from %s", l.Type, l.SchemaVersion, l.Source, CashMovementEventType, CashMovementTransferVersion, FlexSource)
 	}
-	if !flexLedgerNotes[l.Note] {
+	if !flexLedgerNotes[l.Note] || recordStates["note"] != (l.Note != "") {
 		return FlexLedgerRecord{}, fmt.Errorf("note %q is not one the reader writes", l.Note)
 	}
 	var p CashMovementPayload
-	if err := DecodeStrict(l.Payload, &p); err != nil {
+	payloadStates, err := decodeFlexObject(l.Payload, flexCashPayloadFields, &p)
+	if err != nil {
 		return FlexLedgerRecord{}, fmt.Errorf("its payload: %w", err)
+	}
+	if err := flexValuesAsWritten(line, l.Payload); err != nil {
+		return FlexLedgerRecord{}, err
+	}
+	if payloadStates["equity_before_basis"] && p.EquityBeforeBasis == "" {
+		return FlexLedgerRecord{}, errors.New("its equity before basis is stated with no value")
 	}
 	if err := p.ValidateSchema(CashMovementTransferVersion); err != nil {
 		return FlexLedgerRecord{}, err
+	}
+	if strings.Contains(p.TransactionID, FlexCostRestated) {
+		return FlexLedgerRecord{}, fmt.Errorf("its transaction ID %q holds %q, which marks a restatement's record", p.TransactionID, FlexCostRestated)
 	}
 	if l.ID != FlexLedgerIDPrefix+p.TransactionID {
 		return FlexLedgerRecord{}, fmt.Errorf("its ID %q is not %s and its transaction ID %q", l.ID, FlexLedgerIDPrefix, p.TransactionID)
@@ -107,11 +129,13 @@ func decodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 	return FlexLedgerRecord{ID: l.ID, Payload: p}, nil
 }
 
-// The fields of a costs or dividends record, and of a cost's payload, spelled
-// as the reader writes them (adapter/ibkr/flex.py RECORD_FIELDS,
-// OPTIONAL_RECORD_FIELDS and COST_PAYLOAD_FIELDS).
+// The fields of a cash, costs or dividends record, and of a cash movement's
+// and a cost's payload, spelled as the reader writes them
+// (adapter/ibkr/flex.py RECORD_FIELDS, OPTIONAL_RECORD_FIELDS,
+// PAYLOAD_FIELDS, OPTIONAL_PAYLOAD_FIELDS and COST_PAYLOAD_FIELDS).
 var (
 	flexRecordFields      = []string{"id", "type", "schema_version", "event_time", "source", "payload", "note"}
+	flexCashPayloadFields = []string{"as_of", "amount", "equity_before", "currency", "transaction_id", "equity_before_basis"}
 	flexCostPayloadFields = []string{"kind", "amount", "currency", "as_of", "transaction_id"}
 )
 
@@ -150,6 +174,36 @@ func decodeFlexObject(raw []byte, fields []string, v any) (map[string]bool, erro
 		return nil, err
 	}
 	return stated, nil
+}
+
+// flexValuesAsWritten checks the values of a cash or costs record, line, and
+// of its payload that their Go types read more loosely than the reader's own
+// check (adapter/ibkr/flex.py _stamp_as_written): the event time and the as
+// of in exactly the form the reader writes (parseFlexStamp), and the
+// currency three capital letters. Both objects must have passed
+// decodeFlexObject. The check is on the ledger's line, never on a recorded
+// payload, which is read by its schema version (ADR 0015).
+func flexValuesAsWritten(line, payload []byte) error {
+	var record struct {
+		EventTime string `json:"event_time"`
+	}
+	var stated struct {
+		AsOf     string `json:"as_of"`
+		Currency string `json:"currency"`
+	}
+	// A value that does not decode stays empty, which each check below refuses.
+	_ = json.Unmarshal(line, &record)
+	_ = json.Unmarshal(payload, &stated)
+	if _, err := parseFlexStamp(record.EventTime); err != nil {
+		return fmt.Errorf("its event time %w", err)
+	}
+	if _, err := parseFlexStamp(stated.AsOf); err != nil {
+		return fmt.Errorf("its as of %w", err)
+	}
+	if !flexCurrency.MatchString(stated.Currency) {
+		return fmt.Errorf("its currency %q is not three capital letters", stated.Currency)
+	}
+	return nil
 }
 
 // FlexCostRecord is one line of the Flex reader's costs ledger
@@ -203,7 +257,8 @@ func DecodeFlexCosts(raw []byte) ([]FlexCostRecord, error) {
 
 // DecodeFlexCostLine reads one line of the Flex reader's costs ledger as the
 // reader writes it: exactly its fields, each spelled as written and stated
-// once (decodeFlexObject), account.cost at version 1 from ibkr-flex, a
+// once (decodeFlexObject), account.cost at version 1 from ibkr-flex, its
+// currency and both times as written (flexValuesAsWritten), a
 // payload valid for its ID (CostPayload.ValidateRecord) with its amount
 // stated (a missing or null amount is never read as 0, a restatement's
 // reversal), its event time the payload's as of, and the reader's note on a
@@ -224,6 +279,9 @@ func DecodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 	var p CostPayload
 	if _, err := decodeFlexObject(l.Payload, flexCostPayloadFields, &p); err != nil {
 		return FlexCostRecord{}, fmt.Errorf("its payload: %w", err)
+	}
+	if err := flexValuesAsWritten(line, l.Payload); err != nil {
+		return FlexCostRecord{}, err
 	}
 	// A missing or null amount decodes as 0, which on a restatement reverses the cost.
 	var stated map[string]any

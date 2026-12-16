@@ -599,9 +599,15 @@ it. The reader then adds nothing to that file and its status says
 "set-aside", naming the line. A damaged costs or dividends file is set aside
 alone; a damaged cash ledger sets aside the whole reading. The adapter's cash
 check after the close reads the cash and costs ledgers by the same rule, so
-it fails rather than count one of the two values. The engine and the reporter
-do not refuse such a line in the **cash ledger** yet: they take the later of
-the two values.
+it fails rather than count one of the two values. The engine, the reporter and
+the dashboard read the cash ledger by the same rule too, and refuse the whole
+ledger, naming the line: the engine delivers none of its transfers, and the
+daily summary and the dashboard say the deposits and withdrawals are not
+readable and that the comparison assumes none. They also refuse, in the cash
+and costs ledgers, a time in any form but the reader's own
+(`2026-06-02T04:00:00Z`: no offset, no part second) and a currency that is not
+three capital letters; and, in the cash ledger, a note or an equity before
+basis stated with no value.
 
 **A transaction ID holding `:restated:` (built 2026-12-16).** The reader adds
 that mark to a record's ID when IBKR restates a cost or a dividend (below), so
@@ -609,7 +615,11 @@ a transaction ID that already held it would read as another transaction's
 restatement, and the engine would refuse the whole costs ledger. The reader
 therefore refuses to write one. For a cost or a dividend, that step alone is
 set aside; for a deposit or withdrawal, no transfer of that reading is
-written, and the costs are still read. IBKR's transaction IDs are plain
+written, and the costs are still read. A line already in the cash ledger that
+holds the mark in its transaction ID is refused by every reader of it, the
+Flex reader, the adapter, the engine, the reporter and the dashboard, as a
+damaged line is: its record could share an ID with a cost's restatement, and
+the engine records each ID once. IBKR's transaction IDs are plain
 numbers as far as has been seen, so this is not expected.
 
 The costs are read **in their own step, after the cash ledger is written**,
@@ -1290,7 +1300,7 @@ reading has checked everything, so a stopped reading leaves it as it was.
 | `ti-flex@<instance>` failed; its status file says the statement **has no Cash Transactions section** | Refused: without the section the reader cannot tell "nothing moved" from "not asked for" | Edit the Flex query in Client Portal and tick **Cash Transactions** (above, "What you set up once") |
 | `ti-flex@<instance>` failed; its status file says the statement **is not XML**, or a row has no transaction ID, type, currency, a number for its amount, or a date as `yyyyMMdd[;HHmmss]` | Refused whole; nothing written | Set the query's format to XML and its date, time and separator formats back to the defaults (`yyyyMMdd`, `HHmmss`, `;`) |
 | `ti-flex@<instance>` failed; its status file says **transaction N is in the ledger as one amount, but IBKR now states another** | Refused: a recorded cash movement is never changed or written twice | Check the transfer in IBKR's activity statement. Leave the ledger as it is and tell the developer: a corrected transfer needs its own recorded correction, which is not built |
-| `ti-flex@<instance>` failed; its status file says **the ledger line N is not a cash movement as this reader writes it**, or the ledger **does not end with a whole line** | The ledger is never appended to while a line in it cannot be read: each line's fields and their types are checked (an amount and an equity before as numbers, the currency as three capital letters), each field must be stated once, and each time must be written in full, leading zeros included | Put back the line as the reader wrote it (from a backup or the server's snapshot); never edit the ledger by hand |
+| `ti-flex@<instance>` failed; its status file says **the ledger line N is not a cash movement as this reader writes it**, or the ledger **does not end with a whole line** | The ledger is never appended to while a line in it cannot be read: each line's fields and their types are checked (an amount and an equity before as numbers, the currency as three capital letters), each field must be stated once, no transaction ID may hold `:restated:`, and each time must be written in full, leading zeros included | Put back the line as the reader wrote it (from a backup or the server's snapshot); never edit the ledger by hand |
 | `ti-flex@<instance>` failed: "the secrets file ... does not hold exactly one filled-in TI_IBKR_FLEX_TOKEN line" (or `TI_IBKR_FLEX_QUERY_ID`, or the account's line) | Refused before anything is asked of IBKR | Fill the line in (above, "What you set up once"), or turn the reader's timer off until you have: `sudo systemctl disable --now ti-flex@<instance>.timer` |
 | `ti-flex@<instance>` failed; its status file says **transfer N ... is after the first run's approval, but no close snapshot is committed yet** | Set aside: the equity before it cannot be known until the first close snapshot. Nothing written | Nothing: the first reading after the first close snapshot writes it. If it persists past that close, check the engine and the adapter ran the close |
 | `ti-flex@<instance>` failed; its status file says the transfer **is in** another currency, is **of nothing**, **would take the equity before it to zero or below**, or **has a transaction ID holding ':restated:'** | Refused: none of these is a cash movement the engine can apply. No transfer of that reading is written; its costs are still read | Check the transfer in IBKR's activity statement and tell the developer |
