@@ -15,7 +15,7 @@
     },
     {
       "path": "docs/architecture.md",
-      "description": "LEAN to adapter to Go boundary, and the safety invariants",
+      "description": "The adapter to Go boundary, and the safety invariants",
       "scope": ["internal/**", "adapter/**", "cmd/**"]
     },
     {
