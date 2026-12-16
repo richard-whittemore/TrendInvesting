@@ -403,7 +403,10 @@ again before it starts, and the fresh run tries the sale again under the
 next attempt's client order ID ([re-delivery](redelivery.md), "An order
 an ended run left unsent"). A sale the adapter may have sent (marked about
 to be sent, sent or allowed to be sent again, or one IBKR reported on) is
-never settled so, and stays attempted. A retirement frees only an attempt the program made in this run or the run
+never settled so, and stays attempted. A report from IBKR on the sale that the
+engine refused does not free it either: the adapter stops at that report for
+you, and no retirement of the sale can follow on its own
+([order lifecycle](order-lifecycle.md), "After a refused report"). A retirement frees only an attempt the program made in this run or the run
 it restarted from: an attempt the approval says an earlier run made stays
 attempted.
 

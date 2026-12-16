@@ -247,6 +247,44 @@ dry-run never sends an order, so the engine refuses any retirement there.
 Engines before target-weight rules version 1.23.0 did not read a
 retirement at all, so a journal holding one does not replay under them.
 
+### After a refused report
+
+The engine sometimes refuses a report from IBKR: a fill for more shares than
+were ordered, for example, or a report at a version it does not read. It
+keeps the report in its log and keeps running. The refusal does not mark the
+order as one IBKR has named, so on its own the engine would still accept a
+retirement of that order. For the sale back to 98% that would allow a second
+sale in the same incident, although the refused report may mean the first one
+reached IBKR (ADR 0019 allows one attempt).
+
+**The adapter stops first, so no retirement can follow without you.**
+
+- The adapter stops at the refusal (`adapter stopped: EngineRejected: the
+  engine refused the input: ...`) and keeps the report as the input awaiting
+  its reply. Nothing behind it is sent, a retirement included.
+- Started again on the same run, it stops again, however often you start it
+  and on a later day too: either it asks for the same report and gets the
+  same refusal, or, for a report at an unknown version, it cannot read the
+  engine's log ("cannot be read at line ..."). A lost link changes nothing:
+  it reconnects, sends the report, and stops.
+- It retires by itself only an order it has not yet marked as about to be
+  sent, while it acts on the reply that released it. An order it has sent is
+  never one of those.
+- `relay.py retire` and `relay.py resolve --never-sent` refuse the order:
+  "the adapter has recorded no refused order for the input awaiting its
+  reply". `relay.py settle-ended-run` counts it as sent, so its sale stays
+  attempted in a fresh run.
+
+**What tells you.** The failed adapter unit pages you, and the reporter
+raises its urgent "venue report … not read". Neither the adapter's stop nor
+those `relay.py` refusals warn you that the order may be at IBKR, and for a report
+at an unknown version the adapter's stop does not name the order. So **treat
+the order as sent**: look in IBKR for its `orderRef`, in the open orders and
+in the trades, before you do anything else. Then stop the engine, reconcile,
+and start a fresh run ([operator](operator.md), "A report on a cleared
+order", has the same steps). Never delete or edit the adapter's pending file
+to get past the report: that file is what holds the adapter there.
+
 ## Why
 
 Journal-before-send (ADR 0027) means an order on disk is only *possibly*
@@ -415,6 +453,12 @@ incident reach a person; an order IBKR never acknowledged is one.
 - `adapter/ibkr`, `RetireTests`:
   `test_an_owners_retirement_a_stop_left_unfinished_is_finished_and_never_sent`
   and `test_never_sent_is_refused_for_an_order_ibkr_can_never_accept`.
+- `adapter/ibkr`, `RefusedVenueRecordTests`, with the real engine: after it
+  refuses the first report on a sale back to 98% (a fill past its shares, or a
+  fill or status report at an unknown version), the adapter stops, and stops
+  again at a restart the same day and the next; a lost link, a retirement
+  already queued behind the report, and the owner's commands send no
+  retirement either.
 - `cmd/engine`, `TestABoostEngineRecordsTheAcknowledgementOfAnOrderItReleased`
   and `TestTheLogRecordsAnOrderCommittedThenReleasedThenAcknowledged`: a real
   paper engine, fed over its socket, records the order and its states.
