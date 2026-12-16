@@ -485,7 +485,8 @@ open" here for that case only; the earlier text is not edited.
 ## Clarification (2026-12-15): an episode also covers a reading after the close, or for a reconciliation owed, that IBKR does not finish
 
 **Status: ratified by the owner on 2026-12-16**, except "How it is built",
-which is build detail. To clarification 3
+which is build detail, and the closing "What changes, and what does not",
+which is a summary. To clarification 3
 ("Episode") of the 2026-12-14 amendment above, which names start-up and
 reconnect reads only and does not say whether one that IBKR cuts off counts.
 The point "Departure" below also changes one point of two earlier texts, for
@@ -548,13 +549,21 @@ For the reading after the close:
 - When a wait's name cannot be recorded, the adapter tries again while the
   wait lasts. A whole record stays with the episode's start and still pages,
   with or without the wait's name.
-- **Known limit: the page can be late after a clock step back.** If the wall
-  clock also stepped back while a wait's name cannot be recorded, the page
-  may be late by that step until a write succeeds. In that one case this
+- The clock is judged at every step of such a wait. A step back marks the
+  start unknown as soon as the clock is before the latest read, or the
+  measured time reaches 60 minutes and the clock does not.
+- **Known limit: the page can be late after a clock step back.** While the
+  adapter runs, this needs a refused write: if the record cannot be written
+  during a wait, the step back cannot be marked, and the page may be late by
+  that step until a write succeeds. The step is remembered, and time is
+  measured, only by the running process. So if the adapter restarts before
+  the mark is on disk, because a write was refused or because the step did
+  not show yet, the page may be late by that step. In these cases this
   departs from the 2026-12-14 clock rule (clarification 4), under which a
-  step back never delays the page. It follows from the ratified rule that a
-  failed write of a wait's name is only logged. It is kept as a known limit,
-  outside the ratified text, and the owner has not been asked about it by name.
+  step back never delays the page. The first follows from the ratified rule
+  that a failed write of a wait's name is only logged. Both are kept as a
+  known limit, outside the ratified text, and the owner has not been asked
+  about them by name.
 - A failure to remove the record never discards a finished reading and never
   replaces a stop's own reason.
 - In an adapter that takes post-close readings, a record it cannot read is
@@ -594,10 +603,10 @@ For the reading for the reconciliation owed after a start or reconnect:
   row names the deliveries. It is kept as a known limit, outside the ratified
   text, and the owner has not been asked about it by name.
 
-**What changes, and what does not.** This paragraph is not part of "How it
-is built". It adds the 60-minute page for both readings, and makes the
-waiting-delivery page for a reconciliation owed that is cut off wait for a
-second cut-off, but for the known limit on the first cut-off after a restart
-(in "How it is built", above). It changes no order, sale or reconciliation
+**What changes, and what does not.** This paragraph is a summary, not
+ratified text. The clarification adds the 60-minute page for both readings,
+and makes the waiting-delivery page for a reconciliation owed that is cut off
+wait for a second cut-off, but for the known limit on the first cut-off after
+a restart (in "How it is built", above). It changes no order, sale or reconciliation
 rule: nothing reaches the engine from a reading that is not complete, and an
 unavailable balance is not zero (ADR 0019).
