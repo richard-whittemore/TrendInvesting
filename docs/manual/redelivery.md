@@ -418,7 +418,7 @@ The adapter's pending file, hand-over and outbox are in the [glossary](glossary.
 | The engine refuses to resume | The log could not be resumed (see [restart](restart.md)), so the engine does not start the run. No reply can be re-delivered from a run that did not resume. | Follow `docs/runbooks/durable-log.md`. A fresh run starts from a reconciled baseline, so check IBKR's open orders first. |
 
 What this does **not** do yet: sending is built for paper only. Orders have
-been sent to IBKR's paper servers and filled since 2026-11-30
+been sent to IBKR's paper servers and filled since 2026-11-24
 ([README](README.md), "What this program is"), but the crashes and stops in
 this chapter are tested against a stand-in for IB Gateway, not against IBKR.
 Live stays switched off (AGENTS.md rule 5).

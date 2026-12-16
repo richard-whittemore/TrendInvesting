@@ -456,7 +456,7 @@ it sells again, sized from the 14 shares held.
 ## Not built yet
 
 - A paper run against IBKR's paper servers is built and running: Boost's
-  first paper order filled on 2026-11-30 and the Traditional IRA's first
+  first paper order filled on 2026-11-24 and the Traditional IRA's first
   month-end rebalance on 2026-12-01 ([paper trading](paper-trading.md);
   [IBKR adapter](ibkr-adapter.md)).
 - The reconciliations ADR 0019 also asks for after every fill, before every
