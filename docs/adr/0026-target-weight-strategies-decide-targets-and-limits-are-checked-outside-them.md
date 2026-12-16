@@ -100,6 +100,7 @@ rebalance (`defensive_v2.py:167`). Current weight wᵢ = qᵢ·pᵢ / V.
 5. A sell never exceeds the broker-reported holding minus every working or pending sell (including `cancel-pending` ones, which may still execute)
    (ADR 0019, amended 2026-09-24, "working sell quantity never exceeds the
    holding").
+   Clarified 2026-12-15: a sell the owner cleared that no IBKR report has ended stays counted until a fresh run, in the IRA as in Boost.
 6. Sells come first, in instrument order. Buys follow, in instrument order.
 
 **IRA execution** (`plan.md` lines 369-377). Buys are planned only after
@@ -2224,3 +2225,122 @@ they are.
   30-minute rule counting from them while nothing else arrives, and a full
   snapshot taken on demand when a sale is withheld as stale, which must land
   before the joint account goes live.
+
+## Amendment (2026-12-15, owner decision): a reading after the next open can stand for the close
+
+**Status: accepted by the owner on 2026-12-15; not built yet.** Nothing
+changes until it is built and installed. Until then a reading taken at or
+after the next session's open withholds the session, and "today" below
+means the adapter as it runs without this rule.
+
+To the amendment of 2026-10-18 ("the account snapshot as of the close").
+The condition this changes is stated in
+[ADR 0019](0019-broker-reconciliation-is-an-input-and-unexplained-differences-halt.md),
+amendment of 2026-10-27 ("Flex"), condition 4: a reading on a later New
+York date than the close stands for that close only if it is read **before
+the next session's open**. ADR 0025's amendments of 2026-10-18 and
+2026-10-27 repeat it.
+
+**Why.** On 2026-12-14 the Boost adapter came back 26 minutes after
+Monday's open, so Friday's session was withheld (`stale-account-snapshot`).
+It cost nothing that day, but an adapter outage through a morning can cost
+a session. The open stands in for "the account may have traded since the
+close", and the adapter can check that directly.
+
+**What "reading" means here.** The adapter's full account reading behind a
+delivery: the account snapshot and the broker snapshot. It is not the
+`account.margin.reading` of the note of 2026-12-15 above. That record is not
+a snapshot for condition 3, and it neither meets nor fails any condition
+here.
+
+**The rule.** For every account, a reading taken after the next
+session's open still stands for the close when **all** of these hold. They
+are judged at the reading, and each one fails toward withholding:
+
+1. **No trade since the close, proven end to end.** The Flex executions
+   proof covers the close through the midnight that starts the reading's
+   day, as today. IBKR's own executions list for the account is read in full
+   and shows none since that midnight, from any client. If any part is
+   unread, incomplete or missing, the reading does not stand.
+2. **No order open** at IBKR for the account, from any client: working,
+   pending or cancel-pending.
+3. **Every other condition of today's reading is unchanged:** no fill
+   journalled since the close; holdings equal to the previous close's
+   adjusted by the fills since; cash within 1% of net liquidation; IBKR's
+   net liquidation above zero; every holding with an official close in the
+   file; and no snapshot the engine holds as of this close or later. Today's
+   check that IB Gateway's clock is on New York time (ADR 0019, amended
+   2026-10-27, and its note of 2026-10-28) is one of these other conditions
+   and stays.
+4. **Only within the next session, and at least 30 minutes before its
+   pre-close cut-off.** The cut-off is the one the sender already applies:
+   5 minutes before that session's close, from the NYSE calendar (amendment
+   of 2026-12-10). The reading must therefore be taken no later than 3:25
+   p.m. New York (cut-off 3:55 p.m.), or 12:25 p.m. on an early close
+   (cut-off 12:55 p.m.). One taken later does not stand.
+5. **IBKR gave its last price at the reading.** With none, the reading does
+   not stand.
+
+**What follows from a reading that stands.** It is valued at the close as
+now, and orders are priced from the close. IBKR's last price is used only as
+today, as the price band's comparison. An order released goes to the sender
+under the ordinary rules, session over and the pre-close margin among them,
+so a reading that stands does not promise a send (decision 1).
+
+**What "from any client" rests on.** IBKR shows the adapter other clients'
+executions only while the Gateway's Master API client ID is the adapter's
+own client ID. That is a runbook precondition
+(`docs/runbooks/first-paper-order.md`, A4), and IBKR's API cannot confirm
+it. The holdings and cash checks in condition 3 are the backstop. They miss
+a round trip by another client that leaves the holdings unchanged and moves
+the cash by no more than the 1% bound (ADR 0019, amended 2026-10-18,
+"Residual risk, and its mitigation"). That residual exists today; this rule
+extends it into market hours.
+
+**The owner's decisions (2026-12-15).** The draft of this amendment left
+three points open. The owner settled them when accepting it:
+
+1. **How early is early enough: a 30-minute allowance (condition 4).** The
+   cut-off is tested when an order reaches the sender, not at the reading.
+   Before that come the engine's decision, any hold for a recent clock check
+   (note of 2026-12-11) and, for an IRA, the end of every sell before the
+   buys are released. The 30 minutes are a chosen allowance, not a measured
+   one. They make it less likely that a reading stands and its orders are
+   then retired as session over, but cannot rule it out. When that happens
+   the session is spent: the engine has decided it and holds the snapshot as
+   of its close, so no later reading decides it again. An IRA can be left
+   with its sells done and its buys retired until its next rebalance
+   decision.
+2. **Weekday holidays: releases are dated by the NYSE calendar's next
+   session.** An order released by a close first recorded on the next NYSE
+   session is dated by that session, also when a weekday holiday came
+   between: a Friday close, a Monday holiday and a Tuesday reading date the
+   order Tuesday. Counting only to the first weekday after the close, as the
+   adapter did when this was decided, dates it Friday and retires it unsent.
+   Issue #920 corrects the dating separately, with its own note in this ADR.
+   This rule needs that correction installed to work after a weekday
+   holiday.
+3. **No last price: the reading does not stand (condition 5).** Without
+   IBKR's last price the price band compares the official close with itself
+   and refuses nothing (amendment of 2026-10-18). After the open the market
+   may already have moved away from that close, so here the price is
+   required. A reading taken before the open still needs none, as today.
+
+**Not decided: which instruments condition 5 covers for an IRA.** Boost has
+one, SPY. An IRA's reading asks IBKR for a price for every ranked stock and
+every holding, and the decision does not say whether one missing price among
+them fails the whole reading. This must be settled before the rule is built
+for the IRAs.
+
+**Not decided: how old IBKR's last price may be (condition 5).** The adapter
+takes any positive last price and does not check when it was traded. For an
+instrument that has not traded since the open, or is halted, it can be the
+previous session's price, which says nothing about a move since the close.
+This applies to every account, Boost's included, and must be settled before
+the rule is built.
+
+**What this supersedes.** Only the "before the next session's open"
+condition, and only for a reading that meets all five conditions above. A
+reading that fails any of them is stamped at its read time and withholds the
+session, as today. A reading taken before the next open is judged as today.
+The earlier text is not edited.

@@ -492,3 +492,36 @@ func TestRulesVersionDeclaresTheMarginReading(t *testing.T) {
 		}
 	}
 }
+
+// TestRulesVersionDeclaresTheIRANetsWorkingSells pins ADR 0016's
+// same-rules-version replay guarantee for the IRA's working sells (ADR 0026,
+// point 2.5, clarified 2026-12-15): a journal where a sell the owner placed by
+// hand or cleared is counted at a month-end sizes that month's sell
+// differently under 1.36.0, which counted none, so the build must not claim
+// 1.36.0 or earlier.
+func TestRulesVersionDeclaresTheIRANetsWorkingSells(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.35.0", "1.36.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.37.0 or later once the IRA's sells are netted of working sells", targetweight.RulesVersion)
+		}
+	}
+}
+
+// TestRulesVersionDeclaresTheOrdersInstruments pins ADR 0016's
+// same-rules-version replay guarantee for the instruments of an incident's
+// orders (ADR 0019, amended 2026-09-24, "An affected order freezes its
+// instrument"): this build reads operator.run.approved version 8 and
+// strategy.engine.state version 3, both of which 1.37.0 refused, and freezes
+// only a named order's own instrument, so it must not claim 1.37.0 or
+// earlier.
+func TestRulesVersionDeclaresTheOrdersInstruments(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.35.0", "1.36.0", "1.37.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.38.0 or later once an order freezes only its instrument", targetweight.RulesVersion)
+		}
+	}
+}

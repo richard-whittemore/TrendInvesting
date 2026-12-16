@@ -63,9 +63,14 @@ name the account's cash (`total-cash`) when only the cash differs: then no
 instrument is frozen, every buy is refused and sells carry on. A second breach
 on another instrument widens the scope; it never narrows. A scope can also
 name an order (an unknown order, or a cancelled stop): an order freezes its
-instrument, and since the record does not say which instrument that is, a
-scope naming any order freezes every instrument until the incident is
-cleared. Degraded can become Halted.
+instrument, and sells of the others go on. The record says which instrument
+each order is on (`scope_order_instruments`, `strategy.engine.state` schema
+version 3, written when the scope names an order; a record naming none is
+still version 2). When it cannot say, for an order this program has no
+record of, or when it says `orders_unknown` (an incident carried from an
+approval too old to name its orders, [restart](restart.md)), every
+instrument is frozen until the incident is cleared. Nothing in the program
+puts an order in a scope today. Degraded can become Halted.
 Halted never becomes Degraded again.
 
 **A pending cash read is not a state.** When an IRA's reconciliation finds

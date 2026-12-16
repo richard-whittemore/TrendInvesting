@@ -8,6 +8,10 @@ After=network-online.target
 Type=simple
 User=ti-trader
 Group=ti-trader
+# Files it writes are closed to other users; its group keeps read, as
+# the units that read them share it (docs/manual/server.md, "Who can read
+# what a unit writes").
+UMask=0027
 Environment=TZ=America/New_York
 # The page finds the engine's current run in its log directory on every
 # request and follows the chain of runs back to the first, so a restart or an

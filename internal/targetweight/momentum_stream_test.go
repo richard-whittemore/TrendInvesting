@@ -192,9 +192,12 @@ type momentumOptions struct {
 	decideFrom   string                                           // first session decided, when not the first session
 	stopAfter    string                                           // last session fed
 	beforeClose  func(s *stream, session string) []event.Envelope // inputs fed just before the session closes
-	neverClosed  map[string]bool                                  // calendar sessions with no bar and no close
-	withdraw     map[string]float64                               // session -> settled cash withdrawn after its close, in a snapshot an hour later
-	withdrawFill map[string]float64                               // instrument -> settled cash withdrawn as its sell fills, in a snapshot read the second after the fill
+	// beforeDecision reaches the handler after beforeClose's inputs, just
+	// before the session closes.
+	beforeDecision func(h *targetweight.Handler, session string)
+	neverClosed    map[string]bool    // calendar sessions with no bar and no close
+	withdraw       map[string]float64 // session -> settled cash withdrawn after its close, in a snapshot an hour later
+	withdrawFill   map[string]float64 // instrument -> settled cash withdrawn as its sell fills, in a snapshot read the second after the fill
 	// riskOffJanuary makes SPY fall over January's last six sessions too.
 	riskOffJanuary bool
 	// compact feeds the compact universe stream: bars only for SPY, IEF,
@@ -262,8 +265,9 @@ type momentumOptions struct {
 
 type momentumResult struct {
 	run
-	venue  []event.Envelope // the venue reports fed
-	stream *stream
+	venue   []event.Envelope // the venue reports fed
+	stream  *stream
+	handler *targetweight.Handler
 }
 
 // simulateMomentum feeds the synthetic run through a journal Recorder
@@ -288,7 +292,7 @@ func simulateMomentum(t *testing.T, opts momentumOptions) momentumResult {
 	}
 	rec := journal.NewRecorder(handler)
 	s := &stream{hash: event.TargetWeightConfigurationHash(cfg)}
-	res := momentumResult{run: run{recorder: rec, hash: s.hash}, stream: s}
+	res := momentumResult{run: run{recorder: rec, hash: s.hash}, stream: s, handler: handler}
 	acct := &ira{account: cfg.AccountID, settled: 10000, held: map[string]int64{}}
 	for id, q := range opts.held {
 		acct.held[id] = q
@@ -519,6 +523,9 @@ func simulateMomentum(t *testing.T, opts momentumOptions) momentumResult {
 			for _, e := range opts.beforeClose(s, session) {
 				apply(e)
 			}
+		}
+		if opts.beforeDecision != nil {
+			opts.beforeDecision(handler, session)
 		}
 		apply(s.envelope(t, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "session:"+session, end,
 			event.SessionClosedPayload{PeriodEnd: end, InstrumentIDs: ids}))

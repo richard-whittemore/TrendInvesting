@@ -96,7 +96,7 @@ func TestAFreshRunAfterAPriorRunNeedsTheOwnersApproval(t *testing.T) {
 	refuse(t, "an unknown previous log", missing, "run-0.log")
 
 	resumed := fresh
-	resumed.resumePath, resumed.approvalPath = first.logPath, writeApproval(t, dir, "run-1.log", finalHash, latch)
+	resumed.resumePath, resumed.approvalPath = asCrashed(t, first.logPath), writeApproval(t, dir, "run-1.log", finalHash, latch)
 	refuse(t, "an approval with -resume", resumed, "-approval and -resume")
 
 	approved := fresh
@@ -519,7 +519,7 @@ func TestAResumeAbandonedPartwayIsNeverTheLatestRun(t *testing.T) {
 
 	resumed := boostOptions(t, dir)
 	resumed.logPath, resumed.outPath = filepath.Join(dir, "run-3.log"), filepath.Join(dir, "run-3.journal")
-	resumed.resumePath = first.logPath
+	resumed.resumePath = asCrashed(t, first.logPath)
 	if err := startEngine(t, resumed)(); err != nil {
 		t.Fatalf("the resume of the run the attempt abandoned: %v", err)
 	}
@@ -557,7 +557,7 @@ func TestAResumeAbandonedBeforeItCopiedPastItsConfigurationIsNeverTheLatestRun(t
 		refuse(t, fmt.Sprintf("a resume of an attempt abandoned after %d group(s)", groups), resumedAttempt, "abandoned")
 
 		resumed := resumedAttempt
-		resumed.resumePath = first.logPath
+		resumed.resumePath = asCrashed(t, first.logPath)
 		if err := startEngine(t, resumed)(); err != nil {
 			t.Fatalf("after %d group(s): the resume of the run the attempt abandoned: %v", groups, err)
 		}

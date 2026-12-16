@@ -70,7 +70,7 @@ with the real payload validator before returning from the callback. This tests
 otherwise construction-unreachable final failures without adding a production
 validator override. Separate tests trigger actual builder failures through Apply.
 These mechanics do not change strategy rules, decision order or payload bytes
-(ADR 0016); the decision corpus and journal/registry goldens stay unchanged.
+(ADR 0016); the decision corpus and journal goldens stay unchanged.
 
 ## Floating-point determinism: never leave a multiply-add fusible
 
@@ -91,7 +91,7 @@ Three things to know:
 
 Round in the producer *and* in any `event` payload validator that re-derives the same value, or the two will disagree.
 
-It cost a real defect to learn, twice over. `internal/strategy`'s whole-life exit price fused on arm64, and the committed golden journal — the first artifact in this repository that has to be byte-identical across machines — failed in CI on amd64 while passing locally. The first sweep then missed every `+=` site, because the walk that found the others only looked at expressions and not at assignments; the golden passed anyway, because that fixture's numbers happened not to differ at those sites. The fixture's bars, given enough opening cash, buy four Units whose products need more than 53 bits; `cmd/backtest`'s fusion tests run that Campaign and hold the sensitivity in place, and the declared Variant's golden commits it.
+It cost a real defect to learn, twice over. `internal/strategy`'s whole-life exit price fused on arm64, and the committed golden journal — the first artifact in this repository that has to be byte-identical across machines — failed in CI on amd64 while passing locally. The first sweep then missed every `+=` site, because the walk that found the others only looked at expressions and not at assignments; the golden passed anyway, because that fixture's numbers happened not to differ at those sites. That fixture's bars, given enough opening cash, bought four Units whose products need more than 53 bits. The fusion tests that ran that Campaign, and the goldens that held it, left with the backtest command and are kept at the `turtle-final` tag (ADR 0029).
 
 `internal/floatingpointaudit` enforces the local `+`, `-`, `+=` and `-=` shapes
 in production and test Go files throughout the module, using `go/types` to exempt integer
@@ -109,9 +109,7 @@ fuse and agree locally while concealing cross-architecture differences.
 
 The scope includes `cmd/` and `transport/`, including packages nested under
 `transport/`, without a benchmark exception.
-An audit of `cmd/backtest` found no floating-point decision arithmetic: it copies
-fixture/configuration inputs and delegates calculations to `internal/strategy`
-and `internal/fills`. Ordinary transport code frames and validates envelopes
+Ordinary transport code frames and validates envelopes
 without computing prices or risk. The wider guard enforces rounding wherever
 future arithmetic is added. See [the scope audit](audits/floating-point-scope.md)
 for the exposed sites and regression evidence.
@@ -172,7 +170,7 @@ The ticket numbers age the moment those tickets close, and the same fact (which 
 
 ## Python lint
 
-`make adapter-test` (and so `make check` and CI) first runs ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style), and the LEAN algorithm's star import of `AlgorithmImports`. Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
+`make adapter-test` (and so `make check` and CI) first runs ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style). Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
 
 Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file.
 
@@ -286,42 +284,12 @@ example by hand or by another program.
 Record `make check`'s own exit status, never that of a pipe it feeds: after
 `make check | tee log`, `$?` is `tee`'s.
 
-To run a Turtle backtest and verify the journal it writes, see `docs/running-a-backtest.md` (retired with Turtle, ADR 0029).
-
-Three separate journal checks answer different questions:
-
-- `backtest -verify <journal>` checks the hash chain (ADR 0017): was recorded
-  evidence altered without repairing the chain? It does not execute the strategy.
-- `backtest -replay <journal>` feeds all recorded inputs, **including recorded
-  fills**, through a fresh reducer and compares decisions. It checks reducer
-  equivalence, so it cannot detect changes in the simulator that produced fills.
-- `backtest -rerun <journal>` reconstructs configuration, completed bars,
-  corporate actions and the opening cash (the first account snapshot, which
-  precedes every fill; the simulated account states the rest), then runs the same
-  `drive` pipeline as a backtest, regenerating fills (ADR 0005) and decisions.
-  It compares every ordered record, including sequence, kind, chain hash and
-  canonical envelope bytes, plus every header field. It reports the first
-  record divergence as a **pipeline divergence**. JSON layout and equivalent
-  timestamp zones are normalized; payload bytes are exact. No run-specific
-  field is dropped: timestamps derive from events and the original build suffix
-  is retained after checking the rules version. This is canonical record
-  equivalence, not literal file-byte equality.
-
-A changed simulator can fail `-rerun` while `-replay` passes. Since `-rerun`
-compares record hashes too, it also detects chain differences; `-verify` remains
-useful on its own and does not require a reproducible run. All checks leave the
-original evidence untouched. Re-run shares replay's strategy, configuration
-hash, rules-version, identity and span refusals. Missing inputs, unsupported
-schemas or input types, repeated configurations, a first account snapshot
-that follows a fill, and a missing final completion marker fail closed. Every
-later account snapshot is accepted as the simulated account's derived output. Incomplete runs may lack the bar that caused an
-already-recorded fill, and their interruption/record limit is not journalled;
-re-run therefore refuses to guess how they stopped. It bounds regenerated
-records at the recorded count plus one input boundary to detect extra output.
-The `-variant` registry label is not recorded in the journal and does not affect
-execution; all Variant trading settings and strategy identity are reconstructed
-from the recorded configuration (ADR 0012). Re-run needs no registry or original
-fixture files.
+`journal-query` checks a journal's hash chain (ADR 0017) before it answers
+anything (`docs/manual/journal-query.md`), and the shadow replay feeds a
+recorded log through this build and compares the decisions
+(`docs/manual/shadow-replay.md`). The Turtle backtest command, with its
+`-verify`, `-replay` and `-rerun` checks and its run registry, is retired and
+kept at the `turtle-final` tag (ADR 0029; `docs/running-a-backtest.md`).
 
 Go code must be formatted with `gofmt`. New behavior should include focused tests, including failure cases and invariant checks.
 
@@ -482,8 +450,7 @@ folder.
 - `internal/sizing/` owns the pure risk arithmetic that turns a volatility reading into a whole number of shares and the Risk at Stop it implies (ADR 0003), kept separate from `internal/indicator/` because sizing commits capital rather than measuring a price series, and likewise knowing nothing of events or replay.
 - `internal/strategy/` owns the `replay.Handler` reducers that turn a validated event stream into decision events.
 - `internal/journal/` owns the run's journal: the append-only file of input and decision records, the hash chain that makes an edit to one detectable (ADR 0017), and the `Verify` path that recomputes it — knowing nothing of strategy rules, and deliberately not answering replay equivalence's question.
-- `internal/registry/` owns the run registry: the record of every run under its configuration hash (ADR 0012), the closed status vocabulary, and the layout that makes the record append-only and mergeable — one file per run, in a directory named for the hash, with no index file for two branches to conflict over. It performs no I/O of its own: like `internal/journal/` it defines the record and where it belongs, and `cmd/` installs it.
-- `internal/fills/` owns the intraday fill model (ADR 0005) and the cost model (ADR 0013): the resting orders in force for an instrument, learned from the reducer's own emissions, and the per-Session protocol (`RunSession`, ADR 0021) that turns one Session's completed bars into `execution.fill` events indistinguishable in shape from adapter-produced ones — kept separate from `internal/strategy/` because it decides what a venue did, never what the strategy should do.
+- `internal/fills/` (retired with Turtle, ADR 0029; nothing live imports it) owns the intraday fill model (ADR 0005) and the cost model (ADR 0013): the resting orders in force for an instrument, learned from the reducer's own emissions, and the per-Session protocol (`RunSession`, ADR 0021) that turns one Session's completed bars into `execution.fill` events indistinguishable in shape from adapter-produced ones — kept separate from `internal/strategy/` because it decides what a venue did, never what the strategy should do.
 - `internal/targetweight/` owns the target-weight strategy module (ADR 0026, point 1): a `replay.Handler` that decides each account's target weights and records them as `strategy.targets.decided`, sharing nothing with `internal/strategy/`. Its rule cores are subpackages (`boost/`, `momentum/` and `glide/`), pure arithmetic over adjusted closes that know nothing of events.
 - `internal/orderplan/` owns the strategy-independent order planner (ADR 0026, point 2): it turns a target decision, the account snapshot and configuration into `strategy.order.planned` orders, and knows no strategy rule.
 - `internal/risklimit/` owns the hard-limit gate outside the strategy (ADR 0026, points 3 and 4): each planned order is released or refused, and a breach moves the account to Degraded or Halted. It also holds the engine state and its scope, the kill switch, the latest broker snapshot and the margin-cushion alarm, and decides when the sale back to 98% goes; the sale's sizing is `internal/orderplan`'s.
@@ -491,7 +458,7 @@ folder.
 - `internal/restart/` owns the restart rules (ADR 0019, "The state survives a restart"; ADR 0026, point 5; ADR 0027 §6): which earlier log is the latest run, which logs are abandoned resume attempts or abandoned starts, how a log that cannot be read is classified, and whether a fresh run's approval restores the latch and incident the approved log ended in without loosening them. Its functions are pure over already-recovered records; the commands (`cmd/engine`, `cmd/dashboard`, `cmd/reporter`) list the logs through `internal/journalquery` and read them.
 - `internal/targetweight/momentum/` owns the IRAs' momentum combination rule (ADR 0026 point 1): universe ranking, 12-1 scores, the sector cap, inverse-volatility weights and risk-off, as plain inputs and outputs with no events, sharing nothing with `internal/strategy/` (AGENTS.md rule 4).
 - Future strategy packages must not import LEAN, database, or transport implementations.
-- `adapter/lean/` documents and will contain the deliberately thin Python boundary.
+- `adapter/ibkr/` and `adapter/marketdata/` are the deliberately thin Python boundaries; the LEAN adapter that was `adapter/lean/` is kept at the `turtle-final` tag (ADR 0029).
 
 ## Adding a strategy
 
@@ -500,7 +467,7 @@ The engine runs only the strategies in one registry, `liveStrategies` in
 strategy by `strategy_id`; the engine looks that id up and refuses to start
 on any id the registry does not hold. There is no fallback strategy. Today
 the registry holds `boost` and `momentum`. The retired Turtle reducer is
-composed only under `-mode backtest`, until the backtest path leaves the
+composed only under `-mode backtest`, until that mode leaves the
 tree (ADR 0029, point 4).
 
 A new strategy is three things:

@@ -469,32 +469,50 @@ be built"; it now is (`cmd/engine/adapter_identity.go`):
   in `transport/server.go`;
   `TestMaxConnectionsRefusesASecondConnectionWhoseCallsDoNotOverlap`).
 
-## Clarification (2026-12-15): an episode also covers a reading after the close that IBKR does not finish
+## Amendment (2026-12-15, owner decision): a reading after the next open can stand for the close
 
-**Status: PROPOSED, awaiting the owner's ratification.** To clarification 3
+**Status: accepted by the owner on 2026-12-15; not built yet.** Nothing
+changes until it is built and installed.
+
+To the amendments of 2026-10-18 and 2026-10-27, where they say the reading
+is taken "before the next open". The same-dated amendment of
+[ADR 0026](0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md)
+decides that, for every account, a reading taken after that open still
+stands for the close when all five conditions it lists hold. The rule is
+stated there once, and that text governs. It supersedes "before the next
+open" here for that case only; the earlier text is not edited.
+
+## Clarification (2026-12-15): an episode also covers a reading after the close, or for a reconciliation owed, that IBKR does not finish
+
+**Status: ratified by the owner on 2026-12-16.** To clarification 3
 ("Episode") of the 2026-12-14 amendment above, which names start-up and
 reconnect reads only and does not say whether one that IBKR cuts off counts.
-The last bullet below also changes one point of two earlier texts, for such a
-cut-off only: the owner-ratified sentence of the 2026-12-14 amendment that the
-adapter pages "at once when a delivery is waiting for it", and the
-waiting-delivery page of clarification 3. Ratifying this clarification
-ratifies that change. The earlier text is not edited, so the evidence stays.
+The point "Departure" below also changes one point of two earlier texts, for
+a reconciliation owed that is cut off only: the owner-ratified sentence of
+the 2026-12-14 amendment that the adapter pages "at once when a delivery is
+waiting for it", and the waiting-delivery page of clarification 3. The
+owner's ratification covers that change. The earlier text is not edited, so
+the evidence stays.
 
 **Why.** When IBKR does not finish the reading taken after the close for the
 day's stream, or the link goes during it, the adapter makes the link again,
 reconciles it and takes the reading again, with no limit. Every reconcile can
 succeed while every such reading is cut off: the session is never delivered
-and nobody is told.
+and nobody is told. The reading for the reconciliation owed after a start or
+reconnect can be cut off every time in the same way.
 
 **The clarification.**
 
 - An episode also covers a post-close reading that IBKR does not finish. It
   starts at the first such reading cut off, or goes on with the episode
-  already open, under the same record and the same 60-minute page.
+  already open, under the same record and the same 60-minute page. The record
+  of such a cut-off never names a waiting delivery, so the waiting-delivery
+  page does not come from it.
 - A good reconcile does not end such an episode, after a restart either. Only
   a finished post-close reading, or a stop of the adapter for a person, does.
   An adapter that takes no post-close readings cannot have one finish, so
-  there a good reconcile ends any episode, as before.
+  there a good reconcile ends any episode, as before, unless a reconciliation
+  is still owed (below).
 - The episode goes on through a wait in which no reading is taken (the next
   session's closes file, the executions proof, or a commission), since such a
   wait does not show that IBKR answers in full. The record's reason names the
@@ -517,11 +535,6 @@ and nobody is told.
     post-close reading began ends only as above. A cut-off that cannot be
     recorded stops the adapter, so its exit pages. None is counted inside the
     nightly restart window.
-  - **Not judged yet: an order due.** The adapter does not judge whether an
-    order is due (clarification 1) at such a cut-off, and the record's empty
-    `order_due` does not say that none is. So the adapter does not stop after
-    three tries on this path yet: it reads again without limit, and the
-    60-minute page is what tells a person. That stop is separate work.
   - **Departure from the 2026-12-14 amendment and its clarification 3.** The
     amendment, ratified by the owner, pages "at once when a delivery is
     waiting for it", and clarification 3 sends the waiting-delivery page "at
@@ -534,14 +547,20 @@ and nobody is told.
     comes: when the link does not come back, say, or the next reading is held
     while an execution awaits its commission, or is discarded because an order
     report or execution arrived during it.
-  - Only a recorded reconciliation or the episode's end breaks the row.
-    A read that left positions or cash unread names its deliveries at once, as before, and a cut-off after it keeps
-    naming them. After a restart the record decides, failing toward a page:
-    one that shows such a cut-off or unread read, or that cannot be read,
-    counts as the first in the row. In an episode that a post-close reading
+  - Only a recorded reconciliation or the episode's end breaks the row. A read
+    that left positions or cash unread names its deliveries at once, as
+    before, and a cut-off after it keeps naming them. After a
+    restart the record decides, failing toward a page: one that shows such a
+    cut-off or unread read, or that cannot be read, counts as the first in the
+    row. In an episode that a post-close reading
     began, the record goes on showing one after the reconciliation is
     recorded, so the first cut-off after a restart can then name the
     deliveries, and page, at once.
+- **Not judged yet: an order due.** The adapter does not judge whether an
+  order is due (clarification 1) at either kind of cut-off, and the record's
+  empty `order_due` does not say that none is. So it does not stop after
+  three tries there: it reads again without limit, and the 60-minute page is
+  what tells a person. That stop is separate work.
 
 **What changes, and what does not.** It adds the 60-minute page for both
 readings, and makes the waiting-delivery page for a reconciliation owed that

@@ -27,6 +27,11 @@ factor (a 2-for-1 split on D turns a prior close of 100 into 50).
 Closes and split ratios must be finite and positive, and converted cash finite and strictly
 positive (and below the prior close). Missing, malformed or incomplete FX input
 raises MissingData. Instrument-specific adjustment failures raise CannotAdjust.
+
+The backward form above is the reference, held with the tests
+(tests/backward_adjust.py). Production uses forward_factors, the same rule
+restated forward from a fixed base session, except that it refuses a split
+and a dividend on one date (forward_factors lists its refusals).
 """
 import datetime as dt
 import math
@@ -64,7 +69,8 @@ def _date(text):
         raise CannotAdjust("bad event date {!r}".format(text)) from None
 
 
-def _finite(x):
+def finite(x):
+    """A real number (not a bool) that is neither NaN nor infinite."""
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
@@ -72,7 +78,7 @@ def _cash_usd(row, ticker, day, rates):
     """Positive USD cash per the manual's dividend-currency rule; ADR 0019
     forbids substituting dollars or zero for an unavailable conversion."""
     cash = row.get("cash_amount")
-    if not _finite(cash) or cash <= 0:
+    if not finite(cash) or cash <= 0:
         raise CannotAdjust("{} dividend on {} has cash {!r}".format(ticker, day, cash), day)
     currency = row.get("currency")
     if currency != "USD" and fx.valid_currency(currency) and callable(rates):
@@ -82,77 +88,14 @@ def _cash_usd(row, ticker, day, rates):
     except fx.Unavailable as e:
         raise SkippedDividend("{} dividend on {} currency {!r}: adjustment skipped: {}".format(
             ticker, day, row.get("currency"), e), day, row, str(e)) from None
-    if not _finite(cash) or cash <= 0:
+    if not finite(cash) or cash <= 0:
         raise CannotAdjust("{} dividend on {} has converted cash {!r}".format(ticker, day, cash), day)
     return cash
 
 
-def adjusted_closes(history, ticker, splits, dividends, rates=None):
-    """[(session, adjusted close)] for ``ticker`` over ``history``
-    ([(session, bars)] oldest first, as history.load returns)."""
-    closes = []   # (session index, session, raw close)
-    for i, (day, bars) in enumerate(history):
-        for row in bars:
-            if row.get("T") == ticker:
-                if closes and closes[-1][0] == i:
-                    raise CannotAdjust("{} has more than one bar on {}".format(ticker, day))
-                if not _finite(row.get("c")) or row["c"] <= 0:
-                    raise CannotAdjust("{} has close {!r} on {}".format(ticker, row.get("c"), day))
-                closes.append((i, day, row["c"]))
-    if not closes:
-        raise CannotAdjust("{} has no bars in the history".format(ticker))
-    if [i for i, _, _ in closes] != list(range(closes[0][0], closes[-1][0] + 1)):
-        raise CannotAdjust("{} is missing sessions between its first and last bar".format(ticker))
-    first_day, last_day = history[0][0], history[-1][0]
-    by_day = {day: (i, c) for i, day, c in closes}
-    splits_by_date = []   # (date, factor)
-    for r in splits:
-        if r.get("ticker") != ticker:
-            continue
-        d = _date(r.get("execution_date"))
-        if not first_day < d <= last_day:
-            continue
-        frm, to = r.get("split_from"), r.get("split_to")
-        if not _finite(frm) or not _finite(to) or frm <= 0 or to <= 0:
-            raise CannotAdjust("{} split on {} has ratio {!r}:{!r}".format(ticker, d, frm, to))
-        splits_by_date.append((d, frm / to))
-    events = list(splits_by_date)   # (date, factor)
-    cash_by_date = {}   # ex-date -> total cash; one factor per date, not one per row
-    for r in dividends:
-        if r.get("ticker") != ticker:
-            continue
-        d = _date(r.get("ex_dividend_date"))
-        if not closes[0][1] < d <= last_day:
-            continue
-        cash = _cash_usd(r, ticker, d, rates)
-        cash_by_date[d] = cash_by_date.get(d, 0.0) + cash
-    for d, cash in sorted(cash_by_date.items()):
-        pos = next(i for i, (day, _) in enumerate(history) if day >= d)   # first session on or after D
-        prior_day = history[pos - 1][0] if pos > 0 else None
-        if prior_day is None or prior_day not in by_day:
-            if not any(day < d for _, day, _ in closes):
-                continue   # no bars before the ex-date: nothing to adjust
-            raise CannotAdjust("{} has no close on the session before ex-date {}".format(ticker, d))
-        prior_close = by_day[prior_day][1]
-        for sd, f in splits_by_date:
-            if prior_day < sd <= d:
-                prior_close *= f   # onto the ex-date share basis
-        if cash >= prior_close:
-            raise CannotAdjust("{} dividend {} on {} is not below the prior close {}".format(ticker, cash, d, prior_close))
-        events.append((d, (prior_close - cash) / prior_close))
-    out = []
-    for _, day, raw in closes:
-        factor = 1.0
-        for d, f in events:
-            if day < d:
-                factor *= f
-        out.append((day, raw * factor))
-    return out
-
-
-def _positive(value):
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(value) and value > 0)
+def positive(value):
+    """A finite number above zero."""
+    return finite(value) and value > 0
 
 
 def forward_factors(ticker, sessions, closes, splits, dividends, base, rates=None):
@@ -170,10 +113,10 @@ def forward_factors(ticker, sessions, closes, splits, dividends, base, rates=Non
     and dividend-adjusted price; price x split multiplier the split-adjusted
     one; volume / split multiplier the volume in the base session's shares.
     The cash dividends sharing an ex-date are one factor on their total
-    cash, as in adjusted_closes. As there, P is first restated by every
+    cash, as in the backward form (tests/backward_adjust.py). As there, P is first restated by every
     split dated after the prior session and before the ex-date (a split on a
     non-trading day), since the cash is on the ex-date share basis. Ratios
-    between sessions equal those of adjusted_closes, to within floating point.
+    between sessions equal those of the backward form, to within floating point.
 
     Rule source: ADR 0004 (signals see split-adjusted prices, so the split
     multiplier; its amendment's one-view rule) and ADR 0026 point 1 (the
@@ -191,7 +134,7 @@ def forward_factors(ticker, sessions, closes, splits, dividends, base, rates=Non
         raise CannotAdjust("{} base {} is not a loaded session".format(ticker, base))
     days = [s for s in sessions if s >= base]
     for day in days:
-        if day in closes and not _positive(closes[day]):
+        if day in closes and not positive(closes[day]):
             raise CannotAdjust("{} close on {} is {!r}".format(ticker, day, closes[day]), day)
     seen = [d for d in days if d in closes]
     if not seen:
@@ -203,7 +146,7 @@ def forward_factors(ticker, sessions, closes, splits, dividends, base, rates=Non
         if not first < d <= last:
             continue
         frm, to = r.get("split_from"), r.get("split_to")
-        if not _positive(frm) or not _positive(to):
+        if not positive(frm) or not positive(to):
             raise CannotAdjust("{} split on {} has ratio {!r}:{!r}".format(ticker, d, frm, to), d)
         if d in split_ratio:
             raise CannotAdjust("{} has two splits on {}".format(ticker, d), d)
@@ -225,7 +168,7 @@ def forward_factors(ticker, sessions, closes, splits, dividends, base, rates=Non
         p = closes[prior]
         for sd, f in split_ratio.items():
             if prior < sd < d:
-                p *= f   # onto the ex-date share basis, as adjusted_closes does
+                p *= f   # onto the ex-date share basis, as the backward form does
         if cash >= p:
             raise CannotAdjust("{} dividend {} on {} is not below the prior close {}".format(ticker, cash, d, p), d)
         events.append((d, 1.0, p / (p - cash)))

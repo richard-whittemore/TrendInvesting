@@ -320,6 +320,6 @@ concern only LEAN (the container, `Initialize`, `AlgorithmImports`, the bind
 mount) become history with the LEAN adapter. Points 2, 3, 5, 6, 10, 11, 12
 and the access amendment apply to every adapter.
 
-Update (2026-12-15): the transport spike (`transport/spike/`, `cmd/transport-spike/`)
-and its Python side (`adapter/lean/spike/`) are removed from the live tree; the
-pointers above to those paths are to the `turtle-final` tag.
+Update (2026-12-15): `adapter/lean/spike/`, with its `bench.py` and `faults.py`,
+which the pointers above name, is removed from the live tree; those pointers are
+to the `turtle-final` tag.

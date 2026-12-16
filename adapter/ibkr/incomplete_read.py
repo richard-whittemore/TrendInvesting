@@ -61,7 +61,7 @@ reading after the close nothing else could end it, so there a complete
 reconcile does. An incomplete reconnect read during it belongs to the same
 episode, with its own back-off from 1 minute. A cut-off names no delivery
 waiting, so it pages at 60 minutes and not at once: one on its own passes
-with the next reading (ADR 0025, clarification of 2026-12-15, proposed).
+with the next reading (ADR 0025, clarification of 2026-12-15).
 
 A reading for the reconciliation owed after a start or reconnect
 (AdapterLoop._read_reconciliation) that is cut off the same way is an
@@ -71,12 +71,12 @@ back-off, and ends when that reconciliation is recorded for the engine. It
 names the deliveries waiting only from the second such cut-off in a row, so
 one that recovers does not page at once; the 60 minutes still run from the
 first (a departure from the 2026-12-14 amendment's "at once" and its
-clarification 3: ADR 0025, clarification of 2026-12-15, proposed).
-Only a recorded reconciliation or the episode's end breaks the row: a read that left positions or cash unread has already named
-its deliveries, and a cut-off after it keeps naming them. After a restart the
-record decides: one that shows such a cut-off or read, or that cannot be
-read, counts as the first of the row, so the next cut-off names them (fail
-closed, AGENTS.md). The adapter does not yet stop after three tries on this
+clarification 3: ADR 0025, clarification of 2026-12-15).
+Only a recorded reconciliation or the episode's end breaks the row: a read
+that left positions or cash unread has already named its deliveries, and a
+cut-off after it keeps naming them. After a restart the record decides: one
+that shows such a cut-off or read, or that cannot be read, counts as the
+first of the row, so the next cut-off names them (fail closed, AGENTS.md). The adapter does not yet stop after three tries on this
 path, since no cut-off judges whether an order is due.
 
 A cut-off that cannot be recorded stops the adapter, whose exit pages: no
@@ -85,10 +85,10 @@ name cannot be written is logged as an error, once, and the adapter goes on
 and tries again at each step of the wait: a whole record stays on disk
 (written whole, then put in place) and keeps the episode's start, so its
 page still comes, with or without the wait's name. A step back of the wall
-clock found at such a write is remembered until a record on disk says it;
-until then the page may be late by that step. A record that cannot be
-removed is logged as an error and decides nothing else: a finished reading
-goes on, and a stop keeps its own reason.
+clock found at such a write is remembered by this run of the adapter until a
+record on disk says it; until then the page may be late by that step. A
+record that cannot be removed is logged as an error and decides nothing else:
+a finished reading goes on, and a stop keeps its own reason.
 
 Invariant: nothing here sends anything to the engine or IBKR; a wait only
 postpones a read (ADR 0019: an unavailable balance is not zero).
@@ -265,7 +265,7 @@ class IncompleteReadWait:
         It is an incomplete reconnect read (clarification 3), so in an
         episode a reading after the close began it joins that one.
         deliveries, those waiting behind it, are named only from the second
-        in a row (ADR 0025, clarification of 2026-12-15, proposed). It
+        in a row (ADR 0025, clarification of 2026-12-15). It
         postpones nothing and leaves the back-off of incomplete as it was:
         the next reading follows the next reconcile. Whether an order is due
         is not judged, so the record's empty order_due does not say that
@@ -317,7 +317,8 @@ class IncompleteReadWait:
             self._write(dict(record, reason=reason))
         except OSError as err:
             self._record = record
-            mark = (" and mark its start unknown, so until then the page may be late by the wall clock's step back"
+            mark = (" and mark its start unknown, so until a write works the page may be late by the wall clock's step "
+                    "back"
                     if self._stepped_back and record["start_known"] else "")
             refusal = (why, type(err).__name__, mark)
             if refusal not in self._refusals_said:

@@ -495,14 +495,20 @@ func (g *Gate) stateClause() string {
 		return "the account stays Halted"
 	case StateDegraded:
 		// The parts are labelled, so an order ID is never read as an
-		// instrument, and an order freezes every instrument while it is
-		// named (frozen).
+		// instrument, and what an order freezes is said beside it (frozen).
 		var parts []string
 		if len(g.scope) > 0 {
 			parts = append(parts, "instruments ["+strings.Join(g.scope, ", ")+"]")
 		}
 		if len(g.orderScope) > 0 {
-			parts = append(parts, "orders ["+strings.Join(g.orderScope, ", ")+"] (every instrument frozen while one is named)")
+			freeze := "each freezing its instrument"
+			if g.everyInstrumentFrozen() {
+				freeze = "every instrument frozen while one is named"
+			}
+			parts = append(parts, "orders ["+strings.Join(g.orderScope, ", ")+"] ("+freeze+")")
+		}
+		if g.ordersUnknown {
+			parts = append(parts, "orders no record states (every instrument frozen)")
 		}
 		if len(g.cashScope) > 0 {
 			parts = append(parts, "cash")
@@ -735,7 +741,7 @@ func (g *Gate) consequence(id string, r event.ReconciliationResultPayload) Recon
 	switch {
 	case r.Action == event.ReconciliationActionHalt && g.state != StateHalted:
 		state = &event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonReconciliationUnverifiable, Detail: "reconciliation " + r.ReconciliationID + " " + r.Detail}
-		g.scope, g.orderScope, g.cashScope = nil, nil, nil
+		g.clearScope()
 		out.StateID = g.move(StateHalted, id)
 	case r.Action == event.ReconciliationActionDegrade && g.state != StateHalted:
 		scope, cash := union(g.scope, r.ScopeInstrumentIDs), union(g.cashScope, r.ScopeCashComponents)
@@ -743,15 +749,11 @@ func (g *Gate) consequence(id string, r event.ReconciliationResultPayload) Recon
 			break
 		}
 		g.scope, g.cashScope = scope, cash
-		state = &event.EngineStatePayload{
-			State: event.EngineStateDegraded, Reason: event.EngineStateReasonReconciliationUnexplained,
-			Detail:             "reconciliation " + r.ReconciliationID + " " + r.Detail,
-			ScopeInstrumentIDs: slices.Clone(scope), ScopeOrderIDs: slices.Clone(g.orderScope), ScopeCashComponents: slices.Clone(cash),
-		}
+		state = g.degradedState(event.EngineStateReasonReconciliationUnexplained, "reconciliation "+r.ReconciliationID+" "+r.Detail)
 		out.StateID = g.move(StateDegraded, id)
 	}
 	if state != nil {
-		out.State, out.StateSchemaVersion = state, event.EngineStateScopedVersion
+		out.State, out.StateSchemaVersion = state, state.RecordVersion()
 	}
 	return out
 }
