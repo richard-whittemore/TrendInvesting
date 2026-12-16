@@ -2343,6 +2343,22 @@ previous session's price, which says nothing about a move since the close.
 This applies to every account, Boost's included, and must be settled before
 the rule is built.
 
+**Clarifications (2026-12-15, supervisor, within the owner's decision 3).**
+These settle the two points marked "Not decided" above, which stay as
+recorded. They are the supervisor's, not the owner's, and change none of the
+owner's decisions.
+
+1. **Which instruments: every one the reading asks IBKR a price for.** Each
+   needs a last price. One missing price fails condition 5, so the whole
+   reading, taken after the open, does not stand. The build PR measures, from
+   the server's recorded readings, how often a normal IRA reading lacks a
+   last price for at least one instrument. If that is more than rare, the
+   number goes to the supervisor before that PR merges, because it would mean
+   many withheld sessions.
+2. **How old: the price's own time must be at or after that session's
+   open**, the open of the session the reading is taken in. When that time
+   is unknown, the reading does not stand.
+
 **What this supersedes.** Only the "before the next session's open"
 condition, and only for a reading that meets all five conditions above. A
 reading that fails any of them is stamped at its read time and withholds the

@@ -3,6 +3,7 @@ package report
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,12 +120,12 @@ type Order struct {
 // accepts a fill its order's release describes whatever the lifecycle
 // reports before it said, a late fill after a cancellation included, so such
 // a fill acknowledges the order (ADR 0022). A fill that cannot be read is
-// unread whatever order it names, as above. A fill the rule refuses
-// acknowledges nothing: on an order already acknowledged, where nothing else
-// would alert, it is a report the engine did not read, as in a momentum run.
-// On an order not yet acknowledged it is returned nowhere, and the order
-// alerts as unacknowledged unless it is acknowledged or retired first
-// (docs/manual/order-lifecycle.md).
+// unread whatever order it names, as above. A fill the rule refuses, or the
+// engine refuses before its rule reads it (boostFills.refusal), acknowledges
+// nothing and is returned as unread when it names a released order, whatever
+// that order's state, as in a momentum run; the order itself still alerts as
+// unacknowledged when it is due. One refused execution is returned once
+// however often the log holds it (docs/manual/order-lifecycle.md).
 func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []UnreadReport, error) {
 	var orders []*Order
 	var unread []UnreadReport
@@ -170,7 +171,7 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 				retire(e, strategyID, byID, reports, boost)
 				continue
 			}
-			if u := acknowledge(e, strategyID, byID, reports, fills); u != nil {
+			if u := acknowledge(e, strategyID, byID, reports, fills, boost); u != nil {
 				unread = append(unread, *u)
 			}
 			continue
@@ -292,8 +293,10 @@ func UnreadReportAlerts(account string, unread []UnreadReport) []Alert {
 // acknowledge marks the order a venue's report names as acknowledged, the
 // first report only, when the engine reads the report (see OrderLifecycles),
 // and returns the report as unread when the engine refuses it. reports
-// holds the run's releases for the momentum run's rule.
-func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, reports *event.OrderReports, fills *boostFills) *UnreadReport {
+// holds the run's releases for the momentum run's rule, fills a Boost run's
+// for the gate's, and boost the orders the owner cleared there (nil in any
+// other run).
+func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, reports *event.OrderReports, fills *boostFills, boost *boostRejections) *UnreadReport {
 	unread := func(clientID, reason string) *UnreadReport {
 		return &UnreadReport{InputID: e.ID, Type: e.Type, ClientOrderID: clientID, Reason: reason, At: e.RecordedAt}
 	}
@@ -330,15 +333,14 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 			return unread(p.ClientOrderID, err.Error())
 		}
 		client, status, at = p.ClientOrderID, "fill", p.FilledAt
-		if o, ok := byID[client]; ok && o.State == LifecycleRetired {
-			break // refused below, whatever it says: the engine refuses it before its gate's rule reads it
-		}
-		if err := fills.accept(p); err != nil {
-			// A fill the Boost engine's rule refuses acknowledges nothing.
-			if o, ok := byID[p.ClientOrderID]; ok && o.State == LifecycleAcknowledged {
-				return unread(p.ClientOrderID, err.Error())
+		if err := fills.refusal(p, byID[client], boost != nil && boost.cleared[client]); err != nil {
+			// A fill the Boost engine refuses acknowledges nothing, and one
+			// on an order never released is reconciliation's to explain (ADR
+			// 0019). The same execution again is the incident already raised.
+			if _, ok := byID[client]; !ok || fills.refusedBefore(p) {
+				return nil
 			}
-			return nil
+			return unread(client, err.Error())
 		}
 	default:
 		return nil // not a venue report
@@ -364,10 +366,12 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 // applies (risklimit.CheckFill), so the reporter and the engine cannot
 // disagree about which fill counts. The rule needs no limits, so no gate is
 // built: it holds each released order as the rule reads it and the fills
-// applied, by account and fill ID, as the gate does.
+// applied, by account and fill ID, as the gate does, and the executions
+// refused, so each is one incident.
 type boostFills struct {
 	orders  map[string]*risklimit.FillOrder
 	applied map[string]map[string]event.TargetWeightFillPayload
+	refused []event.TargetWeightFillPayload
 }
 
 func newBoostFills() *boostFills {
@@ -400,6 +404,35 @@ func (b *boostFills) accept(p event.TargetWeightFillPayload) error {
 	}
 	b.applied[account][p.FillID] = p
 	return nil
+}
+
+// refusal applies fill p, naming released order o (nil for none), as the
+// Boost engine does, and returns why the engine refuses it, or nil. The
+// engine refuses a fill on an order no venue can have received before its
+// gate's rule reads it, whatever the fill says: an order a dry-run released,
+// one the owner cleared as never sent (cleared), and one retired as never
+// sent (ADR 0026, point 2, "Boost", amended 2026-10-18 and 2026-10-22; point
+// 3, "Mode").
+func (b *boostFills) refusal(p event.TargetWeightFillPayload, o *Order, cleared bool) error {
+	switch {
+	case o != nil && o.Mode == event.TradingModeDryRun:
+		return fmt.Errorf("it reports on order %s, which this dry-run released and never sent", o.ClientOrderID)
+	case o != nil && cleared:
+		return fmt.Errorf("it reports on order %s, which the owner cleared as never sent", o.ClientOrderID)
+	case o != nil && o.State == LifecycleRetired:
+		return fmt.Errorf("it reports on order %s, which is terminal: it was retired as never sent", o.ClientOrderID)
+	}
+	return b.accept(p)
+}
+
+// refusedBefore records that the engine refused execution p, and reports
+// whether it had refused the same execution (SameExecution) before.
+func (b *boostFills) refusedBefore(p event.TargetWeightFillPayload) bool {
+	if slices.ContainsFunc(b.refused, p.SameExecution) {
+		return true
+	}
+	b.refused = append(b.refused, p)
+	return false
 }
 
 // applyClearance applies the owner's clearance as the momentum engine

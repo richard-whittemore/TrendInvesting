@@ -154,7 +154,7 @@ func envelopeTree(e event.Envelope) (map[string]any, error) {
 // rather than compared here (see its own doc comment for why). Every other
 // value is compared with reflect.DeepEqual, the exact-value discipline this
 // project already applies to every derived float (see
-// ProtectiveStopSetPayload.Validate): two float64 values one bit apart are
+// CampaignExitedPayload.Validate): two float64 values one bit apart are
 // unequal, never rounded together.
 func diffAny(path string, want, got any) (foundPath string, wantVal, gotVal any, found bool) {
 	if wantMap, ok := want.(map[string]any); ok {

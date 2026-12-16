@@ -283,7 +283,7 @@ func (s diskState) syncDir() error {
 
 // relayGuard holds the same flock inodes as adapter/ibkr/relay.py across the
 // Gateway restart and login. A running relay, even another account's, blocks
-// restarting Gateway (ADR 0026 point 8; docs/manual/server.md, Gateway healer).
+// restarting Gateway (docs/manual/server.md, Gateway healer).
 type relayGuard struct{ root, account string }
 
 // relayAccounts are the accounts whose relay locks Acquire takes, in order.
