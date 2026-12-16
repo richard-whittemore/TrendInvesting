@@ -62,11 +62,11 @@ comment-refs:
 	python3 scripts/comment-refs/comment_refs.py
 
 # The decision whether a merge to main gets a release tag, and the release
-# workflow's check of the tag it runs on (docs/manual/server.md, "Tagging a
-# release").
+# workflow's check of the tag it runs on and its alert when it fails
+# (docs/manual/server.md, "Tagging a release", "When a release fails").
 .PHONY: release-tag-test
 release-tag-test:
-	cd scripts/release-tag && python3 -m unittest test_next_tag test_check_release_tag
+	cd scripts/release-tag && python3 -m unittest test_next_tag test_check_release_tag test_alert_failed_release
 
 # The shadow replay the release and the nightly run on main make of the
 # committed synthetic logs, and those workflows' replay steps
@@ -96,9 +96,7 @@ deps:
 	go mod tidy -diff
 	go mod verify
 
-# The LEAN adapter's suite, standard-library Python only. It includes the
-# Go-to-Python decision contract and an end-to-end run against cmd/engine,
-# so a Go change to an event the adapter reads fails here, not in LEAN.
+# The adapters' suites, standard-library Python only.
 # The arm64 CI job, which does not run make check, runs this target itself,
 # so it depends on research-test too, rather than skip the research rule
 # cores on that job. check-run's own explicit research-test prerequisite,
@@ -112,7 +110,6 @@ deps:
 adapter-test: research-test
 	./scripts/ruff/test-ruff.sh
 	./scripts/ruff/ruff.sh
-	cd adapter/lean && python3 -m unittest discover -s tests
 	cd adapter/ibkr && python3 -m unittest discover -s tests
 	cd adapter && python3 -m unittest discover -s marketdata/tests -t .
 
@@ -170,7 +167,7 @@ deploy-test:
 	./deploy/rehearsal/test-provision-programs.sh
 	./deploy/rehearsal/test-engine-configs.sh
 	./deploy/mac-mini/test-programs-lib.sh
-	cd deploy/rehearsal && python3 -m unittest test_twsapi_archive test_github_standin test_feed_month test_roth test_memory test_ira_replay test_ira_drills test_paper_diagnostic test_gateway_login
+	cd deploy/rehearsal && python3 -m unittest test_twsapi_archive test_github_standin test_feed_month test_roth test_memory test_ira_replay test_ira_drills test_paper_diagnostic test_gateway_login test_unit_secrets
 	cd deploy/tailscale && python3 -m unittest test_policy
 	./deploy/rehearsal/test-clock.sh
 	./deploy/rehearsal/test-target.sh

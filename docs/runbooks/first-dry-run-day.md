@@ -274,7 +274,7 @@ Start it, then wait for it to end:
 <!-- rehearsed: warmup -->
 ```sh
 sudo systemd-run --unit=ti-warmup --collect -p User=ti-trader -p Group=ti-trader \
-  -p LoadCredential=secrets:/run/trend-investing/secrets/secrets.env \
+  -p LoadCredential=secrets:/run/trend-investing/secrets/units/data.env \
   /opt/trend-investing/bin/ti-data --data /var/lib/trend-investing/data \
   --config /etc/trend-investing/engines/boost.config \
   --engine-log /var/lib/trend-investing/engines/boost/run-2026-10-24.log \
@@ -627,7 +627,7 @@ bounded as before:
 ( set -euo pipefail
 : "${next:?set next first}"
 sudo systemd-run --unit=ti-warmup --collect -p User=ti-trader -p Group=ti-trader \
-  -p LoadCredential=secrets:/run/trend-investing/secrets/secrets.env \
+  -p LoadCredential=secrets:/run/trend-investing/secrets/units/data.env \
   /opt/trend-investing/bin/ti-data --data /var/lib/trend-investing/data \
   --config /etc/trend-investing/engines/boost.config \
   --engine-log "/var/lib/trend-investing/engines/boost/$next.log" \
@@ -1058,7 +1058,7 @@ gives what it does and how long it takes. Then wait for it as for Boost's
 
 ```sh
 sudo systemd-run --unit=ti-warmup-ira --collect -p User=ti-trader -p Group=ti-trader -p RuntimeMaxSec=4h \
-  -p LoadCredential=secrets:/run/trend-investing/secrets/secrets.env \
+  -p LoadCredential=secrets:/run/trend-investing/secrets/units/data.env \
   /opt/trend-investing/bin/ti-data --engine momentum --instance trad-ira \
   --ranker /opt/trend-investing/bin/universe-rank --data /var/lib/trend-investing/data \
   --config /etc/trend-investing/engines/trad-ira.config \

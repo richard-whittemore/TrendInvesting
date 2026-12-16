@@ -120,8 +120,8 @@ func compose(path, build string, asOf time.Time) (composition, error) {
 // composeForMode composes the run's strategy. Every mode that can reach a
 // broker selects only from liveStrategies. -mode backtest also accepts the
 // retired Turtle reducer (ADR 0002, retired by ADR 0029) for a configuration
-// naming no live strategy, as cmd/backtest composes it, until the backtest
-// path leaves the tree (ADR 0029, point 4 and its consequences).
+// naming no live strategy, until that mode leaves the tree (ADR 0029, point 4
+// and its consequences).
 func composeForMode(path, build, mode string, asOf time.Time) (composition, error) {
 	comp, err := compose(path, build, asOf)
 	if mode == modeBacktest && errors.Is(err, errNotLiveStrategy) {
