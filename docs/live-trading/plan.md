@@ -632,10 +632,10 @@ so Pro's margin rate does not help them.
 | 5 | Limited live: each account goes live as soon as its own gates are met, in parallel, with no serialisation between accounts (owner decision 2026-10-17, superseding "one account at a time") | A clean live month for each account, judged per account. The joint account goes live only after the margin-warning runbook has been rehearsed in paper trading (an injected low Excess Liquidity reading, handled end to end) |
 
 Each phase is a ticket with its own work log, worked test-first and merged
-only after the findings of whichever reviewers ran are addressed. Greptile
-reviews the capital-safety paths only; CodeRabbit reviews everything, and a
-Claude reviewer stands in for it on docs-only and config-only PRs while it is rate-limited
-(owner decision 2026-10-17; `docs/development.md`, "Review cost").
+only after the findings of the review are addressed. Every PR head gets an
+independent Fable review, and the merge gate requires CI green on both
+architectures and no unresolved review threads (owner decision 2026-12-11,
+replacing Greptile and CodeRabbit; `docs/development.md`, "Review cost").
 
 ## 10. Owner decisions
 
