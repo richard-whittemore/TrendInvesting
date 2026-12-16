@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""Runs a unittest suite's modules in separate processes, several at once
+(docs/development.md, "Parallel Python suites").
+
+    run.py -s START [-t TOP] [-j WORKERS] [--split MODULE[.CLASS]]... [--alone MODULE]...
+
+Start it in the folder `python3 -m unittest discover -s START -t TOP` would be
+started in. Every START/test_*.py gets a process of its own; a --split module
+gets one for each of its classes, and a --split class one for each of its tests
+(its setUpClass then runs in each); an --alone module runs with no other beside
+it. It exits 0 only when every process exited 0 with a report of its tests and
+the tests run are exactly the ones one discovery of the whole suite finds, each
+the same number of times. It signals only the processes it started, through
+their Popen handles, and only when it is itself interrupted
+(docs/development.md, "Ending processes").
+"""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+PATTERN = "test_*.py"
+
+
+def flatten(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from flatten(item)
+        else:
+            yield item
+
+
+def group(test_id):
+    """A test's class, as its id names it: the id without the method."""
+    return test_id.rpartition(".")[0]
+
+
+class Recording(unittest.TextTestResult):
+    """Keeps the id of each test that started, so a class skipped or failed in setUpClass is not counted as run."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.started = []
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.started.append(test.id())
+
+
+def child(args):
+    """In a child: discover args.pattern's tests (only args.only's, a class or one test, when set), then run them, or just list
+    them under --list, and write their ids to args.report."""
+    # As `python3 -m unittest` does, the starting folder is importable and this script's is not.
+    sys.path[0] = os.getcwd()
+    tests = list(flatten(unittest.TestLoader().discover(args.start, args.pattern, args.top)))
+    if args.only:
+        tests = [test for test in tests if args.only in (test.id(), group(test.id()))]
+    if args.list:
+        ids, passed = [test.id() for test in tests], True
+    else:
+        runner = unittest.TextTestRunner(resultclass=Recording, warnings=None if sys.warnoptions else "default")
+        result = runner.run(unittest.TestSuite(tests))
+        ids, passed = result.started, result.wasSuccessful()
+    Path(args.report).write_text(json.dumps(ids))
+    return 0 if passed else 1
+
+
+class Unit:
+    """One child process: a module's tests, one class's, or one test."""
+
+    def __init__(self, name, pattern, only=None, listing=False):
+        self.name, self.pattern, self.only, self.listing = name, pattern, only, listing
+        self.ids, self.problem, self.seconds, self.output = [], None, 0.0, ""
+        self.tmp = self.process = None
+
+    def start(self, args, work):
+        self.folder = Path(tempfile.mkdtemp(dir=work))
+        # Short, because a test's Unix socket path is bounded (104 bytes on macOS).
+        self.tmp = tempfile.mkdtemp(prefix="p")
+        command = [sys.executable, os.path.abspath(__file__), "-s", args.start, "--pattern", self.pattern,
+                   "--report", str(self.folder / "report")]
+        if args.top:
+            command += ["-t", args.top]
+        if self.only:
+            command += ["--only", self.only]
+        if self.listing:
+            command += ["--list"]
+        self.began = time.monotonic()
+        with open(self.folder / "output", "wb") as output:
+            self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output,
+                                            stderr=subprocess.STDOUT, env=dict(os.environ, TMPDIR=self.tmp))
+
+    def finish(self):
+        """Read the ended child's result: a problem unless it exited 0 and reported at least one test."""
+        self.seconds = time.monotonic() - self.began
+        self.output = (self.folder / "output").read_text(errors="replace")
+        status = self.process.returncode
+        try:
+            self.ids = json.loads((self.folder / "report").read_text())
+        except (OSError, ValueError):
+            self.problem = "no report of its tests (exit status {})".format(status)
+        else:
+            if status != 0:
+                self.problem = "exit status {}".format(status)
+            elif not self.ids:
+                self.problem = "no tests"
+        self.remove_tmp()
+
+    def stop(self):
+        """End the child, if it is still running, when the run itself is interrupted."""
+        if self.process is not None and self.process.poll() is None:
+            print("parallel-tests: interrupted: ending {}".format(self.name), flush=True)
+            self.process.terminate()
+            try:
+                self.process.wait(10)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+        self.remove_tmp()
+
+    def remove_tmp(self):
+        if self.tmp is not None:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def run_units(units, workers, args, work):
+    """Run the units, at most workers at once, printing each one's result as it ends."""
+    waiting, running = list(units), []
+    try:
+        while waiting or running:
+            while waiting and len(running) < workers:
+                unit = waiting.pop(0)
+                running.append(unit)  # before it starts, so an interruption in between still ends it
+                unit.start(args, work)
+            ended = [unit for unit in running if unit.process.poll() is not None]
+            for unit in ended:
+                running.remove(unit)
+                unit.finish()
+                if unit.listing and not unit.problem:
+                    continue
+                print("{:<4} {:7.1f}s {:5d} tests  {}".format("FAIL" if unit.problem else "ok", unit.seconds,
+                                                             len(unit.ids), unit.name), flush=True)
+                if unit.problem:
+                    print("{}: {}\n{}\n--- end of {}".format(unit.name, unit.problem, unit.output, unit.name),
+                          flush=True)
+            if not ended:
+                time.sleep(.02)
+    finally:
+        for unit in running:
+            unit.stop()
+
+
+def split(module, ids, split_classes):
+    """The units of a split module: one for each class, or for each test of a class in split_classes, which loses
+    the classes found."""
+    units = []
+    # An id is the module's dotted name under the top folder, then the class and the method.
+    classes = dict.fromkeys(group(i) for i in ids if module in group(i).split(".")[:-1])
+    for only in classes:
+        name = "{}.{}".format(module, only.rpartition(".")[2])
+        if name in split_classes:
+            split_classes.discard(name)
+            tests = dict.fromkeys(i for i in ids if group(i) == only)
+            units += [Unit("{}.{}".format(name, i.rpartition(".")[2]), module + ".py", i) for i in tests]
+        else:
+            units.append(Unit(name, module + ".py", only))
+    # The classes whose tests are split first: they are named for being the longest.
+    return sorted(units, key=lambda unit: unit.only in classes)
+
+
+def parent(args, work):
+    files = sorted(Path(args.start).glob(PATTERN), key=lambda f: (-f.stat().st_size, f.name))
+    modules = [f.stem for f in files]
+    unknown = sorted({name.partition(".")[0] for name in args.split + args.alone} - set(modules))
+    if unknown:
+        print("parallel-tests: FAILED: no module {} in {}".format(", ".join(unknown), args.start))
+        return 1
+    listing = Unit("discovery", PATTERN, listing=True)
+    run_units([listing], 1, args, work)
+    if listing.problem:
+        print("parallel-tests: FAILED: discovery found no test to run in {}".format(args.start))
+        return 1
+
+    # Split modules first, then the largest files: a rough longest-first order, so no long one starts last.
+    together, alone = [], []
+    split_modules = {name.partition(".")[0] for name in args.split}
+    split_classes = {name for name in args.split if "." in name}
+    for module in sorted(modules, key=lambda m: m not in split_modules):
+        units = [Unit(module, module + ".py")]
+        if module in split_modules:
+            units = split(module, listing.ids, split_classes) or units
+        (alone if module in args.alone else together).extend(units)
+    if split_classes:
+        print("parallel-tests: FAILED: no class {} in {}".format(", ".join(sorted(split_classes)), args.start))
+        return 1
+    run_units(together, args.jobs, args, work)
+    run_units(alone, 1, args, work)
+
+    found = Counter(listing.ids)
+    ran = Counter(i for unit in together + alone for i in unit.ids)
+    failed = [unit.name for unit in together + alone if unit.problem]
+    for title, ids in (("discovered but not run", found - ran), ("run but not discovered", ran - found)):
+        for test_id in sorted(ids.elements()):
+            print("{}: {}".format(title, test_id))
+    if failed:
+        print("failed: " + ", ".join(failed))
+    ok = not failed and ran == found
+    print("parallel-tests: {}: {} tests run, {} discovered".format(
+        "ok" if ok else "FAILED", sum(ran.values()), sum(found.values())))
+    return 0 if ok else 1
+
+
+def interrupted(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run a unittest suite's modules in parallel processes.")
+    parser.add_argument("-s", dest="start", required=True, help="the folder of test modules")
+    parser.add_argument("-t", dest="top", help="the suite's top-level folder")
+    parser.add_argument("-j", dest="jobs", type=int, default=min(4, os.cpu_count() or 1), help="processes at once")
+    parser.add_argument("--split", action="append", default=[], help="a module run one class to a process, or MODULE.CLASS one test to a process")
+    parser.add_argument("--alone", action="append", default=[], help="a module run beside no other")
+    for internal in ("--pattern", "--only", "--report"):
+        parser.add_argument(internal, help=argparse.SUPPRESS)
+    parser.add_argument("--list", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.report:
+        return child(args)
+    if args.jobs < 1:
+        parser.error("-j must be at least 1")
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, interrupted)
+    with tempfile.TemporaryDirectory(prefix="p") as work:
+        return parent(args, work)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
