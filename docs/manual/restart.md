@@ -294,7 +294,7 @@ Degraded and Halted; one sale back to 98% per incident). Tests:
 `TestAStopDuringAnInputMarksTheLogAfterItsGroup`,
 `TestAStopBeforeTheStartIsCompleteLeavesNoMark`,
 `TestAStopDuringAnInputTheRecorderRefusesIsNoCleanStop`,
-`TestAnExistingStoppedLogIsRefusedWithTheStepItsModeTakes`,
+`TestAnExistingStoppedLogIsRefusedWithTheFreshRunsStep`,
 `TestAResumeOfACleanlyStoppedLogIsRefused`,
 `TestAResumedRunStoppedBeforeAnyNewInputIsTheLatestRun`,
 `TestNoRefusalSuggestsResumingACleanlyStoppedRun`,

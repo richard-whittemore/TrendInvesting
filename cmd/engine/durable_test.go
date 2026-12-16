@@ -459,7 +459,7 @@ func TestCreateLogFileFlushesTheDirectoryThatHoldsTheLog(t *testing.T) {
 	sep := string(filepath.Separator)
 	path := link + sep + ".." + sep + "run.log"
 
-	file, err := createLogFile(path, modeDryRun)
+	file, err := createLogFile(path)
 	if err != nil {
 		t.Fatalf("createLogFile(%s) = %v, want the log created and its own directory flushed", path, err)
 	}
@@ -695,11 +695,10 @@ func TestAChangedStartOutranksABuildChange(t *testing.T) {
 	}
 }
 
-// TestTheDurableLogIsRequiredOutsideABacktest pins ADR 0027's rule that an engine
-// that serves a dry-run, paper or live session
-// refuses to start without -log, so journal-before-send always holds; a
-// backtest keeps -log optional. There is no default mode.
-func TestTheDurableLogIsRequiredOutsideABacktest(t *testing.T) {
+// TestTheDurableLogIsRequiredInEveryMode pins ADR 0027's rule that an engine
+// that serves a dry-run, paper or live session refuses to start without
+// -log, so journal-before-send always holds. There is no default mode.
+func TestTheDurableLogIsRequiredInEveryMode(t *testing.T) {
 	dir := t.TempDir()
 	base := options{mode: modeDryRun, socketPath: filepath.Join(shortSocketDir(t), "e.sock"), configPath: boostConfigPath, asOf: testAsOf, build: "test-build"}
 	for _, mode := range []string{"dry-run", "paper", "live"} {
@@ -722,23 +721,11 @@ func TestTheDurableLogIsRequiredOutsideABacktest(t *testing.T) {
 		t.Errorf("an unknown mode: run() = %v, want a refusal naming -mode", err)
 	}
 
-	// Covers the retired Turtle reducer (ADR 0002): only its backtest
-	// mode permits an omitted durable log.
-	// With -log a mode that can reach a broker starts (a dry-run Boost
-	// configuration; the Turtle reducer runs only as a backtest); a backtest
-	// needs no log.
-	for _, mode := range []string{"backtest", "dry-run"} {
-		socketPath := filepath.Join(shortSocketDir(t), "engine.sock")
-		opts := options{socketPath: socketPath, configPath: testConfigPath, asOf: testAsOf, build: "test-build", mode: mode,
-			outPath: filepath.Join(dir, "ok-"+mode+".jsonl")}
-		if mode == "dry-run" {
-			opts.configPath, opts.asOf = boostConfigPath, boostAsOf
-			opts.logPath = filepath.Join(dir, "ok-dry-run.log")
-		}
-		stop := startEngine(t, opts)
-		if err := stop(); err != nil {
-			t.Errorf("mode %q: %v", mode, err)
-		}
+	// With -log the same dry-run starts.
+	opts = base
+	opts.outPath, opts.logPath = filepath.Join(dir, "ok.jsonl"), filepath.Join(dir, "ok.log")
+	if err := startEngine(t, opts)(); err != nil {
+		t.Errorf("with -log: %v", err)
 	}
 }
 

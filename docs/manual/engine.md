@@ -46,13 +46,12 @@ has no configuration. In **dry-run**, which the demo uses, the engine marks ever
    - the mode is live: no live order goes out before the limited-live gate,
      so only paper, bound to a paper account, releases orders to send (see
      [paper trading](paper-trading.md));
-   - there is no durable log (`-log`) for a mode that can reach a broker;
+   - the mode is not dry-run, paper or live (the retired backtest mode is
+     refused like any other unknown one, ADR 0029, point 4);
+   - there is no durable log (`-log`): every mode needs one;
    - the configuration's `strategy_id` names no live strategy: the engine
      runs only the strategies in its one list, today `boost` and
-     `momentum`, and has no fallback (ADR 0029, point 2). The one
-     exception is `-mode backtest`, which still composes the retired Turtle
-     reducer for a configuration naming no live strategy, until that
-     mode leaves the tree (ADR 0029, point 4);
+     `momentum`, and has no fallback (ADR 0029, point 2), whatever the mode;
    - the durable log or the journal it is told to write already exists
      (a run name is never reused);
    - another engine of the instance is running: before it reads your
@@ -165,7 +164,7 @@ git commit it came from by `make engine` or `deploy/build-engine.sh`
 (`scripts/build-stamp.sh`: `git describe --always --dirty`, and for a tree
 with uncommitted changes a fingerprint of the whole tree after "-dirty-", so
 two different sets of changes are two builds). A plain `go build` is
-unstamped ("dev"), and the engine refuses dry-run, paper and live on it,
+unstamped ("dev"), and the engine refuses to run on it in any mode,
 because two different unstamped builds would look like one, and the rule
 that a run never continues on a different build (ADR 0027, amendment of
 2026-10-16) could not work. For the same reason a build stamped only
@@ -350,7 +349,8 @@ it sells again, sized from the 14 shares held.
   `TestTheAccountMustMatchTheMode`,
   `TestAForeignEnvelopeIsRefusedUnrecordedAndStopsTheRun`,
   `TestARunStoppedByAForeignEnvelopeResumes`,
-  `TestAnUnstampedBuildRefusesEveryModeButBacktest`,
+  `TestAnUnstampedBuildIsRefusedInEveryMode`, `TestTheBacktestModeIsRefused`,
+  `TestARetiredTurtleConfigurationIsRefusedInEveryMode`,
   `TestTheMakefileStampsTheBuildTheEngineRecords`,
   `TestTheServiceFileStartsTheEngineWithExplicitSettings`, and for the
   IRAs `TestAMomentumConfigurationIsComposed`,

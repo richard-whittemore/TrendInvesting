@@ -10,7 +10,6 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
-	"github.com/richard-whittemore/TrendInvesting/internal/strategy"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
@@ -23,19 +22,15 @@ type composition struct {
 	strategyVersion   string
 	configEnvelope    event.Envelope
 	// mode is the trading mode the configuration declares (ADR 0026, point
-	// 6, "Identity"), or modeBacktest for a Turtle configuration, which has
-	// none and is run only as a backtest.
+	// 6, "Identity").
 	mode string
-	// accountID is the account a target-weight configuration names; empty
-	// for a Turtle configuration.
+	// accountID is the account the configuration names.
 	accountID string
-	// strategyID is the target-weight strategy the configuration names
-	// (boost or momentum), whose state in force an approval must state;
-	// empty for a Turtle configuration.
+	// strategyID is the strategy the configuration names (boost or
+	// momentum), whose state in force an approval must state.
 	strategyID string
-	// adapter is the adapter a target-weight configuration names (ADR 0025,
-	// point 3), the one a serving engine accepts; empty for a Turtle
-	// configuration.
+	// adapter is the adapter the configuration names (ADR 0025, point 3),
+	// the one a serving engine accepts.
 	adapter string
 }
 
@@ -113,47 +108,8 @@ func compose(path, build string, asOf time.Time) (composition, error) {
 			return s.compose(path, raw, build, asOf)
 		}
 	}
-	return composition{}, fmt.Errorf("engine: the configuration in %s: strategy_id %q is %w: the engine runs only %s (ADR 0029, point 2); the retired Turtle reducer runs only in -mode backtest",
+	return composition{}, fmt.Errorf("engine: the configuration in %s: strategy_id %q is %w: the engine runs only %s (ADR 0029, point 2)",
 		path, kind.StrategyID, errNotLiveStrategy, strings.Join(liveStrategyIDs(), " or "))
-}
-
-// composeForMode composes the run's strategy. Every mode that can reach a
-// broker selects only from liveStrategies. -mode backtest also accepts the
-// retired Turtle reducer (ADR 0002, retired by ADR 0029) for a configuration
-// naming no live strategy, until that mode leaves the tree (ADR 0029, point 4
-// and its consequences).
-func composeForMode(path, build, mode string, asOf time.Time) (composition, error) {
-	comp, err := compose(path, build, asOf)
-	if mode == modeBacktest && errors.Is(err, errNotLiveStrategy) {
-		turtle, turtleErr := composeTurtle(path, build, asOf)
-		if turtleErr != nil {
-			// Neither a live strategy nor a valid Turtle configuration:
-			// both refusals are named, the registry's first.
-			return composition{}, errors.Join(err, turtleErr)
-		}
-		return turtle, nil
-	}
-	return comp, err
-}
-
-func composeTurtle(path, build string, asOf time.Time) (composition, error) {
-	cfg, err := readConfiguration(path)
-	if err != nil {
-		return composition{}, err
-	}
-	strategyVersion := event.ComposeStrategyVersion(cfg.StrategyID, strategy.RulesVersion, build)
-	reducer, err := strategy.NewReducer(strategyVersion, cfg)
-	if err != nil {
-		return composition{}, fmt.Errorf("engine: %w", err)
-	}
-	envelope, err := configurationEnvelope(cfg, strategyVersion, asOf)
-	if err != nil {
-		return composition{}, err
-	}
-	return composition{
-		handler: reducer, configurationHash: event.ConfigurationHash(cfg), strategyVersion: strategyVersion,
-		configEnvelope: envelope, mode: modeBacktest,
-	}, nil
 }
 
 func composeTargetWeight(path string, raw []byte, build string, asOf time.Time) (composition, error) {
@@ -242,8 +198,7 @@ func checkSendingGate(declared string) error {
 // checkModeBinding refuses a run whose declared -mode is not the mode its
 // configuration was hashed with: the mode is part of the configuration's
 // identity (ADR 0026, point 6), so a dry-run configuration can never be
-// started as paper or live, nor the reverse. The retired Turtle reducer
-// declares no mode and is composed only in -mode backtest (composeForMode).
+// started as paper or live, nor the reverse.
 func checkModeBinding(declared string, c composition) error {
 	if declared == c.mode {
 		return nil

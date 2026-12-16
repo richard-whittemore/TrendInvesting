@@ -84,7 +84,7 @@ type flexLedger struct {
 // keeps a durable log reads one.
 func openFlexLedger(opts options, comp composition, recovered *journal.Recovery, out io.Writer) (*flexLedger, error) {
 	if comp.accountID == "" {
-		return nil, errors.New("engine: -cash-ledger applies to a target-weight account; a Turtle configuration reads no Flex ledger")
+		return nil, errors.New("engine: -cash-ledger requires a configuration that names an account")
 	}
 	if opts.logPath == "" {
 		return nil, errors.New("engine: -cash-ledger requires -log: the Flex inputs are journalled in the run's durable log, which says which are delivered")
