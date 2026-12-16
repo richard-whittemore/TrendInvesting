@@ -159,12 +159,11 @@ SHA256 = re.compile(r"[0-9a-f]{64}")
 # The regular session opens at 9:30 New York on every NYSE trading day; it
 # closes at the calendar's close (4 p.m., 1 p.m. on an early close).
 SESSION_OPEN = clock_time(9, 30)
-# How a person settles a refused file (docs/manual/market-data.md, "What
-# happens to the file").
-SETTLE = ("with the adapter stopped, move the file out of the run's stream folder (keep it: it is evidence, never "
-          "edit it), run the data job again (sudo systemctl start ti-data.service, or ti-data@<instance>.service "
-          "for an IRA), and start the adapter again (sudo systemctl start ti-adapter-boost, or "
-          "ti-adapter@<instance> for an IRA) (docs/manual/market-data.md, \"What happens to the file\")")
+# Boost's stream folder in the data job's streams (STREAMS/boost/<run>/); every
+# other is an IRA's, named for its instance (adapter/marketdata/tidata.py).
+BOOST = "boost"
+# The IRA whose units the manual's refused-file steps name (docs/manual/market-data.md, "What happens to the file").
+MANUAL_IRA = "trad-ira"
 
 
 # The data job's calendar and table of the inputs it writes, loaded by path
@@ -210,9 +209,33 @@ def market_open(at):
     return opens <= ny < nyse_calendar.session_close(day)
 
 
+def _settle(path):
+    """How a person settles the refused file at path (docs/manual/market-data.md, "What happens to the file").
+
+    Boost's data job writes a file moved out again from its recordings. An
+    IRA's never writes one its manifest lists again, and stops while one is
+    gone (ADR 0027: an input the engine may have read is never rewritten). A
+    run of it still going may list the file only when it ends, so the message
+    gives no step that moves it: the manual's steps stop the job's timer and
+    wait for a running job before the manifest is read. Those steps name the
+    Traditional IRA's units, so another IRA's message gives the name to put in
+    them.
+    """
+    manual = " (docs/manual/market-data.md, \"What happens to the file\")"
+    instance = os.path.basename(os.path.dirname(os.path.dirname(os.path.abspath(path))))
+    if instance == BOOST:
+        return ("with the adapter stopped, move the file out of the run's stream folder (keep it: it is evidence, "
+                "never edit it), run the data job again (sudo systemctl start ti-data.service), and start the adapter "
+                "again (sudo systemctl start ti-adapter-boost)" + manual)
+    rename = "" if instance == MANUAL_IRA else ", with this account's name ({}) in place of {}".format(
+        instance, MANUAL_IRA)
+    return ("do not move the file, leave the adapter ti-adapter@{} stopped, and start nothing by hand until you have "
+            "followed the IRA steps{}".format(instance, rename) + manual)
+
+
 def _refused(path, why):
     return StreamRefused("the stream file {} is refused: {}. Nothing from it, or from any file after it, is sent; {}"
-                         .format(path, why, SETTLE))
+                         .format(path, why, _settle(path)))
 
 
 def read_stream(path, run, configuration_hash, strategy_version):
