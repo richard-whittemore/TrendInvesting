@@ -641,7 +641,7 @@ so Pro's margin rate does not help them.
 
 Each phase is a ticket with its own work log, worked test-first and merged
 only after the findings of the review are addressed. Every PR head gets an
-independent Fable review (owner decision 2026-12-11); Greptile reviews only
+independent Claude review (owner decision 2026-12-11); Greptile reviews only
 when asked (owner decision 2026-12-16). A
 merge needs CI green on both architectures and no unresolved review threads
 (`docs/development.md`, "Review cost").
