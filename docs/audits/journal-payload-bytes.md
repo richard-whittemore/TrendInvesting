@@ -12,13 +12,13 @@ rejecting non-compact JSON with `payload must contain compact JSON`.
 Malformed JSON retains the existing `payload must contain valid JSON`
 diagnostic. Validation neither mutates payload bytes nor replaces their hash.
 
-The engine installs its socket server at
-[`cmd/engine/engine.go:214`](../../cmd/engine/engine.go#L214).
-[`transport/server.go:368`](../../transport/server.go#L368) calls
+The engine installs its socket server in
+[`cmd/engine/engine.go`](../../cmd/engine/engine.go), with
+`transport.Listen`. [`transport/server.go`](../../transport/server.go) calls
 `Envelope.Validate` after decoding each frame and before invoking the
-decider at line 371. Thus the new rule rejects input before reducer or
+decider. Thus the new rule rejects input before reducer or
 recorder execution, while the session is still running. The engine serves
-at line 292 and writes the completed journal after serving ends.
+with `ServeContext` and writes the completed journal after serving ends.
 
 The Python publisher already hashes compact payloads:
 [`adapter/lean/publisher.py:229`](https://github.com/richard-whittemore/TrendInvesting/blob/turtle-final/adapter/lean/publisher.py#L229)

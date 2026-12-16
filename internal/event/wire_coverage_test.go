@@ -104,7 +104,7 @@ var wireCoverage = map[string]wireEntry{
 	"strategy.order.planned":               {fixture: decisionJournal, test: decisionJournalTest, payload: func() any { return new(event.OrderPlannedPayload) }},
 	// Known gaps: sent between live programs, with no fixture that both
 	// sides are held to.
-	"strategy.targets.decided":       {knownGap: "the engine logs it; the reporter and the IBKR adapter's probe read it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and no reader's test decodes it"},
+	"strategy.targets.decided":       {knownGap: "the engine logs it; the reporter, the operator tool's restart check and the IBKR adapter's probe read it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and no reader's test decodes it"},
 	"market.mark.unavailable":        {knownGap: "the IBKR adapter (snapshot.py) sends it to the engine"},
 	"account.flex-status":            {knownGap: "the Flex reader (flex.py) writes the status file the engine reads it from"},
 	"operator.kill-switch":           {knownGap: "the operator tool writes it to the engine's inbox"},
