@@ -281,15 +281,13 @@ func Write(w io.Writer, header Header, entries []Entry) error {
 }
 
 func writeLine(w *bufio.Writer, v any) error {
-	// ADR 0017 hashes the payload bytes as supplied. Validate requires
-	// compact JSON; disabling HTML escaping preserves the remaining bytes.
-	var encoded bytes.Buffer
-	encoder := json.NewEncoder(&encoded)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(v); err != nil {
-		return fmt.Errorf("journal: encode line: %w", err)
+	// ADR 0017 hashes the payload bytes as supplied; encodeLine keeps them
+	// compact and unescaped.
+	encoded, err := encodeLine(v)
+	if err != nil {
+		return err
 	}
-	if _, err := w.Write(encoded.Bytes()); err != nil {
+	if _, err := w.Write(encoded); err != nil {
 		return fmt.Errorf("journal: write line: %w", err)
 	}
 	return nil
