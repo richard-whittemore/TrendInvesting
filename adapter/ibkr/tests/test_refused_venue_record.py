@@ -11,8 +11,9 @@ steps in (docs/manual/order-lifecycle.md, "After a refused report"). A
 rebalance's order is held to the same: a retirement is only for an order no
 venue has named.
 
-That protection is the adapter's one pending file: the engine itself would
-still accept the retirement.
+The adapter's one pending file holds it at the refused record. Behind it, the
+engine refuses the retirement too (docs/manual/engine.md, "A refused report
+from IBKR, and the order it names"); these tests are of the adapter's stop.
 
 The real engine (cmd/engine, built by the harness), its real refusal over
 its socket and the adapter's real start command, on one clock against the
@@ -43,6 +44,7 @@ from test_scenarios import ScenarioTest  # noqa: E402
 import engine_client  # noqa: E402
 import relay  # noqa: E402
 import reports  # noqa: E402
+from wire import kinds  # noqa: E402
 
 MONDAY = date(2027, 1, 11)
 TUESDAY = date(2027, 1, 12)
@@ -195,8 +197,9 @@ class RefusedRecords(ScenarioTest):
         """A connection the engine is serving, shown by its answer to an empty envelope, which decides nothing.
 
         The engine serves one connection at a time and closes another at accept, before reading from it (ADR
-        0025). It may not yet have let the adapter's last one go, so only this opening is tried again: what is
-        asked on the connection returned is asked once, and an engine that died or drops it fails the test.
+        0025). It may not yet have let the adapter's last one go, so only that close is tried again: any other
+        failure, a timeout or an unreadable answer, fails the test, and what is asked on the connection returned is
+        asked once.
         """
         deadline = time.monotonic() + scenario_harness.ENGINE_TIMEOUT
         while True:
@@ -209,6 +212,10 @@ class RefusedRecords(ScenarioTest):
                 self.assertEqual(answer.code, "invalid_envelope")
                 return client
             except engine_client.EngineUnavailable as err:
+                closed = str(err) == "the engine closed the connection mid-exchange" or isinstance(
+                    err.__context__, (BrokenPipeError, ConnectionResetError))
+                if not closed:
+                    raise
                 if time.monotonic() > deadline:
                     raise AssertionError("the engine admitted no connection: {}".format(err)) from None
             time.sleep(0.01)
@@ -327,7 +334,9 @@ class RefusedVenueRecordTests(RefusedRecords):
         """The owner's steps: the engine stopped, a fresh run approved with the book after the sale, the held
         record settled, the adapter started.
 
-        The approval says the run ended normal and nothing of the sale, which belongs to no incident.
+        `operator approve` says the run ended normal, and tells the owner to check IBKR first, naming the sale and
+        the refused record. The approval itself still states nothing of the sale, which belongs to no incident
+        (docs/manual/operator.md, "A refused report on a sale").
 
         They work for a record the adapter can read in the ended run's log. One at an unknown version stops the
         fresh run's adapter and the settlement of the held record alike: the ended run's log is read strictly, so no
@@ -346,8 +355,10 @@ class RefusedVenueRecordTests(RefusedRecords):
         self.assertEqual([(p["instrument_id"], p["quantity"]) for p in approval["starting_book"]["positions"]],
                          [("SPY", s.held)])
         self.assertIn("; it ended normal\n", s.approval_said)
-        for stated in (s.approval_said, json.dumps(approval)):
-            self.assertNotIn(sale["client_order_id"], stated, "the approval does not mention the sale")
+        self.assertIn("CHECK IBKR FIRST: ", s.approval_said)
+        self.assertIn("  sale {} (".format(sale["client_order_id"]), s.approval_said)
+        self.assertIn(" {}, refused: ".format(refused_id), s.approval_said)
+        self.assertNotIn(sale["client_order_id"], json.dumps(approval), "the approval states nothing of the sale")
         readable = not versions
         self.assertEqual(s.adapter(self.retirement_sent), 1, s.log_tail())
         self.assertIn("EarlierRunInput" if readable else "run-scenario.log cannot be read at line", s.log_tail(1))
@@ -360,7 +371,10 @@ class RefusedVenueRecordTests(RefusedRecords):
             self.assertIsNone(relay.PendingInput(str(s.pending)).load())
         else:
             self.assertNotEqual(status, 0)
-            self.assertIn("run-scenario.log cannot be read at line", err.getvalue())
+            for said in (err.getvalue(), s.log_tail(1)):
+                for part in ("run-scenario.log cannot be read at line", refused_id, sale["client_order_id"],
+                             "version {}".format(UNKNOWN_VERSION), "Treat the order as sent"):
+                    self.assertIn(part, said)
             self.assertEqual(relay.PendingInput(str(s.pending)).load()["id"], refused_id)
         steps = [0]
 
@@ -370,6 +384,44 @@ class RefusedVenueRecordTests(RefusedRecords):
         self.assertEqual(s.adapter(until), 0 if readable else 1, s.log_tail())
         self.assertEqual(s.of(RETIRED), [])
         self.assertEqual(len(s.gateway.placed), 1, "the fresh run sends no order of the ended run")
+
+    def test_a_fresh_run_goes_on_once_the_build_reads_the_records_version(self):
+        """The way out of a report at an unknown version: the same steps, with an adapter that lists it.
+
+        Its lists name the version beside the earlier ones; that stands in for installing another build. The
+        sale is placed once in all, never retired, and the fresh run goes on.
+        """
+        for report, name, event_type in ((self.fill, "FILL_VERSION", FILL),
+                                         (self.cancel, "LIFECYCLE_VERSION", LIFECYCLE)):
+            with self.subTest(name):
+                sale, refused_id = self.refused(report, **{name: UNKNOWN_VERSION})
+                s = self.s
+                s.engine_ends()
+                s.at(MONDAY, 12)
+                if report == self.fill:
+                    _, sold = self.placed(sale)
+                    s.held -= sold
+                    s.cash += Decimal(str(sale["limit_price"])) * sold - Decimal("1.00")
+                s.book()
+                s.start_fresh_run("run-fresh")
+                listed = {t: dict(scales) for t, scales in kinds.VENUE_REPORT_VERSIONS.items()}
+                listed[event_type][0] += (UNKNOWN_VERSION,)
+                with mock.patch.object(kinds, "VENUE_REPORT_VERSIONS", listed):
+                    self.assertEqual(s.adapter(self.retirement_sent), 1, s.log_tail())
+                    self.assertIn("EarlierRunInput", s.log_tail(1))
+                    err = io.StringIO()
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                        self.assertEqual(relay.main(
+                            ["resolve", str(s.pending), refused_id, "--run-ended", "--journal", str(s.engine_log),
+                             "--reason", "synthetic"], today=MONDAY), 0, err.getvalue())
+                    steps = [0]
+
+                    def until():
+                        steps[0] += 1
+                        return steps[0] > 30
+                    self.assertEqual(s.adapter(until), 0, s.log_tail())
+                self.assertEqual(s.of(RETIRED), [])
+                self.assertEqual(len(s.gateway.placed), 1, "the sale is placed once in all")
 
     def test_a_reconnect_before_the_record_is_sent_stops_at_the_same_refusal(self):
         """The link drops as IBKR fills the sale: the adapter reconnects, reconciles, sends the record and stops."""

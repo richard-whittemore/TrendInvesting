@@ -4032,6 +4032,23 @@ class LoopTests(unittest.TestCase):
         self.assertIn(self.pending + ".run-ended", str(raised.exception))
         self.assertEqual(self.fake.placed, [])
 
+    def test_a_queued_report_at_a_version_never_written_stops_the_adapter_at_start_naming_the_way_out(self):
+        for event_type in (LIFECYCLE_TYPE, FILL_TYPE):
+            with self.subTest(event_type):
+                Path(self.pending + OUTBOX_SUFFIX).unlink(missing_ok=True)
+                Outbox(self.pending + OUTBOX_SUFFIX).append({
+                    "id": "ibkr:report:odd", "event_type": event_type, "schema_version": 99,
+                    "event_time": "2026-10-17T13:31:00Z", "payload": {"client_order_id": "tw-paper-1"}})
+                loop = self.loop()
+                try:
+                    with self.assertRaises(ReportRecordInvalid) as raised:
+                        loop.start()
+                finally:
+                    loop.close()
+                for part in ("ibkr:report:odd", "version 99", "tw-paper-1", "Treat the order as sent", "fresh run"):
+                    self.assertIn(part, str(raised.exception))
+                self.assertEqual(self.fake.placed, [])
+
     def test_a_report_whose_event_time_cannot_be_read_stops_the_adapter_at_start(self):
         # Read strictly, like every other record the adapter keeps: a report
         # the adapter did not write as it writes one is never seeded.

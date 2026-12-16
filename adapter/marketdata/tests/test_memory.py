@@ -108,7 +108,7 @@ class MemoryBudgetTest(unittest.TestCase):
 MOMENTUM_INSTRUMENTS = 2000   # listed stocks in each session (the real day lists ~5,000)
 RANKED = 500                  # the configured universe size
 WINDOW = 260                  # closes kept per ranked name (the Go ranker's window)
-# Two years (502 sessions) when TI_MOMENTUM_MEMORY_FULL=1, as make check sets it (Makefile, check-main);
+# Two years (502 sessions) when TI_MOMENTUM_MEMORY_FULL=1, as make check sets it (Makefile, marketdata-full-test);
 # otherwise fourteen months (291 sessions), still longer than the window, so
 # the ordinary unit run checks the same bound in about half the time.
 FULL = os.environ.get("TI_MOMENTUM_MEMORY_FULL") == "1"
@@ -256,30 +256,50 @@ class MomentumMemoryBudgetTest(unittest.TestCase):
         self.check_peak("daily", peak)
         self.assertEqual(self.histories(out), {MOMENTUM_LAST.isoformat(): RANKED})
 
-    def test_the_iras_data_job_stays_inside_the_budget(self):
-        """The data job's own momentum run (ti-data --engine momentum) over the same recordings, with the Go
-        ranker it runs on the server: the warm-up, then the daily firing, which also checks the warm-up file
-        still re-encodes from its recordings, each inside MOMENTUM_BUDGET."""
-        from marketdata.tests.test_tidata_momentum import INSTANCE, MomentumJob, snapshot
-        config = json.loads(self.config.read_text())
+    # The data job's own momentum run (ti-data --engine momentum) over the same recordings, with the Go ranker it
+    # runs on the server. Its warm-up and its daily firing are two tests, so that they run at once in processes of
+    # their own (Makefile, marketdata-test): tracemalloc makes a run several times slower, so the daily firing's
+    # test writes the warm-up it starts from untraced, and the warm-up's own peak is the other test's.
+    def job(self, root):
+        from marketdata.tests.test_tidata_momentum import MomentumJob
+        return MomentumJob(root, data=self.data, config=json.loads(self.config.read_text()), sectors_get=_sectors_down)
+
+    def warm_up(self, job):
+        return job.main(after_settle(self.days[-2]), "--backfill-from", MOMENTUM_BASE.isoformat(),
+                        ranker_path=str(self.ranker))
+
+    def check_job_peak(self, name, run):
+        tracemalloc.start()
+        try:
+            tracemalloc.reset_peak()
+            status, _, err = run()
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(status, 0, err)
+        self.check_peak(name, peak)
+
+    def test_the_iras_data_job_warm_up_stays_inside_the_budget(self):
+        from marketdata.tests.test_tidata_momentum import INSTANCE
         with tempfile.TemporaryDirectory() as root:
-            job = MomentumJob(root, data=self.data, config=config, sectors_get=_sectors_down)
-            for name, now, extra in (("job warm-up", after_settle(self.days[-2]), ("--backfill-from", MOMENTUM_BASE.isoformat())),
-                                     ("job daily", after_settle(self.days[-1]), ())):
-                if name == "job daily":
-                    # The engine's log as a year of deliveries leaves it: a universe snapshot of every listed
-                    # stock each session, then the account's holdings. The job reads the holdings from it a
-                    # line at a time.
-                    job.write_log(long_engine_log(self.days[:LOG_SESSIONS]) + [snapshot("M00001")])
-                tracemalloc.start()
-                try:
-                    tracemalloc.reset_peak()
-                    status, _, err = job.main(now, *extra, ranker_path=str(self.ranker))
-                    peak = tracemalloc.get_traced_memory()[1]
-                finally:
-                    tracemalloc.stop()
-                self.assertEqual(status, 0, err)
-                self.check_peak(name, peak)
+            job = self.job(root)
+            self.check_job_peak("job warm-up", lambda: self.warm_up(job))
+            self.assertEqual(sorted(n for n in os.listdir(job.stream_dir()) if n.endswith(".jsonl")),
+                             ["{}-{}.jsonl".format(INSTANCE, self.days[-2])])
+
+    def test_the_iras_data_job_daily_firing_stays_inside_the_budget(self):
+        """The daily firing also checks the warm-up file still re-encodes from its recordings."""
+        from marketdata.tests.test_tidata_momentum import INSTANCE, snapshot
+        with tempfile.TemporaryDirectory() as root:
+            job = self.job(root)
+            status, _, err = self.warm_up(job)
+            self.assertEqual(status, 0, err)
+            # The engine's log as a year of deliveries leaves it: a universe snapshot of every listed
+            # stock each session, then the account's holdings. The job reads the holdings from it a
+            # line at a time.
+            job.write_log(long_engine_log(self.days[:LOG_SESSIONS]) + [snapshot("M00001")])
+            self.check_job_peak("job daily",
+                                lambda: job.main(after_settle(self.days[-1]), ranker_path=str(self.ranker)))
             self.assertEqual(self.histories(job.path(MOMENTUM_LAST)), {MOMENTUM_LAST.isoformat(): RANKED})
             self.assertEqual(sorted(n for n in os.listdir(job.stream_dir()) if n.endswith(".jsonl")),
                              ["{}-{}.jsonl".format(INSTANCE, d) for d in self.days[-2:]])

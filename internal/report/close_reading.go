@@ -16,21 +16,19 @@ const KindCloseReadingFailed Kind = "close-reading-failed"
 // failed one withholds the decision due, whose page states the reason; such
 // an account decides only at a month's last session (ADR 0026, point 1), so
 // on any other day this is the only page. A run of failures pages once, at
-// its first, and ends at the first reading that stands for the close
+// its first, and ends at the first reading that stands for the close; only a
+// run still open is sent to a channel, so its page is Ended from then on
 // (docs/manual/market-data.md, "When a failed reading pages you"). The joint
 // account decides at every session and is not followed.
 //
-// A reading after the close is a broker snapshot with an account snapshot of
-// the same time before it, as the adapter's batch writes them; one taken
-// during the session has none, and neither pages nor ends a run. An account
-// snapshot that does not read proves nothing of the broker snapshot after
-// it, which then counts as a reading after the close (fail closed,
-// AGENTS.md).
+// Only a reading after the close (afterClose) pages or ends a run; one taken
+// during the session does neither.
 //
 // The page waits for the batch's last close, which the batch's marks
 // precede, and for what that close decided: only then is it known whether a
-// withheld rebalance is the page. A batch that never got that far pages at
-// the next reading.
+// withheld rebalance is the page. A batch that never got that far pages only
+// if the next reading fails too, naming the first failure; if the next
+// stands for the close, the run opens and ends at once and is no page.
 //
 // A reading no later than the last can page but never end a run: the engine
 // refuses such a snapshot (risklimit.Gate.ObserveBroker), though the log
@@ -42,12 +40,7 @@ const KindCloseReadingFailed Kind = "close-reading-failed"
 type closeReadings struct {
 	account  string
 	momentum bool
-	// accountAsOf is the latest account snapshot's as-of time, and last the
-	// latest the account's broker snapshots have had.
-	accountAsOf, last time.Time
-	// accountUnread holds from an account snapshot that does not read until
-	// the account's next broker snapshot, or an account snapshot that reads.
-	accountUnread bool
+	afterClose
 	// failed is the failed reading not yet paged, if any: its envelope and
 	// reason, whether its batch's marks have come, and its last close.
 	failed *failedReading
@@ -82,29 +75,15 @@ func (c *closeReadings) raise(out []Alert) []Alert {
 	return out
 }
 
-// accountSnapshot notes an account snapshot as of asOf, or, with err, one
-// that does not read.
-func (c *closeReadings) accountSnapshot(asOf time.Time, err error) {
-	c.accountUnread = err != nil
-	if err == nil {
-		c.accountAsOf = asOf
-	}
-}
-
 // observe applies broker snapshot p, recorded as e: it begins a failure,
 // ends the run, or is no reading after the close.
 func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload) []Alert {
 	if !c.momentum || p.AccountID != c.account {
 		return out
 	}
-	follows := p.AsOf.After(c.last)
-	if follows {
-		c.last = p.AsOf
-	}
-	beside := c.accountUnread || p.AsOf.Equal(c.accountAsOf)
-	c.accountUnread = false
-	if !p.AsOfClose && (p.NotAsOfClose == "" || !beside) {
-		return out // version 1, which states neither, or a reading during the session
+	reading, follows := c.brokerSnapshot(p)
+	if !reading {
+		return out
 	}
 	if c.failed != nil {
 		out = c.raise(out)
@@ -114,7 +93,7 @@ func (c *closeReadings) observe(out []Alert, e event.Envelope, p event.BrokerSna
 		c.failed = &failedReading{envelope: e, readAt: p.ReadAt, reason: p.NotAsOfClose}
 	case p.AsOfClose && follows && c.open:
 		if c.page >= 0 {
-			out[c.page].History, out[c.page].Standing = true, false
+			out[c.page].History, out[c.page].Ended, out[c.page].Standing = true, true, false
 			ended := fmt.Sprintf(" This has ended: broker snapshot %s stands for its close.", e.ID)
 			out[c.page].Body += ended
 			out[c.page].PublicBody += ended

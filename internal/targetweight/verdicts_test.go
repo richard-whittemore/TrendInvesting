@@ -252,6 +252,7 @@ func TestRetirementVerdictIsTheEngineRule(t *testing.T) {
 		{"an order retired", func(s *targetweight.RetirementState, _ *event.OrderRetiredPayload) { s.Retired = in("sale") }, "sale", false, "retired already"},
 		{"a retirement not describing the release", func(_ *targetweight.RetirementState, p *event.OrderRetiredPayload) { p.Quantity = 6 }, "sale", false, "was released as"},
 		{"an order a venue named", func(s *targetweight.RetirementState, _ *event.OrderRetiredPayload) { s.Named = in("sale") }, "sale", false, "named"},
+		{"an order the count holds that a refused record named", func(s *targetweight.RetirementState, _ *event.OrderRetiredPayload) { s.Named = in("unsent") }, "unsent", false, "has named"},
 		{"an order the count holds that the venue named", nil, "young", false, "already named"},
 	} {
 		s, p := state, retire(c.id)

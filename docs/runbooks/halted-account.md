@@ -80,6 +80,11 @@ approve.
    reconciling), leave out `-clear-incident`: the approval carries the
    incident in force, in the same state and scope, with whether its sale was
    attempted, and the new run starts under it.
+
+   If the tool says `no approval is written without a stated book`, the
+   engine refused a report from IBKR that may be about a sale: do what it says, then add the book you
+   read after that ([operator](../manual/operator.md), "A refused report on a
+   sale").
 5. If the tool warns the kill switch was engaged, and you still want it on,
    record it again now (`sudo -u ti-operator operator kill-switch ... -state engaged`): a fresh
    run starts with it released.

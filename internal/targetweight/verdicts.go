@@ -252,7 +252,8 @@ func (v *BoostVerdicts) retirable(inputID, id string) (int, error) {
 // order's first release, the orders the owner's clearance the engine
 // applied settled (Cleared), those whose retirement it applied (Retired),
 // those a venue named in a report, an execution or a broker listing the
-// engine read (Named), and the Boost count (Verdicts). A nil func holds no
+// engine read, or in a report or an execution it refused
+// (event.VenueReportNames) (Named), and the Boost count (Verdicts). A nil func holds no
 // order, and a nil Verdicts holds none awaiting the venue's word.
 type RetirementState struct {
 	AccountID string
@@ -277,8 +278,9 @@ func has(set func(string) bool, id string) bool { return set != nil && set(id) }
 // (event's Describes), neither cleared nor retired before. An order the
 // Boost count holds as awaiting the venue's word must pass that count's
 // rule (BoostVerdicts.Retire) and is reported held, for the caller to take
-// off the count; any other, the sale back to 98% among them, may never have
-// been named by a venue. Anything else is refused, so a retirement never
+// off the count. No order, held or not, the sale back to 98% among them, may
+// have been named by a venue, a record the engine refused included: it says
+// the order may have reached IBKR. Anything else is refused, so a retirement never
 // ends an order that may be working (fail closed, AGENTS.md). It is pure:
 // it changes nothing.
 func RetirementVerdict(s RetirementState, inputID string, p event.OrderRetiredPayload) (held bool, err error) {
@@ -312,12 +314,12 @@ func RetirementVerdict(s RetirementState, inputID string, p event.OrderRetiredPa
 		if _, err := s.Verdicts.retirable(inputID, id); err != nil {
 			return false, err
 		}
-		return true, nil
+		held = true
 	}
 	if has(s.Named, id) {
-		return false, fmt.Errorf("targetweight: retirement %s names order %s, which a venue has named or reported executed; it was sent, and only an order no venue received is retired", inputID, id)
+		return false, fmt.Errorf("targetweight: retirement %s names order %s, which a venue has named or reported executed, in a record read or refused; it was sent or may have been, and only an order no venue received is retired", inputID, id)
 	}
-	return false, nil
+	return held, nil
 }
 
 // Rejections is the count in force.

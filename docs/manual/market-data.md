@@ -1466,14 +1466,23 @@ adapter was stopped for some days), it takes them all, oldest first.
      `reading after the close could not stand for the close`, urgent, at the
      first failed reading. It comes once, with no reminder: later failures
      in a row, for whatever reason, send nothing more, until a reading
-     stands for the close. A failed reading never sends both pages, and a
+     stands for the close. Only a run still open pages: once a later reading
+     stands for the close, a channel that was never sent the page is not sent
+     it, so a reporter reading an old log for the first time (after an
+     upgrade, for example) pages nothing for a run that is over, and pages
+     one that is not. So two failures can end without reaching you here. If a
+     channel could not be sent the page while the run lasted, it never gets
+     it, even if another channel did. And the page waits for the last
+     session's close that follows the reading in the log: if that close never
+     came, the failure pages only if the next reading fails too, and not at
+     all if the next one stands. A failed reading never sends both pages, and a
      run of failures that began with a withheld rebalance sends no second
      one. A fresh run's first failed reading pages again. The page is the
      reporter's alone: the engine withholds and orders exactly as before.
 
-   The daily summary's "Cash drift: not checked" gives no reason, and with
-   the reading taken the next morning, as both accounts run today, it first
-   shows after a second failed reading in a row.
+   The daily summary of the session whose reading failed says "Cash drift:
+   not checked" with the reason, from the first failure on, though the
+   reading was taken the next morning.
 
    Two related faults page whether or not a decision is due: holdings
    (and for the Traditional IRA, cash) the engine's reconciliation cannot
@@ -2173,9 +2182,10 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
   an unlisted one, which is written again; the ranker reading the checked configuration;
   exclusions named; a holiday month-end decided by the real Go ranker; the instance
   unit and its timer against Boost's), `test_memory.py`
-  (`test_the_iras_data_job_stays_inside_the_budget`: the job itself, with the
-  real ranker, on the two-year fixture, its daily firing reading a log of a
-  year of daily universe snapshots), `BoostBytesTest` in
+  (`test_the_iras_data_job_warm_up_stays_inside_the_budget` and
+  `test_the_iras_data_job_daily_firing_stays_inside_the_budget`: the job
+  itself, with the real ranker, on the two-year fixture, its daily firing
+  reading a log of a year of daily universe snapshots), `BoostBytesTest` in
   `test_tidata.py` (Boost's files keep their bytes), and the rehearsal
   (`deploy/rehearse.sh`: the instance refused while the secrets are locked,
   paging as `ti-data@trad-ira.service`, waiting before the first run, and a
