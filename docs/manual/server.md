@@ -1478,7 +1478,7 @@ schedule cannot remove either Gateway window. Repeated DST boundaries use the
 shared schedule parser's later end.
 
 Every recovery takes every adapter's `pending.json.lock` and checks each
-`pending.json.handover` under its lock (ADR 0026 point 8), whichever Gateway
+`pending.json.handover` under its lock, whichever Gateway
 it restarts. Any active relay or unsettled hand-over blocks recovery.
 The locks remain held through login and are released before starting the adapter. Provisioning creates these locks
 exclusively as the adapter user, mode 0600,
