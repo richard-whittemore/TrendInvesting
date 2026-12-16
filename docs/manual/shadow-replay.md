@@ -249,7 +249,9 @@ joint (boost): 41 session(s) compared, the first 2026-10-20, the last
 how far back the gate reaches. An account whose copied logs are all under
 older rules (its running log not copied, say, while another account of the
 same strategy sets the newest rules) shows `no session compared under the
-current rules` and fails the replay. A session held by two logs is counted once: a resumed run's log
+current rules` and fails the replay, even when this build can replay none
+of those logs: the account is read from the configuration each log opens
+with, before anything else in it is decoded. A session held by two logs is counted once: a resumed run's log
 begins with a copy of the log it resumed (ADR 0027 §6).
 
 A log holding only its header is reported as `abandoned start, nothing to
@@ -265,7 +267,8 @@ The last line is the result:
   as production did. The session count is of distinct account sessions.
 - **FAIL** means at least one undeclared difference, or a log that could
   not be read or replayed to its end, or an account with no session
-  compared under the current rules, or no log holding a run at all. A
+  compared under the current rules, or a log under older rules that names no
+  account, or no log holding a run at all. A
   missing or damaged log is never read as "no sessions": it fails.
 
 ## Logs recorded under older rules
@@ -288,7 +291,10 @@ the copied logs records** as the rules production runs now:
   rules version (`rules 1.31.0, older than 1.34.0, …`). Their differences
   are `reported difference` lines, and they do not fail the replay; nor
   does a stop, or a log of them this build cannot replay at all.
-  Declarations are not applied to them.
+  Declarations are not applied to them. Two things about them still fail
+  it, because either can hide an account nothing was proved for: the account
+  one names, replayable or not, has no session compared under the current
+  rules; or no account can be read from one.
 
 Read the older section anyway: a difference there that its rules change
 does not explain is worth a question. Copy the running log too: if only
@@ -385,7 +391,10 @@ hash-chain-broken log, a folder with no log, and naming nothing all fail,
 while a log with a torn tail is replayed to its last commit, and a log
 holding its header alone is reported as an abandoned start; a log under
 older rules, a changed recorded decision or configuration hash included, is
-reported without failing, and fails when it is its strategy's newest; a
+reported without failing, and fails when it is its strategy's newest; an
+older-rules log this build cannot replay does not fail beside a current log
+of the same account, and fails when it names a second account of that
+strategy, or none; a
 changed configuration hash is never declared; two copies of one run count
 each session once, and an account with no session fails; a declaration
 citing a missing section, or climbing out with `..`, is refused; a paper
@@ -460,7 +469,8 @@ committed logs' replay.
 | `this build hashes the recorded configuration as …` and `stopped:` | Fails the replay for a log under the current rules: the run is identified by its configuration hash, so this build cannot re-decide it. No declaration covers it. Under older rules it is reported only | Treat it as a defect in the candidate, unless the configuration's format was changed on purpose by a new rules version |
 | `is recorded more than once in this log` and `stopped:` | Fails the replay: the engine never commits one input twice, so the rest of that log cannot be compared | Copy the log again; if the server's copy holds it too, report it as a defect |
 | `account …: no session compared` and `FAIL` | Fails the replay: nothing was proved for that account under the current rules | Copy the account's logs that hold a session; after an upgrade with no session closed yet, wait for one close |
-| `Logs recorded under older rules` | Reports those logs and their differences; they do not decide the result | Read them; each difference should be what a rules change since explains |
+| `… log(s) recorded under older rules name no account` and `FAIL` | Fails the replay: those logs cannot be replayed and the account cannot be read from the configuration they open with, so an account with no session compared may be missed | Find which account's folder each came from and copy it again; if the server's copy is the same, report it as a defect and do not approve the install |
+| `Logs recorded under older rules` | Reports those logs and their differences; they do not decide the result, except as the two rows above say | Read them; each difference should be what a rules change since explains |
 | `declared but not seen` | Lists the declaration; does not fail the replay. For the committed logs' `expected.json`, `make check` fails on it | Check the change does what its declaration says; for the committed logs, remove the entry |
 | `declaration 1 cites …, which the candidate tree … does not hold` | Stops before reading any log | Run from the candidate's root, or name it with `-repo` |
 | `declaration 1 cites section "…" of …, which has no heading with that anchor` | Stops before reading any log | Cite the heading's anchor as GitHub links it (lower case, punctuation dropped, spaces as `-`) |

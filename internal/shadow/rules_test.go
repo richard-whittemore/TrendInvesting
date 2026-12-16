@@ -69,7 +69,7 @@ func TestALogUnderOlderRulesIsReportedAndDoesNotDecideTheResult(t *testing.T) {
 		RecordedStrategy: "momentum", RecordedRules: "1.9.0", RecordedVersion: "momentum/1.9.0+a", CandidateVersion: "momentum/1.34.0+c",
 		Run: Run{Records: 3, Inputs: 2, Decisions: 1, Sessions: []string{"2026-11-02"}, Stopped: "the candidate did not record input x",
 			Differences: []Difference{{Kind: KindChanged, Session: "2026-11-02", Record: 3, Type: "t", ID: "d", Detail: "payload.commission: recorded 1, candidate 2"}}}}
-	unreadable := LogReport{Name: "older.log", RecordedStrategy: "momentum", RecordedRules: "1.30.0", RecordedVersion: "momentum/1.30.0+z",
+	unreadable := LogReport{Name: "older.log", Strategy: "momentum", Account: "trad-ira", RecordedStrategy: "momentum", RecordedRules: "1.30.0", RecordedVersion: "momentum/1.30.0+z",
 		Failure: "engine: decode the target-weight configuration: unknown field"}
 	logs := []LogReport{older, current, unreadable}
 	ClassifyRules(logs)
@@ -200,5 +200,35 @@ func TestAnAccountWhoseLogsAreAllOlderFails(t *testing.T) {
 	if err != nil || pass || !strings.Contains(text, "account trad-ira (momentum): no session compared under the current rules") ||
 		!strings.Contains(text, "no session was compared for account(s) trad-ira") {
 		t.Fatalf("an account with only older-rules logs passed: %v, %v\n%s", pass, err, text)
+	}
+}
+
+// TestAnOlderLogThatCannotBeReplayedNeverDropsItsAccount: an older-rules
+// log that cannot be replayed is still checked for the account it names,
+// and one that names none fails the replay, since an account nothing was
+// compared for may be the one it holds (docs/manual/shadow-replay.md,
+// "Logs recorded under older rules").
+func TestAnOlderLogThatCannotBeReplayedNeverDropsItsAccount(t *testing.T) {
+	for name, tc := range map[string]struct {
+		account string
+		pass    bool
+		want    string
+	}{
+		"the account compared": {"roth-ira", true, "PASS: every decision of 1 session(s) in 1 log(s)"},
+		"another account":      {"trad-ira", false, "no session was compared for account(s) trad-ira"},
+		"no account":           {"", false, "1 log(s) recorded under older rules name no account"},
+	} {
+		logs := []LogReport{
+			{Name: "roth.log", Strategy: "momentum", Account: "roth-ira", Mode: "paper", RecordedStrategy: "momentum", RecordedRules: "1.34.0",
+				Run: Run{Records: 2, Inputs: 2, Sessions: []string{"2026-12-10"}}},
+			{Name: "old.log", Strategy: "momentum", Account: tc.account, RecordedStrategy: "momentum", RecordedRules: "1.31.0",
+				Failure: "engine: decode the target-weight configuration: unknown field"},
+		}
+		ClassifyRules(logs)
+		var out bytes.Buffer
+		pass, err := WriteReport(&out, "c", logs)
+		if text := out.String(); err != nil || pass != tc.pass || !strings.Contains(text, tc.want) {
+			t.Errorf("%s: WriteReport = %v, %v, want %v and %q\n%s", name, pass, err, tc.pass, tc.want, text)
+		}
 	}
 }

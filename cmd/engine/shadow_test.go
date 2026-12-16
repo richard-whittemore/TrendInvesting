@@ -490,6 +490,50 @@ func TestALogUnderOlderRulesIsReportedAndDoesNotFail(t *testing.T) {
 	}
 }
 
+// TestAnOlderLogThatCannotBeReplayedStillCountsItsAccount: an older-rules
+// log whose configuration this build no longer reads is still checked for
+// the account its configuration names (docs/manual/shadow-replay.md, "Logs
+// recorded under older rules"). A second account of the same strategy with
+// only such logs had nothing compared, so the replay fails naming it,
+// masked; one whose account cannot be read fails it too. The same log of
+// the account the current log compares does not.
+func TestAnOlderLogThatCannotBeReplayedStillCountsItsAccount(t *testing.T) {
+	const second = "DU1234567"
+	current := boostDryRunLog(t)
+	recovery := recoverFile(t, current)
+	for name, tc := range map[string]struct {
+		account any
+		pass    bool
+		want    string
+	}{
+		"the same account":              {"joint", true, "PASS: every decision of 30 session(s) in 1 log(s)"},
+		"a second account":              {second, false, "account <account …67> (boost): no session compared under the current rules"},
+		"no account":                    {nil, false, "FAIL: 1 log(s) recorded under older rules name no account"},
+		"an account that is not a name": {7, false, "FAIL: 1 log(s) recorded under older rules name no account"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			older := rewriteLog(t, "older.log", recoverFile(t, current), underRules(t, recovery.Header, "1.20.0"), nil,
+				withRecordedConfiguration(t, func(payload map[string]any) {
+					payload["a_field_this_build_does_not_read"] = true
+					payload["account_id"] = tc.account
+					if tc.account == nil {
+						delete(payload, "account_id")
+					}
+				}))
+			report, err := shadowReplayOf(t, current, older)
+			if !strings.Contains(report, "rules 1.20.0, older than ") || !strings.Contains(report, "cannot be replayed by this build") {
+				t.Fatalf("the fixture's older log was replayed:\n%s", report)
+			}
+			if (err == nil) != tc.pass || !strings.Contains(report, tc.want) {
+				t.Errorf("shadow-replay = %v, want pass %v and the report to state %q:\n%s", err, tc.pass, tc.want, report)
+			}
+			if strings.Contains(report, second) || (err != nil && strings.Contains(err.Error(), second)) {
+				t.Errorf("the replay printed the account ID:\n%s\n%v", report, err)
+			}
+		})
+	}
+}
+
 // TestAChangedConfigurationHashCanNeverBeDeclared: a log recorded under a
 // configuration hash this build does not compute for its configuration
 // cannot be re-decided and fails under the current rules, whatever is
@@ -670,6 +714,12 @@ func TestComposeRecordedAppliesNoLoadTimeDefault(t *testing.T) {
 // withRecordedStrategyID rewrites a log's configuration input to name id,
 // its payload hash recomputed, as a log of another strategy would hold it.
 func withRecordedStrategyID(t *testing.T, id string) func([]journal.Entry) {
+	return withRecordedConfiguration(t, func(payload map[string]any) { payload["strategy_id"] = id })
+}
+
+// withRecordedConfiguration rewrites a log's configuration input with
+// change, its payload hash recomputed.
+func withRecordedConfiguration(t *testing.T, change func(map[string]any)) func([]journal.Entry) {
 	return func(g []journal.Entry) {
 		if g[0].Envelope.Type != event.TargetWeightConfigurationEventType {
 			return
@@ -678,7 +728,7 @@ func withRecordedStrategyID(t *testing.T, id string) func([]journal.Entry) {
 		if err := json.Unmarshal(g[0].Envelope.Payload, &payload); err != nil {
 			t.Fatal(err)
 		}
-		payload["strategy_id"] = id
+		change(payload)
 		raw, err := json.Marshal(payload)
 		if err != nil {
 			t.Fatal(err)

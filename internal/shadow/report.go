@@ -36,7 +36,8 @@ type LogReport struct {
 	// Undeclarable is set when no declaration may cover the log's
 	// differences: a run this build cannot re-decide at all.
 	Undeclarable bool
-	// Failure says why the log could not be replayed; Run is then empty.
+	// Failure says why the log could not be replayed; Run is then empty, and
+	// Account is still the one the log names when that can be read.
 	Failure string
 	// Torn is the torn tail the log ends in, left out of the replay, or nil.
 	Torn *journal.TornTail
@@ -129,12 +130,15 @@ type tally struct {
 
 // WriteReport writes the replay's result, every line masked (Mask), and
 // reports whether it passes: every log under the current rules replayed,
-// every account among them with at least one session compared, and every
-// difference declared. A log that cannot be read or replayed fails the
-// replay; it is never read as a log with no sessions
-// (docs/manual/shadow-replay.md, "Reading the result"). Logs recorded under
-// older rules (ClassifyRules) are reported in a section of their own and do
-// not decide it; an abandoned start is reported as nothing to compare.
+// every account named by a log under the current or older rules with at
+// least one session compared under the current ones, and every difference
+// declared. A log that cannot be read or replayed fails the replay; it is
+// never read as a log with no sessions (docs/manual/shadow-replay.md,
+// "Reading the result"). Logs recorded under older rules (ClassifyRules) are
+// reported in a section of their own and their replay does not decide it,
+// but one naming no account fails it, since an account with nothing compared
+// may be the one it holds; an abandoned start is reported as nothing to
+// compare.
 // Declarations that covered no difference are listed, and do not fail it.
 func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declaration) (bool, error) {
 	var b strings.Builder
@@ -144,18 +148,18 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 	}
 	line("shadow replay of build %s against %d durable log(s)", build, len(logs))
 	var t tally
-	gating, older := 0, 0
+	gating, older, unnamed := 0, 0, 0
 	// sessions holds each account's distinct sessions compared: a resumed
 	// run's log begins with a copy of the log it resumed (ADR 0027 §6), so
 	// one session may be in several logs and is counted once.
 	sessions := map[string]map[string]bool{}
 	var accounts []string
 	strategyOf := map[string]string{}
-	// Every account a replayed log names is checked, an older-rules one's
-	// too: rules are classified per strategy, so another account's newer
-	// log can make all of one account's logs older, and that account must
-	// then fail for want of a session under the current rules, never drop
-	// out of the check.
+	// Every account an older-rules log names is checked too, whether or not
+	// this build can replay that log: rules are classified per strategy, so
+	// another account's newer log can make all of one account's logs older,
+	// and that account must then fail for want of a session under the current
+	// rules, never drop out of the check.
 	account := func(l LogReport) {
 		if _, seen := sessions[l.Account]; !seen {
 			sessions[l.Account] = map[string]bool{}
@@ -173,7 +177,9 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 			continue
 		case l.OlderRules:
 			older++
-			if l.Failure == "" {
+			if l.Account == "" {
+				unnamed++
+			} else {
 				account(l)
 			}
 			continue
@@ -216,7 +222,7 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 	for _, d := range unused {
 		line("declared but not seen: %s %s (%s): %s", d.Strategy, d.RecordType, d.Reference, d.Reason)
 	}
-	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && len(empty) == 0
+	pass := gating > 0 && t.failed == 0 && t.undeclared == 0 && len(empty) == 0 && unnamed == 0
 	olderNote := ""
 	if older > 0 {
 		olderNote = fmt.Sprintf("; %d log(s) recorded under older rules are reported above", older)
@@ -239,6 +245,9 @@ func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declarat
 		}
 		if len(empty) > 0 {
 			why = append(why, "no session was compared for account(s) "+strings.Join(empty, ", ")+", so nothing was proved for them")
+		}
+		if unnamed > 0 {
+			why = append(why, fmt.Sprintf("%d log(s) recorded under older rules name no account, so an account with no session compared may be missed", unnamed))
 		}
 		line("FAIL: %s. Do not approve installing this build until every difference is explained and declared (docs/manual/shadow-replay.md)", strings.Join(why, "; "))
 	}

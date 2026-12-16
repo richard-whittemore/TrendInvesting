@@ -203,6 +203,10 @@ func shadowLog(ctx context.Context, path, build string) shadow.LogReport {
 		return fail("it does not open with a live strategy's configuration input (%s), so it is not a run of %s this build can re-decide (ADR 0029, point 2)",
 			strings.Join(liveConfigurationTypes(), " or "), strings.Join(liveStrategyIDs(), " or "))
 	}
+	// The account is read before anything that can refuse the configuration,
+	// so a log this build cannot replay still counts its account in the
+	// per-account check (shadow.WriteReport).
+	report.Strategy, report.Account = strategy, recordedAccount(first)
 	// The strategy is the registry entry the recorded strategy_id names, as
 	// at start (compose; ADR 0029, point 2): an id the registry does not
 	// hold is refused, with no fallback strategy.
@@ -282,6 +286,20 @@ func liveConfigurationTypes() []string {
 		}
 	}
 	return types
+}
+
+// recordedAccount is the account_id a recorded configuration input names,
+// read without decoding the rest, which this build may no longer read. It is
+// empty when the input names none that can be read; under older rules that
+// fails the replay (shadow.WriteReport), never drops the account.
+func recordedAccount(configuration event.Envelope) string {
+	var named struct {
+		AccountID string `json:"account_id"`
+	}
+	if err := json.Unmarshal(configuration.Payload, &named); err != nil {
+		return ""
+	}
+	return named.AccountID
 }
 
 // recordedLiveStrategy is the registry entry the strategy_id of a recorded
