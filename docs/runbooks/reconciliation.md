@@ -27,8 +27,8 @@ stops ordering, not an order resting at the broker.
 
 1. **Read the alert.** It names what differs (an instrument, the cash, or
    "could not be compared") and the account's whole state. On the public
-   ntfy relay it carries no figures: read them on Pushover, the dashboard,
-   or with `journal-query`. A Degraded alert also says what is withheld
+   ntfy relay it carries no figures: read them in the full alert on your own ntfy
+   server, or on the dashboard. A Degraded alert also says what is withheld
    and what still goes, as the table below does.
 2. **Know what the state means for this account:**
 

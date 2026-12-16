@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	eventpkg "github.com/richard-whittemore/TrendInvesting/internal/event"
 )
@@ -11,8 +12,9 @@ import (
 // Orders lists the orders the run planned, released and refused, the trades
 // it skipped (ADR 0026, point 8: sized but not ordered, so no share is
 // ordered and the note gives the reason and the shares the rule
-// asked for), and the order lifecycle changes it recorded, for the records
-// that pass f.
+// asked for), the order lifecycle changes it recorded, and the released
+// orders retired without being sent (ADR 0026, point 2, "Boost", amended
+// 2026-10-22), for the records that pass f.
 func Orders(journals []Journal, f Filter) (Table, error) {
 	if err := distinct(journals); err != nil {
 		return Table{}, err
@@ -53,6 +55,11 @@ func Orders(journals []Journal, f Filter) (Table, error) {
 					// A dry-run engine's own report, never a venue's.
 					event = "synthetic-" + event
 				}
+			case it.retired != nil:
+				p := it.retired
+				scale = p.QuantityScale
+				instrument, event, side, quantity, price = p.InstrumentID, "retired", p.Side, p.Quantity, p.LimitPrice
+				note = fmt.Sprintf("%s: %s, by %s at %s: %s", p.ClientOrderID, p.Reason, p.RetiredBy, p.RetiredAt.UTC().Format(time.RFC3339), p.Detail)
 			default:
 				continue
 			}

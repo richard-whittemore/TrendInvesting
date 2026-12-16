@@ -27,7 +27,7 @@ approve.
      account, its reason and detail, and the `engine-state` row naming the
      state and its scope;
    - `journal-query orders <durable log>`: every order planned, released,
-     refused, and what IBKR reported of it;
+     refused or retired without being sent, and what IBKR reported of it;
    - `journal-query operator <durable log>`: the kill switch and any approval
      the run started from.
 3. **Note the incident's ID**: the ID of the first `strategy.engine.state`

@@ -39,8 +39,8 @@ const (
 // attributed to the account and belongs to one strategy only: a Turtle
 // fill, cash-in-lieu decision, Delisting Exit or stop order's lifecycle
 // change; or a
-// target-weight fill, planned, released, refused, skipped or withheld order,
-// or limit order's lifecycle change. A journal is one run of one strategy,
+// target-weight fill, planned, released, refused, skipped, withheld or
+// retired order, or limit order's lifecycle change. A journal is one run of one strategy,
 // so an account seen in both is mixed.
 func shareViews(items []item) map[string]shareView {
 	views := map[string]shareView{}
@@ -49,7 +49,7 @@ func shareViews(items []item) map[string]shareView {
 		switch {
 		case it.fill != nil && it.fill.turtle != nil, it.cashInLieu != nil, it.delisted != nil, it.lifecycle != nil && it.lifecycle.Side == "":
 			v = viewSplitAdjusted
-		case it.fill != nil, it.lifecycle != nil, it.planned != nil, it.released != nil, it.refused != nil, it.skipped != nil, it.withheld != nil:
+		case it.fill != nil, it.lifecycle != nil, it.planned != nil, it.released != nil, it.refused != nil, it.skipped != nil, it.withheld != nil, it.retired != nil:
 			v = viewBroker
 		default:
 			continue
