@@ -1349,7 +1349,8 @@ adapter was stopped for some days), it takes them all, oldest first.
    every holding with an official close in the file, IBKR's own net
    liquidation at the read above zero, the holdings exactly the previous
    close's plus or minus the fills since, and the cash the previous close's
-   adjusted by those fills within **1% of net liquidation** (room for a
+   adjusted by those fills, and by the deposits, withdrawals and costs the
+   Flex reader has recorded, within **1% of net liquidation** (room for a
    day's interest or a dividend; `cash_drift` records the difference, and
    `unexplained_cash` that difference added up since the cash was last
    explained (for Boost, whose book states no cash, since your starting
@@ -1672,7 +1673,9 @@ moved out.
   the holdings are not the previous close's plus or minus the fills
   recorded since; the cash is more than 1% of the net liquidation at the
   close (IBKR's own at the read when the account cannot be valued at the
-  close) from the previous close's adjusted by those fills; or the engine
+  close) from the previous close's adjusted by those fills and by the
+  deposits, withdrawals and costs the Flex reader has recorded, or that
+  record cannot be read; or the engine
   already holds a snapshot as of this close or later (the conditions
   above). This stops nothing, except for a run's first reading that is not
   the book it was compared with: that one sends no snapshot, only its
