@@ -33,7 +33,7 @@ from types import SimpleNamespace
 from fake_tws import ACCOUNT, OTHER_ACCOUNT, FakeTWS, contract, execution, order
 from test_connection import Clock, config
 from thread_guard import fail_on_thread_exceptions
-from connection import AccountNotManaged, MaintenanceExpired, StopRequested
+from connection import AccountNotManaged, ConnectFailed, MaintenanceExpired, StopRequested
 import engine_client
 from engine_client import EngineClient, EngineRejected, InputNotEncodable, InputTooLarge
 from relay import EngineUnavailable
@@ -41,8 +41,8 @@ from incomplete_read import read_episode
 from maintenance import MaintenanceSchedule
 from loop import (UNCHECKED, OUTBOX_SUFFIX, RECONCILE_CUTOFFS, AdapterLoop, Outbox, OutboxInvalid, ReconcileIncomplete, ReconcileMismatch,
                   ReportRecordInvalid, SOURCE)
-from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInput, ResolveRefused, main as relay_main,
-                   read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
+from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInput, PendingInUse, ResolveRefused,
+                   main as relay_main, read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
 import loop as loop_module
 import relay as relay_module
 from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
@@ -1362,13 +1362,36 @@ class LoopTests(unittest.TestCase):
                         loop.run(lambda: False)
                 self.assertEqual(self.episode()["attempts"], 1)
 
+    def test_connect_attempts_used_up_end_the_open_episode(self):
+        # A person's call (ADR 0025 point 3): the exit is 1, which nothing starts again.
+        fake, loop = self.incomplete_loop(withheld=10 ** 6, max_connect_attempts=3)
+        opened = []
+
+        def should_stop():
+            if not opened:
+                opened.append(self.episode())
+                fake.connect_behaviours = ["refused"] * 3
+                fake.drop()
+            return self.clock.now > 1000 + 3600
+        with self.assertRaisesRegex(ConnectFailed, "gave up after 3 attempts"):
+            loop.run(should_stop)
+        self.assertEqual([r["attempts"] for r in opened], [1], "an episode was open")
+        self.assertFalse(os.path.exists(self.pending + ".incomplete-read"), "the stop ended it")
+
+    def test_an_interrupt_keeps_the_open_episode(self):
+        # No stop of the adapter's own for a person, so it fails toward a page: the record stays.
+        _, loop = self.incomplete_loop(withheld=10 ** 6)
+        with mock.patch.object(loop, "step", side_effect=KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            loop.run(lambda: False)
+        self.assertIsNotNone(self.episode(), "the record stays")
+
     def test_a_second_adapter_refused_the_lock_leaves_the_running_ones_episode(self):
         _, running = self.incomplete_loop(withheld=10 ** 6)
         running.start()
         record = self.episode()
         self.assertIsNotNone(record)
         _, second = self.incomplete_loop(withheld=10 ** 6)
-        with self.assertRaises(Exception):
+        with self.assertRaises(PendingInUse):
             second.run(lambda: False)
         self.assertEqual(self.episode(), record)
 
