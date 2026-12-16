@@ -1,0 +1,88 @@
+package restart_test
+
+import (
+	"encoding/json"
+	"os"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+)
+
+// engineWireFixture is the decision the engine's tests journal into
+// internal/targetweight/testdata/wire/name, as the approved log holds it
+// (internal/targetweight/wire_fixtures_restart_test.go; ADR 0015).
+func engineWireFixture(t *testing.T, name string) journal.Entry {
+	t.Helper()
+	raw, err := os.ReadFile("../targetweight/testdata/wire/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env event.Envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	return journal.Entry{Kind: journal.KindDecision, Envelope: env}
+}
+
+// TestTheRestartCheckReadsTheEnginesWithheldSaleFixture: the sale withheld
+// for a person under the incident's tag is the incident's one attempt, so a
+// fresh run is told it was attempted, with no order sent (ADR 0019, amended
+// 2026-10-15 and 2026-10-17).
+func TestTheRestartCheckReadsTheEnginesWithheldSaleFixture(t *testing.T) {
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "synthetic"})
+	halted.Envelope.ID = "engine-state:joint:recorded"
+	for _, c := range []struct {
+		name      string
+		entries   []journal.Entry
+		attempted bool
+	}{
+		{"nothing withheld", []journal.Entry{halted}, false},
+		{"the fixture", []journal.Entry{halted, engineWireFixture(t, "sale-withheld-incident.json")}, true},
+		{"the fixture of another sale", []journal.Entry{halted, engineWireFixture(t, "sale-withheld.json")}, false},
+	} {
+		end, err := restart.ReadEndState(c.entries, "joint", "run-1.log")
+		if err != nil || end.IncidentID != halted.Envelope.ID || end.SaleAttempted != c.attempted || end.SaleClientOrderID != "" {
+			t.Errorf("%s: read %+v, %v; want incident %s with its sale attempted %t and none sent", c.name, end, err, halted.Envelope.ID, c.attempted)
+		}
+	}
+}
+
+// TestTheRestartCheckReadsTheEnginesPendingCashFixture: the pending cash
+// result is an undecided difference a fresh run must not forget, and a
+// result that is not pending leaves none (ADR 0019, amended 2026-10-21).
+func TestTheRestartCheckReadsTheEnginesPendingCashFixture(t *testing.T) {
+	for name, want := range map[string][]restart.PendingCashRead{
+		"reconciliation-result-pending.json": {{InputID: "reconciliation:1", ReconciliationID: "morning:1", Residual: -1234, Currency: "USD"}},
+		"reconciliation-result.json":         nil,
+	} {
+		end, err := restart.ReadEndState([]journal.Entry{engineWireFixture(t, name)}, "joint", "run-1.log")
+		if err != nil || !slices.Equal(end.PendingCash, want) {
+			t.Errorf("%s: read %+v, %v; want %+v", name, end.PendingCash, err, want)
+		}
+	}
+	// The matched result of the same input decides the difference.
+	decided := []journal.Entry{engineWireFixture(t, "reconciliation-result-pending.json"), engineWireFixture(t, "reconciliation-result-matched.json")}
+	if end, err := restart.ReadEndState(decided, "joint", "run-1.log"); err != nil || len(end.PendingCash) != 0 {
+		t.Errorf("decided: read %+v, %v; want none pending", end.PendingCash, err)
+	}
+}
+
+// TestTheRestartCheckReadsTheRebalanceOfTheEnginesDecisionFixture: a log
+// ending with the engine's decision and an order released for it, with no
+// report on that order, ends with that rebalance in progress, its time read
+// from the decision (ADR 0026, point 5).
+func TestTheRestartCheckReadsTheRebalanceOfTheEnginesDecisionFixture(t *testing.T) {
+	entries := recordedLog(t, engineWireFixture(t, "targets-decided.json"), engineWireFixture(t, "order-released.json"))
+	want := &event.RebalanceInProgress{
+		DecisionID: "targets-decided:DUIRA:2025-02-28T21:00:00Z", DecisionTime: time.Date(2025, time.February, 28, 21, 0, 0, 0, time.UTC),
+		Phase: event.RebalancePhaseSellsWorking, ClientOrderIDs: []string{"tw-f1ad18a7d3a715ad2b4c51f7"},
+	}
+	got, err := restart.RebalanceAtEnd(entries, "run-1.log")
+	if err != nil || describeRebalance(got) != describeRebalance(want) {
+		t.Errorf("the check read %s, %v; want %s", describeRebalance(got), err, describeRebalance(want))
+	}
+}
