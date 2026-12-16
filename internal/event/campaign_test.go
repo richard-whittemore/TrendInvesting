@@ -629,8 +629,8 @@ func TestCampaignExitedPayloadJSONTags(t *testing.T) {
 // A CampaignExitedPayload records the stop that closed the Campaign without
 // saying whether that level was the Unit's first or one the Ladder had
 // already raised, so this seam cannot tell them apart and must accept
-// either — the same choice campaign_evaluated.go and the reducer's
-// capital-safety invariant already make, for the same reason.
+// either — the same choice, for the same reason, as the invariant that
+// EngineStateReasonCampaignWithoutProtectiveStop documents.
 // sizing.ValidStopLevel is the one place the rule is stated, and
 // StopKindRaised is the kind a seam uses when it cannot know.
 //

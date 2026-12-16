@@ -116,11 +116,10 @@ const ADRDelistingForcesExit = "0009"
 // separate event, Turtle's strategy.campaign.units-stopped, retired: ADR
 // 0029, point 4). Quantity is therefore the SUM of every held Unit's own
 // quantity, and EntryPrice is their QUANTITY-WEIGHTED AVERAGE fill price —
-// chosen deliberately over a per-Unit breakdown on this payload (the
-// Campaign-opened and unit-added events already carry every individual fill;
-// this payload's job is the Campaign-level result, not a restatement of the
-// audit trail) and deliberately over reporting each Unit's own result
-// separately, because the weighted average keeps RealisedResult's derivation
+// chosen deliberately over a per-Unit breakdown on this payload (the entry
+// and Add fills, FillPayload, carry every individual fill; this payload's job
+// is the Campaign-level result, not a restatement of the audit trail) and
+// deliberately over reporting each Unit's own result separately, because the weighted average keeps RealisedResult's derivation
 // IDENTICAL to the single-Unit formula: for quantities q_i and fills e_i
 // summing to Quantity Q and weighted average E,
 //
@@ -204,14 +203,13 @@ type CampaignExitedPayload struct {
 	// Reason is one of the enumerated Exit reason constants.
 	Reason string `json:"reason"`
 	// EntryPrice restates the Campaign's own entry price, so this payload is
-	// readable and re-derivable without joining back to the Campaign-opened
-	// event.
+	// readable and re-derivable without joining back to its fills.
 	EntryPrice float64 `json:"entry_price"`
 	// ExitPrice is the actual fill price that closed the Campaign — never
 	// the Protective Stop level (see the type's doc comment).
 	ExitPrice float64 `json:"exit_price"`
-	// Quantity is the whole position closed: the Campaign's own
-	// FilledQuantity. A partial stop close is handled separately
+	// Quantity is the whole position closed: the sum of every held Unit's
+	// filled quantity. A partial stop close is handled separately
 	// (strategy.campaign.units-stopped, recorded by applyStopFill in
 	// internal/strategy/campaign.go at the turtle-final tag), so this is
 	// always the Campaign's entire holding.
