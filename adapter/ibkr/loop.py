@@ -118,9 +118,10 @@ IBKR's positions and cash, for the engine to classify against that book
 (ADR 0025 point 5, ADR 0019), read once every execution IBKR replayed has
 its commission and its fill is recorded, and sent before any stream entry
 (_send_reconciliation), read again at most SNAPSHOT_ATTEMPTS times in a row
-while its positions or cash cannot be read, then stopping the adapter for a
-person (ReconcileIncomplete); every batch carries one too, from its own
-reading, ahead of its snapshots once the engine holds a book (delivery.py);
+while an order is due and its positions or cash cannot be read or it is cut
+off, then stopping the adapter for a person (ReconcileIncomplete); every
+batch carries one too, from its own reading, ahead of its snapshots once the
+engine holds a book (delivery.py);
 before it, a run's first batch carries one behind them, or alone when the
 reading is unverified (above).
 
@@ -195,7 +196,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
-from incomplete_read import EPISODE_SUFFIX, WAIT_SLICE, IncompleteReadWait
+from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
 from margin_reading import MarginReadings, delivery_part_sent
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
@@ -616,6 +617,10 @@ class AdapterLoop:
                                               reads_after_close=streams is not None)
         # Incomplete account reads in a row while an order is due (ADR 0025, amended 2026-10-18 and 2026-12-14).
         self._incomplete_due_reads = 0
+        # Of those, the readings for the reconciliation owed after a start or reconnect, left unread or cut off: a
+        # good reconcile between two of them does not start their count again, since the reading owed is still
+        # unfinished (reconcile).
+        self._owed_due_reads = 0
         # IBKR's open orders from the last reconcile completed on any link, None before one (_order_due).
         self._last_broker = None
         self._engine_config = engine_config
@@ -921,6 +926,7 @@ class AdapterLoop:
         self._reconcile_cutoffs = 0
         self._order_due_cutoffs = 0
         self._reconciliation_unread = 0
+        self._owed_due_reads = 0
 
     def reconcile(self):
         """Reconcile the link, deferring incomplete reads through the nightly restart window.
@@ -951,7 +957,10 @@ class AdapterLoop:
             self._incomplete.stopped()
             raise
         if self.ready():
-            self._incomplete_due_reads = 0
+            # The readings of a reconciliation still owed stay counted: every cut-off of one is followed by a good
+            # reconcile, so three tries would otherwise never be reached (ADR 0025, amended 2026-12-14,
+            # clarification 1).
+            self._incomplete_due_reads = self._owed_due_reads
             if not self._reconciliation_due:
                 self._incomplete.reconciled()
 
@@ -1096,7 +1105,7 @@ class AdapterLoop:
         names += [e["id"] for e in entries if (held and "envelope" not in e) or (self.delivery is None and "envelope" in e)]
         return names
 
-    def _account_read_incomplete(self, reason, reading, broker):
+    def _account_read_incomplete(self, reason, reading, broker, owed=False):
         """After a start-up or reconnect read left positions or cash unread: wait, or three tries and stop.
 
         Either way the episode record is written for the reporter. With an
@@ -1104,24 +1113,42 @@ class AdapterLoop:
         row, then ReconcileIncomplete for a person, the record cleared (the
         exit pages). With none, the link is kept, nothing is sent, and the
         read waits its back-off (incomplete_read; ADR 0019 and ADR 0025,
-        amended 2026-12-14).
+        amended 2026-12-14). owed says the read is for the reconciliation
+        owed (_count_due_read).
         """
         due = self._order_due(reading, broker)
         if due:
-            self._incomplete_due_reads += 1
             self._incomplete.record(reason, self._waiting_deliveries(), due)
-            log.info("ibkr incomplete read with an order due (attempt %d of %d): %s; %s",
-                     self._incomplete_due_reads, SNAPSHOT_ATTEMPTS, due, reason)
-            if self._incomplete_due_reads >= SNAPSHOT_ATTEMPTS:
-                self._incomplete.stopped()
-                raise ReconcileIncomplete(
-                    "{}; an order is due ({}), so the read was tried {} times in a row and the adapter stops for a "
-                    "person (ADR 0025, amended 2026-10-18 and 2026-12-14). Check IB Gateway's link and the "
-                    "account, then start the adapter again (docs/manual/ibkr-adapter.md)".format(
-                        reason, due, SNAPSHOT_ATTEMPTS)) from None
+        else:
+            self._incomplete.incomplete(reason, self._waiting_deliveries())
+        self._count_due_read(reason, due, owed)
+
+    def _count_due_read(self, reason, due, owed):
+        """Count a start-up or reconnect read left incomplete, for reason, its record written, and stop at the third
+        in a row with an order due (due says why, "" when none is).
+
+        Rule: ADR 0025, amended 2026-12-14, clarifications 1 and 2: with an
+        order due, judged afresh at every read, at most SNAPSHOT_ATTEMPTS
+        reads in a row, then ReconcileIncomplete for a person, the record
+        cleared. One with none due starts the count again. owed says the read
+        is for the reconciliation owed after a start or reconnect, whose
+        count a good reconcile keeps (_owed_due_reads).
+        """
+        if not due:
+            self._incomplete_due_reads = self._owed_due_reads = 0
             return
-        self._incomplete_due_reads = 0
-        self._incomplete.incomplete(reason, self._waiting_deliveries())
+        self._incomplete_due_reads += 1
+        if owed:
+            self._owed_due_reads += 1
+        log.info("ibkr incomplete read with an order due (attempt %d of %d): %s; %s",
+                 self._incomplete_due_reads, SNAPSHOT_ATTEMPTS, due, reason)
+        if self._incomplete_due_reads >= SNAPSHOT_ATTEMPTS:
+            self._incomplete.stopped()
+            raise ReconcileIncomplete(
+                "{}; an order is due ({}), so the read was tried {} times in a row and the adapter stops for a "
+                "person (ADR 0025, amended 2026-10-18 and 2026-12-14). Check IB Gateway's link and the "
+                "account, then start the adapter again (docs/manual/ibkr-adapter.md)".format(
+                    reason, due, SNAPSHOT_ATTEMPTS)) from None
 
     def _reconcile_link(self):
         """Read IBKR's account in full, match its open orders and executions to the journal, then mark the link reconciled.
@@ -1333,7 +1360,8 @@ class AdapterLoop:
         outside the nightly restart window
         (ReconcileIncomplete), as the broker snapshot's reading does. A
         reading cut off, before IBKR finished its answers or by the link
-        going, is put in the episode record (_owed_cut_off). True once the
+        going, is put in the episode record and, with an order due, counted
+        toward the same three tries (_owed_cut_off). True once the
         reconciliation is recorded.
         """
         self._pump_all()
@@ -1346,10 +1374,10 @@ class AdapterLoop:
         before = self._activity()
         reading = read_account(self.conn)
         if self._unended(reading):
-            self._owed_cut_off(_unfinished(reading.unended))
+            self._owed_cut_off(_unfinished(reading.unended), reading)
             return False
         if not self.ready():
-            self._owed_cut_off("the link to IB Gateway went")
+            self._owed_cut_off("the link to IB Gateway went", reading)
             return False
         unread = sorted(reading.unread & {POSITIONS, CASH})
         if self._activity() != before:
@@ -1361,7 +1389,7 @@ class AdapterLoop:
             # three tries and stop (ADR 0019 and ADR 0025, amended 2026-12-14).
             self._account_read_incomplete(
                 "the reconciliation owed after the start or reconnect could not be read ({} could not be read; the "
-                "account values {})".format(", ".join(unread), reading.summary), reading, self._last_broker)
+                "account values {})".format(", ".join(unread), reading.summary), reading, self._last_broker, owed=True)
             return False
         if unread:
             # Read again at most SNAPSHOT_ATTEMPTS times in a row
@@ -1389,34 +1417,39 @@ class AdapterLoop:
         self.submit(record.event_type, record.schema_version, record.payload, record.payload["as_of"],
                     input_id=input_id)
         self._reconciliation_due = False
-        self._incomplete_due_reads = 0
+        self._incomplete_due_reads = self._owed_due_reads = 0
         self._incomplete.reconciled()
         log.info("ibkr reconciliation recorded for the engine id=%s as_of=%s", input_id, record.payload["as_of"])
         return True
 
-    def _owed_cut_off(self, how):
-        """Put a reading for the reconciliation owed that was cut off, how, in the episode record for the reporter.
+    def _owed_cut_off(self, how, reading):
+        """Put a reading for the reconciliation owed that was cut off, how, in the episode record for the reporter,
+        and stop at the third in a row with an order due.
 
-        The link is made again and reconciled after each, with no limit, so
-        nothing else would tell a person (fail closed, AGENTS.md; ADR 0025,
-        amended 2026-12-14, clarification 3). Inside the nightly restart
+        The link is made again and reconciled after each. With no order due
+        there is no limit, so nothing but the record would tell a person
+        (fail closed, AGENTS.md; ADR 0025, amended 2026-12-14, clarification
+        3). With one due, the three tries of clarification 1 apply
+        (_count_due_read): judged from reading, what IBKR did give before the
+        cut-off, so an open-order list it did not complete, or a link that
+        went during it, counts as an order due. Inside the nightly restart
         window none is counted (docs/manual/ibkr-adapter.md, "Nightly Gateway
         restart"). One that cannot be recorded stops the adapter, whose exit
         pages, and ends the episode as every stop does (clarification 4).
-        Whether an order is due is not judged here, so the record's empty
-        order_due does not say that none is, and the adapter does not stop
-        after three tries on this path yet. A delivery waiting is named from
-        the second cut-off in a row (IncompleteReadWait.owed_cut_off).
+        A delivery waiting is named from the second cut-off in a row
+        (IncompleteReadWait.owed_cut_off).
         """
         if self.conn.in_nightly_restart():
             return
+        due = self._order_due(reading, self._last_broker)
         try:
-            self._incomplete.owed_cut_off(how, self._waiting_deliveries())
+            self._incomplete.owed_cut_off(how, self._waiting_deliveries(), due)
         except OSError:
             log.error("ibkr the incomplete-read record could not be written, so the adapter stops: without it nobody "
                       "would be told that the reconciliation owed is not finished")
             self._incomplete.stopped()
             raise
+        self._count_due_read(OWED_CUT_OFF + how, due, owed=True)
 
     def submit(self, event_type, schema_version, payload, event_time, input_id=None):
         """Record an input for the engine in the outbox; it is sent, in order, while the link is ready."""

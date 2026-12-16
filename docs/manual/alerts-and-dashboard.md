@@ -276,7 +276,10 @@ account.
   reconnect, keeps being cut off. The reporter pages from it once after 60
   minutes, and at once for each delivery the record names as waiting behind
   the read (a reconciliation cut off names them from the second cut-off in a
-  row), each once per episode, keeping what it
+  row), each once per episode. With an order due, the third such read in a
+  row stops the adapter instead, a reconciliation cut off included (a
+  reading after the close is not judged for it), and the unit-failure alert
+  pages. The reporter keeps what it
   has paged in its own state file. No record is no episode. A record that is
   there but cannot be read is said once ([IBKR adapter](ibkr-adapter.md),
   "What can go wrong"; ADR 0025, amended 2026-12-14). The adapter's folder
