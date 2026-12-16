@@ -6,6 +6,11 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+# What make check must run (AGENTS.md, rule 2; docs/development.md, "What CI runs"): a check removed from the
+# Makefile's lists fails here, and is removed from this one only on purpose.
+CHECKS = ("deps", "fmt-check", "vet", "staticcheck", "golangci", "comment-refs", "shellcheck", "shellcheck-test",
+          "test", "coverage", "vuln", "build", "adapter-test", "research-test", "deploy-test", "mutation-test",
+          "release-tag-test", "shadow-replay-test", "isolated-tmp-test", "parallel-tests-test", "ci-jobs-test")
 RUN = re.compile(r"(?:\./scripts/isolated-tmp/run\.sh )?make ([a-z0-9-]+)")
 
 
@@ -71,15 +76,35 @@ def unrun(makefile, workflow):
     return missing("check-run")
 
 
+# The one job that runs only on a pull request, and the only form its result may be tested in: success there,
+# skipped on main.
+ON_PULL_REQUESTS = "rule-surface-append-only"
+PULL_REQUEST_TEST = """          if test "$EVENT_NAME" = pull_request; then
+            test "${0}" = success
+          else
+            test "${0}" = skipped
+          fi"""
+
+
 def ungated(workflow):
-    """Jobs in needs whose result the required check does not test for success."""
+    """Jobs in needs whose result the required check does not test for success on every event: a test indented
+    further is inside a condition, which only ON_PULL_REQUESTS may be."""
     gate = "\n".join(jobs(workflow)["go"])
     bad = set()
     for name in needed(workflow):
         variable = re.search(r"^          ([A-Z0-9_]+): \$\{\{ needs\." + name + r"\.result \}\}$", gate, re.M)
-        if not variable or not re.search(r'^ +test "\${}" = success$'.format(variable.group(1)), gate, re.M):
+        form = PULL_REQUEST_TEST if name == ON_PULL_REQUESTS else '          test "${0}" = success'
+        if not variable or "\n" + form.format(variable.group(1)) + "\n" not in gate + "\n":
             bad.add(name)
     return bad
+
+
+def weakened(workflow):
+    """What the required check lacks of the two lines its result rests on: it runs even after a needed job failed
+    (a skipped check would not block a merge), and its script stops at the first result that is not success."""
+    gate = "\n".join(jobs(workflow)["go"])
+    wanted = {"if: always()": r"^    if: always\(\)$", "set -eu": r"^        run: \|\n          set -eu$"}
+    return {name for name, pattern in wanted.items() if not re.search(pattern, gate, re.M)}
 
 
 class CIJobsTest(unittest.TestCase):
@@ -92,12 +117,25 @@ class CIJobsTest(unittest.TestCase):
         return text.replace(old, new)
 
     def test_the_gating_jobs_run_every_check(self):
-        self.assertIn("adapter-test", checks(self.makefile, "check-run"))
-        self.assertIn("deploy-test", checks(self.makefile, "check-run"))
         self.assertEqual(unrun(self.makefile, self.workflow), set())
 
     def test_the_required_check_tests_every_job_it_needs(self):
         self.assertEqual(ungated(self.workflow), set())
+
+    def test_make_check_runs_every_expected_check(self):
+        self.assertEqual(set(CHECKS) - checks(self.makefile, "check-run"), set())
+
+    def test_the_required_check_always_runs_and_stops_at_the_first_failed_result(self):
+        self.assertEqual(weakened(self.workflow), set())
+        for old, new in (("    if: always()\n    needs:", "    needs:"), ("          set -eu\n          test \"$AMD64", "          test \"$AMD64")):
+            with self.subTest(old=old):
+                self.assertNotEqual(weakened(self.changed(self.workflow, old, new)), set())
+
+    def test_a_result_tested_only_on_some_events_is_found(self):
+        line = '          test "$DEPLOY_RESULT" = success\n'
+        self.assertEqual(ungated(self.changed(self.workflow, line, "  " + line)), {"deploy-amd64"})
+        workflow = self.changed(self.workflow, '            test "$RULE_SURFACE_RESULT" = success\n', "            true\n")
+        self.assertEqual(ungated(workflow), {"rule-surface-append-only"})
 
     def test_every_job_is_needed_by_the_required_check(self):
         self.assertEqual(set(jobs(self.workflow)) - {"go"}, set(needed(self.workflow)))

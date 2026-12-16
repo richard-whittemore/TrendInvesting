@@ -68,6 +68,19 @@ class RunTest(unittest.TestCase):
         """)
         self.assertFails("test_bad", "the module's own output", "AssertionError: 1 != 2")
 
+    def test_skipped_tests_are_counted_in_the_output(self):
+        self.write("test_a.py", """
+            import unittest
+            class A(unittest.TestCase):
+                @unittest.skip("not here")
+                def test_one(self): pass
+                def test_two(self): pass
+        """)
+        status, out = self.run_suite()
+        self.assertEqual(status, 0, out)
+        self.assertRegex(out, r"(?m)^ok +[0-9.]+s +2 tests +test_a \(1 skipped\)$")
+        self.assertIn("parallel-tests: ok: 2 tests run, 2 discovered, 1 skipped", out)
+
     def test_an_unexpected_success_fails_the_run(self):
         self.write("test_a.py", """
             import unittest
@@ -178,6 +191,7 @@ class RunTest(unittest.TestCase):
                     pid = Path(__file__).with_name("pid")
                     pid.with_name("pid.new").write_text(str(os.getpid()))
                     pid.with_name("pid.new").rename(pid)
+                    print("printed before it hung", flush=True)
                     time.sleep(30)
         """)
         run = subprocess.Popen([sys.executable, str(RUN), "-s", "suite"], cwd=self.root, stdout=subprocess.PIPE,
@@ -189,6 +203,7 @@ class RunTest(unittest.TestCase):
         out, _ = run.communicate(timeout=20)
         self.assertNotEqual(run.returncode, 0, out)
         self.assertIn("ending test_a", out)
+        self.assertIn("printed before it hung", out)
         left = subprocess.run(["ps", "-p", (self.suite / "pid").read_text()], stdout=subprocess.PIPE)
         self.assertNotEqual(left.returncode, 0, left.stdout)
         self.assertEqual(os.listdir(self.tmp), [])

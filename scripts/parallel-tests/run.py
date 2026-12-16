@@ -64,12 +64,12 @@ def child(args):
     if args.only:
         tests = [test for test in tests if args.only in (test.id(), group(test.id()))]
     if args.list:
-        ids, passed = [test.id() for test in tests], True
+        ids, skipped, passed = [test.id() for test in tests], 0, True
     else:
         runner = unittest.TextTestRunner(resultclass=Recording, warnings=None if sys.warnoptions else "default")
         result = runner.run(unittest.TestSuite(tests))
-        ids, passed = result.started, result.wasSuccessful()
-    Path(args.report).write_text(json.dumps(ids))
+        ids, skipped, passed = result.started, len(result.skipped), result.wasSuccessful()
+    Path(args.report).write_text(json.dumps([ids, skipped]))
     return 0 if passed else 1
 
 
@@ -78,7 +78,7 @@ class Unit:
 
     def __init__(self, name, pattern, only=None, listing=False):
         self.name, self.pattern, self.only, self.listing = name, pattern, only, listing
-        self.ids, self.problem, self.seconds, self.output = [], None, 0.0, ""
+        self.ids, self.skipped, self.problem, self.seconds, self.output = [], 0, None, 0.0, ""
         self.tmp = self.process = None
 
     def start(self, args, work):
@@ -104,7 +104,7 @@ class Unit:
         self.output = (self.folder / "output").read_text(errors="replace")
         status = self.process.returncode
         try:
-            self.ids = json.loads((self.folder / "report").read_text())
+            self.ids, self.skipped = json.loads((self.folder / "report").read_text())
         except (OSError, ValueError):
             self.problem = "no report of its tests (exit status {})".format(status)
         else:
@@ -124,6 +124,7 @@ class Unit:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
+            print((self.folder / "output").read_text(errors="replace"), flush=True)
         self.remove_tmp()
 
     def remove_tmp(self):
@@ -146,8 +147,9 @@ def run_units(units, workers, args, work):
                 unit.finish()
                 if unit.listing and not unit.problem:
                     continue
-                print("{:<4} {:7.1f}s {:5d} tests  {}".format("FAIL" if unit.problem else "ok", unit.seconds,
-                                                             len(unit.ids), unit.name), flush=True)
+                skipped = " ({} skipped)".format(unit.skipped) if unit.skipped else ""
+                print("{:<4} {:7.1f}s {:5d} tests  {}{}".format("FAIL" if unit.problem else "ok", unit.seconds,
+                                                               len(unit.ids), unit.name, skipped), flush=True)
                 if unit.problem:
                     print("{}: {}\n{}\n--- end of {}".format(unit.name, unit.problem, unit.output, unit.name),
                           flush=True)
@@ -213,8 +215,10 @@ def parent(args, work):
     if failed:
         print("failed: " + ", ".join(failed))
     ok = not failed and ran == found
-    print("parallel-tests: {}: {} tests run, {} discovered".format(
-        "ok" if ok else "FAILED", sum(ran.values()), sum(found.values())))
+    skipped = sum(unit.skipped for unit in together + alone)
+    print("parallel-tests: {}: {} tests run, {} discovered{}".format(
+        "ok" if ok else "FAILED", sum(ran.values()), sum(found.values()),
+        ", {} skipped".format(skipped) if skipped else ""))
     return 0 if ok else 1
 
 
