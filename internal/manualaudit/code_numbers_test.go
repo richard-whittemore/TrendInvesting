@@ -95,6 +95,24 @@ func requireEvery(t *testing.T, section, sectionName, shape, want, what string) 
 	}
 }
 
+// wholeUnits is d in whole units, failing the test unless d is an exact
+// multiple of the unit, so a constant of 150 s is never read as two minutes.
+func wholeUnits(t *testing.T, d, unit time.Duration) int {
+	t.Helper()
+	n, err := exactUnits(d, unit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func exactUnits(d, unit time.Duration) (int, error) {
+	if unit <= 0 || d%unit != 0 {
+		return 0, fmt.Errorf("duration %v is not a whole number of %v", d, unit)
+	}
+	return int(d / unit), nil
+}
+
 // bare returns the value part of a countForms pattern, for an exact slot match.
 func bare(n int) string { return bareCount(n) }
 
@@ -242,4 +260,22 @@ func ordinal(n int) string {
 		return ordinalWords[n]
 	}
 	return strconv.Itoa(n) + "th"
+}
+
+func TestExactUnitsRefusesATruncatedDuration(t *testing.T) {
+	if n, err := exactUnits(2*time.Minute, time.Minute); err != nil || n != 2 {
+		t.Errorf("2m = %d,%v", n, err)
+	}
+	if n, err := exactUnits(120*time.Second, time.Minute); err != nil || n != 2 {
+		t.Errorf("120s = %d,%v", n, err)
+	}
+	for _, d := range []time.Duration{150 * time.Second, 119 * time.Second, 2*time.Hour + time.Second} {
+		unit := time.Minute
+		if d > time.Hour {
+			unit = time.Hour
+		}
+		if n, err := exactUnits(d, unit); err == nil {
+			t.Errorf("%v read as %d %v", d, n, unit)
+		}
+	}
 }
