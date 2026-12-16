@@ -29,6 +29,18 @@ func AccountOf(envelopes []event.Envelope) (accountID, strategyID string, err er
 	return "", "", errors.New("report: the journal records no target-weight configuration, so its account is unknown")
 }
 
+// dryRun reports whether the run's configuration, the one AccountOf reads,
+// is a dry-run's.
+func dryRun(envelopes []event.Envelope) bool {
+	for _, e := range envelopes {
+		if e.Type == event.TargetWeightConfigurationEventType {
+			var p event.TargetWeightConfigurationPayload
+			return read(e, configurationVersions, &p) == nil && p.Mode == event.TradingModeDryRun
+		}
+	}
+	return false
+}
+
 // read decodes a record at one of the schema versions this build reads and
 // validates it, as journalquery does: chain verification does not check
 // payload values, so a record is validated before it can move a figure or

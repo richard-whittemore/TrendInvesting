@@ -241,10 +241,10 @@ type ConfigurationPayload struct {
 	// RiskAtStopFraction's own rule exists to prevent.
 	GapBufferN float64 `json:"gap_buffer_n"`
 	// UniverseMinPrice, UniverseMinDollarVolume and UniverseMinHistoryBars
-	// are ADR 0009's Baseline universe thresholds, read alongside the
-	// classification criterion by internal/universe.Evaluate: at least $5
-	// raw close (ADR 0004, as amended), at least $5,000,000 20-day median
-	// dollar volume (the raw view, indicator.MedianDollarVolume — the same
+	// are ADR 0009's Baseline universe thresholds, which Turtle's universe
+	// test, retired (ADR 0029, point 4), read alongside its classification
+	// criterion: at least $5 raw close (ADR 0004, as amended), at least
+	// $5,000,000 20-day median dollar volume (the raw view, the same
 	// definition ADR 0010's ranking tie-break reads), and at least 250
 	// completed bars of history, in the Baseline.
 	//

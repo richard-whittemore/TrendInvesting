@@ -211,8 +211,8 @@ configured invested fraction of 98%, and never below.
 **How it is sized.** From one IBKR snapshot read together: your holding, net
 liquidation, the mark and every open order. It keeps
 ceil(0.98 × net liquidation ÷ mark) shares. It sells the smallest of three
-amounts: what reaches 98%; your holding minus every working sell (so it can
-never sell shares you do not have); and that minus the shares to keep (so,
+amounts: what reaches 98%; your holding minus every working sell (so it never
+sells more than that snapshot shows); and that minus the shares to keep (so,
 together with a sell of ours still working, it never takes you below 98%).
 "Every working sell" is every sell the program counts as still being sold,
 by the rule below, not only the ones that IBKR snapshot lists: a sell it
@@ -497,6 +497,25 @@ for any other sell, it is measured from that sell's `strategy.order.planned`
 time. A snapshot taken after that time is stale too, never fresh, and the
 record says by how much. The wall clock is never read.
 
+**No sell is larger than IBKR's latest snapshot shows.** Just before the risk
+gate releases a sell, it checks it against the holding in the latest IBKR
+snapshot, minus the sells the program counts as working. One share too many
+and the whole sell is refused, never cut down, with an urgent
+`broker-holding` page. This covers Boost's exit, the IRA's rebalance sells
+and the sale back to 98%, first or retried, in whole shares or fractions. Two
+limits:
+
+- **No readable snapshot.** While the account is Normal, if there is no IBKR
+  snapshot yet, or the latest could not be read, an exit or a rebalance sell
+  is checked only against the account's own recorded holding
+  (`sell-exceeds-holding`). An older IBKR snapshot is never used instead.
+  While Degraded the sell is refused, and the sale back to 98% never goes.
+- **A snapshot that is behind.** The check trusts the snapshot. If IBKR still
+  shows shares already sold, and neither the snapshot nor this run counts
+  that sale as working, a second sale back to 98% passes the check. In a
+  fresh run this can follow a sale the earlier run made, so start one only
+  once IBKR shows that sale filled or cancelled.
+
 For any other sell, the IBKR snapshot gates only the broker-holding check. A
 sell checked against a stale latest snapshot is refused
 (`stale-broker-snapshot`) with no state change. The sell is planned again at
@@ -605,7 +624,7 @@ refused, because working sells could not be checked.
 
 The thresholds are in the configuration. They were introduced in version 5 of
 `strategy.target-weight.configuration`, carried unchanged since, and read
-from rules version 1.5.0 on. This build (rules version 1.41.0) reads version
+from rules version 1.5.0 on. This build (rules version 1.42.0) reads version
 7 and, for an IRA sized as the Traditional IRA is (`fractional`, in steps of
 one share), version 8; a journal written under an earlier rules version will
 not replay. Only the margin account has them: an IRA has no margin cushion,

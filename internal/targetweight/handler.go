@@ -371,15 +371,25 @@ import (
 //     (ADR 0019, amended 2026-12-15). 1.39.0 released it from the next
 //     snapshot that could size it, so a journal where that one was read
 //     before the alarm's reading decides differently under it.
-//   - 1.41.0 refuses the retirement as never sent of an order that a venue's
+//   - 1.41.0 checks an IRA's buys against their cash by one float sum, shared
+//     by the fit and the risk gate: worst-case costs added in release order
+//     and compared with the starting cash. 1.40.0's gate counted the cash
+//     down, which rounds differently in the last bits, so at a budget equal
+//     to the cent it could refuse a buy the fit had kept. A basket whose sum
+//     lands a hair above the cash is still scaled, as under 1.40.0. A scaled
+//     whole-share basket must fit the budget (ADR 0026, amendment of
+//     2026-10-17, "Buy scaling always fits the budget"); where float error
+//     leaves it over, 1.41.0 takes a share at a time from its last buy, and
+//     1.40.0 planned it as it stood. Fractional baskets are fitted as before.
+//   - 1.42.0 refuses the retirement as never sent of an order that a venue's
 //     fill or status report it refused names, or of every order released
 //     before one that names none: the order may have reached IBKR (ADR 0026,
-//     point 2, "Boost", amended 2026-10-22; fail closed, AGENTS.md). 1.40.0
+//     point 2, "Boost", amended 2026-10-22; fail closed, AGENTS.md). 1.41.0
 //     read the retirement and could plan the order again, so a journal
 //     holding both decides differently under it, as does a Boost journal
 //     holding such a report alone, whose next decision lists its order among
 //     the named ones.
-const RulesVersion = "1.41.0"
+const RulesVersion = "1.42.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"

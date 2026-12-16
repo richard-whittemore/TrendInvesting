@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import re
 import subprocess
 import sys
@@ -1001,6 +1002,24 @@ class BoostRetractionTest(unittest.TestCase):
         self.retract(D(2026, 3, 5))
         self.assertIn("2026-03-05 is retracted, but Massive has bars for it",
                       self.refused(WARM, "--backfill-from", BASE.isoformat()))
+
+    def test_a_closure_the_plan_no_longer_serves_stops_a_warm_up_but_no_daily_firing(self):
+        # A closure older than the free plan's two-year window, the 403 a stand-in for Massive's refusal: every
+        # session and action is recorded already, yet the warm-up of a new run still asks about the closure.
+        closure = D(2026, 3, 5)
+        self.job.client.empty = {closure}
+        self.job.data.mkdir()
+        self.retract(closure)
+        self.warm()
+        self.job.client = Forbidden([closure])
+        self.assertEqual(self.fire(D(2026, 3, 16)), self.path("2026-03-16"))
+        self.assertEqual(self.asked().count(closure), 0, "a daily firing asks only about days after its last file")
+        shutil.rmtree(self.job.stream_dir())
+        self.job.client = Forbidden([closure])
+        err = self.refused(D(2026, 3, 16), "--backfill-from", BASE.isoformat())
+        self.assertIn("HTTP 403", err)
+        self.assertIn("2026-03-05", err)
+        self.assertEqual(self.asked(), [closure], "refused at the closure, with nothing else fetched")
 
     def test_only_a_clean_empty_answer_confirms_the_cancelled_day(self):
         self.warm()

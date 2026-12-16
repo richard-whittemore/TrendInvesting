@@ -76,6 +76,11 @@ const (
 	FillKindAdd = "add"
 )
 
+// DirectionLong is the only Direction value FillPayload accepts: the Turtle
+// Baseline it was recorded for holds equities long only (ADR 0012). A short
+// position was never implemented, and Validate rejects one.
+const DirectionLong = "long"
+
 // FillPayload records one execution: either the entry that opens a Campaign
 // or the stop that closes one, discriminated by Kind. One execution-fact
 // type rather than a second event per kind, because every kind is the same

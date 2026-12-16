@@ -205,11 +205,13 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 // orders it lists as awaiting the venue's word (point 5: recovered, never
 // recomputed), then the venue's words journalled after it, each read only
 // when the engine reads it: a report that describes the order as released
-// (ADR 0022), a fill the gate's fill rule accepts (risklimit.CheckFill) and
-// a clearance or a retirement the engine applies.
+// (ADR 0022), a fill the gate's fill rule accepts (risklimit.CheckFill),
+// neither on an order no venue can have received (neverSent), and a
+// clearance or a retirement the engine applies.
 type boostRejections struct {
 	account    string
 	strategy   string // the account's, from its configuration
+	dryRun     bool   // its configuration's mode; set only by OrderLifecycles, which judges a report on an order never released
 	verdicts   targetweight.BoostVerdicts
 	instrument string                                // the Boost decision's instrument, for a clearance
 	boostTags  map[string]bool                       // IDs of the Boost decisions seen
@@ -276,7 +278,9 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		if e.SchemaVersion != event.OrderLifecycleLimitVersion || read(e, lifecycleVersions, &p) != nil || p.AccountID != r.account {
 			return r.refusedReport(e)
 		}
-		if o, ok := r.released[p.ClientOrderID]; !ok || !p.Describes(o) {
+		// neverSent moves no count here, since such an order awaits no word,
+		// and is checked so that this reading is the engine's.
+		if o, ok := r.released[p.ClientOrderID]; !ok || r.neverSent(p.ClientOrderID) != nil || !p.Describes(o) {
 			return r.refusedReport(e)
 		}
 		r.named[p.ClientOrderID] = true
@@ -286,7 +290,7 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		}
 	case event.FillEventType:
 		var p event.TargetWeightFillPayload
-		if read(e, targetWeightFillVersions, &p) != nil || p.AccountID != r.account || r.fills.accept(p) != nil {
+		if read(e, targetWeightFillVersions, &p) != nil || p.AccountID != r.account || r.fills.refusal(p, r.neverSent(p.ClientOrderID)) != nil {
 			return r.refusedReport(e)
 		}
 		r.named[p.ClientOrderID] = true
@@ -308,6 +312,11 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		}
 	}
 	return targetweight.VerdictNone
+}
+
+// neverSent is the rule of that name for order id, as this count holds it.
+func (r *boostRejections) neverSent(id string) error {
+	return neverSent(id, r.released[id].Mode, r.cleared[id], r.retired[id])
 }
 
 // judgeClearance reads the owner's clearance e as the Boost engine does and

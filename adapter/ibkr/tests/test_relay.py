@@ -1327,6 +1327,114 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.handovers(), {}, "no mark is left for an order never handed over")
         self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its settlement")
 
+    def test_a_relay_closed_before_the_engine_is_asked_neither_connects_nor_asks(self):
+        # The engine takes one connection at a time (cmd/engine), so one a
+        # closed relay opened would refuse the next adapter's start.
+        for connected in (False, True):
+            with self.subTest(connected=connected):
+                connect = Restarts({}, {"session:0": [released("tw-1")]})
+                relay = self.relay(connect)
+                if connected:
+                    relay.connect_engine()
+                real = self.pending.save
+
+                def save_then_close(waiting):
+                    real(waiting)
+                    relay.close()
+
+                with mock.patch.object(self.pending, "save", save_then_close), self.assertRaises(PendingInUse):
+                    relay.exchange(envelope(0))
+                self.assertEqual(len(connect.engines), 1 if connected else 0, "the closed relay opens no connection")
+                self.assertEqual([e.asked for e in connect.engines if e.asked], [], "and asks nothing")
+                self.assertTrue(all(e.closed for e in connect.engines))
+                self.assertEqual(self.sent, [])
+                self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its reply")
+
+    def test_a_connection_opened_while_the_relay_was_being_closed_is_closed_and_never_asked(self):
+        steps = {"exchange": lambda relay: relay.exchange(envelope(0)), "connect_engine": lambda relay: relay.connect_engine()}
+        for name, step in steps.items():
+            with self.subTest(step=name):
+                connect = Restarts({}, {"session:0": [released("tw-1")]})
+
+                def connect_as_it_closes():
+                    engine = connect()
+                    closing = threading.Thread(target=relay.close)
+                    closing.start()
+                    closing.join(timeout=5)
+                    self.assertFalse(closing.is_alive(), "close does not wait for the connection being opened")
+                    return engine
+
+                relay = self.relay(connect_as_it_closes)
+                with self.assertRaises(PendingInUse):
+                    step(relay)
+                self.assertEqual([(e.asked, e.closed) for e in connect.engines], [([], True)])
+                self.assertEqual(self.sent, [])
+        self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its reply")
+
+    def test_a_relay_closed_while_the_engine_is_asked_does_not_reconnect(self):
+        log, decisions = {}, {"session:0": [released("tw-1")]}
+        connect = Restarts(log, decisions, crash_before_reply=["session:0"])
+
+        def connect_to_one_closed_mid_exchange():
+            engine = connect()
+            decide = engine.decide
+
+            def closed_meanwhile(asked):
+                relay.close()
+                return decide(asked)
+
+            engine.decide = closed_meanwhile
+            return engine
+
+        relay = self.relay(connect_to_one_closed_mid_exchange)
+        with self.assertRaises(PendingInUse):
+            relay.exchange(envelope(0))
+        self.assertEqual([(e.asked, e.closed) for e in connect.engines], [(["session:0"], True)])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its reply")
+
+        self.relay(Restarts(log, decisions)).exchange(envelope(0))
+        self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "the next adapter asks again and sends it once")
+
+    def test_only_a_closed_relay_turns_the_last_asks_failure_into_its_own_refusal(self):
+        for closes, raises in ((True, PendingInUse), (False, EngineUnavailable)):
+            with self.subTest(closes=closes):
+                failures = []
+
+                def connect():
+                    engine = FakeEngine({}, {})
+
+                    def fails(asked):
+                        failures.append(EngineUnavailable("synthetic: the engine stopped"))
+                        if closes and len(failures) == 2:
+                            relay.close()
+                        raise failures[-1]
+
+                    engine.decide = fails
+                    return engine
+
+                relay = self.relay(connect)
+                with self.assertRaises(raises) as raised:
+                    relay.exchange(envelope(0))
+                relay.close()
+                self.assertEqual(len(failures), 2, "the first ask and the one reconnect allowed")
+                said = raised.exception.__context__ if closes else raised.exception
+                self.assertIs(said, failures[-1], "the engine's own failure is kept")
+                self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its reply")
+
+    def test_a_relay_closed_by_a_send_that_handed_nothing_over_records_nothing_and_still_raises_it(self):
+        def close_then_refuse(request):
+            relay.close()
+            raise NotHandedOver(request.client_order_id)
+
+        relay = self.relay(Restarts({}, {"session:0": [released("tw-1")]}), send=close_then_refuse)
+        with self.assertRaises(NotHandedOver) as raised:
+            relay.exchange(envelope(0))
+        self.assertEqual(raised.exception.client_order_id, "tw-1", "a person still sees which order to check")
+        self.assertIsNone(self.pending.not_handed_over(), "the closed relay edits nothing")
+        self.assertEqual(self.pending.handovers(), {"tw-1": "handing-over"}, "so the next start stops for a person")
+        self.assertEqual(self.pending.load(), envelope(0))
+
     def _exchanging(self, relay):
         """A thread exchanging envelope(0) on relay, and the list its PendingInUse is put in if it is refused."""
         refused = []
@@ -1382,10 +1490,10 @@ class RelayTests(unittest.TestCase):
         The real method runs after a pause (it is wrapped, not replaced), so
         what is covered is the file edit itself; check sees the record once
         close has returned. steps_left says whether the exchange has a step
-        left after method, which the closed relay must refuse. This test then
-        holds the connection to the engine until close has returned, only to
-        fix the order of the two threads: connecting after close is no
-        behaviour the relay promises.
+        left after method, which the closed relay must refuse. A connection
+        the exchange had begun to open when close took the lock is held until
+        close has returned, only to fix the order of the two threads: the
+        closed relay closes it and asks it nothing.
         """
         inside, let_go = threading.Event(), threading.Event()
         close_returned = threading.Event()
@@ -1417,6 +1525,9 @@ class RelayTests(unittest.TestCase):
         self.assertTrue(close_returned.is_set())
         self.assertFalse(settling.is_alive())
         self.assertEqual(len(settling_refused), 1 if steps_left else 0)
+        if steps_left:
+            self.assertEqual([e.asked for e in restarts.engines if e.asked], [], "the closed relay asks nothing")
+        self.assertTrue(all(e.closed for e in restarts.engines), "no connection is left open")
         check()
 
     def test_close_from_another_thread_waits_for_the_input_being_saved(self):

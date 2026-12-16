@@ -243,6 +243,8 @@ class IncompleteReadWait:
         self._refusals_said = set()
         # Whether the record on disk is one this run ended and could not remove: no open episode's.
         self._left_over = False
+        # Whether a stop for a person ended the episode, with no record written since.
+        self._stopped = False
 
     def waiting(self):
         """Whether a read is postponed now: an incomplete read was taken and its back-off has not passed."""
@@ -462,7 +464,7 @@ class IncompleteReadWait:
             if _instant(record["last_read"], "last_read") < _instant(floor, "last_read"):
                 record = dict(record, last_read=floor)
         self._record = record  # first, so a failed write loses neither the start nor the count
-        self._left_over = False
+        self._left_over = self._stopped = False
         _write_whole(self._path, json.dumps(record, sort_keys=True, allow_nan=False))
         self._refusals_said.clear()
         return record
@@ -504,7 +506,11 @@ class IncompleteReadWait:
 
     def stopped(self):
         """End the episode as the adapter stops for a person, so a later start never resumes it. A failure never
-        replaces the stop's own reason."""
+        replaces the stop's own reason. Called again for the same stop, it does nothing: a removal that failed is
+        logged once and not tried again (ADR 0025, "How it is built")."""
+        if self._stopped:
+            return
+        self._stopped = True
         self._logged(self._clear)
 
     def _logged(self, end):

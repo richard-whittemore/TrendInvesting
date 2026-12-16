@@ -37,10 +37,10 @@ func TestBuyCostAndFractionalScalingRefuseUnrepresentableDebits(t *testing.T) {
 			}
 			// Exercise the ordering helper independently of scaling's preflight
 			// reservation, which would otherwise refuse these inputs first.
-			orders, exact, monetary, err := fractionalOrdersAtScale(
+			orders, exact, err := fractionalOrdersAtScale(
 				[]event.OrderPlannedPayload{order}, []int64{1}, big.NewRat(1, 1), tc.fees)
-			if orders != nil || exact != nil || monetary != 0 || err == nil || err.Error() != tc.reason {
-				t.Fatalf("ordering returned %v, %v, %v, %v; want empty refusal with %q", orders, exact, monetary, err, tc.reason)
+			if orders != nil || exact != nil || err == nil || err.Error() != tc.reason {
+				t.Fatalf("ordering returned %v, %v, %v; want empty refusal with %q", orders, exact, err, tc.reason)
 			}
 		})
 	}

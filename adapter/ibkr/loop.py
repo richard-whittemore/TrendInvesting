@@ -193,11 +193,11 @@ import uuid
 from datetime import datetime, time as clock_time, timedelta, timezone
 from decimal import Decimal
 
-from connection import Connection, LinkChanged, NotConnected, StopRequested
+from connection import Connection, LinkChanged, MaintenanceExpired, NotConnected, StopRequested
 from delivery import (DELIVERED_SUFFIX, SESSION_OPEN, Deliverer, PostCloseReading, SnapshotRefused, market_open,
                       nyse_calendar, run_name)
-from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, AccountNotNamed,
-                    BrokerOrdersIncomplete, OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
+from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGREEMENTS, BrokerOrdersIncomplete,
+                    OpenOrdersUnsettled, OrderTracker, agrees_with_account, collect_broker_orders,
                     collect_settled_broker_orders, gateway_clock_trusted, match_on_reconnect, new_york_instants,
                     order_key, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
@@ -1578,18 +1578,31 @@ class AdapterLoop:
         return None, why
 
     def run(self, should_stop):
-        """start, then step until should_stop() is true; the adapter's files are released however it ends."""
+        """start, then step until should_stop() is true; the adapter's files are released however it ends.
+
+        A stop for a person ends an open incomplete-read episode; a requested stop and MaintenanceExpired keep it.
+        A record that cannot be removed is logged and never replaces the stop's own error (IncompleteReadWait.stopped).
+        """
         try:
             self.start()
             while not should_stop():
                 self.step()
         except StopRequested:
             pass
-        except AccountNotNamed:
-            # A stop for a person ends the episode (ADR 0025, amended
-            # 2026-12-14, clarification 4). Ended here, not in reconcile: the
-            # row can arrive at any callback taken, the back-off's included.
-            self._incomplete.stopped()
+        except MaintenanceExpired:
+            # The one stop the Gateway healer starts again (exit 3): the
+            # restarted adapter resumes the episode, so an outage that goes on
+            # keeps its 60 minutes (ADR 0025, amended 2026-12-14, clarification 5).
+            raise
+        except Exception:
+            # Any other stop leaves the unit failed until a person starts it,
+            # so it ends the episode (the same amendment, clarification 4).
+            # Ended here because a stop can come from any callback taken, the
+            # back-off's included; one that ended it where it was raised is not
+            # ended twice. Only under the adapter's lock: a start refused it
+            # must not end the running adapter's episode.
+            if self.relay is not None and self.relay.holds():
+                self._incomplete.stopped()
             raise
         finally:
             self.close()
