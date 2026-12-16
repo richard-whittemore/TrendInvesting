@@ -214,6 +214,11 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     "An unavailable balance is not zero"). It ends, and is then History,
 //     once later snapshots have read every one of them.
 //
+//   - A run of a momentum account's readings after the close that could not
+//     stand for the close is one urgent incident, from its first failure, and
+//     is History once a reading stands; a rebalance the first failure
+//     withheld is its page instead (closeReadings).
+//
 //   - A momentum exit or reduction skipped or cut because its shares are
 //     counted as already being sold is one urgent incident, keyed by the
 //     month's order (ADR 0026, point 2.5, clarified 2026-12-15).
@@ -322,8 +327,20 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// readAt holds each reconciliation input's observation time, by its ID:
 	// the day a pending cash read names.
 	readAt := map[string]time.Time{}
+	readings := closeReadings{account: account, momentum: isMomentum(strategy)}
 	for _, e := range envelopes {
+		out = readings.settle(out, &e)
 		switch e.Type {
+		case event.AccountSnapshotEventType:
+			// An input that does not read is passed over, as a broker
+			// snapshot is.
+			if p, _, err := readSnapshot(e, strategy); err == nil {
+				readings.accountAsOf = p.AsOf
+			}
+		case event.MarkRecordedEventType, event.MarkUnavailableEventType:
+			readings.mark()
+		case event.SessionClosedEventType:
+			readings.closed(e)
 		case event.ReconciliationEventType:
 			// An input that does not read is passed over, as a broker
 			// snapshot is; its result names the day by its own time.
@@ -343,6 +360,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 				notAtClose = [2]string{e.ID, p.NotAsOfClose}
 			}
 			out = unread.observe(out, e, p)
+			out = readings.observe(out, e, p)
 		case event.OperatorRunApprovedEventType:
 			p, err := readApproval(e)
 			if err != nil {
@@ -543,9 +561,10 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if p.WithheldReason == event.WithheldStaleAccountSnapshot && notAtClose[0] != "" {
 				a.Body += fmt.Sprintf(" The adapter's reading after the close could not stand for the close (broker snapshot %s): %s. It was stamped at its read time, so the session was withheld and nothing was ordered: docs/runbooks/first-paper-order.md, \"A session withheld after the close\".", notAtClose[0], notAtClose[1])
 			}
-			out = append(out, a)
+			out = append(out, readings.withheld(a, p.WithheldReason))
 		}
 	}
+	out = readings.settle(out, nil)
 	for i := range out {
 		if write, ok := text[i]; ok {
 			out[i] = write()
