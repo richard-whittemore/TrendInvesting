@@ -62,15 +62,15 @@ const (
 	// FillKindExit is the fill that closes a Campaign at its Exit Channel
 	// (The Turtle Rules p.26): unlike a stop fill, it names BOTH the
 	// CampaignID it closes AND the ProposalID of the exit proposal
-	// (strategy.exit.proposed, ExitProposalPayload) it executes — an exit,
-	// unlike a stop, is always proposed first (ADR 0005 makes it a resting
+	// (strategy.exit.proposed, retired; ADR 0029, point 4) it executes —
+	// an exit, unlike a stop, is always proposed first (ADR 0005 makes it a resting
 	// order at the Exit Channel level), so the fill has a proposal to join
 	// back to.
 	FillKindExit = "exit"
 	// FillKindAdd is the fill that adds a further Unit to an open Campaign
 	// (The Turtle Rules p.19-20): like an exit fill, and unlike a stop
 	// fill, it names BOTH the CampaignID it extends AND the ProposalID of
-	// the Add proposal (strategy.add.proposed, AddProposalPayload) it
+	// the Add proposal (strategy.add.proposed, retired likewise) it
 	// executes — an Add, like an exit, is always proposed first (ADR 0005
 	// makes it a resting order at the rung), so the fill has a proposal to
 	// join back to.

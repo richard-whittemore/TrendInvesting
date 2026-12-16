@@ -11,9 +11,24 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// validCampaignOpened returns the Campaign that validFill would open from
-// validTradeProposal: the full 133-share Unit, frozen at the proposal's N,
-// entered at the actual fill price rather than the proposed entry level.
+// proposalPeriodEnd is the completed bar the fixtures below belong to.
+var proposalPeriodEnd = time.Date(2026, time.February, 27, 0, 0, 0, 0, time.UTC)
+
+// proposalN is the N the internal/strategy breakout fixture produces on its
+// breakout bar. Reusing it here keeps the payload fixtures and the event-seam
+// fixtures arithmetically continuous rather than independently invented.
+//
+// It is deliberately a float64 variable rather than an untyped constant.
+// Go evaluates untyped constant expressions in arbitrary precision and rounds
+// once at the end, so a constant `200 - 3*proposalN` can differ in the last
+// bit from the float64 arithmetic a producer actually performs — and
+// Validate's derivation checks are exact by design. A fixture built from
+// constants would therefore be testing constant folding rather than the
+// producer's arithmetic.
+var proposalN = 37.57779214788228
+
+// validCampaignOpened returns the Campaign that validFill opens: the
+// full 133-share Unit, frozen at the proposal's N, entered at the actual fill price rather than the proposed entry level.
 //
 // Hand-worked: the Protective Stop is the actual fill price less two campaign
 // N (The Turtle Rules p.22; ADR 0006 freezes the N), 201.25 - 2 x 37.5777...
@@ -142,8 +157,7 @@ func TestCampaignOpenedPayloadValidate(t *testing.T) {
 			// A fill larger than the Unit that was proposed is an
 			// over-execution: the position risks more than the sizing
 			// arithmetic budgeted for, which is the one direction the
-			// truncation rules never allow (see TradeProposalPayload's
-			// invariant 4).
+			// truncation rules never allow.
 			name:    "filled quantity above unit quantity",
 			mutate:  func(p *event.CampaignOpenedPayload) { p.FilledQuantity = 134 },
 			wantErr: "filled quantity",
@@ -170,8 +184,7 @@ func TestCampaignOpenedPayloadValidate(t *testing.T) {
 		},
 		{
 			// The stated stop must be the one the payload's own fields
-			// produce. Exact float64 equality, for the reason recorded on
-			// TradeProposalPayload.Validate: a tolerance would let a
+			// produce. Exact float64 equality: a tolerance would let a
 			// differently-derived stop through, which is the defect the check
 			// exists to catch.
 			name: "protective stop does not match its derivation",

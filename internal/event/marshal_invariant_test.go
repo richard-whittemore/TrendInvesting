@@ -26,15 +26,12 @@ type validatedPayload interface {
 
 func marshalPayloads() []validatedPayload {
 	return []validatedPayload{
-		validAccountSnapshot(), validAddProposal(), validCampaignUnitAdded(),
+		validAccountSnapshot(), validCampaignUnitAdded(),
 		validCompletedBar(), validCampaignOpened(), validPartiallyFilledCampaign(),
 		validCampaignExited(), validCampaignExitedByExitChannel(), validCampaignEvaluated(),
 		validCashMovement(), validConfiguration(),
-		validEngineState(), validExitProposal(),
+		validEngineState(),
 		validFill(), validStopFill(), validExitFill(), validAddFill(),
-		validTradeProposal(), validFixedRiskTradeProposal(), validProposalDeclined(),
-		validProposalDeclinedInsufficientCash(), validProposalExpired(),
-		validExitProposalExpired(), validAddProposalExpired(),
 		event.RunCompletedPayload{}, validSetupEvaluated(), validSignal(),
 		validCorporateAction(), validSplitAction(), validCampaignCashInLieu(),
 		validProtectiveStopSet(), validProtectiveStopSetRaised(), validCampaignUnitsStopped(),
@@ -206,17 +203,6 @@ func TestPayloadTimestampsRejectUnwritableTimes(t *testing.T) {
 					if kind == "offset" {
 						bad = time.Date(2026, 1, 2, 0, 0, 0, 0, time.FixedZone("out-of-range", 24*60*60))
 					}
-					// Preserve the expiry's chronology so only the target timestamp
-					// is unwritable, rather than relying on another validation error.
-					if candidate.Type() == reflect.TypeFor[event.ProposalExpiredPayload]() {
-						candidate.FieldByName("Reason").SetString(event.ExpiryReasonInputStreamEnded)
-						candidate.FieldByName("PeriodEnd").Set(reflect.ValueOf(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)))
-						candidate.FieldByName("EarliestFillAt").Set(reflect.ValueOf(time.Time{}))
-						candidate.FieldByName("ExpiredAt").Set(reflect.ValueOf(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)))
-						if fieldName(path) == "EarliestFillAt" && kind == "year" {
-							bad = time.Date(-1, 1, 2, 0, 0, 0, 0, time.UTC)
-						}
-					}
 					requirePayloadMarshals(t, candidate.Interface().(validatedPayload))
 					leafByPath(t, candidate, path).Set(reflect.ValueOf(bad))
 					if _, err := json.Marshal(candidate.Interface()); err == nil {
@@ -297,10 +283,6 @@ func leafByPath(t *testing.T, v reflect.Value, path string) reflect.Value {
 		}
 	}
 	return v
-}
-
-func fieldName(path string) string {
-	return path[strings.LastIndex(path, ".")+1:]
 }
 
 func TestPayloadTimestampsAcceptWritableTimes(t *testing.T) {

@@ -121,6 +121,10 @@ to Boost and Momentum.
   the exit order. `journal-query` never decoded any of them: it checks such a
   record's envelope and hash chain, as before, and what it reads from a Turtle
   journal is unchanged.*
+  *Note, 2026-12-16: the order proposals leave next, for the same reason: the
+  entry, Add and exit proposals, and the records that a proposal was declined
+  or expired. The fills that executed them stay readable, `proposal_id`
+  included.*
 - `-mode backtest` exists in `cmd/engine` for Turtle configurations and for
   the LEAN adapter's end-to-end test. The change that removes them decides
   whether the mode stays, and what for.

@@ -86,9 +86,8 @@ type CorporateActionPayload struct {
 	// delisting, the moment the instrument stopped trading. This is why a
 	// Delisting Exit's CampaignExitedPayload.ExitedAt is this value and not
 	// a fill's own timestamp — a delisting has no execution to reconcile
-	// against (ExitProposalPayload's own doc comment: "a Campaign is forced
-	// closed, never proposed first"). It must not precede the period end of
-	// the last completed bar the reducer holds for the instrument, since
+	// against: the Campaign is forced closed, never proposed first (ADR
+	// 0009). It must not precede the period end of the last completed bar the reducer holds for the instrument, since
 	// that bar's close is the last available price this action closes at —
 	// see internal/strategy/delisting.go's own chronology check. A split, a
 	// symbol change and a dividend are each held to the same bound
