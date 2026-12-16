@@ -1,6 +1,6 @@
 """The first run's Run approval the operator tool writes (cmd/operator/testdata/run-approved.json)
-is read by the data job from the engine's log (ADR 0015, ADR 0027). Only the first-run form is held here: a
-fresh run's fields (the previous log, its hash, an incident in force) are not in the fixture.
+is read by the data job from the engine's log (ADR 0015, ADR 0027). Only the first-run form is held here,
+where the previous log and its hash are empty and no incident is in force: a fresh run's values are not.
 Synthetic data only; no network."""
 import json
 import re

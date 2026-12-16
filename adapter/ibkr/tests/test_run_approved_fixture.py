@@ -1,7 +1,7 @@
 """The first run's Run approval the operator tool writes (cmd/operator/testdata/run-approved.json)
 is read by the IBKR adapter's readers of the engine's log: the run chain, the Flex reader's first-run
-recognition and the book basis (ADR 0015, ADR 0027). Only the first-run form is held here: a fresh run's fields
-(the previous log, its hash, an incident in force) are not in the fixture. Synthetic data only; no network."""
+recognition and the book basis (ADR 0015, ADR 0027). Only the first-run form is held here, where
+the previous log and its hash are empty and no incident is in force: a fresh run's values are not. Synthetic data only; no network."""
 import json
 import re
 import sys
