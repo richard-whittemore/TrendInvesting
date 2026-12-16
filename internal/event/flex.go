@@ -49,13 +49,11 @@ var flexLedgerNotes = map[string]bool{
 }
 
 // DecodeFlexLedger reads the Flex reader's ledger, raw, one record a line,
-// each checked as the reader writes it (adapter/ibkr/flex.py read_ledger):
-// exactly its fields, account.cash-movement at version 2 from ibkr-flex, a
-// payload valid at that version with no field it does not write, its ID the
-// prefix and the payload's transaction ID, its event time the payload's as
-// of, and no ID twice. The ledger is refused whole, naming the line, when one
-// line is not so, and when it does not end with a whole line: a cash movement
-// the engine cannot read is never skipped (ADR 0019, "Explained means").
+// each checked as the reader writes it (adapter/ibkr/flex.py read_ledger;
+// DecodeFlexLedgerLine), and no ID twice. The ledger is refused whole, naming
+// the line, when one line is not so, and when it does not end with a whole
+// line: a cash movement the engine cannot read is never skipped (ADR 0019,
+// "Explained means").
 func DecodeFlexLedger(raw []byte) ([]FlexLedgerRecord, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -67,7 +65,7 @@ func DecodeFlexLedger(raw []byte) ([]FlexLedgerRecord, error) {
 	records := make([]FlexLedgerRecord, 0, len(lines))
 	seen := map[string]bool{}
 	for n, line := range lines {
-		r, err := decodeFlexLedgerLine(line)
+		r, err := DecodeFlexLedgerLine(line)
 		if err == nil && seen[r.ID] {
 			err = fmt.Errorf("%s is written twice", r.ID)
 		}
@@ -80,9 +78,21 @@ func DecodeFlexLedger(raw []byte) ([]FlexLedgerRecord, error) {
 	return records, nil
 }
 
-func decodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
+// DecodeFlexLedgerLine reads one line of the Flex reader's ledger as the
+// reader writes it: exactly its fields, each spelled as written and stated
+// once (decodeFlexObject), account.cash-movement at version 2 from
+// ibkr-flex, a note the reader writes or none, a payload valid at that
+// version, its ID the prefix and the payload's transaction ID, and its event
+// time the payload's as of. A transaction ID holding FlexCostRestated is
+// refused: its record could share an ID with a cost's restatement, and the
+// engine journals both ledgers by record ID (docs/manual/reconciliation.md,
+// "The costs ledger"). It cannot see the lines before this one, so the
+// caller must check that the ID is not repeated (DecodeFlexLedger). The
+// engine and the reports (internal/report, ParseCashLedger) read the ledger
+// by this one rule.
+func DecodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 	var l flexLedgerLine
-	if err := DecodeStrict(line, &l); err != nil {
+	if _, err := decodeFlexObject(line, flexRecordFields, &l); err != nil {
 		return FlexLedgerRecord{}, err
 	}
 	if l.Type != CashMovementEventType || l.SchemaVersion != CashMovementTransferVersion || l.Source != FlexSource {
@@ -92,11 +102,14 @@ func decodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 		return FlexLedgerRecord{}, fmt.Errorf("note %q is not one the reader writes", l.Note)
 	}
 	var p CashMovementPayload
-	if err := DecodeStrict(l.Payload, &p); err != nil {
+	if _, err := decodeFlexObject(l.Payload, flexCashPayloadFields, &p); err != nil {
 		return FlexLedgerRecord{}, fmt.Errorf("its payload: %w", err)
 	}
 	if err := p.ValidateSchema(CashMovementTransferVersion); err != nil {
 		return FlexLedgerRecord{}, err
+	}
+	if strings.Contains(p.TransactionID, FlexCostRestated) {
+		return FlexLedgerRecord{}, fmt.Errorf("its transaction ID %q holds %q, which marks a restatement's record", p.TransactionID, FlexCostRestated)
 	}
 	if l.ID != FlexLedgerIDPrefix+p.TransactionID {
 		return FlexLedgerRecord{}, fmt.Errorf("its ID %q is not %s and its transaction ID %q", l.ID, FlexLedgerIDPrefix, p.TransactionID)
@@ -107,11 +120,13 @@ func decodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
 	return FlexLedgerRecord{ID: l.ID, Payload: p}, nil
 }
 
-// The fields of a costs or dividends record, and of a cost's payload, spelled
-// as the reader writes them (adapter/ibkr/flex.py RECORD_FIELDS,
-// OPTIONAL_RECORD_FIELDS and COST_PAYLOAD_FIELDS).
+// The fields of a cash, costs or dividends record, and of a cash movement's
+// and a cost's payload, spelled as the reader writes them
+// (adapter/ibkr/flex.py RECORD_FIELDS, OPTIONAL_RECORD_FIELDS,
+// PAYLOAD_FIELDS, OPTIONAL_PAYLOAD_FIELDS and COST_PAYLOAD_FIELDS).
 var (
 	flexRecordFields      = []string{"id", "type", "schema_version", "event_time", "source", "payload", "note"}
+	flexCashPayloadFields = []string{"as_of", "amount", "equity_before", "currency", "transaction_id", "equity_before_basis"}
 	flexCostPayloadFields = []string{"kind", "amount", "currency", "as_of", "transaction_id"}
 )
 

@@ -297,8 +297,8 @@ def damaged_lines(line, amount, again):
     same record in Python: a field twice or in another case, a version that only equals the whole number, a time
     without its leading zeros. amount is its amount field as written, again another value of it.
 
-    Go's decoder matches a name in any case and keeps the last of two, so its costs and dividends decoders refuse
-    those (internal/event decodeFlexObject); its integer schema_version and its times refuse the rest."""
+    Go's decoder matches a name in any case and keeps the last of two, so its three ledger decoders refuse those
+    (internal/event decodeFlexObject); its integer schema_version and its times refuse the rest."""
     name, value = amount.split(":")
     version = re.search(r'"schema_version":(\d+)', line).group(0)
     other = '"' + name[1].upper() + name[2:]
@@ -1025,6 +1025,27 @@ class ReadOnceTests(ReadOnceHarness):
         self.ledger.write_text(good)
         self.assertTrue(self.read(FakeFlex()), "put back, the ledger is read and appended to again")
         self.assertEqual(len(self.records()), 2)
+
+    def test_a_ledger_line_whose_transaction_id_reads_as_a_restatement_is_never_appended_to(self):
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_text()
+        for suffix in (":restated:1", ":restated:x", ":restated:"):
+            with self.subTest(suffix):
+                self.ledger.write_text(good.replace("900000101", "900000101" + suffix))
+                self.assert_set_aside(fixture("statement.xml"), "line 1 is not a cash movement")
+
+    def test_every_form_of_line_is_byte_for_byte_the_one_the_engines_decoder_is_tested_on(self):
+        # internal/event TestTheCashLedgerTheReaderWritesIsRead decodes the same file, so the two sides cannot drift.
+        lines = []
+        for basis in (None,) + flex.BASES:
+            for note in (None,) + flex.NOTES:
+                posting = flex.Posting(str(900000401 + len(lines)), flex.TRANSFER, "Deposits/Withdrawals",
+                                       datetime(2027, 1, 14, 5, len(lines), tzinfo=timezone.utc),
+                                       Decimal("2500" if note is None else "-400.50"), "USD", False)
+                lines.append(flex._line(flex._record(posting, Decimal("20000.25"), "USD", basis, note)))
+        self.ledger.write_text("".join(lines))
+        self.assertEqual(self.ledger.read_bytes(), fixture("cash-movements.jsonl"))
+        self.assertEqual(len(flex.read_ledger(self.ledger)), 9)
 
     def test_a_transfer_whose_id_reads_as_a_restatement_is_refused_and_the_costs_still_read(self):
         # Its record would share an ID with a cost's restatement, and the engine journals both ledgers by ID.
