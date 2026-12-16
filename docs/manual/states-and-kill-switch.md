@@ -537,6 +537,12 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   withheld as stale keeps waiting for a later one; one read in the same
   second as that reading, or after it, can release the sale. A later urgent
   reading does not move that time (ADR 0019, amended 2026-12-15).
+- **A snapshot passed over this way leaves no record of it.** The journal
+  shows the snapshot arriving and no sale, and nothing says the sale is still
+  waiting; no alert is sent. The snapshot also ends the stale episode, as any
+  new one does. So a full snapshot after an urgent alarm does not by itself
+  mean the sale was decided: compare its `read_at` (or `as_of`, where it has
+  none) with the `as_of` of the margin reading that raised the alarm.
 - **A reading that could not be taken leaves no record.** Silence never sells.
 - An IRA's engine refuses the record: it has no margin alarm.
 

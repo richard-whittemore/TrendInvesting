@@ -376,8 +376,8 @@ func TestTheExitsRetryDoesNotWaitForTheAlarm(t *testing.T) {
 }
 
 // TestAMissingTimeNeverReleasesTheMarginSale: a snapshot that states no read
-// time is taken as read at its stamp, which is never later than its read;
-// one that should state it and does not is refused; and with no time for the
+// time is taken as read at its stamp, which is then its read time; one that
+// should state it and does not is refused; and with no time for the
 // alarm nothing releases the sale (fail closed, AGENTS.md).
 func TestAMissingTimeNeverReleasesTheMarginSale(t *testing.T) {
 	g := gate(t, limits(), event.TradingModeDryRun)

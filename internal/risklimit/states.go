@@ -227,7 +227,13 @@ func (g *Gate) checkMarginReading(id string, p event.MarginReadingPayload) error
 }
 
 // snapshotReadAt is when broker snapshot s was read: its read time when it
-// states one (version 2), else the time it is stamped as of.
+// states one (from version 2), else the time it is stamped as of, which for
+// version 1 is the read time itself (event.BrokerSnapshotSchemaVersion).
+// Only a stamp at a close precedes the read, and a snapshot stamped so must
+// state its read time or is refused (event.BrokerSnapshotPayload.Validate).
+// So the fallback is never an early time, neither for a snapshot that would
+// release a sale nor for one that raised the alarm the sale waits on, where
+// an early time would release it too soon (awaitsAlarm).
 func snapshotReadAt(s event.BrokerSnapshotPayload) time.Time {
 	if s.ReadAt.IsZero() {
 		return s.AsOf
