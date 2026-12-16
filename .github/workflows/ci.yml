@@ -8,11 +8,11 @@ on:
 permissions:
   contents: read
 
-# One run at a time per pull request: a push (synchronize) cancels the run of
-# the head it replaced, whose result no merge can use. A reopened pull
-# request's run is for the same head, so it has a group of its own: no event
-# cancels a run of the current head, whose `go` check gates the merge. A run on
-# main has its own too, so it is never cancelled and never waits for another
+# A push to a pull request (synchronize) cancels the run of the head it
+# replaced, whose result no merge can use. A reopened pull request's run is for
+# the same head, so it has a group of its own: no event cancels a run of the
+# current head, whose `go` check gates the merge. A run on main has its own
+# too, so it is never cancelled and never waits for another
 # (docs/development.md, "Local checks").
 concurrency:
   group: ci-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
