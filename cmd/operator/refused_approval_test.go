@@ -119,6 +119,8 @@ func TestAFreshRunIsNotApprovedBlindToARefusedSale(t *testing.T) {
 	unread := func(e event.Envelope) event.Envelope { e.SchemaVersion = 99; return e }
 	unreleased := sale
 	unreleased.ClientOrderID = "tw-sale-9"
+	cutShort, spaced := sale, sale
+	cutShort.ClientOrderID, spaced.ClientOrderID = "tw-sale-", "tw-sale-1 "
 	canceled := func(p *event.LimitOrderLifecyclePayload) {
 		p.Status, p.Message = event.OrderLifecycleStatusCanceled, "canceled"
 	}
@@ -134,6 +136,11 @@ func TestAFreshRunIsNotApprovedBlindToARefusedSale(t *testing.T) {
 		"a status of the sale that disagrees with it":        {boost, []event.Envelope{saleStatus(t, sale, "s1", func(p *event.LimitOrderLifecyclePayload) { p.Quantity = 21 })}, "sale tw-sale-1 (20 SPY): execution.order.lifecycle s1, refused: ", true},
 		"a status of the sale at an unknown version":         {boost, []event.Envelope{unread(saleStatus(t, sale, "s1", nil))}, "sale tw-sale-1 (20 SPY): execution.order.lifecycle s1, refused: ", true},
 		"an order the log did not release":                   {boost, []event.Envelope{unread(saleFill(t, unreleased, "e1", 20))}, `order "tw-sale-9", which the log did not release and which may be a sale: execution.fill e1, refused: `, true},
+		"a fill whose order ID is cut short":                 {boost, []event.Envelope{saleFill(t, cutShort, "e1", 20)}, `order "tw-sale-", which the log did not release and which may be a sale: execution.fill e1, refused: `, true},
+		"an IRA's fill whose order ID is cut short":          {ira, []event.Envelope{saleFill(t, cutShort, "e1", 20)}, `order "tw-sale-", which the log did not release and which may be a sale: execution.fill e1, refused: `, true},
+		"a status whose order ID has a stray space":          {boost, []event.Envelope{saleStatus(t, spaced, "s1", nil)}, `order "tw-sale-1 ", which the log did not release and which may be a sale: execution.order.lifecycle s1, refused: `, true},
+		"an IRA's status whose order ID has a stray space":   {ira, []event.Envelope{saleStatus(t, spaced, "s1", nil)}, `order "tw-sale-1 ", which the log did not release and which may be a sale: execution.order.lifecycle s1, refused: `, true},
+		"a cut-short fill after the whole fill":              {boost, []event.Envelope{whole, saleFill(t, cutShort, "e2", 20)}, `order "tw-sale-", which the log did not release and which may be a sale: execution.fill e2, refused: `, true},
 		"an order the report does not name":                  {boost, []event.Envelope{{ID: "e1", Type: event.FillEventType, SchemaVersion: 99, Payload: encoded(t, map[string]int{"order": 7})}}, "an order the report does not name, which may be a sale: execution.fill e1, refused: ", true},
 		"a cancel after the whole fill":                      {ira, []event.Envelope{whole, saleStatus(t, sale, "late", canceled)}, "sale tw-sale-1 (20 SPY): execution.order.lifecycle late, refused: ", true},
 		"another fill after the whole fill":                  {ira, []event.Envelope{whole, saleFill(t, sale, "e2", 1)}, "sale tw-sale-1 (20 SPY): execution.fill e2, refused: ", true},
@@ -220,6 +227,27 @@ func TestAFreshRunIsNotApprovedBlindToARefusedSale(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestAnUnmatchedReportWithNoSaleBeforeItNeedsNoBook: a report the build
+// reads whose order ID matches no released order may be about any order
+// released before it (ADR 0026, point 2, clarified 2026-12-16), so when no
+// sale was, it hides none and the approval needs no stated book.
+func TestAnUnmatchedReportWithNoSaleBeforeItNeedsNoBook(t *testing.T) {
+	buy, earlier := heldSale(), heldSale()
+	buy.ClientOrderID, buy.Side = "tw-buy-1", event.OrderSideBuy
+	earlier.ClientOrderID = "tw-earlier-run"
+	for name, decisions := range map[string][]event.Envelope{"no order released": nil, "only a buy released": {releasedOrder(t, buy)}} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
+			endedLog(t, path, event.TargetWeightStrategyBoost, decisions, saleFill(t, earlier, "e1", 20))
+			said, err := invoke(t, "approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at)
+			if err != nil || strings.Contains(said, "CHECK IBKR FIRST") {
+				t.Errorf("printed %q, %v; want it approved with nothing to check", said, err)
+			}
+		})
 	}
 }
 

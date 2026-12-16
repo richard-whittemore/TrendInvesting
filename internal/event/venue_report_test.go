@@ -10,8 +10,8 @@ import (
 // TestVenueReportNames: a venue's report names the order its
 // client_order_id states, read at any schema version whatever else it
 // holds; one that states none that reads, or one that matches no order the
-// run released, may be about any order released before it (no ADR states
-// that case: it is this code's fail-closed reading, AGENTS.md); and any
+// run released, may be about any order released before it
+// (ADR 0026, point 2, "Boost", clarified 2026-12-16); and any
 // other input names none.
 func TestVenueReportNames(t *testing.T) {
 	for name, c := range map[string]struct {

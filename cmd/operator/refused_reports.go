@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +22,9 @@ import (
 //
 // The log keeps a refused input with no mark of it, so the reports are read
 // by the rule the reporter pages an unread report by
-// (report.OrderLifecycles). A refused report moved nothing in the log (ADR
+// (report.OrderLifecycles), and with them each report that matched no order
+// released when it arrived, which that rule leaves to reconciliation
+// (unmatchedReports). A refused report moved nothing in the log (ADR
 // 0019, "Explained means"), so neither the approval nor the fresh run holds
 // what it says, and a margin alarm's sale made while the account was Normal
 // belongs to no incident, so the approval does not state that sale either.
@@ -72,7 +75,7 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 	}
 	var lines []string
 	onlyLate := true // every report named is a plain late status of a sale the log counts as filled
-	for _, u := range unread {
+	for _, u := range slices.Concat(unread, unmatchedReports(entries, unread)) {
 		if u.Type != event.FillEventType && u.Type != event.OrderLifecycleEventType {
 			continue // the owner's clearance, not a report from IBKR
 		}
@@ -140,6 +143,44 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 	}
 	b.WriteString(section)
 	return true
+}
+
+// unmatchedReports returns each report from IBKR in entries that arrived
+// after a sale was released and gave no order ID released by then, without
+// those in unread. Its ID may be a damaged one (cut short, a stray space), so
+// it may be about any order released before it, that sale included
+// (event.VenueReportNames; ADR 0026, point 2, "Boost", clarified 2026-12-16).
+//
+// Invariant: a release whose order does not decode counts as a sale, so one
+// that cannot be ruled out is never passed over (fail closed, AGENTS.md).
+func unmatchedReports(entries []journal.Entry, unread []report.UnreadReport) []report.UnreadReport {
+	listed := map[string]bool{}
+	for _, u := range unread {
+		listed[u.InputID] = true
+	}
+	released, sale := map[string]bool{}, false
+	var unmatched []report.UnreadReport
+	for _, entry := range entries {
+		e := entry.Envelope
+		if entry.Kind != journal.KindInput {
+			if e.Type == event.OrderReleasedEventType {
+				var o struct {
+					ClientOrderID string `json:"client_order_id"`
+					Side          string `json:"side"`
+				}
+				err := json.Unmarshal(e.Payload, &o)
+				released[o.ClientOrderID] = true
+				sale = sale || err != nil || o.Side != event.OrderSideBuy
+			}
+			continue
+		}
+		matched := false
+		_, ok := event.VenueReportNames(e, func(id string) bool { matched = released[id]; return matched })
+		if ok && !matched && sale && !listed[e.ID] {
+			unmatched = append(unmatched, report.UnreadReport{InputID: e.ID, Type: e.Type, Reason: "its client order ID matches no order released before it", At: e.RecordedAt})
+		}
+	}
+	return unmatched
 }
 
 // lateStatus is what the log shows of a refused report on a sale.

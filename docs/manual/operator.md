@@ -595,7 +595,12 @@ of them at once, so read each one first.
 A report that cannot be read, on an order the log did not release, is held
 back the same way, since the tool cannot rule out a sale: it is listed with
 the client order ID it gives, or, if it gives none, as `an order the report
-does not name`. So is a Boost log that `could not be read for reports`,
+does not name`. So is a report the tool can read whose client order ID matches
+no order released before it, if the log had released a sale by then: the ID may
+be cut short or have a stray space, so the report may be about that sale, and
+the engine reads it the same way ([engine](engine.md), "A refused report from
+IBKR, and the order it names"). It may also be about an order an earlier run
+released; the tool can't tell, so check IBKR all the same. So is a Boost log that `could not be read for reports`,
 because an order record is at a version this tool does not read: check IBKR's
 orders, trades and holdings against everything the run released. (An IRA's log
 with such a record is refused outright, book or no book: see the table below,
@@ -625,8 +630,8 @@ A late cancellation, or a status whose quantity or IBKR order ID disagrees,
 keeps the first message, with the count on its line, and needs the book.
 
 The message changes nothing in the approval itself. The tool
-reads only the log you approve, so a report on an order an earlier run
-released is not named. Only the tool makes this check: the engine does not
+reads only the log you approve, so a report in an earlier run's log is not
+named. Only the tool makes this check: the engine does not
 refuse an approval written by hand without the book, so don't write one.
 
 Take most care over the margin alarm's sale back to 98% made while the
