@@ -33,8 +33,11 @@ IBKR's figures and reports for the engine and sends its released orders.
 See [IBKR adapter](ibkr-adapter.md).
 
 **Alert.** A message from the reporter. An **urgent** one pages you; a
-**routine** one only informs. Most are sent once; reconciliation and
-engine-state alerts repeat every 30 minutes until you **acknowledge** them.
+**routine** one only informs. Most are sent once. Some repeat every 30 minutes
+until you **acknowledge** them: reconciliation and engine-state alerts and, for
+an IRA, a withheld month, a withheld pick and a sell held back. A page about
+the machinery rather than your money (a logged-out Gateway, a failed data job)
+reaches Pushover only when a session is near; ntfy has it at once.
 See [alerts and dashboard](alerts-and-dashboard.md).
 
 **Alert key.** The name at the end of each alert's text, which an
@@ -61,8 +64,9 @@ morning before the open with the Flex reader's executions proof (your
 decision of 2026-10-27; [reconciliation](reconciliation.md), "The
 executions proof"), with no open
 order for the account at IBKR from any client (working, pending or
-cancel-pending), IBKR's executions read in full and none at or since the
-close, every holding with an official close in the file, IBKR's own net
+cancel-pending), IBKR's executions read in full and none since 5 minutes
+before the close (the Gateway's clock may be that far off), every holding
+with an official close in the file, IBKR's own net
 liquidation above zero, the holdings those of the previous close (or the
 **starting book**) adjusted by the fills recorded since, the cash the
 previous close's adjusted by those fills within 1% of the net liquidation
@@ -111,9 +115,16 @@ It is the first record of every run.
 its schema version. Any change gives a different hash, so a changed
 configuration is always a new run (ADR 0016).
 
-**D7-L** (minimum lot). The IRAs' whole-share rule: a pick one share of
-which costs more than its target is replaced by the next stock. See
-[minimum lot](momentum-minimum-lot.md).
+**D7-F** (fractional shares). The rule the Traditional IRA runs: each
+quantity is rounded down to a set step. The step is one share, because IBKR
+refuses fractional orders over its API, so it buys whole shares. A pick worth
+less than one share is skipped and its money stays in cash for the month. See
+[momentum](momentum.md).
+
+**D7-L** (minimum lot). A whole-share rule for an IRA: a pick one share of
+which costs more than its target is replaced by the next stock. The
+Traditional IRA does not run it (it runs **D7-F**); the Roth IRA's example
+configuration still names it. See [minimum lot](momentum-minimum-lot.md).
 
 **Dashboard.** A web page, `ti-dashboard`, listening on `127.0.0.1:8088` on
 the server only, that shows the daily summary, one section per account. See
@@ -185,8 +196,9 @@ written on disk before and after it hands the order to IB Gateway, in the
 file ending `.handover`. See [re-delivery](redelivery.md).
 
 **IB Gateway, IBC.** IB Gateway is IBKR's own login-and-connection program;
-IBC keeps it logged in. All the adapters connect through the one on the
-server. See [IBKR adapter](ibkr-adapter.md).
+IBC keeps it logged in. The server runs one for each IBKR login: `ti-gateway`
+for the joint account and `ti-gateway@trad-ira` for the Traditional IRA. Each
+adapter connects to its own. See [IBKR adapter](ibkr-adapter.md).
 
 **Incident.** The span from an account's first move out of Normal until
 your recovery. Degraded to Halted is the same incident. Each incident gets
@@ -247,7 +259,7 @@ snapshot as of the close, IBKR's last price for one stamped at its read time.
 See [market data](market-data.md).
 
 **MaxSnapshotAge.** How old IBKR's latest **broker snapshot** may be when a
-sell is checked against it (30 minutes for Boost).
+sell is checked against it (30 minutes for Boost and the IRAs).
 
 **Net liquidation.** The account's value if everything were sold: IBKR's
 `NetLiquidation`.
@@ -287,8 +299,9 @@ read the day, or after more than two sessions. See
 
 **Pending file.** The adapter's small file holding the input it is waiting
 for the engine's reply to. The hand-over file (`.handover`), the file of your
-resolve decisions (`.handover.decisions`), the lock (`.lock`) and the outbox
-sit beside it with the same name plus an ending.
+resolve decisions (`.handover.decisions`), the lock (`.lock`), the outbox
+(`.outbox`) and the adapter's other records (`.refused` and more) sit beside it
+with the same name plus an ending.
 See [re-delivery](redelivery.md).
 
 **Quarantine.** A folder beside the logs (or the recordings) where a file
@@ -362,8 +375,10 @@ lower: exempt from the order count, order size and price band.
 
 **RulesVersion.** A version number declared in the code that changes only
 when a rule changes, so two builds with the same rules version replay each
-other's logs exactly (ADR 0016). The target-weight strategies are at
-**1.19.0**; a log written under an earlier one does not replay. Each
+other's logs exactly (ADR 0016). The version this build runs is in the
+[manual's README](README.md), "Current versions". A log written under an
+earlier one may decide differently, so it is not expected to replay exactly
+([shadow replay](shadow-replay.md), "Logs recorded under older rules"). Each
 chapter's "since version x" notes say when a rule arrived.
 
 **Run.** One start of an engine to its stop, with its own name (`TI_RUN`),
@@ -375,8 +390,11 @@ run starts a new one.
 alarm), that brings SPY back to 98% when Boost's exit is refused or the margin
 alarm is urgent. See [states and kill switch](states-and-kill-switch.md#the-one-sale-back-to-98).
 
-**Scope.** What a Degraded account has frozen: the instruments named, and
-`total-cash` when only the cash differs.
+**Scope.** What an incident names in a Degraded account: instruments, orders,
+or `total-cash` when only the cash differs. A named instrument is frozen, and
+so is a named order's instrument. If an order's instrument is not known, or the
+orders themselves are not, every instrument is frozen. Cash freezes no
+instrument, but no account in Degraded buys.
 
 **Sequence.** An input's number in its run's one series. Only the program
 that delivers inputs knows the next number, so the data files carry their
@@ -403,11 +421,12 @@ adapter hands to the engine in order, each input once, behind a fresh
 **broker snapshot**. See [market data](market-data.md).
 
 **Strategy version.** `<strategy>/<rules version>+<build>`, carried on every
-record, for example `boost/1.19.0+<commit>`.
+record, for example `boost/1.38.0+<commit>`.
 
 **Synthetic report.** In dry-run only, the engine's own "never sent,
-cancelled" record for each order a momentum IRA releases, so the next month
-is not held back. It is never an execution. See [engine](engine.md).
+cancelled" record for each order it releases, Boost's included, so an IRA's
+next month is not held back and no unsent Boost sell counts as still being
+sold. It is never an execution. See [engine](engine.md).
 
 **Torn tail.** A partial group at the end of a log, left by a crash in the
 middle of a write. A resume leaves it out; nothing from it was released.
@@ -417,8 +436,8 @@ accepted nor rejected yet: no fill, and no report but "submitted". Each
 decision lists them (`undecided_orders`), so IBKR's late word on any of
 them counts after a restart as it would have without one. An order leaves
 the list at its first word beyond "submitted" (a fill, an expiry or
-cancellation, or a rejection), or, if the adapter never sent it,
-when you record `operator rebalance-cleared` for it; a dry-run lists none
+cancellation, or a rejection), or, if the adapter never sent it, when it is
+retired or you record `operator rebalance-cleared` for it; a dry-run lists none
 (`no_venue: "dry-run"`), since no order reaches IBKR. See
 [boost](boost.md#a-refused-or-unfilled-order-is-planned-again-re-plan).
 

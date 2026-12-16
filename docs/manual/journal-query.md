@@ -24,10 +24,13 @@ reports anything.
 
 ## Running it
 
-On the server it is installed: `deploy/build-engine.sh` builds it beside
-the engine from the same commit, and `deploy/provision.sh` installs it in
-`/opt/trend-investing/bin` and links it into `/usr/local/bin`. The logs
-belong to the engine's user, so run it as that user:
+On the server it is installed in `/opt/trend-investing/bin` and linked into
+`/usr/local/bin`. Each `sudo ti-release <tag>` updates it with the other
+programs that never trade, while the engine keeps its build until an approved
+fresh run ([server](server.md), "Installing the engine is a separate owner
+step"). So it is often newer than the engine that wrote the log. That is
+normal: it still reads the older record versions listed under "What it reads"
+below. The logs belong to the engine's user, so run it as that user:
 
 ```
 sudo -u ti-trader journal-query <report> [flags] /var/lib/trend-investing/engines/<instance>/<run>.log
@@ -49,7 +52,7 @@ Reports:
 | Report | Answers |
 | --- | --- |
 | `orders` | orders planned, released and refused, trades skipped (sized but not ordered), and order lifecycle changes |
-| `fills` | each fill with quantity, price and commission |
+| `fills` | each fill with quantity (a sell's is shown negative), price and commission |
 | `refusals` | refused orders, withheld sales back to 98% and engine-state changes (degraded, halted) |
 | `totals` | fills, shares bought and sold, and commission per instrument per year, plus a TOTAL row (per account when the selection contains fractional records) |
 | `positions` | the holding after each fill, rebuilt from the fills; a recorded symbol change moves the holding to the new id, a split and its cash in lieu move it as the engine does, and a Turtle delisting closes it (below) |
@@ -135,7 +138,7 @@ a dry-run engine's own report on an order it never sent
 but did not order (`skipped`, below). It prints no `working` or `pending` value, and it never shows an order you
 placed by hand. A released sell has ended only once it has a
 `lifecycle-canceled` or `lifecycle-invalid` row, or `fills` shows it filled
-in full; `lifecycle-cancel-pending` may still fill. And with the adapter
+in full (or the adapter retired it unsent, which this tool does not show); `lifecycle-cancel-pending` may still fill. And with the adapter
 stopped, nothing IBKR does reaches the journal. So the check before any sale
 by hand is IBKR's own list of open orders, in its app; use `orders` to see
 which sells the program released and what IBKR last said of them
@@ -167,9 +170,12 @@ Which trades did the program size but not order?
 
 `orders` lists each as `skipped`: the side, a quantity of 0 (nothing was
 ordered), the price the trade was sized at, and in the note the reason
-(`below-one-share`, `scaled-below-one-share` or `held-by-working-sells`,
+(`below-one-share`, `scaled-below-one-share`, `below-increment`,
+`scaled-below-increment` or `held-by-working-sells`,
 explained in [momentum minimum lot](momentum-minimum-lot.md)) and the
 shares the rule asked for, to at most six decimals; a smaller size is shown in scientific notation.
+For the Traditional IRA that share count always reads 0: its record states
+the money the trade was worth instead, which this report does not show.
 
 ```
 $ journal-query orders -instrument BBB ira.log
@@ -255,8 +261,9 @@ adds nothing to `fills`, `totals` or `positions`.
 
 ## What can go wrong, and what the tool does
 
-The tool prints its error on one line and exits with status 1. Apart from
-`reconcile`'s disagreements, it prints no table when it refuses.
+The tool prints its error on one line and exits with status 1. It prints no
+table when it refuses, except that `reconcile` prints its table before it
+reports disagreements or fills no snapshot covers yet.
 
 | What you see | What the program does | What you do |
 | --- | --- | --- |
@@ -271,7 +278,7 @@ The tool prints its error on one line and exits with status 1. Apart from
 | `...: refused, the journal does not verify: ...` | The journal's header or a line cannot be read (not a chain break). | As above. |
 | `...: refused, the durable log does not verify: ...` | A durable log (the engine's crash-safe log, ADR 0027) is damaged, not merely torn, and is refused whole. Only committed groups are ever reported: the uncommitted tail a crash can leave is left out silently. | Keep it as evidence; see `docs/runbooks/durable-log.md`, "An unrecoverable log". |
 | `... and ... overlap: over the sequences both hold they record the same history ...` | Refuses: a resumed run's log begins with every record of the log it resumed, and a second copy of a journal holds all its records again, so naming both would count that history twice. | Name one file per run ("Running it"). |
-| `...: record N: ... at schema version V, which this build does not read (it reads [...])` | Refuses a record from a newer or older build rather than guess at a figure. | Run the `journal-query` built from the same commit as the engine that wrote the file (on the server they are built together). |
+| `...: record N: ... at schema version V, which this build does not read (it reads [...])` | Refuses a record from a newer or older build rather than guess at a figure. | The file was usually written by a newer engine than this `journal-query`. `ti-release --status` shows both builds. Use a `journal-query` from the engine's commit or a later one. |
 | `...: record N: ...` naming a value (a fill with a negative quantity or an unknown kind, say) | The chain only proves the file was not altered, so each record's values are checked too; the file is refused before any figure is printed. | Keep the file; open an issue with the record named. |
 | `...: record N: fill "..." conflicts with record M, which used the same fill id differently` | Refuses. The same fill id with the same execution (an absent and an empty unit list are the same, and one instant is the same in any UTC offset) is one execution, counted once; with different content it is a conflict. | Open an issue with both records. |
 | `...: record N: the fill cannot be attributed to an account: the journal names K accounts and a fill names none` | `positions` and `reconcile` refuse rather than guess which account a Turtle fill belongs to. | Nothing for Boost or the IRAs: their fills name their account. |
@@ -318,13 +325,17 @@ passed over), cash-in-lieu decisions (version 1), Delisting Exits
 (`strategy.campaign.exited` version 2 with reason `delisting`; exits for
 any other reason are passed over), and account
 snapshots of versions 3 (whole-share positions), 4 (whole-share positions and
-cash), 5 (fractional positions) and 6 (fractional positions and cash); cash
-is not reported. The equity-and-cash snapshot (version 2), which holds no
+cash), 5 (fractional positions), 6 (fractional positions and cash) and 7
+(as 6, when IBKR gave no settled cash); cash is not reported. The equity-and-cash snapshot (version 2), which holds no
 positions, is passed over by design, but aggregations refuse a nonzero
 `quantity_scale` on that schema.
 
-It does not report the broker snapshots, the marks, the bars, withheld
-decisions, the morning reconciliation's results (`risk.reconciliation.result`;
+It does not report an order the adapter retired without sending
+(`execution.order.retired`): `orders` shows it as released, with nothing after
+it. The routine message `<account>: order <id> retired (...)` tells you
+([order lifecycle](order-lifecycle.md)). Nor does it report the broker
+snapshots, the margin readings and alarms, the marks, the bars, deposits,
+withdrawals and costs, withheld decisions, the morning reconciliation's results (`risk.reconciliation.result`;
 the engine-state change one causes does show in `refusals`) or alert
 acknowledgements. For those, read the alert, the dashboard, or the file
 itself.
