@@ -255,7 +255,9 @@ keeps the report in its log and keeps running. The refusal does not mark the
 order as one IBKR has named, so on its own the engine would still accept a
 retirement of that order. For the sale back to 98% that would allow a second
 sale in the same incident, although the refused report may mean the first one
-reached IBKR (ADR 0019 allows one attempt).
+reached IBKR (ADR 0019 allows one attempt). For an order of the
+Traditional IRA's rebalance, the engine would count the order as ended with
+nothing filled, although IBKR may have filled it.
 
 **The adapter stops first, and its pending file is what holds it there.** While
 that file is in place, no retirement of the order reaches the engine:
@@ -297,8 +299,10 @@ orders and in the trades, before you do anything else.
   read in IBKR, settle the held report with `relay.py resolve --run-ended`,
   and start the adapter ([operator](operator.md), "A report on a cleared
   order", has the steps).
-- **A report at an unknown version** ("schema version ... is not the version
-  ... this build reads"): **no working restart exists today.** The adapter
+- **A report at an unknown version** (the first stop says "schema version ...
+  is not the version ... this build reads", or for the Traditional IRA "is not
+  one of the versions ... this build reads"; each later start's says "cannot be
+  read at line ..."): **no working restart exists today.** The adapter
   cannot read the ended run's log, so a fresh run's adapter stops at every
   start ("cannot be read at line ..."), and `resolve --run-ended` refuses for
   the same reason. Leave the adapter stopped, stop the engine, and manage the
@@ -489,6 +493,8 @@ incident reach a person; an order IBKR never acknowledged is one.
   the owner's commands send no retirement either. A fresh run starts the
   adapter again after the fill past its shares, and not after either report
   at an unknown version.
+- `adapter/ibkr`, `RefusedIraRecordTests`: the same for an order of the
+  Traditional IRA's rebalance, the fresh run apart, which is not tested there.
 - `cmd/engine`, `TestABoostEngineRecordsTheAcknowledgementOfAnOrderItReleased`
   and `TestTheLogRecordsAnOrderCommittedThenReleasedThenAcknowledged`: a real
   paper engine, fed over its socket, records the order and its states.
