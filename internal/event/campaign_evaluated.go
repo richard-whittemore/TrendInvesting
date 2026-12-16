@@ -101,8 +101,9 @@ type CampaignEvaluatedPayload struct {
 	ExitChannelLow   float64 `json:"exit_channel_low"`
 	ExitChannelReady bool    `json:"exit_channel_ready"`
 	// ExitConditionMet is whether this bar's low breached the Exit Channel
-	// (see the type's doc comment). When true, the same bar also emits an
-	// ExitProposalPayload naming the same CampaignID and Level.
+	// (see the type's doc comment). When true, Turtle also proposed the
+	// exit on the same bar (strategy.exit.proposed, retired; ADR 0029,
+	// point 4).
 	ExitConditionMet bool `json:"exit_condition_met"`
 	// DollarsPerPoint is the instrument's contract multiplier (1 for
 	// shares), restated so AggregateOpenRisk is independently re-derivable

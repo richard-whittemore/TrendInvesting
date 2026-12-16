@@ -13,11 +13,10 @@ import (
 
 // campaignEntryPrice is the price the fixtures below fill at.
 //
-// It is deliberately NOT the trade proposal's entry level (200, see
-// validTradeProposal): the whole point is that a Campaign records the
-// price that actually filled, including the producer's slippage (ADR 0013),
-// rather than the level the Signal fired at. A fixture that used 200 for both
-// could not tell the two apart.
+// It is deliberately NOT the trade proposal's entry level (200): the whole
+// point is that a Campaign records the price that actually filled, including
+// the producer's slippage (ADR 0013), rather than the level the Signal fired
+// at. A fixture that used 200 for both could not tell the two apart.
 //
 // A float64 variable rather than an untyped constant, for the reason recorded
 // on proposalN: Validate re-derives the Protective Stop exactly, and Go
@@ -27,7 +26,7 @@ import (
 var campaignEntryPrice = 201.25
 
 // validFill returns an entry fill that satisfies every validation rule: the
-// full 133-share Unit of validTradeProposal, executed at campaignEntryPrice.
+// full 133-share Unit, executed at campaignEntryPrice.
 func validFill() event.FillPayload {
 	return event.FillPayload{
 		InstrumentID: "AAPL",

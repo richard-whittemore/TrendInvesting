@@ -56,8 +56,7 @@ const RuleStopLadderRaisedByHalfN = "stop-ladder.raised-by-half-n"
 
 // The two reasons ProtectiveStopSetPayload.Reason carries today — a closed
 // set, not free text, for the same "groupable journal" reasoning
-// ProposalDeclinedPayload.Reason and ExitReasonStop/ExitReasonExitChannel
-// already follow.
+// ExitReasonStop and ExitReasonExitChannel already follow.
 const (
 	// ProtectiveStopReasonInitial means this is a Unit's OWN first stop,
 	// set the moment its fill was accepted — Unit 1's at Campaign-open, or

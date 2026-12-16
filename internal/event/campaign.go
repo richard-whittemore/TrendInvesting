@@ -56,9 +56,9 @@ const ADRCampaignFrozenAtEntry = "0006"
 // slippage. ADR 0013 measures the Add Ladder from the slipped fill, as Faith
 // specifies [T p.19], so a Campaign recording the level the Signal fired at
 // would put every later rung of both ladders in the wrong place. The
-// corresponding TradeProposalPayload.ProtectiveStopIntent was measured from
-// the intended level and is deliberately a different number; ProtectiveStop
-// here is the real one.
+// corresponding trade proposal's stop intent was measured from the intended
+// level and is deliberately a different number; ProtectiveStop here is the
+// real one.
 //
 // Deliberately out of scope, so nothing here should be read as having been
 // handled:
@@ -136,7 +136,7 @@ type CampaignOpenedPayload struct {
 //  1. **The position never exceeds the Unit that was sized.** FilledQuantity
 //     must be positive and at most UnitQuantity. An over-execution risks more
 //     capital than the sizing arithmetic budgeted for, which is the one
-//     direction TradeProposalPayload's truncation invariants never permit.
+//     direction its truncation to whole shares never permits.
 //
 //  2. **The Protective Stop matches its derivation and is reachable.** It must
 //     be exactly EntryPrice - StopMultiple x CampaignN, and a legitimate stop
@@ -144,9 +144,8 @@ type CampaignOpenedPayload struct {
 //     that shape (strictly below entry, positive) is stated; a long position
 //     cannot be stopped out at or below zero, so a level failing it would
 //     leave a Campaign unprotected in fact while looking protected in the
-//     journal. Exact float64 equality on the derivation is deliberate,
-//     for the reason recorded on TradeProposalPayload.Validate: the stated
-//     value must be the identical value the derivation produces, so any
+//     journal. Exact float64 equality on the derivation is deliberate: the
+//     stated value must be the identical value the derivation produces, so any
 //     tolerance would let a differently-derived stop through, which is the
 //     defect the check exists to catch. A producer must therefore compute the
 //     level in float64, in this expression order.
@@ -275,9 +274,7 @@ const CampaignExitedEventType = "strategy.campaign.exited"
 //
 // ExitReasonDelisting is a new value of the already-required Reason field,
 // so it needed no version-3 bump: no earlier record ever wrote "delisting",
-// so there is nothing an older reader could mistake it for (the same
-// reasoning ExpiryReasonInputStreamEnded's own doc comment states for
-// ProposalExpiredPayload.Reason).
+// so there is nothing an older reader could mistake it for.
 const CampaignExitedSchemaVersion uint32 = 2
 
 // RuleCampaignExitedByStop names the rule for CampaignExitedPayload.Rule
@@ -292,16 +289,14 @@ const RuleCampaignExitedByStop = "campaign.exited.by-stop"
 // restatement of ADR 0005's rule 1, "gaps fill at the open".
 const ADRCampaignExitRecordsTheFill = "0005"
 
-// The enumerated reasons a Campaign can exit. A closed set, not free text,
-// for the same reason ProposalDeclinedPayload.Reason and
-// ProposalExpiredPayload.Reason are: a journal must be groupable by it.
+// The enumerated reasons a Campaign can exit. A closed set, not free text:
+// a journal must be groupable by it.
 const (
 	// ExitReasonStop means a fill said the Protective Stop was hit.
 	ExitReasonStop = "stop"
-	// ExitReasonExitChannel is declared in exit_proposal.go, next to
-	// ExitProposalPayload, which names the identical string: a fill said
-	// price fell below the Exit Channel low (The Turtle Rules p.26, ADR
-	// 0002).
+	// ExitReasonExitChannel means a fill said price fell below the Exit
+	// Channel low (The Turtle Rules p.26, ADR 0002).
+	ExitReasonExitChannel = "exit-channel"
 	// ExitReasonDelisting is a new enumerated value on this already-existing
 	// payload and event type, not a new one — every exit is the same
 	// underlying fact, a Campaign's life ended, and why (CONTEXT.md:
@@ -535,9 +530,7 @@ type CampaignExitedPayload struct {
 // tolerance would let a differently-derived result through, which is the
 // defect the check exists to catch. AverageMoveInN and RealisedResultInUnitN
 // are re-derived by calling internal/sizing's own functions rather than
-// re-typing the formula here, so the two cannot drift apart — the same
-// discipline TradeProposalPayload.Validate already follows for
-// sizing.RealisedRiskAtStop.
+// re-typing the formula here, so the two cannot drift apart.
 func (p CampaignExitedPayload) Validate() error {
 	var errs []error
 	if p.CampaignID == "" {
