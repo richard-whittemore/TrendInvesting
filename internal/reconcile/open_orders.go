@@ -43,7 +43,9 @@ type JournalledOrder struct {
 // read, or the approved starting book's, a whole second; a report dated from
 // then on explains a change. Orders must hold every order that could still be
 // open, each client order ID once, those the journal has seen end included:
-// one left out is unknown when IBKR lists it.
+// one left out is unknown when IBKR lists it. An order that has ended, or was
+// cleared, may be left out once an anchor recorded after its last report is
+// verified; the caller judges that by the journal's order, not by dates.
 type JournalledOrders struct {
 	AccountID    string
 	AnchorReadAt time.Time
@@ -90,10 +92,12 @@ const (
 	OrderMissing = "missing-order"
 	// OrderChanged: an attribute differs from the journal's.
 	OrderChanged = "changed-order"
-	// OrderClearedReported: a report since the anchor proves the owner's
-	// clearance of the order wrong: a fill, or the venue's first word on an
+	// OrderClearedReported: a report journalled after the owner's clearance
+	// of the order proves it wrong: a fill, or the venue's first word on an
 	// order cleared before it had reported any (ADR 0026, amended 2026-10-18:
-	// "proves the clearance wrong").
+	// "proves the clearance wrong"). There is one per order, on its own
+	// instrument, for as long as the caller lists the order
+	// (JournalledOrders).
 	OrderClearedReported = "cleared-order-reported"
 	// OrderContainment: the instrument's working sells exceed its holding, so
 	// they could fill and open a short: CONTAINMENT REQUIRED (ADR 0019,
@@ -184,8 +188,16 @@ func (e *expectedOrder) end(state string) bool {
 //     (risklimit's ObserveLifecycle and CheckFill). A synthetic report is a
 //     dry run's own and expects nothing.
 //   - A lifecycle report on an order the venue had acknowledged before the
-//     owner cleared it changes nothing; a fill after a clearance, or a first
-//     word on an order cleared without one, is a finding.
+//     owner cleared it changes nothing here: it agrees that the order
+//     reached the venue, and the comparison still names the order if IBKR
+//     lists it. ADR 0026 has any report on a cleared order stop the run, and
+//     the engines do that themselves: the momentum run refuses it as on a
+//     terminal order (event.OrderReports), and Boost refuses it by its own
+//     check, and refuses to clear an order the venue has named at all.
+//   - A fill journalled after a clearance, or a first word on an order
+//     cleared without one, is a finding whatever its date: a delayed report
+//     can be dated before the anchor and journalled after it, and the inputs
+//     do not say which, so it is never taken as the anchor's.
 //   - A report dated after the read is no part of what was read, so the two
 //     do not describe one cutoff (ADR 0019, "must describe a coherent
 //     cutoff"): unverifiable. One of the read's own second counts, since it
@@ -288,10 +300,14 @@ func OpenOrders(journal JournalledOrders, observed OpenOrdersObservation) OpenOr
 		}
 		switch {
 		case len(e.contradictions) > 0:
+			quoted := make([]string, 0, len(e.contradictions))
+			for _, id := range e.contradictions {
+				quoted = append(quoted, strconv.Quote(id))
+			}
 			r.Findings = append(r.Findings, OrderFinding{
 				Kind: OrderClearedReported, InstrumentIDs: []string{q.InstrumentID}, ClientOrderID: q.ClientOrderID, BrokerOrderID: e.venueID,
-				Detail: fmt.Sprintf("the owner cleared the %s of %s %s, and %s after it prove the clearance wrong; %s filled in all", q.Side,
-					event.FormatQuantity(q.Quantity, q.QuantityScale), q.InstrumentID, strings.Join(e.contradictions, ", "), event.FormatQuantity(e.filled, q.QuantityScale)),
+				Detail: fmt.Sprintf("the owner cleared the %s of %s %s, and journalled event(s) %s after the clearance prove it wrong; %s filled in all", q.Side,
+					event.FormatQuantity(q.Quantity, q.QuantityScale), q.InstrumentID, strings.Join(quoted, ", "), event.FormatQuantity(e.filled, q.QuantityScale)),
 			})
 		case f.Kind == "" && len(e.events) > 0:
 			r.Explained = append(r.Explained, OrderExplanation{InstrumentID: q.InstrumentID, ClientOrderID: q.ClientOrderID, EventIDs: e.events})
@@ -339,10 +355,11 @@ func expectedOrders(journal JournalledOrders, observed OpenOrdersObservation) (e
 				reasons = append(reasons, fmt.Sprintf("order %s: report %q: %v", q.ClientOrderID, p.ID, err))
 			case at.After(observed.ReadAt):
 				reasons = append(reasons, fmt.Sprintf("order %s: report %q is dated %s, after the open orders were read", q.ClientOrderID, p.ID, stamp(at)))
-			case at.Before(journal.AnchorReadAt):
-				// The anchor was verified with it.
 			case wasCleared && (changed || e.reported != wasReported):
+				// Judged by its place in the journal, whatever its date.
 				e.contradictions = append(e.contradictions, p.ID)
+			case at.Before(journal.AnchorReadAt):
+				// Dated before the anchor, it is no change since it.
 			case changed:
 				e.events = append(e.events, p.ID)
 			}

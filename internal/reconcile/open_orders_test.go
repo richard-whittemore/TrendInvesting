@@ -671,8 +671,9 @@ func TestALifecycleReportAfterAClearanceOfAnAcknowledgedOrderChangesNothing(t *t
 
 // A fill after a clearance, or any first word on an order cleared before the
 // venue reported it, proves the clearance wrong (ADR 0026, amended
-// 2026-10-18): a finding on the instrument, whatever IBKR lists, until an
-// anchor verified after it.
+// 2026-10-18): a finding on the instrument, whatever IBKR lists and whatever
+// the venue's date on it, since the date does not say whether the anchor
+// already took it in.
 func TestAReportThatContradictsAClearanceIsAFinding(t *testing.T) {
 	o := released()
 	ack := lifecycle("ack", o, spyVenue, event.OrderLifecycleStatusSubmitted, before)
@@ -698,7 +699,7 @@ func TestAReportThatContradictsAClearanceIsAFinding(t *testing.T) {
 			}
 			r := reconcile.OpenOrders(with(since, since), seen())
 			wantKinds(t, r, "cleared-order-reported SPY")
-			if f := r.Findings[0]; f.ClientOrderID != spyOrder || !strings.Contains(f.Detail, "later") || len(r.Explained) != 0 {
+			if f := r.Findings[0]; f.ClientOrderID != spyOrder || !strings.Contains(f.Detail, `journalled event(s) "later" after the clearance prove it wrong`) || len(r.Explained) != 0 {
 				t.Errorf("finding %+v, explained %+v", f, r.Explained)
 			}
 			both := kinds(reconcile.OpenOrders(with(since, since), seen(openSPY())))
@@ -706,7 +707,13 @@ func TestAReportThatContradictsAClearanceIsAFinding(t *testing.T) {
 			if !slices.Equal(both, []string{"changed-order SPY", "cleared-order-reported SPY"}) {
 				t.Errorf("findings %q with the order still listed", both)
 			}
-			wantKinds(t, reconcile.OpenOrders(with(before, before), seen()))
+			// Dated before the clearance and the anchor, and journalled after
+			// the clearance: its report was delayed.
+			delayed := reconcile.OpenOrders(with(before.Add(2*time.Minute), before.Add(time.Minute)), seen())
+			wantKinds(t, delayed, "cleared-order-reported SPY")
+			if len(delayed.Explained) != 0 {
+				t.Errorf("explained %+v beside a difference", delayed.Explained)
+			}
 		})
 	}
 }
