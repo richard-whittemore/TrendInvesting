@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
 )
@@ -80,9 +79,9 @@ func DecodeFlexLedger(raw []byte) ([]FlexLedgerRecord, error) {
 }
 
 // DecodeFlexLedgerLine reads one line of the Flex reader's ledger as the
-// reader writes it: UTF-8 text, exactly its fields, each spelled as written
-// and stated once (decodeFlexObject), account.cash-movement at version 2 from
-// ibkr-flex, a note the reader writes or none, a payload valid at that
+// reader writes it: text (flexTextAsWritten), exactly its fields, each
+// spelled as written and stated once (decodeFlexObject),
+// account.cash-movement at version 2 from ibkr-flex, a note the reader writes or none, a payload valid at that
 // version with a named basis or none stated, its currency and both times as
 // written (flexValuesAsWritten), its ID the prefix and the payload's transaction ID, and its event
 // time the payload's as of. A transaction ID holding FlexCostRestated is
@@ -93,8 +92,8 @@ func DecodeFlexLedger(raw []byte) ([]FlexLedgerRecord, error) {
 // engine and the reports (internal/report, ParseCashLedger) read the ledger
 // by this one rule.
 func DecodeFlexLedgerLine(line []byte) (FlexLedgerRecord, error) {
-	if !utf8.Valid(line) { // encoding/json reads a bad byte as U+FFFD, another text than the file's.
-		return FlexLedgerRecord{}, errors.New("it is not UTF-8 text")
+	if err := flexTextAsWritten(line); err != nil {
+		return FlexLedgerRecord{}, err
 	}
 	var l flexLedgerLine
 	recordStates, err := decodeFlexObject(line, flexRecordFields, &l)
@@ -260,9 +259,9 @@ func DecodeFlexCosts(raw []byte) ([]FlexCostRecord, error) {
 }
 
 // DecodeFlexCostLine reads one line of the Flex reader's costs ledger as the
-// reader writes it: UTF-8 text, exactly its fields, each spelled as written
-// and stated once (decodeFlexObject), account.cost at version 1 from
-// ibkr-flex, its currency and both times as written (flexValuesAsWritten), a
+// reader writes it: text (flexTextAsWritten), exactly its fields, each
+// spelled as written and stated once (decodeFlexObject), account.cost at
+// version 1 from ibkr-flex, its currency and both times as written (flexValuesAsWritten), a
 // payload valid for its ID (CostPayload.ValidateRecord) with its amount
 // stated (a missing or null amount is never read as 0, a restatement's
 // reversal), its event time the payload's as of, and the reader's note on a
@@ -272,8 +271,8 @@ func DecodeFlexCosts(raw []byte) ([]FlexCostRecord, error) {
 // and the reports (internal/report, ParseCostLedger) read the ledger by this
 // one rule.
 func DecodeFlexCostLine(line []byte) (FlexCostRecord, error) {
-	if !utf8.Valid(line) { // encoding/json reads a bad byte as U+FFFD, another text than the file's.
-		return FlexCostRecord{}, errors.New("it is not UTF-8 text")
+	if err := flexTextAsWritten(line); err != nil {
+		return FlexCostRecord{}, err
 	}
 	var l flexLedgerLine
 	recordStates, err := decodeFlexObject(line, flexRecordFields, &l)

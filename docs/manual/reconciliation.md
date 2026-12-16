@@ -614,8 +614,11 @@ refuses a cash ledger, a costs ledger or a dividends file holding a byte that
 is not UTF-8 text, naming the file, and adds nothing to it; the adapter's cash
 check after the close then fails for either of the two ledgers. The engine,
 the reporter and the dashboard refuse the same ledger, naming the line, rather
-than read the byte as another character. Accented and other valid text is read
-as written.
+than read the byte as another character. All of them also refuse a line that
+escapes half a character (a JSON surrogate such as `\ud800` without its other
+half), naming the line: the engine would read it as another character, and so
+as another transaction ID than the Flex reader does. Accented and other valid
+text is read as written.
 
 **A transaction ID holding `:restated:` (built 2026-12-16).** The reader adds
 that mark to a record's ID when IBKR restates a cost or a dividend (below), so

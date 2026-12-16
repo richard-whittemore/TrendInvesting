@@ -168,8 +168,9 @@ func TestALedgerValueNotWrittenAsTheReaderWritesItRefusesTheLedger(t *testing.T)
 // TestALedgerLineNotUTF8RefusesTheLedger holds both ledgers to the Flex
 // reader's own check (adapter/ibkr/flex.py read_ledger, read_costs): a JSON
 // decoder reads a byte that is not UTF-8 as U+FFFD, so two damaged IDs could
-// be taken for one and a damaged record for a good one. U+FFFD written in
-// the file is valid text, and is read like any other.
+// be taken for one and a damaged record for a good one. It reads half a
+// surrogate pair escaped alone the same way. U+FFFD written in the file, as
+// itself or escaped, is valid text, and is read like any other.
 func TestALedgerLineNotUTF8RefusesTheLedger(t *testing.T) {
 	t.Parallel()
 
@@ -198,13 +199,22 @@ func TestALedgerLineNotUTF8RefusesTheLedger(t *testing.T) {
 		for _, tc := range []struct {
 			name, text string
 			read       bool
+			want       string
 		}{
-			{"a byte no text holds", "\xff", false},
-			{"a character cut short", "\xc3", false},
-			{"half a surrogate pair", "\xed\xa0\x80", false},
-			{"accented text", "\u00e9\u20ac", true},
-			{"a character past U+FFFF", "\U0001f4b0", true},
-			{"U+FFFD as written", "\ufffd", true},
+			{"a byte no text holds", "\xff", false, "UTF-8"},
+			{"a character cut short", "\xc3", false, "UTF-8"},
+			{"half a surrogate pair", "\xed\xa0\x80", false, "UTF-8"},
+			{"accented text", "\u00e9\u20ac", true, ""},
+			{"a character past U+FFFF", "\U0001f4b0", true, ""},
+			{"U+FFFD as written", "\ufffd", true, ""},
+			{"the first half of a pair escaped alone", `\ud800`, false, "surrogate"},
+			{"the second half of a pair escaped alone", `\uDFFF`, false, "surrogate"},
+			{"a pair escaped the wrong way round", `\udcb0\ud83d`, false, "surrogate"},
+			{"a first half before another escape", `\ud83d\u00e9`, false, "surrogate"},
+			{"a first half after an escaped backslash", `\\\ud83d`, false, "surrogate"},
+			{"a whole pair escaped", `\ud83d\udcb0`, true, ""},
+			{"U+FFFD escaped", `\ufffd`, true, ""},
+			{"an escaped backslash and the letters ud800", `\\ud800`, true, ""},
 		} {
 			t.Run(ledger.name+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -223,8 +233,8 @@ func TestALedgerLineNotUTF8RefusesTheLedger(t *testing.T) {
 					}
 					return
 				}
-				if err == nil || !strings.Contains(err.Error(), "line 2") || !strings.Contains(err.Error(), "UTF-8") || ids != nil {
-					t.Errorf("got %q, %v; want the ledger refused, naming line 2 and UTF-8", ids, err)
+				if err == nil || !strings.Contains(err.Error(), "line 2") || !strings.Contains(err.Error(), tc.want) || ids != nil {
+					t.Errorf("got %q, %v; want the ledger refused, naming line 2 and %s", ids, err, tc.want)
 				}
 			})
 		}
