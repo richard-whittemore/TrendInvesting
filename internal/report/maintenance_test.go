@@ -1,6 +1,7 @@
 package report_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
@@ -64,4 +65,13 @@ func TestASellEndedPageIsNamedNeverHeld(t *testing.T) {
 		}
 	}
 	t.Errorf("%s is capital safety and is not in NeverHeld", report.KindSellEnded)
+}
+
+// Excess Liquidity readings that stop while the market is open are capital
+// safety, as the margin alarm is: the page is named in NeverHeld, so no later
+// edit to the held list can hold it (ADR 0026, point 6).
+func TestAStaleMarginReadingPageIsNamedNeverHeld(t *testing.T) {
+	if !slices.Contains(report.NeverHeld, report.KindMarginReadingStale) {
+		t.Errorf("%s is capital safety and is not in NeverHeld", report.KindMarginReadingStale)
+	}
 }
