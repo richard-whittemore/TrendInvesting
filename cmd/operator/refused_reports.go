@@ -27,22 +27,38 @@ import (
 // belongs to no incident, so the approval does not state that sale either.
 // A status the log already read of a sale it counts as filled in full adds
 // nothing and is left out, and any other late status of such a sale is named
-// with that count (readLateStatus). A report that itself says
-// sell is named whatever the log released under its order ID.
+// with that count (readLateStatus). A report on an
+// order released as a buy is left out only when the report itself says buy.
 //
-// Invariant: it changes what is printed, never what is approved. A log whose
-// order records this build does not read is approved as before, and the text
-// says the reports could not be looked for.
-func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.Entry, end restart.EndState, bookStated bool) {
+// It reports whether the approval needs a stated book: when anything is
+// named but plain late statuses of sales the log counts as filled, or when
+// this build does not read the log's order records, so that the reports
+// could not be looked for and a sale cannot be ruled out (fail closed,
+// AGENTS.md).
+//
+// Invariant: a caller writes no approval without a stated book when it
+// reports true, and what it writes never changes what an approval states.
+func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.Entry, end restart.EndState, bookStated bool) (needsBook bool) {
 	strategy := event.TargetWeightStrategyBoost
 	if end.Momentum {
 		strategy = event.TargetWeightStrategyMomentum
 	}
 	const first = "CHECK IBKR FIRST: "
+	const section = " (docs/manual/operator.md, \"A refused report on a sale\")\n"
+	// -positions takes whole shares only, so a rounded fraction would be a
+	// book the fresh run's first reading never matches.
+	const stateBook = ", and only then read the holdings and cash and approve again with that book, whether or not it sold anything: -positions SYM=shares,... (empty when none) -cash <TotalCashValue> -currency " + accountCurrency +
+		"; if IBKR shows a fraction of a share, don't round it: stop and raise it"
 	orders, unread, err := report.OrderLifecycles(entries, strategy)
 	if err != nil {
-		fmt.Fprintf(b, "%s%s could not be read for reports from IBKR on a sale that the engine refused (%v): before you start the fresh run, check IBKR's open orders, trades and holdings against the orders it released, and wait until IBKR shows each sale filled or cancelled\n", first, name, err)
-		return
+		fmt.Fprintf(b, "%s%s could not be read for reports from IBKR on a sale that the engine refused (%v): before you start the fresh run, check IBKR's open orders, trades and holdings against the orders it released, and wait until IBKR shows each sale filled or cancelled", first, name, err)
+		if bookStated {
+			b.WriteString("; the book you stated must be the one after that")
+		} else {
+			b.WriteString(stateBook)
+		}
+		b.WriteString(section)
+		return true
 	}
 	released := map[string]report.Order{}
 	for _, o := range orders {
@@ -89,6 +105,11 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 				}
 			case named.Side == event.OrderSideSell:
 				what = "order " + order + ", released as a buy, which the report calls a sale"
+			case named.Side != event.OrderSideBuy:
+				// The side of a report this build does not read may be
+				// missing or spelled another way, so only "buy" rules a
+				// sale out (fail closed, AGENTS.md).
+				what = "order " + order + ", released as a buy, which the report does not call a buy"
 			default:
 				continue
 			}
@@ -97,9 +118,8 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 		onlyLate = onlyLate && late.filled && late.plain
 	}
 	if len(lines) == 0 {
-		return
+		return false
 	}
-	const section = " (docs/manual/operator.md, \"A refused report on a sale\")\n"
 	if onlyLate {
 		fmt.Fprintf(b, "%sthe engine refused late status report(s) from IBKR on a sale whose every share the log counts as filled:\n%s", first, strings.Join(lines, ""))
 		b.WriteString("before you start the fresh run, check in IBKR's open orders and trades (its orderRef is the ID above) that the sale filled once and nothing of it is still working; ")
@@ -109,16 +129,17 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 			b.WriteString("if IBKR agrees, this sale needs no stated book; ")
 		}
 		b.WriteString("if IBKR disagrees, cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash and approve again, to a new -out file, with that book: -positions, -cash and -currency" + section)
-		return
+		return false
 	}
 	fmt.Fprintf(b, "%sthe engine refused report(s) from IBKR that may be about a sale, so it may have filled or may still be working, and the fresh run knows nothing of what they say:\n%s", first, strings.Join(lines, ""))
-	b.WriteString("before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the client order ID above; where a line gives none, or IBKR shows no order with it, check every order and trade), cancel what is still working, wait until IBKR shows it filled or cancelled, and only then read the holdings and cash; ")
+	b.WriteString("before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the client order ID above; where a line gives none, or IBKR shows no order with it, check every order and trade), cancel what is still working, wait until IBKR shows it filled or cancelled")
 	if bookStated {
-		b.WriteString("the book you stated must be the one after that")
+		b.WriteString(", and only then read the holdings and cash; the book you stated must be the one after that")
 	} else {
-		b.WriteString("if it sold anything, approve again, to a new -out file, with the book after it: -positions, -cash and -currency")
+		b.WriteString(stateBook)
 	}
 	b.WriteString(section)
+	return true
 }
 
 // lateStatus is what the log shows of a refused report on a sale.
