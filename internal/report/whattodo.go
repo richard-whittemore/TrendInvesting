@@ -80,6 +80,8 @@ var whatToDo = []struct {
 		"urgent":  "Urgent: the automatic sale may go at once, wait for a fresh account reading, or be left to you, so read this alert's full text and the sale's own alerts; if they say it waits and it matters now, or that you must sell, first stop the adapter, then the engine (\"Selling by hand safely\", step 1, with its guard), and only then sell back to 98% by hand.",
 		"clear":   "Clear: nothing (docs/runbooks/margin-warning.md).",
 	}},
+	{format: "%s: broker snapshot could not read %s",
+		do: "Read the values the title names in IBKR's own app, then check IB Gateway and the adapter's journal (journalctl -u ti-adapter-boost, or ti-adapter@<instance> for an IRA)."},
 	{"%s: sale back to 98%% sent (%s)",
 		"Check IBKR for the order whose order reference is the client order ID in the alert.", nil},
 	{"%s: sale back to 98%% released, not sent (%s)",

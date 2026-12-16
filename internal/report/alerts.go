@@ -208,6 +208,12 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     state in force, Normal when none is, and states the difference, its
 //     day and when it becomes Degraded instead.
 //
+//   - A broker snapshot that lists open orders, net liquidation or, for the
+//     margin account, Excess Liquidity as unreadable is one urgent incident
+//     for each component's run of snapshots that miss it (ADR 0019, "An
+//     unavailable balance is not zero"). A later snapshot that has read it
+//     ends the incident, which is then History.
+//
 //   - A momentum exit or reduction skipped or cut because its shares are
 //     counted as already being sold is one urgent incident, keyed by the
 //     month's order (ADR 0026, point 2.5, clarified 2026-12-15).
@@ -312,6 +318,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// notAtClose is the latest broker snapshot stamped at its read time, if
 	// the latest one is: its ID and why it was not as of the close.
 	var notAtClose [2]string
+	unread := unreadableSnapshots{account: account, boost: isBoost(strategy), open: map[string]int{}}
 	// readAt holds each reconciliation input's observation time, by its ID:
 	// the day a pending cash read names.
 	readAt := map[string]time.Time{}
@@ -335,6 +342,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			if (e.SchemaVersion == event.BrokerSnapshotReadAtVersion || e.SchemaVersion == event.BrokerSnapshotFractionalVersion) && !p.AsOfClose {
 				notAtClose = [2]string{e.ID, p.NotAsOfClose}
 			}
+			out = unread.observe(out, e, p)
 		case event.OperatorRunApprovedEventType:
 			p, err := readApproval(e)
 			if err != nil {
