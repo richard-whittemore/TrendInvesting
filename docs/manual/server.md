@@ -122,7 +122,7 @@ upgraded to 4 GB on 2026-12-10 ("Memory", below).
 | --- | --- | --- |
 | `ti-gateway` | IB Gateway and IBC | the IBKR login, handed to it alone |
 | `ti-ntfy` | your own ntfy server (below) | its own cache folder, `/var/lib/ntfy`, and nothing else |
-| `ti-trader` | the data step, the Flex readers, the engines, the adapters, the reporter, the failed-unit page, the dashboard, the memory sampler, and the `operator` and `journal-query` tools when you run them | the market data, the engines' logs; a private view of the secrets file holding only the keys it reads (the data step, the Flex readers, the reporter, the failed-unit page; "Where the secrets live", below) or a private copy of its own account's file (the adapters, the Flex readers), each handed only to the units that need it; never the IBKR login |
+| `ti-trader` | the data step, the Flex readers, the engines, the adapters, the reporter, the failed-unit page, the dashboard, the memory sampler, the CPU steal check, and the `operator` and `journal-query` tools when you run them | the market data, the engines' logs; a private view of the secrets file holding only the keys it reads (the data step, the Flex readers, the reporter, the failed-unit page; "Where the secrets live", below) or a private copy of its own account's file (the adapters, the Flex readers), each handed only to the units that need it; never the IBKR login |
 
 All are system users with no login shell. You log in as `ubuntu` and use
 `sudo`.
@@ -737,7 +737,7 @@ repeats it, so IRA logs stay on the server and are never committed.
 Every `ti-*` service sets `UMask=`, so what it writes is never readable by
 other users of the server (or of the Mac mini's container). The `ti-trader` units (the engines, the adapters,
 the data jobs, the Flex readers, the reporter, the failed-unit page, the
-dashboard and the memory sampler) and the Gateways use `0027`: a file they
+dashboard, the memory sampler and the CPU steal check) and the Gateways use `0027`: a file they
 make is the owner's to write and its group's to read (the units that read
 each other's logs share `ti-trader`, and `ti-operator` is in that group),
 and no one else's. `ti-ntfy`, the port guard, the Gateway healer, the
