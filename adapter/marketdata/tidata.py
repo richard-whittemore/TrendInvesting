@@ -1418,7 +1418,7 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         without = [dt.date.fromisoformat(d) for d in _stream_without_universe(path)]
         _verify_momentum([(first, last, path)], data, cfg, base, identity, engine_log, ranker,
                          without_universe=without)
-        _refuse_as_adapter(path, path, identity, spans)
+        _refuse_as_adapter(path, path, identity, spans, rebuild)
         manifest["files"].append(_manifest_entry(path, first, last, without))
         spans.append((first, last, path))
         newest = last
@@ -1436,12 +1436,14 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
 _LINE_ID = re.compile(rb'\{"id":"([^"\\]*)"')
 
 
-def _refuse_as_adapter(file, path, identity, spans):
+def _refuse_as_adapter(file, path, identity, spans, rebuild=False):
     """Refuses a new stream file the IBKR adapter would refuse, so it is never listed (docs/manual/market-data.md,
     "A file the adapter would refuse").
 
     ``file`` holds the bytes that are, or are to be, installed as ``path``;
-    ``spans`` are the run's published files before it. The checks are the
+    ``spans`` are the run's published files before it. With ``rebuild`` no
+    manifest says whether the engine has read the file, so the refusal must
+    not call it a leftover to move aside (ADR 0027). The checks are the
     adapter's own (engine_log.py, "The stream file"): its strict read, the
     closes it marks the last session at, and the file against those before
     it. Each file is read a line at a time, and only the new file's input
@@ -1471,10 +1473,15 @@ def _refuse_as_adapter(file, path, identity, spans):
                     if envelope["id"] in named:
                         engine_log.check_named_once(envelope, named[envelope["id"]], os.path.basename(earlier), kinds)
     except engine_log.StreamFault as e:
+        if file != path:
+            state = "It was not written or listed"
+        elif rebuild:
+            state = "No manifest is written, and the engine may have read the file already: do not move it"
+        else:
+            state = "It is in the run's folder but not in its manifest; it is left as it is, unlisted"
         raise Refused("the IBKR adapter would refuse {}: {}. {}; this stops the job for a person (docs/manual/"
                       "market-data.md, \"A file the adapter would refuse\")".format(
-                          path, e, "It was not written or listed" if file != path else
-                          "It is in the run's folder but not in its manifest; it is left as it is, unlisted")) from None
+                          path, e, state)) from None
 
 
 def _without_universe(data, first, last, retracted):

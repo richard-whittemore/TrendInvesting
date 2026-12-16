@@ -1871,7 +1871,7 @@ class StrictReadBeforeListingTest(unittest.TestCase):
         # byte for byte, so only the strict read can refuse it.
         self.unlist()
         with self.encoder(self.misnumbered):
-            with mock.patch.object(tidata, "_refuse_as_adapter", lambda *a, **k: None, create=True):
+            with mock.patch.object(tidata, "_refuse_as_adapter", lambda *a, **k: None):
                 self.assertEqual(self.job.main(after_settle(self.last))[0], 0)
             self.unlist(remove=False)
             left = self.path.read_bytes()
@@ -1885,9 +1885,25 @@ class StrictReadBeforeListingTest(unittest.TestCase):
                 self.assertEqual(len(self.listed()), 2)
 
     def test_a_listed_file_is_not_read_again(self):
-        with mock.patch.object(tidata, "_refuse_as_adapter", side_effect=AssertionError("read again"), create=True):
+        with mock.patch.object(tidata, "_refuse_as_adapter", side_effect=AssertionError("read again")):
             status, _, err = self.job.main(after_settle(self.last))
         self.assertEqual(status, 0, err)
+
+    def test_a_file_refused_while_the_manifest_is_rebuilt_is_not_called_movable(self):
+        # Without its manifest the job can't tell a file the engine has read from a leftover (ADR 0027).
+        self.unlist()
+        with self.encoder(self.misnumbered):
+            with mock.patch.object(tidata, "_refuse_as_adapter", lambda *a, **k: None):
+                self.assertEqual(self.job.main(after_settle(self.last))[0], 0)
+            os.remove(self.manifest)
+            left = self.path.read_bytes()
+            status, _, err = self.job.main(after_settle(self.last), "--rebuild-manifest")
+        self.assertEqual(status, 1, err)
+        self.assertIn("line 1 has sequence 2", err)
+        self.assertIn("do not move it", err)
+        self.assertNotIn("not in its manifest", err)
+        self.assertEqual(self.path.read_bytes(), left)
+        self.assertFalse(self.manifest.exists())
 
 
 if __name__ == "__main__":

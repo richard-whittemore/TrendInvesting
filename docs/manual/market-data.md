@@ -1355,9 +1355,15 @@ If the new file fails, the job fails (exit status 1, and it pages) with
   the IRA steps under "What happens to the file", below: step 4 moves the file
   aside (keep it: it is evidence) and runs the job, which makes it again and
   checks it.
+- **"No manifest is written ... do not move it"**: a rebuild by hand
+  (`--rebuild-manifest`) reads every file of the run this way, and one
+  failed. Without the list, the job can't tell a leftover from a file the
+  engine has already read, so leave every file where it is. Restore
+  `manifest.json` from the backup if there is one; otherwise keep the message
+  and get help.
 
-A file the list already holds is not read this way again: the job checks its
-length and checksum, as before. What to do with one the adapter refuses is
+Apart from that rebuild, a file the list already holds is not read this way
+again: the job checks its length and checksum, as before. What to do with one the adapter refuses is
 under "No step here repairs a file the list holds", below. Boost's job does not
 make this check: its refused file is moved out and written again.
 
