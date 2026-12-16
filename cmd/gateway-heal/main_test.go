@@ -768,7 +768,7 @@ func TestReleasingTheFirstReservationLeavesALoadableState(t *testing.T) {
 }
 
 // The healer's flock and relay.py's own _lock must exclude each other, in both
-// directions, on the same pending.json.lock inode (ADR 0026 point 8). The
+// directions, on the same pending.json.lock inode (server.md, Gateway healer). The
 // relay side is the real relay._lock, run in a child Python process, never a
 // stand-in: a different lock call there would pass the Go-only tests above.
 func TestRelayGuardAndRelayPyLockExcludeEachOther(t *testing.T) {

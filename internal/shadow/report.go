@@ -19,8 +19,9 @@ type LogReport struct {
 	RecordedVersion, CandidateVersion string
 	// RecordedStrategy and RecordedRules are the strategy and rules version
 	// the log's header records (its strategy version, ADR 0016), empty when
-	// the header could not be read, or names another strategy than the log's
-	// configuration does: such a log is never classified as older, so its
+	// the header could not be read, when it names another strategy than the
+	// log's configuration does, or when the configuration's strategy_id
+	// cannot be read: such a log is never classified as older, so its
 	// Failure decides the result.
 	RecordedStrategy, RecordedRules string
 	// CurrentRules is the newest rules version any copied log of the same
@@ -140,7 +141,8 @@ type tally struct {
 // older rules (ClassifyRules) are reported in a section of their own and
 // their replay does not decide it, but one naming no account fails it, since
 // an account with nothing compared may be the one it holds; an abandoned
-// start is reported as nothing to compare. Declarations that covered no difference are listed, and do not fail it.
+// start is reported as nothing to compare. Declarations that covered no
+// difference are listed, and do not fail it.
 func WriteReport(w io.Writer, build string, logs []LogReport, unused ...Declaration) (bool, error) {
 	var b strings.Builder
 	line := func(format string, args ...any) {

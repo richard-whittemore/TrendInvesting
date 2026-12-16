@@ -3,10 +3,12 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/shadow"
 )
 
@@ -25,8 +28,8 @@ var addShadowLogs = flag.Bool("add-shadow-logs", false,
 // the release and nightly on main"). Each was recorded by the real engine
 // from invented inputs, so it names no broker account and holds no market
 // price. Each is named <strategy>-<rules version>.log, or
-// <strategy>-<rules version>-long.log for a strategy's longer run
-// (longShadowLogSuffix); SHA256SUMS beside them pins each log's SHA-256
+// <strategy>-<rules version>-<run>.log for a strategy's further runs
+// (furtherShadowRuns); SHA256SUMS beside them pins each log's SHA-256
 // (shadowLogsSums).
 const shadowLogsDir = "testdata/shadow-replay"
 
@@ -66,23 +69,16 @@ func currentRulesOf(t *testing.T, id string) string {
 func TestEveryLiveStrategyHasACommittedLogUnderItsCurrentRules(t *testing.T) {
 	for _, s := range liveStrategies {
 		rules := currentRulesOf(t, s.id)
-		names := []string{s.id + "-" + rules + ".log"}
-		if _, ok := longShadowRecorders[s.id]; ok {
-			names = append(names, s.id+"-"+rules+longShadowLogSuffix)
-		}
-		for _, name := range names {
+		runs := append([]shadowRun{{suffix: ".log", record: shadowRecorders[s.id]}}, furtherShadowRuns[s.id]...)
+		for _, r := range runs {
+			name := s.id + "-" + rules + r.suffix
 			path := filepath.Join(shadowLogsDir, name)
 			_, err := os.Stat(path)
 			if errors.Is(err, fs.ErrNotExist) && *addShadowLogs {
-				recorders := shadowRecorders
-				if strings.HasSuffix(name, longShadowLogSuffix) {
-					recorders = longShadowRecorders
-				}
-				record, ok := recorders[s.id]
-				if !ok {
+				if r.record == nil {
 					t.Fatalf("the registry entry %q has no synthetic run to record", s.id)
 				}
-				addCommittedLog(t, path, record(t))
+				addCommittedLog(t, path, r.record(t))
 				_, err = os.Stat(path)
 			}
 			if err != nil {
@@ -98,16 +94,33 @@ func TestEveryLiveStrategyHasACommittedLogUnderItsCurrentRules(t *testing.T) {
 	}
 }
 
-// longShadowLogSuffix names a strategy's second committed log under a
-// rules version: a run long enough to reach the rules the short run never
-// does (docs/manual/shadow-replay.md, "In the release and nightly on
-// main").
-const longShadowLogSuffix = "-long.log"
+// A strategy's further committed logs under a rules version are named by
+// these suffixes: a run long enough to reach the rules the short run never
+// does, and a run that opens with a held book
+// (docs/manual/shadow-replay.md, "In the release and nightly on main").
+const (
+	longShadowLogSuffix = "-long.log"
+	heldShadowLogSuffix = "-held.log"
+)
 
-// longShadowRecorders records, for a strategy whose short synthetic run
-// never readies its rules, a longer synthetic run that does.
-var longShadowRecorders = map[string]func(*testing.T) string{
-	event.TargetWeightStrategyBoost: boostLongDryRunLog,
+// shadowRun is one synthetic run of a strategy that is committed as a log:
+// the suffix its file name ends in and the function that records it.
+type shadowRun struct {
+	suffix string
+	record func(*testing.T) string
+}
+
+// furtherShadowRuns holds, per strategy, the runs committed beside its
+// short one (shadowRecorders), each reaching rules the short run never
+// does.
+var furtherShadowRuns = map[string][]shadowRun{
+	event.TargetWeightStrategyBoost: {
+		{longShadowLogSuffix, boostLongDryRunLog},
+		{heldShadowLogSuffix, boostHeldDryRunLog},
+	},
+	event.TargetWeightStrategyMomentum: {
+		{heldShadowLogSuffix, momentumHeldDryRunLog},
+	},
 }
 
 // boostLongDryRunLog records a synthetic Boost dry run of 260 sessions with
@@ -119,6 +132,80 @@ func boostLongDryRunLog(t *testing.T) string {
 	stop := startEngine(t, opts)
 	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
 	feed.sessions(0, 260)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("stop the engine: %v", err)
+	}
+	return opts.logPath
+}
+
+// boostHeldDryRunLog records a synthetic Boost dry run of three sessions
+// whose account opens holding 15 SPY on 4,000 of net liquidation, about
+// 150%, above the 98% weight an unready trend gives: the first decision
+// sells 5 of them, and the next two keep the target in force and plan
+// nothing (ADR 0026; docs/manual/boost.md). A dry run sends nothing, so
+// nothing fills and the book stays as it opened.
+func boostHeldDryRunLog(t *testing.T) string {
+	t.Helper()
+	opts := boostOptions(t, t.TempDir())
+	stop := startEngine(t, opts)
+	feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
+	feed.held, feed.cash = 15, 4000-float64(15*boostClose(0))
+	feed.sessions(0, 3)
+	_ = feed.client.Close()
+	if err := stop(); err != nil {
+		t.Fatalf("stop the engine: %v", err)
+	}
+	return opts.logPath
+}
+
+// momentumHeldBirth is an invented birth month: the owner is 45 at the
+// run's decisions, between the glide's first two anchors, so the bond share
+// is above zero and grows from one month to the next
+// (docs/manual/glide-path.md).
+const momentumHeldBirth = "1979-08"
+
+// momentumHeldDryRunLog records a synthetic Momentum dry run over two
+// month ends with the real engine. The account opens holding AAA and CCC,
+// which both months pick, and DDD, which neither does. SPY rises in January
+// and falls at the end of February, so January is decided risk-on, selling
+// DDD whole and leaving CCC alone inside the rebalance band, and February
+// risk-off, its halved weights trimming AAA and CCC as well. Both months
+// hold a glide share (ADR 0026; docs/manual/momentum.md,
+// docs/manual/glide-path.md). Prices and holdings are invented.
+func momentumHeldDryRunLog(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := boostConfiguration(t, momentumConfigPath)
+	cfg.Glide.Birth = momentumHeldBirth
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := momentumOptions(t, dir)
+	opts.configPath = filepath.Join(dir, "momentum-held.json")
+	if err := os.WriteFile(opts.configPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sessions := weekdays(time.Date(2025, time.January, 20, 0, 0, 0, 0, time.UTC), time.Date(2025, time.March, 3, 0, 0, 0, 0, time.UTC))
+	opts.asOf = sessions[0] + "T21:00:00Z"
+	stop := startEngine(t, opts)
+	feed := newMomentumFeed(t, opts.socketPath, cfg, "test-build", 2)
+	for _, in := range momentumInputs(t, syntheticMonths{
+		sessions: sessions,
+		price: func(n monthName, i int) float64 {
+			p := monthPrice(n, i)
+			// From 2025-02-24 SPY loses 1% a session.
+			if n.id == "SPY" && i > 24 {
+				p = math.Round(monthPrice(n, 24)*math.Pow(0.99, float64(i-24))*100) / 100
+			}
+			return p
+		},
+		cash:      1500,
+		positions: []event.AccountPosition{{InstrumentID: "AAA", Quantity: 40}, {InstrumentID: "CCC", Quantity: 150}, {InstrumentID: "DDD", Quantity: 100}},
+	}) {
+		feed.send(in)
+	}
 	_ = feed.client.Close()
 	if err := stop(); err != nil {
 		t.Fatalf("stop the engine: %v", err)
@@ -337,6 +424,192 @@ func TestTheCommittedLogsReachBoostsRules(t *testing.T) {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("no gated Boost decision holds %s", want)
 		}
+	}
+}
+
+// committedDecisions reads the decisions of strategy id's committed log
+// under the current rules whose name ends in suffix: its targets decisions
+// and its planned and released orders, in recorded order.
+func committedDecisions(t *testing.T, id, suffix string) (targets []event.TargetsDecidedPayload, planned []event.OrderPlannedPayload, released []event.OrderReleasedPayload) {
+	t.Helper()
+	decode := func(e event.Envelope, into any) {
+		if err := json.Unmarshal(e.Payload, into); err != nil {
+			t.Fatalf("decode %s: %v", e.ID, err)
+		}
+	}
+	for _, e := range recoverFile(t, filepath.Join(shadowLogsDir, id+"-"+currentRulesOf(t, id)+suffix)).Entries {
+		if e.Kind != journal.KindDecision {
+			continue
+		}
+		switch e.Envelope.Type {
+		case event.TargetsDecidedEventType:
+			var p event.TargetsDecidedPayload
+			decode(e.Envelope, &p)
+			targets = append(targets, p)
+		case event.OrderPlannedEventType:
+			var p event.OrderPlannedPayload
+			decode(e.Envelope, &p)
+			planned = append(planned, p)
+		case event.OrderReleasedEventType:
+			var p event.OrderReleasedPayload
+			decode(e.Envelope, &p)
+			released = append(released, p)
+		}
+	}
+	return targets, planned, released
+}
+
+// heldRun is what Momentum's held log records about its first decision: the
+// run's configuration, the decision's envelope ID (its orders' tag), and the
+// account snapshot and raw closes it was sized from.
+type heldRun struct {
+	cfg       event.TargetWeightConfigurationPayload
+	decision  string
+	snapshot  event.AccountCashSnapshotPayload
+	rawCloses map[string]float64
+}
+
+// committedHeldRun reads heldRun from the inputs recorded before the first
+// targets decision of Momentum's committed held log: the last snapshot and
+// raw closes before it.
+func committedHeldRun(t *testing.T) heldRun {
+	t.Helper()
+	id := event.TargetWeightStrategyMomentum
+	run := heldRun{rawCloses: map[string]float64{}}
+	for _, e := range recoverFile(t, filepath.Join(shadowLogsDir, id+"-"+currentRulesOf(t, id)+heldShadowLogSuffix)).Entries {
+		var err error
+		switch e.Envelope.Type {
+		case event.TargetWeightConfigurationEventType:
+			err = json.Unmarshal(e.Envelope.Payload, &run.cfg)
+		case event.AccountSnapshotEventType:
+			run.snapshot = event.AccountCashSnapshotPayload{}
+			err = json.Unmarshal(e.Envelope.Payload, &run.snapshot)
+		case event.CompletedBarEventType:
+			var bar event.CompletedBarAdjustedPayload
+			err = json.Unmarshal(e.Envelope.Payload, &bar)
+			run.rawCloses[bar.InstrumentID] = bar.Raw.Close
+		case event.TargetsDecidedEventType:
+			run.decision = e.Envelope.ID
+			return run
+		}
+		if err != nil {
+			t.Fatalf("decode %s: %v", e.Envelope.ID, err)
+		}
+	}
+	t.Fatal("Momentum's held log holds no targets decision")
+	return run
+}
+
+// sleeveWeight is the weight sleeve contributes to id's target in d, 0 when
+// it contributes none.
+func sleeveWeight(d event.TargetsDecidedPayload, id, sleeve string) float64 {
+	for _, target := range d.Targets {
+		if target.InstrumentID != id {
+			continue
+		}
+		for _, share := range target.Shares {
+			if share.Sleeve == sleeve {
+				return share.Weight
+			}
+		}
+	}
+	return 0
+}
+
+// TestTheCommittedLogsReachBoostsSale: the gated Boost logs hold a sale
+// planned from a held book and released unsent, for part of the holding, so
+// a change to Boost's sell planning or sell sizing decides a committed log
+// differently (ADR 0026; docs/manual/boost.md).
+func TestTheCommittedLogsReachBoostsSale(t *testing.T) {
+	_, planned, released := committedDecisions(t, event.TargetWeightStrategyBoost, heldShadowLogSuffix)
+	if len(planned) == 0 || planned[0].Side != event.OrderSideSell || planned[0].HeldQuantity != 15 ||
+		planned[0].Quantity <= 0 || planned[0].Quantity >= planned[0].HeldQuantity {
+		t.Errorf("planned %+v, want the first to sell part of the 15 SPY held", planned)
+	}
+	if len(released) == 0 || released[0].Side != event.OrderSideSell || released[0].Send {
+		t.Errorf("released %+v, want the first a sale with send false", released)
+	}
+}
+
+// TestTheCommittedLogsReachMomentumsRules: the gated Momentum logs hold a
+// decided risk-on month and a decided risk-off month with its Treasury
+// sleeve, each with a glide share and its bond funds, and from a held book
+// the sale of a whole holding with no target and the trim of one above its
+// weight, with one inside the rebalance band left alone, so a change to any
+// of those rules decides a committed log differently (ADR 0026;
+// docs/manual/momentum.md; docs/manual/glide-path.md).
+func TestTheCommittedLogsReachMomentumsRules(t *testing.T) {
+	targets, planned, released := committedDecisions(t, event.TargetWeightStrategyMomentum, heldShadowLogSuffix)
+	if len(targets) != 2 {
+		t.Fatalf("%d targets decisions, want one for each of two month ends", len(targets))
+	}
+	run := committedHeldRun(t)
+	if len(run.cfg.Glide.BondFunds) == 0 {
+		t.Fatalf("configuration %+v, want a glide with bond funds", run.cfg)
+	}
+	for i, riskOff := range []bool{false, true} {
+		d := targets[i]
+		if d.Outcome != event.TargetsOutcomeDecided || d.Momentum.RiskOff != riskOff {
+			t.Errorf("month end %d: %+v, want a decided month with risk_off %v", i+1, d, riskOff)
+		}
+		if d.Glide.BondShare <= 0 {
+			t.Errorf("month end %d: glide %+v, want a bond share above zero", i+1, d.Glide)
+		}
+		for _, fund := range run.cfg.Glide.BondFunds {
+			if sleeveWeight(d, fund.InstrumentID, event.SleeveBond) <= 0 {
+				t.Errorf("month end %d: targets %+v, want a bond-sleeve share of %s", i+1, d.Targets, fund.InstrumentID)
+			}
+		}
+		treasury := run.cfg.Momentum.RiskOffInstrument
+		if got := sleeveWeight(d, treasury, event.SleeveMomentum); (got > 0) != riskOff {
+			t.Errorf("month end %d: momentum-sleeve share of %s is %v, want one only when risk-off (%v)", i+1, treasury, got, riskOff)
+		}
+	}
+	if a, b := targets[0].Glide, targets[1].Glide; a.BondShare >= b.BondShare {
+		t.Errorf("bond shares %v then %v, want the second month's larger: the glide is read by the month", a.BondShare, b.BondShare)
+	}
+	// The first month must really meet the band rule with CCC: held and
+	// targeted, at least a whole share away from its target, and by no more
+	// than the band allows (docs/manual/momentum.md, rebalance_band).
+	target, price, netLiquidation := 0.0, run.rawCloses["CCC"], run.snapshot.NetLiquidation
+	for _, w := range targets[0].Targets {
+		if w.InstrumentID == "CCC" {
+			target = w.Weight
+		}
+	}
+	held := run.snapshot.Quantity("CCC")
+	if target <= 0 || held <= 0 || price <= 0 || netLiquidation <= 0 {
+		t.Fatalf("CCC target %v, held %d at %v of net liquidation %v, want it held and targeted in the first month", target, held, price, netLiquidation)
+	}
+	away := math.Abs(float64(float64(held)*price)/netLiquidation - target)
+	if shares := away * netLiquidation / price; shares < 1 {
+		t.Errorf("CCC is %v shares from its target, want at least one, so only the band leaves it alone", shares)
+	}
+	if band := run.cfg.Momentum.RebalanceBand * target; away > band {
+		t.Errorf("CCC is %v of net liquidation from its target, want it inside the band of %v", away, band)
+	}
+	whole, trim, first := false, false, 0
+	for _, p := range planned {
+		if p.Tag == run.decision {
+			first++
+			if p.InstrumentID == "CCC" {
+				t.Errorf("the first month plans %+v, want CCC left alone inside the rebalance band", p)
+			}
+		}
+		if p.Side != event.OrderSideSell || p.HeldQuantity == 0 {
+			continue
+		}
+		whole = whole || (p.TargetWeight == 0 && p.Quantity == p.HeldQuantity)
+		trim = trim || (p.TargetWeight > 0 && p.Quantity > 0 && p.Quantity < p.HeldQuantity)
+	}
+	if first == 0 {
+		t.Errorf("no planned order carries the first decision's tag %q, so the band check compared nothing", run.decision)
+	}
+	if !whole || !trim {
+		t.Errorf("planned %+v, want the sale of a whole holding (%v) and the trim of another (%v)", planned, whole, trim)
+	}
+	if len(released) == 0 || released[0].Side != event.OrderSideSell || released[0].Send {
+		t.Errorf("released %+v, want the first a sale with send false", released)
 	}
 }
 

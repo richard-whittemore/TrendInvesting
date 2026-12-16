@@ -82,17 +82,16 @@ type CorporateActionPayload struct {
 	InstrumentID string `json:"instrument_id"`
 	// Kind is one of the CorporateActionKind* constants.
 	Kind string `json:"kind"`
-	// EffectiveAt is when the corporate action takes effect: for a
-	// delisting, the moment the instrument stopped trading. This is why a
-	// Delisting Exit's CampaignExitedPayload.ExitedAt is this value and not
-	// a fill's own timestamp — a delisting has no execution to reconcile
-	// against (ExitProposalPayload's own doc comment: "a Campaign is forced
-	// closed, never proposed first"). It must not precede the period end of
-	// the last completed bar the reducer holds for the instrument, since
-	// that bar's close is the last available price this action closes at —
-	// see internal/strategy/delisting.go's own chronology check. A split, a
-	// symbol change and a dividend are each held to the same bound
-	// (internal/strategy/split.go, symbol_change.go, dividend.go).
+	// EffectiveAt is when the corporate action takes effect: for a delisting,
+	// the moment the instrument stopped trading. This is why a Delisting
+	// Exit's CampaignExitedPayload.ExitedAt is this value and not a fill's own
+	// timestamp — a delisting has no execution to reconcile against: the
+	// Campaign is forced closed, never proposed first (ADR 0009). It must not
+	// precede the period end of the last completed bar the reducer holds for
+	// the instrument, since that bar's close is the last available price this
+	// action closes at — see internal/strategy/delisting.go's own chronology
+	// check. A split, a symbol change and a dividend are each held to the same
+	// bound (internal/strategy/split.go, symbol_change.go, dividend.go).
 	EffectiveAt time.Time `json:"effective_at"`
 	// NewShares and OldShares are a split's ratio: NewShares new shares for
 	// every OldShares old ones (7 and 1 for a 7-for-1).

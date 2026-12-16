@@ -311,6 +311,16 @@ class PostCloseTests(unittest.TestCase):
         why = self.assert_stamped_at_read_time("Flex ledger")
         self.assertIn("line 2", why)
 
+    def test_a_ledger_not_utf8_fails_the_cash_check(self):
+        self.journal_transfer("T1", 5000.0, "2027-01-14T05:00:00Z")
+
+        def broken(loop):
+            with open(self.ledger, "ab") as f:
+                f.write(b"\xff\n")
+            self.cash("105000.00")
+        self.two_closes(broken)
+        self.assertIn("UTF-8", self.assert_stamped_at_read_time("Flex ledger"))
+
     # -- a cost the Flex reader journalled (ADR 0019, amended 2026-12-04) --
     def journal_cost(self, transaction_id, kind, amount, as_of, restatement=0):
         """A commission, fee or broker-interest posting in the costs ledger beside the instance's Flex ledger, as the

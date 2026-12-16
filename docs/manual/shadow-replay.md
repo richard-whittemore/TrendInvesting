@@ -156,7 +156,8 @@ name the real accounts and hold real prices, which never go into the
 repository. So CI replays logs the real engine recorded from invented
 inputs, for accounts named `joint` and `trad-ira`, committed in
 `cmd/engine/testdata/shadow-replay/` as `<strategy>-<rules version>.log`,
-with Boost's long run as `boost-<rules version>-long.log`:
+with Boost's long run as `boost-<rules version>-long.log` and each
+strategy's run from a held book as `<strategy>-<rules version>-held.log`:
 
 - **Boost, 30 sessions** (dry run): the 200-session trend is never ready,
   so every decision is the 98% weight; one buy planned and released with
@@ -164,13 +165,24 @@ with Boost's long run as `boost-<rules version>-long.log`:
 - **Boost, 260 sessions** (dry run): the trend is ready from session 200,
   so it holds the boost to 147%, the latch and the exit below the 5-day
   mean.
+- **Boost from a held book, 3 sessions** (dry run, rules 1.40.0 on): the
+  account opens holding 15 SPY, 150% of net liquidation, above the 98%
+  weight, so the first decision plans and sizes a sale of part of it, and
+  the next two keep the target in force and plan nothing.
 - **Momentum, one month** (dry run): one rebalance decision from an empty
   book, with two buys.
+- **Momentum from a held book, two month ends** (dry run, rules 1.40.0 on):
+  January is risk-on and February risk-off, with half the momentum sleeve
+  in the Treasury fund. Both months hold a [glide](glide-path.md) share
+  (the birth month is invented) and its bond funds. January sells whole a
+  holding with no target and leaves alone one inside the 25% rebalance
+  band; February also trims two holdings above their weights. Both months'
+  buys are planned after the sells end.
 
 All are dry runs, so no order is sent and none fills: the logs hold no
-fill, no held position, no sale or sell sizing, no risk-off month or
-glide share, no risk-gate refusal and no Degraded or Halted state. A
-change to those decides no committed log differently; the engine's own
+fill, no sale proceeds, no book that changes after a trade, no risk-gate
+refusal and no Degraded or Halted state, and Boost's sale is only to the
+98% weight, not its exit from a held 147%. A change to those decides no committed log differently; the engine's own
 tests are what cover them. Each log's SHA-256 is pinned in
 `cmd/engine/testdata/shadow-replay/SHA256SUMS`. `make check` fails, and
 the release's and the nightly run's replay script stops before the engine
@@ -193,8 +205,8 @@ fresh-run approval.
   but before its SHA-256 is added, the new log is left unlisted: `make
   check` reports it as not pinned, and a second `-add-shadow-logs` run
   does not pin it, because the log already exists. One run can add up to
-  three logs (Boost short, Boost long and Momentum), so a stop part of the
-  way through leaves the earlier logs, already pinned, untracked as well.
+  five logs (Boost short, long and held, Momentum short and held), so a stop
+  part of the way through leaves the earlier logs, already pinned, untracked as well.
   Delete only the log `make check` names as not pinned and leave the other
   new logs: deleting them all and running again writes their lines to
   `SHA256SUMS` a second time, which the check and the committed-log replay
@@ -303,8 +315,10 @@ the copied logs records** as the rules production runs now:
   one names, replayable or not, has no session compared under the current
   rules; or no account can be read from one, which the log's own line then
   says (`names no account that can be read`). And a log whose header and
-  configuration name different strategies is never counted as older: it
-  always fails. An account is checked under
+  configuration name different strategies, or whose configuration's
+  `strategy_id` cannot be read, is never counted as older, and its header's
+  rules version, however new, never makes another log older: it always
+  fails. An account is checked under
   each strategy its logs name: its sessions under one strategy prove
   nothing for another.
 
@@ -442,8 +456,8 @@ each log through the registry entry its `strategy_id` names, a log
 naming a strategy the registry does not hold is refused, a log whose
 `strategy_id` names one registry strategy but which opens with another's
 configuration input type is refused, a log whose header names another
-strategy than its configuration is refused under current and older rules
-alike, and a log opening with no live
+strategy than its configuration is refused under current, older and newer
+rules alike, and a log opening with no live
 strategy's configuration input is refused with the registry's types and ids
 named; every registry entry reads a recorded configuration back with no
 load-time default applied (a Momentum configuration with no cash buffer
@@ -456,14 +470,19 @@ rules classification.
 
 `cmd/engine/shadow_fixtures_test.go` replays the committed synthetic logs
 with the build under test, and fails when a live strategy has no committed
-log under its current rules version, or when Boost has no long log under
-it. `TestEveryCommittedLogIsWholeAsRecorded` checks every committed log
-against the SHA-256 pinned for it in `SHA256SUMS`, and
+log under its current rules version, or when one of its further logs
+(Boost's long and held, Momentum's held) is missing under it.
+`TestEveryCommittedLogIsWholeAsRecorded` checks every committed log against the SHA-256 pinned for it in `SHA256SUMS`, and
 `TestTheSumsCheckRefusesALogNotAsRecorded` proves that check fails on a log
 cut short or edited, a log the list does not name, a listed log that is
 missing, a name listed twice and a malformed line.
 `TestTheCommittedLogsReachBoostsRules` checks that Boost's long log holds
 decisions with the trend ready, the boost latched and its exit.
+`TestTheCommittedLogsReachBoostsSale` checks that Boost's held log sells
+part of the book it opened with, and
+`TestTheCommittedLogsReachMomentumsRules` that Momentum's held log decides a
+risk-on and a risk-off month, each with a glide share, sells a whole
+holding, trims another and leaves one inside the rebalance band alone.
 `scripts/shadow-replay/test-replay-committed-logs.sh`
 (`make shadow-replay-test`) checks that the script refuses, before the
 engine runs, a log that does not match `SHA256SUMS` (cut, edited, unlisted,

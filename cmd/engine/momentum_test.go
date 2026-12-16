@@ -73,8 +73,13 @@ func monthNames() []monthName {
 // monthSessions is every weekday from 2025-01-02 to 2025-02-03: the month's
 // sessions and the first of the next, which makes 2025-01-31 its last.
 func monthSessions() []string {
+	return weekdays(time.Date(2025, time.January, 2, 0, 0, 0, 0, time.UTC), time.Date(2025, time.February, 3, 0, 0, 0, 0, time.UTC))
+}
+
+// weekdays is every weekday from first to last, both included.
+func weekdays(first, last time.Time) []string {
 	var out []string
-	for day := time.Date(2025, time.January, 2, 0, 0, 0, 0, time.UTC); !day.After(time.Date(2025, time.February, 3, 0, 0, 0, 0, time.UTC)); day = day.AddDate(0, 0, 1) {
+	for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
 		if wd := day.Weekday(); wd != time.Saturday && wd != time.Sunday {
 			out = append(out, day.Format(time.DateOnly))
 		}
@@ -82,16 +87,38 @@ func monthSessions() []string {
 	return out
 }
 
-// momentumMonth builds the synthetic month: the calendar, then per session
-// each instrument's bar, at the month's last session the universe
-// snapshot (from the source and sector source the IRA configuration names,
-// so the shipped trad-ira.config reads it too), the account snapshot (10,000 in settled cash, nothing held: a
-// dry-run sends nothing, so nothing ever fills), each instrument's mark and
-// the session's close.
+// monthPrice is instrument n's invented price at the i-th session.
+func monthPrice(n monthName, i int) float64 {
+	return math.Round(float64(float64(n.base*math.Pow(n.g, float64(i)))*float64(1+float64(0.002*float64((i*7)%5))))*100) / 100
+}
+
+// syntheticMonths is what one invented run is built from: its sessions (the
+// last only ends the month before it), each instrument's price at the i-th
+// session, and the settled cash and positions the account holds throughout.
+type syntheticMonths struct {
+	sessions  []string
+	price     func(n monthName, i int) float64
+	cash      float64
+	positions []event.AccountPosition
+}
+
+// momentumMonth builds the synthetic month: 10,000 in settled cash and
+// nothing held.
 func momentumMonth(t *testing.T) []fixtureInput {
 	t.Helper()
-	sessions := monthSessions()
-	start, err := time.Parse(time.RFC3339, momentumAsOf)
+	return momentumInputs(t, syntheticMonths{sessions: monthSessions(), price: monthPrice, cash: 10000})
+}
+
+// momentumInputs builds a run's inputs: the calendar, then per session
+// each instrument's bar, at a month's last session the universe
+// snapshot (from the source and sector source the IRA configuration names,
+// so the shipped trad-ira.config reads it too), the account snapshot (the
+// cash and positions m names: a dry-run sends nothing, so nothing ever
+// fills), each instrument's mark and the session's close.
+func momentumInputs(t *testing.T, m syntheticMonths) []fixtureInput {
+	t.Helper()
+	sessions := m.sessions
+	start, err := time.Parse(time.RFC3339, sessions[0]+"T21:00:00Z")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +138,7 @@ func momentumMonth(t *testing.T) []fixtureInput {
 		prices := map[string]float64{}
 		var ids []string
 		for _, n := range monthNames() {
-			p := math.Round(float64(float64(n.base*math.Pow(n.g, float64(i)))*float64(1+float64(0.002*float64((i*7)%5))))*100) / 100
+			p := m.price(n, i)
 			prices[n.id] = p
 			ids = append(ids, n.id)
 			view := func(label string) event.PriceView {
@@ -119,7 +146,7 @@ func momentumMonth(t *testing.T) []fixtureInput {
 			}
 			add(event.CompletedBarEventType, event.CompletedBarAdjustedVersion, fmt.Sprintf("bar:%s:%s", n.id, session), end, event.CompletedBarAdjustedPayload{
 				CompletedBarPayload: event.CompletedBarPayload{InstrumentID: n.id, PeriodEnd: end, SplitAdjusted: view(event.ViewSplitAdjusted), Raw: view(event.ViewRaw)},
-				Adjusted:            view(event.ViewAdjusted), AdjustedBase: "2025-01-02",
+				Adjusted:            view(event.ViewAdjusted), AdjustedBase: sessions[0],
 			})
 		}
 		if sessions[i+1][:7] != session[:7] {
@@ -134,9 +161,14 @@ func momentumMonth(t *testing.T) []fixtureInput {
 			}
 			add(event.UniverseSnapshotEventType, event.UniverseSnapshotSchemaVersion, "universe:"+session, end, snap)
 		}
+		netLiquidation := m.cash
+		for _, p := range m.positions {
+			netLiquidation += float64(float64(p.Quantity) * prices[p.InstrumentID])
+		}
+		netLiquidation = math.Round(netLiquidation*100) / 100
 		add(event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, "snapshot:"+session, end, event.AccountCashSnapshotPayload{
-			AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{AccountID: fixtureAccount, AsOf: end, NetLiquidation: 10000, Currency: "USD"},
-			SettledCash:                     new(float64(10000)), TotalCash: 10000,
+			AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{AccountID: fixtureAccount, AsOf: end, NetLiquidation: netLiquidation, Currency: "USD", Positions: m.positions},
+			SettledCash:                     new(m.cash), TotalCash: m.cash,
 		})
 		for _, id := range ids {
 			add(event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, fmt.Sprintf("mark:%s:%s", id, session), end,

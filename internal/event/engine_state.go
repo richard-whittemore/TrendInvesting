@@ -116,8 +116,7 @@ type EngineStatePayload struct {
 	// Reason is one of the enumerated EngineStateReason constants.
 	Reason string `json:"reason"`
 	// Detail carries the figures behind this particular halt, in prose. It
-	// is required: a reason without its figures cannot be checked (the same
-	// rule ProposalDeclinedPayload.Detail follows).
+	// is required: a reason without its figures cannot be checked.
 	Detail string `json:"detail"`
 	// The scope (from schema version 2): what a degraded engine has frozen,
 	// each list strictly ascending. All three are omitted when empty, so a

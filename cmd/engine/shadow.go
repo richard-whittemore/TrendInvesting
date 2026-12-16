@@ -326,9 +326,9 @@ func recordedStrategyID(configuration event.Envelope) (string, error) {
 }
 
 // recordedLiveStrategy is the registry entry id names, the strategy_id of a
-// recorded configuration input of configurationType (ADR 0029, point 2). An id the registry does not
-// hold, or a configuration input of another strategy's type, is refused
-// (fail closed, AGENTS.md).
+// recorded configuration input of configurationType (ADR 0029, point 2). An
+// id the registry does not hold, or a configuration input of another
+// strategy's type, is refused (fail closed, AGENTS.md).
 func recordedLiveStrategy(id, configurationType string) (liveStrategy, error) {
 	for _, s := range liveStrategies {
 		if s.id != id {
