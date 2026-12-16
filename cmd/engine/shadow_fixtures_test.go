@@ -459,6 +459,63 @@ func committedDecisions(t *testing.T, id, suffix string) (targets []event.Target
 	return targets, planned, released
 }
 
+// heldRun is what Momentum's held log records about its first decision: the
+// run's configuration, the decision's envelope ID (its orders' tag), and the
+// account snapshot and raw closes it was sized from.
+type heldRun struct {
+	cfg       event.TargetWeightConfigurationPayload
+	decision  string
+	snapshot  event.AccountCashSnapshotPayload
+	rawCloses map[string]float64
+}
+
+// committedHeldRun reads heldRun from the inputs recorded before the first
+// targets decision of Momentum's committed held log: the last snapshot and
+// raw closes before it.
+func committedHeldRun(t *testing.T) heldRun {
+	t.Helper()
+	id := event.TargetWeightStrategyMomentum
+	run := heldRun{rawCloses: map[string]float64{}}
+	for _, e := range recoverFile(t, filepath.Join(shadowLogsDir, id+"-"+currentRulesOf(t, id)+heldShadowLogSuffix)).Entries {
+		var err error
+		switch e.Envelope.Type {
+		case event.TargetWeightConfigurationEventType:
+			err = json.Unmarshal(e.Envelope.Payload, &run.cfg)
+		case event.AccountSnapshotEventType:
+			run.snapshot = event.AccountCashSnapshotPayload{}
+			err = json.Unmarshal(e.Envelope.Payload, &run.snapshot)
+		case event.CompletedBarEventType:
+			var bar event.CompletedBarAdjustedPayload
+			err = json.Unmarshal(e.Envelope.Payload, &bar)
+			run.rawCloses[bar.InstrumentID] = bar.Raw.Close
+		case event.TargetsDecidedEventType:
+			run.decision = e.Envelope.ID
+			return run
+		}
+		if err != nil {
+			t.Fatalf("decode %s: %v", e.Envelope.ID, err)
+		}
+	}
+	t.Fatal("Momentum's held log holds no targets decision")
+	return run
+}
+
+// sleeveWeight is the weight sleeve contributes to id's target in d, 0 when
+// it contributes none.
+func sleeveWeight(d event.TargetsDecidedPayload, id, sleeve string) float64 {
+	for _, target := range d.Targets {
+		if target.InstrumentID != id {
+			continue
+		}
+		for _, share := range target.Shares {
+			if share.Sleeve == sleeve {
+				return share.Weight
+			}
+		}
+	}
+	return 0
+}
+
 // TestTheCommittedLogsReachBoostsSale: the gated Boost logs hold a sale
 // planned from a held book and released unsent, for part of the holding, so
 // a change to Boost's sell planning or sell sizing decides a committed log
@@ -479,12 +536,16 @@ func TestTheCommittedLogsReachBoostsSale(t *testing.T) {
 // sleeve, each with a glide share and its bond funds, and from a held book
 // the sale of a whole holding with no target and the trim of one above its
 // weight, with one inside the rebalance band left alone, so a change to any
-// of those rules decides a committed log differently (ADR 0026; docs/manual/momentum.md;
-// docs/manual/glide-path.md).
+// of those rules decides a committed log differently (ADR 0026;
+// docs/manual/momentum.md; docs/manual/glide-path.md).
 func TestTheCommittedLogsReachMomentumsRules(t *testing.T) {
 	targets, planned, released := committedDecisions(t, event.TargetWeightStrategyMomentum, heldShadowLogSuffix)
 	if len(targets) != 2 {
 		t.Fatalf("%d targets decisions, want one for each of two month ends", len(targets))
+	}
+	run := committedHeldRun(t)
+	if len(run.cfg.Glide.BondFunds) == 0 {
+		t.Fatalf("configuration %+v, want a glide with bond funds", run.cfg)
 	}
 	for i, riskOff := range []bool{false, true} {
 		d := targets[i]
@@ -494,20 +555,50 @@ func TestTheCommittedLogsReachMomentumsRules(t *testing.T) {
 		if d.Glide.BondShare <= 0 {
 			t.Errorf("month end %d: glide %+v, want a bond share above zero", i+1, d.Glide)
 		}
+		for _, fund := range run.cfg.Glide.BondFunds {
+			if sleeveWeight(d, fund.InstrumentID, event.SleeveBond) <= 0 {
+				t.Errorf("month end %d: targets %+v, want a bond-sleeve share of %s", i+1, d.Targets, fund.InstrumentID)
+			}
+		}
+		treasury := run.cfg.Momentum.RiskOffInstrument
+		if got := sleeveWeight(d, treasury, event.SleeveMomentum); (got > 0) != riskOff {
+			t.Errorf("month end %d: momentum-sleeve share of %s is %v, want one only when risk-off (%v)", i+1, treasury, got, riskOff)
+		}
 	}
 	if a, b := targets[0].Glide, targets[1].Glide; a.BondShare >= b.BondShare {
 		t.Errorf("bond shares %v then %v, want the second month's larger: the glide is read by the month", a.BondShare, b.BondShare)
 	}
-	whole, trim := false, false
+	// The first month must really meet the band rule with CCC: held and
+	// targeted, at least a whole share away from its target, and by no more
+	// than the band allows (docs/manual/momentum.md, rebalance_band).
+	target, price, netLiquidation := sleeveWeight(targets[0], "CCC", event.SleeveMomentum), run.rawCloses["CCC"], run.snapshot.NetLiquidation
+	held := run.snapshot.Quantity("CCC")
+	if target <= 0 || held <= 0 || price <= 0 || netLiquidation <= 0 {
+		t.Fatalf("CCC target %v, held %d at %v of net liquidation %v, want it held and targeted in the first month", target, held, price, netLiquidation)
+	}
+	away := math.Abs(float64(float64(held)*price)/netLiquidation - target)
+	if shares := away * netLiquidation / price; shares < 1 {
+		t.Errorf("CCC is %v shares from its target, want at least one, so only the band leaves it alone", shares)
+	}
+	if band := run.cfg.Momentum.RebalanceBand * target; away > band {
+		t.Errorf("CCC is %v of net liquidation from its target, want it inside the band of %v", away, band)
+	}
+	whole, trim, first := false, false, 0
 	for _, p := range planned {
-		if p.InstrumentID == "CCC" && p.Tag == "targets-decided:"+fixtureAccount+":2025-01-31T21:00:00Z" {
-			t.Errorf("January plans %+v, want CCC left alone inside the rebalance band", p)
+		if p.Tag == run.decision {
+			first++
+			if p.InstrumentID == "CCC" {
+				t.Errorf("the first month plans %+v, want CCC left alone inside the rebalance band", p)
+			}
 		}
 		if p.Side != event.OrderSideSell || p.HeldQuantity == 0 {
 			continue
 		}
 		whole = whole || (p.TargetWeight == 0 && p.Quantity == p.HeldQuantity)
 		trim = trim || (p.TargetWeight > 0 && p.Quantity > 0 && p.Quantity < p.HeldQuantity)
+	}
+	if first == 0 {
+		t.Errorf("no planned order carries the first decision's tag %q, so the band check compared nothing", run.decision)
 	}
 	if !whole || !trim {
 		t.Errorf("planned %+v, want the sale of a whole holding (%v) and the trim of another (%v)", planned, whole, trim)
