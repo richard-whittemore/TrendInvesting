@@ -5,7 +5,9 @@ Description=Flex reader for account %i: IBKR's Cash Transactions, each new depos
 # and nothing else depends on it to start. Its ledgers are read, never
 # written, by the engine (the cash and costs ledgers and the reader's status,
 # journalled as inputs; ADR 0019) and by the adapter (the executions proof,
-# which its morning delivery waits for; ADR 0019, amended 2026-10-27).
+# which its morning delivery waits for, and the cash and costs ledgers, which
+# its after-close cash check reads; ADR 0019, amended 2026-10-27), and the
+# reporter and the dashboard read the cash and costs ledgers (-cash-ledger).
 After=network-online.target
 Wants=network-online.target
 # When this unit fails, ti-unit-failed@%n sends one urgent page naming it, the
@@ -64,9 +66,10 @@ Environment=TZ=America/New_York
 # its absence reaches the check below.
 EnvironmentFile=-/var/lib/trend-investing/engines/%i/run.env
 ExecStartPre=/bin/sh -c 'test -s /var/lib/trend-investing/engines/%i/run.env || { echo "ti-flex@%i: /var/lib/trend-investing/engines/%i/run.env is missing or empty: start the %i engine once first (its durable log gives the equity before each transfer)" >&2; exit 1; }'
-# TI_IBKR_FLEX_TOKEN, TI_IBKR_FLEX_QUERY_ID and TI_IBKR_FLEX_TRADES_QUERY_ID (optional) from %d/secrets, and the
-# account's number from %d/account (IBKR_ACCOUNT_BOOST in accounts/boost.env,
-# IBKR_ACCOUNT_TRAD_IRA in accounts/trad-ira.env, ...): read, never printed.
+# TI_IBKR_FLEX_TOKEN, TI_IBKR_FLEX_QUERY_ID and TI_IBKR_FLEX_TRADES_QUERY_ID (optional) from %d/account when
+# the account's file holds Flex lines (an IRA's always; Boost's if it has any), else, for Boost only, from
+# %d/secrets (flex.read_flex_credentials), and the account's number from %d/account (IBKR_ACCOUNT_BOOST in
+# accounts/boost.env, IBKR_ACCOUNT_TRAD_IRA in accounts/trad-ira.env, ...): read, never printed.
 # The token is sent to IBKR's Flex Web Service only.
 # Only the keys this program reads: ti-secrets writes this view of
 # secrets.env beside it at unlock (docs/manual/server.md, "Where the
