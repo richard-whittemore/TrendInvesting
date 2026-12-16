@@ -99,9 +99,9 @@ deps:
 # The adapters' suites, standard-library Python only.
 # The arm64 CI job, which does not run make check, runs this target itself,
 # so it depends on research-test too, rather than skip the research rule
-# cores on that job. check-run's own explicit research-test prerequisite,
-# below, does not run it twice: make only remakes a phony target once per
-# invocation.
+# cores on that job. make check does not run this target: it runs the same
+# parts, with the market-data suite on its two-year fixture
+# (marketdata-full-test).
 # It also runs the IBKR adapter's suite (adapter/ibkr, ADR 0025), against a
 # fake TWS API client: ibapi itself is not installed here. That suite
 # includes the whole-day scenarios (scenario-test, below).
@@ -136,7 +136,7 @@ marketdata-full-test:
 
 # The whole-day scenarios alone: the data job, the adapter's start command
 # and the real engine (built once) on one clock, against the fake gateway
-# (docs/manual/scenario-tests.md). adapter-test, and so check, runs them too.
+# (docs/manual/scenario-tests.md). adapter-test and check run them too.
 scenario-test:
 	cd adapter/ibkr && python3 -m unittest discover -s tests -p test_scenarios.py
 
