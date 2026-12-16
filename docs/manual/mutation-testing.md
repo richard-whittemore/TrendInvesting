@@ -25,7 +25,7 @@ blocks a merge.
 | Part | Files | Tester |
 | --- | --- | --- |
 | The adapter's sending and session-date rules | `adapter/ibkr/sender.py` | mutmut |
-| The relay's send, retire and resend rules and its session dates: the relay's settling of each released order, the write-ahead record's marks, resolving, retiring, and the session-date helpers listed in `RELAY_FUNCTIONS` (`scripts/mutation/run.py`). The rest of `relay.py` mostly reads and records the engine's log and is left out, since its mutants would take hours; the part of it that decides orders is named under "Not covered yet" below | `adapter/ibkr/relay.py` | mutmut |
+| The relay's send, retire and resend rules and its session dates: the relay's settling of each released order, the write-ahead record's marks, resolving, retiring, and the session-date helpers listed in `RELAY_FUNCTIONS` (`scripts/mutation/run.py`). The rest of `relay.py` is left out, since its mutants would take hours: most of it reads and records the engine's log, but some of it decides orders too (see "Not covered yet" below) | `adapter/ibkr/relay.py` | mutmut |
 | Order mapping between the engine and IBKR | `adapter/ibkr/orders.py` | mutmut |
 | The engine's order planning (Boost, the IRAs, the sale back to 98%) | `internal/orderplan` | gremlins |
 | The risk gate that releases or refuses each order | `internal/risklimit` | gremlins |
@@ -33,8 +33,10 @@ blocks a merge.
 | Momentum's decision rule (its backtest harness and price-history reader excluded) | `internal/targetweight/momentum` | gremlins |
 | The glide path | `internal/targetweight/glide` | gremlins |
 
-**Not covered yet in the adapter:** its second check of the hard limits
-(`adapter/ibkr/limits.py`), and the part of `relay.py` that dates an order
+**Not covered yet in the adapter.** Among the code left out that decides
+orders: its second check of the hard limits (`adapter/ibkr/limits.py`), the
+part of `relay.py` that settles an ended run's orders or picks the contract an
+order goes out on, and the part that dates an order
 released by a fill or a cancel (`_working_session`, `_reported_order`,
 `ReleasedSessions` and `_released_sessions`), which was added after the list of functions was made. A
 weekly run says nothing about them.
