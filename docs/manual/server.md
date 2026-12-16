@@ -1543,8 +1543,13 @@ After that login the stopped adapter is still yours to restart. An adapter that
 exited with an error has its own page, `<host>: ti-adapter-boost.service failed`
 (or the account's own unit), which a Gateway login does not resolve. One stopped
 by hand has no page. If the clock was stepped back after the login was written,
-a real loss can look older than the login until the adapter reports it again
-(a running adapter does so about every five minutes).
+a real loss can look older than the login until the clock passes the login's
+time and the adapter reports the loss again (a running adapter does so about
+every five minutes).
+
+An incident that was already open closes only on a completed login, restoration
+or reconciliation at or after its own start. One first seen after the login that
+outdates its loss therefore keeps reminding until the next completed login.
 
 A silent IBKR session drop without an IBC event therefore takes
 about three hours plus the ten-minute detection grace to detect; paging eligibility

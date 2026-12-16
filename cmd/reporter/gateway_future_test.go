@@ -155,8 +155,8 @@ func TestGatewayFutureDatedEvidence(t *testing.T) {
 			return journals{[]string{stamp(now.Add(-30*time.Minute), ibcCompleted)}, []string{start, stamp(at, linkLost)}}
 		}, times(-3 * time.Hour), map[string]bool{"past": false, "within": false, "future": true}},
 		{"loss-after-login/incident", true, func(at time.Time) journals {
-			return journals{[]string{stamp(now.Add(-5*time.Hour), ibcCompleted)}, []string{start, stamp(at, linkLost)}}
-		}, times(-3 * time.Hour), map[string]bool{"past": true, "within": true, "future": true}},
+			return journals{[]string{stamp(now.Add(-time.Hour), ibcCompleted)}, []string{start, stamp(at, linkLost), stamp(now.Add(-30*time.Minute), linkLost)}}
+		}, times(-3 * time.Hour), map[string]bool{"past": true, "within": false, "future": true}},
 		{"reset-wait-after-future-login/open", false, func(at time.Time) journals {
 			return journals{[]string{stamp(now.Add(-4*time.Hour), ibcCompleted), stamp(at, ibcCompleted), stamp(now.Add(-time.Hour), futureResetLine)}, nil}
 		}, times(-2 * time.Hour), map[string]bool{"past": true, "within": false, "future": true}},
