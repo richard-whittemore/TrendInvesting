@@ -342,6 +342,23 @@ func TestACostsFieldNotSpelledAsTheReaderWritesItRefusesTheCostsLedger(t *testin
 	}
 }
 
+// TestAFirstCostRecordThatStatesANoteRefusesTheCostsLedger holds the note to
+// a restatement, even one that says nothing: the reader writes the field on
+// no other record (docs/manual/reconciliation.md, "The costs ledger").
+func TestAFirstCostRecordThatStatesANoteRefusesTheCostsLedger(t *testing.T) {
+	t.Parallel()
+
+	for _, note := range []string{`null`, `""`, `"restated: was x"`} {
+		t.Run(note, func(t *testing.T) {
+			t.Parallel()
+			records, err := event.DecodeFlexCosts([]byte(strings.Replace(costLine, `{`, `{"note": `+note+`, `, 1) + "\n"))
+			if err == nil || !strings.Contains(err.Error(), "line 1") || !strings.Contains(err.Error(), "note") {
+				t.Fatalf("DecodeFlexCosts = %+v, %v; want an error naming line 1 and its note", records, err)
+			}
+		})
+	}
+}
+
 func TestACostRecordIsCheckedAgainstItsLedgerID(t *testing.T) {
 	t.Parallel()
 

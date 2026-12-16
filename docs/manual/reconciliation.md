@@ -583,9 +583,9 @@ does not end with a whole line, is never appended to.
 The engine, the reporter and the dashboard read each costs line by one rule,
 and refuse the whole ledger when one line breaks it. The amount must be
 stated: a line with no amount, or an empty one (`null`), is damaged, and is
-never read as 0, which on a restatement means the cost was reversed. Each
-field must be there under the reader's own spelling and only once, so a line
-holding `amount` twice, or `Amount` in place of or beside `amount`, is refused
+never read as 0, which on a restatement means the cost was reversed. Every
+field must be under the reader's own spelling and stated only once, and the
+note belongs to a restatement alone, so a line holding `amount` twice, or `Amount` in place of or beside `amount`, is refused
 rather than one of the two being picked. The reader writes no such line; only
 a damaged or hand-edited file could hold one.
 

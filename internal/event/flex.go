@@ -214,7 +214,8 @@ func DecodeFlexCosts(raw []byte) ([]FlexCostRecord, error) {
 // one rule.
 func DecodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 	var l flexLedgerLine
-	if _, err := decodeFlexObject(line, flexRecordFields, &l); err != nil {
+	recordStates, err := decodeFlexObject(line, flexRecordFields, &l)
+	if err != nil {
 		return FlexCostRecord{}, err
 	}
 	if l.Type != CostEventType || l.SchemaVersion != CostSchemaVersion || l.Source != FlexSource {
@@ -233,7 +234,7 @@ func DecodeFlexCostLine(line []byte) (FlexCostRecord, error) {
 		return FlexCostRecord{}, err
 	}
 	_, restatement, _ := FlexCostID(l.ID)
-	if (restatement == 0) != (l.Note == "") || (restatement > 0 && !strings.HasPrefix(l.Note, FlexCostRestatedNote)) {
+	if (restatement > 0) != recordStates["note"] || (restatement > 0 && !strings.HasPrefix(l.Note, FlexCostRestatedNote)) {
 		return FlexCostRecord{}, fmt.Errorf("note %q is not one the reader writes on record %s", l.Note, l.ID)
 	}
 	if !l.EventTime.Equal(p.AsOf) {
