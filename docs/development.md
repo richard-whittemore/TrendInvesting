@@ -107,7 +107,7 @@ The ticket numbers age the moment those tickets close, and the same fact (which 
 
 ## Python lint
 
-`make adapter-test` (and so `make check` and CI) first runs ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style). Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
+`make adapter-test`, `make check` and CI run ruff over `adapter/` with `adapter/ruff.toml` (`scripts/ruff/ruff.sh`). The rule set is deliberately small: Pyflakes (`F`: unused imports and variables, undefined names) and pycodestyle's error classes `E4`, `E7` and `E9`. It ignores `E402` (every test module puts its package on `sys.path` before importing it), `E731` and `E741` (style). Style rules such as `UP032` (f-strings) and pytest rules such as `PT027` are not selected: the suites are `unittest`, and style stays with review. `scripts/ruff/test-ruff.sh` checks that an unused import fails the lint.
 
 Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/dependency-policy.md`, "Ruff") and installed on first use into `~/.cache/trendinvesting/ruff-<version>-<key>/` (`TI_TOOLS_CACHE` moves it), outside the repository, so worktrees share one copy. `scripts/ruff/ruff.sh path/to/file.py` lints one file.
 
@@ -249,21 +249,22 @@ Go code must be formatted with `gofmt`. New behavior should include focused test
 
 ### What CI runs
 
-CI runs all of `make check` on amd64, in two jobs at once so that the merge
-waits for the longer one, not for their sum:
+CI runs all of `make check` on amd64, in three jobs at once so that the merge
+waits for the longest one, not for their sum:
 
 | Job | Runs |
 |---|---|
-| `go-amd64` | `make check-main`: every check of `make check` but the deploy tests |
+| `go-amd64` | `make check-main`: every check of `make check` but the market-data suite and the deploy tests |
+| `marketdata-amd64` | `make marketdata-full-test`: the market-data suite, its momentum memory-budget tests on their two-year fixture |
 | `deploy-amd64` | `make deploy-test`: the shell and Python tests of `deploy/` |
 | `go-arm64` | the race-enabled Go tests and `make adapter-test` |
 | `workflow-and-shell-lint` | actionlint and shellcheck |
 | `rule-surface-append-only` | on a pull request, the released rule surfaces against the base branch |
 
-Both amd64 jobs use the same wrapper and `TMPDIR` rule as a local
-`make check`, whose `check-run` is `check-main` and then `deploy-test`. The
-main-branch ruleset requires only the job `go`, which needs all five and
-fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
+The three amd64 jobs use the same wrapper and `TMPDIR` rule as a local
+`make check`, whose `check-run` is `check-main`, `marketdata-full-test` and
+then `deploy-test`. The main-branch ruleset requires only the job `go`, which
+needs all six and fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
 the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
 job that `go` needs, when a check in the test's own list is gone from
 `check-run`, when a step that runs one has a condition or may fail

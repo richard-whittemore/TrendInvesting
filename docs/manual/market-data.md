@@ -2111,9 +2111,10 @@ exits with status 1 and a message on stderr, for the scheduler to alert on.
   an unlisted one, which is written again; the ranker reading the checked configuration;
   exclusions named; a holiday month-end decided by the real Go ranker; the instance
   unit and its timer against Boost's), `test_memory.py`
-  (`test_the_iras_data_job_stays_inside_the_budget`: the job itself, with the
-  real ranker, on the two-year fixture, its daily firing reading a log of a
-  year of daily universe snapshots), `BoostBytesTest` in
+  (`test_the_iras_data_job_warm_up_stays_inside_the_budget` and
+  `test_the_iras_data_job_daily_firing_stays_inside_the_budget`: the job
+  itself, with the real ranker, on the two-year fixture, its daily firing
+  reading a log of a year of daily universe snapshots), `BoostBytesTest` in
   `test_tidata.py` (Boost's files keep their bytes), and the rehearsal
   (`deploy/rehearse.sh`: the instance refused while the secrets are locked,
   paging as `ti-data@trad-ira.service`, waiting before the first run, and a
