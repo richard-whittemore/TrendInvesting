@@ -26,8 +26,8 @@ var receiptLife = map[string]time.Duration{"pushover": pushoverExpire}
 // receipter is a channel whose page is an emergency that repeats on the
 // phone until it is cancelled: Pushover. Sending a page returns a receipt,
 // kept in the reporter's state until the incident resolves, when the
-// emergency is cancelled. PagerDuty has its resolve; ntfy's messages have
-// nothing to close.
+// emergency is cancelled. A GitHub issue is closed instead (resolver); ntfy's
+// messages have nothing to close.
 type receipter interface {
 	// takeReceipt returns the receipt of the last send, and forgets it;
 	// empty when it opened no emergency.

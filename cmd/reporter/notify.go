@@ -3,9 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,7 +38,7 @@ type echoOnly interface{ echo() }
 // carries the account's balances. Only the owner's own ntfy server is one: a
 // public relay can be read by anyone who learns the topic (owner decision
 // 2026-10-17, docs/live-trading/plan.md section 7), and the summary is a
-// routine message that never opens a PagerDuty incident (ADR 0019,
+// routine message that never opens an incident (ADR 0019,
 // "Alerting"; docs/manual/alerts-and-dashboard.md, "The delivery rules": a
 // page always means an incident).
 type summaryTaker interface{ takesSummary() bool }
@@ -62,8 +60,6 @@ func publicNtfy(server string) (bool, error) {
 	host := strings.ToLower(u.Hostname())
 	return host == "ntfy.sh" || strings.HasSuffix(host, ".ntfy.sh"), nil
 }
-
-const defaultPagerDutyURL = "https://events.pagerduty.com/v2/enqueue"
 
 const defaultPushoverURL = "https://api.pushover.net/1/messages.json"
 
@@ -126,7 +122,6 @@ type channelKind struct {
 // cannot be added to one without the other.
 var channelKinds = []channelKind{
 	{ntfySender{}, ntfyFrom},
-	{pagerDutySender{}, pagerDutyFrom},
 	{&pushoverSender{}, pushoverFrom},
 	{&issuesSender{}, githubIssuesFrom},
 }
@@ -188,7 +183,7 @@ func buildSenders(channels string, getenv func(string) string, client *http.Clie
 		for _, f := range faults {
 			errs = append(errs, f.err)
 		}
-		errs = append(errs, errors.New("reporter: no delivery channel named; stdout only shows alerts on the terminal and reaches no one, so add ntfy, pagerduty or pushover"))
+		errs = append(errs, errors.New("reporter: no delivery channel named; stdout only shows alerts on the terminal and reaches no one, so add ntfy or pushover"))
 		return nil, faults, errors.Join(errs...)
 	}
 	return senders, faults, nil
@@ -210,25 +205,6 @@ func ntfyFrom(getenv func(string) string, client *http.Client) (sender, error) {
 		return nil, err
 	}
 	return ntfySender{server: strings.TrimRight(server, "/"), topic: topic, client: client, public: public}, nil
-}
-
-// pagerDutyFrom builds the PagerDuty channel from its secrets: the routing
-// key, and the Events API endpoint, PagerDuty's own when unset. An endpoint
-// that is not an absolute URL is refused here, where it names the channel,
-// rather than failing every send.
-func pagerDutyFrom(getenv func(string) string, client *http.Client) (sender, error) {
-	key := getenv("TI_PAGERDUTY_ROUTING_KEY")
-	if key == "" {
-		return nil, errors.New("reporter: the pagerduty channel needs TI_PAGERDUTY_ROUTING_KEY (the Events API v2 integration key; it is a secret)")
-	}
-	endpoint := getenv("TI_PAGERDUTY_URL")
-	if endpoint == "" {
-		endpoint = defaultPagerDutyURL
-	}
-	if u, err := url.Parse(endpoint); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, errors.New("reporter: TI_PAGERDUTY_URL must be an absolute URL such as https://events.pagerduty.com/v2/enqueue")
-	}
-	return pagerDutySender{url: endpoint, routingKey: key, client: client}, nil
 }
 
 // pushoverFrom builds the Pushover channel from its secrets: the application's
@@ -293,7 +269,7 @@ func deliver(senders []sender, a report.Alert, seen map[string]bool, sent map[st
 	if a.Kind == kindAccountChanged {
 		var routine []sender
 		for _, s := range senders {
-			if s.name() != "pagerduty" && s.name() != "pushover" {
+			if s.name() != "pushover" {
 				routine = append(routine, s)
 			}
 		}
@@ -497,120 +473,6 @@ func (n ntfySender) post(ctx context.Context, title, body string, severity repor
 	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("server answered %s", resp.Status)
-	}
-	return nil
-}
-
-// pagerDutySender triggers an incident through the PagerDuty Events API v2
-// (https://developer.pagerduty.com/api-reference/368ae3d938c9e-send-an-event-to-pager-duty).
-// The alert key is the dedup key (see dedupKey), so a retried trigger joins
-// the incident it would have opened. A repeat carries its ordinal in the dedup
-// key and opens an incident of its own: PagerDuty folds a trigger into an
-// open incident under the same key, and an incident acknowledged on the phone
-// takes no further triggers, while only an acknowledgement recorded in the
-// journal stops the repeats (ADR 0019, ADR 0026). The answer is read back: only HTTP 202
-// with status "success" is an acknowledged delivery, and anything else is a
-// failure. The routing key is the credential and never appears in an error or
-// in output.
-type pagerDutySender struct {
-	url, routingKey string
-	client          *http.Client
-}
-
-func (pagerDutySender) name() string { return "pagerduty" }
-
-// maxDedupKey is the Events API v2 limit on dedup_key; a longer key is
-// answered 400 and the alert would never be delivered.
-const maxDedupKey = 255
-
-// dedupKey is the alert key when it fits PagerDuty's limit. A longer one
-// (an engine state naming many instruments or orders) keeps a readable
-// prefix and ends in the SHA-256 of the whole key, so it is stable across
-// runs and distinct for distinct alerts. The full key travels in
-// custom_details.
-func dedupKey(key string) string {
-	if len(key) <= maxDedupKey {
-		return key
-	}
-	sum := sha256.Sum256([]byte(key))
-	suffix := "~sha256:" + hex.EncodeToString(sum[:])
-	prefix := key[:maxDedupKey-len(suffix)]
-	for !utf8.ValidString(prefix) {
-		prefix = prefix[:len(prefix)-1]
-	}
-	return prefix + suffix
-}
-
-type pagerDutyEvent struct {
-	RoutingKey  string            `json:"routing_key"`
-	EventAction string            `json:"event_action"`
-	DedupKey    string            `json:"dedup_key"`
-	Payload     *pagerDutyPayload `json:"payload,omitempty"`
-}
-
-type pagerDutyPayload struct {
-	Summary       string            `json:"summary"`
-	Source        string            `json:"source"`
-	Severity      string            `json:"severity"`
-	CustomDetails map[string]string `json:"custom_details"`
-}
-
-func (p pagerDutySender) send(a report.Alert, repeat int) error {
-	severity := "info"
-	if a.Severity == report.Urgent {
-		severity = "critical"
-	}
-	incident := a.Key
-	if repeat > 0 {
-		incident = fmt.Sprintf("%s#repeat-%d", a.Key, repeat)
-	}
-	body, err := json.Marshal(pagerDutyEvent{
-		RoutingKey: p.routingKey, EventAction: "trigger", DedupKey: dedupKey(incident),
-		Payload: &pagerDutyPayload{Summary: a.Title, Source: a.AccountID, Severity: severity, CustomDetails: map[string]string{"detail": a.Body, "alert_key": a.Key}},
-	})
-	if err != nil {
-		return errors.New("build request")
-	}
-	return p.post(body)
-}
-
-// resolve closes the incident triggered under the alert key key (the first
-// delivery's dedup key), so the next trigger under it opens a new incident
-// and pages again. A resolve carries no payload.
-func (p pagerDutySender) resolve(key string) error {
-	body, err := json.Marshal(pagerDutyEvent{RoutingKey: p.routingKey, EventAction: "resolve", DedupKey: dedupKey(key)})
-	if err != nil {
-		return errors.New("build request")
-	}
-	return p.post(body)
-}
-
-// post sends one event and reads the answer back: only HTTP 202 with status
-// "success" is an acknowledged delivery.
-func (p pagerDutySender) post(body []byte) error {
-	req, err := http.NewRequest(http.MethodPost, p.url, bytes.NewReader(body))
-	if err != nil {
-		return errors.New("build request")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := p.client.Do(req)
-	if err != nil {
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			return fmt.Errorf("post failed: %w", urlErr.Err)
-		}
-		return errors.New("post failed")
-	}
-	defer func() { _ = resp.Body.Close() }()
-	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
-	if resp.StatusCode != http.StatusAccepted {
-		return fmt.Errorf("server answered %s", resp.Status)
-	}
-	var ack struct {
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(answer, &ack); err != nil || ack.Status != "success" {
-		return errors.New("the answer did not acknowledge the event")
 	}
 	return nil
 }

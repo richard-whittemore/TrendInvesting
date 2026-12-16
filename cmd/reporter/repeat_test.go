@@ -31,12 +31,20 @@ func writeRun(t *testing.T, dir string, entries []journal.Entry) string {
 	return path
 }
 
-// twoChannels is a private ntfy server and PagerDuty, both answered by r.
+// twoChannels is a private ntfy server and the incidents channel, both answered by r.
 func twoChannels() func(string) string {
 	return env(map[string]string{
 		"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.private.test",
-		"TI_PAGERDUTY_ROUTING_KEY": "k", "TI_PAGERDUTY_URL": "https://events.pagerduty.test/v2/enqueue",
+		"TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": "https://incidents.test",
 	})
+}
+
+// withPushover is twoChannels with Pushover's secrets, its address the default.
+func withPushover(key string) string {
+	if key == "TI_PUSHOVER_APP_TOKEN" || key == "TI_PUSHOVER_USER_KEY" {
+		return "synthetic"
+	}
+	return twoChannels()(key)
 }
 
 func count(messages []string, sub string) int {
@@ -77,7 +85,7 @@ func TestAnUnacknowledgedHaltRepeatsOnBothChannelsUntilAcknowledged(t *testing.T
 	if err := os.Chtimes(path, t0, t0); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-repeat-interval", "30m"}
+	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-repeat-interval", "30m"}
 	runAt := func(after time.Duration) {
 		t.Helper()
 		if err := run(args, twoChannels(), func() time.Time { return t0.Add(after) }, &bytes.Buffer{}, client); err != nil {
@@ -86,13 +94,13 @@ func TestAnUnacknowledgedHaltRepeatsOnBothChannelsUntilAcknowledged(t *testing.T
 	}
 	runAt(time.Hour)
 	runAt(time.Hour + 10*time.Minute)
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		if got := r.to(host); count(got, "engine halted") != 1 || count(got, "order refused") != 1 {
 			t.Fatalf("%s: each alert once before the interval, got:\n%s", host, strings.Join(got, "\n---\n"))
 		}
 	}
 	runAt(time.Hour + 31*time.Minute)
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		if got := r.to(host); count(got, "engine halted") != 2 || count(got, "order refused") != 1 {
 			t.Fatalf("%s: the halt repeats and the refusal does not:\n%s", host, strings.Join(got, "\n---\n"))
 		}
@@ -141,14 +149,14 @@ func TestAMismatchIsOneAlertAndThePublicRelayGetsNoFigures(t *testing.T) {
 	if err := os.Chtimes(path, t0, t0); err != nil {
 		t.Fatal(err)
 	}
-	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_PAGERDUTY_ROUTING_KEY": "k", "TI_PAGERDUTY_URL": "https://events.pagerduty.test/v2/enqueue"})
-	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty"}
+	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": "https://incidents.test"})
+	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents"}
 	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
-	public, paged := r.to("ntfy.sh"), r.to("events.pagerduty.test")
+	public, paged := r.to("ntfy.sh"), r.to("incidents.test")
 	if len(public) != 1 || len(paged) != 1 {
-		t.Fatalf("one alert per channel for the mismatch and its state:\nntfy %v\npagerduty %v", public, paged)
+		t.Fatalf("one alert per channel for the mismatch and its state:\nntfy %v\nincidents %v", public, paged)
 	}
 	if !strings.Contains(public[0], "SPY") || strings.Contains(public[0], "8530") || strings.Contains(public[0], "140") {
 		t.Errorf("the public relay names what is in doubt and no figure:\n%s", public[0])
@@ -167,12 +175,11 @@ func TestTheRepeatIntervalMustBePositive(t *testing.T) {
 	}
 }
 
-// Each repeat must page again: PagerDuty folds a trigger whose dedup key
-// matches an open incident into that incident, and an incident acknowledged
-// on the phone takes no further triggers, so a repeat under the same key would
-// page no one. The rule (ADR 0019, ADR 0026) is that only an acknowledgement
+// Each repeat must page again: a channel that opens incidents by key would
+// fold a trigger under an open incident's key into that incident and page no
+// one, so deliver tells the channel which repeat each one is. The rule (ADR 0019, ADR 0026) is that only an acknowledgement
 // recorded in the journal stops the repeats.
-func TestEachPagerDutyRepeatOpensANewIncidentUntilTheJournalAcknowledges(t *testing.T) {
+func TestEachIncidentsRepeatOpensANewIncidentUntilTheJournalAcknowledges(t *testing.T) {
 	r := &relay{sent: map[string][]string{}}
 	client := &http.Client{Transport: r}
 	dir := t.TempDir()
@@ -181,7 +188,7 @@ func TestEachPagerDutyRepeatOpensANewIncidentUntilTheJournalAcknowledges(t *test
 	if err := os.Chtimes(path, t0, t0); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "pagerduty", "-repeat-interval", "30m"}
+	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "incidents", "-repeat-interval", "30m"}
 	runAt := func(after time.Duration) {
 		t.Helper()
 		if err := run(args, twoChannels(), func() time.Time { return t0.Add(after) }, &bytes.Buffer{}, client); err != nil {
@@ -192,7 +199,7 @@ func TestEachPagerDutyRepeatOpensANewIncidentUntilTheJournalAcknowledges(t *test
 	pages := func() (keys map[string]bool, n int) {
 		t.Helper()
 		keys = map[string]bool{}
-		for _, m := range r.to("events.pagerduty.test") {
+		for _, m := range r.to("incidents.test") {
 			var e struct {
 				DedupKey string `json:"dedup_key"`
 				Payload  struct {
@@ -247,13 +254,13 @@ func TestARefusedAcknowledgementDoesNotStopTheRepeats(t *testing.T) {
 	if err := os.Chtimes(path, t0, t0); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-repeat-interval", "30m"}
+	args := []string{"-journal", path, "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-repeat-interval", "30m"}
 	for _, after := range []time.Duration{time.Hour, time.Hour + 31*time.Minute} {
 		if err := run(args, twoChannels(), func() time.Time { return t0.Add(after) }, &bytes.Buffer{}, client); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, host := range []string{"ntfy.private.test", "events.pagerduty.test"} {
+	for _, host := range []string{"ntfy.private.test", "incidents.test"} {
 		if got := r.to(host); count(got, "engine halted") != 2 {
 			t.Fatalf("%s: a refused acknowledgement leaves the halt repeating:\n%s", host, strings.Join(got, "\n---\n"))
 		}

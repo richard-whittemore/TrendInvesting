@@ -35,8 +35,8 @@ func (n *ntfyRecorder) posted() (titles, bodies []string) {
 	return append([]string(nil), n.titles...), append([]string(nil), n.bodies...)
 }
 
-// pagerDutySummaries are the summaries and details the fake Events API took.
-func pagerDutySummaries(pd *pagerDuty) (summaries, details []string) {
+// incidentSummaries are the summaries and details the incidents server took.
+func incidentSummaries(pd *incidentsServer) (summaries, details []string) {
 	for _, m := range pd.received() {
 		payload, _ := m["payload"].(map[string]any)
 		summary, _ := payload["summary"].(string)
@@ -64,37 +64,37 @@ func anyContains(list []string, want string) bool {
 // says which channel is not delivering.
 func TestOneChannelsBadSecretNeverSilencesTheOther(t *testing.T) {
 	now := func() time.Time { return t0.Add(time.Hour) }
-	t.Run("empty ntfy topic, PagerDuty delivers", func(t *testing.T) {
-		pd := &pagerDuty{status: http.StatusAccepted, body: `{"status":"success"}`}
+	t.Run("empty ntfy topic, the incidents channel delivers", func(t *testing.T) {
+		pd := &incidentsServer{status: http.StatusAccepted, body: `{"status":"success"}`}
 		server := httptest.NewServer(http.HandlerFunc(pd.handler))
 		defer server.Close()
 		dir := t.TempDir()
-		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-summary"}
-		environment := env(map[string]string{"TI_NTFY_TOPIC": "", "TI_PAGERDUTY_ROUTING_KEY": "k", "TI_PAGERDUTY_URL": server.URL})
+		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-summary"}
+		environment := env(map[string]string{"TI_NTFY_TOPIC": "", "TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": server.URL})
 		var out bytes.Buffer
 		err := run(args, environment, now, &out, server.Client())
 		if err == nil || !strings.Contains(err.Error(), "ntfy") || !strings.Contains(err.Error(), "TI_NTFY_TOPIC") {
 			t.Fatalf("err = %v, want one naming the ntfy channel and its secret", err)
 		}
-		summaries, _ := pagerDutySummaries(pd)
+		summaries, _ := incidentSummaries(pd)
 		if !anyContains(summaries, "engine halted") || !anyContains(summaries, "order refused") {
-			t.Errorf("PagerDuty did not take the journal's alerts: %v", summaries)
+			t.Errorf("the incidents channel did not take the journal's alerts: %v", summaries)
 		}
 		if !anyContains(summaries, "the reporter cannot deliver to ntfy") {
 			t.Errorf("no alert names the channel set aside: %v", summaries)
 		}
 		// With the one channel that takes the summary set aside, the summary
-		// goes nowhere, and PagerDuty never takes it.
+		// goes nowhere, and the incidents channel never takes it.
 		if anyContains(summaries, "daily summary 2024") {
-			t.Errorf("the daily summary opened a PagerDuty incident: %v", summaries)
+			t.Errorf("the daily summary opened an incident: %v", summaries)
 		}
 		if !strings.Contains(out.String(), "the daily summary is not sent") {
 			t.Errorf("the reporter did not say the summary is not sent:\n%s", out.String())
 		}
 	})
 	for name, environment := range map[string]map[string]string{
-		"empty routing key":  {"TI_PAGERDUTY_ROUTING_KEY": ""},
-		"malformed endpoint": {"TI_PAGERDUTY_ROUTING_KEY": "routing-secret-9", "TI_PAGERDUTY_URL": "::not a url"},
+		"empty key":          {"TEST_INCIDENTS_KEY": ""},
+		"malformed endpoint": {"TEST_INCIDENTS_KEY": "incidents-secret-9", "TEST_INCIDENTS_URL": "::not a url"},
 	} {
 		t.Run(name+", ntfy delivers", func(t *testing.T) {
 			n := &ntfyRecorder{}
@@ -102,29 +102,29 @@ func TestOneChannelsBadSecretNeverSilencesTheOther(t *testing.T) {
 			defer server.Close()
 			environment["TI_NTFY_TOPIC"], environment["TI_NTFY_SERVER"] = "t", server.URL
 			dir := t.TempDir()
-			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "pagerduty,ntfy"}
+			args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "incidents,ntfy"}
 			err := run(args, env(environment), now, &bytes.Buffer{}, server.Client())
-			if err == nil || !strings.Contains(err.Error(), "pagerduty") || strings.Contains(err.Error(), "routing-secret-9") {
-				t.Fatalf("err = %v, want one naming the pagerduty channel and never its key", err)
+			if err == nil || !strings.Contains(err.Error(), "incidents") || strings.Contains(err.Error(), "incidents-secret-9") {
+				t.Fatalf("err = %v, want one naming the incidents channel and never its key", err)
 			}
 			titles, _ := n.posted()
-			if !anyContains(titles, "engine halted") || !anyContains(titles, "the reporter cannot deliver to pagerduty") {
+			if !anyContains(titles, "engine halted") || !anyContains(titles, "the reporter cannot deliver to incidents") {
 				t.Errorf("ntfy took %v", titles)
 			}
 		})
 	}
-	t.Run("malformed ntfy server, PagerDuty delivers", func(t *testing.T) {
-		pd := &pagerDuty{status: http.StatusAccepted, body: `{"status":"success"}`}
+	t.Run("malformed ntfy server, the incidents channel delivers", func(t *testing.T) {
+		pd := &incidentsServer{status: http.StatusAccepted, body: `{"status":"success"}`}
 		server := httptest.NewServer(http.HandlerFunc(pd.handler))
 		defer server.Close()
 		dir := t.TempDir()
-		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty"}
-		environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "not a url", "TI_PAGERDUTY_ROUTING_KEY": "k", "TI_PAGERDUTY_URL": server.URL})
+		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents"}
+		environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "not a url", "TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": server.URL})
 		if err := run(args, environment, now, &bytes.Buffer{}, server.Client()); err == nil || !strings.Contains(err.Error(), "TI_NTFY_SERVER") {
 			t.Fatalf("err = %v", err)
 		}
-		if summaries, _ := pagerDutySummaries(pd); !anyContains(summaries, "engine halted") || !anyContains(summaries, "the reporter cannot deliver to ntfy") {
-			t.Errorf("PagerDuty took %v", summaries)
+		if summaries, _ := incidentSummaries(pd); !anyContains(summaries, "engine halted") || !anyContains(summaries, "the reporter cannot deliver to ntfy") {
+			t.Errorf("the incidents channel took %v", summaries)
 		}
 	})
 	t.Run("unknown channel beside a good one", func(t *testing.T) {
@@ -152,7 +152,7 @@ func TestTheChannelSetAsideIsAlertedOnceAndTheRestDeliveredOnce(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(n.handler))
 	defer server.Close()
 	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty"}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents"}
 	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL})
 	now := func() time.Time { return t0.Add(time.Hour) }
 	if err := run(args, environment, now, &bytes.Buffer{}, server.Client()); err == nil {
@@ -167,14 +167,14 @@ func TestTheChannelSetAsideIsAlertedOnceAndTheRestDeliveredOnce(t *testing.T) {
 	}
 	// The secret is fixed: the channel that was set aside takes everything it
 	// missed, and the working channel takes nothing again.
-	pd := &pagerDuty{status: http.StatusAccepted, body: `{"status":"success"}`}
+	pd := &incidentsServer{status: http.StatusAccepted, body: `{"status":"success"}`}
 	pdServer := httptest.NewServer(http.HandlerFunc(pd.handler))
 	defer pdServer.Close()
-	fixed := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TI_PAGERDUTY_ROUTING_KEY": "k", "TI_PAGERDUTY_URL": pdServer.URL})
+	fixed := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": server.URL, "TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": pdServer.URL})
 	if err := run(args, fixed, now, &bytes.Buffer{}, server.Client()); err != nil {
 		t.Fatalf("the repaired run failed: %v", err)
 	}
-	summaries, _ := pagerDutySummaries(pd)
+	summaries, _ := incidentSummaries(pd)
 	if !anyContains(summaries, "engine halted") || !anyContains(summaries, "refused") {
 		t.Errorf("the repaired channel took %v, want the alerts it missed", summaries)
 	}
@@ -192,9 +192,9 @@ func TestAnUnreadableStateFileStillNamesTheChannelsSetAside(t *testing.T) {
 	if err := os.WriteFile(state, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-journal", writeJournal(t, dir), "-state", state, "-channel", "ntfy,pagerduty"}
+	args := []string{"-journal", writeJournal(t, dir), "-state", state, "-channel", "ntfy,incidents"}
 	err := run(args, env(map[string]string{"TI_NTFY_TOPIC": "t"}), time.Now, &bytes.Buffer{}, http.DefaultClient)
-	if err == nil || !strings.Contains(err.Error(), "TI_PAGERDUTY_ROUTING_KEY") || !strings.Contains(err.Error(), "state") {
+	if err == nil || !strings.Contains(err.Error(), "TEST_INCIDENTS_KEY") || !strings.Contains(err.Error(), "state") {
 		t.Fatalf("err = %v, want the state fault and the channel set aside", err)
 	}
 }
@@ -205,9 +205,9 @@ func TestAnUnreadableStateFileStillNamesTheChannelsSetAside(t *testing.T) {
 func TestNoChannelThatCanDeliverStopsTheRunAndRecordsNothing(t *testing.T) {
 	dir := t.TempDir()
 	state := filepath.Join(dir, "s.json")
-	args := []string{"-journal", writeJournal(t, dir), "-state", state, "-channel", "ntfy,pagerduty"}
+	args := []string{"-journal", writeJournal(t, dir), "-state", state, "-channel", "ntfy,incidents"}
 	err := run(args, env(nil), time.Now, &bytes.Buffer{}, http.DefaultClient)
-	if err == nil || !strings.Contains(err.Error(), "TI_NTFY_TOPIC") || !strings.Contains(err.Error(), "TI_PAGERDUTY_ROUTING_KEY") || !strings.Contains(err.Error(), "no delivery channel") {
+	if err == nil || !strings.Contains(err.Error(), "TI_NTFY_TOPIC") || !strings.Contains(err.Error(), "TEST_INCIDENTS_KEY") || !strings.Contains(err.Error(), "no delivery channel") {
 		t.Fatalf("err = %v", err)
 	}
 	if _, statErr := os.Stat(state); statErr == nil {
@@ -228,9 +228,9 @@ func TestAMalformedSecretsLineSetsAsideOnlyWhatItLeavesUnset(t *testing.T) {
 	if err := os.WriteFile(secrets, []byte("TI_NTFY_TOPIC=t\nTI_NTFY_SERVER="+server.URL+"\ns3cr3t-without-equals\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty", "-secrets-file", secrets}
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents", "-secrets-file", secrets}
 	err := run(args, env(nil), func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, server.Client())
-	if err == nil || !strings.Contains(err.Error(), "line 3") || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "TI_PAGERDUTY_ROUTING_KEY") {
+	if err == nil || !strings.Contains(err.Error(), "line 3") || strings.Contains(err.Error(), "s3cr3t") || !strings.Contains(err.Error(), "TEST_INCIDENTS_KEY") {
 		t.Fatalf("err = %v", err)
 	}
 	titles, bodies := n.posted()
