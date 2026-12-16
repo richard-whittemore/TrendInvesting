@@ -692,10 +692,14 @@ configuration's `warm_up_start` must lie within the last two years. The
 shipped dry-run file says 2025-01-02, a session inside that window with well
 over the 200 sessions the trend average needs before the first dry-run day.
 It stays inside the window until 2 January 2027. After that, a warm-up from
-that date still works where the old sessions and their splits and dividends
-are already recorded, because the job never asks Massive for them again: so
-keep the recordings. Where they are not (a new server without them), a
-warm-up needs a later date, which is a new configuration and so a new run.
+that date should still work (read from the code, not yet tried) on two
+conditions. The old sessions and their splits and dividends must already be
+recorded, because the job does not ask Massive for those again: so keep the
+recordings. And no closure you recorded yourself ("A session the exchange
+cancels", above) may be older than two years by then: a warm-up asks Massive
+about each of those again, and a refusal stops it with no file written. If
+either fails, a warm-up needs a later date, which is a new configuration and
+so a new run.
 Your paper copy (`docs/runbooks/first-paper-order.md`, A5) keeps the same
 value unless you choose another session inside the window with at least 200
 sessions before the first paper day; a paper copy that keeps 2025-01-02
@@ -902,15 +906,19 @@ carries on from them.
   "Backups"). If it began after a new
   ti-data build was installed, put the previous build back
   (`/opt/trend-investing/bin/ti-data`) and the job carries on; install a new
-  build only together with a fresh engine run and its warm-up, or after
-  confirming that the new build reproduces every file of the current run
-  (Boost's warm-up command, "The one-time warm-up" above, with `--session
-  <the last written session>` in place of `--backfill-from ...`: it prints
-  the file's path when every file matches, and `ti-data refused:` when one
-  does not). The IRA's job has no such check of every file: run the same
-  way it encodes again only the file of the session you name, and others
-  only when a split or dividend recording has changed. Never edit a file or
-  a recording to make them agree.
+  build only together with a fresh engine run and its warm-up, or check it
+  right after installing it, well before the next morning's firing. Keep a
+  copy of the installed file first: nothing else keeps the previous build.
+  The check is Boost's warm-up command ("The one-time warm-up", above) with
+  `--session <the last written session>` in place of `--backfill-from ...`.
+  It tests the build that is installed, so run before the install it says
+  nothing about the new one. It prints the file's path when that build
+  reproduces every file of the current run, and `ti-data refused:` when it
+  does not: then put the previous build back. The IRA's job uses the same
+  program but has no such check of every file: run the same way it encodes
+  again only the file of the session you name, and others only when a split
+  or dividend recording has changed. Never edit a file or a recording to
+  make them agree.
 - **Two recordings give different figures for one dividend** (or split):
   both Boost and momentum print `ti-data refused: Conflict: dividends <id> differs between recordings`
   for a dividend, or `ti-data refused: Conflict: splits <id> differs between recordings`
@@ -959,7 +967,8 @@ carries on from them.
      them all.
   4. Run `sudo systemctl start ti-data`. The windows the quarantined files
      covered are now missing, so the job fetches them again from Massive.
-     For the Traditional IRA start `ti-data@trad-ira` instead. Both accounts'
+     Start `ti-data@trad-ira` as well if the Traditional IRA's job refused
+     too (it alone, if only that job refused: Boost's checks SPY only). Both accounts'
      jobs read the same recordings, so moving one changes what each of them
      checks next; when it reaches more than 15 of the IRA's files (the
      warm-up's recording does), that job stops until you run it once by hand
@@ -1277,17 +1286,20 @@ firing writes the day's file:
 
 ```sh
 sudo systemctl start ti-data@trad-ira.service
-sudo journalctl -u ti-data@trad-ira.service -o cat | grep '^/var/lib' | tail -n 1
+systemctl show -p Result --value ti-data@trad-ira.service          # success
+run=$(systemctl show -p InvocationID --value ti-data@trad-ira.service)   # this run only, not an earlier one
+f=$(sudo journalctl _SYSTEMD_INVOCATION_ID="$run" -o cat | grep '^/var/lib' | tail -n 1); echo "$f"
 #   /var/lib/trend-investing/data/streams/trad-ira/<TI_RUN>/trad-ira-<the previous session>.jsonl
-f=$(sudo journalctl -u ti-data@trad-ira.service -o cat | grep '^/var/lib' | tail -n 1)
 sudo head -c 120 "$f"; echo                                         # {"id":"marketdata:calendar:<base>:...
 sudo grep -c '"type":"market.universe.snapshot"' "$f"               # 1
 sudo grep -o '"type":"market.bar.completed"' "$f" | wc -l           # 3 (IEF, SHY, SPY) plus one per holding
 sudo grep -c '"type":"market.close.history"' "$f"                   # 500 on the morning after a month's last session, else 0
 ```
 
-(The `grep` is needed: the last lines of that journal are systemd's own,
-"Finished ..." and the like, not the file's path.)
+If no path is printed, this run wrote and found no file (it may only be
+waiting, which also counts as success): stop there and read `sudo journalctl
+-u ti-data@trad-ira.service`. Check that the date in the path is the previous
+session's.
 
 The IRA's adapter, `ti-adapter@trad-ira`, delivers that file to the engine
 ("Who delivers it", above). The daily summary and the dashboard have no line
@@ -1478,7 +1490,10 @@ adapter was stopped for some days), it takes them all, oldest first.
    is due. With one due, the adapter stops for you after three such reads in
    a row. With none due it keeps running, sends nothing, and reads again
    after 1, 5 and 15 minutes and then every 30, with the day's file waiting
-   behind it; the reporter pages you, at once when a file is waiting. This
+   behind it; the reporter pages you, at once when a file is waiting. During
+   the Gateway's nightly restart (23:40 to 01:00 New York unless the adapter's
+   settings say otherwise) such a read never stops it: it waits until the
+   restart is over and then reads again. This
    wait is built and still to be installed on the server
    ([the manual's first page](README.md), "Built today and not built yet");
    an adapter without it stops after three such reads either way
@@ -1607,12 +1622,22 @@ adapter (`sudo systemctl start ti-adapter-boost`).
 adapter's message says to. That job keeps a list of the files it published
 (`manifest.json`) and never writes one again: with the file gone it stops
 too ("... is missing: the job published it"). With the adapter stopped,
-start `ti-data@trad-ira`; it checks every file against the list. If it says
-the file "changed since it was published", put back the file from the
-backup, unchanged. If it finds nothing wrong with the file, leave it where it
-is, keep the adapter stopped and keep both messages: the fault is in a
-program. Only a file the job did not write (a copy under another name) is
-moved out.
+start `ti-data@trad-ira`; it checks every file against the list, and its
+message says whether the file "changed since it was published" or is as the
+job wrote it. Either way **there is no step here that repairs it**: leave the
+file where it is, leave the adapter stopped, keep both messages and get help
+before doing anything more. Until it is settled the account gets no new
+prices and orders nothing, and over a month-end that month's rebalance can be
+lost.
+
+Do not restore the server to get the file back. A file written that morning
+is normally in no snapshot yet, and a restore takes back the whole server,
+both accounts: every engine then needs a fresh run you approve, and
+everything recorded since the snapshot is gone ([server](server.md),
+"Backups"). The other way out is a fresh run of the IRA with its own warm-up,
+which also needs your approval. Choose between them only with help.
+
+Only a file the job did not write (a copy under another name) is moved out.
 
 - **The file is not as the data job writes it**: a line that is not JSON or
   not complete, a field missing or extra, a kind of input, version or source
@@ -1880,7 +1905,7 @@ for the recording and encoding steps.
 | `ti-data refused: Conflict: dividends row without an id in the window <from> to <to> (ticker <ticker>)` (or `splits row without an id ...`) | No file is written when a recorded split or dividend has no usable Massive id, unless a ticker filter is given and the row's ticker is a non-blank string outside that set. A usable id is a string containing at least one non-whitespace character. Without one, the row cannot be told from a second copy of the same action, and a dividend counted twice would give a wrong adjusted history. The message names the kind, ticker and recorded window the row came from. Massive's feed has not done this so far | Look at the named recording (`ti-data` keeps one file per kind and window). Do not edit it: quarantine it as for a wrong figure ("Two recordings give different figures for one dividend") and record the window again once Massive gives ids; if Massive's feed has changed for good, tell the orchestrator |
 | `ti-data refused:` "has more than one stream folder", "cannot be matched to any run", "names this run in its first records but cannot be read", "does not follow its record hash chain", or "a second start of a first run" | No file is written | Restore or move aside as "A crash resume" says; never run a warm-up for a resumed run's new name |
 | The adapter stops: "the stream file ... is refused", "the run's stream folder ... does not exist", the same folder and log messages as the row above, or "the delivery record ... cannot be read" | Nothing from any file is sent | "What happens to the file", "What can go wrong, and what the adapter does" |
-| The adapter stops: "could not be read in full for the broker snapshot", or "the reconciliation owed ... could not be read" (this one only with an order due; with none it waits and the reporter pages: "What it sends, in order", step 2) | Nothing is written down or sent; the file stays | Check IB Gateway's link and the account's currency, then start the adapter again |
+| The adapter stops: "could not be read in full for the broker snapshot", or "the reconciliation owed ... could not be read" (this one only with an order due; with none, or during the Gateway's nightly restart, it waits: "What it sends, in order", step 2) | Nothing is written down or sent; the file stays | Check IB Gateway's link and the account's currency, then start the adapter again |
 | `<account>: reading after the close could not stand for the close`, urgent, for the Traditional IRA only | Both snapshots are stamped at the read time with the reason. No decision was due, so nothing is withheld or ordered. If it lasts to the month's last session, that month's rebalance is withheld | Read this alert's full text on the reporter's other channels for the reason, and fix its cause before the month's last session. The reasons are in "The reading cannot stand for the close" under "What happens to the file". No message says it has ended: the dashboard stops listing it once a reading stands |
 | You are paged: `decision withheld (stale-account-snapshot)`, or for the Traditional IRA `rebalance withheld (stale-account-snapshot)`, "The adapter's reading after the close could not stand for the close" | Both snapshots are stamped at the read time with the reason; the engine orders nothing for that session. A run's first reading that is not your starting book instead halts the account as unverifiable | "The reading cannot stand for the close" under "What happens to the file" |
 
