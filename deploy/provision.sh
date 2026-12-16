@@ -895,6 +895,16 @@ $busy"
       old_build=$(cat "$bin/BUILD")
     fi
   fi
+  # The reporter unit installed below names the network watchdog, and a
+  # reporter that does not know the name fails every firing and cannot page for
+  # it, so an older one is refused before anything is written
+  # (docs/manual/server.md, "The network watchdog"). Its names are compiled in.
+  local reporter=$bin/ti-reporter watch=ti-network-watchdog
+  case " $programs " in *" ti-reporter "*) if test -f "$dist/ti-reporter"; then reporter=$dist/ti-reporter; fi ;; esac
+  if test -f "$reporter"; then
+    LC_ALL=C grep -aqF -- "$watch" "$reporter" ||
+      die "$reporter does not know $watch, which the reporter's unit file names, so every reporter firing would fail. Install a newer build first (sudo ti-release <tag>, or a newer dist/), then run services again; nothing installed"
+  fi
   # Preserve the owner's joint login choice; stale selectors must be resolved
   # before installation (docs/manual/server.md, The Traditional IRA's Gateway).
   if test -e "$etc/gateway-login"; then
@@ -965,6 +975,7 @@ CONF
   install -m 0755 "$here/libexec/check-adapter-port.py" /usr/local/libexec/trend-investing/
   install -m 0755 "$here"/ira-replay.sh "$here"/ira-replay.py /usr/local/libexec/trend-investing/
   install -m 0755 "$here/memory.py" /usr/local/libexec/trend-investing/
+  install -m 0755 "$here/network_watchdog.py" /usr/local/libexec/trend-investing/
   install -d -o ti-trader -g ti-trader -m 0750 /var/lib/trend-investing/memory
   install_engine_settings "$here/etc/engines" "$etc/engines"
   # Non-secret gateway settings. Restart times are New York time (the unit sets TZ).
@@ -1208,6 +1219,10 @@ EOF
     systemctl enable --now ti-data@roth-ira.timer ti-reporter@roth-ira.timer
     if mac_mini; then
       systemctl enable --now ti-clock-check.timer
+    else
+      # It runs unattended in every week (docs/manual/server.md, "The network
+      # watchdog"); the Mac mini's container has no networkd of its own.
+      systemctl enable --now ti-network-watchdog.timer
     fi
     systemctl enable ti-dashboard.service
     if ! systemctl restart ti-dashboard.service; then
