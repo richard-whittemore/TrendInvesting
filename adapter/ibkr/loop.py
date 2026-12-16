@@ -1328,8 +1328,10 @@ class AdapterLoop:
         and the next step tries again. Positions or cash unread in
         SNAPSHOT_ATTEMPTS reads in a row stop the adapter for a person
         outside the nightly restart window
-        (ReconcileIncomplete), as the broker snapshot's reading does. True
-        once it is recorded.
+        (ReconcileIncomplete), as the broker snapshot's reading does. A
+        reading cut off, before IBKR finished its answers or by the link
+        going, is put in the episode record (_owed_cut_off). True once the
+        reconciliation is recorded.
         """
         self._pump_all()
         if not self.ready():
@@ -1340,7 +1342,11 @@ class AdapterLoop:
             return False
         before = self._activity()
         reading = read_account(self.conn)
-        if self._unended(reading) or not self.ready():
+        if self._unended(reading):
+            self._owed_cut_off(_unfinished(reading.unended))
+            return False
+        if not self.ready():
+            self._owed_cut_off("the link to IB Gateway went")
             return False
         unread = sorted(reading.unread & {POSITIONS, CASH})
         if self._activity() != before:
@@ -1384,6 +1390,27 @@ class AdapterLoop:
         self._incomplete.reconciled()
         log.info("ibkr reconciliation recorded for the engine id=%s as_of=%s", input_id, record.payload["as_of"])
         return True
+
+    def _owed_cut_off(self, how):
+        """Put a reading for the reconciliation owed that was cut off, how, in the episode record for the reporter.
+
+        The link is made again and reconciled after each, with no limit, so
+        nothing else would tell a person (fail closed, AGENTS.md; ADR 0025,
+        amended 2026-12-14, clarification 3). Inside the nightly restart
+        window none is counted (docs/manual/ibkr-adapter.md, "Nightly Gateway
+        restart"). One that cannot be recorded stops the adapter, whose exit
+        pages, and ends the episode as every stop does (clarification 4).
+        """
+        if self.conn.in_nightly_restart():
+            return
+        try:
+            self._incomplete.owed_cut_off("the reconciliation owed after the start or reconnect was cut off: " + how,
+                                          self._waiting_deliveries())
+        except OSError:
+            log.error("ibkr the incomplete-read record could not be written, so the adapter stops: without it nobody "
+                      "would be told that the reconciliation owed is not finished")
+            self._incomplete.stopped()
+            raise
 
     def submit(self, event_type, schema_version, payload, event_time, input_id=None):
         """Record an input for the engine in the outbox; it is sent, in order, while the link is ready."""

@@ -57,6 +57,12 @@ episode, with its own back-off from 1 minute. A cut-off names no delivery
 waiting, so it pages at 60 minutes and not at once: one on its own passes
 with the next reading (ADR 0025, clarification of 2026-12-15, proposed).
 
+A reading for the reconciliation owed after a start or reconnect
+(AdapterLoop._read_reconciliation) that is cut off the same way is an
+incomplete reconnect read too, though every reconcile before it succeeds: it
+is recorded (owed_cut_off), read again after the next reconcile with no
+back-off, and ends when that reconciliation is recorded for the engine.
+
 A cut-off or a wait that cannot be recorded stops the adapter, whose exit
 pages: no reading is lost, and without the record nobody would be told. A
 record that cannot be removed is logged as an error and decides nothing
@@ -179,7 +185,8 @@ class IncompleteReadWait:
         # waited (clarification 4: the wall clock or the measured time).
         self._measured_start = None
         # The reads of the episode the back-off does not count: those up to
-        # the last cut-off or reconcile of one a reading after the close began.
+        # the last cut-off or reconcile of one a reading after the close began,
+        # and each reconciliation owed that was cut off.
         self._uncounted = 0
 
     def waiting(self):
@@ -214,6 +221,18 @@ class IncompleteReadWait:
         """
         self._put(self._resume(), AFTER_CLOSE + what, (), "")
         self._uncounted = self._record["attempts"]
+
+    def owed_cut_off(self, reason, deliveries=()):
+        """Record one reading for the reconciliation owed after a start or reconnect that was cut off.
+
+        It is an incomplete reconnect read (clarification 3), deliveries
+        waiting behind it included, so in an episode a reading after the
+        close began it joins that one. It postpones nothing and leaves the
+        back-off of incomplete as it was: the next reading follows the next
+        reconcile. An OSError is the caller's to stop on, as for cut_off.
+        """
+        self.record(reason, deliveries, "")
+        self._uncounted += 1
 
     def no_reading(self, why):
         """Name in the reason of an open after-close episode the wait, why, in which no reading is taken.

@@ -221,6 +221,21 @@ class EpisodeRecordTests(unittest.TestCase):
         wait.no_reading("the batch is held")
         self.assertEqual(read_episode(self.path)["reason"], "cash unread")
 
+    def test_a_reconciliation_cut_off_postpones_nothing_and_leaves_the_back_off_as_it_was(self):
+        wait = self.wait()
+        for _ in range(5):
+            wait.owed_cut_off("owed, cut off", ["ibkr:wait:1"])
+            self.assertFalse(wait.waiting())
+        self.assertEqual(read_episode(self.path)["attempts"], 5)
+        self.assertEqual(read_episode(self.path)["deliveries_waiting"], ["ibkr:wait:1"])
+        wait.incomplete("cash unread")
+        self.assertEqual(wait.remaining(), 60.0)
+        wait.owed_cut_off("owed, cut off", [])
+        wait.incomplete("cash unread")
+        self.assertEqual(wait.remaining(), 300.0)
+        wait.reconciled()
+        self.assertFalse(os.path.exists(self.path))
+
     def test_a_reconcile_keeps_an_unreadable_record(self):
         Path(self.path).write_text("{part")
         self.wait().reconciled()
