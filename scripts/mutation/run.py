@@ -46,20 +46,25 @@ GO_TARGETS = [
 ]
 
 # The adapter's files on the order path (adapter/ibkr).
-PY_SOURCES = ["sender.py", "orders.py", "limits.py", "relay.py"]
+PY_SOURCES = ["sender.py", "orders.py", "limits.py", "engine_config.py", "relay.py"]
 # Every other module of adapter/ibkr, and why it is not mutated. A module in
-# neither list fails test_run.py, so a new one is never left out silently.
+# neither list fails test_run.py, so a new one is never left out silently. A
+# reason that begins "on the send path" marks code an order's sending, or a
+# gate on it, depends on. adapter/marketdata is outside this list: its
+# nyse_calendar.py gives the sender, the relay and the limit check their
+# trading days, and is not mutated.
 PY_NOT_COVERED = {
     "__main__.py": "starts cli.py; decides nothing",
-    "account.py": "reads the account's positions and cash; sends no order",
+    "account.py": "on the send path: assembles the positions and cash snapshot.py reports; not mutated yet",
     "account_keys.py": "a read-only listing command; sends no order",
     "book_basis.py": "dates an account reading; sends no order",
     "cli.py": "reads the configuration and starts the loop; decides no order",
-    "config.py": "reads and refuses the configuration; decides no order",
-    "connection.py": "the link to IB Gateway: hands out order IDs, but decides no order; its waits make mutants slow",
+    "config.py": "on the send path: is_paper_account is the paper-only gate sender.py and real_client.py ask; "
+        "not mutated yet",
+    "connection.py": "on the send path: needs_reconciliation, gateway_clock_fresh and the order ID floor gate sending; "
+        "left out for its waits, which make mutants slow",
     "delivery.py": "delivers market data to the engine; sends no order",
     "engine_client.py": "the engine's socket: carries a reply, decides no order",
-    "engine_config.py": "reads the limits limits.py checks, and only from a file whose hash the journal records",
     "flex.py": "reads the cash and costs ledgers once a day; sends no order",
     "ibapi_pin.py": "checks the installed ibapi build before the start; decides no order",
     "incomplete_read.py": "waits and reads again; sends nothing while it waits",
@@ -68,15 +73,19 @@ PY_NOT_COVERED = {
     "maintenance.py": "reads the scheduled interruption windows; sends no order",
     "masking.py": "masks account numbers in text; decides no order",
     "probe.py": "reads logs after an install; sends no order",
-    "quantities.py": "on the send path: converts shares and units for the sender; not mutated yet",
+    "quantities.py": "on the send path: converts shares and units for the sender; small, and reached through the covered files' tests, "
+        "but its own lines are not mutated",
     "real_client.py": "on the send path: builds ibapi's order and calls placeOrder; not mutated yet",
     "reports.py": "turns IBKR's reports into engine inputs after an order is sent; sends no order",
-    "snapshot.py": "builds the account readings the engine reconciles; sends no order",
-    "spelling.py": "on the send path: one stock's name in IBKR's spelling; not mutated yet",
+    "snapshot.py": "on the send path: builds the account readings the engine sizes orders from and limits.py checks; "
+        "not mutated yet",
+    "spelling.py": "on the send path: one stock's name in IBKR's spelling; small, and reached through the covered files' tests, "
+        "but its own lines are not mutated",
     "tws.py": "the interface real_client.py implements; holds no rule of its own",
-    "values.py": "on the send path: reads a number as an exact decimal; not mutated yet",
+    "values.py": "on the send path: reads a number as an exact decimal; small, and reached through the covered files' tests, "
+        "but its own lines are not mutated",
 }
-# The mutants run: all of sender.py, orders.py and limits.py, and of relay.py
+# The mutants run: all of PY_SOURCES but relay.py, and of relay.py
 # only its send, retire and resend rules and its session dates (the rest of
 # relay.py reads and records the engine's log, and its mutants would take
 # hours). mutmut matches them as fnmatch patterns over its mutant names, which
@@ -91,7 +100,7 @@ RELAY_FUNCTIONS = [
     "x__working_session", "x__reported_order", "xǁReleasedSessionsǁ*", "x__released_sessions",
     "x__limit_refusal_recorded",
 ]
-PY_MUTANTS = ["sender.*", "orders.*", "limits.*"] + ["relay.{}__mutmut_*".format(f) for f in RELAY_FUNCTIONS]
+PY_MUTANTS = ["sender.*", "orders.*", "limits.*", "engine_config.*"] + ["relay.{}__mutmut_*".format(f) for f in RELAY_FUNCTIONS]
 # The whole-day scenarios build and start the real engine for each test:
 # far too slow to run once per mutant. They stay in make check.
 PY_EXCLUDED_TESTS = ["test_scenarios.py"]
@@ -287,16 +296,43 @@ def in_scope(mutant):
     return any(fnmatch.fnmatchcase(mutant, p) for p in PY_MUTANTS)
 
 
+def without_mutants(patterns, results):
+    """The patterns that match no mutant in mutmut's results."""
+    return [p for p in patterns if not any(fnmatch.fnmatchcase(m, p) for m, _ in results)]
+
+
+def require_complete(results):
+    """Stop the run (SystemExit) when mutmut's results leave part of the order path unchecked.
+
+    Otherwise the report would show too few survivors. A pattern can match
+    no mutant while its function still exists: mutmut skips a function with
+    any decorator but a single staticmethod or classmethod.
+    """
+    missing = unchecked(results)
+    if missing:
+        raise SystemExit("mutmut left {} mutant(s) on the order path not checked: {}".format(
+            len(missing), ", ".join(missing)))
+    empty = without_mutants(PY_MUTANTS, results)
+    if empty:
+        raise SystemExit("mutmut made no mutant for {} listed pattern(s): {}".format(len(empty), ", ".join(empty)))
+
+
+def mangled_names(source):
+    """Every function and method of a Python source as mutmut names it: x_name, xǁClassǁname."""
+    names = []
+    for name in def_lines(source):
+        owner, _, function = name.rpartition(".")
+        names.append("xǁ{}ǁ{}".format(owner, function) if owner else "x_" + function)
+    return names
+
+
 def unmatched(patterns, source):
     """The patterns (RELAY_FUNCTIONS' form) that name no function or method of a Python source.
 
     mutmut ignores a pattern that matches nothing, so a renamed function
     would otherwise stop being mutated with no sign of it.
     """
-    names = []
-    for name in def_lines(source):
-        owner, _, function = name.rpartition(".")
-        names.append("xǁ{}ǁ{}".format(owner, function) if owner else "x_" + function)
+    names = mangled_names(source)
     return [p for p in patterns if not any(fnmatch.fnmatchcase(n, p) for n in names)]
 
 
@@ -405,11 +441,7 @@ def run_py(out, workers, python, log):
     results = subprocess.run([str(bin_dir / "mutmut"), "results", "--all", "true"], cwd=work, check=True,
                              capture_output=True, text=True).stdout
     pairs = parse_results(results)
-    missing = unchecked(pairs)
-    if missing:
-        # A run that stopped early would otherwise report too few survivors.
-        raise SystemExit("mutmut left {} mutant(s) on the order path not checked: {}".format(
-            len(missing), ", ".join(missing)))
+    require_complete(pairs)
     others = [(m, status) for m, status in pairs if in_scope(m) and status in PY_UNSETTLED]
     counts, survivors, cache = {}, [], {}
     for mutant, status in pairs:

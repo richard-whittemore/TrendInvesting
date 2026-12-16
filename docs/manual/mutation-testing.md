@@ -26,6 +26,7 @@ blocks a merge.
 | --- | --- | --- |
 | The adapter's sending and session-date rules | `adapter/ibkr/sender.py` | mutmut |
 | The adapter's own check of the hard limits before an order goes to IBKR ([ADR 0026](../adr/0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md) point 3) | `adapter/ibkr/limits.py` | mutmut |
+| The limits that check reads, taken only from a configuration whose hash the run's journal records | `adapter/ibkr/engine_config.py` | mutmut |
 | The relay's send, retire and resend rules and its session dates: the relay's settling of each released order, the write-ahead record's marks, resolving, retiring, the session-date helpers, which session a released order belongs to, and whether a limit refusal was recorded (`RELAY_FUNCTIONS` in `scripts/mutation/run.py`); the rest of `relay.py` reads and records the engine's log and is left out, since its mutants would take hours | `adapter/ibkr/relay.py` | mutmut |
 | Order mapping between the engine and IBKR | `adapter/ibkr/orders.py` | mutmut |
 | The engine's order planning (Boost, the IRAs, the sale back to 98%) | `internal/orderplan` | gremlins |
@@ -37,7 +38,7 @@ blocks a merge.
 Both testers are free and pinned ([dependency policy](../dependency-policy.md),
 "Mutation testers"). gremlins runs each package's own tests against each
 mutant. mutmut runs, for each mutant, only the adapter tests that reach the
-mutated function, from the suites that import one of the four files; the
+mutated function, from the suites that import one of the five files; the
 whole-day scenarios are left out (they start the real engine for every
 test, far too slow per mutant; they stay in `make check`). mutmut does not
 mutate a line that only raises an error, logs or prints: the wording of a
@@ -52,11 +53,22 @@ when a file, package or `relay.py` name the run lists no longer exists:
 mutmut ignores a name it cannot find, so a renamed function would otherwise
 stop being checked without a word. It also fails when a module of
 `adapter/ibkr` is neither mutated nor listed in `PY_NOT_COVERED`
-(`scripts/mutation/run.py`) with the reason it is left out. Some modules on
-the send path are on that list today, `loop.py` and `real_client.py` among
-them; the list says so for each. Two things it cannot see: a new function in
-`relay.py`, which must be added to `RELAY_FUNCTIONS` by hand, and a new Go
-package.
+(`scripts/mutation/run.py`) with the reason it is left out. A reason that
+begins "on the send path" marks a module that sending depends on and the
+run does not mutate: today `loop.py`, `real_client.py`, `connection.py`,
+`config.py`, `snapshot.py` and `account.py`, and the small `quantities.py`,
+`spelling.py` and `values.py`. Three things the check cannot see:
+
+- a new function in `relay.py`, which must be added to `RELAY_FUNCTIONS` by
+  hand;
+- a new Go package;
+- code outside `adapter/ibkr`: `adapter/marketdata/nyse_calendar.py` gives
+  the sender, the relay and the limit check their trading days, and is not
+  mutated.
+
+A listed function can also exist and still not be mutated: mutmut skips a
+function with a decorator, except a single `staticmethod` or `classmethod`.
+The run itself stops when a listed name produced no mutant.
 
 ## When it runs
 
@@ -71,13 +83,13 @@ package.
   the Mac mini, shared with other work at the time; mutmut's timeout has
   since been cut to five times the tests' own time (it was fifteen), which
   shortens the Python part. The weekly job allows four hours. On 2026-12-12
-it took 1 hour 54 minutes, 102 of them for Python. The limit check and the
-released-order session code, added 2026-12-15, bring 1,129 Python mutants
-to the 2,327 already there. Most are quick to check: a timed sample of 208
-took two minutes, its start included. Even if each new one took as long as
-the average old one, the run would grow by about 50 minutes, to 2 hours
-45 minutes, so nothing had to be left out. That total is an estimate, not a
-full run.
+  it took 1 hour 54 minutes, 102 of them for Python. The limit check, the
+  configuration it reads and the released-order session code, added
+  2026-12-15, bring 1,528 Python mutants to the 2,327 already there. Most
+  are quick to check: a timed sample of 208 took two minutes, its start
+  included. Even if each new one took as long as the average old one, the
+  run would grow by about 67 minutes, to about 3 hours, so nothing had to be
+  left out for time. That total is an estimate, not a full run.
 
 It is not part of `make check`. `make mutation-test`, which is, tests only
 the program that reads the testers' results and compares them with the
@@ -183,6 +195,7 @@ engine, the adapter or the server, and nothing pages you.
 | An issue "Mutation testing: new surviving mutants on the order path" | Lists the new survivors, links the run and its report | Triage each survivor as "What to do with a survivor" says |
 | A survivor reported as new that you recorded before | The key changed: the line, its function or the mutation's column changed | Replace the old baseline line with the new one, keeping its verdict if it still holds |
 | `make mutation` stops with "mutmut left N mutant(s) on the order path not checked" | mutmut has no result for those mutants: it ended without running them (stopped, or out of time), or pytest stopped on them ("check was interrupted by user", which includes a test file that fails to load). The report would show too few survivors, so no report is written and no issue is opened | Run `make mutation` again; if the same mutants stay unchecked, read `mutmut.log` for why |
+| `make mutation` stops with "mutmut made no mutant for N listed pattern(s)" | A listed function was given a decorator mutmut skips, or is no longer there. No report is written and no issue is opened | Take the rule out of the decorated function, or remove its name from `RELAY_FUNCTIONS` and say why |
 | `make mutation` stops with "baseline line N" | The baseline has a line with no verdict or an unknown one | Fix that line: `untriaged`, `equivalent: <reason>` or `not-run: <reason>` |
 
 ## Where to look
