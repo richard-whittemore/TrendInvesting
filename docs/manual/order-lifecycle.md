@@ -105,7 +105,10 @@ you cleared as never sent, or that a dry run released, the engine refuses
 every fill, so every fill raises it. The alert names the order and the reason. It comes once
 per refused fill, even if the log holds the same fill twice. If the order is
 then never acknowledged, its own "not acknowledged" alert comes as well: two
-urgent pages for one order. The
+urgent pages for one order. The first check after you install the reporter that
+does this pages once for each refused fill already in the Boost run's current
+log, however old. That can include a fill an earlier reporter paged: one
+refused before its order was retired and recorded again afterwards. The
 reporter's other alerts keep coming: one bad report in the log does not stop the
 reporter reading the rest of it.
 
