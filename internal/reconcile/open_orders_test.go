@@ -18,7 +18,7 @@ const spyOrder, spyVenue = "order-spy", "venue-spy"
 // order starts.
 func released(edit ...func(*event.OrderReleasedPayload)) event.OrderReleasedPayload {
 	o := event.OrderReleasedPayload{
-		AccountID: "ira", ClientOrderID: spyOrder, InstrumentID: "SPY",
+		AccountID: "ira", Tag: "decision", ClientOrderID: spyOrder, InstrumentID: "SPY",
 		Side: event.OrderSideSell, Quantity: 10, LimitPrice: 500.25, Send: true,
 	}
 	for _, f := range edit {
@@ -50,6 +50,13 @@ var (
 	since  = closeAt.Add(time.Hour)
 )
 
+// clearance is the owner's clearance of the SPY sell.
+func clearance(id string, at time.Time) reconcile.OrderReport {
+	return reconcile.OrderReport{ID: id, Cleared: &event.RebalanceClearedPayload{
+		AccountID: "ira", AsOf: at, DecisionID: "decision", ClientOrderIDs: []string{spyOrder}, Operator: "owner", Detail: "cancelled by hand",
+	}}
+}
+
 func journalled(o event.OrderReleasedPayload, reports ...reconcile.OrderReport) reconcile.JournalledOrder {
 	return reconcile.JournalledOrder{Released: o, TimeInForce: "DAY", Reports: reports}
 }
@@ -58,7 +65,7 @@ func journalled(o event.OrderReleasedPayload, reports ...reconcile.OrderReport) 
 // anchor, with any later reports.
 func spyWorking(later ...reconcile.OrderReport) reconcile.JournalledOrders {
 	o := released()
-	return reconcile.JournalledOrders{AccountID: "ira", AnchorAsOf: closeAt, Orders: []reconcile.JournalledOrder{
+	return reconcile.JournalledOrders{AccountID: "ira", AnchorReadAt: closeAt, Orders: []reconcile.JournalledOrder{
 		journalled(o, append([]reconcile.OrderReport{lifecycle("ack", o, spyVenue, event.OrderLifecycleStatusSubmitted, before)}, later...)...),
 	}}
 }
@@ -83,7 +90,7 @@ func openSPY(edit ...func(*reconcile.OpenOrder)) reconcile.OpenOrder {
 // the open orders given.
 func seen(orders ...reconcile.OpenOrder) reconcile.OpenOrdersObservation {
 	return reconcile.OpenOrdersObservation{
-		AccountID: "ira", AsOf: morning, Orders: append([]reconcile.OpenOrder{}, orders...),
+		AccountID: "ira", ReadAt: morning, Orders: append([]reconcile.OpenOrder{}, orders...),
 		Holdings: map[string]int64{"SPY": 147, "TLT": 20},
 	}
 }
@@ -118,7 +125,7 @@ func TestOpenOrdersMatchTheJournal(t *testing.T) {
 	if len(r.Explained) != 0 {
 		t.Errorf("explained %+v, want nothing changed since the anchor", r.Explained)
 	}
-	wantKinds(t, reconcile.OpenOrders(reconcile.JournalledOrders{AccountID: "ira", AnchorAsOf: closeAt}, seen()))
+	wantKinds(t, reconcile.OpenOrders(reconcile.JournalledOrders{AccountID: "ira", AnchorReadAt: closeAt}, seen()))
 }
 
 // ADR 0019: "An unknown order ... halts", amended to a finding that freezes
@@ -139,16 +146,13 @@ func TestAnOrderTheJournalDoesNotHoldIsUnknown(t *testing.T) {
 func TestAnOrderNeverAcknowledgedIsNotExpected(t *testing.T) {
 	o := released()
 	synthetic := lifecycle("synthetic", o, "", event.OrderLifecycleStatusCanceled, before)
-	synthetic.Lifecycle.Synthetic = true
+	synthetic.Lifecycle.Synthetic, synthetic.Lifecycle.Message = true, "dry run"
 	for name, reports := range map[string][]reconcile.OrderReport{
 		"released only": nil,
 		"dry run":       {synthetic},
-		"acknowledged at the cutoff": {
-			lifecycle("ack", o, spyVenue, event.OrderLifecycleStatusSubmitted, morning),
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			j := reconcile.JournalledOrders{AccountID: "ira", AnchorAsOf: closeAt, Orders: []reconcile.JournalledOrder{journalled(o, reports...)}}
+			j := reconcile.JournalledOrders{AccountID: "ira", AnchorReadAt: closeAt, Orders: []reconcile.JournalledOrder{journalled(o, reports...)}}
 			wantKinds(t, reconcile.OpenOrders(j, seen()))
 			r := reconcile.OpenOrders(j, seen(openSPY()))
 			wantKinds(t, r, "unknown-order SPY")
@@ -167,10 +171,7 @@ func TestAWorkingOrderIBKRDoesNotListIsMissing(t *testing.T) {
 	if f := r.Findings[0]; f.ClientOrderID != spyOrder || f.BrokerOrderID != spyVenue {
 		t.Errorf("the finding names %q/%q", f.ClientOrderID, f.BrokerOrderID)
 	}
-	// A cancel IBKR confirmed only after the reading does not explain it.
 	o := released()
-	late := lifecycle("cancel", o, spyVenue, event.OrderLifecycleStatusCanceled, morning)
-	wantKinds(t, reconcile.OpenOrders(spyWorking(late), seen()), "missing-order SPY")
 	// A cancel still pending may yet execute, so the order is still expected.
 	pending := lifecycle("cancel", o, spyVenue, event.OrderLifecycleStatusCancelPending, since)
 	wantKinds(t, reconcile.OpenOrders(spyWorking(pending), seen()), "missing-order SPY")
@@ -293,7 +294,7 @@ func TestAnOrderIsIdentifiedByItsVenueIDWhenNoneIsEchoed(t *testing.T) {
 // journalled; its venue order ID is then not yet known and not compared.
 func TestAFilledOrderIsExpectedBeforeItsAcknowledgement(t *testing.T) {
 	o := released()
-	j := reconcile.JournalledOrders{AccountID: "ira", AnchorAsOf: closeAt, Orders: []reconcile.JournalledOrder{journalled(o, filled("fill", o, 4, since))}}
+	j := reconcile.JournalledOrders{AccountID: "ira", AnchorReadAt: closeAt, Orders: []reconcile.JournalledOrder{journalled(o, filled("fill", o, 4, since))}}
 	wantKinds(t, reconcile.OpenOrders(j, seen(openSPY(func(o *reconcile.OpenOrder) { o.FilledQuantity, o.RemainingQuantity = new(int64(4)), 6 }))))
 	wantKinds(t, reconcile.OpenOrders(j, seen()), "missing-order SPY")
 }
@@ -348,8 +349,8 @@ func TestOrdersThatCannotBeReadAreUnverifiable(t *testing.T) {
 		"no account": {func(j *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) {
 			j.AccountID, o.AccountID = "", ""
 		}, "account"},
-		"no anchor": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) { j.AnchorAsOf = time.Time{} }, "no verified anchor"},
-		"stale":     {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.AsOf = before }, "precedes"},
+		"no anchor": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) { j.AnchorReadAt = time.Time{} }, "no verified anchor"},
+		"stale":     {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.ReadAt = before }, "precede the anchor"},
 		"another scale": {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) {
 			o.QuantityScale = event.FractionalQuantityScale
 		}, "scale"},
@@ -387,6 +388,59 @@ func TestOrdersThatCannotBeReadAreUnverifiable(t *testing.T) {
 			j.Orders[0].Released.AccountID = "joint"
 		}, "account"},
 		"journal time in force unknown": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) { j.Orders[0].TimeInForce = "" }, "time in force"},
+		"read time not stated":          {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.ReadAt = time.Time{} }, "when the open orders were read"},
+		"read time not whole": {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) {
+			o.ReadAt = morning.Add(time.Millisecond)
+		}, "whole second"},
+		"anchor not whole": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			j.AnchorReadAt = closeAt.Add(time.Millisecond)
+		}, "whole second"},
+		"report after the read": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			j.Orders[0].Reports = append(j.Orders[0].Reports, lifecycle("late", released(), spyVenue, event.OrderLifecycleStatusCanceled, morning.Add(time.Second)))
+		}, "after the open orders were read"},
+		"cancel with no time": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			j.Orders[0].Reports = append(j.Orders[0].Reports, lifecycle("untimed", released(), spyVenue, event.OrderLifecycleStatusCanceled, time.Time{}))
+		}, "occurred at is required"},
+		"fill with no time": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			j.Orders[0].Reports = append(j.Orders[0].Reports, filled("untimed", released(), 1, time.Time{}))
+		}, "filled at is required"},
+		"report with no venue order id": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			j.Orders[0].Reports[0].Lifecycle.OrderID = ""
+		}, "order id is required"},
+		"one fill id for two executions": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			j.Orders[0].Reports = append(j.Orders[0].Reports, filled("f", released(), 1, since), filled("f", released(), 2, since))
+		}, "different execution"},
+		"fill of another instrument": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			f := filled("f", released(), 1, since)
+			f.Fill.InstrumentID = "TLT"
+			j.Orders[0].Reports = append(j.Orders[0].Reports, f)
+		}, "describes no order"},
+		"clearance not valid": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			c := clearance("clear", since)
+			c.Cleared.Operator = ""
+			j.Orders[0].Reports = append(j.Orders[0].Reports, c)
+		}, "operator is required"},
+		"clearance of another order": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			c := clearance("clear", since)
+			c.Cleared.ClientOrderIDs = []string{"another"}
+			j.Orders[0].Reports = append(j.Orders[0].Reports, c)
+		}, "does not clear"},
+		"clearance of another rebalance": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			c := clearance("clear", since)
+			c.Cleared.DecisionID = "another"
+			j.Orders[0].Reports = append(j.Orders[0].Reports, c)
+		}, "does not clear"},
+		"clearance of another account": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			c := clearance("clear", since)
+			c.Cleared.AccountID = "joint"
+			j.Orders[0].Reports = append(j.Orders[0].Reports, c)
+		}, "does not clear"},
+		"venue report after a clearance": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			j.Orders[0].Reports = append(j.Orders[0].Reports, clearance("clear", since), lifecycle("later", released(), spyVenue, event.OrderLifecycleStatusCanceled, since))
+		}, "cleared"},
+		"fill after a clearance": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			j.Orders[0].Reports = append(j.Orders[0].Reports, clearance("clear", since), filled("later", released(), 1, since))
+		}, "cleared"},
 		"release of nothing": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Released.Quantity, j.Orders[0].Reports[0].Lifecycle.Quantity = 0, 0
 		}, "a positive quantity"},
@@ -479,7 +533,7 @@ func TestOpenOrdersOutputOrderIsFixed(t *testing.T) {
 			o.BrokerOrderID, o.ClientOrderID, o.Quantity, o.RemainingQuantity = id, "", 50, 50
 		}))
 	}
-	j := reconcile.JournalledOrders{AccountID: "ira", AnchorAsOf: closeAt, Orders: orders}
+	j := reconcile.JournalledOrders{AccountID: "ira", AnchorReadAt: closeAt, Orders: orders}
 	first := reconcile.OpenOrders(j, seen(open...))
 	wantKinds(t, first, "containment-required SPY", "unknown-order SPY", "unknown-order SPY", "unknown-order SPY",
 		"missing-order SPY", "missing-order SPY", "missing-order TLT")
@@ -499,7 +553,7 @@ func TestFractionalOpenOrders(t *testing.T) {
 	o := released(func(o *event.OrderReleasedPayload) {
 		o.QuantityScale, o.Quantity = event.FractionalQuantityScale, 72500
 	})
-	j := reconcile.JournalledOrders{AccountID: "ira", AnchorAsOf: closeAt, Orders: []reconcile.JournalledOrder{
+	j := reconcile.JournalledOrders{AccountID: "ira", AnchorReadAt: closeAt, Orders: []reconcile.JournalledOrder{
 		journalled(o, lifecycle("ack", o, spyVenue, event.OrderLifecycleStatusSubmitted, before)),
 	}}
 	obs := seen(openSPY(func(o *reconcile.OpenOrder) { o.Quantity, o.RemainingQuantity = 72500, 72500 }))
@@ -508,5 +562,90 @@ func TestFractionalOpenOrders(t *testing.T) {
 	wantKinds(t, r, "containment-required SPY")
 	if !strings.Contains(r.Findings[0].Detail, "7.25") {
 		t.Errorf("detail %q does not state shares", r.Findings[0].Detail)
+	}
+}
+
+// The open orders are those of the true read, whatever close the reading is
+// stamped with (ADR 0019, amended 2026-10-18): a DAY order's expiry received
+// just after the close, and before the read, explains its absence, the read's
+// own second included, since it was recorded before the observation.
+func TestAnExpiryReceivedAfterTheCloseExplainsTheAbsence(t *testing.T) {
+	o := released()
+	for name, at := range map[string]time.Time{"after the close": closeAt.Add(3*time.Second + 250*time.Millisecond), "the read's own second": closeAt.Add(5*time.Minute + 900*time.Millisecond)} {
+		t.Run(name, func(t *testing.T) {
+			j := reconcile.JournalledOrders{AccountID: "ira", AnchorReadAt: closeAt.Add(-24 * time.Hour), Orders: []reconcile.JournalledOrder{
+				journalled(o, lifecycle("ack", o, spyVenue, event.OrderLifecycleStatusSubmitted, closeAt.Add(-10*time.Minute)),
+					lifecycle("expired", o, spyVenue, event.OrderLifecycleStatusCanceled, at)),
+			}}
+			obs := seen()
+			obs.ReadAt = closeAt.Add(5 * time.Minute)
+			r := reconcile.OpenOrders(j, obs)
+			wantKinds(t, r)
+			if len(r.Explained) != 1 || !slices.Equal(r.Explained[0].EventIDs, []string{"ack", "expired"}) {
+				t.Errorf("explained %+v", r.Explained)
+			}
+		})
+	}
+}
+
+// The risk gate's rule (risklimit's ObserveLifecycle and CheckFill; ADR
+// 0022): the first end stands and a report after it changes nothing, but an
+// execution after a cancel counts, and is named.
+func TestReportsAfterAnOrderEnded(t *testing.T) {
+	o := released()
+	end := lifecycle("end", o, spyVenue, event.OrderLifecycleStatusCanceled, since)
+	again := lifecycle("again", o, spyVenue, event.OrderLifecycleStatusCanceled, since.Add(time.Minute))
+	stale := lifecycle("stale", o, spyVenue, event.OrderLifecycleStatusSubmitted, since.Add(time.Minute))
+	for name, c := range map[string]struct {
+		reports []reconcile.OrderReport
+		ids     []string
+	}{
+		"cancel delivered twice":    {[]reconcile.OrderReport{end, end}, []string{"end"}},
+		"cancel reported again":     {[]reconcile.OrderReport{end, again}, []string{"end"}},
+		"submitted after a cancel":  {[]reconcile.OrderReport{end, stale}, []string{"end"}},
+		"part fill after a cancel":  {[]reconcile.OrderReport{end, filled("late", o, 4, since.Add(time.Minute))}, []string{"end", "late"}},
+		"whole fill after a cancel": {[]reconcile.OrderReport{end, filled("late", o, 10, since)}, []string{"end", "late"}},
+		"cancel after a whole fill": {[]reconcile.OrderReport{filled("all", o, 10, since), end}, []string{"all"}},
+		"a status reported again":   {[]reconcile.OrderReport{stale, end}, []string{"end"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := reconcile.OpenOrders(spyWorking(c.reports...), seen())
+			wantKinds(t, r)
+			if len(r.Explained) != 1 || !slices.Equal(r.Explained[0].EventIDs, c.ids) {
+				t.Errorf("explained %+v, want %q", r.Explained, c.ids)
+			}
+			wantKinds(t, reconcile.OpenOrders(spyWorking(c.reports...), seen(openSPY())), "changed-order SPY")
+		})
+	}
+	// A fill after an end the anchor already held is still named.
+	early := lifecycle("end", o, spyVenue, event.OrderLifecycleStatusCanceled, before)
+	r := reconcile.OpenOrders(spyWorking(early, filled("late", o, 4, since)), seen())
+	wantKinds(t, r)
+	if len(r.Explained) != 1 || !slices.Equal(r.Explained[0].EventIDs, []string{"late"}) {
+		t.Errorf("explained %+v, want the late fill", r.Explained)
+	}
+}
+
+// The owner's clearance ends an acknowledged order (event.OrderReports'
+// Clear; ADR 0026, point 5); one IBKR still lists is a difference.
+func TestAnOrderTheOwnerClearedIsNotExpected(t *testing.T) {
+	fill := filled("fill", released(), 4, since)
+	for name, reports := range map[string][]reconcile.OrderReport{
+		"cleared":                       {fill, clearance("clear", since)},
+		"cleared, its fill redelivered": {fill, clearance("clear", since), fill},
+		"clearance delivered twice":     {fill, clearance("clear", since), clearance("clear", since)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := reconcile.OpenOrders(spyWorking(reports...), seen())
+			wantKinds(t, r)
+			if len(r.Explained) != 1 || !slices.Equal(r.Explained[0].EventIDs, []string{"fill", "clear"}) {
+				t.Errorf("explained %+v", r.Explained)
+			}
+			r = reconcile.OpenOrders(spyWorking(reports...), seen(openSPY()))
+			wantKinds(t, r, "changed-order SPY")
+			if want := (reconcile.AttributeChange{Attribute: "lifecycle state", Expected: "cleared", Observed: "working"}); !slices.Contains(r.Findings[0].Changes, want) {
+				t.Errorf("changes %+v", r.Findings[0].Changes)
+			}
+		})
 	}
 }

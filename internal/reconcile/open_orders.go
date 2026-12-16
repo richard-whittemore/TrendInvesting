@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -13,19 +14,22 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
-// OrderReport is one journalled venue report on an order: a lifecycle report
-// or a fill, exactly one of the two. ID is its envelope ID, the stable
-// identity an explanation names.
+// OrderReport is one journalled event on an order: the venue's lifecycle
+// report or fill, or the owner's clearance of its rebalance, exactly one of
+// the three. ID is its envelope ID, the stable identity an explanation names.
 type OrderReport struct {
 	ID        string
 	Lifecycle *event.LimitOrderLifecyclePayload
 	Fill      *event.TargetWeightFillPayload
+	Cleared   *event.RebalanceClearedPayload
 }
 
 // JournalledOrder is one order the gate released and the venue's reports on
-// it, in journal order. The release alone expects nothing of the broker (ADR
-// 0019: "not unsubmitted proposals"). A released order is always a limit
-// order with no stop price (event.OrderTypeLimit; ADR 0026, point 2).
+// it, in journal order: every one recorded before the observation, and none
+// recorded after it (ADR 0019: "recorded before this reconciliation input").
+// The release alone expects nothing of the broker (ADR 0019: "not unsubmitted
+// proposals"). A released order is always a limit order with no stop price
+// (event.OrderTypeLimit; ADR 0026, point 2).
 type JournalledOrder struct {
 	Released event.OrderReleasedPayload
 	// TimeInForce is the one the order was sent with, as IBKR spells it. No
@@ -35,15 +39,15 @@ type JournalledOrder struct {
 }
 
 // JournalledOrders is the journal's side of the comparison for one account.
-// AnchorAsOf is when the last verified reconciliation, or the approved
-// starting book, was taken; a report dated from then on explains a change.
-// Orders must hold every order that could still be open, each client order ID
-// once, those the journal has seen end included: one left out is unknown when
-// IBKR lists it.
+// AnchorReadAt is when the last verified reconciliation's open orders were
+// read, or the approved starting book's, a whole second; a report dated from
+// then on explains a change. Orders must hold every order that could still be
+// open, each client order ID once, those the journal has seen end included:
+// one left out is unknown when IBKR lists it.
 type JournalledOrders struct {
-	AccountID  string
-	AnchorAsOf time.Time
-	Orders     []JournalledOrder
+	AccountID    string
+	AnchorReadAt time.Time
+	Orders       []JournalledOrder
 }
 
 // OpenOrder is one open order as IBKR reports it, ours or unknown: the
@@ -61,13 +65,16 @@ type OpenOrder struct {
 	StopPrice      *float64
 }
 
-// OpenOrdersObservation is IBKR's side for one account at AsOf. Orders and
+// OpenOrdersObservation is IBKR's side for one account. ReadAt is when the
+// open orders were truly read, a whole second, never the close a later
+// reading is stamped as of: a DAY order's expiry arrives between the two (ADR
+// 0019, amended 2026-10-18, "the true read time"). Orders and
 // Holdings are complete lists: empty when there are none, nil when IBKR's
 // could not be read, which is never "none" (ADR 0019, "An unavailable balance
 // is not zero"). Quantities are in QuantityScale's units.
 type OpenOrdersObservation struct {
 	AccountID     string
-	AsOf          time.Time
+	ReadAt        time.Time
 	QuantityScale int64
 	Orders        []OpenOrder
 	Holdings      map[string]int64
@@ -133,27 +140,47 @@ type OpenOrdersResult struct {
 type expectedOrder struct {
 	order   JournalledOrder
 	venueID string // empty while only fills are journalled
-	state   string // a broker order status, or how the order ended
-	ended   bool
-	filled  int64
-	events  []string
+	// reported is set by the venue's first report: it received the order.
+	reported bool
+	state    string // a broker order status, or how the order ended
+	ended    bool   // the first end stands
+	filled   int64
+	events   []string
 }
 
-// orderFilled is the state of an order its fills completed.
-const orderFilled = "filled"
+// The states of an order its fills completed, and of one the owner cleared.
+const (
+	orderFilled  = "filled"
+	orderCleared = "cleared"
+)
+
+// end ends the order in state, unless it has ended already, and says whether
+// it did.
+func (e *expectedOrder) end(state string) bool {
+	if e.ended {
+		return false
+	}
+	e.state, e.ended = state, true
+	return true
+}
 
 // OpenOrders compares an account's open orders with the journal's (ADR 0019,
 // "Apply the same two-set rule to open orders"): every order on either side
 // is compared, by client order ID, or by the venue order ID a lifecycle
 // report names when IBKR echoes no client order ID.
 //
-//   - An order is expected from its first venue report, by the rule
-//     event.OrderReports reads reports by, until one ends it. A synthetic
+//   - An order is expected from its first venue report until one ends it, its
+//     fills complete it or the owner clears it. The first end stands, and an
+//     execution after a cancel still counts, as the risk gate reads them
+//     (ADR 0022; risklimit's ObserveLifecycle and CheckFill). A synthetic
 //     report is a dry run's own and expects nothing.
-//   - Reports dated before the observation count, to the second, as Classify
-//     counts changes; a later one explains nothing yet.
-//   - Incomplete, inconsistent, stale or unavailable evidence on either side
-//     is unverifiable.
+//   - A report dated after the read is no part of what was read, so the two
+//     do not describe one cutoff (ADR 0019, "must describe a coherent
+//     cutoff"): unverifiable. One of the read's own second counts, since it
+//     was recorded before the observation.
+//   - Incomplete, inconsistent or unavailable evidence on either side is
+//     unverifiable, and so is a read before the anchor. How old a read may
+//     otherwise be is the caller's to check.
 //   - Working sells are summed over every row that states them, ours and
 //     unknown ones in every open status, and reported above the holding even
 //     when every order agrees.
@@ -205,7 +232,7 @@ func OpenOrders(journal JournalledOrders, observed OpenOrdersObservation) OpenOr
 	for _, o := range unknown {
 		detail := fmt.Sprintf("IBKR lists a %s of %s %s the journal does not hold", o.Side, event.FormatQuantity(o.RemainingQuantity, observed.QuantityScale), o.InstrumentID)
 		if released[o.ClientOrderID] {
-			detail += "; its release is journalled, but no acknowledgement or fill is before the reading"
+			detail += "; its release is journalled, but no acknowledgement or fill is"
 		}
 		r.Findings = append(r.Findings, OrderFinding{
 			Kind: OrderUnknown, InstrumentIDs: []string{o.InstrumentID}, ClientOrderID: o.ClientOrderID, BrokerOrderID: o.BrokerOrderID, Detail: detail,
@@ -251,18 +278,17 @@ func OpenOrders(journal JournalledOrders, observed OpenOrdersObservation) OpenOr
 	return r
 }
 
-// expectedOrders applies each journalled order's reports dated before the
-// observation, and returns the orders a venue has reported on, with why any
-// report could not be applied.
+// expectedOrders applies each journalled order's reports, and returns the
+// orders a venue has reported on, with why any report could not be applied.
 func expectedOrders(journal JournalledOrders, observed OpenOrdersObservation) (expected []*expectedOrder, reasons []string) {
-	reports := event.NewOrderReports()
+	released, fills := map[string]bool{}, map[string]event.TargetWeightFillPayload{}
 	for _, j := range journal.Orders {
 		q := j.Released
-		if _, dup := reports.Order(q.ClientOrderID); dup {
+		if released[q.ClientOrderID] {
 			reasons = append(reasons, fmt.Sprintf("order %s is released twice", q.ClientOrderID))
 			continue
 		}
-		reports.Release(q)
+		released[q.ClientOrderID] = true
 		if q.ClientOrderID == "" || q.InstrumentID == "" || q.Quantity <= 0 {
 			reasons = append(reasons, fmt.Sprintf("order %q does not state a client order id, an instrument and a positive quantity", q.ClientOrderID))
 		}
@@ -275,70 +301,129 @@ func expectedOrders(journal JournalledOrders, observed OpenOrdersObservation) (e
 		if j.TimeInForce == "" {
 			reasons = append(reasons, fmt.Sprintf("order %s: the time in force it was sent with is not stated", q.ClientOrderID))
 		}
-		e, faults := applyReports(reports, j, journal.AnchorAsOf, observed.AsOf)
-		reasons = append(reasons, faults...)
-		if o, _ := reports.Order(q.ClientOrderID); o.Venue {
-			e.filled = o.Filled
-			if e.filled == q.Quantity {
-				e.state, e.ended = orderFilled, true
+		e := &expectedOrder{order: j, state: event.BrokerOrderWorking}
+		for _, p := range j.Reports {
+			at, changed, err := e.apply(p, fills)
+			switch {
+			case err != nil:
+				reasons = append(reasons, fmt.Sprintf("order %s: report %q: %v", q.ClientOrderID, p.ID, err))
+			case at.After(observed.ReadAt):
+				reasons = append(reasons, fmt.Sprintf("order %s: report %q is dated %s, after the open orders were read", q.ClientOrderID, p.ID, stamp(at)))
+			case changed && !at.Before(journal.AnchorReadAt):
+				e.events = append(e.events, p.ID)
 			}
+		}
+		if e.reported {
 			expected = append(expected, e)
 		}
 	}
 	return expected, reasons
 }
 
-// applyReports reads j's reports dated before cutoff through reports, and
-// returns the order as they leave it, its fills aside, with the events dated
-// from anchor on.
-func applyReports(reports *event.OrderReports, j JournalledOrder, anchor, cutoff time.Time) (e *expectedOrder, faults []string) {
-	e = &expectedOrder{order: j, state: event.BrokerOrderWorking}
-	for _, p := range j.Reports {
-		if p.ID == "" || (p.Lifecycle == nil) == (p.Fill == nil) {
-			faults = append(faults, fmt.Sprintf("order %s: report %q has no event id, or is not one lifecycle report or one fill", j.Released.ClientOrderID, p.ID))
-			continue
-		}
-		var at time.Time
-		var client string
-		if p.Lifecycle != nil {
-			at, client = p.Lifecycle.OccurredAt, p.Lifecycle.ClientOrderID
-		} else {
-			at, client = p.Fill.FilledAt, p.Fill.ClientOrderID
-		}
-		at = at.Truncate(time.Second)
-		if client != j.Released.ClientOrderID {
-			faults = append(faults, fmt.Sprintf("order %s: report %s is on order %s", j.Released.ClientOrderID, p.ID, client))
-			continue
-		}
-		if !at.Before(cutoff) || (p.Lifecycle != nil && p.Lifecycle.Synthetic) {
-			continue
-		}
-		var err error
-		redelivered := false
-		if p.Lifecycle != nil {
-			_, err = reports.Lifecycle(*p.Lifecycle)
-		} else {
-			_, redelivered, err = reports.Fill(*p.Fill)
-		}
-		if err != nil {
-			faults = append(faults, fmt.Sprintf("report %s %v", p.ID, err))
-			continue
-		}
-		if p.Lifecycle != nil {
-			if e.venueID != "" && p.Lifecycle.OrderID != e.venueID {
-				faults = append(faults, fmt.Sprintf("order %s is reported as venue order %s and as venue order %s", client, e.venueID, p.Lifecycle.OrderID))
-			}
-			e.venueID = p.Lifecycle.OrderID
-			e.ended = p.Lifecycle.Terminal()
-			if e.state = p.Lifecycle.Status; e.state == event.OrderLifecycleStatusSubmitted {
-				e.state = event.BrokerOrderWorking
-			}
-		}
-		if !redelivered && !at.Before(anchor) {
-			e.events = append(e.events, p.ID)
+// apply applies one report to the order, and returns the second it is dated
+// and whether it changed the order; a report delivered again, or a status
+// after the order ended, changes nothing. fills holds the account's fills
+// applied so far, by fill ID.
+func (e *expectedOrder) apply(p OrderReport, fills map[string]event.TargetWeightFillPayload) (at time.Time, changed bool, err error) {
+	stated := 0
+	for _, ok := range []bool{p.Lifecycle != nil, p.Fill != nil, p.Cleared != nil} {
+		if ok {
+			stated++
 		}
 	}
-	return e, faults
+	switch {
+	case p.ID == "":
+		return at, false, errors.New("it has no event id")
+	case stated != 1:
+		return at, false, errors.New("it is not exactly one lifecycle report, fill or clearance")
+	case p.Lifecycle != nil:
+		at = p.Lifecycle.OccurredAt
+		changed, err = e.applyLifecycle(*p.Lifecycle)
+	case p.Fill != nil:
+		at = p.Fill.FilledAt
+		changed, err = e.applyFill(*p.Fill, fills)
+	default:
+		at = p.Cleared.AsOf
+		changed, err = e.applyClearance(*p.Cleared)
+	}
+	return at.Truncate(time.Second), changed, err
+}
+
+// errCleared refuses a venue report on an order the owner cleared: it
+// contradicts the clearance (ADR 0026, point 5).
+var errCleared = errors.New("it is on an order the owner cleared")
+
+func (e *expectedOrder) applyLifecycle(p event.LimitOrderLifecyclePayload) (bool, error) {
+	q := e.order.Released
+	if err := p.Validate(); err != nil {
+		return false, err
+	}
+	if !p.Describes(q) {
+		return false, fmt.Errorf("it reports order %s and describes no order %s as released", p.ClientOrderID, q.ClientOrderID)
+	}
+	if p.Synthetic {
+		return false, nil
+	}
+	if e.state == orderCleared {
+		return false, errCleared
+	}
+	if e.venueID != "" && p.OrderID != e.venueID {
+		return false, fmt.Errorf("it names venue order %s; an earlier one names venue order %s", p.OrderID, e.venueID)
+	}
+	first := !e.reported
+	e.venueID, e.reported = p.OrderID, true
+	if p.Terminal() {
+		return e.end(p.Status), nil
+	}
+	state := p.Status
+	if state == event.OrderLifecycleStatusSubmitted {
+		state = event.BrokerOrderWorking
+	}
+	if e.ended || (state == e.state && !first) {
+		return false, nil
+	}
+	e.state = state
+	return true, nil
+}
+
+func (e *expectedOrder) applyFill(p event.TargetWeightFillPayload, fills map[string]event.TargetWeightFillPayload) (bool, error) {
+	q := e.order.Released
+	if err := p.Validate(); err != nil {
+		return false, err
+	}
+	if seen, dup := fills[p.FillID]; dup {
+		if seen.SameExecution(p) {
+			return false, nil
+		}
+		return false, fmt.Errorf("it reuses fill id %s for a different execution", p.FillID)
+	}
+	if p.ClientOrderID != q.ClientOrderID || p.AccountID != q.AccountID || p.InstrumentID != q.InstrumentID || p.Side != q.Side || p.QuantityScale != q.QuantityScale {
+		return false, fmt.Errorf("it fills order %s and describes no order %s as released", p.ClientOrderID, q.ClientOrderID)
+	}
+	if e.state == orderCleared {
+		return false, errCleared
+	}
+	if p.Quantity > q.Quantity-e.filled {
+		return false, fmt.Errorf("it takes the order past its %s shares", event.FormatQuantity(q.Quantity, q.QuantityScale))
+	}
+	fills[p.FillID] = p
+	e.filled += p.Quantity
+	e.reported = true
+	if e.filled == q.Quantity {
+		e.end(orderFilled)
+	}
+	return true, nil
+}
+
+func (e *expectedOrder) applyClearance(p event.RebalanceClearedPayload) (bool, error) {
+	q := e.order.Released
+	if err := p.Validate(); err != nil {
+		return false, err
+	}
+	if p.AccountID != q.AccountID || p.DecisionID != q.Tag || !slices.Contains(p.ClientOrderIDs, q.ClientOrderID) {
+		return false, fmt.Errorf("it does not clear order %s as released", q.ClientOrderID)
+	}
+	return e.end(orderCleared), nil
 }
 
 // changes names each attribute of o, its open order at IBKR, that differs
@@ -374,17 +459,24 @@ func (e *expectedOrder) changes(o OpenOrder, scale int64) []AttributeChange {
 }
 
 // observationFaults is why observed cannot be compared with journal: it is
-// unread, incomplete, inconsistent, stale or of another account.
+// unread, incomplete, inconsistent, from before the anchor or of another
+// account.
 func observationFaults(journal JournalledOrders, observed OpenOrdersObservation) []string {
 	var reasons []string
 	if observed.AccountID == "" || observed.AccountID != journal.AccountID {
 		reasons = append(reasons, "the journal and the observation do not name one account")
 	}
+	if observed.ReadAt.IsZero() {
+		reasons = append(reasons, "when the open orders were read is not stated")
+	}
+	if observed.ReadAt.Nanosecond() != 0 || journal.AnchorReadAt.Nanosecond() != 0 {
+		reasons = append(reasons, "the read and the anchor are not each on a whole second")
+	}
 	switch {
-	case journal.AnchorAsOf.IsZero():
+	case journal.AnchorReadAt.IsZero():
 		reasons = append(reasons, "there is no verified anchor to compare the open orders from")
-	case observed.AsOf.Before(journal.AnchorAsOf):
-		reasons = append(reasons, fmt.Sprintf("the observation as of %s precedes the anchor as of %s", stamp(observed.AsOf), stamp(journal.AnchorAsOf)))
+	case observed.ReadAt.Before(journal.AnchorReadAt):
+		reasons = append(reasons, fmt.Sprintf("the open orders read at %s precede the anchor read at %s", stamp(observed.ReadAt), stamp(journal.AnchorReadAt)))
 	}
 	if observed.QuantityScale != 0 && observed.QuantityScale != event.FractionalQuantityScale {
 		reasons = append(reasons, fmt.Sprintf("the observation's quantity scale %d is not recognised", observed.QuantityScale))

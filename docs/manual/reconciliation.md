@@ -1233,8 +1233,10 @@ reading has checked everything, so a stopped reading leaves it as it was.
   the journal has working and IBKR's open orders, it names the stock of each
   order that is unknown, missing (cancelled, expired or lost with nothing
   recorded) or changed, and marks **CONTAINMENT REQUIRED** where the working
-  sells exceed the shares held. A cancel or fill the journal recorded before
-  the reading explains the change. Orders IBKR could not supply, or supplied
+  sells exceed the shares held. A cancel, an expiry, a fill or your own
+  clearance of a rebalance explains the change when the journal recorded it
+  before the reading; that is judged by when IBKR's list was truly read, not
+  by the close the reading stands for. Orders IBKR could not supply, or supplied
   in part, count as unverifiable, never as "no orders". Before it can run, the
   adapter has to report more of each order than it does today: its type, its
   limit and stop prices, how long it stays in force, and how much has filled
