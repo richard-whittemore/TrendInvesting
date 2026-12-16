@@ -97,6 +97,9 @@ scenario() {
       esac
       return 1
     }
+    # The step's scratch folders go under $work, which the EXIT trap removes:
+    # rm is a recording stand-in here.
+    mktemp() { command mktemp -d "$work/scratch.XXXXXX"; }
     # The service users are test-target.sh's subject, not this test's.
     ensure_user() { record ensure_user "$@"; }
     ensure_operator_user() { record ensure_operator_user "$@"; }
@@ -115,14 +118,18 @@ scenario() {
 }
 # A stand-in for IBKR's TWS API installer, an install4j program: its Java takes
 # user.home from the account's passwd entry (nobody's is /nonexistent), not from
-# HOME, unless a -Duser.home in INSTALL4J_ADD_VM_PARAMS sets it. It records both
-# homes.
+# HOME, unless -Duser.home sets it. install4j documents -J<VM parameter> on an
+# installer's command line; INSTALL4J_ADD_VM_PARAMS is the launcher's variable.
+# It records the home each names.
 cat >"$work/standin-installer.sh" <<'INSTALLER'
-user_home=/nonexistent
-for param in ${INSTALL4J_ADD_VM_PARAMS:-}; do
-  case $param in -Duser.home=*) user_home=${param#-Duser.home=} ;; esac
+option_home=/nonexistent variable_home=/nonexistent
+for param; do
+  case $param in -J-Duser.home=*) option_home=${param#-J-Duser.home=} ;; esac
 done
-echo "standin-installer HOME=$HOME user.home=$user_home" >>"$TEST_CALLS"
+for param in ${INSTALL4J_ADD_VM_PARAMS:-}; do
+  case $param in -Duser.home=*) variable_home=${param#-Duser.home=} ;; esac
+done
+echo "standin-installer HOME=$HOME variable=$variable_home user.home=$option_home" >>"$TEST_CALLS"
 INSTALLER
 called() { grep -qF -- "$1" "$work/calls"; }
 said() { grep -qF -- "$1" "$work/out"; }
@@ -163,9 +170,11 @@ if called "$TWSAPI_ARCHIVE_URL"; then fail "Lightsail fetches the Mac/Unix archi
 # never under nobody's passwd home (docs/manual/paper-trading.md, "Installing
 # IBKR's `ibapi` on the server").
 user_home=$(sed -n 's/^standin-installer .* user\.home=//p' "$work/calls")
-shell_home=$(sed -n 's/^standin-installer HOME=\(.*\) user\.home=.*/\1/p' "$work/calls")
+variable_home=$(sed -n 's/^standin-installer .* variable=\(.*\) user\.home=.*/\1/p' "$work/calls")
+shell_home=$(sed -n 's/^standin-installer HOME=\(.*\) variable=.*/\1/p' "$work/calls")
 test -n "$user_home" || fail "Lightsail did not run the TWS API installer: $(cat "$work/out" "$work/calls")"
 test "$user_home" = "$shell_home" || fail "the TWS API installer's Java has user.home $user_home, not the scratch home $shell_home"
+test "$variable_home" = "$shell_home" || fail "INSTALL4J_ADD_VM_PARAMS names user.home $variable_home, not the scratch home $shell_home"
 grep -qE -- "^install -d -o nobody -g nogroup -m 0700 (.* )?$user_home( |\$)" "$work/calls" || fail "the TWS API installer's user.home $user_home is not a folder the step made for nobody"
 
 # Lightsail rehearsed on an arm64 Docker host still installs Lightsail's pin.
