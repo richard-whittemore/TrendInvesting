@@ -100,9 +100,11 @@ type flexDividendLineRow struct {
 
 // DecodeFlexDividends reads the Flex reader's dividends file, raw, one
 // record a line in the file's order, each checked as the reader writes it
-// (adapter/ibkr/flex.py read_dividends), and more strictly in one way: a
-// field stated twice is refused even when both agree. A dividend and its withholding are
-// two records, never netted here (ADR 0019, amended 2026-12-12). A row's
+// (adapter/ibkr/flex.py read_dividends). It is stricter than that reader on
+// what the reader never writes: a field stated twice is refused even when
+// both agree, and so is a time not in flexStampLayout. A dividend and its
+// withholding are two records, never netted here (ADR 0019, amended
+// 2026-12-12). A row's
 // first record is under its own ID, and each restatement after it is
 // numbered in turn, so an ID written twice is refused whether or not its
 // figure changed. The file is refused whole, naming the line, when one line
