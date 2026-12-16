@@ -269,7 +269,7 @@ func assertRecorderReplayable(t *testing.T, recorder *journal.Recorder, configur
 // test: transport.Server.decideWithTimeout gives up waiting on a Decider
 // call the moment its ctx is done, in a goroutine transport's own
 // Server.wg never tracks — so that call can still be running, inside
-// strategy.Reducer.Apply (which discards its own ctx and so never notices),
+// the handler's Apply (which discards its own ctx and so never notices),
 // when a LATER call starts. ADR 0014's own documented behaviour has the
 // adapter carry on over the SAME connection after a rejected timeout ("the
 // session survives"), so a later call arriving while the first is still

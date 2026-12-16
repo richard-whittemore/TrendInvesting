@@ -21,9 +21,10 @@ source-verified **Turtle** control adapted to stocks, a rules-based
 in `research/history` (its README gives each one's result). Turtle and the
 LEAN backtest path built for it are retired (ADR 0029): the git tag
 `turtle-final` keeps all of it; `docs/running-a-backtest.md` says what the
-tag lacks. The LEAN adapter, the backtest command, its run registry and its
-fill simulator have left the live tree, and the engine no longer runs the
-Turtle reducer; its code leaves in later changes (ADR 0029, point 4).
+tag lacks. The LEAN adapter, the backtest command, its run registry, its
+fill simulator and the Turtle reducer have left the live tree. Turtle's
+sizing arithmetic, its event payloads and its recorded rules versions are
+still here (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table

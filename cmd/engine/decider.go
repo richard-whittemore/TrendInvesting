@@ -17,14 +17,14 @@ import (
 )
 
 // decisionsEventType identifies decisionsPayload for the Envelope's Type
-// field. It is not a domain event internal/strategy ever emits — it belongs
+// field. It is not a domain event a strategy ever emits — it belongs
 // to this command's own composition, never to internal/event's contract —
 // and exists only because of the mismatch decision 1 (below) resolves.
 const decisionsEventType = "engine.decisions"
 
 // decisionsSchemaVersion is decisionsPayload's own schema version. It shares
 // nothing with event.ConfigurationSchemaVersion or any payload schema
-// internal/strategy defines: this shape belongs to this command alone.
+// a strategy writes: this shape belongs to this command alone.
 const decisionsSchemaVersion uint32 = 1
 
 // decisionsPayload is decisionsEventType's payload: the decisions the
@@ -44,11 +44,11 @@ type decisionsPayload struct {
 	Decisions []event.Envelope `json:"decisions"`
 }
 
-// wireGuard is what makes strategy.Reducer's state safe to read once this
+// wireGuard is what makes the strategy handler's state safe to read once this
 // process is ready to write its journal, given the two facts a round of
 // review confirmed against the tree:
 //
-//   - strategy.Reducer.Apply's own signature discards its context
+//   - targetweight.Handler.Apply's own signature discards its context
 //     (its first parameter is `_`): once called, it runs to completion
 //     however long that takes, and nothing about ctx being cancelled stops
 //     it partway through.
@@ -370,23 +370,23 @@ func (g *wireGuard) failure() error {
 }
 
 // newDecider composes engine — a *replay.Engine already wrapping a
-// journal.Recorder around a configured strategy.Reducer (see run) — into a
+// journal.Recorder around the configured strategy's handler (see run) — into a
 // transport.Decider, guarded by guard (see wireGuard).
 //
-// # Decision 1: a Decider returns one envelope; a reducer returns many
+// # Decision 1: a Decider returns one envelope; a handler returns many
 //
 // transport.Decider is func(ctx, bar) (event.Envelope, error): the wire
 // protocol carries exactly one reply per request (transport/protocol.go's
 // own doc comment: "A reply is one JSON-encoded [Response] followed by a
 // newline. Requests are answered in order on a connection, so a connection
 // is a strictly sequential request/response channel"), a shape ADR 0014
-// measured and adopted after comparing it against gRPC. strategy.Reducer
+// measured and adopted after comparing it against gRPC. A strategy
 // implements replay.Handler, whose own doc comment says a handler "returns
 // the decision envelopes it emits, in emission order" and "that emits
 // nothing returns (nil, nil); this is valid, not an error" — zero or more
-// decisions per input, never exactly one: a single breakout bar routinely
-// produces three, in a fixed order (internal/strategy/reducer.go's Reducer
-// doc comment: "Setup-evaluated, Signal, sizing outcome").
+// decisions per input, never exactly one: one session's close routinely
+// produces several, in a fixed order (the targets decided, then each planned
+// order and the limits' answer to it).
 //
 // Two ways to close that gap were considered.
 //
@@ -399,14 +399,13 @@ func (g *wireGuard) failure() error {
 // carry several decisions.
 //
 // So this Decider returns exactly one envelope, of Type decisionsEventType,
-// whose Payload is decisionsPayload: the reducer's own decisions for this
+// whose Payload is decisionsPayload: the handler's own decisions for this
 // input, in emission order, UNCHANGED. Nothing is picked as "the" decision
 // (that would be a rule about which decision TYPE matters to an order —
 // cmd/ contains no rules, cmd-is-composition-only, .golangci.yml), nothing
-// is summarised, and nothing is dropped. A reducer that decided nothing for
-// this input at all (internal/strategy/reducer.go's delisted-instrument
-// case, for one) is represented honestly as an empty list — never as a
-// fabricated envelope pretending to be one of the reducer's own domain
+// is summarised, and nothing is dropped. A handler that decided nothing for
+// this input at all (a configuration, for one) is represented honestly as an empty list — never as a
+// fabricated envelope pretending to be one of the strategy's own domain
 // events, which is exactly the kind of default docs/development.md's
 // principle 4 ("Fail closed on unknown schemas, missing sequences, stale
 // data, or uncertain brokerage state") rules out generally.
@@ -429,7 +428,7 @@ func (g *wireGuard) failure() error {
 // nothing does, unless something wraps it in a replay.Engine, whose Apply
 // (and Run, built on it) is where that check actually lives. Calling
 // journal.Recorder.Apply directly, as an earlier version of this command
-// did, let a duplicated or gapped input reach the reducer and be journalled
+// did, let a duplicated or gapped input reach the handler and be journalled
 // as though it were a well-formed stream: a journal that could then fail
 // its own replay, in the one artefact this project treats as evidence.
 //
@@ -443,7 +442,7 @@ func (g *wireGuard) failure() error {
 // persisted cursor spans the whole run, across as many separate connections
 // as arrive at it (decision 3, run's own doc comment).
 //
-// # Decision 4: only one active executor, and what protects the reducer
+// # Decision 4: only one active executor, and what protects the handler
 // even when that holds
 //
 // docs/architecture.md's safety invariants require that "Only one active
@@ -477,11 +476,10 @@ func (g *wireGuard) failure() error {
 // that sent it — per ADR 0014's own documented behaviour, "the session
 // survives" — may send its next bar immediately after, starting a second
 // call to this Decider while the first is still running. wireGuard's mu
-// serialises exactly that case: internal/strategy.Reducer "holds mutable
-// per-instrument state... it is not safe for concurrent use" (its own doc
-// comment), and two overlapping calls into it, whatever connection or
+// serialises exactly that case: targetweight.Handler holds mutable state
+// with no lock of its own, and two overlapping calls into it, whatever connection or
 // goroutine either one came from, would race that state — memory corruption
-// in the component that sizes real positions, not a mere correctness
+// in the component that decides real positions, not a mere correctness
 // nicety.
 func newDecider(guard *wireGuard, engine *replay.Engine, recorder *journal.Recorder, strategyVersion, configurationHash string, inbox *operatorInbox) transport.Decider {
 	return func(ctx context.Context, input event.Envelope) (event.Envelope, error) {

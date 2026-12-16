@@ -3,16 +3,15 @@
 // number implies (CONTEXT.md: "Unit", "Risk at Stop", "Sizing Mode"; ADR
 // 0003).
 //
-// It is deliberately separate from internal/indicator — see
-// docs/development.md's package boundaries.
+// This is the retired Turtle strategy's arithmetic (ADR 0029). Its reducer is
+// kept at the turtle-final tag; what still calls this package is
+// internal/event, whose Turtle payloads re-derive their figures with it. A
+// comment here that names internal/strategy or internal/indicator means the
+// code at that tag.
 //
-// Like internal/indicator, this package has no knowledge of events or replay
-// and imports nothing from internal/event: it declares its own Mode, and the
-// reducer maps event.SizingMode onto it with an explicit fail-closed switch.
-// That keeps the arithmetic testable, and reusable, without the wire
-// contract; internal/strategy's TestSizingModeConstantsMatchTheEventContract
-// pins the two enumerations' values equal so they cannot drift apart
-// silently.
+// This package has no knowledge of events or replay and imports nothing from
+// internal/event: it declares its own Mode, with the same strings as
+// event.SizingMode when the reducer left; no live code maps one to the other.
 //
 // Every entry point fails closed on a zero, negative, or not-yet-warm
 // volatility value (.greptile/rules.md). Non-finite inputs are rejected
