@@ -60,8 +60,9 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    from it during the session. If there is none, read the adapter's
    journal (`journalctl -u ti-adapter-boost | grep 'extra full snapshot'`):
    `not sent` or `dropped unsent` means it failed and is not tried again for
-   this alarm. (Built, not yet installed on the server: until then the journal
-   has no such line.) The program then decides the sale
+   this alarm. (The adapter's part is on the server since 2026-12-16; until
+   an engine on rules 1.40.0 or later is installed there too, the journal has
+   no such line.) The program then decides the sale
    again at the next full snapshot read at or after the reading that raised
    the alarm, normally after the close, if the alarm is still urgent. A full
    snapshot read before that reading is passed over, and nothing records or
