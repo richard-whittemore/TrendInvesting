@@ -1,0 +1,18 @@
+{
+  "id": "sale-withheld:tw-4fcdb588642583d11b57e79f:margin:0",
+  "type": "risk.sale.withheld",
+  "schema_version": 1,
+  "event_time": "2025-01-03T18:00:00Z",
+  "payload": {
+    "account_id": "joint",
+    "tag": "margin-alarm:joint:margin:0",
+    "client_order_id": "tw-4fcdb588642583d11b57e79f",
+    "instrument_id": "SPY",
+    "kind": "urgent",
+    "trigger": "margin-urgent",
+    "reason": "stale-broker-snapshot",
+    "detail": "broker snapshot k0 is 21h0m0s old at the trigger; the most allowed is 30m0s; the sale waits for a fresh snapshot",
+    "snapshot_id": "k0",
+    "alert": true
+  }
+}
