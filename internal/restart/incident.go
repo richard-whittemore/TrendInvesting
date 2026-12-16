@@ -208,7 +208,7 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 					in.OrdersUnknown || env.SchemaVersion < event.OperatorRunApprovedOrderScopeVersion, true)
 			}
 		case entry.Kind == journal.KindDecision && env.Type == event.EngineStateEventType:
-			p, err := readEngineState(env, logName)
+			p, err := readDecision[event.EngineStatePayload](env, event.EngineStateVersions(), logName)
 			if err != nil {
 				return "", "", incidentScope{}, err
 			}
@@ -222,19 +222,24 @@ func incidentAtEnd(entries []journal.Entry, logName string) (incident, state str
 	return incident, state, scope, nil
 }
 
-// readEngineState decodes a strategy.engine.state decision, refusing one at
-// a schema version this build does not read (ADR 0015): a later version may
-// state a scope this build would drop, and one stating what its version
-// cannot is no record an engine wrote.
-func readEngineState(env event.Envelope, logName string) (event.EngineStatePayload, error) {
-	var p event.EngineStatePayload
-	if !slices.Contains(event.EngineStateVersions(), env.SchemaVersion) {
-		return p, fmt.Errorf("engine: %s in %s is at schema version %d, not one of %v this build reads (ADR 0015)", env.ID, logName, env.SchemaVersion, event.EngineStateVersions())
+// readDecision decodes a decision the approved log's engine wrote, refusing
+// one at a schema version not in versions, or one that does not decode or
+// validate at its own (ADR 0015): a later version may state what this build
+// would drop, such as a wider scope, and a null or invalid record is no
+// record an engine wrote, never one that states nothing.
+func readDecision[T interface{ Validate() error }](env event.Envelope, versions []uint32, logName string) (T, error) {
+	var p T
+	if !slices.Contains(versions, env.SchemaVersion) {
+		return p, fmt.Errorf("engine: %s in %s is at schema version %d, not one of %v this build reads (ADR 0015)", env.ID, logName, env.SchemaVersion, versions)
 	}
 	if err := json.Unmarshal(env.Payload, &p); err != nil {
 		return p, fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
 	}
-	if err := p.ValidateSchema(env.SchemaVersion); err != nil {
+	validate := p.Validate
+	if v, ok := any(p).(interface{ ValidateSchema(uint32) error }); ok {
+		validate = func() error { return v.ValidateSchema(env.SchemaVersion) }
+	}
+	if err := validate(); err != nil {
 		return p, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
 	}
 	return p, nil

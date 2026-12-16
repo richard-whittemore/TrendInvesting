@@ -244,7 +244,8 @@ account.
 
 - A file that does not verify, a configuration that fails, or a record of
   what the engine decided (targets, orders planned or released, refusals, engine state) that
-  fails is a sign of a damaged or mismatched file. The reporter then sends an
+  fails, or a fresh run's approval the engine would refuse (a key left out, or
+  one it does not know), is a sign of a damaged or mismatched file. The reporter then sends an
   urgent "the reporter cannot read the journal" alert naming the problem,
   still checks the heartbeat (unless the file is missing altogether or the calendar cannot answer, and then the alert says "The heartbeat is NOT checked" and why), sends nothing else from the file, and exits
   with the error. The dashboard says "journal does not verify" when the file's fingerprints fail, and

@@ -189,7 +189,8 @@ func TestTheEngineChecksTheApprovalsSettlements(t *testing.T) {
 	buy := neverSent("tw-buy-1")
 	buy.Retirement.Side = event.OrderSideBuy
 	withBuy := append(endedWithAnUnsentSale(t), recorded(t, journal.KindDecision, "order-released:tw-buy-1", event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, event.OrderReleasedPayload{
-		AccountID: "joint", ClientOrderID: "tw-buy-1", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 5, LimitPrice: 90, Mode: event.TradingModePaper, Send: true,
+		AccountID: "joint", PlanID: "order-planned:tw-buy-1", Tag: "d", ClientOrderID: "tw-buy-1", InstrumentID: "SPY", Side: event.OrderSideBuy,
+		Quantity: 5, LimitPrice: 90, Mode: event.TradingModePaper, Send: true, Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 90, OrdersInDecision: 1},
 	}))
 	if err := restart.CheckSaleAttempt(withBuy, carried(neverSent("joint-sale-1"), buy), "run-1.log"); err == nil || !strings.Contains(err.Error(), "tw-buy-1") {
 		t.Errorf("a settlement of an order that is no sale of the incident: %v, want refused", err)

@@ -205,7 +205,7 @@ func TestReporterReadsApprovalsAtVersionsOneThroughSix(t *testing.T) {
 			if err := p.ValidateSchema(v); err != nil {
 				t.Fatal(err)
 			}
-			s.add(event.OperatorRunApprovedEventType, v, "approval", day(0), p)
+			s.add(event.OperatorRunApprovedEventType, v, "approval", day(0), approvalAt(t, v, p))
 			if _, err := report.Alerts(s.out, "trad-ira"); err != nil {
 				t.Fatal(err)
 			}

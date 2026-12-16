@@ -52,8 +52,8 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 	for _, e := range envelopes {
 		switch e.Type {
 		case event.OperatorRunApprovedEventType:
-			var p event.OperatorRunApprovedPayload
-			if err := read(e, approvalVersions, &p); err != nil {
+			p, err := readApproval(e)
+			if err != nil {
 				return Alert{}, false, err
 			}
 			// A fresh run ends Boost's stop (ADR 0026, point 2, "Boost",

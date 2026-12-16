@@ -927,8 +927,8 @@ func TestSaleAttemptedIsRefusedWhenThereIsNoSaleToState(t *testing.T) {
 	sale := event.Envelope{ID: "order-planned:joint-sale-1", Type: event.OrderPlannedEventType, SchemaVersion: event.OrderPlannedSafetyVersion,
 		Payload: encoded(t, event.OrderPlannedPayload{AccountID: "joint", Tag: "engine-state:joint:1", ClientOrderID: "joint-sale-1", InstrumentID: "SPY",
 			Side: event.OrderSideSell, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, Quantity: 1, LimitPrice: 99,
-			NetLiquidation: 4000, HeldQuantity: 10, ReferencePrice: 100, PriceBand: 0.05,
-			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit}})}
+			NetLiquidation: 4000, HeldQuantity: 1, ReferencePrice: 100, PriceBand: 0.05,
+			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, SnapshotID: "broker:1", ToTarget: 1, WithinHolding: 1, NeverBelow: 1}})}
 	attempted := filepath.Join(dir, "attempted", "run-1.log")
 	normal := filepath.Join(dir, "normal", "run-1.log")
 	unsold := filepath.Join(dir, "unsold", "run-1.log")
@@ -979,10 +979,12 @@ func TestTheApprovalReadsTheAdaptersSettlementOfANeverSentSale(t *testing.T) {
 		Payload: encoded(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "test"})}
 	sale := event.Envelope{ID: "order-planned:joint-sale-1", Type: event.OrderPlannedEventType, SchemaVersion: event.OrderPlannedSafetyVersion,
 		Payload: encoded(t, event.OrderPlannedPayload{AccountID: "joint", Tag: "engine-state:joint:1", ClientOrderID: "joint-sale-1", InstrumentID: "SPY",
-			Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90, Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit}})}
+			Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90, Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, NetLiquidation: 4000, HeldQuantity: 5, ReferencePrice: 90, PriceBand: 0.05,
+			Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, SnapshotID: "broker:1", ToTarget: 5, WithinHolding: 5, NeverBelow: 5}})}
 	released := event.Envelope{ID: "order-released:joint-sale-1", Type: event.OrderReleasedEventType, SchemaVersion: event.OrderReleasedSchemaVersion,
-		Payload: encoded(t, event.OrderReleasedPayload{AccountID: "joint", ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell,
-			Quantity: 5, LimitPrice: 90, Mode: event.TradingModePaper, Send: true})}
+		Payload: encoded(t, event.OrderReleasedPayload{AccountID: "joint", PlanID: "order-planned:joint-sale-1", Tag: "engine-state:joint:1", ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell,
+			Quantity: 5, LimitPrice: 90, Mode: event.TradingModePaper, Send: true,
+			Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 90, OrdersInDecision: 1}})}
 	logPath := filepath.Join(dir, "run-1.log")
 	previousLog(t, logPath, halted, sale, released)
 	settlement := event.NeverSentSettlement{
