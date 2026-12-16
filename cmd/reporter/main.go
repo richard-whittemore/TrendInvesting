@@ -110,9 +110,6 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	gatewayInstanceEnv := flags.String("gateway-instance-env", "", "this reporter instance Gateway environment file; non-owner instances read their own restart times here and skip the check quietly if absent; the joint owner ignores this file")
 	gatewayAdapters := flags.String("gateway-adapters", "", "comma-separated adapter units (ti-adapter-<instance>.service) whose journal shows a sustained loss of IBKR (codes 1100/2110) for the Gateway check")
 	gatewayState := flags.String("gateway-state", "", "the host's Gateway state (default: host-gateway.json beside -state)")
-	// Deprecated and ignored: an earlier build's unit file passes it, and a binary
-	// installed alone (ti-release installs no unit files) must still start.
-	_ = flags.String("gateway-marker", "", "deprecated, ignored")
 	gatewayOwner := flags.String("gateway-owner", "", "the account whose reporter owns the Gateway check, which reads the ti-gateway and -gateway-adapters journals with -journalctl after the incident alerts: logged out for more than 10 minutes outside the Gateway's restart windows pages for the host under the paging policy (alerts-and-dashboard.md, \"Paging invariant\"), reminded no more than hourly, or per escalation period if longer while the policy allows, and a completed login resolves it; other instances check only their own provisioned Gateway via -gateway-instance-env")
 	cashLedger := flags.String("cash-ledger", "", "the Flex reader's ledger of the account's deposits and withdrawals (/var/lib/trend-investing/flex/<instance>/cash-movements.jsonl), which the daily summary's SPY shadow account mirrors, and beside which the reader's costs.jsonl gives the summary its costs line, accepted only from the flex/<instance> folder of the engine directory the journal is in; without it, or before the reader has written it, the summary says the comparison assumes none")
 	units := flags.String("units", "", "comma-separated trading units to check with systemctl show at the start of every firing (ti-engine@<instance>.service,ti-adapter-<instance>.service): a failed unit is paged once per failure episode if the OnFailure hook has not, a failed unit is named in the state-at-start page only while no maintenance hold is open and either a session is near or the paging policy pages at once outside a scheduled IBKR window, and the page of a unit no longer failed is resolved")
@@ -488,11 +485,7 @@ func run(args []string, getenv func(string) string, now func() time.Time, out io
 	if gatewayErr != nil {
 		failures = append(failures, gatewayErr)
 	} else if gateway.enabled {
-		step := gateway.target.step
-		if gateway.target.instance == "" {
-			step = gatewayStep
-		}
-		if err := step(gateway.path, gatewayJournalChecker(*journalctl, gateway.units, gateway.target), gatewayUnitSampler(*systemctl, gateway.target), hostName(), gateway.sched, windowNow, unitStatePath, func(line string) { _, _ = fmt.Fprintln(out, "reporter: "+line) }, senders, setAside, now, policy); err != nil {
+		if err := gateway.target.step(gateway.path, gatewayJournalChecker(*journalctl, gateway.units, gateway.target), gatewayUnitSampler(*systemctl, gateway.target), hostName(), gateway.sched, windowNow, unitStatePath, func(line string) { _, _ = fmt.Fprintln(out, "reporter: "+line) }, senders, setAside, now, policy); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -662,7 +655,10 @@ func tellStateAtStart(senders []sender, envelopes []event.Envelope, alerts []rep
 		}
 		return record()
 	}
-	return deliver(due, a, seen, sent, repeats, at, every, record)
+	// No paging policy: the standing is capital-safety, which the policy sends
+	// to every channel at once (alerts-and-dashboard.md, "Paging invariant").
+	// The caller leaves out the failed units whose own page the policy delays.
+	return deliver(due, a, seen, sent, repeats, at, every, record, nil)
 }
 
 // sortedUnits are the units of list that failed, in list order.
@@ -710,7 +706,9 @@ func saySummaryRoute(senders []sender, setAside []channelFault, account string, 
 	if !echoed && !deliveredAnywhere(seen, a.Key) {
 		_, _ = fmt.Fprintln(out, "reporter: "+a.Body)
 	}
-	return deliver(senders, a, seen, sent, repeats, at, every, record)
+	// No paging policy: this is a routine notice said once, not an incident
+	// with an escalation clock (alerts-and-dashboard.md, "The delivery rules").
+	return deliver(senders, a, seen, sent, repeats, at, every, record, nil)
 }
 
 // clearSummaryNotice resolves and forgets every notice that the daily

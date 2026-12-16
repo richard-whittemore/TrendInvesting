@@ -84,7 +84,7 @@ func futureFiring(t *testing.T, g standInGateway, path string, at time.Time, sen
 		t.Fatal(err)
 	}
 	err = gatewayStep(path, gatewayJournalChecker(g.path(), []string{"ti-adapter-boost.service"}), func() (gatewayUnitSample, error) { return gatewayUnitSample{active: true}, nil },
-		"synthetic-host", sched, func() time.Time { return time.Time{} }, "", nil, senders, nil, func() time.Time { return at })
+		"synthetic-host", sched, func() time.Time { return time.Time{} }, "", nil, senders, nil, func() time.Time { return at }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
