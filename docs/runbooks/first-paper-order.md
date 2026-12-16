@@ -475,7 +475,7 @@ Check in this order, and compare the three: they must agree.
 
    A paper run is not registered, so it has no registry anchor and there is no
    `-final-hash` here: the flag checks the end-of-run journal of a registered
-   backtest against `artefacts.final_record_hash` in its registry entry, and
+   backtest (retired, ADR 0029) against `artefacts.final_record_hash` in its registry entry, and
    refuses a durable log (`docs/manual/journal-query.md`).
 
    The order's quantity and limit match IBKR's; the fills add up to the

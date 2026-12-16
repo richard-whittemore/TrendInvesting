@@ -20,8 +20,9 @@ source-verified **Turtle** control adapted to stocks, a rules-based
 **Sublime** control and futures tests, found no edge and are kept as history
 in `research/history` (its README gives each one's result). Turtle and the
 LEAN backtest path built for it are retired (ADR 0029): the git tag
-`turtle-final` keeps all of it, and its code will be taken out of the live
-tree in later changes (ADR 0029, point 4).
+`turtle-final` keeps all of it. The LEAN adapter, the backtest command and
+its run registry have left the live tree; the Turtle reducer leaves in later
+changes (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table

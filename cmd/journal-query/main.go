@@ -49,7 +49,7 @@ func run(args []string, out io.Writer) error {
 	from := flags.String("from", "", "first UTC date to report, YYYY-MM-DD, inclusive")
 	format := flags.String("format", journalquery.FormatText, "output form: text, csv or json")
 	allowTrailing := flags.Bool("allow-trailing-fills", false, "reconcile: accept fills recorded after an account's last snapshot")
-	finalHash := flags.String("final-hash", "", "reconcile: the run's final record hash from the run registry; the journal must end on it")
+	finalHash := flags.String("final-hash", "", "reconcile: the run's final record hash, as recorded outside the journal; the journal must end on it")
 	to := flags.String("to", "", "last UTC date to report, YYYY-MM-DD, inclusive")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
