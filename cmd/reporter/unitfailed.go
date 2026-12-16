@@ -38,12 +38,12 @@ const unitReminderInterval = time.Hour
 // account, or one of the shared units: a data
 // job (Boost's ti-data.service or an IRA's ti-data@<instance>.service) and the
 // Gateway and its port guard (docs/manual/server.md, "A failed unit"), or
-// the shared memory sampler (lessons-2026-10.md L1/L8) or network
-// watchdog (docs/manual/server.md),
+// the shared memory sampler (lessons-2026-10.md L1/L8), CPU steal check or
+// network watchdog (docs/manual/server.md),
 // nothing else, so no value can be
 // read as an option or name another unit (ADR 0019, "Alerting"; ADR 0027,
 // the restart model).
-var tradingUnit = regexp.MustCompile(`^(ti-(engine@|adapter-|adapter@|gateway@|reporter@|data@|flex@)[a-z0-9][a-z0-9-]*|ti-data|ti-gateway|ti-gateway-guard|ti-memory|ti-network-watchdog)\.service$`)
+var tradingUnit = regexp.MustCompile(`^(ti-(engine@|adapter-|adapter@|gateway@|reporter@|data@|flex@)[a-z0-9][a-z0-9-]*|ti-data|ti-gateway|ti-gateway-guard|ti-memory|ti-cpu-steal|ti-network-watchdog)\.service$`)
 
 // invocationShape is systemd's invocation ID: 32 lowercase hex digits.
 var invocationShape = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -53,7 +53,7 @@ var invocationShape = regexp.MustCompile(`^[0-9a-f]{32}$`)
 func checkTradingUnits(flagName string, units []string) error {
 	for _, unit := range units {
 		if !tradingUnit.MatchString(unit) {
-			return fmt.Errorf("reporter: %s %q is not a trading unit's name (ti-engine@<account>.service, ti-adapter-<account>.service, ti-adapter@<account>.service, ti-reporter@<account>.service, ti-gateway.service, ti-gateway@<account>.service, ti-gateway-guard.service, ti-data.service, ti-data@<account>.service, ti-flex@<account>.service, ti-memory.service or ti-network-watchdog.service)", flagName, unit)
+			return fmt.Errorf("reporter: %s %q is not a trading unit's name (ti-engine@<account>.service, ti-adapter-<account>.service, ti-adapter@<account>.service, ti-reporter@<account>.service, ti-gateway.service, ti-gateway@<account>.service, ti-gateway-guard.service, ti-data.service, ti-data@<account>.service, ti-flex@<account>.service, ti-memory.service, ti-cpu-steal.service or ti-network-watchdog.service)", flagName, unit)
 		}
 	}
 	return nil
@@ -403,15 +403,15 @@ func remindsUnit(unit string) bool { return !dataJobUnit.MatchString(unit) }
 // are only resolved (docs/manual/server.md, "A failed unit"): Boost's data job
 // ti-data.service, an IRA's ti-data@<account>.service, or an account's Flex reader
 // ti-flex@<account>.service, or ti-memory.service (lessons-2026-10.md
-// L1/L8), or ti-network-watchdog.service
-// (docs/manual/server.md, "The network watchdog"), or
+// L1/L8), or ti-cpu-steal.service or ti-network-watchdog.service
+// (docs/manual/server.md, "CPU steal" and "The network watchdog"), or
 // ti-gateway-guard.service. A unit it matches is paged once by its
 // OnFailure hook and then only resolved, never reminded, and never holds back
 // the heartbeat (ADR 0019, "Alerting": each incident once, and a fault that
 // persists is not left silent). Only these
 // jobs and the port guard may match: the engine, the adapter and the
 // reporter must stay excluded, or their failures would lose their reminders.
-var dataJobUnit = regexp.MustCompile(`^(ti-data(@[a-z0-9][a-z0-9-]*)?|ti-flex@[a-z0-9][a-z0-9-]*|ti-memory|ti-network-watchdog|ti-gateway-guard)\.service$`)
+var dataJobUnit = regexp.MustCompile(`^(ti-data(@[a-z0-9][a-z0-9-]*)?|ti-flex@[a-z0-9][a-z0-9-]*|ti-memory|ti-cpu-steal|ti-network-watchdog|ti-gateway-guard)\.service$`)
 
 // unnamedRun is what a firing names a failed unit systemd gave no invocation
 // for.
@@ -696,7 +696,7 @@ func checkResolveUnits(resolveOnly, monitored []string) error {
 			return fmt.Errorf("reporter: -resolve-units %q is also in -units: a unit is either monitored or only resolved", unit)
 		}
 		if remindsUnit(unit) {
-			return fmt.Errorf("reporter: -resolve-units %q is a trading unit (the engine, the adapter or the reporter): only a data job, Flex reader, memory sampler, network watchdog or Gateway port guard (ti-data.service, ti-data@<account>.service, ti-flex@<account>.service, ti-memory.service, ti-network-watchdog.service or ti-gateway-guard.service) may be only resolved, since a trading unit must be paged, reminded and held against the heartbeat", unit)
+			return fmt.Errorf("reporter: -resolve-units %q is a trading unit (the engine, the adapter or the reporter): only a data job, Flex reader, memory sampler, CPU steal check, network watchdog or Gateway port guard (ti-data.service, ti-data@<account>.service, ti-flex@<account>.service, ti-memory.service, ti-cpu-steal.service, ti-network-watchdog.service or ti-gateway-guard.service) may be only resolved, since a trading unit must be paged, reminded and held against the heartbeat", unit)
 		}
 	}
 	return nil

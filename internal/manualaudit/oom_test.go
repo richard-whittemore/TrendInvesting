@@ -44,6 +44,7 @@ func TestOOMScoreAdjustOrdersWhoTheKernelKillsFirst(t *testing.T) {
 		"ti-flex@.service":         "1000",
 		"ti-reporter@.service":     "1000",
 		"ti-memory.service":        "1000",
+		"ti-cpu-steal.service":     "1000",
 		"ti-gateway.service":       "-900",
 		"ti-gateway@.service":      "-900",
 		"ti-adapter-boost.service": "-500",
