@@ -197,7 +197,8 @@ type FillPayload struct {
 	// Required to be finite and non-negative, and permitted to be zero. ADR
 	// 0013's "never zero" is a rule about a RUN's configuration, enforced
 	// where the run is configured (ConfigurationPayload.SlippageN and
-	// internal/fills' own constructor both refuse a non-positive value), not
+	// the retired fill simulator's own constructor both refuse a non-positive
+	// value), not
 	// a claim this contract can make about every producer: an adapter fill
 	// reports what a real venue did, and a venue that executed exactly at
 	// the level moved the price by nothing.

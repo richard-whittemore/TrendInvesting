@@ -13,13 +13,6 @@
       "reason": "json.Marshal of a Go string; event.TestJSONStringsMarshal checks arbitrary bytes converted to strings, including invalid UTF-8 and JSON escapes."
     },
     {
-      "file": "internal/fills/runbar.go",
-      "function": "(*Simulator).fillEnvelopeFor",
-      "statement": "return event.Envelope{}, fmt.Errorf(\"fills: marshal fill payload: %w\", err)",
-      "category": "unreachable-by-construction",
-      "reason": "validated-payload-json (docs/development.md), pinned by event.TestValidatedPayloadsMarshal; this payload passed Validate immediately before json.Marshal."
-    },
-    {
       "file": "internal/replay/divergence_report.go",
       "function": "numberIsFloat64Safe",
       "statement": "return false",
@@ -636,49 +629,6 @@
       "reason": "Propagates exitOrderSet's error (internal/strategy/exit_order.go) for a reduced Unit re-stated at its unchanged, already-validated level and source for a positive quantity; its validation failure needs an invalid level or quantity, and its marshal failure is unreachable by construction (its entry in this list)."
     },
     {
-      "file": "internal/fills/fills.go",
-      "function": "(*Simulator).observeExitOrderSet",
-      "statement": "return fmt.Errorf(\"fills: instrument %q: exit-order-set for unit %d of campaign %q names source %q, which is not a recognised exit order source\", payload.InstrumentID, payload.UnitIndex, payload.CampaignID, payload.Source)",
-      "category": "unreachable-by-construction",
-      "reason": "event.ExitOrderSetPayload.Validate, called above, admits only ExitOrderSourceProtectiveStop and ExitOrderSourceExitChannel, the switch's two cases; the default stays as a fail-closed guard should the closed source set grow. The unknown-source case is exercised through Validate by TestAnExitOrderTheBookCannotPlaceFailsClosed."
-    },
-    {
-      "file": "internal/fills/runbar.go",
-      "function": "(*Simulator).chargeFor",
-      "statement": "return 0, err",
-      "category": "unreachable-by-construction",
-      "reason": "CommissionModel.Charge fails only on a non-positive quantity, a non-positive or non-finite price or dollars per point, or an invalid model. New validates the model and DollarsPerPoint, price is a covered fill's positive finite execution price, and each order quantity is a Unit quantity the book accepted as positive when its exit-order-set was observed."
-    },
-    {
-      "file": "internal/fills/runbar.go",
-      "function": "RunSession",
-      "statement": "return result, err",
-      "occurrence": 5,
-      "category": "unreachable-by-construction",
-      "reason": "Propagates sessionClosedFor, whose only failures are its own excluded Validate and Marshal branches: the payload is built from bars sessionBars has already validated, all sharing one period end and naming distinct instruments, sorted here."
-    },
-    {
-      "file": "internal/fills/runbar.go",
-      "function": "sessionClosedFor",
-      "statement": "return event.Envelope{}, fmt.Errorf(\"fills: built an invalid session closed payload: %w\", err)",
-      "category": "unreachable-by-construction",
-      "reason": "SessionClosedPayload.Validate on a payload built from sessionBars' output: at least one bar, each passing CompletedBarPayload.Validate (so a non-empty instrument ID and a non-zero, writable period end), no instrument twice, sorted immediately before."
-    },
-    {
-      "file": "internal/fills/account.go",
-      "function": "(*Simulator).closeOf",
-      "statement": "return fmt.Errorf(\"fills: marshal account snapshot payload: %w\", err)",
-      "category": "unreachable-by-construction",
-      "reason": "validated-payload-json (docs/development.md), pinned by event.TestValidatedPayloadsMarshal; this payload passed Validate immediately before json.Marshal."
-    },
-    {
-      "file": "internal/fills/runbar.go",
-      "function": "sessionClosedFor",
-      "statement": "return event.Envelope{}, fmt.Errorf(\"fills: marshal session closed payload: %w\", err)",
-      "category": "unreachable-by-construction",
-      "reason": "validated-payload-json (docs/development.md), pinned by event.TestValidatedPayloadsMarshal; this payload passed Validate immediately before json.Marshal."
-    },
-    {
       "file": "internal/strategy/session.go",
       "function": "(*transition).applySessionClosed",
       "statement": "return nil, err",
@@ -851,21 +801,6 @@
       "statement": "return nil, fmt.Errorf(\"strategy: marshal instrument symbol changed payload: %w\", err)",
       "category": "unreachable-by-construction",
       "reason": "validated-payload-json (docs/development.md), pinned by event.TestValidatedPayloadsMarshal; this payload passed Validate immediately before json.Marshal."
-    },
-    {
-      "file": "internal/fills/account.go",
-      "function": "(*account).renameInstrument",
-      "statement": "return fmt.Errorf(\"fills: a symbol change would continue %q's holding under %q, which the simulated account already holds shares of; a symbol change must never merge two instruments (ADR 0024)\", oldID, newID)",
-      "category": "unreachable-by-invariant",
-      "reason": "internal/fills learns its book and its simulated account's holdings ENTIRELY from the SAME reducer's own emissions (fills.go's own doc comment on its observe switch): an instrument's holding here exists only because that same reducer opened a Campaign in it. The reducer's own applySymbolChange (internal/strategy/symbol_change.go) refuses a symbol change whose NewInstrumentID already names an instrument IT tracks, before ever emitting strategy.instrument.symbol-changed -- so by the time this package observes that decision, newID cannot be an instrument the reducer, and therefore this package, already holds anything under. Reachable only if a caller feeds this package a symbol-changed decision no reducer actually emitted, which is exactly the disagreement ADR 0019 already treats as a reconciliation failure elsewhere; this guard exists for that scenario's defence in depth, not because today's wiring can reach it."
-    },
-    {
-      "file": "internal/fills/fills.go",
-      "function": "(*Simulator).observeSymbolChanged",
-      "statement": "return err",
-      "category": "unreachable-by-invariant",
-      "occurrence": 2,
-      "reason": "Propagates account.renameInstrument's own \"already holds shares\" refusal (internal/fills/account.go, its own entry in this list), which is unreachable for the identical reason: this package's account holds a position only under an instrument id the same reducer run opened a Campaign in, and the reducer's own applySymbolChange refuses a rename into an instrument id it already tracks before ever emitting the decision this function observes."
     },
     {
       "file": "internal/journal/durable_log.go",

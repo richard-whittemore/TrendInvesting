@@ -402,7 +402,8 @@ func run(ctx context.Context, opts options, out io.Writer) error {
 	// reasoning that a self-composed envelope has nothing for a contiguity
 	// check to protect against — but the JOURNAL this run writes is read
 	// back, by a replay, as ONE input stream, configuration
-	// included, through a fresh replay.Engine.Run, which enforces contiguity across all of them.
+	// included, and replay.Engine.Run (which the tests replay a journal
+	// through) enforces contiguity across the whole stream.
 	// Bypassing wireEngine here left the configuration and the adapter's own
 	// first bar both claiming Sequence 1, and a journal recorded that way
 	// fails its own replay with "non-contiguous sequence: got 1 after 1" —
