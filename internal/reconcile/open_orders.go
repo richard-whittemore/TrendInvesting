@@ -90,6 +90,11 @@ const (
 	OrderMissing = "missing-order"
 	// OrderChanged: an attribute differs from the journal's.
 	OrderChanged = "changed-order"
+	// OrderClearedReported: a report since the anchor proves the owner's
+	// clearance of the order wrong: a fill, or the venue's first word on an
+	// order cleared before it had reported any (ADR 0026, amended 2026-10-18:
+	// "proves the clearance wrong").
+	OrderClearedReported = "cleared-order-reported"
 	// OrderContainment: the instrument's working sells exceed its holding, so
 	// they could fill and open a short: CONTAINMENT REQUIRED (ADR 0019,
 	// "Working sell quantity never exceeds the holding").
@@ -139,13 +144,17 @@ type OpenOrdersResult struct {
 // cutoff leave it.
 type expectedOrder struct {
 	order   JournalledOrder
-	venueID string // empty while only fills are journalled
+	venueID string // the first reported; empty while only fills are journalled
 	// reported is set by the venue's first report: it received the order.
 	reported bool
 	state    string // a broker order status, or how the order ended
 	ended    bool   // the first end stands
 	filled   int64
-	events   []string
+	// cleared is set by the owner's clearance, when it ended the order.
+	cleared bool
+	events  []string
+	// contradictions are the events that prove the clearance wrong.
+	contradictions []string
 }
 
 // The states of an order its fills completed, and of one the owner cleared.
@@ -172,12 +181,18 @@ func (e *expectedOrder) end(state string) bool {
 //   - An order is expected from its first venue report until one ends it, its
 //     fills complete it or the owner clears it. The first end stands, and an
 //     execution after a cancel still counts, as the risk gate reads them
-//     (ADR 0022; risklimit's ObserveLifecycle and CheckFill). A synthetic
-//     report is a dry run's own and expects nothing.
+//     (risklimit's ObserveLifecycle and CheckFill). A synthetic report is a
+//     dry run's own and expects nothing.
+//   - A lifecycle report on an order the venue had acknowledged before the
+//     owner cleared it changes nothing; a fill after a clearance, or a first
+//     word on an order cleared without one, is a finding.
 //   - A report dated after the read is no part of what was read, so the two
 //     do not describe one cutoff (ADR 0019, "must describe a coherent
 //     cutoff"): unverifiable. One of the read's own second counts, since it
-//     was recorded before the observation.
+//     was recorded before the observation. A residual race follows: one
+//     received in that second but after the true read is compared with a list
+//     that could not show it, and gives a false difference, never a false
+//     agreement about an order IBKR lists.
 //   - Incomplete, inconsistent or unavailable evidence on either side is
 //     unverifiable, and so is a read before the anchor. How old a read may
 //     otherwise be is the caller's to check.
@@ -188,6 +203,13 @@ func (e *expectedOrder) end(state string) bool {
 // It decides no engine state. Its output is ordered by instrument and then
 // order identity, whatever order its inputs are in.
 func OpenOrders(journal JournalledOrders, observed OpenOrdersObservation) OpenOrdersResult {
+	// Reasons name the first of two conflicting orders or rows, so both sides
+	// are taken in a fixed order.
+	journal.Orders, observed.Orders = slices.Clone(journal.Orders), slices.Clone(observed.Orders)
+	slices.SortStableFunc(journal.Orders, func(a, b JournalledOrder) int {
+		return cmp.Compare(a.Released.ClientOrderID, b.Released.ClientOrderID)
+	})
+	slices.SortStableFunc(observed.Orders, func(a, b OpenOrder) int { return cmp.Compare(a.BrokerOrderID, b.BrokerOrderID) })
 	expected, reasons := expectedOrders(journal, observed)
 	reasons = append(reasons, observationFaults(journal, observed)...)
 	r := OpenOrdersResult{Findings: containment(observed)}
@@ -261,10 +283,17 @@ func OpenOrders(journal JournalledOrders, observed OpenOrdersObservation) OpenOr
 			}
 			f.Detail = strings.Join(parts, "; ")
 		}
-		switch {
-		case f.Kind != "":
+		if f.Kind != "" {
 			r.Findings = append(r.Findings, f)
-		case len(e.events) > 0:
+		}
+		switch {
+		case len(e.contradictions) > 0:
+			r.Findings = append(r.Findings, OrderFinding{
+				Kind: OrderClearedReported, InstrumentIDs: []string{q.InstrumentID}, ClientOrderID: q.ClientOrderID, BrokerOrderID: e.venueID,
+				Detail: fmt.Sprintf("the owner cleared the %s of %s %s, and %s after it prove the clearance wrong; %s filled in all", q.Side,
+					event.FormatQuantity(q.Quantity, q.QuantityScale), q.InstrumentID, strings.Join(e.contradictions, ", "), event.FormatQuantity(e.filled, q.QuantityScale)),
+			})
+		case f.Kind == "" && len(e.events) > 0:
 			r.Explained = append(r.Explained, OrderExplanation{InstrumentID: q.InstrumentID, ClientOrderID: q.ClientOrderID, EventIDs: e.events})
 		}
 	}
@@ -303,13 +332,18 @@ func expectedOrders(journal JournalledOrders, observed OpenOrdersObservation) (e
 		}
 		e := &expectedOrder{order: j, state: event.BrokerOrderWorking}
 		for _, p := range j.Reports {
+			wasCleared, wasReported := e.cleared, e.reported
 			at, changed, err := e.apply(p, fills)
 			switch {
 			case err != nil:
 				reasons = append(reasons, fmt.Sprintf("order %s: report %q: %v", q.ClientOrderID, p.ID, err))
 			case at.After(observed.ReadAt):
 				reasons = append(reasons, fmt.Sprintf("order %s: report %q is dated %s, after the open orders were read", q.ClientOrderID, p.ID, stamp(at)))
-			case changed && !at.Before(journal.AnchorReadAt):
+			case at.Before(journal.AnchorReadAt):
+				// The anchor was verified with it.
+			case wasCleared && (changed || e.reported != wasReported):
+				e.contradictions = append(e.contradictions, p.ID)
+			case changed:
 				e.events = append(e.events, p.ID)
 			}
 		}
@@ -349,10 +383,9 @@ func (e *expectedOrder) apply(p OrderReport, fills map[string]event.TargetWeight
 	return at.Truncate(time.Second), changed, err
 }
 
-// errCleared refuses a venue report on an order the owner cleared: it
-// contradicts the clearance (ADR 0026, point 5).
-var errCleared = errors.New("it is on an order the owner cleared")
-
+// applyLifecycle applies the venue's word on the order. The first venue order
+// ID named stands, as the risk gate keeps it (risklimit's learnVenue): a row
+// under a later one is then a changed or an unknown order.
 func (e *expectedOrder) applyLifecycle(p event.LimitOrderLifecyclePayload) (bool, error) {
 	q := e.order.Released
 	if err := p.Validate(); err != nil {
@@ -364,14 +397,11 @@ func (e *expectedOrder) applyLifecycle(p event.LimitOrderLifecyclePayload) (bool
 	if p.Synthetic {
 		return false, nil
 	}
-	if e.state == orderCleared {
-		return false, errCleared
-	}
-	if e.venueID != "" && p.OrderID != e.venueID {
-		return false, fmt.Errorf("it names venue order %s; an earlier one names venue order %s", p.OrderID, e.venueID)
-	}
 	first := !e.reported
-	e.venueID, e.reported = p.OrderID, true
+	e.reported = true
+	if e.venueID == "" {
+		e.venueID = p.OrderID
+	}
 	if p.Terminal() {
 		return e.end(p.Status), nil
 	}
@@ -391,17 +421,14 @@ func (e *expectedOrder) applyFill(p event.TargetWeightFillPayload, fills map[str
 	if err := p.Validate(); err != nil {
 		return false, err
 	}
+	if p.ClientOrderID != q.ClientOrderID || p.AccountID != q.AccountID || p.InstrumentID != q.InstrumentID || p.Side != q.Side || p.QuantityScale != q.QuantityScale {
+		return false, fmt.Errorf("it fills order %s and describes no order %s as released", p.ClientOrderID, q.ClientOrderID)
+	}
 	if seen, dup := fills[p.FillID]; dup {
 		if seen.SameExecution(p) {
 			return false, nil
 		}
 		return false, fmt.Errorf("it reuses fill id %s for a different execution", p.FillID)
-	}
-	if p.ClientOrderID != q.ClientOrderID || p.AccountID != q.AccountID || p.InstrumentID != q.InstrumentID || p.Side != q.Side || p.QuantityScale != q.QuantityScale {
-		return false, fmt.Errorf("it fills order %s and describes no order %s as released", p.ClientOrderID, q.ClientOrderID)
-	}
-	if e.state == orderCleared {
-		return false, errCleared
 	}
 	if p.Quantity > q.Quantity-e.filled {
 		return false, fmt.Errorf("it takes the order past its %s shares", event.FormatQuantity(q.Quantity, q.QuantityScale))
@@ -423,7 +450,9 @@ func (e *expectedOrder) applyClearance(p event.RebalanceClearedPayload) (bool, e
 	if p.AccountID != q.AccountID || p.DecisionID != q.Tag || !slices.Contains(p.ClientOrderIDs, q.ClientOrderID) {
 		return false, fmt.Errorf("it does not clear order %s as released", q.ClientOrderID)
 	}
-	return e.end(orderCleared), nil
+	changed := e.end(orderCleared)
+	e.cleared = e.cleared || changed
+	return changed, nil
 }
 
 // changes names each attribute of o, its open order at IBKR, that differs

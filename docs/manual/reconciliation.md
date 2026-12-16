@@ -1236,7 +1236,10 @@ reading has checked everything, so a stopped reading leaves it as it was.
   sells exceed the shares held. A cancel, an expiry, a fill or your own
   clearance of a rebalance explains the change when the journal recorded it
   before the reading; that is judged by when IBKR's list was truly read, not
-  by the close the reading stands for. Orders IBKR could not supply, or supplied
+  by the close the reading stands for. A report that arrives in the same
+  second as the reading, just after it, can give a false difference: the safe
+  side. A fill after your clearance, or IBKR's first word on an order cleared
+  before it had any, is a difference on that stock. Orders IBKR could not supply, or supplied
   in part, count as unverifiable, never as "no orders". Before it can run, the
   adapter has to report more of each order than it does today: its type, its
   limit and stop prices, how long it stays in force, and how much has filled

@@ -343,61 +343,61 @@ func TestOrdersThatCannotBeReadAreUnverifiable(t *testing.T) {
 		edit func(*reconcile.JournalledOrders, *reconcile.OpenOrdersObservation)
 		want string
 	}{
-		"orders not read":   {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.Orders = nil }, "open orders could not be read"},
-		"holdings not read": {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.Holdings = nil }, "holdings could not be read"},
-		"another account":   {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.AccountID = "joint" }, "account"},
+		"orders not read":   {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.Orders = nil }, `the broker's open orders could not be read`},
+		"holdings not read": {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.Holdings = nil }, `the broker's holdings could not be read`},
+		"another account":   {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.AccountID = "joint" }, `do not name one account`},
 		"no account": {func(j *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) {
 			j.AccountID, o.AccountID = "", ""
-		}, "account"},
-		"no anchor": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) { j.AnchorReadAt = time.Time{} }, "no verified anchor"},
+		}, `do not name one account`},
+		"no anchor": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) { j.AnchorReadAt = time.Time{} }, `there is no verified anchor`},
 		"stale":     {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.ReadAt = before }, "precede the anchor"},
 		"another scale": {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) {
 			o.QuantityScale = event.FractionalQuantityScale
-		}, "scale"},
+		}, `the observation's is 10000`},
 
-		"no broker order id":    {row(func(o *reconcile.OpenOrder) { o.BrokerOrderID = "" }), "broker order id"},
-		"no instrument":         {row(func(o *reconcile.OpenOrder) { o.InstrumentID = "" }), "instrument"},
-		"no side":               {row(func(o *reconcile.OpenOrder) { o.Side = "" }), "side"},
-		"unknown status":        {row(func(o *reconcile.OpenOrder) { o.Status = "gone" }), "status"},
-		"no type":               {row(func(o *reconcile.OpenOrder) { o.OrderType = "" }), "order type"},
-		"no time in force":      {row(func(o *reconcile.OpenOrder) { o.TimeInForce = "" }), "time in force"},
-		"no quantity":           {row(func(o *reconcile.OpenOrder) { o.Quantity = 0 }), "quantities"},
-		"nothing remaining":     {row(func(o *reconcile.OpenOrder) { o.RemainingQuantity = 0 }), "quantities"},
-		"filled not stated":     {row(func(o *reconcile.OpenOrder) { o.FilledQuantity = nil }), "filled quantity"},
-		"filled negative":       {row(func(o *reconcile.OpenOrder) { o.FilledQuantity = new(int64(-1)) }), "quantities"},
-		"quantities disagree":   {row(func(o *reconcile.OpenOrder) { o.RemainingQuantity = 9 }), "quantities"},
-		"limit not stated":      {row(func(o *reconcile.OpenOrder) { o.LimitPrice = nil }), "limit price"},
-		"limit not a number":    {row(func(o *reconcile.OpenOrder) { o.LimitPrice = new(math.NaN()) }), "limit price"},
-		"limit infinite":        {row(func(o *reconcile.OpenOrder) { o.LimitPrice = new(math.Inf(1)) }), "limit price"},
-		"limit order, no limit": {row(func(o *reconcile.OpenOrder) { o.LimitPrice = new(float64(0)) }), "limit price"},
-		"stop not stated":       {row(func(o *reconcile.OpenOrder) { o.StopPrice = nil }), "stop price"},
-		"stop negative":         {row(func(o *reconcile.OpenOrder) { o.StopPrice = new(float64(-1)) }), "stop price"},
+		"no broker order id":    {row(func(o *reconcile.OpenOrder) { o.BrokerOrderID = "" }), `broker order id is not stated`},
+		"no instrument":         {row(func(o *reconcile.OpenOrder) { o.InstrumentID = "" }), `instrument is not stated`},
+		"no side":               {row(func(o *reconcile.OpenOrder) { o.Side = "" }), `side is not buy or sell`},
+		"unknown status":        {row(func(o *reconcile.OpenOrder) { o.Status = "gone" }), `status is not one of an open order`},
+		"no type":               {row(func(o *reconcile.OpenOrder) { o.OrderType = "" }), `order type is not stated`},
+		"no time in force":      {row(func(o *reconcile.OpenOrder) { o.TimeInForce = "" }), `time in force is not stated`},
+		"no quantity":           {row(func(o *reconcile.OpenOrder) { o.Quantity = 0 }), `quantities are not a positive total`},
+		"nothing remaining":     {row(func(o *reconcile.OpenOrder) { o.RemainingQuantity = 0 }), `quantities are not a positive total`},
+		"filled not stated":     {row(func(o *reconcile.OpenOrder) { o.FilledQuantity = nil }), `filled quantity is not stated`},
+		"filled negative":       {row(func(o *reconcile.OpenOrder) { o.FilledQuantity = new(int64(-1)) }), `quantities are not a positive total`},
+		"quantities disagree":   {row(func(o *reconcile.OpenOrder) { o.RemainingQuantity = 9 }), `quantities are not a positive total`},
+		"limit not stated":      {row(func(o *reconcile.OpenOrder) { o.LimitPrice = nil }), `limit price is not stated`},
+		"limit not a number":    {row(func(o *reconcile.OpenOrder) { o.LimitPrice = new(math.NaN()) }), `limit price is not stated`},
+		"limit infinite":        {row(func(o *reconcile.OpenOrder) { o.LimitPrice = new(math.Inf(1)) }), `limit price is not stated`},
+		"limit order, no limit": {row(func(o *reconcile.OpenOrder) { o.LimitPrice = new(float64(0)) }), `limit price is none on a limit order`},
+		"stop not stated":       {row(func(o *reconcile.OpenOrder) { o.StopPrice = nil }), `stop price is not stated`},
+		"stop negative":         {row(func(o *reconcile.OpenOrder) { o.StopPrice = new(float64(-1)) }), `stop price is not stated`},
 
 		"one client id twice": {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) {
 			o.Orders = append(o.Orders, openSPY(func(o *reconcile.OpenOrder) { o.BrokerOrderID = "venue-2" }))
-		}, "client order"},
+		}, `client order "order-spy" is listed twice`},
 		"one broker id twice": {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) {
 			o.Orders = append(o.Orders, openSPY(func(o *reconcile.OpenOrder) { o.ClientOrderID = "" }))
-		}, "broker order"},
+		}, `broker order "venue-spy" is listed twice`},
 		"two rows are one order": {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) {
 			o.Orders[0].BrokerOrderID = "venue-2"
 			o.Orders = append(o.Orders, openSPY(func(o *reconcile.OpenOrder) { o.ClientOrderID = "" }))
-		}, "both"},
+		}, `broker orders venue-2 and venue-spy are both client order order-spy`},
 
 		"journal of another account": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Released.AccountID = "joint"
-		}, "account"},
-		"journal time in force unknown": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) { j.Orders[0].TimeInForce = "" }, "time in force"},
-		"read time not stated":          {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.ReadAt = time.Time{} }, "when the open orders were read"},
+		}, `order order-spy is of another account`},
+		"journal time in force unknown": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) { j.Orders[0].TimeInForce = "" }, `the time in force it was sent with is not stated`},
+		"read time not stated":          {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) { o.ReadAt = time.Time{} }, `when the open orders were read is not stated`},
 		"read time not whole": {func(_ *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) {
 			o.ReadAt = morning.Add(time.Millisecond)
-		}, "whole second"},
+		}, `not each on a whole second`},
 		"anchor not whole": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.AnchorReadAt = closeAt.Add(time.Millisecond)
-		}, "whole second"},
+		}, `not each on a whole second`},
 		"report after the read": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Reports = append(j.Orders[0].Reports, lifecycle("late", released(), spyVenue, event.OrderLifecycleStatusCanceled, morning.Add(time.Second)))
-		}, "after the open orders were read"},
+		}, `after the open orders were read`},
 		"cancel with no time": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Reports = append(j.Orders[0].Reports, lifecycle("untimed", released(), spyVenue, event.OrderLifecycleStatusCanceled, time.Time{}))
 		}, "occurred at is required"},
@@ -409,12 +409,12 @@ func TestOrdersThatCannotBeReadAreUnverifiable(t *testing.T) {
 		}, "order id is required"},
 		"one fill id for two executions": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Reports = append(j.Orders[0].Reports, filled("f", released(), 1, since), filled("f", released(), 2, since))
-		}, "different execution"},
+		}, `it reuses fill id exec:f for a different execution`},
 		"fill of another instrument": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			f := filled("f", released(), 1, since)
 			f.Fill.InstrumentID = "TLT"
 			j.Orders[0].Reports = append(j.Orders[0].Reports, f)
-		}, "describes no order"},
+		}, `it fills order order-spy and describes no order`},
 		"clearance not valid": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			c := clearance("clear", since)
 			c.Cleared.Operator = ""
@@ -435,57 +435,63 @@ func TestOrdersThatCannotBeReadAreUnverifiable(t *testing.T) {
 			c.Cleared.AccountID = "joint"
 			j.Orders[0].Reports = append(j.Orders[0].Reports, c)
 		}, "does not clear"},
-		"venue report after a clearance": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
-			j.Orders[0].Reports = append(j.Orders[0].Reports, clearance("clear", since), lifecycle("later", released(), spyVenue, event.OrderLifecycleStatusCanceled, since))
-		}, "cleared"},
-		"fill after a clearance": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
-			j.Orders[0].Reports = append(j.Orders[0].Reports, clearance("clear", since), filled("later", released(), 1, since))
-		}, "cleared"},
+		"fill of another account": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			f := filled("f", released(), 1, since)
+			f.Fill.AccountID = "joint"
+			j.Orders[0].Reports = append(j.Orders[0].Reports, f)
+		}, "it fills order order-spy and describes no order"},
+		"fill of another side": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			f := filled("f", released(), 1, since)
+			f.Fill.Side = event.OrderSideBuy
+			j.Orders[0].Reports = append(j.Orders[0].Reports, f)
+		}, "it fills order order-spy and describes no order"},
+		"fill of another scale": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
+			f := filled("f", released(), 1, since)
+			f.Fill.QuantityScale = event.FractionalQuantityScale
+			j.Orders[0].Reports = append(j.Orders[0].Reports, f)
+		}, "it fills order order-spy and describes no order"},
 		"release of nothing": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Released.Quantity, j.Orders[0].Reports[0].Lifecycle.Quantity = 0, 0
-		}, "a positive quantity"},
+		}, `does not state a client order id, an instrument and a positive quantity`},
 		"release of no instrument": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Released.InstrumentID, j.Orders[0].Reports[0].Lifecycle.InstrumentID = "", ""
-		}, "an instrument"},
+		}, `does not state a client order id, an instrument and a positive quantity`},
 		"release of no client order id": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Released.ClientOrderID, j.Orders[0].Reports[0].Lifecycle.ClientOrderID = "", ""
-		}, "a client order id"},
+		}, `does not state a client order id, an instrument and a positive quantity`},
 		"unrecognised scale": {func(j *reconcile.JournalledOrders, o *reconcile.OpenOrdersObservation) {
 			j.Orders, o.QuantityScale = nil, 7
-		}, "not recognised"},
+		}, `quantity scale 7 is not recognised`},
 		"released twice": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders = append(j.Orders, j.Orders[0])
-		}, "twice"},
+		}, `order order-spy is released twice`},
 		"empty report": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Reports = append(j.Orders[0].Reports, reconcile.OrderReport{ID: "neither"})
-		}, "neither"},
+		}, `report "neither": it is not exactly one`},
 		"two reports in one": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Reports[0].Fill = filled("x", released(), 1, before).Fill
-		}, "ack"},
+		}, `report "ack": it is not exactly one`},
 		"report with no id": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Reports[0].ID = ""
-		}, "no event id"},
+		}, `it has no event id`},
 		"report on another order": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Reports[0].Lifecycle.ClientOrderID = "another"
-		}, "another"},
+		}, `it reports order another and describes no order`},
 		"fill of another order": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			f := filled("f", released(), 1, since)
 			f.Fill.ClientOrderID = "another"
 			j.Orders[0].Reports = append(j.Orders[0].Reports, f)
-		}, "another"},
+		}, `it fills order another and describes no order`},
 		"report of another quantity": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Reports[0].Lifecycle.Quantity = 11
-		}, "describes no order"},
+		}, `it reports order order-spy and describes no order`},
 		"filled past its quantity": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			j.Orders[0].Reports = append(j.Orders[0].Reports, filled("f", released(), 11, since))
-		}, "past its"},
-		"two venue ids": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
-			j.Orders[0].Reports = append(j.Orders[0].Reports, lifecycle("again", released(), "venue-2", event.OrderLifecycleStatusSubmitted, since))
-		}, "venue order"},
+		}, `it takes the order past its 10 shares`},
 		"one venue id for two orders": {func(j *reconcile.JournalledOrders, _ *reconcile.OpenOrdersObservation) {
 			o := released(func(o *event.OrderReleasedPayload) { o.ClientOrderID, o.InstrumentID = "order-tlt", "TLT" })
 			j.Orders = append(j.Orders, journalled(o, lifecycle("ack2", o, spyVenue, event.OrderLifecycleStatusSubmitted, before)))
-		}, "venue order"},
+		}, `journalled orders order-spy and order-tlt share venue order venue-spy`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			j, obs := spyWorking(), seen(openSPY())
@@ -588,9 +594,9 @@ func TestAnExpiryReceivedAfterTheCloseExplainsTheAbsence(t *testing.T) {
 	}
 }
 
-// The risk gate's rule (risklimit's ObserveLifecycle and CheckFill; ADR
-// 0022): the first end stands and a report after it changes nothing, but an
-// execution after a cancel counts, and is named.
+// The risk gate's rule (risklimit's ObserveLifecycle and CheckFill): the first
+// end stands and a report after it changes nothing, but an execution after a
+// cancel counts, and is named.
 func TestReportsAfterAnOrderEnded(t *testing.T) {
 	o := released()
 	end := lifecycle("end", o, spyVenue, event.OrderLifecycleStatusCanceled, since)
@@ -647,5 +653,114 @@ func TestAnOrderTheOwnerClearedIsNotExpected(t *testing.T) {
 				t.Errorf("changes %+v", r.Findings[0].Changes)
 			}
 		})
+	}
+}
+
+// A cancel the venue confirms after the owner cancelled the order by hand and
+// cleared it agrees with the clearance, so it changes nothing.
+func TestALifecycleReportAfterAClearanceOfAnAcknowledgedOrderChangesNothing(t *testing.T) {
+	o := released()
+	for _, status := range []string{event.OrderLifecycleStatusCanceled, event.OrderLifecycleStatusSubmitted} {
+		r := reconcile.OpenOrders(spyWorking(clearance("clear", since), lifecycle("later", o, spyVenue, status, since)), seen())
+		wantKinds(t, r)
+		if len(r.Explained) != 1 || !slices.Equal(r.Explained[0].EventIDs, []string{"clear"}) {
+			t.Errorf("%s: explained %+v", status, r.Explained)
+		}
+	}
+}
+
+// A fill after a clearance, or any first word on an order cleared before the
+// venue reported it, proves the clearance wrong (ADR 0026, amended
+// 2026-10-18): a finding on the instrument, whatever IBKR lists, until an
+// anchor verified after it.
+func TestAReportThatContradictsAClearanceIsAFinding(t *testing.T) {
+	o := released()
+	ack := lifecycle("ack", o, spyVenue, event.OrderLifecycleStatusSubmitted, before)
+	for name, c := range map[string]struct {
+		before []reconcile.OrderReport
+		report func(time.Time) reconcile.OrderReport
+	}{
+		"part fill":            {[]reconcile.OrderReport{ack}, func(at time.Time) reconcile.OrderReport { return filled("later", o, 4, at) }},
+		"whole fill":           {[]reconcile.OrderReport{ack}, func(at time.Time) reconcile.OrderReport { return filled("later", o, 10, at) }},
+		"fill, never reported": {nil, func(at time.Time) reconcile.OrderReport { return filled("later", o, 4, at) }},
+		"first acknowledgement": {nil, func(at time.Time) reconcile.OrderReport {
+			return lifecycle("later", o, spyVenue, event.OrderLifecycleStatusSubmitted, at)
+		}},
+		"first word a cancel": {nil, func(at time.Time) reconcile.OrderReport {
+			return lifecycle("later", o, spyVenue, event.OrderLifecycleStatusCanceled, at)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			with := func(cleared, later time.Time) reconcile.JournalledOrders {
+				return reconcile.JournalledOrders{AccountID: "ira", AnchorReadAt: closeAt, Orders: []reconcile.JournalledOrder{
+					journalled(o, slices.Concat(c.before, []reconcile.OrderReport{clearance("clear", cleared), c.report(later)})...),
+				}}
+			}
+			r := reconcile.OpenOrders(with(since, since), seen())
+			wantKinds(t, r, "cleared-order-reported SPY")
+			if f := r.Findings[0]; f.ClientOrderID != spyOrder || !strings.Contains(f.Detail, "later") || len(r.Explained) != 0 {
+				t.Errorf("finding %+v, explained %+v", f, r.Explained)
+			}
+			both := kinds(reconcile.OpenOrders(with(since, since), seen(openSPY())))
+			slices.Sort(both)
+			if !slices.Equal(both, []string{"changed-order SPY", "cleared-order-reported SPY"}) {
+				t.Errorf("findings %q with the order still listed", both)
+			}
+			wantKinds(t, reconcile.OpenOrders(with(before, before), seen()))
+		})
+	}
+}
+
+// The first venue order ID stands, as in the risk gate (risklimit's
+// learnVenue); a row under a later one is a finding on the instrument.
+func TestTheFirstVenueOrderIDStands(t *testing.T) {
+	again := lifecycle("again", released(), "venue-2", event.OrderLifecycleStatusSubmitted, since)
+	wantKinds(t, reconcile.OpenOrders(spyWorking(again), seen(openSPY())))
+	wantKinds(t, reconcile.OpenOrders(spyWorking(again), seen(openSPY(func(o *reconcile.OpenOrder) { o.BrokerOrderID = "venue-2" }))), "changed-order SPY")
+	wantKinds(t, reconcile.OpenOrders(spyWorking(again), seen(openSPY(func(o *reconcile.OpenOrder) { o.BrokerOrderID, o.ClientOrderID = "venue-2", "" }))),
+		"unknown-order SPY", "missing-order SPY")
+}
+
+// Evidence that conflicts between two orders, or two rows, is unverifiable
+// for the same reasons in whatever order it is listed.
+func TestConflictsDoNotDependOnTheOrderOfTheInputs(t *testing.T) {
+	spy := released()
+	tlt := released(func(o *event.OrderReleasedPayload) { o.ClientOrderID, o.InstrumentID = "order-tlt", "TLT" })
+	other := filled("other", tlt, 1, since)
+	other.Fill.FillID = "exec:f"
+	for name, c := range map[string]struct {
+		spyReport, tltReport reconcile.OrderReport
+		venue, want          string
+	}{
+		"one fill under two orders":   {filled("f", spy, 1, since), filled("f", spy, 1, since), "venue-tlt", "it fills order order-spy and describes no order order-tlt"},
+		"one fill id, two executions": {filled("f", spy, 1, since), other, "venue-tlt", "it reuses fill id exec:f"},
+		"one venue id":                {filled("f", spy, 1, since), filled("g", tlt, 1, since), spyVenue, "journalled orders order-spy and order-tlt share"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := reconcile.JournalledOrders{AccountID: "ira", AnchorReadAt: closeAt, Orders: []reconcile.JournalledOrder{
+				journalled(spy, lifecycle("ack", spy, spyVenue, event.OrderLifecycleStatusSubmitted, before), c.spyReport),
+				journalled(tlt, lifecycle("ack-tlt", tlt, c.venue, event.OrderLifecycleStatusSubmitted, before), c.tltReport),
+			}}
+			// Two rows of one order as well: the rows' order counts for nothing either.
+			obs := seen(openSPY(), openSPY(func(o *reconcile.OpenOrder) { o.BrokerOrderID = "venue-2" }))
+			first := reconcile.OpenOrders(j, obs)
+			if !strings.Contains(strings.Join(first.Unverifiable, "\n"), c.want) {
+				t.Fatalf("unverifiable %q, want %q", first.Unverifiable, c.want)
+			}
+			slices.Reverse(j.Orders)
+			slices.Reverse(obs.Orders)
+			if second := reconcile.OpenOrders(j, obs); !reflect.DeepEqual(first, second) {
+				t.Errorf("the order of the inputs changed the result:\n%+v\n%+v", first, second)
+			}
+		})
+	}
+}
+
+// A report dated the anchor's own second is after it, so it explains.
+func TestAReportOfTheAnchorsOwnSecondExplains(t *testing.T) {
+	r := reconcile.OpenOrders(spyWorking(lifecycle("end", released(), spyVenue, event.OrderLifecycleStatusCanceled, closeAt)), seen())
+	wantKinds(t, r)
+	if len(r.Explained) != 1 || !slices.Equal(r.Explained[0].EventIDs, []string{"end"}) {
+		t.Errorf("explained %+v, want the report of the anchor's second", r.Explained)
 	}
 }
