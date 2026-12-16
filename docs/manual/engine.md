@@ -84,7 +84,7 @@ has no configuration. In **dry-run**, which the demo uses, the engine marks ever
    recorded mark. Boost's engine also accepts a **margin reading**
    (`account.margin.reading`) at any time of the day, which moves only the
    margin alarm ([states-and-kill-switch](states-and-kill-switch.md#the-margin-cushion-alarm));
-   the adapter does not send them yet, and an engine older than rules version
+   the adapter sends them every 5 minutes while the market is open, and an engine older than rules version
    1.36.0 refuses them, so the engine is installed first. When the reading cannot be stamped as of the close, the
    session is withheld (see "What can go wrong"). On the
    close the engine decides Boost's target (98% invested, or 147% when the

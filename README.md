@@ -65,12 +65,12 @@ each piece does, which decision backs it, and what can go wrong. Its table
   logs before publishing it, and a difference fails that release; a
   nightly run builds `main` the same way and replays it, and a difference
   fails that run only.
-- The joint account's **margin alarm** watches IBKR's Excess Liquidity. Its
-  engine can read a small margin reading taken while the market is open, which
-  moves that alarm and nothing else (ADR 0026, note of 2026-12-15); the
-  adapter does not send those readings yet, so today the alarm sees only the
-  full account reading, normally after the close
-  (`docs/manual/states-and-kill-switch.md`).
+- The joint account's **margin alarm** watches IBKR's Excess Liquidity. The
+  adapter reads it every 5 minutes while the market is open and sends a small
+  margin reading, which moves that alarm and nothing else (ADR 0026, note of
+  2026-12-15). It starts on the server once the 1.36.0 engine and then this
+  adapter are installed there; until then the alarm sees only the full account
+  reading, normally after the close (`docs/manual/states-and-kill-switch.md`).
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,

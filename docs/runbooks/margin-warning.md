@@ -6,9 +6,14 @@ on (its target, 98% x 1.5); the separate hard limit no buy may exceed is
 margin-cushion alarm watches IBKR's Excess Liquidity as a share of net
 liquidation from every full broker snapshot and every intraday margin
 reading (plan.md section 5; ADR 0026, point 6 and the note of 2026-12-15).
-**The adapter does not send margin readings yet**, so for now the alarm sees
-the cushion only at a full snapshot, normally after the close: during a fast
-fall, look at Excess Liquidity in IBKR's own app. Its thresholds are in the account's hashed configuration
+The adapter sends a margin reading every 5 minutes while the market is open
+([the IBKR adapter](../manual/ibkr-adapter.md#the-margin-reading-during-the-day)).
+One that fails is simply missing. If IBKR never finishes sending one, they all
+stop until the next full account read makes the connection again, normally
+after the close; the adapter's journal then says `an earlier account-values
+download never ended; no reading until the connection is made again`
+(`journalctl -u ti-adapter-boost`). Nothing pages you yet when they stop:
+during a fast fall, look at Excess Liquidity in IBKR's own app too. Its thresholds are in the account's hashed configuration
 (`excess_liquidity_warning`, `excess_liquidity_urgent`,
 `excess_liquidity_stale_minutes`). Each change of level is recorded as a
 `risk.margin.alarm` decision and alerted: "margin cushion warning" and
