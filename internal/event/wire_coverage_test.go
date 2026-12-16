@@ -57,6 +57,9 @@ const (
 
 	engineLog     = "adapter/marketdata/tests/testdata/boost-fixture.log"
 	engineLogTest = "cmd/engine/data_job_log_fixture_test.go:TestTheDataJobsEngineLogFixtureIsTheLogTheEngineWrites"
+	// The engine's decisions, as cmd/journal-query reads them.
+	decisionJournal     = "internal/targetweight/testdata/held-one-lot-short.journal.jsonl"
+	decisionJournalTest = "cmd/journal-query/compatibility_test.go:TestWholeShareViewsMatchMainGolden"
 
 	// turtleOnly holds for a type only the Turtle reducer (internal/strategy)
 	// or a backtest of it makes: cmd/engine's registry of live strategies
@@ -97,10 +100,10 @@ var wireCoverage = map[string]wireEntry{
 	// The engine's log to the programs that read it (ADR 0027).
 	"strategy.target-weight.configuration": {fixture: engineLog, test: engineLogTest, payload: func() any { return new(event.TargetWeightConfigurationPayload) }},
 	"strategy.engine.state":                {fixture: engineLog, test: engineLogTest, payload: func() any { return new(event.EngineStatePayload) }},
+	"strategy.order.planned":               {fixture: decisionJournal, test: decisionJournalTest, payload: func() any { return new(event.OrderPlannedPayload) }},
 	// Known gaps: sent between live programs, with no fixture that both
 	// sides are held to.
 	"strategy.targets.decided":       {knownGap: "the engine logs it; the reporter reads it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and no reader's test decodes it"},
-	"strategy.order.planned":         {knownGap: "the engine logs it; the reporter reads it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and of the readers only cmd/journal-query's test decodes it"},
 	"market.mark.unavailable":        {knownGap: "the IBKR adapter (snapshot.py) sends it to the engine"},
 	"account.flex-status":            {knownGap: "the Flex reader (flex.py) writes the status file the engine reads it from"},
 	"operator.kill-switch":           {knownGap: "the operator tool writes it to the engine's inbox"},
@@ -147,7 +150,7 @@ var wireCoverage = map[string]wireEntry{
 
 // wireGaps is how many known gaps wireCoverage holds. Only ever lower it: a
 // new type that crosses a boundary comes with its fixture.
-const wireGaps = 14
+const wireGaps = 13
 
 // TestEveryEventTypeHasAWireFixtureOrAStatedReason holds wireCoverage to the
 // source: the event types internal/event declares, the fixtures that prove
