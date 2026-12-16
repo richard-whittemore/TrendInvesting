@@ -396,6 +396,15 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
     order's quantity as its lifecycle reports journalled through the trigger
     give it (ADR 0022), the smallest where they differ and zero once any one
     cannot be read (fail closed).
+
+    A lifecycle report journalled through the trigger, or a retirement
+    journalled between the snapshot and a fill, whose client order ID names
+    no order (_names_order) may be that sell's own smaller quantity or its
+    end. Skipping it would net a fill the engine may have refused, counting
+    less held and more cash, so the fill raises LimitRefused(SELL_FILLS)
+    (ADR 0026 point 3, "how the adapter's check is built", item 3). With no
+    fill to count it changes nothing: the snapshot's holdings stand whole
+    and no proceeds are added.
     """
     def decision_input(item):
         payload = item.payload if isinstance(item.payload, dict) else {}
@@ -417,7 +426,7 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
     owner = match.group(1) if match else None
     holdings, cash = dict(account.holdings), account.cash
     seen, ended, filled = {}, set(), {}
-    ordered = _lifecycle_quantities(inputs, through)
+    ordered, unnamed = _lifecycle_quantities(inputs, through)
     for item in sorted(inputs, key=lambda i: i.sequence):
         if item.sequence > through:
             break
@@ -428,7 +437,10 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
         # momentumRun.applyRetired ends a retired order with nothing filled).
         if item.sequence > after and (item.event_type == RETIRED_TYPE or (
                 item.event_type == LIFECYCLE_TYPE and payload.get("status") in LIFECYCLE_TERMINAL)):
-            ended.add(cid)
+            if _names_order(cid):
+                ended.add(cid)
+            else:
+                unnamed = True
             continue
         if item.event_type != FILL_TYPE:
             continue
@@ -457,6 +469,10 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
         if payload.get("account_id") != owner or payload.get("quantity_scale", 0) != scale or cid in ended:
             raise LimitRefused(SELL_FILLS, "fill {} of {} is for another account or quantity scale, or an order "
                                "already ended: the engine refuses it".format(fill_id, cid))
+        if unnamed:
+            raise LimitRefused(SELL_FILLS, "a lifecycle report or retirement in the engine's log names no order (its "
+                               "client order ID is not text, or is empty), so whether the engine counted fill {} of "
+                               "{} is not known".format(fill_id, cid))
         left = Decimal(holdings.get(instrument, 0)) - quantity
         if left < 0:
             raise LimitRefused(SELL_FILLS, "fill {} of {} sells {} past the snapshot's holding".format(
@@ -503,25 +519,38 @@ def released_quantities(released, through):
     return quantities
 
 
+def _names_order(cid):
+    """Whether a report's client order ID names an order: text, and not empty (ADR 0026 point 2, "Order identity")."""
+    return isinstance(cid, str) and cid != ""
+
+
 def _lifecycle_quantities(inputs, through):
-    """Each order's quantity in shares as its lifecycle reports journalled through the trigger give it.
+    """Each order's quantity in shares as its lifecycle reports journalled through the trigger give it, and whether any names no order.
 
     The adapter journals an order's quantity on every lifecycle report
     (ADR 0022); where two reports differ, the order's bound is the smallest,
     and once any one of them cannot be read it is zero, however many others
-    can (fail closed): the order's quantity is then not known.
+    can (fail closed): the order's quantity is then not known. A report
+    naming no order (_names_order) bounds none, yet may be any order's
+    smaller bound, so unlike a release (released_quantities), whose absence
+    refuses the fill, it is never only skipped: the second value is true,
+    for decision_account to refuse the fills (ADR 0026 point 3).
     """
-    quantities = {}
+    quantities, unnamed = {}, False
     for item in inputs:
-        if item.sequence > through or item.event_type != LIFECYCLE_TYPE or not isinstance(item.payload, dict):
+        if item.sequence > through or item.event_type != LIFECYCLE_TYPE:
             continue
-        cid = item.payload.get("client_order_id")
+        payload = item.payload if isinstance(item.payload, dict) else {}
+        cid = payload.get("client_order_id")
+        if not _names_order(cid):
+            unnamed = True
+            continue
         try:
-            quantity = shares(item.payload.get("quantity"), item.payload.get("quantity_scale", 0))
+            quantity = shares(payload.get("quantity"), payload.get("quantity_scale", 0))
         except (TypeError, ValueError):
             quantity = Decimal(0)
         quantities[cid] = min(quantity, quantities.get(cid, quantity))
-    return quantities
+    return quantities, unnamed
 
 
 def _execution(payload):

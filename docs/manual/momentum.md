@@ -308,6 +308,9 @@ where they differ, and zero once any one of them cannot be read —
 a fill on an order already ended by a cancellation, a rejection or a
 retirement, another account, or one that cannot be read) cannot be told
 from the engine's log, so the buys are refused (`sell-fills`) rather than guess.
+So are buys that rest on a sell fill when an order-status report, or a
+retirement recorded before that fill, names no order (its client order ID is
+missing or is not text): it may be that sell's own, so it is never ignored.
 Each sell's fills are also bounded by the quantity the engine released it
 with: a fill on a sell the engine's log shows no release for, or one taking
 the sell past its released quantity, refuses the buys (`sell-fills`), since
