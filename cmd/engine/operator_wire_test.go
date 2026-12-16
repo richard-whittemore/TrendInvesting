@@ -4,7 +4,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
@@ -55,9 +57,15 @@ func TestTheEngineReadsTheOperatorToolsRunApprovalFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	book := approval.StartingBook
-	if approval.AccountID != "acct-fixture-1" || approval.ApprovedBy != "owner" || book == nil || len(book.Positions) != 2 ||
-		book.Positions[0].InstrumentID != "AAA" || book.Positions[0].Quantity != 10 || book.TotalCash != 1000.5 || book.Currency != "USD" {
-		t.Errorf("the engine read %+v, book %+v", approval, book)
+	want := event.OperatorRunApprovedPayload{
+		AccountID: "acct-fixture-1", ApprovedBy: "owner", ApprovedAt: time.Date(2026, 10, 17, 14, 30, 5, 0, time.UTC),
+		Boost: event.BoostStateInForce{Latched: new(false)},
+		StartingBook: &event.StartingBook{
+			Positions: []event.AccountPosition{{InstrumentID: "AAA", Quantity: 10}, {InstrumentID: "BBB", Quantity: 5}},
+			TotalCash: 1000.5, Currency: "USD",
+		},
+	}
+	if !reflect.DeepEqual(approval, want) {
+		t.Errorf("the engine read %+v, book %+v, want %+v, book %+v", approval, approval.StartingBook, want, want.StartingBook)
 	}
 }
