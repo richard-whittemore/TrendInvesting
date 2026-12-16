@@ -427,10 +427,8 @@ class IraDeliveryTests(IraBatchHarness):
         self.assertEqual(len(failures), 1)
         failure = failures[0]
         self.assertEqual(failure["schema_version"], 1)
-        self.assertEqual(failure["payload"], {
-            "instrument_id": "BBB", "as_of": "2027-01-14T21:00:00Z", "source": "ibkr",
-            "failure": "final", "detail": "IBKR answered its contract request with error 200: No security definition",
-        })
+        # internal/targetweight's TestTheHandlerReadsTheAdaptersUnavailableMarkFixture reads this file (ADR 0015).
+        self.assertEqual(failure["payload"], fixture("mark_unavailable.json"))
         closed = [n for n, e in enumerate(sent) if e["type"] == "market.session.closed"][-1]
         self.assertLess(sent.index(failure), closed)
 
