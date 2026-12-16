@@ -1,6 +1,8 @@
 package targetweight_test
 
 import (
+	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -221,4 +223,22 @@ func testMomentumLaterUnavailableMark(t *testing.T, failure, detail string) {
 	if len(ofType(decisions, event.EngineStateEventType)) != 0 {
 		t.Fatal("withholding degraded")
 	}
+}
+
+// TestTheHandlerReadsTheAdaptersUnavailableMarkFixture: the momentum handler
+// takes the failed lookup the IBKR adapter's test sends
+// (adapter/ibkr/tests/test_ira.py) as BBB's last observation, so a second one
+// at the same time is refused (ADR 0026, amendment of 2026-10-29; ADR 0015).
+func TestTheHandlerReadsTheAdaptersUnavailableMarkFixture(t *testing.T) {
+	raw, err := os.ReadFile("../../adapter/ibkr/tests/testdata/mark_unavailable.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, s := momentumHandler(t)
+	at := time.Date(2027, time.January, 14, 21, 0, 0, 0, time.UTC)
+	observed := func(id string) event.Envelope {
+		return s.envelope(t, event.MarkUnavailableEventType, event.MarkUnavailableSchemaVersion, id, at, json.RawMessage(raw))
+	}
+	mustApply(t, h, observed("unavailable"))
+	mustRefuse(t, h, observed("unavailable-again"), "unavailable mark for BBB does not follow its last observation")
 }

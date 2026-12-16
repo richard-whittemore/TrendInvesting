@@ -32,7 +32,8 @@ type wireRecord struct {
 // holdWireFixture compares what the handler journalled with the synthetic
 // fixture its readers' tests decode: the reporter's
 // (internal/report/wire_fixtures_test.go), the restart check's
-// (internal/restart/latch_test.go) and the IBKR adapter's
+// (internal/restart/latch_test.go and rebalance_handler_test.go) and the
+// IBKR adapter's
 // (adapter/ibkr/tests/test_reconciliation_result_fixture.py and
 // test_decision_fixtures.py). A changed field name on either side that a
 // test reads fails it (ADR 0015).
@@ -160,4 +161,18 @@ func TestTheHandlerJournalsTheLatchedDecisionTheRestartCheckReads(t *testing.T) 
 	r := simulate(t, options{})
 	latched := ofType(r.decisions, event.TargetsDecidedEventType)[17]
 	holdWireFixture(t, "targets-decided-latched.json", causeOf(t, r, latched.ID), latched)
+}
+
+// TestTheHandlerJournalsTheApprovalAcceptedTheRestartCheckReads: a momentum
+// run approved with December's rebalance in progress journals the acceptance
+// a later restart reads that rebalance from (ADR 0026, point 5; ADR 0027,
+// note of 2026-10-28; internal/restart,
+// TestTheRestartCheckReadsTheEnginesApprovalAcceptedFixture).
+func TestTheHandlerJournalsTheApprovalAcceptedTheRestartCheckReads(t *testing.T) {
+	r := simulateMomentum(t, momentumOptions{approval: iraApproval(december()), stopAfter: "2025-01-03"})
+	accepted := ofType(r.decisions, event.RunApprovalAcceptedEventType)
+	if len(accepted) != 1 {
+		t.Fatalf("the run journalled %d acceptances, want one", len(accepted))
+	}
+	holdWireFixture(t, "run-approval-accepted.json", causeOf(t, r.run, accepted[0].ID), accepted[0])
 }
