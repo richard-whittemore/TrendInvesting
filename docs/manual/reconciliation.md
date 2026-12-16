@@ -409,8 +409,10 @@ liquidation):
    transfer unrecorded, so a deposit
    or withdrawal of more than 1% of the account's net liquidation is more
    than the adapter's drift bound: the reading is stamped at its read time
-   (`not_as_of_close`), the engine withholds that session as stale, and the
-   reporter pages that as well. A smaller one is within the bound: for a
+   (`not_as_of_close`), the engine withholds any decision due as stale, and
+   the reporter pages that as well, for the Traditional IRA on a day with no
+   decision too ([market data](market-data.md), "When a failed reading pages
+   you"). A smaller one is within the bound: for a
    deposit, that session's decision goes ahead but sizes its buys without the
    new cash, still unexplained; for a withdrawal, its sells go and its buys
    wait, as step 1 says. A later morning's reading records the transfer in

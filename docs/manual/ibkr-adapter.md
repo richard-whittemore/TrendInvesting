@@ -590,8 +590,9 @@ and the batch is read as before the hold. After a reading stamped at its
 read time the engine withholds any decision due (`stale-account-snapshot`)
 and the reporter pages as in [market data](market-data.md), "When a failed
 reading pages you" (runbook D15): for the joint account once for a run of
-withheld sessions, for the Traditional IRA only when the batch holds a
-month's last session. While the batch is held, before that open, no page
+withheld sessions, for the Traditional IRA once for a run of failed
+readings, or as the withheld rebalance when the batch holds a month's last
+session. While the batch is held, before that open, no page
 comes from the hold itself: for a resumed run each start and reconnect
 reconciliation (the Gateway's nightly restart included) still writes the
 engine's log, so the reporter's `<account>: no engine heartbeat` does not
@@ -599,8 +600,8 @@ page, and for a fresh run the release comes before `-heartbeat-sessions`
 sessions have closed. A failed data job pages meanwhile as `<host>:
 ti-data.service failed`; a data job that writes no file without failing is
 seen in the adapter's log (the hold line, and the batch's
-`outcome=waiting`) until the release at the next open, which pages only as
-that rule says.
+`outcome=waiting`) until the release at the next open, which pages as that
+rule says.
 
 ## The margin reading during the day
 

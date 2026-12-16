@@ -1,0 +1,113 @@
+package main
+
+import (
+	"bytes"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+)
+
+// iraReadings is a Traditional IRA run's journal at path, after its
+// configuration: each call of the returned function adds one ordinary
+// session's batch, its reading after the close failed with why unless empty.
+func iraReadings(t *testing.T, path string) func(id string, end time.Time, why string) {
+	t.Helper()
+	entries := iraEntries(t, "trad-ira")[:1]
+	latest := t0
+	return func(id string, end time.Time, why string) {
+		t.Helper()
+		readAt := end.Add(12 * time.Hour)
+		asOf := end
+		if why != "" {
+			asOf = readAt
+		}
+		settled := 4000.0
+		add := func(typ string, version uint32, id string, at time.Time, p any) {
+			if at.After(latest) {
+				latest = at
+			}
+			entries = append(entries, journal.Entry{Kind: journal.KindInput, Envelope: envelope(t, uint64(len(entries)+1), typ, version, id, at, p)})
+		}
+		add(event.AccountSnapshotEventType, event.AccountSnapshotCashVersion, id+":account.snapshot", asOf, event.AccountCashSnapshotPayload{
+			AccountPositionsSnapshotPayload: event.AccountPositionsSnapshotPayload{AccountID: "trad-ira", AsOf: asOf, Currency: "USD", NetLiquidation: 4000},
+			TotalCash:                       4000, SettledCash: &settled})
+		add(event.BrokerSnapshotEventType, event.BrokerSnapshotReadAtVersion, id, asOf, event.BrokerSnapshotPayload{
+			AccountID: "trad-ira", AsOf: asOf, ReadAt: readAt, AsOfClose: why == "", NotAsOfClose: why, NetLiquidation: 4000, ReadNetLiquidation: 4000,
+			Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}})
+		add(event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, id+":mark", end, event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: end, Price: 100, Source: "test"})
+		add(event.SessionClosedEventType, event.SessionClosedSchemaVersion, id+":close", end, event.SessionClosedPayload{PeriodEnd: end, InstrumentIDs: []string{"SPY"}})
+		var buf bytes.Buffer
+		if err := journal.Write(&buf, journal.NewHeader("h", "v", t0.Add(-time.Hour), latest), entries); err != nil {
+			t.Fatal(err)
+		}
+		writeFileT(t, path, buf.String())
+	}
+}
+
+// TestAFailedReadingPagesTheIRAOnceAcrossFiringsAndRuns: one page for a run
+// of failed readings however often the log is read; a channel that begins
+// later is told while it lasts and not after a reading stands for the close.
+// A fresh run writes a new log, whose first failed reading pages again (ADR
+// 0019, "Alerting"; docs/manual/market-data.md, "When a failed reading pages
+// you").
+func TestAFailedReadingPagesTheIRAOnceAcrossFiringsAndRuns(t *testing.T) {
+	withBaseline(t)
+	const why = "IBKR's executions could not be read in full"
+	dir := t.TempDir()
+	day := func(n int) time.Time { return t0.Add(time.Duration(n) * 24 * time.Hour) }
+	now := day(0).Add(13 * time.Hour)
+	r := &relay{sent: map[string][]string{}}
+	fire := func(path, state string) (pages []string) {
+		t.Helper()
+		before := len(r.to("ntfy.test"))
+		args := []string{"-journal", path, "-account", "trad-ira", "-state", filepath.Join(dir, state), "-channel", "ntfy"}
+		if err := run(args, env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": "https://ntfy.test"}),
+			func() time.Time { return now }, &bytes.Buffer{}, &http.Client{Transport: r}); err != nil {
+			t.Fatal(err)
+		}
+		for _, body := range r.to("ntfy.test")[before:] {
+			if title, _, _ := strings.Cut(body, "\n"); strings.Contains(title, "reading after the close could not stand for the close") {
+				pages = append(pages, body)
+			}
+		}
+		return pages
+	}
+	path := filepath.Join(dir, "first.journal")
+	add := iraReadings(t, path)
+	add("broker:0", day(0), "")
+	if got := fire(path, "state.json"); len(got) != 0 {
+		t.Fatalf("paged for a reading that stands: %q", got)
+	}
+	for n, want := range []int{1, 0, 0} {
+		now = day(n + 1).Add(13 * time.Hour)
+		add("broker:"+string(rune('1'+n)), day(n+1), why)
+		if got := fire(path, "state.json"); len(got) != want || want == 1 && !strings.Contains(got[0], why) {
+			t.Errorf("failure %d paged %q, want %d with the reason", n+1, got, want)
+		}
+		if got := fire(path, "state.json"); len(got) != 0 {
+			t.Errorf("failure %d paged again when the log was read again: %q", n+1, got)
+		}
+	}
+	if got := fire(path, "new.json"); len(got) != 1 || !strings.Contains(got[0], "state at reporter start: ") {
+		t.Errorf("a new channel was sent %q, want the standing page once", got)
+	}
+	second := filepath.Join(dir, "second.journal")
+	now = day(4).Add(13 * time.Hour)
+	addFresh := iraReadings(t, second)
+	addFresh("broker:fresh", day(4), why)
+	if got := fire(second, "state.json"); len(got) != 1 || !strings.Contains(got[0], "broker:fresh") {
+		t.Errorf("the fresh run's first failure paged %q, want one", got)
+	}
+	now = day(5).Add(13 * time.Hour)
+	addFresh("broker:5", day(5), "")
+	for _, state := range []string{"state.json", "newer.json"} {
+		if got := fire(second, state); len(got) != 0 {
+			t.Errorf("%s: paged %q after a reading stood for the close", state, got)
+		}
+	}
+}
