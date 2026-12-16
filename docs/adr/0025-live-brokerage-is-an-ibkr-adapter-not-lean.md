@@ -473,7 +473,8 @@ be built"; it now is (`cmd/engine/adapter_identity.go`):
 
 **Status: PROPOSED, awaiting the owner's ratification.** To clarification 3
 ("Episode") of the 2026-12-14 amendment above, which names start-up and
-reconnect reads only. The earlier text is not edited, so the evidence stays.
+reconnect reads only and does not say whether one that IBKR cuts off counts.
+The last bullet below departs from that clarification in one point. The earlier text is not edited, so the evidence stays.
 
 **Why.** When IBKR does not finish the reading taken after the close for the
 day's stream, or the link goes during it, the adapter makes the link again,
@@ -501,7 +502,36 @@ and nobody is told.
   without the wait's name. If the wall clock also stepped back, the page may
   be late by that step until a write succeeds. A failure to remove the record
   never discards a finished reading and never replaces a stop's own reason.
+- An episode also covers the reading for the reconciliation owed after a start
+  or reconnect when IBKR does not finish it or the link goes during it, though
+  each reconcile before it succeeds.
+  - It starts at the first such reading cut off, or goes on with the episode
+    already open, under the same record and the same 60-minute page. The
+    reading is taken again after the next good reconcile, with no back-off.
+  - It ends when that reconciliation is read in full and recorded for the
+    engine, or when the adapter stops for a person; an episode that a
+    post-close reading began ends only as above. A cut-off that cannot be
+    recorded stops the adapter, so its exit pages. None is counted inside the
+    nightly restart window.
+  - **Not judged yet: an order due.** The adapter does not judge whether an
+    order is due (clarification 1) at such a cut-off, and the record's empty
+    `order_due` does not say that none is. So the adapter does not stop after
+    three tries on this path yet: it reads again without limit, and the
+    60-minute page is what tells a person. That stop is separate work.
+  - **Departure from clarification 3.** That clarification sends the
+    waiting-delivery page at once. Here a delivery waiting behind the reading
+    is named, and so paged, only from the second cut-off in a row, so one
+    brief cut-off that recovers pages nobody at once. The 60 minutes still
+    run from the first cut-off. If no second reading is taken (the link does
+    not come back, say), the delivery is not named and the 60-minute page is
+    the one that comes. Only a recorded reconciliation or the
+    episode's end breaks the row. A read that left positions or cash unread
+    names its deliveries at once, as before, and a cut-off after it keeps
+    naming them. After a restart the record decides, failing toward a page:
+    one that shows such a cut-off or unread read, or that cannot be read,
+    counts as the first in the row.
 
-**What does not change.** It adds a page. It changes no order, sale or
+**What does not change.** It adds a page, and makes the waiting-delivery page
+for a reconciliation owed wait for a second cut-off. It changes no order, sale or
 reconciliation rule: nothing reaches the engine from a reading that is not
 complete, and an unavailable balance is not zero (ADR 0019).

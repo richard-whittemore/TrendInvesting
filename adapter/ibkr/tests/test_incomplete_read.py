@@ -258,6 +258,86 @@ class EpisodeRecordTests(unittest.TestCase):
                 restarted.reconciled()
                 self.assertFalse(os.path.exists(self.path))
 
+    # -- a delivery behind a reconciliation owed, named from the second cut-off in a row
+    # (ADR 0025, clarification of 2026-12-15, proposed) --
+    UNENDED = "IBKR did not finish its positions"
+    BEHIND = ["stream file synthetic"]
+
+    def named(self):
+        return read_episode(self.path)["deliveries_waiting"]
+
+    def test_a_delivery_is_named_from_the_second_cut_off_in_a_row(self):
+        wait = self.wait()
+        wait.owed_cut_off(self.UNENDED, self.BEHIND)
+        first = read_episode(self.path)
+        self.assertEqual(first["deliveries_waiting"], [], "one brief cut-off pages nobody at once")
+        self.assertEqual((first["attempts"], first["started"], first["start_known"]),
+                         (1, "2026-10-16T14:00:00Z", True), "the 60 minutes run from the first cut-off")
+        for attempts in (2, 3):
+            self.clock.advance(60)
+            wait.owed_cut_off(self.UNENDED, self.BEHIND)
+            self.assertEqual(self.named(), self.BEHIND)
+            record = read_episode(self.path)
+            self.assertEqual((record["attempts"], record["started"]), (attempts, first["started"]))
+
+    def test_a_good_reading_between_starts_the_count_again(self):
+        for after_close in (False, True):  # a good reconciliation leaves an after-close episode open
+            with self.subTest(after_close=after_close):
+                wait = self.wait()
+                if after_close:
+                    wait.cut_off("at C was cut off")
+                for _ in range(2):
+                    wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait.reconciled()
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), [])
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+
+    def test_a_restart_goes_on_with_the_count_from_the_record(self):
+        for after_close in (False, True):
+            with self.subTest(after_close=after_close):
+                wait = self.wait()
+                if after_close:
+                    wait.cut_off("at C was cut off")
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), [])
+                self.wait().owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND, "the cut-off before the restart is the first in the row")
+                restarted = self.wait()
+                restarted.reconciled()
+                restarted.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), [], "a good reading since the restart")
+                wait.complete()
+
+    def test_after_a_restart_only_a_record_that_shows_no_unfinished_reconnect_read_withholds_the_names(self):
+        self.wait().cut_off("at C was cut off")
+        self.wait().owed_cut_off(self.UNENDED, self.BEHIND)
+        self.assertEqual(self.named(), [], "only the reading after the close was cut off before")
+        Path(self.path).write_text("{part")
+        self.wait().owed_cut_off(self.UNENDED, self.BEHIND)
+        self.assertEqual(self.named(), self.BEHIND, "a record that cannot be read cannot say this is the first")
+
+    def test_a_cut_off_after_a_read_left_unread_keeps_the_delivery_named(self):
+        # Clarification 3 names it at once behind the unread read; the
+        # reporter may not have read the record yet, so no cut-off takes it out.
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                wait = self.wait()
+                wait.incomplete("cash unread", self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait = self.wait() if restart else wait
+                wait.owed_cut_off(self.UNENDED, self.BEHIND)
+                self.assertEqual(self.named(), self.BEHIND)
+                wait.complete()
+
+    def test_a_reading_after_the_close_cut_off_names_no_delivery_however_often(self):
+        wait = self.wait()
+        for _ in range(3):
+            wait.cut_off("at C was cut off")
+            self.assertEqual(self.named(), [])
+
     CUT = "the reading after the close at C was cut off"
     HELD = CUT + "; no reading is taken now: the batch is held"
 

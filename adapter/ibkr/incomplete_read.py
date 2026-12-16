@@ -30,7 +30,8 @@ The record (EPISODE_VERSION 1) is one JSON object with exactly these keys:
                      (below)
   deliveries_waiting names of the deliveries waiting behind the read, each
                      non-empty; rewritten at once, between reads, when one
-                     starts waiting (clarification 3)
+                     starts waiting (clarification 3); a cut-off names
+                     none or not yet (both kinds below)
   order_due          why an order is due, "" when none is or when it is not
                      judged: no cut-off judges it, so there "" does not say
                      that no order is due
@@ -66,7 +67,17 @@ A reading for the reconciliation owed after a start or reconnect
 (AdapterLoop._read_reconciliation) that is cut off the same way is an
 incomplete reconnect read too, though every reconcile before it succeeds: it
 is recorded (owed_cut_off), read again after the next reconcile with no
-back-off, and ends when that reconciliation is recorded for the engine.
+back-off, and ends when that reconciliation is recorded for the engine. It
+names the deliveries waiting only from the second such cut-off in a row, so
+one that recovers does not page at once; the 60 minutes still run from the
+first (a departure from clarification 3: ADR 0025, clarification of
+2026-12-15, proposed). Only a recorded reconciliation or the episode's end
+breaks the row: a read that left positions or cash unread has already named
+its deliveries, and a cut-off after it keeps naming them. After a restart the
+record decides: one that shows such a cut-off or read, or that cannot be
+read, counts as the first of the row, so the next cut-off names them (fail
+closed, AGENTS.md). The adapter does not yet stop after three tries on this
+path, since no cut-off judges whether an order is due.
 
 A cut-off that cannot be recorded stops the adapter, whose exit pages: no
 reading is lost, and without the record nobody would be told. A wait whose
@@ -203,6 +214,10 @@ class IncompleteReadWait:
         # the last cut-off or reconcile of one a reading after the close began,
         # and each reconciliation owed that was cut off.
         self._uncounted = 0
+        # Whether the last start-up or reconnect read was left unfinished,
+        # with no reconcile recorded since; None until this process knows,
+        # when the record says (_follows_unfinished_read).
+        self._unfinished = None
         # Whether the wall clock was found to have stepped back in this
         # episode: kept apart from the record, which may not say it yet when
         # a wait's write was refused (no_reading).
@@ -246,16 +261,33 @@ class IncompleteReadWait:
     def owed_cut_off(self, how, deliveries=()):
         """Record one reading for the reconciliation owed after a start or reconnect that was cut off, how.
 
-        It is an incomplete reconnect read (clarification 3), deliveries
-        waiting behind it included, so in an episode a reading after the
-        close began it joins that one. It postpones nothing and leaves the
-        back-off of incomplete as it was: the next reading follows the next
-        reconcile. Whether an order is due is not judged, so the record's
-        empty order_due does not say that none is. An OSError is the caller's
-        to stop on, as for cut_off.
+        It is an incomplete reconnect read (clarification 3), so in an
+        episode a reading after the close began it joins that one.
+        deliveries, those waiting behind it, are named only from the second
+        in a row (ADR 0025, clarification of 2026-12-15, proposed). It
+        postpones nothing and leaves the back-off of incomplete as it was:
+        the next reading follows the next reconcile. Whether an order is due
+        is not judged, so the record's empty order_due does not say that
+        none is. An OSError is the caller's to stop on, as for cut_off.
         """
-        self.record(OWED_CUT_OFF + how, deliveries, "")
+        self.record(OWED_CUT_OFF + how, deliveries if self._follows_unfinished_read() else (), "")
         self._uncounted += 1
+
+    def _follows_unfinished_read(self):
+        """Whether the last start-up or reconnect read was left unfinished too, with no reconcile recorded since.
+
+        After a restart the record says. One a reading after the close began
+        shows such a read only by what joined it (_SINCE), which a reconcile
+        recorded before the restart leaves there; that, and a record that
+        cannot be read, count as yes (fail toward a page).
+        """
+        if self._unfinished is None:
+            try:
+                record = read_episode(self._path)
+            except EpisodeInvalid:
+                return True
+            return record is not None and (not _after_close(record) or _SINCE in record["reason"])
+        return self._unfinished
 
     def no_reading(self, why):
         """Name in the reason of an open after-close episode the wait, why, in which no reading is taken.
@@ -307,6 +339,7 @@ class IncompleteReadWait:
                 self._uncounted = earlier["attempts"]  # resumed: the back-off starts again at 1 minute
             if _after_close(earlier) or not reason.startswith(OWED_CUT_OFF):
                 reason = _cut_off_reason(earlier) + _SINCE + reason
+        self._unfinished = True
         return self._put(earlier, reason, deliveries, order_due)
 
     def _put(self, record, reason, deliveries, order_due):
@@ -376,6 +409,7 @@ class IncompleteReadWait:
         after the close. A record that cannot be read may be such a one, so it stays too (fail closed, AGENTS.md):
         the reporter says it cannot be read, and the next incomplete read or complete reading replaces or ends it.
         With no reading after the close ever taken, every episode ends here."""
+        self._unfinished = False
         if not self._reads_after_close:
             self.complete()
             return
@@ -425,7 +459,7 @@ class IncompleteReadWait:
 
     def _clear(self):
         self._record, self._next_read, self._measured_start, self._uncounted = None, None, None, 0
-        self._stepped_back = False
+        self._stepped_back, self._unfinished = False, False
         self._refusals_said.clear()
         try:
             os.remove(self._path)

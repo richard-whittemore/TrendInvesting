@@ -1028,7 +1028,8 @@ class PostCloseTests(unittest.TestCase):
 
     def test_the_record_of_a_reconciliation_owed_names_what_was_cut_off_and_the_delivery_behind_it(self):
         # ADR 0025, amended 2026-12-14, clarification 3: an incomplete
-        # reconnect read, so a delivery waiting behind it is named at once.
+        # reconnect read, so a delivery waiting behind it is named, from the
+        # second cut-off in a row (clarification of 2026-12-15, proposed).
         for knob, named in (("end_positions", "positions"), ("end_open_orders", "open-orders"),
                             ("end_summary", "account-values")):
             with self.subTest(knob=knob):
@@ -1042,6 +1043,35 @@ class PostCloseTests(unittest.TestCase):
         with mock.patch.object(loop.delivery, "waiting", return_value=["stream file synthetic"]):
             self.steps(loop, 2)
         self.assertEqual(self.episode()["deliveries_waiting"], ["stream file synthetic"])
+
+    def test_one_cut_off_names_no_delivery_and_the_second_in_a_row_names_it(self):
+        # ADR 0025, clarification of 2026-12-15, proposed: one brief cut-off
+        # that recovers pages nobody at once; the 60-minute page is unchanged.
+        loop, cut = self.owed_and_cut_off()
+
+        def until(attempts):
+            for _ in range(10):
+                if self.episode() is not None and self.episode()["attempts"] >= attempts:
+                    break
+                self.steps(loop, 1)
+            self.assertEqual(self.episode()["attempts"], attempts, "setup")
+            return self.episode()
+        with mock.patch.object(loop.delivery, "waiting", return_value=["stream file synthetic"]):
+            first = until(1)
+            self.assertEqual(first["deliveries_waiting"], [])
+            second = until(2)
+            self.assertEqual(second["deliveries_waiting"], ["stream file synthetic"])
+            self.assertEqual(second["started"], first["started"])
+            self.assertFalse(self.pages_at_60_minutes())
+            self.wall = datetime.fromisoformat(first["started"]) + timedelta(minutes=60)
+            self.assertTrue(self.pages_at_60_minutes(), "60 minutes from the first cut-off")
+            with mock.patch.object(loop.delivery, "deliver"):
+                cut.clear()
+                self.steps(loop, 3)
+                self.assertIsNone(self.episode(), "setup: the reconciliation is finished")
+                cut.set()
+                self.fake.drop()
+                self.assertEqual(until(1)["deliveries_waiting"], [], "a finished reading starts the count again")
 
     def test_a_link_that_goes_during_the_reading_owed_is_recorded_too(self):
         loop, cut = self.owed_and_cut_off()

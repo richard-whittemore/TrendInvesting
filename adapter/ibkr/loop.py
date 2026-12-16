@@ -1401,7 +1401,9 @@ class AdapterLoop:
         restart"). One that cannot be recorded stops the adapter, whose exit
         pages, and ends the episode as every stop does (clarification 4).
         Whether an order is due is not judged here, so the record's empty
-        order_due does not say that none is.
+        order_due does not say that none is, and the adapter does not stop
+        after three tries on this path yet. A delivery waiting is named from
+        the second cut-off in a row (IncompleteReadWait.owed_cut_off).
         """
         if self.conn.in_nightly_restart():
             return

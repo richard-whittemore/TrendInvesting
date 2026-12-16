@@ -268,9 +268,11 @@ account.
 - The reporter also reads the account adapter's
   incomplete-read record (`-incomplete-read`, below): the adapter writes it
   while a start-up or reconnect read stays without positions or cash, or a
-  reading after the close keeps being cut off, and
-  the reporter pages from it once after 60 minutes, and at once for each
-  delivery waiting behind the read, each once per episode, keeping what it
+  reading after the close, or the reconciliation owed after a start or
+  reconnect, keeps being cut off. The reporter pages from it once after 60
+  minutes, and at once for each delivery the record names as waiting behind
+  the read (a reconciliation cut off names them from the second cut-off in a
+  row), each once per episode, keeping what it
   has paged in its own state file. No record is no episode. A record that is
   there but cannot be read is said once ([IBKR adapter](ibkr-adapter.md),
   "What can go wrong"; ADR 0025, amended 2026-12-14). The adapter's folder
