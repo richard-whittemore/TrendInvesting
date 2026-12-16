@@ -94,7 +94,9 @@ clock triggers that page, not a fresh refusal. This does not establish whether t
 Gateway detection reads IBC's journal plus the existing adapter 1100/2110 rule:
 only a continuous loss of at least three hours without restoration or successful
 reconciliation counts as a Gateway outage. Plain API reconnects do not restore
-the link. When IBC's newest login event is a completed login with no later
+the link. A loss strictly older than that Gateway's newest completed login no
+longer counts; a stopped adapter then keeps only its own failed-unit page
+([The Gateway is logged out](server.md#the-gateway-is-logged-out)). When IBC's newest login event is a completed login with no later
 logout, the title is “IB Gateway is logged in but IBKR's servers are unreachable”.
 Only the wording changes: the host Gateway incident key, detection grace,
 routing, reminders and resolution are unchanged. Inside a scheduled window or

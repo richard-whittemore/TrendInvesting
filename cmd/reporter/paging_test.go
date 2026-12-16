@@ -59,7 +59,7 @@ func TestPagingMatrix(t *testing.T) {
 							}
 						} else {
 							journal := newStandInGateway(t)
-							journal.ibc(stamp(start.Add(-time.Hour), ibcCompleted))
+							journal.ibc(stamp(start.Add(-5*time.Hour), ibcCompleted))
 							journal.adapter(stamp(start.Add(-4*time.Hour), linkLost))
 							ev, err := gatewayJournalChecker(journal.path(), []string{"ti-adapter-boost.service"})(start)
 							if err != nil || !ev.out {
