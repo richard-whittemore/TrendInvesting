@@ -571,7 +571,12 @@ func TestTheCommittedLogsReachMomentumsRules(t *testing.T) {
 	// The first month must really meet the band rule with CCC: held and
 	// targeted, at least a whole share away from its target, and by no more
 	// than the band allows (docs/manual/momentum.md, rebalance_band).
-	target, price, netLiquidation := sleeveWeight(targets[0], "CCC", event.SleeveMomentum), run.rawCloses["CCC"], run.snapshot.NetLiquidation
+	target, price, netLiquidation := 0.0, run.rawCloses["CCC"], run.snapshot.NetLiquidation
+	for _, w := range targets[0].Targets {
+		if w.InstrumentID == "CCC" {
+			target = w.Weight
+		}
+	}
 	held := run.snapshot.Quantity("CCC")
 	if target <= 0 || held <= 0 || price <= 0 || netLiquidation <= 0 {
 		t.Fatalf("CCC target %v, held %d at %v of net liquidation %v, want it held and targeted in the first month", target, held, price, netLiquidation)
