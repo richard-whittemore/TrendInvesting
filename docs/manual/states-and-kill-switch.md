@@ -511,10 +511,16 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   waits.** The sale is sized only from the latest full snapshot, which during
   the day is normally the last close's and too old. It is withheld as
   `stale-broker-snapshot`, its attempt unspent, and decided again at the next
-  full snapshot read at or after that reading, normally after the close, if
-  the alarm is still urgent. The
-  page says so: *the automatic sale waits for a fresh account reading; sell
-  by hand if it matters now*. If you do, stop the adapter, then the engine,
+  full snapshot read at or after that reading, if the alarm is still urgent.
+  The adapter takes one such snapshot at once, so the sale can go
+  during the session
+  ([the extra full snapshot](ibkr-adapter.md#the-extra-full-snapshot-for-an-urgent-sale));
+  if that fails, the sale waits for the next scheduled one, normally after the
+  close. (An adapter without this piece always waits for the scheduled one: it
+  is built, not yet installed on the server.) The page
+  still says *the automatic sale waits for a fresh account reading; sell by
+  hand if it matters now*, and it can reach you after the sale has gone: look
+  for "sale back to 98% sent" first. If you do sell by hand, stop the adapter, then the engine,
   first ("Selling by hand safely").
 - **If the latest full snapshot could not be read**, or the run has none yet,
   the sale is withheld as `broker-values-unreadable` and counts as attempted,
@@ -526,9 +532,13 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   Nothing pages you about the missing readings themselves yet. The adapter
   never delivers a full snapshot it could not read whole; what it does
   instead is in [IBKR adapter](ibkr-adapter.md), "What can go wrong". If one
-  ever did reach the engine, only unreadable **positions** are confirmed to
-  page you: the reconciliation that goes with the snapshot then halts the
-  account, with an urgent alert ([reconciliation](reconciliation.md)).
+  ever did reach the engine's log, it would page you, as a second check.
+  Unreadable **positions**: the reconciliation that goes with the snapshot
+  halts the account, with an urgent alert
+  ([reconciliation](reconciliation.md)). Unreadable **open orders, net
+  liquidation or Excess Liquidity**: the reporter sends one urgent page,
+  `broker snapshot could not read <values>` ("What can go wrong", below). That
+  page changes nothing the engine does or sells.
 - **A reading that clears the alarm** lapses the waiting sale.
 - **Later evidence wins, by when it was read.** A reading no later than the
   last one is refused. A full snapshot read before the latest margin reading
@@ -756,3 +766,4 @@ account's name; an IRA's alerts carry its own.
 | What you see | What the program does | What you do |
 | --- | --- | --- |
 | `<account>: margin cushion <level>`: `warning` and `clear` routine, `urgent` urgent; one alert per change of level (a run starts at clear, so a healthy cushion sends nothing) | Records the level (`risk.margin.alarm`). Turning urgent fires the one sale back to 98% for that alarm, which is withheld as stale, its attempt unspent, when the latest full IBKR snapshot is too old to size it; the body says the reading or that there was none, and whether the sale waits | Warning: check the account at IBKR the same day. Urgent: the automatic sale may go at once, wait for a fresh account reading, or be left to you, so read this alert's full text and the sale's own alerts; if they say it waits and it matters now, or that you must sell, first stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), and only then sell back to 98% by hand. Clear: nothing (`docs/runbooks/margin-warning.md`) |
+| `<account>: broker snapshot could not read <values>`, urgent; one page until a later full snapshot has read every value it names. `<values>` is any of Excess Liquidity (joint account only: an IRA has no margin alarm), net liquidation and open orders | Nothing new: no value is guessed, and what the engine sells does not change. For the joint account, until a later full snapshot reads net liquidation and the open orders, a sale back to 98% that comes due is withheld as `broker-values-unreadable` with its own page, and the adapter sends no margin readings; without net liquidation or Excess Liquidity the alarm gets no reading from that snapshot. The adapter is built never to send such a snapshot, so the page also means the adapter is at fault | Read the values the title names in IBKR's own app, then check IB Gateway and the adapter's journal (`journalctl -u ti-adapter-boost`, or `ti-adapter@<instance>` for an IRA). |

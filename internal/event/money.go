@@ -2,6 +2,7 @@ package event
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"math/big"
 )
@@ -104,4 +105,17 @@ func quantityCents(quantity, scale int64, price float64, up bool) *big.Rat {
 		cents.Add(cents, big.NewInt(1))
 	}
 	return new(big.Rat).SetFrac(cents, big.NewInt(100))
+}
+
+// FormatCents displays whole cents as dollars and cents, with a minus sign
+// below zero and no currency sign or separators. Journalled reconciliation
+// details carry this text and a replay reproduces them byte for byte (ADR
+// 0019), so it must not change. The lowest int64 has no positive counterpart
+// and is not an amount this can display.
+func FormatCents(cents int64) string {
+	sign := ""
+	if cents < 0 {
+		sign, cents = "-", -cents
+	}
+	return fmt.Sprintf("%s%d.%02d", sign, cents/100, cents%100)
 }

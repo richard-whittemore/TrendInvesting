@@ -37,9 +37,10 @@ blocks a merge.
 
 **Not covered yet in the adapter.** Among the code left out that decides
 orders: the part of `relay.py` that settles an ended run's orders or picks the
-contract an order goes out on, and `margin_reading.py`, whose reading of
-Excess Liquidity during the session can make the engine sell. A weekly run
-says nothing about either.
+contract an order goes out on; `margin_reading.py`, whose reading of
+Excess Liquidity during the session can make the engine sell; and
+`urgent_snapshot.py`, which decides when the extra full snapshot that sale is
+sized from is read. A weekly run says nothing about any of them.
 
 Both testers are free and pinned ([dependency policy](../dependency-policy.md),
 "Mutation testers"). gremlins runs each package's own tests against each
@@ -62,7 +63,7 @@ stop being checked without a word. It also fails when a module of
 (`scripts/mutation/run.py`) with the reason it is left out. A reason that
 begins "on the send path" marks a module that sending depends on and the
 run does not mutate: today `loop.py`, `real_client.py`, `connection.py`,
-`config.py`, `snapshot.py`, `account.py` and `margin_reading.py`, and the
+`config.py`, `snapshot.py`, `account.py`, `margin_reading.py` and `urgent_snapshot.py`, and the
 small `quantities.py`, `spelling.py`, `values.py` and `wire.py`. Three things the check cannot see:
 
 - a new function in `relay.py`, which must be added to `RELAY_FUNCTIONS` by

@@ -73,7 +73,11 @@ each piece does, which decision backs it, and what can go wrong. Its table
   2026-12-15). It starts on the server once an engine on rules 1.36.0 or
   later and then this adapter are installed there; until then the alarm sees
   only the full account reading, normally after the close
-  (`docs/manual/states-and-kill-switch.md`).
+  (`docs/manual/states-and-kill-switch.md`). When such a reading turns the
+  alarm urgent and the last full snapshot is too old to size the sale back to
+  98%, the adapter takes **one extra full snapshot at once**, so the sale can go
+  during the session (`docs/manual/ibkr-adapter.md`, "The extra full snapshot
+  for an urgent sale"; built, not yet installed on the server).
 - The adapter **sends an order only on a recent passing clock check**: IBKR's
   server time, answered on the current link within the last 60 seconds and
   within 5 minutes of the server's clock. Without one the order is held,

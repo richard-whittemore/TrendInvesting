@@ -8,7 +8,6 @@ import (
 	"math"
 	"math/big"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -1077,10 +1076,8 @@ func recordSkip(s event.OrderSkippedPayload) IRASkip {
 		k.Reason = event.OrderSkippedBelowOneShare
 	}
 	value, ok := new(big.Rat).SetString(s.RequestedValue)
-	price := new(big.Rat)
 	if ok && s.ReferencePrice > 0 && !math.IsInf(s.ReferencePrice, 0) {
-		price.SetString(strconv.FormatFloat(s.ReferencePrice, 'g', -1, 64)) // orderplan's shortest decimal
-		k.Shares, _ = value.Quo(value, price).Float64()
+		k.Shares, _ = value.Quo(value, event.DecimalRat(s.ReferencePrice)).Float64()
 	} else {
 		k.Shares = math.NaN() // unreadable: matches nothing, so the plan fails
 	}
