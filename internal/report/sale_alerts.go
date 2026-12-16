@@ -219,7 +219,7 @@ const (
 	// attemptSpent is for an incident's sale whose attempt the log records:
 	// the tool refuses the flag and carries the attempt itself, unless the
 	// adapter's settlement takes the attempt back (restart.ReadEndState).
-	attemptSpent attemptAdvice = "In that command leave -sale-attempted out: the log already records the attempt of this incident's one sale back to 98%, so the tool carries it, and refuses the flag unless you also give -never-sent for a sale the adapter never sent (then add it)."
+	attemptSpent attemptAdvice = "In that command leave -sale-attempted out: the log already records the attempt of this incident's one sale back to 98%, so the tool carries it and refuses the flag. Only if you also give -never-sent, and it settles this very sale as never sent, add -sale-attempted after all."
 	// attemptNotIncidents is for any other sale: the flag would state an
 	// incident's sale, and the tool refuses it on a log that ended Normal.
 	attemptNotIncidents attemptAdvice = "In that command leave -sale-attempted out: the flag states an incident's one sale back to 98%, and this is not an incident's sale."

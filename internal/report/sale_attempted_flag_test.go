@@ -15,6 +15,8 @@ import (
 const (
 	addsSaleAttempted     = "add -sale-attempted to that command"
 	leavesOutTheFlag      = "leave -sale-attempted out"
+	becauseAttempted      = "the log already records the attempt"
+	becauseNotIncidents   = "this is not an incident's sale"
 	degradedIncident      = "state:spy"
 	operatorApproveAsUser = "sudo -u ti-trader operator approve -log <previous run's log> -account joint "
 )
@@ -162,6 +164,12 @@ func TestAHandSalePageNamesTheFlagOnlyWhereTheToolAcceptsIt(t *testing.T) {
 			}
 			if got := strings.Contains(body, leavesOutTheFlag); got == c.add {
 				t.Errorf("the page says to leave the flag out = %v, want %v:\n%s", got, !c.add, body)
+			}
+			if want := c.incident && !c.add; strings.Contains(body, becauseAttempted) != want {
+				t.Errorf("the page says the attempt is recorded = %v, want %v:\n%s", !want, want, body)
+			}
+			if want := !c.incident; strings.Contains(body, becauseNotIncidents) != want {
+				t.Errorf("the page says the sale is not an incident's = %v, want %v:\n%s", !want, want, body)
 			}
 			if !strings.Contains(body, operatorApproveAsUser) || strings.Count(body, "operator approve") != strings.Count(body, "sudo -u ti-trader operator approve") {
 				t.Errorf("operator approve is not run as ti-trader, who alone reads the engine's folder:\n%s", body)
@@ -417,7 +425,7 @@ func TestASpentSalesPageAllowsForTheAdaptersSettlement(t *testing.T) {
 	if err := proposeSaleAttempted(t, s, settled); err != nil {
 		t.Fatalf("the tool refuses the flag with the settlement: %v", err)
 	}
-	if body := bodyOf(t, s, "replan-withheld:"); !strings.Contains(body, "unless you also give -never-sent") {
+	if body := bodyOf(t, s, "replan-withheld:"); !strings.Contains(body, "Only if you also give -never-sent, and it settles this very sale as never sent, add -sale-attempted after all") {
 		t.Errorf("the page says the tool always refuses the flag:\n%s", body)
 	}
 }
