@@ -149,7 +149,8 @@ func strict(t *testing.T, name string, raw []byte, into any) {
 // in each reports file, and the engine reads every one of them by the rule
 // it reads a venue's reports by (OrderReports), at the versions it reads a
 // venue's reports at (lifecycle version 2, fill version 5), to the order's
-// end: filled in two executions, or refused by IBKR.
+// end: filled in two executions, refused by IBKR, or ended as a person
+// recorded it from IBKR's own record (resolve-ended, ended_order.py).
 func TestTheIBKRAdaptersPaperReportsAreReadByOrderReports(t *testing.T) {
 	var released event.OrderReleasedPayload
 	readAdapterFile(t, "paper_released.json", &released)
@@ -168,6 +169,7 @@ func TestTheIBKRAdaptersPaperReportsAreReadByOrderReports(t *testing.T) {
 	}{
 		{"paper_reports.json", 1, 2, released.Quantity, event.OrderLifecycleStatusSubmitted},
 		{"paper_rejected.json", 1, 0, 0, event.OrderLifecycleStatusInvalid},
+		{"paper_ended.json", 2, 0, 0, event.OrderLifecycleStatusCanceled},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			var records []adapterRecord

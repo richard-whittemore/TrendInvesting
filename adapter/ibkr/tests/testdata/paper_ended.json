@@ -1,0 +1,34 @@
+[
+  {
+    "event_type": "execution.order.lifecycle",
+    "schema_version": 2,
+    "payload": {
+      "account_id": "DU0000001",
+      "client_order_id": "tw-paper-1",
+      "order_id": "order:11:7",
+      "instrument_id": "SPY",
+      "side": "buy",
+      "status": "submitted",
+      "quantity": 9,
+      "limit_price": 401.5,
+      "occurred_at": "2026-10-17T13:30:00Z",
+      "message": ""
+    }
+  },
+  {
+    "event_type": "execution.order.lifecycle",
+    "schema_version": 2,
+    "payload": {
+      "account_id": "DU0000001",
+      "client_order_id": "tw-paper-1",
+      "order_id": "order:11:7",
+      "instrument_id": "SPY",
+      "side": "buy",
+      "status": "canceled",
+      "quantity": 9,
+      "limit_price": 401.5,
+      "occurred_at": "2026-10-17T13:30:00Z",
+      "message": "recorded by synthetic owner from IBKR's own record (client-portal), not a report from IBKR's API: cancelled, filled 0, IBKR ID 0.4711; order history shows it cancelled"
+    }
+  }
+]

@@ -340,6 +340,30 @@ def read_snapshot(conn):
     )
 
 
+def read_positions(conn):
+    """The configured account's Positions by IBKR contract ID, the whole list IBKR ended, failing closed.
+
+    SnapshotIncomplete when the list did not end or the link is down;
+    SnapshotInvalid when a row of the account's cannot be read.
+    """
+    if not conn.connected:
+        raise SnapshotIncomplete(["connection"])
+    positions = {}
+    conn.api.req_positions()
+    try:
+        for event in conn.events(conn.config.request_timeout):
+            if not conn.connected:
+                break
+            if event.name == "position":
+                _add_position(positions, conn.config.account_id, *event.args)
+            elif event.name == "position_end":
+                return positions
+    finally:
+        if conn.connected:
+            conn.api.cancel_positions()
+    raise SnapshotIncomplete(["positions"])
+
+
 def _server_time(conn, timeout):
     try:
         ticket = conn.request_server_time()
