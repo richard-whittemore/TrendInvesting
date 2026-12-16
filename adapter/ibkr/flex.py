@@ -1053,6 +1053,13 @@ def _ledger_record(line):
         return None
 
 
+def _is_kind(record, kind):
+    """Whether record is of kind, its (type, schema version), from SOURCE. The version must be an integer as written:
+    Python counts 1.0 and true equal to 1, and the engine refuses both."""
+    return type(record["schema_version"]) is int and (
+        record["type"], record["schema_version"], record["source"]) == kind + (SOURCE,)
+
+
 def read_ledger(path):
     """{record ID: record} of the ledger at path ({} when it does not exist); StatementRefused when one line is not
     a record as this reader writes it."""
@@ -1071,7 +1078,7 @@ def read_ledger(path):
         payload = record.get("payload") if isinstance(record, dict) else None
         if (not isinstance(record, dict) or set(record) - set(OPTIONAL_RECORD_FIELDS) != set(RECORD_FIELDS)
                 or record.get("note", NOTES[0]) not in NOTES
-                or (record["type"], record["schema_version"], record["source"]) != CASH_MOVEMENT + (SOURCE,)
+                or not _is_kind(record, CASH_MOVEMENT)
                 or not isinstance(payload, dict) or not _payload_as_written(payload)
                 or record["id"] != ID_PREFIX + payload["transaction_id"] or record["id"] in records
                 or record["event_time"] != payload["as_of"]):
@@ -1242,7 +1249,7 @@ def read_costs(path):
         record = _ledger_record(line)
         payload = record.get("payload") if isinstance(record, dict) else None
         if (not isinstance(record, dict) or set(record) - set(OPTIONAL_RECORD_FIELDS) != set(RECORD_FIELDS)
-                or (record["type"], record["schema_version"], record["source"]) != COST + (SOURCE,)
+                or not _is_kind(record, COST)
                 or not isinstance(payload, dict)
                 or not _cost_as_written(payload, ID_PREFIX + str(payload.get("transaction_id")) in records)
                 or record["event_time"] != payload["as_of"]
@@ -1835,7 +1842,7 @@ def read_dividends(path):
         record = _ledger_record(line)
         payload = record.get("payload") if isinstance(record, dict) else None
         if (not isinstance(record, dict) or set(record) - set(OPTIONAL_RECORD_FIELDS) != set(RECORD_FIELDS)
-                or (record["type"], record["schema_version"], record["source"]) != DIVIDEND_RECORD + (SOURCE,)
+                or not _is_kind(record, DIVIDEND_RECORD)
                 or not isinstance(payload, dict)
                 or not _dividend_as_written(payload, ID_PREFIX + str(payload.get("transaction_id")) in records)
                 or record["event_time"] != payload["effective_at"]

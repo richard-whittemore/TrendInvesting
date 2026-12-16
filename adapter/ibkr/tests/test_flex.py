@@ -293,10 +293,11 @@ class ServiceTests(unittest.TestCase):
 
 
 def damaged_lines(line, amount, again):
-    """(name, line) for each way line, a ledger line as the reader writes it, can state a field twice or in another
-    case; amount is its amount field as written, again another value of it. Go's decoder matches a name in any case
+    """(name, line) for each way line, a ledger line as the reader writes it, can state a field twice, in another
+    case, or a version that is not a whole number though Python counts it equal to one; amount is its amount field as written, again another value of it. Go's decoder matches a name in any case
     and keeps the last of two, so its costs and dividends decoders refuse each (internal/event decodeFlexObject)."""
     name, value = amount.split(":")
+    version = re.search(r'"schema_version":(\d+)', line).group(0)
     other = '"' + name[1].upper() + name[2:]
     for what, old, new in (
             ("the amount twice", amount, "{},{}:{}".format(amount, name, again)),
@@ -305,7 +306,11 @@ def damaged_lines(line, amount, again):
             ("the amount in another case alone", amount, "{}:{}".format(other, value)),
             ("the record's ID twice", '"id":', '"id":"ibkr-flex:1","id":'),
             ("the record's ID again in another case", '"id":', '"ID":"ibkr-flex:1","id":'),
-            ("the payload twice", '"payload":', '"payload":{},"payload":')):
+            ("the payload twice", '"payload":', '"payload":{},"payload":'),
+            ("the version as a decimal", version, version + ".0"),
+            ("the version with an exponent", version, version + "e0"),
+            # true equals 1 alone: at version 2 it is refused with or without the type check.
+            ("the version as true", version, '"schema_version":true')):
         assert line.count(old) == 1, (what, line)
         yield what, line.replace(old, new)
 
