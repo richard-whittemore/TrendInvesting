@@ -61,8 +61,13 @@ approve.
 2. **Reconcile** positions, cash and open orders against the journal
    (`reconciliation.md`, *Recover*). Explain every difference; never edit a
    number to make it match.
-3. **Stop the engine** (`sudo systemctl stop ti-engine@<instance>`). It writes
-   its journal.
+3. **Stop the adapter, then the engine**, as two commands:
+   `sudo systemctl stop ti-adapter-boost` (an IRA's is
+   `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`.
+   If the first fails, stop there and read the adapter's journal
+   (`journalctl -u` and its unit). Stopping only the engine is not enough: an
+   order it has released waits in the adapter. The engine writes its journal.
+   Start the adapter again only after the fresh run's engine is running.
 4. **Write the approval** from the stopped run's log. To leave the incident
    behind, clear it by its ID:
 

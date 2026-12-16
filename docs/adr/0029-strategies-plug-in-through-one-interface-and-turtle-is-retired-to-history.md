@@ -129,6 +129,10 @@ to Boost and Momentum.
   open: opened, Unit added, Units stopped and the per-bar evaluation, and the
   Protective Stop set. `journal-query` never decoded these either. It still
   decodes a Campaign's exit and its cash in lieu.*
+  *Note, 2026-12-16: then the two payloads of Turtle's monthly universe test
+  (ADR 0009): an instrument's classification and its eligibility.
+  `journal-query` never decoded these either. Momentum's universe snapshot
+  and ranking (ADR 0026) are separate and stay.*
 - `-mode backtest` exists in `cmd/engine` for Turtle configurations and for
   the LEAN adapter's end-to-end test. The change that removes them decides
   whether the mode stays, and what for.

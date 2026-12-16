@@ -153,13 +153,11 @@ var wireCoverage = map[string]wireEntry{
 	"strategy.run.approval-accepted": {knownGap: "the engine logs it; the operator tool's restart check reads it"},
 	// No live program sends these to another.
 	"market.corporate-action":            {noBoundary: "no live program writes one: the Flex reader keeps dividends in a file of its own (ADR 0019)"},
-	"market.instrument-classification":   {noBoundary: "no program writes one: only the retired Turtle reducer reads it (ADR 0009, ADR 0029)"},
 	"adapter.run.stopped":                {noBoundary: "no program writes one: the LEAN adapter that did is retired (ADR 0012, ADR 0029)"},
 	"replay.run.completed":               {noBoundary: "ends a backtest: no live program sends it"},
 	"strategy.configuration":             {noBoundary: turtleOnly},
 	"strategy.setup.evaluated":           {noBoundary: turtleOnly},
 	"strategy.signal":                    {noBoundary: turtleOnly},
-	"strategy.universe.eligibility":      {noBoundary: turtleOnly},
 	"strategy.campaign.exited":           {noBoundary: turtleOnly},
 	"strategy.campaign.cash-in-lieu":     {noBoundary: turtleOnly},
 	"strategy.instrument.symbol-changed": {noBoundary: turtleOnly},

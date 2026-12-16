@@ -119,9 +119,10 @@ const ADRDelistingForcesExit = "0009"
 // chosen deliberately over a per-Unit breakdown on this payload (the entry
 // and Add fills, FillPayload, carry every individual fill; this payload's job
 // is the Campaign-level result, not a restatement of the audit trail) and
-// deliberately over reporting each Unit's own result separately, because the weighted average keeps RealisedResult's derivation
-// IDENTICAL to the single-Unit formula: for quantities q_i and fills e_i
-// summing to Quantity Q and weighted average E,
+// deliberately over reporting each Unit's own result separately, because the
+// weighted average keeps RealisedResult's derivation IDENTICAL to the
+// single-Unit formula: for quantities q_i and fills e_i summing to Quantity Q
+// and weighted average E,
 //
 //	sum(q_i x (ExitPrice - e_i)) = Quantity x (ExitPrice - E)
 //

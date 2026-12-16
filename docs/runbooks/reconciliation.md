@@ -126,8 +126,13 @@ that is why the approval is your attestation and must follow a real check.
    it cancelled. For an IRA in the middle of a rebalance, record the
    clearance in the old run first (`docs/runbooks/missed-rebalance.md`):
    a fresh run does not know the earlier run's working orders.
-3. **Stop the engine**: `sudo systemctl stop ti-engine@<instance>`. It writes
-   its journal. Keep the log and the journal: they are evidence, never
+3. **Stop the adapter, then the engine**, as two commands:
+   `sudo systemctl stop ti-adapter-boost` (an IRA's is
+   `ti-adapter@<instance>`), then `sudo systemctl stop ti-engine@<instance>`.
+   If the first fails, stop there and read the adapter's journal
+   (`journalctl -u` and its unit). Stopping only the engine is not enough: an
+   order it has released waits in the adapter. The engine writes its journal.
+   Start the adapter again only after the fresh run's engine is running. Keep the log and the journal: they are evidence, never
    edited or deleted (ADR 0018).
 4. **To leave the incident behind** (every difference explained), write the
    approval clearing it by its ID. `operator` is installed on the server

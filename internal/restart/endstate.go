@@ -447,6 +447,34 @@ func (r *retirements) retire(inputID string, p event.OrderRetiredPayload) error 
 	return nil
 }
 
+// SaleRetirements applies a log's retirements of sales back to 98% record by
+// record, as saleAttemptAtEnd reads them at its end, so the reporter's pages
+// judge an attempt by the rule the approval is proposed by (ADR 0019, amended
+// 2026-10-17, reading 4).
+type SaleRetirements struct{ r *retirements }
+
+// NewSaleRetirements reads the retirements of account's log.
+func NewSaleRetirements(account string) SaleRetirements {
+	return SaleRetirements{newRetirements(account)}
+}
+
+// Observe records what env says of an order a retirement may name
+// (retirements.observe). One that does not decode says nothing here; the
+// approval's own reading refuses the log over it.
+func (s SaleRetirements) Observe(env event.Envelope) {
+	kind := journal.KindInput
+	if env.Type == event.OrderReleasedEventType {
+		kind = journal.KindDecision
+	}
+	_ = s.r.observe(journal.Entry{Kind: kind, Envelope: env}, "", "", func(e event.Envelope, v any) error { return json.Unmarshal(e.Payload, v) })
+}
+
+// Retire reports whether the engine applies retirement p, journalled as input
+// inputID and valid at its schema version, recording it when it does.
+func (s SaleRetirements) Retire(inputID string, p event.OrderRetiredPayload) bool {
+	return s.r.retire(inputID, p) == nil
+}
+
 // CheckSaleAttempt refuses an approval that carries the approved log's
 // incident in force with its one sale back to 98% stated not attempted when
 // the log records an attempt: a fresh run learns of an earlier attempt only

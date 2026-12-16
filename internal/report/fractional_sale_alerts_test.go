@@ -72,7 +72,7 @@ func TestFractionalSaleAlerts(t *testing.T) {
 				if len(fills) != 2 || !strings.Contains(fills[1].Body, "20 of 20 filled, the sale is complete") || len(failed) != 0 {
 					t.Errorf("complete fills=%+v failed=%+v", fills, failed)
 				}
-			} else if len(fills) != 1 || len(failed) != 1 || failed[0].Severity != report.Urgent || !strings.Contains(failed[0].Body, "3.5 of 20 filled") || !strings.Contains(failed[0].Body, "remaining 16.5 by hand") {
+			} else if len(fills) != 1 || len(failed) != 1 || failed[0].Severity != report.Urgent || !strings.Contains(failed[0].Body, "3.5 of 20 filled") || !strings.Contains(failed[0].Body, "16.5 left to sell by hand") {
 				t.Errorf("terminal fills=%+v failed=%+v", fills, failed)
 			}
 		})
