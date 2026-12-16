@@ -86,6 +86,15 @@ scenario() {
       record runuser "$@"
       # The IRA Gateway's settings folder, made as its own user, succeeds.
       case "$*" in '-u ti-gateway -- install -d -m 0700 '*) return 0 ;; esac
+      # The TWS API installer, run with the environment the step gives it, is
+      # the stand-in below in the vendor file's place.
+      case "$*" in '-u nobody -- env '*'/installer.sh -q -dir '*)
+        shift 3
+        local arg
+        for arg; do case $arg in */installer.sh) cp "$work/standin-installer.sh" "$arg" ;; esac; done
+        "$@"
+        ;;
+      esac
       return 1
     }
     # The service users are test-target.sh's subject, not this test's.
@@ -104,6 +113,17 @@ scenario() {
   ) >"$work/out" 2>&1 || status=$?
   return "$status"
 }
+# A stand-in for IBKR's TWS API installer, an install4j program: its Java takes
+# user.home from the account's passwd entry (nobody's is /nonexistent), not from
+# HOME, unless a -Duser.home in INSTALL4J_ADD_VM_PARAMS sets it. It records both
+# homes.
+cat >"$work/standin-installer.sh" <<'INSTALLER'
+user_home=/nonexistent
+for param in ${INSTALL4J_ADD_VM_PARAMS:-}; do
+  case $param in -Duser.home=*) user_home=${param#-Duser.home=} ;; esac
+done
+echo "standin-installer HOME=$HOME user.home=$user_home" >>"$TEST_CALLS"
+INSTALLER
 called() { grep -qF -- "$1" "$work/calls"; }
 said() { grep -qF -- "$1" "$work/out"; }
 
@@ -139,6 +159,14 @@ if called "runuser"; then fail "the Mac mini runs the x86_64 installer"; fi
 if scenario "" x86_64 twsapi; then :; fi
 called "fetch $TWSAPI_URL $TWSAPI_SHA256" || fail "Lightsail does not fetch the pinned installer: $(cat "$work/out")"
 if called "$TWSAPI_ARCHIVE_URL"; then fail "Lightsail fetches the Mac/Unix archive"; fi
+# The installer's Java writes under the scratch home the step made for nobody,
+# never under nobody's passwd home (docs/manual/paper-trading.md, "Installing
+# IBKR's `ibapi` on the server").
+user_home=$(sed -n 's/^standin-installer .* user\.home=//p' "$work/calls")
+shell_home=$(sed -n 's/^standin-installer HOME=\(.*\) user\.home=.*/\1/p' "$work/calls")
+test -n "$user_home" || fail "Lightsail did not run the TWS API installer: $(cat "$work/out" "$work/calls")"
+test "$user_home" = "$shell_home" || fail "the TWS API installer's Java has user.home $user_home, not the scratch home $shell_home"
+grep -qE -- "^install -d -o nobody -g nogroup -m 0700 (.* )?$user_home( |\$)" "$work/calls" || fail "the TWS API installer's user.home $user_home is not a folder the step made for nobody"
 
 # Lightsail rehearsed on an arm64 Docker host still installs Lightsail's pin.
 if FAKE_ANY_ARCH=1 scenario "" aarch64 twsapi; then :; fi
