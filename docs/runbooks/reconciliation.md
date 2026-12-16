@@ -148,8 +148,8 @@ that is why the approval is your attestation and must follow a real check.
    `operator approve` reads the incident's ID, the latch and the sale
    attempt from the log ([operator](../manual/operator.md), "An approval").
    Check that the file name the tool printed matches the log you approved.
-   If it refuses with `CHECK IBKR FIRST`, do what it says, then add the book
-   you read after that (the same chapter, "A refused report on a sale").
+   If it says `no approval is written without a stated book`, do what it
+   says, then add the book you read after that (the same chapter, "A refused report on a sale").
 5. **To restart but stay restricted** (something is not yet explained),
    leave out `-clear-incident`: the approval carries the incident in force,
    in the same state and scope (`total-cash` included), and the new run

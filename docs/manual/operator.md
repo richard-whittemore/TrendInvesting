@@ -598,8 +598,9 @@ orders, trades and holdings against everything the run released. (An IRA's log
 with such a record is refused outright, book or no book: see the table below,
 `cannot be read back`.)
 
-A report on a buy is not listed and needs no book, unless the report itself
-says sell. One refused report on a sale is left out: a status that repeats,
+A report on an order released as a buy is not listed and needs no book, as
+long as the report itself says buy. If it says sell, gives no side or spells it
+another way, it is held back too. One refused report on a sale is left out: a status that repeats,
 but for its time, one the engine had read, when the fills it read are the
 whole sale and it refused none. Such a report says nothing new, and nothing
 more of the sale can fill. Any other late status is still listed.

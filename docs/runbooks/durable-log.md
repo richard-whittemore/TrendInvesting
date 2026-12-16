@@ -159,8 +159,8 @@ The engine reads its settings from
    `-clear-incident <id>` clears the incident instead
    ([operator](../manual/operator.md)); if the kill switch was engaged when
    that log ended, it says so, and you record it again before the start (a
-   fresh run starts with it released). If it refuses with `CHECK IBKR FIRST`,
-   do what it says and add the book. By hand, it looks like this:
+   fresh run starts with it released). If it says
+   `no approval is written without a stated book`, do what it says and add the book. By hand, it looks like this:
 
    ```json
    {"account_id": "joint", "previous_log": "run-2026-10-20.log",

@@ -141,6 +141,8 @@ func TestAFreshRunIsNotApprovedBlindToARefusedSale(t *testing.T) {
 		"a fill the engine read":                             {boost, []event.Envelope{whole}, "", false},
 		"a fill past a buy's shares":                         {boost, []event.Envelope{saleFill(t, buy, "e1", 21)}, "", false},
 		"a status of a buy at an unknown version, in an IRA": {ira, []event.Envelope{unread(saleStatus(t, buy, "s1", nil))}, "", false},
+		"a report on a buy's ID that gives no side":          {boost, []event.Envelope{{ID: "e1", Type: event.FillEventType, SchemaVersion: 99, Payload: encoded(t, map[string]string{"client_order_id": buy.ClientOrderID})}}, "order tw-buy-1 (20 SPY), released as a buy, which the report does not call a buy: execution.fill e1, refused: ", true},
+		"a report on a buy's ID that spells its side SELL":   {ira, []event.Envelope{{ID: "e1", Type: event.FillEventType, SchemaVersion: 99, Payload: encoded(t, map[string]string{"client_order_id": buy.ClientOrderID, "side": "SELL"})}}, "order tw-buy-1 (20 SPY), released as a buy, which the report does not call a buy: execution.fill e1, refused: ", true},
 		"no report": {boost, nil, "", false},
 	} {
 		for _, incident := range []bool{false, true} {

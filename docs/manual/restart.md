@@ -116,8 +116,8 @@ its paired cash read, or a stated starting book, follows the existing approval
 procedure.
 
 **A refused report from IBKR that may be about a sale** needs the book too:
-`operator approve -log` refuses with `CHECK IBKR FIRST` until you state it,
-because the last close may not show the sale. Wait until IBKR shows the sale
+`operator approve -log` refuses (`no approval is written without a stated
+book`) until you state it, because the last close may not show the sale. Wait until IBKR shows the sale
 filled or cancelled before you read the book ([operator](operator.md), "A
 refused report on a sale").
 

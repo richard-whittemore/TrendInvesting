@@ -27,8 +27,8 @@ import (
 // belongs to no incident, so the approval does not state that sale either.
 // A status the log already read of a sale it counts as filled in full adds
 // nothing and is left out, and any other late status of such a sale is named
-// with that count (readLateStatus). A report that itself says
-// sell is named whatever the log released under its order ID.
+// with that count (readLateStatus). A report on an
+// order released as a buy is left out only when the report itself says buy.
 //
 // It reports whether the approval needs a stated book: when anything is
 // named but plain late statuses of sales the log counts as filled, or when
@@ -105,6 +105,11 @@ func writeRefusedSaleReports(b *strings.Builder, name string, entries []journal.
 				}
 			case named.Side == event.OrderSideSell:
 				what = "order " + order + ", released as a buy, which the report calls a sale"
+			case named.Side != event.OrderSideBuy:
+				// The side of a report this build does not read may be
+				// missing or spelled another way, so only "buy" rules a
+				// sale out (fail closed, AGENTS.md).
+				what = "order " + order + ", released as a buy, which the report does not call a buy"
 			default:
 				continue
 			}

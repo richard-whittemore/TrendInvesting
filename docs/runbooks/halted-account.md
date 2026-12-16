@@ -81,8 +81,8 @@ approve.
    incident in force, in the same state and scope, with whether its sale was
    attempted, and the new run starts under it.
 
-   If the tool refuses with `CHECK IBKR FIRST`, the engine refused a report
-   from IBKR that may be about a sale: do what it says, then add the book you
+   If the tool says `no approval is written without a stated book`, the
+   engine refused a report from IBKR that may be about a sale: do what it says, then add the book you
    read after that ([operator](../manual/operator.md), "A refused report on a
    sale").
 5. If the tool warns the kill switch was engaged, and you still want it on,
