@@ -351,9 +351,10 @@ fails unless each succeeded. `make ci-jobs-test` (part of `make check`) reads
 the `Makefile` and `ci.yml` and fails when a check of `check-run` is run by no
 job that `go` needs, when a check in the test's own list is gone from
 `check-run`, when a step that runs one has a condition or may fail
-unnoticed, when `go` does not test a needed job's result on every event, always
-run and stop at the first failure, or when a job is missing from its `needs`.
-So a new check is added to `check-main` and to that list, and a new job to `needs` and to `go`'s test.
+unnoticed, when `adapter-test` no longer runs both adapter suites, when `go`
+differs in any line but a comment from the job the test expects, or when a job
+is missing from its `needs`. So a new check is added to `check-main` and to
+that list, and a new job to `needs`, to `go`'s test and to the test's `RESULTS`.
 
 ### Parallel Python suites
 
@@ -362,8 +363,9 @@ So a new check is added to `check-main` and to that list, and a new job to `need
 most four at once (or one per processor, if fewer; `-j` sets it). Standard
 library only. Each process discovers its module as `python3 -m unittest
 discover` does, has its own temporary folder under `TMPDIR`, removed when it
-ends, and prints its time and its test and skip counts; a failing one, or one
-still running when the run is interrupted, prints its whole output.
+ends. The run prints its name when it starts, so a log cut short still names a
+hung one, and its time and test and skip counts when it ends; a failing one, or
+one still running when the run is interrupted, prints its whole output.
 
 The run fails closed. It passes only when every process exited 0 and reported
 at least one test, and the ids of the tests that started are exactly those

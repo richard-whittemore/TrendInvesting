@@ -45,9 +45,9 @@ def needed(workflow):
 
 def targets_run(job):
     """The make targets a job always runs, each as a step's whole command. A job or step with a condition, or one
-    whose failure is ignored, runs none."""
+    whose failure is ignored or could be hidden (by its shell, its container or make's own flags), runs none."""
     steps = re.split(r"(?m)^      - ", "\n".join(job))
-    if re.search(r"(?m)^    (if|continue-on-error):", steps[0]):
+    if re.search(r"(?m)^    (if|continue-on-error|defaults|container):", steps[0]) or "MAKEFLAGS" in "\n".join(job):
         return set()
     found = set()
     for step in steps[1:]:
@@ -61,8 +61,11 @@ def targets_run(job):
 
 
 def unrun(makefile, workflow):
-    """make check's targets that no job `go` needs runs."""
+    """make check's targets that no job `go` needs runs: all of them, if a setting of the whole workflow could hide a
+    failure."""
     found = jobs(workflow)
+    if re.search(r"(?m)^defaults:|MAKEFLAGS", workflow.split("\njobs:\n", 1)[0]):
+        found = dict.fromkeys(found, [])
     run = set().union(*(targets_run(found[name]) for name in needed(workflow)))
     covered = set().union(*(checks(makefile, target) for target in run))
 
@@ -76,35 +79,53 @@ def unrun(makefile, workflow):
     return missing("check-run")
 
 
-# The one job that runs only on a pull request, and the only form its result may be tested in: success there,
-# skipped on main.
+# Each job the required check needs, and the variable its result is tested in.
+RESULTS = {"go-amd64": "AMD64_RESULT", "go-arm64": "ARM64_RESULT", "deploy-amd64": "DEPLOY_RESULT",
+           "workflow-and-shell-lint": "LINT_RESULT", "rule-surface-append-only": "RULE_SURFACE_RESULT"}
+# The one job that runs only on a pull request: its result must be success there, and skipped on main.
 ON_PULL_REQUESTS = "rule-surface-append-only"
-PULL_REQUEST_TEST = """          if test "$EVENT_NAME" = pull_request; then
-            test "${0}" = success
+GATE = """    if: always()
+    needs: [{needs}]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every gating job
+        env:
+{env}
+          EVENT_NAME: ${{{{ github.event_name }}}}
+        run: |
+          set -eu
+{tests}
+          if test "$EVENT_NAME" = pull_request; then
+            test "${on_pull_requests}" = success
           else
-            test "${0}" = skipped
+            test "${on_pull_requests}" = skipped
           fi"""
 
 
-def ungated(workflow):
-    """Jobs in needs whose result the required check does not test for success on every event: a test indented
-    further is inside a condition, which only ON_PULL_REQUESTS may be."""
-    gate = "\n".join(jobs(workflow)["go"])
-    bad = set()
-    for name in needed(workflow):
-        variable = re.search(r"^          ([A-Z0-9_]+): \$\{\{ needs\." + name + r"\.result \}\}$", gate, re.M)
-        form = PULL_REQUEST_TEST if name == ON_PULL_REQUESTS else '          test "${0}" = success'
-        if not variable or "\n" + form.format(variable.group(1)) + "\n" not in gate + "\n":
-            bad.add(name)
-    return bad
+def required_check(workflow):
+    """The required check's lines, comments and blank lines left out."""
+    return [line for line in jobs(workflow)["go"] if line.strip()]
 
 
-def weakened(workflow):
-    """What the required check lacks of the two lines its result rests on: it runs even after a needed job failed
-    (a skipped check would not block a merge), and its script stops at the first result that is not success."""
-    gate = "\n".join(jobs(workflow)["go"])
-    wanted = {"if: always()": r"^    if: always\(\)$", "set -eu": r"^        run: \|\n          set -eu$"}
-    return {name for name, pattern in wanted.items() if not re.search(pattern, gate, re.M)}
+def expected_check():
+    """The lines required_check must give: the job that fails unless every job in RESULTS passed. Compare them whole,
+    since a line added anywhere in the job could make it pass regardless."""
+    return GATE.format(
+        needs=", ".join(RESULTS),
+        env="\n".join("          {}: ${{{{ needs.{}.result }}}}".format(var, job) for job, var in RESULTS.items()),
+        tests="\n".join('          test "${}" = success'.format(var) for job, var in RESULTS.items()
+                        if job != ON_PULL_REQUESTS),
+        on_pull_requests=RESULTS[ON_PULL_REQUESTS]).splitlines()
+
+
+# The folder and start folder of each suite adapter-test must run.
+ADAPTER_SUITES = {("adapter/ibkr", "tests"), ("adapter", "marketdata/tests")}
+
+
+def adapter_suites(makefile):
+    """The suites adapter-test's recipe runs through the parallel runner."""
+    recipe = re.search(r"(?m)^adapter-test:.*\n((?:\t.*\n)+)", makefile).group(1)
+    return set(re.findall(r"(?m)^\tcd (\S+) && python3 \S+/parallel-tests/run\.py -s (\S+)", recipe))
 
 
 class CIJobsTest(unittest.TestCase):
@@ -119,23 +140,30 @@ class CIJobsTest(unittest.TestCase):
     def test_the_gating_jobs_run_every_check(self):
         self.assertEqual(unrun(self.makefile, self.workflow), set())
 
-    def test_the_required_check_tests_every_job_it_needs(self):
-        self.assertEqual(ungated(self.workflow), set())
+    def test_the_required_check_is_exactly_the_one_expected(self):
+        self.assertEqual(required_check(self.workflow), expected_check())
 
     def test_make_check_runs_every_expected_check(self):
         self.assertEqual(set(CHECKS) - checks(self.makefile, "check-run"), set())
 
-    def test_the_required_check_always_runs_and_stops_at_the_first_failed_result(self):
-        self.assertEqual(weakened(self.workflow), set())
-        for old, new in (("    if: always()\n    needs:", "    needs:"), ("          set -eu\n          test \"$AMD64", "          test \"$AMD64")):
-            with self.subTest(old=old):
-                self.assertNotEqual(weakened(self.changed(self.workflow, old, new)), set())
-
-    def test_a_result_tested_only_on_some_events_is_found(self):
-        line = '          test "$DEPLOY_RESULT" = success\n'
-        self.assertEqual(ungated(self.changed(self.workflow, line, "  " + line)), {"deploy-amd64"})
-        workflow = self.changed(self.workflow, '            test "$RULE_SURFACE_RESULT" = success\n', "            true\n")
-        self.assertEqual(ungated(workflow), {"rule-surface-append-only"})
+    def test_any_change_to_the_required_check_is_found(self):
+        step = "      - name: Require every gating job\n"
+        first, deploy = '          test "$AMD64_RESULT" = success\n', '          test "$DEPLOY_RESULT" = success\n'
+        rule = '            test "$RULE_SURFACE_RESULT" = success\n'
+        runs_on = "rule-surface-append-only]\n"
+        for old, new in (("    if: always()\n    needs:", "    needs:"),
+                         ("          set -eu\n" + first, first),
+                         (deploy, ""),
+                         (deploy, "  " + deploy),
+                         (rule, "            true\n"),
+                         (step, step + "        continue-on-error: true\n"),
+                         (step, step + "        if: false\n"),
+                         (runs_on, runs_on + "    continue-on-error: true\n"),
+                         (first, "          exit 0\n" + first),
+                         (first, "          set +e\n" + first),
+                         (first, "          if false; then\n" + first + "          fi\n")):
+            with self.subTest(old=old, new=new):
+                self.assertNotEqual(required_check(self.changed(self.workflow, old, new)), expected_check())
 
     def test_every_job_is_needed_by_the_required_check(self):
         self.assertEqual(set(jobs(self.workflow)) - {"go"}, set(needed(self.workflow)))
@@ -153,9 +181,25 @@ class CIJobsTest(unittest.TestCase):
         self.assertEqual(unrun(self.makefile, self.changed(self.workflow, "go-arm64, deploy-amd64,", "go-arm64,")),
                          {"deploy-test"})
 
-    def test_a_needed_job_whose_result_is_not_tested_is_found(self):
-        workflow = self.changed(self.workflow, '          test "$DEPLOY_RESULT" = success\n', "")
-        self.assertEqual(ungated(workflow), {"deploy-amd64"})
+    def test_a_setting_that_could_hide_a_failed_make_is_found(self):
+        job = "  deploy-amd64:\n"
+        step = "      - name: Run the deploy tests\n"
+        for old, new in ((job, job + "    defaults:\n      run:\n        shell: bash +e {0}\n"),
+                         (job, job + "    container: example\n"),
+                         (job, job + "    env:\n      MAKEFLAGS: -i\n"),
+                         (step, step + "        env:\n          MAKEFLAGS: -i\n"),
+                         ("\nenv:\n", "\nenv:\n  MAKEFLAGS: -i\n"),
+                         ("\nenv:\n", "\ndefaults:\n  run:\n    shell: bash +e {0}\nenv:\n")):
+            with self.subTest(new=new):
+                self.assertIn("deploy-test", unrun(self.makefile, self.changed(self.workflow, old, new)))
+
+    def test_adapter_test_runs_both_adapter_suites(self):
+        self.assertEqual(adapter_suites(self.makefile), ADAPTER_SUITES)
+        for folder in ("adapter/ibkr", "adapter"):
+            with self.subTest(folder=folder):
+                makefile = re.sub(r"(?m)^\tcd {} && .*\\\n.*\n".format(folder), "", self.makefile, count=1)
+                self.assertNotEqual(makefile, self.makefile)
+                self.assertNotEqual(adapter_suites(makefile), ADAPTER_SUITES)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ import time
 import unittest
 
 PATTERN = "test_*.py"
+SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
 def flatten(suite):
@@ -59,7 +60,8 @@ def child(args):
     """In a child: discover args.pattern's tests (only args.only's, a class or one test, when set), then run them, or just list
     them under --list, and write their ids to args.report."""
     # As `python3 -m unittest` does, the starting folder is importable and this script's is not.
-    sys.path[0] = os.getcwd()
+    here = os.path.dirname(os.path.realpath(__file__))
+    sys.path[:] = [os.getcwd()] + [entry for entry in sys.path if os.path.realpath(entry) != here]
     tests = list(flatten(unittest.TestLoader().discover(args.start, args.pattern, args.top)))
     if args.only:
         tests = [test for test in tests if args.only in (test.id(), group(test.id()))]
@@ -114,17 +116,24 @@ class Unit:
                 self.problem = "no tests"
         self.remove_tmp()
 
-    def stop(self):
-        """End the child, if it is still running, when the run itself is interrupted."""
+    def terminate(self):
+        """Ask the child, if it is still running, to end."""
         if self.process is not None and self.process.poll() is None:
-            print("parallel-tests: interrupted: ending {}".format(self.name), flush=True)
             self.process.terminate()
+
+    def stop(self):
+        """Wait for a child told to terminate, kill it if it does not end, and print what it had printed."""
+        if self.process is not None:
             try:
                 self.process.wait(10)
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
-            print((self.folder / "output").read_text(errors="replace"), flush=True)
+            try:
+                print("parallel-tests: interrupted: ending {}".format(self.name), flush=True)
+                print((self.folder / "output").read_text(errors="replace"), flush=True)
+            except OSError:
+                pass  # its output cannot be read or shown; the other children must still be ended
         self.remove_tmp()
 
     def remove_tmp(self):
@@ -133,13 +142,14 @@ class Unit:
 
 
 def run_units(units, workers, args, work):
-    """Run the units, at most workers at once, printing each one's result as it ends."""
+    """Run the units, at most workers at once, printing each one's name as it starts and its result as it ends."""
     waiting, running = list(units), []
     try:
         while waiting or running:
             while waiting and len(running) < workers:
                 unit = waiting.pop(0)
                 running.append(unit)  # before it starts, so an interruption in between still ends it
+                print("start {:21}{}".format("", unit.name), flush=True)
                 unit.start(args, work)
             ended = [unit for unit in running if unit.process.poll() is not None]
             for unit in ended:
@@ -156,8 +166,13 @@ def run_units(units, workers, args, work):
             if not ended:
                 time.sleep(.02)
     finally:
-        for unit in running:
-            unit.stop()
+        if running:  # interrupted: end every child, whatever else arrives meanwhile
+            for number in SIGNALS:
+                signal.signal(number, signal.SIG_IGN)
+            for unit in running:
+                unit.terminate()
+            for unit in running:
+                unit.stop()
 
 
 def split(module, ids, split_classes):
@@ -241,7 +256,7 @@ def main():
         return child(args)
     if args.jobs < 1:
         parser.error("-j must be at least 1")
-    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    for number in SIGNALS:
         signal.signal(number, interrupted)
     with tempfile.TemporaryDirectory(prefix="p") as work:
         return parent(args, work)

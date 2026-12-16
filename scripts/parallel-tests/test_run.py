@@ -1,6 +1,7 @@
 """Tests of run.py: a unittest suite run one module (or class) to a process passes only when every discovered
 test ran once and passed (docs/development.md, "Parallel Python suites"). Each test runs run.py on a small suite
 it writes itself."""
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -9,6 +10,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 
 RUN = Path(__file__).resolve().parent / "run.py"
 
@@ -182,31 +184,75 @@ class RunTest(unittest.TestCase):
         self.write("test_a.py", "import no_such_module_anywhere\n")
         self.assertFails("test_a", "no_such_module_anywhere", extra=("--split", "test_a"))
 
-    def test_an_interrupted_run_fails_and_ends_the_child_it_started(self):
-        self.write("test_a.py", """
-            import os, time, unittest
-            from pathlib import Path
-            class A(unittest.TestCase):
-                def test_one(self):
-                    pid = Path(__file__).with_name("pid")
-                    pid.with_name("pid.new").write_text(str(os.getpid()))
-                    pid.with_name("pid.new").rename(pid)
-                    print("printed before it hung", flush=True)
-                    time.sleep(30)
-        """)
-        run = subprocess.Popen([sys.executable, str(RUN), "-s", "suite"], cwd=self.root, stdout=subprocess.PIPE,
-                               text=True, env=dict(os.environ, TMPDIR=str(self.tmp)))
-        deadline = time.monotonic() + 20
-        while not (self.suite / "pid").exists() and time.monotonic() < deadline:
-            time.sleep(.02)
+    def interrupt(self, *modules, on_term="", before=lambda run: None):
+        """Run modules whose one test hangs (first doing on_term), interrupt the run once each is hanging, and
+        return its output; before(run) is called just before. Fails unless the run failed, every child ended and
+        no temporary folder is left."""
+        for name in modules:
+            self.write(name + ".py", """
+                import fcntl, os, signal, time, unittest
+                from pathlib import Path
+                here = Path(__file__)
+                class A(unittest.TestCase):
+                    def test_one(self):
+                        lock = open(here.with_suffix(".lock"), "w")  # held until this process ends
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                        {}
+                        print("printed before it hung", flush=True)
+                        here.with_suffix(".hung").touch()
+                        time.sleep(30)
+            """.format(on_term))
+        run = subprocess.Popen([sys.executable, str(RUN), "-s", "suite", "-j", "2"], cwd=self.root,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                               env=dict(os.environ, TMPDIR=str(self.tmp)))
+        self.addCleanup(run.stdout.close)
+        for name in modules:
+            self.wait_for(name + ".hung")
+        before(run)
         run.terminate()  # the run this test started, and nothing else
-        out, _ = run.communicate(timeout=20)
-        self.assertNotEqual(run.returncode, 0, out)
+        out = "" if run.stdout.closed else run.stdout.read()
+        self.assertNotEqual(run.wait(20), 0, out)
+        for name in modules:
+            with open(self.suite / (name + ".lock")) as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    self.fail("{}'s process is still running".format(name))
+        self.assertEqual(os.listdir(self.tmp), [])
+        return out
+
+    def wait_for(self, name):
+        deadline = time.monotonic() + 20
+        while not (self.suite / name).exists():
+            self.assertLess(time.monotonic(), deadline, name)
+            time.sleep(.02)
+
+    def test_an_interrupted_run_fails_and_ends_the_child_it_started(self):
+        out = self.interrupt("test_a")
         self.assertIn("ending test_a", out)
         self.assertIn("printed before it hung", out)
-        left = subprocess.run(["ps", "-p", (self.suite / "pid").read_text()], stdout=subprocess.PIPE)
-        self.assertNotEqual(left.returncode, 0, left.stdout)
-        self.assertEqual(os.listdir(self.tmp), [])
+        # The start line alone names a hung test when the run is killed outright.
+        self.assertRegex(out, r"(?m)^start +test_a$")
+
+    def test_an_interrupted_run_whose_output_is_closed_ends_every_child(self):
+        self.interrupt("test_a", "test_b", before=lambda run: run.stdout.close())
+
+    def test_a_run_interrupted_twice_ends_every_child(self):
+        def first(run):
+            run.terminate()
+            self.wait_for("test_a.ending")
+
+        self.interrupt("test_a", "test_b", before=first, on_term="signal.signal(signal.SIGTERM, lambda *_: "
+                       "(here.with_suffix('.ending').touch(), time.sleep(1), os._exit(1)))")
+
+    def test_a_child_keeps_an_import_path_that_lacks_the_script_folder(self):
+        # PYTHONSAFEPATH (Python 3.11) leaves the script's folder out, so the first entry is another one.
+        (self.root / "lib").mkdir()
+        (self.root / "lib" / "only_on_pythonpath.py").touch()
+        self.write("test_a.py", "import only_on_pythonpath\n" + textwrap.dedent(PASSING))
+        with mock.patch.dict(os.environ, PYTHONSAFEPATH="1", PYTHONPATH=str(self.root / "lib")):
+            status, out = self.run_suite()
+        self.assertEqual(status, 0, out)
 
     def test_an_option_naming_no_module_is_refused(self):
         self.write("test_a.py", PASSING)
