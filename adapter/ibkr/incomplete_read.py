@@ -31,7 +31,9 @@ The record (EPISODE_VERSION 1) is one JSON object with exactly these keys:
   deliveries_waiting names of the deliveries waiting behind the read, each
                      non-empty; rewritten at once, between reads, when one
                      starts waiting (clarification 3)
-  order_due          why an order is due, "" when none is
+  order_due          why an order is due, "" when none is or when it is not
+                     judged: no cut-off judges it, so there "" does not say
+                     that no order is due
 Readers are strict (read_episode): any other shape is EpisodeInvalid, and a
 reader fails closed on it. A restart resumes the record: its start and count
 are kept, so the 60 minutes run on and no read is counted twice. The record
@@ -96,6 +98,10 @@ EPISODE_SUFFIX = ".incomplete-read"
 # and what joins to it the reason of an incomplete reconnect read since.
 AFTER_CLOSE = "the reading after the close "
 _SINCE = "; since then, at a start or reconnect: "
+# How the reason starts once a reading for the reconciliation owed was cut
+# off in the episode; a later incomplete read joins it, so a restart knows
+# that the record's count holds cut-offs, which no back-off counts.
+OWED_CUT_OFF = "the reconciliation owed after the start or reconnect was cut off: "
 # What joins to it the wait in which no reading is taken.
 _NO_READING = "; no reading is taken now: "
 
@@ -160,7 +166,7 @@ def _after_close(record):
 
 
 def _cut_off_reason(record):
-    """The reason of an after-close record without what has joined it since: how the reading was cut off."""
+    """The reason of a record that a cut-off began, without what has joined it since: how the reading was cut off."""
     return record["reason"].split(_SINCE)[0].split(_NO_READING)[0]
 
 
@@ -222,16 +228,18 @@ class IncompleteReadWait:
         self._put(self._resume(), AFTER_CLOSE + what, (), "")
         self._uncounted = self._record["attempts"]
 
-    def owed_cut_off(self, reason, deliveries=()):
-        """Record one reading for the reconciliation owed after a start or reconnect that was cut off.
+    def owed_cut_off(self, how, deliveries=()):
+        """Record one reading for the reconciliation owed after a start or reconnect that was cut off, how.
 
         It is an incomplete reconnect read (clarification 3), deliveries
         waiting behind it included, so in an episode a reading after the
         close began it joins that one. It postpones nothing and leaves the
         back-off of incomplete as it was: the next reading follows the next
-        reconcile. An OSError is the caller's to stop on, as for cut_off.
+        reconcile. Whether an order is due is not judged, so the record's
+        empty order_due does not say that none is. An OSError is the caller's
+        to stop on, as for cut_off.
         """
-        self.record(reason, deliveries, "")
+        self.record(OWED_CUT_OFF + how, deliveries, "")
         self._uncounted += 1
 
     def no_reading(self, why):
@@ -257,13 +265,16 @@ class IncompleteReadWait:
         """Write the episode record for one incomplete start-up or reconnect read, durably, and return it.
 
         In an episode a reading after the close began, the reason keeps
-        naming that reading, so this read's completing does not end it.
+        naming that reading, so this read's completing does not end it. In
+        one with a reconciliation owed cut off, it keeps naming the latest
+        such cut-off (OWED_CUT_OFF).
         """
         earlier = self._resume()
-        if earlier is not None and _after_close(earlier):
+        if earlier is not None and (_after_close(earlier) or earlier["reason"].startswith(OWED_CUT_OFF)):
             if self._record is None:
                 self._uncounted = earlier["attempts"]  # resumed: the back-off starts afresh
-            reason = _cut_off_reason(earlier) + _SINCE + reason
+            if _after_close(earlier) or not reason.startswith(OWED_CUT_OFF):
+                reason = _cut_off_reason(earlier) + _SINCE + reason
         return self._put(earlier, reason, deliveries, order_due)
 
     def _put(self, record, reason, deliveries, order_due):

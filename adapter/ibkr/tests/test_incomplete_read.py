@@ -224,17 +224,39 @@ class EpisodeRecordTests(unittest.TestCase):
     def test_a_reconciliation_cut_off_postpones_nothing_and_leaves_the_back_off_as_it_was(self):
         wait = self.wait()
         for _ in range(5):
-            wait.owed_cut_off("owed, cut off", ["ibkr:wait:1"])
+            wait.owed_cut_off("IBKR did not finish its positions", ["ibkr:wait:1"])
             self.assertFalse(wait.waiting())
         self.assertEqual(read_episode(self.path)["attempts"], 5)
         self.assertEqual(read_episode(self.path)["deliveries_waiting"], ["ibkr:wait:1"])
         wait.incomplete("cash unread")
         self.assertEqual(wait.remaining(), 60.0)
-        wait.owed_cut_off("owed, cut off", [])
+        wait.owed_cut_off("IBKR did not finish its positions", [])
         wait.incomplete("cash unread")
         self.assertEqual(wait.remaining(), 300.0)
         wait.reconciled()
         self.assertFalse(os.path.exists(self.path))
+
+    def test_a_restart_never_counts_a_reconciliation_cut_off_in_the_back_off(self):
+        # Before the restart: cut-offs alone, then cut-offs and a read left unread since.
+        owed = "the reconciliation owed after the start or reconnect was cut off: IBKR did not finish its positions"
+        for unread_since in (0, 1):
+            with self.subTest(unread_since=unread_since):
+                wait = self.wait()
+                for _ in range(20):
+                    wait.owed_cut_off("IBKR did not finish its positions")
+                for _ in range(unread_since):
+                    wait.incomplete("cash unread")
+                before = read_episode(self.path)
+                restarted = self.wait()
+                restarted.incomplete("cash unread")
+                self.assertEqual(restarted.remaining(), 60.0)
+                after = read_episode(self.path)
+                self.assertEqual((after["started"], after["attempts"]), (before["started"], before["attempts"] + 1))
+                self.assertEqual(after["reason"], owed + "; since then, at a start or reconnect: cash unread")
+                restarted.owed_cut_off("IBKR did not finish its positions")
+                self.assertEqual(read_episode(self.path)["reason"], owed, "the latest read is a cut-off again")
+                restarted.reconciled()
+                self.assertFalse(os.path.exists(self.path))
 
     def test_a_reconcile_keeps_an_unreadable_record(self):
         Path(self.path).write_text("{part")

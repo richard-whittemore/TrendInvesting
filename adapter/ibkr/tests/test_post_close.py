@@ -1097,10 +1097,18 @@ class PostCloseTests(unittest.TestCase):
 
     def test_a_reconciliation_cut_off_inside_the_nightly_restart_window_is_not_counted(self):
         loop, _ = self.owed_and_cut_off()
-        loop.conn.maintain()
-        loop.reconcile()
-        with mock.patch.object(loop.conn, "in_nightly_restart", return_value=True):
+        for _ in range(5):
+            loop.conn.pump(0)
+            loop.conn.maintain()
+            if loop.conn.connected and loop.conn.needs_reconciliation:
+                loop.reconcile()
+            if loop._reconciliation_due:
+                break
+        self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: matched, the reconciliation owed")
+        with mock.patch.object(loop.conn, "in_nightly_restart", return_value=True), \
+                self.assertLogs("ibkr", "INFO") as logs:
             self.assertFalse(loop._send_reconciliation())
+        self.assertIn("IBKR had not ended its positions", "\n".join(logs.output), "setup: the reading is cut off")
         self.assertIsNone(self.episode())
 
     # -- the final reads (ADR 0019: one cutoff) -------------------------------

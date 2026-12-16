@@ -1400,12 +1400,13 @@ class AdapterLoop:
         window none is counted (docs/manual/ibkr-adapter.md, "Nightly Gateway
         restart"). One that cannot be recorded stops the adapter, whose exit
         pages, and ends the episode as every stop does (clarification 4).
+        Whether an order is due is not judged here, so the record's empty
+        order_due does not say that none is.
         """
         if self.conn.in_nightly_restart():
             return
         try:
-            self._incomplete.owed_cut_off("the reconciliation owed after the start or reconnect was cut off: " + how,
-                                          self._waiting_deliveries())
+            self._incomplete.owed_cut_off(how, self._waiting_deliveries())
         except OSError:
             log.error("ibkr the incomplete-read record could not be written, so the adapter stops: without it nobody "
                       "would be told that the reconciliation owed is not finished")
