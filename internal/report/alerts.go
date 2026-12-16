@@ -318,7 +318,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// notAtClose is the latest broker snapshot stamped at its read time, if
 	// the latest one is: its ID and why it was not as of the close.
 	var notAtClose [2]string
-	unread := unreadableSnapshots{account: account, boost: isBoost(strategy), open: map[string]int{}, ended: map[string]endedPage{}}
+	unread := unreadableSnapshots{account: account, boost: isBoost(strategy), open: map[string]int{}}
 	// readAt holds each reconciliation input's observation time, by its ID:
 	// the day a pending cash read names.
 	readAt := map[string]time.Time{}

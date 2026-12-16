@@ -32,10 +32,13 @@ var brokerComponentNames = map[string]string{
 // account, the time order, the run's approval, the quantity scale, a shared
 // venue order ID, a sale whose incident is not stated) are not all checked
 // here. So this fails toward paging: a snapshot for the account no later than
-// the last can page but never end a page. Two limits remain. A refused, later
-// snapshot that read everything ends a page early. A snapshot that does not
-// read (an unknown component name, or values that fail validation) is passed
-// over before it gets here, and neither pages nor ends a page.
+// the last can page but never end a page. One that misses a value whose page
+// has ended is a new page with its own key, since a channel that took the
+// first is not sent that key again; one failure can then page twice. Two
+// limits remain. A refused, later snapshot that read everything ends a page
+// early. A snapshot that does not read (an unknown component name, or values
+// that fail validation) is passed over before it gets here, and neither pages
+// nor ends a page.
 type unreadableSnapshots struct {
 	account string
 	boost   bool
@@ -43,24 +46,12 @@ type unreadableSnapshots struct {
 	last time.Time
 	// open is each unreadable component's page, by its index in the alerts.
 	open map[string]int
-	// ended is each component's last ended page and the as-of time of the
-	// snapshot that read it.
-	ended map[string]endedPage
 }
-
-type endedPage struct {
-	page int
-	asOf time.Time
-}
-
-// endedNote begins the sentence a page gains when it ends.
-const endedNote = " This has ended: "
 
 // observe applies broker snapshot p, recorded as e, to the alerts so far: it
 // ends each page whose every component has been read since, and adds one for
-// the components p is the first to miss. A page that has ended is History. A
-// component missed no later than the reading that ended its page is the same
-// episode, so that page stands again, under its key, and is not a second one.
+// the components p is the first to miss. A page that has ended is History
+// and never stands again.
 func (u *unreadableSnapshots) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload) []Alert {
 	if p.AccountID != u.account {
 		return out
@@ -75,18 +66,11 @@ func (u *unreadableSnapshots) observe(out []Alert, e event.Envelope, p event.Bro
 		switch {
 		case p.Readable(c) && open && follows:
 			delete(u.open, c)
-			u.ended[c] = endedPage{page, p.AsOf}
 			if !u.names(page) {
 				out[page].History, out[page].Standing = true, false
-				out[page].Body += endedNote + fmt.Sprintf("by broker snapshot %s every value named here had been read again.", e.ID)
+				out[page].Body += fmt.Sprintf(" This has ended: by broker snapshot %s every value named here had been read again.", e.ID)
 			}
 		case !p.Readable(c) && !open && (u.boost || c != event.BrokerComponentExcessLiquidity):
-			if was, ok := u.ended[c]; ok && !p.AsOf.After(was.asOf) {
-				u.open[c] = was.page
-				out[was.page].History, out[was.page].Standing = false, true
-				out[was.page].Body, _, _ = strings.Cut(out[was.page].Body, endedNote)
-				continue
-			}
 			u.open[c] = len(out)
 			missed = append(missed, c)
 		}

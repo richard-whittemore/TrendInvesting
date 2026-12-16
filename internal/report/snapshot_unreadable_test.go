@@ -182,23 +182,41 @@ func TestASnapshotOutOfTimeOrderMayPageButNeverEndsAPage(t *testing.T) {
 	}
 }
 
-// TestALateSnapshotOfAnEndedEpisodeReopensItsPage: a snapshot that misses the
-// component, recorded after the page ended but no later than the reading
-// that ended it, is the same episode: the page stands again under its key,
-// never a second page, and ends again at the next reading.
-func TestALateSnapshotOfAnEndedEpisodeReopensItsPage(t *testing.T) {
-	for _, late := range []int{1, 2, 3} {
-		s := newStream(t)
-		s.fullSnapshot("joint", 1, event.BrokerComponentOpenOrders)
-		first := unreadablePages(t, s)
-		s.fullSnapshot("joint", 3)
-		s.fullSnapshot("joint", late, event.BrokerComponentOpenOrders)
-		if got := unreadablePages(t, s); !slices.Equal(got, first) {
-			t.Fatalf("late session %d: pages = %+v, want the first page standing as it was: %+v", late, got, first)
-		}
-		s.fullSnapshot("joint", 4)
-		if got := unreadablePages(t, s); len(got) != 1 || !got[0].History || strings.Count(got[0].Body, "This has ended") != 1 {
-			t.Errorf("late session %d: pages = %+v, want it ended once", late, got)
+// TestALateMissAfterThePageEndedIsANewPage: a snapshot that misses a value
+// whose page has ended pages anew under its own key, even when it is no later
+// than the reading that ended it, so a channel that took the first page is
+// told again. Another late miss while the value is open adds nothing.
+func TestALateMissAfterThePageEndedIsANewPage(t *testing.T) {
+	const net, orders = event.BrokerComponentNetLiquidation, event.BrokerComponentOpenOrders
+	for _, c := range []struct {
+		name        string
+		first, late []string
+		title       string
+	}{
+		{"one value", []string{orders}, []string{orders}, "joint: broker snapshot could not read open orders"},
+		{"one of two values", []string{net, orders}, []string{net}, "joint: broker snapshot could not read net liquidation"},
+		{"both values", []string{net, orders}, []string{net, orders}, "joint: broker snapshot could not read net liquidation, open orders"},
+	} {
+		for _, late := range []int{1, 2, 3} {
+			t.Run(fmt.Sprintf("%s, late session %d", c.name, late), func(t *testing.T) {
+				s := newStream(t)
+				s.fullSnapshot("joint", 1, c.first...)
+				s.fullSnapshot("joint", 3)
+				ended := unreadablePages(t, s)
+				s.fullSnapshot("joint", late, c.late...)
+				got := unreadablePages(t, s)
+				if len(got) != 2 || got[0] != ended[0] || !got[0].History || got[1].History || !got[1].Standing || got[1].Key == got[0].Key || got[1].Title != c.title {
+					t.Fatalf("pages = %+v, want the ended page unchanged and a new one standing", got)
+				}
+				s.fullSnapshot("joint", late, c.late...)
+				if again := unreadablePages(t, s); !slices.Equal(again, got) {
+					t.Errorf("a further late miss changed the pages: %+v", again)
+				}
+				s.fullSnapshot("joint", 4)
+				if got = unreadablePages(t, s); len(got) != 2 || !got[1].History {
+					t.Errorf("pages = %+v, want both ended", got)
+				}
+			})
 		}
 	}
 }
