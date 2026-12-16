@@ -190,6 +190,25 @@ class RepairCommandTests(unittest.TestCase):
             command = command.replace("sudo -u ti-trader ", "").replace(folder, engines).replace("CLIENT_ID", "11")
             self.assertEqual(self.run_shell(command), "first 2026-10-02T13:30:01Z highest 120\n")
 
+    def test_the_engine_log_command_counts_every_order_id_on_a_line(self):
+        # A broker snapshot lists every open order on one line, each under
+        # broker_order_id (internal/event BrokerOrder).
+        folder = "/var/lib/trend-investing/engines/INSTANCE"
+        command = self.printed("sudo -u ti-trader find " + folder)
+        command = command.replace("sudo -u ti-trader ", "").replace("CLIENT_ID", "12")
+        for key in ("order_id", "broker_order_id"):
+            orders = ",".join('{{"{}":"order:{}"}}'.format(key, n) for n in ("12:90", "11:700", "12:41"))
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as engines:
+                # No line end, as a stop can leave a log.
+                Path(engines, "run-1.log").write_text(
+                    '{"envelope":{"event_time":"2026-12-01T21:00:00Z","payload":{"open_orders":[' + orders + "]}}}",
+                    encoding="utf-8")
+                Path(engines, "run-2.log").write_text(
+                    '{"envelope":{"event_time":"2026-12-02T21:00:00Z","payload":{"open_orders":[' + orders + "]}}}\n",
+                    encoding="utf-8")
+                self.assertEqual(self.run_shell(command.replace(folder, engines)),
+                                 "first 2026-12-01T21:00:00Z highest 90\n")
+
     def test_the_adapter_log_command_reads_every_send(self):
         command = self.printed("journalctl -u UNIT").replace("sudo journalctl -u UNIT -o cat --no-pager", "cat")
         log = "2026-11-30 09:31:02,118 ibkr sent client_order_id=tw-{} client_id=11 order_id={}\n"

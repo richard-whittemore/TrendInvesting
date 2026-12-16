@@ -802,12 +802,13 @@ file you write by hand, and only this way, with the adapter stopped.
    `first 2026-11-30T14:31:02Z highest 41`.
 
    The engine's logs hold IBKR's reports, in every run's log, set-aside ones
-   included:
+   included. One line can name several orders, and every one is counted:
 
    ```sh
-   sudo -u ti-trader find /var/lib/trend-investing/engines/INSTANCE -type f -exec grep -ahoE '"event_time":"[^"]*".*"order_id":"order:CLIENT_ID:[0-9]+"' {} + |
-     sed -E 's/^"event_time":"([^"]*)".*:([0-9]+)"$/\1 \2/' |
-     awk '{ if (!f || $1 < f) f = $1; if ($2 + 0 > h) h = $2 + 0 } END { print "first", f, "highest", h }'
+   sudo -u ti-trader find /var/lib/trend-investing/engines/INSTANCE -type f -exec grep -ahE '"order:CLIENT_ID:[0-9]+"' {} + |
+     LC_ALL=C awk '{ if (match($0, /"event_time":"[^"]*"/)) { t = substr($0, RSTART + 14, RLENGTH - 15); if (!f || t < f) f = t }
+       while (match($0, /"order:CLIENT_ID:[0-9]+"/)) { split(substr($0, RSTART + 1, RLENGTH - 2), p, ":"); if (p[3] + 0 > h) h = p[3] + 0; $0 = substr($0, RSTART + RLENGTH) } }
+       END { print "first", f, "highest", h }'
    ```
 
    The adapter's own log has one line for each send, but the server drops old
