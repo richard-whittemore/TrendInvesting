@@ -188,6 +188,12 @@ func TestAVenueReportOnARetiredOrderIsRefused(t *testing.T) {
 	if err := applyAfter(t, r, event.FillEventType, event.FillTargetWeightVersion, "late-fill", at, fill); err == nil || !strings.Contains(err.Error(), "retired") {
 		t.Errorf("a fill of the retired order was read, err %v; want it refused as contradicting the retirement", err)
 	}
+	// One that does not describe the order as released is refused for the
+	// retirement too, before the gate's fill rule reads it.
+	past := (&account{}).fill(o, "past-fill", o.Quantity+1, o.LimitPrice, at)
+	if err := applyAfter(t, r, event.FillEventType, event.FillTargetWeightVersion, "past-fill", at, past); err == nil || !strings.Contains(err.Error(), "the retirement was wrong") {
+		t.Errorf("a fill past the retired order's quantity: err %v; want it refused as contradicting the retirement", err)
+	}
 }
 
 // saleOf is the sale back to 98% released under tag, the first attempt's.
