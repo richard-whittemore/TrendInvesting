@@ -590,11 +590,14 @@ For the reading for the reconciliation owed after a start or reconnect:
   reconciliation is recorded; and a record that cannot be read counts as
   showing one. In those cases the first cut-off after a restart is taken as
   the second in a row. This departs from the ratified point above, only by
-  adding a page. The owner has not been asked about it by name.
+  adding a page. It follows from the ratified rule that a second cut-off in a
+  row names the deliveries. It is kept as a known limit, outside the ratified
+  text, and the owner has not been asked about it by name.
 
-**What changes, and what does not.** It adds the 60-minute page for both
-readings, and makes the waiting-delivery page for a reconciliation owed that
-is cut off wait for a second cut-off, but for the known limit above. It
-changes no order, sale or reconciliation rule: nothing reaches the engine
-from a reading that is not complete, and an unavailable balance is not zero
-(ADR 0019).
+**What changes, and what does not.** This paragraph is not part of "How it
+is built". It adds the 60-minute page for both readings, and makes the
+waiting-delivery page for a reconciliation owed that is cut off wait for a
+second cut-off, but for the known limit on the first cut-off after a restart
+(in "How it is built", above). It changes no order, sale or reconciliation
+rule: nothing reaches the engine from a reading that is not complete, and an
+unavailable balance is not zero (ADR 0019).
