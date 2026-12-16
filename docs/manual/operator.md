@@ -560,6 +560,52 @@ executed, so it was sent; another input released it; it does not describe
 the order as released) refuses the approval, naming the order, and
 nothing is written.
 
+**A refused report on a sale.** The engine keeps a report from IBKR that it
+refused (a fill for more shares than the order, say, or one at a version it
+does not read) in its log, but nothing the report says counts. So the order
+may have filled, or still be working, and neither the approval nor the fresh
+run knows. When the log holds one on a sale, `operator approve` names it
+first, whether the run ended normal or in an incident:
+
+```
+CHECK IBKR FIRST: the engine refused report(s) from IBKR that may be about a sale, so it may have filled or may still be working, and the fresh run knows nothing of what they say:
+  sale <client order ID> (20 SPY): execution.fill <input ID>, refused: <why>
+before you start the fresh run, find the order in IBKR's open orders and trades (its orderRef is the sale's ID above), cancel what is still working, and read the holdings and cash; if it sold anything, approve again, to a new -out file, with the book after it: -positions, -cash and -currency
+```
+
+Do that before you start the engine. If you stated the book already, the
+message says instead that it must be the one after that. A report that names no order the log
+released, and cannot be read, is listed too, since it may be about a sale;
+one on a buy is not. The approval is written as before, and the message
+changes nothing in it. If it says the log `could not be read for reports`,
+an order record is at a version this tool does not read: check IBKR's
+orders, trades and holdings against everything the run released. The tool
+reads only the log you approve, so a report on an order an earlier run
+released is not named.
+
+Take most care over the margin alarm's sale back to 98% made while the
+account was **Normal**. It belongs to no incident, so the approval carries
+nothing about it, and if the alarm is urgent again in the fresh run, that is
+a new alarm with a sale of its own (ADR 0019, amended 2026-10-17, readings 2
+and 5; ADR 0026, point 6). Two checks keep the two sales together from going
+below 98%:
+
+- The engine sizes the new sale from IBKR's holding, less every sell IBKR
+  lists as working, less the shares 98% keeps. If the first sale filled, or
+  is still listed, it plans only what is still left to sell, often nothing.
+  If the open orders or holdings cannot be read, it sells nothing.
+- The adapter compares the fresh run's first reading with the book: the last
+  close with the fills recorded since, or the book you state. If IBKR's
+  holdings differ, it sends the engine no IBKR snapshot, so no sale is
+  sized, and the engine halts.
+
+*Limit.* The fresh run does not count the first sale itself, as the run that
+made it did. If the book **you** approve with leaves out what the sale sold,
+and IBKR's reading also still shows the old holding with no working order,
+both checks pass and the second sale sells too much: below 98%, and into a
+short if the holding was above about 196% of net liquidation. So state the
+book only after the sale shows as filled or cancelled in IBKR.
+
 **An account's first run** is approved too, with the book it starts from,
 since there is no previous log to read. Check the paper account's holdings
 and total cash (`TotalCashValue`) in IBKR, then:
@@ -742,6 +788,11 @@ Tests: `TestTheKillSwitchIsRecordedInTheInbox`,
 `TestTheAdaptersSettlementLineIsOneTheApprovalReads`,
 `TestTheApprovalWarnsOfAKillSwitchLeftEngaged`,
 `TestTheApprovalWarnsOfTheSwitchThisAccountLeftEngaged`,
+`TestTheApprovalNamesARefusedReportOnASale`,
+`TestAnIRAsRefusedReportIsReadByItsOwnRule`,
+`TestTheApprovalSaysWhenItCannotReadTheSalesReports`,
+`TestAFreshRunSizesAnUrgentSaleFromWhatIBKRShowsOfTheRefusedOne`,
+`TestTheRunThatSoldStillCountsTheRefusedSale`,
 `TestTheInboxAndApprovalDirectoriesAreFlushed`,
 `TestEachClearedOrderIDIsTrimmed`,
 `TestARecordTheEngineCouldNotReadIsRefused`,
@@ -797,6 +848,10 @@ the owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
 `test_the_retire_command_line`) and
 `test_an_order_ibkr_can_never_accept_stops_until_the_owner_retires_it`
 (`adapter/ibkr/tests/test_paper.py`);
+`test_a_fresh_run_is_not_given_a_reading_that_misses_the_ended_runs_refused_sale`
+and `test_a_fresh_run_is_not_given_a_reading_that_misses_a_sale_the_stated_book_holds`
+(`adapter/ibkr/tests/test_post_close.py`, the first reading a fresh run's
+engine is not given);
 `deploy/rehearsal/test-operator-user.sh` (the provisioner gives an existing
 `ti-operator` the group `ti-trader`, or stops naming the mismatch).
 

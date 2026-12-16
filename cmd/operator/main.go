@@ -433,7 +433,7 @@ func approve(args []string, out io.Writer) error {
 	if err := create(*outPath, append(raw, '\n')); err != nil {
 		return err
 	}
-	return describe(out, name, end, approval, *outPath)
+	return describe(out, name, recovery.Entries, end, approval, *outPath)
 }
 
 // startingBook reads the starting book from -positions, -cash and
@@ -527,9 +527,12 @@ func create(path string, raw []byte) error {
 	return nil
 }
 
-// describe says what the approval states and what the operator does next.
-func describe(out io.Writer, name string, end restart.EndState, approval event.OperatorRunApprovedPayload, path string) error {
+// describe says what the approval states and what the operator does next,
+// after any refused report from IBKR on a sale that entries, the log's
+// records, hold (writeRefusedSaleReports).
+func describe(out io.Writer, name string, entries []journal.Entry, end restart.EndState, approval event.OperatorRunApprovedPayload, path string) error {
 	var b strings.Builder
+	writeRefusedSaleReports(&b, name, entries, end, approval.StartingBook != nil)
 	switch r := end.Rebalance; {
 	case !end.Momentum:
 		fmt.Fprintf(&b, "%s ends with Boost latched %t", name, end.Latched)

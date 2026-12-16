@@ -449,8 +449,11 @@ class PostCloseTests(unittest.TestCase):
         self.assertEqual((friday["cash_drift"], friday["unexplained_cash"]), (12.5, 22.5))
 
     # -- a fresh run's first batch (ADR 0019, ADR 0027, amended 2026-10-18) --
-    def fresh_run(self, between=lambda: None):
-        """THURSDAY's batch in the first run, then a fresh run approved after it, whose first batch is FRIDAY's."""
+    def fresh_run(self, between=lambda: None, starting_book=None):
+        """THURSDAY's batch in the first run, then a fresh run approved after it, whose first batch is FRIDAY's.
+
+        starting_book is the book the fresh run's approval states, None when it states none.
+        """
         envelopes = session_envelopes([THURSDAY])
         write_stream(self.folder, THURSDAY, envelopes)
         self.fake.server_time = EVENING - 86400
@@ -464,7 +467,8 @@ class PostCloseTests(unittest.TestCase):
         fresh_name = RUN + "-2"
         self.engine_log = str(Path(self.dir.name) / (fresh_name + ".log"))
         self.engine = LoggedEngine(self.engine_log, approval=run_approval(
-            ACCOUNT, previous_log=RUN + ".log", previous_log_final_hash=final_hash(self.folder.parent.parent / (RUN + ".log"))))
+            ACCOUNT, previous_log=RUN + ".log", previous_log_final_hash=final_hash(self.folder.parent.parent / (RUN + ".log")),
+            starting_book=starting_book))
         self.fake.server_time = EVENING
         write_stream(self.streams / fresh_name, FRIDAY, session_envelopes([FRIDAY], run=fresh_name))
         fresh = self.loop()
@@ -505,6 +509,23 @@ class PostCloseTests(unittest.TestCase):
             lambda: setattr(self.fake, "positions", [(ACCOUNT, contract(), Decimal("197"), 312.5)])),
             "SPY 197", "SPY 147")
         self.assertIn(RUN + ".log", why, "names the earlier run whose close it was compared with")
+
+    def test_a_fresh_run_is_not_given_a_reading_that_misses_the_ended_runs_refused_sale(self):
+        # The ended run's engine refused IBKR's fill of a sale of 50 SPY and
+        # kept it in its log. IBKR still shows the 147 held before the sale.
+        # The fresh run's engine would size a second sale from that, so it
+        # must get no broker snapshot: the reading is not the last close less
+        # the recorded fill, only its reconciliation goes, and the engine halts.
+        fill = {"account_id": ACCOUNT, "client_order_id": "tw-sale", "fill_id": "0001f4e8.refused.01.01", "instrument_id": "SPY",
+                "side": "sell", "quantity": 50, "price": 312.5, "commission": 0, "filled_at": "2027-01-14T15:00:00Z"}
+        self.withheld(lambda: self.fresh_run(
+            lambda: commit(self.engine, "fill:refused", kind=FILL_TYPE, version=FILL_VERSION, payload=fill)),
+            "IBKR holds SPY 147", "give SPY 97")
+
+    def test_a_fresh_run_is_not_given_a_reading_that_misses_a_sale_the_stated_book_holds(self):
+        # The owner's approval states the book after the sale, 97 SPY, and
+        # IBKR still shows 147: no broker snapshot goes, so no sale is sized.
+        self.withheld(lambda: self.fresh_run(starting_book=({"SPY": 97}, 115625.0)), "IBKR holds SPY 147", "give SPY 97")
 
     # -- a book that first states cash (ADR 0019, "Explained means", condition 1) --
     def with_cash(self):
