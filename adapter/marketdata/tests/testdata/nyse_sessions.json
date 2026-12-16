@@ -1,5 +1,5 @@
 {
-  "_about": "NYSE sessions and the New York hour each closes. Written from NYSE's holiday and early-close rules, never generated from either calendar, so keep it that way when extending it. Agrees with the holiday and early-close lists the calendar tests held before, of which the 2026-2028 early closes were checked against nyse.com/markets/hours-calendars on 2026-10-16. 2029 and 2030 follow the rules only: check them when NYSE publishes those years.",
+  "_about": "NYSE sessions and the New York hour each closes. Written from NYSE's holiday and early-close rules, never generated from either calendar, so keep it that way when extending it. Agrees with the lists the calendar tests held before (holidays 2024-2027, early closes 2022-2028), of which the 2026-2028 early closes were checked against nyse.com/markets/hours-calendars on 2026-10-16. Everything else, all of 2029 and 2030 included, follows the rules only: check those two years when NYSE publishes them.",
   "special_closures": ["2025-01-09"],
   "sessions": {
     "2022-01-03": 16,
