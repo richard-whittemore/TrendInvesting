@@ -2,7 +2,7 @@
 
 *For the owner. What share of each IRA the program means for bonds at your
 age, how it is worked out each month, where you can see it, and what can go
-wrong. The Traditional IRA has traded on IBKR paper since 2026-11-30, never
+wrong. The Traditional IRA has run on IBKR paper since 2026-11-30, never
 on the real account, and the Roth IRA is on hold ([momentum](momentum.md),
 "Where this stands"). Your birth month is named in the IRA's configuration on
 the server, never in the repository. Terms are in
