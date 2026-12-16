@@ -250,6 +250,8 @@ def parse_execution_time(text):
 
 
 def _price(value, what):
+    """A price IBKR reports as an exact Decimal (ADR 0019), or None when ibapi marks it unset. An unset price is never
+    a number: whoever needs the price must refuse None (reports.OrderReportJournal, for a fill)."""
     if value is None or (isinstance(value, float) and value >= _UNSET_PRICE):
         return None
     return to_decimal(value, what)
@@ -279,9 +281,9 @@ def execution_report(contract, execution, received_at=None):
         broker_order_id=execution.orderId, perm_id=execution.permId,
         client_order_id=execution.orderRef or None, con_id=contract.conId,
         symbol=engine_symbol(contract.symbol), side=execution.side,
-        shares=to_decimal(execution.shares, "shares"), price=to_decimal(execution.price, "price"),
+        shares=to_decimal(execution.shares, "shares"), price=_price(execution.price, "price"),
         cum_qty=to_decimal(execution.cumQty, "cumQty"),
-        avg_price=to_decimal(execution.avgPrice, "avgPrice"),
+        avg_price=_price(execution.avgPrice, "avgPrice"),
         time=execution.time, occurred_at=occurred_at if received_at is None else max(occurred_at, received_at))
 
 
@@ -396,8 +398,10 @@ class OrderTracker:
             client_order_id=self._client_ids.get(key), ibkr_status=status,
             lifecycle=lifecycle, filled=to_decimal(filled, "filled"),
             remaining=to_decimal(remaining, "remaining"),
-            avg_fill_price=to_decimal(avg_fill_price, "avgFillPrice"),
-            last_fill_price=to_decimal(last_fill_price, "lastFillPrice"),
+            # Absent when unset, whatever is filled: a fill is recorded at its execution's price, never at these
+            # (ADR 0022), so an unfilled order's unset price stops nothing.
+            avg_fill_price=_price(avg_fill_price, "avgFillPrice"),
+            last_fill_price=_price(last_fill_price, "lastFillPrice"),
             ibkr_code=code, reason=reason)
         self._emit(key, report)
 

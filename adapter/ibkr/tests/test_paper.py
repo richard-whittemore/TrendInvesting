@@ -1012,6 +1012,50 @@ class OrderReportJournalTests(unittest.TestCase):
                 j.on_record(commission)
             self.assertEqual(inputs, [])
 
+    def tracked(self, execution_price, status_price):
+        """IBKR's callbacks for one order of 3 shares, filled, through the tracker to the journal.
+
+        Returns a function that delivers the callbacks, and the list the journalled records go to.
+        """
+        h = Harness()
+        h.conn.connect()
+        j, inputs = self.journal()
+        h.conn.subscribe(OrderTracker(ACCOUNT, 11, j.on_record, unverified_receipt=lambda: None).on_event)
+        cb = h.fake.callbacks
+        ex = execution(order_ref="tw-1", side="SLD", shares="3", cum_qty="3", price=execution_price,
+                       avg_price=status_price)
+
+        def status(name, filled, remaining, price):
+            cb.order_status(7, name, Decimal(filled), Decimal(remaining), price, 9001, 0, price, 11, "", 0.0)
+
+        def deliver():
+            cb.open_order(7, contract(), order(order_ref="tw-1", action="SELL", total_quantity=Decimal("3"),
+                                               order_type="LMT", lmt_price=401.5),
+                          SimpleNamespace(status="Submitted"))
+            status("Submitted", "0", "3", sys.float_info.max)
+            status("Filled", "3", "0", status_price)
+            cb.exec_details(-1, contract(), ex)
+            cb.commission_report(SimpleNamespace(execId=ex.execId, commissionAndFees=1.0, currency="USD"))
+            while h.conn.pump(0.001) is not None:
+                pass
+
+        return deliver, inputs
+
+    def test_a_fill_is_recorded_at_its_executions_price_when_the_status_gives_none(self):
+        deliver, inputs = self.tracked(execution_price=401.75, status_price=sys.float_info.max)
+        deliver()
+        self.assertEqual([r.event_type for r in inputs], [LIFECYCLE_TYPE, FILL_TYPE])
+        self.assertEqual(inputs[1].payload["price"], 401.75)
+
+    def test_a_filled_order_whose_execution_has_no_price_stops_with_no_fill_recorded(self):
+        # The status's own average is never taken in the execution's place.
+        for status_price in (401.75, sys.float_info.max):
+            deliver, inputs = self.tracked(execution_price=sys.float_info.max, status_price=status_price)
+            with self.subTest(status_price=status_price), self.assertRaises(UnreportableOrder) as raised:
+                deliver()
+            self.assertIn("has price None", str(raised.exception))
+            self.assertEqual([r.event_type for r in inputs], [LIFECYCLE_TYPE])
+
     def test_the_commission_is_bounded_by_the_orders_notional_when_the_order_is_known(self):
         # The order sent was 3 shares at 401.5, a notional of 1204.5.
         for commission, refused in ((Decimal("1204.49"), False), (Decimal("1204.5"), True)):

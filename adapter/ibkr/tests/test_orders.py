@@ -18,6 +18,8 @@ from orders import (BrokerOrdersIncomplete, OrderTracker, OrderStatusReport, Ope
                     collect_settled_broker_orders, execution_report, match_on_reconnect, parse_execution_time)
 
 STATE = SimpleNamespace(status="Submitted")
+# ibapi marks an unset price with sys.float_info.max (ibapi.const.UNSET_DOUBLE).
+UNSET_DOUBLE = sys.float_info.max
 
 
 def status(cb, order_id, ibkr_status, filled, remaining, avg=0.0, last=0.0, perm_id=9001,
@@ -70,6 +72,34 @@ class OrderStatusTests(unittest.TestCase):
                          ("tag-1", Decimal("4"), Decimal("101.25"), "BOT"))
         self.assertEqual(fills[0].occurred_at, datetime(2026, 10, 16, 13, 30, 1, tzinfo=timezone.utc))
         self.assertEqual(fills[0].time, "20261016 09:30:01 US/Eastern")
+
+    def test_an_unset_fill_price_in_a_status_is_absent_and_the_status_is_still_recorded(self):
+        t = Tracked()
+        t.cb.open_order(7, contract(), order(total_quantity=Decimal("10")), STATE)
+        status(t.cb, 7, "Submitted", "0", "10", avg=UNSET_DOUBLE, last=UNSET_DOUBLE)
+        status(t.cb, 7, "Submitted", "4", "6", avg=101.25, last=UNSET_DOUBLE)
+        status(t.cb, 7, "Filled", "10", "0", avg=UNSET_DOUBLE, last=101.333)
+        t.drain()
+        self.assertEqual([(s.lifecycle, s.filled, s.avg_fill_price, s.last_fill_price)
+                          for s in t.of(OrderStatusReport)],
+                         [("submitted", Decimal("0"), None, None),
+                          ("submitted", Decimal("4"), Decimal("101.25"), None),
+                          (None, Decimal("10"), None, Decimal("101.333"))])
+
+    def test_a_status_of_an_unfilled_order_at_zero_is_recorded_as_ibkr_states_it(self):
+        t = Tracked()
+        t.cb.open_order(7, contract(), order(total_quantity=Decimal("10")), STATE)
+        status(t.cb, 7, "Submitted", "0", "10", avg=0.0, last=0.0)
+        t.drain()
+        self.assertEqual([(s.lifecycle, s.avg_fill_price, s.last_fill_price) for s in t.of(OrderStatusReport)],
+                         [("submitted", Decimal("0"), Decimal("0"))])
+
+    def test_an_unset_execution_price_is_absent_and_never_a_number(self):
+        report = execution_report(contract(), execution(price=UNSET_DOUBLE, avg_price=UNSET_DOUBLE))
+        self.assertEqual((report.price, report.avg_price), (None, None))
+        self.assertEqual((report.shares, report.cum_qty), (Decimal("4"), Decimal("4")))
+        normal = execution_report(contract(), execution(price=101.25, avg_price=101.3))
+        self.assertEqual((normal.price, normal.avg_price), (Decimal("101.25"), Decimal("101.3")))
 
     def test_open_order_record_carries_ibkr_ids_and_the_tag(self):
         t = Tracked()
