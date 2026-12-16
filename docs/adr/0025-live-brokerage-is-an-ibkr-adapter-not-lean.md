@@ -553,8 +553,9 @@ and nobody is told.
   that a failed write of a wait's name is only logged. Both are kept as a
   known limit, outside the ratified text, and the owner has not been asked
   about them by name.
-- A failure to remove the record never discards a finished reading and never
-  replaces a stop's own reason.
+- A failure to remove the record is logged. It never discards a finished
+  reading, never replaces a stop's own reason, and never stops the adapter at
+  a good reconcile.
   The same run tries the removal again at each good reconcile and at each
   post-close reading that finishes. A removal that fails again is logged and
   stops nothing. If an incomplete read comes first, it starts an episode of

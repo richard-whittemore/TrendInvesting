@@ -476,6 +476,27 @@ class EpisodeRecordTests(unittest.TestCase):
             wait.incomplete("positions unread")
             self.assertEqual(wait.remaining(), pause)
 
+    def test_a_record_a_good_reconcile_cannot_remove_stops_nothing_and_is_tried_again(self):
+        # ADR 0025, "How it is built": a removal that fails is logged and decides nothing else.
+        for reads_after_close in (True, False):
+            with self.subTest(reads_after_close=reads_after_close):
+                self.clock = Clock()
+                wait = IncompleteReadWait(self.path, self.clock.now, self.clock.monotonic, reads_after_close)
+                wait.incomplete("positions unread")
+                with self.stuck(), self.assertLogs("ibkr", "ERROR") as logs:
+                    wait.reconciled()
+                self.assertIn("could not be removed", logs.output[0])
+                self.assertIsNotNone(read_episode(self.path), "setup: the record stays")
+                wait.reconciled()
+                self.assertIsNone(read_episode(self.path))
+
+    def test_a_removal_tried_again_does_not_say_again_that_the_episode_closed(self):
+        wait = self.left_over("finished")
+        with self.stuck(), self.assertLogs("ibkr", "INFO") as logs:
+            wait.reconciled()
+        self.assertEqual([line for line in logs.output if "the episode is closed" in line], [])
+        self.assertIn("could not be removed", logs.output[0])
+
     def test_a_good_reconcile_removes_the_record_of_a_finished_episode_that_stayed(self):
         for end in ("finished", "stopped"):
             with self.subTest(end=end):

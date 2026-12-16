@@ -400,12 +400,13 @@ class IncompleteReadWait:
         after the close. A record that cannot be read may be such a one, so it stays too (fail closed, AGENTS.md):
         the reporter says it cannot be read, and the next incomplete read or complete reading replaces or ends it.
         With no reading after the close ever taken, every episode ends here. A record this run ended and could not
-        remove is tried again; a failure is logged and stops nothing (ADR 0025, "How it is built")."""
+        remove is tried again. A removal that fails, the first or a later one, is logged and stops nothing (ADR 0025,
+        "How it is built")."""
         if self._left_over:
-            self._logged(self.complete)
+            self._logged(self._clear)
             return
         if not self._reads_after_close:
-            self.complete()
+            self._logged(self.complete)
             return
         try:
             record = self._record if self._record is not None else read_episode(self._path)
@@ -414,7 +415,7 @@ class IncompleteReadWait:
                       "is complete", self._path, err)
             return
         if record is None or not _after_close(record):
-            self.complete()
+            self._logged(self.complete)
             return
         self._uncounted, self._next_read = record["attempts"], None
 
