@@ -3,6 +3,7 @@ package manualaudit
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -68,22 +69,49 @@ func TestOOMScoreAdjustOrdersWhoTheKernelKillsFirst(t *testing.T) {
 	}
 }
 
+// The kill order the manual's Memory section states is read from the unit
+// files that own it, and each score is required in the table row naming its
+// units and in the prose that repeats it (docs/manual/server.md, "Memory").
+// The measured peak and its date are the incident record, owned by no file.
 func TestMemoryManualExplainsTheKillOrderAndTheMeasuredDataPeak(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", "server.md"))
-	if err != nil {
-		t.Fatal(err)
+	const memory = "Memory"
+	section := manualSection(t, "server.md", memory)
+	dir := filepath.Join(repoRoot(t), "deploy", "systemd")
+	score := func(units ...string) (sign, digits string) {
+		t.Helper()
+		var value string
+		for _, unit := range units {
+			got := serviceDirectives(t, filepath.Join(dir, unit), "OOMScoreAdjust")
+			if len(got) != 1 {
+				t.Fatalf("%s: [Service] OOMScoreAdjust = %v, want exactly one", unit, got)
+			}
+			if value != "" && got[0] != value {
+				t.Fatalf("%s: OOMScoreAdjust %s differs from %s, so the manual's row for them cannot state one score", unit, got[0], value)
+			}
+			value = got[0]
+		}
+		if strings.HasPrefix(value, "-") {
+			return "-", value[1:]
+		}
+		return "", value
 	}
-	text := string(raw)
-	start := strings.Index(text, "\n## Memory\n")
-	if start < 0 {
-		t.Fatal(`server.md has no "## Memory" section`)
+	// row requires the table row for the units cell to carry the score.
+	row := func(cell string, units ...string) (sign, digits string) {
+		sign, digits = score(units...)
+		requireEvery(t, section, memory, regexp.QuoteMeta(cell)+` \| `+sign+`{N} \|`, regexp.QuoteMeta(digits), "the OOMScoreAdjust of "+cell)
+		return sign, digits
 	}
-	section := text[start+len("\n## Memory\n"):]
-	if end := strings.Index(section, "\n## "); end >= 0 {
-		section = section[:end]
-	}
-	section = strings.Join(strings.Fields(section), " ")
-	for _, want := range []string{"OOMScoreAdjust", "| 1000 |", "-900", "-500", "477 MB", "2026-12-01"} {
+	row("`ti-data`, `ti-data@`, `ti-flex@`, `ti-reporter@`, `ti-memory`, `ti-cpu-steal`", "ti-data.service", "ti-data@.service", "ti-flex@.service", "ti-reporter@.service", "ti-memory.service", "ti-cpu-steal.service")
+	row("`ti-engine@`, `ti-adapter-boost`, `ti-adapter@`", "ti-engine@.service", "ti-adapter-boost.service", "ti-adapter@.service")
+	// The Gateway's score is also stated in two sentences, which a changed
+	// unit file must change as well.
+	sign, digits := row("`ti-gateway`, `ti-gateway@`", "ti-gateway.service", "ti-gateway@.service")
+	requireEvery(t, section, memory, `The Gateways take their `+sign+`{N} only when systemd starts them`, regexp.QuoteMeta(digits), "the Gateway score at systemd start")
+	requireEvery(t, section, memory, `the Gateway's Java process carries `+sign+`{N}`, regexp.QuoteMeta(digits), "the Gateway score a child process inherits")
+
+	// The measured data-job peak and its date are the incident record that
+	// the section exists to explain; no code or unit file owns them.
+	for _, want := range []string{"477 MB", "2026-12-01"} {
 		if !strings.Contains(section, want) {
 			t.Errorf("Memory section lacks %q", want)
 		}
