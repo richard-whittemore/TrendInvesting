@@ -116,6 +116,31 @@ class BookBasisTests(unittest.TestCase):
                     for read in ("walked", "kept"):
                         self.assertEqual(previous_close(fresh, cache)[0].cashless, cashless, read)
 
+    def test_a_runs_own_cash_book_is_cashless_while_the_runs_before_it_verified_none(self):
+        # The run now running holds its own snapshot, which states cash, but
+        # no starting book and no explained result: whether its cash was
+        # verified is what the runs before it say.
+        for name, steps, cashless in (
+                ("never-verified", [3], True),
+                ("explained", [3, ("explained", True)], False),
+                ("always-cash", [4], False)):
+            for book in (({}, 100.0), None):
+                with self.subTest(name=name, book=book):
+                    first, fresh, cache = (str(self.root / "{}-{}{}".format(name, book is None, end))
+                                           for end in (".log", "-2.log", ".basis"))
+                    engine = LoggedEngine(first, approval=run_approval(ACCOUNT, starting_book=book) if book else None)
+                    for n, step in enumerate(steps):
+                        if isinstance(step, int):
+                            self.book_at(engine, "b{}".format(n), step)
+                        else:
+                            self.cash_result(engine, "r{}".format(n), *step)
+                    running = LoggedEngine(fresh, approval=run_approval(ACCOUNT, previous_log=Path(first).name,
+                                                                        previous_log_final_hash=final_hash(first)))
+                    self.book_at(running, "own", 4)
+                    for read in ("walked", "kept"):
+                        daily, _ = previous_close(fresh, cache)
+                        self.assertEqual((daily.own, daily.cashless), (True, cashless), read)
+
     def test_the_runs_own_snapshot_is_its_book(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         snapshot(engine, "b1", {"SPY": 2}, 90.0)
