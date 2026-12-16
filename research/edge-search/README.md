@@ -171,7 +171,7 @@ backtest runs on their servers.
   `research/history/futures-local` engine and the Pinnacle files, which are not in
   the repository. They are the one place the live research imports history
   (`futures-local`, and through it `qc-cloud-futures/rules.py`), and
-  `test_followup.py` runs `carry.py`, so those files must keep importing. The
+  `test_followup.py` imports and runs both, so those files must keep importing. The
   data paths have no default: set `PINNACLE_DIR` (the CLC directory) and
   `TB3MS_CSV` (the rate file).
 

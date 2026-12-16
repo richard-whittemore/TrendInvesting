@@ -65,6 +65,13 @@ func TestEveryDay2022To2030MatchesTheCommittedFixture(t *testing.T) {
 			t.Errorf("%s: close %v, want hour %d New York time", iso, c, hour)
 		}
 	}
+	// The fixture covers all the calendar does: a year added to the calendar
+	// alone fails here.
+	for _, outside := range []string{"2021-12-31", "2031-01-02"} {
+		if _, err := nysecalendar.IsTradingDay(date(outside)); !errors.Is(err, nysecalendar.ErrOutOfRange) {
+			t.Errorf("%s is outside the fixture: err %v, want ErrOutOfRange", outside, err)
+		}
+	}
 	if seen != len(f.Sessions) {
 		t.Errorf("walked %d sessions, fixture has %d", seen, len(f.Sessions))
 	}

@@ -145,7 +145,7 @@ research-test:
 	cd research/edge-search/universe && python3 -m unittest test_universe
 	cd research/edge-search/portfolio && python3 -m unittest test_blend
 	cd research/edge-search/sectors && python3 -m unittest test_sectors
-	python3 -m compileall -q research/edge-search
+	python3 -m compileall -q -f research/edge-search
 
 # Shell tests for the deploy rehearsal, the provisioner's architecture
 # rules and the server's build (no Docker needed; test-build.sh
