@@ -231,6 +231,10 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 	if incident == "" && len(settlements) == 0 {
 		return saleAttempt{}, nil
 	}
+	// decode reads an input, which the log keeps even when the engine
+	// refused it: one that is no JSON of its type refuses the reading, and
+	// whether one that does not validate counts is each case's own. The
+	// engine's own decisions are read by readDecision.
 	decode := func(env event.Envelope, v any) error {
 		if err := json.Unmarshal(env.Payload, v); err != nil {
 			return fmt.Errorf("engine: decode %s in %s: %w", env.ID, logName, err)
@@ -254,8 +258,8 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				a.attempted, a.clientOrderID, a.retired = *in.SaleAttempted, in.SaleClientOrderID, in.SaleRetiredAttempts
 			}
 		case entry.Kind == journal.KindDecision && env.Type == event.OrderPlannedEventType:
-			var p event.OrderPlannedPayload
-			if err := decode(env, &p); err != nil {
+			p, err := readDecision[event.OrderPlannedPayload](env, event.OrderPlannedVersions(), logName)
+			if err != nil {
 				return saleAttempt{}, err
 			}
 			if p.Sale != (event.SaleFigures{}) && incident != "" && p.Tag == incident {
@@ -263,8 +267,8 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				sales[p.ClientOrderID] = true
 			}
 		case entry.Kind == journal.KindDecision && env.Type == event.SaleWithheldEventType:
-			var p event.SaleWithheldPayload
-			if err := decode(env, &p); err != nil {
+			p, err := readDecision[event.SaleWithheldPayload](env, []uint32{event.SaleWithheldSchemaVersion}, logName)
+			if err != nil {
 				return saleAttempt{}, err
 			}
 			if incident != "" && p.Tag == incident && p.Attempted() {
@@ -275,12 +279,17 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 			if err := decode(env, &p); err != nil {
 				return saleAttempt{}, err
 			}
+			// The engine refuses a retirement it cannot read (ADR 0015), so
+			// it retired nothing and the attempt stays spent.
+			if !slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) || p.ValidateSchema(env.SchemaVersion) != nil {
+				continue
+			}
 			if r.retire(env.ID, p) != nil || !sales[p.ClientOrderID] {
 				continue
 			}
 			a.retireSale(p.ClientOrderID)
 		default:
-			if err := r.observe(entry, input, decode); err != nil {
+			if err := r.observe(entry, input, logName, decode); err != nil {
 				return saleAttempt{}, err
 			}
 		}
@@ -344,15 +353,25 @@ func newRetirements(account string) *retirements {
 // execution of its account; and a broker snapshot of its account listing
 // the order under its instrument. A report or execution on an order retired
 // already contradicts the retirement and is refused, naming nothing. A
-// record that cannot be decoded refuses, through decode. input is the
-// input whose decisions entry is among, recorded with an order's first
-// release.
-func (r *retirements) observe(entry journal.Entry, input string, decode func(event.Envelope, any) error) error {
+// record that cannot be decoded refuses, through decode, and so does a
+// release that does not read at its schema version (readDecision).
+//
+// Invariant: a venue's report, execution or listing is held to nothing
+// beyond the above, so one that does not validate still names its order. It
+// is evidence that the order was sent, and an earlier build may have read
+// one this build would not (ADR 0015): passing it over could apply a
+// retirement that build refused and attempt the incident's one sale twice
+// (ADR 0019, amended 2026-10-15; fail closed, AGENTS.md). Taken at its word,
+// it leaves the attempt spent.
+//
+// input is the input whose decisions entry is among, recorded with an
+// order's first release.
+func (r *retirements) observe(entry journal.Entry, input, logName string, decode func(event.Envelope, any) error) error {
 	env := entry.Envelope
 	switch {
 	case entry.Kind == journal.KindDecision && env.Type == event.OrderReleasedEventType:
-		var p event.OrderReleasedPayload
-		if err := decode(env, &p); err != nil {
+		p, err := readDecision[event.OrderReleasedPayload](env, event.OrderReleasedVersions(), logName)
+		if err != nil {
 			return err
 		}
 		if _, ok := r.released[p.ClientOrderID]; !ok {

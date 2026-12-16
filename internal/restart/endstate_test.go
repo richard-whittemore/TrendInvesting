@@ -48,14 +48,16 @@ func backdatedKillSwitchEntry(t *testing.T, id string, engaged bool) journal.Ent
 func incidentSale(t *testing.T, tag string) journal.Entry {
 	return recorded(t, journal.KindDecision, "order-planned:sale", event.OrderPlannedEventType, event.OrderPlannedSafetyVersion, event.OrderPlannedPayload{
 		AccountID: "joint", Tag: tag, ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90,
-		Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit},
+		Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, NetLiquidation: 4000, HeldQuantity: 5, ReferencePrice: 90, PriceBand: 0.05,
+		Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, SnapshotID: "broker:1", ToTarget: 5, WithinHolding: 5, NeverBelow: 5},
 	})
 }
 
 // saleReleased is the release of order client, a sale of 5 SPY at 90.
 func saleReleased(t *testing.T, client string) journal.Entry {
 	return recorded(t, journal.KindDecision, "order-released:"+client, event.OrderReleasedEventType, event.OrderReleasedSchemaVersion, event.OrderReleasedPayload{
-		AccountID: "joint", ClientOrderID: client, InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90, Mode: event.TradingModePaper, Send: true,
+		AccountID: "joint", PlanID: "order-planned:" + client, Tag: incidentID, ClientOrderID: client, InstrumentID: "SPY", Side: event.OrderSideSell,
+		Quantity: 5, LimitPrice: 90, Mode: event.TradingModePaper, Send: true, Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 90, OrdersInDecision: 1},
 	})
 }
 
@@ -70,6 +72,7 @@ func saleReported(t *testing.T, client string) journal.Entry {
 func saleWithheldEntry(t *testing.T, tag, reason string) journal.Entry {
 	return recorded(t, journal.KindDecision, "sale-withheld:"+reason, event.SaleWithheldEventType, event.SaleWithheldSchemaVersion, event.SaleWithheldPayload{
 		AccountID: "joint", Tag: tag, ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Reason: reason,
+		Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, Detail: "x",
 	})
 }
 
@@ -138,7 +141,8 @@ func listingOf(t *testing.T, client, account, instrument string) journal.Entry {
 func incidentSaleAgain(t *testing.T, tag string) journal.Entry {
 	return recorded(t, journal.KindDecision, "order-planned:sale-2", event.OrderPlannedEventType, event.OrderPlannedSafetyVersion, event.OrderPlannedPayload{
 		AccountID: "joint", Tag: tag, ClientOrderID: "joint-sale-2", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90,
-		Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit},
+		Phase: event.OrderSideSell, OrderType: event.OrderTypeLimit, NetLiquidation: 4000, HeldQuantity: 5, ReferencePrice: 90, PriceBand: 0.05,
+		Sale: event.SaleFigures{Kind: event.SaleKindIncident, Trigger: event.SaleTriggerExit, SnapshotID: "broker:1", ToTarget: 5, WithinHolding: 5, NeverBelow: 5},
 	})
 }
 
@@ -253,6 +257,62 @@ func TestReadEndStateRefusesAnUndecodableRecord(t *testing.T) {
 	state.Envelope.Payload = json.RawMessage(`not json`)
 	if _, err := restart.ReadEndState([]journal.Entry{state}, "joint", "run-1.log"); err == nil || !strings.Contains(err.Error(), state.Envelope.ID) {
 		t.Errorf("ReadEndState = %v, want the undecodable state refused", err)
+	}
+}
+
+// TestReadEndStateReadsAnEngineOrderRecordOnlyAtItsSchema: an order record
+// the engine wrote is the evidence of the incident's one sale, attempted once
+// and never retried (ADR 0019, amended 2026-10-15), so one at a schema
+// version this build does not read, or that does not validate at it, refuses
+// by its ID (ADR 0015): a null record would otherwise read as no attempt.
+func TestReadEndStateReadsAnEngineOrderRecordOnlyAtItsSchema(t *testing.T) {
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+	for _, record := range []journal.Entry{incidentSale(t, incidentID), saleWithheldEntry(t, incidentID, event.SaleWithheldUnreadable), saleReleased(t, "joint-sale-1")} {
+		null, unknown := record, record
+		null.Envelope.Payload = json.RawMessage(`null`)
+		unknown.Envelope.SchemaVersion = 99
+		for name, broken := range map[string]journal.Entry{"null": null, "at version 99": unknown} {
+			end, err := restart.ReadEndState([]journal.Entry{halted, broken}, "joint", "run-1.log")
+			if err == nil || !strings.Contains(err.Error(), broken.Envelope.ID) || !strings.Contains(err.Error(), "run-1.log") {
+				t.Errorf("%s %s: ReadEndState = %+v, %v, want a refusal naming it in run-1.log", broken.Envelope.ID, name, end, err)
+			}
+		}
+	}
+}
+
+// TestARetirementTheEngineCannotReadLeavesTheSaleAttempted: the log keeps an
+// input the engine refused, and the engine refuses a retirement at a schema
+// version it does not read or that does not validate (ADR 0015), so the sale
+// it names stays the incident's one attempt (ADR 0019, amended 2026-10-15).
+func TestARetirementTheEngineCannotReadLeavesTheSaleAttempted(t *testing.T) {
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+	unknown := retiredEntry(t, "joint-sale-1")
+	unknown.Envelope.SchemaVersion = 99
+	invalid := recorded(t, journal.KindInput, "retired:joint-sale-1", event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, event.OrderRetiredPayload{
+		AccountID: "joint", ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90,
+	})
+	for name, retired := range map[string]journal.Entry{"at version 99": unknown, "stating no reason": invalid} {
+		end, err := restart.ReadEndState([]journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), retired}, "joint", "run-1.log")
+		if err != nil || !end.SaleAttempted || end.SaleClientOrderID != "joint-sale-1" || end.SaleRetiredAttempts != 0 {
+			t.Errorf("a retirement %s: ReadEndState = %+v, %v, want the sale still attempted", name, end, err)
+		}
+	}
+}
+
+// TestAVenueRecordTheEngineCannotReadStillNamesTheSale: a venue's execution
+// or listing naming the sale is evidence that it was sent, whatever else in
+// the record does not validate, so its retirement is never applied and the
+// sale is never attempted twice (fail closed, AGENTS.md; ADR 0019, amended
+// 2026-10-15).
+func TestAVenueRecordTheEngineCannotReadStillNamesTheSale(t *testing.T) {
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+	fill := fillOf(t, "joint-sale-1", "joint")
+	fill.Envelope.SchemaVersion = 99
+	for name, named := range map[string]journal.Entry{"execution": fill, "listing": saleListed(t, "joint-sale-1")} {
+		end, err := restart.ReadEndState([]journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), named, retiredEntry(t, "joint-sale-1")}, "joint", "run-1.log")
+		if err != nil || !end.SaleAttempted || end.SaleRetiredAttempts != 0 {
+			t.Errorf("an unreadable %s: ReadEndState = %+v, %v, want the sale still attempted", name, end, err)
+		}
 	}
 }
 
