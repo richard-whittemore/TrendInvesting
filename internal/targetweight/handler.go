@@ -563,9 +563,9 @@ func New(strategyVersion string, cfg event.TargetWeightConfigurationPayload, opt
 	if err != nil {
 		return nil, fmt.Errorf("targetweight: %w", err)
 	}
-	gate, err := risklimit.NewGate(cfg.AccountID, cfg.Limits, cfg.Mode, time.Duration(cfg.Execution.MaxSnapshotAge)*time.Minute)
+	gate, err := NewGate(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("targetweight: %w", err)
+		return nil, err
 	}
 	return &Handler{
 		strategyVersion: strategyVersion,

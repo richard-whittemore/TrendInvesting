@@ -48,7 +48,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -514,6 +513,8 @@ type Verification struct {
 // invalid content in an intact chain is a separate validation error naming
 // the header or first invalid record. Replay equivalence remains a separate
 // check: Verify does not execute inputs or compare the recorded decisions.
+// Record hashes are compared exactly, case included, as RecoverLog compares
+// them: the writer emits only lower-case hex.
 func Verify(r io.Reader) (Verification, error) {
 	header, records, err := Read(r)
 	if err != nil {
@@ -537,7 +538,7 @@ func Verify(r io.Reader) (Verification, error) {
 			return Verification{}, fmt.Errorf("journal: record %d states kind %q, which is neither %q nor %q", record.Sequence, record.Kind, KindInput, KindDecision)
 		}
 		computed := chain.Next(record.Kind, record.Envelope)
-		if !strings.EqualFold(computed, record.RecordHash) {
+		if computed != record.RecordHash {
 			return Verification{}, &ChainBrokenError{Sequence: record.Sequence, Want: computed, Got: record.RecordHash}
 		}
 		final = computed

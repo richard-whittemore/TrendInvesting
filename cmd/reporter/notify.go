@@ -113,6 +113,43 @@ type channelFault struct {
 	err     error
 }
 
+// channelKind is one delivery channel: its sender's type, as an empty value
+// that answers for a channel set aside, which has no sender, and how the
+// sender is built from its secrets.
+type channelKind struct {
+	sender sender
+	build  func(getenv func(string) string, client *http.Client) (sender, error)
+}
+
+// channelKinds is every delivery channel there is, and the only list of
+// them: buildSenders builds from it and canResolve asks it, so a channel
+// cannot be added to one without the other.
+var channelKinds = []channelKind{
+	{ntfySender{}, ntfyFrom},
+	{pagerDutySender{}, pagerDutyFrom},
+	{&pushoverSender{}, pushoverFrom},
+	{&issuesSender{}, githubIssuesFrom},
+}
+
+// channelKindOf is the delivery channel named.
+func channelKindOf(name string) (channelKind, bool) {
+	for _, kind := range channelKinds {
+		if kind.sender.name() == name {
+			return kind, true
+		}
+	}
+	return channelKind{}, false
+}
+
+// channelNames are the names -channel takes.
+func channelNames() []string {
+	names := []string{"stdout"}
+	for _, kind := range channelKinds {
+		names = append(names, kind.sender.name())
+	}
+	return names
+}
+
 // buildSenders builds every channel named, each validated on its own: a
 // channel whose secret or setting is empty or malformed, or whose name is
 // unknown, is set aside as a fault and the others are still built, so one
@@ -125,25 +162,19 @@ func buildSenders(channels string, getenv func(string) string, client *http.Clie
 	reaches := false
 	for _, c := range strings.Split(channels, ",") {
 		name := strings.TrimSpace(c)
-		var s sender
-		var err error
-		switch name {
-		case "stdout":
+		if name == "stdout" {
 			senders = append(senders, stdoutSender{out: out})
 			continue
-		case "ntfy":
-			s, err = ntfyFrom(getenv, client)
-		case "pagerduty":
-			s, err = pagerDutyFrom(getenv, client)
-		case "pushover":
-			s, err = pushoverFrom(getenv, client)
-			if p, ok := s.(*pushoverSender); ok {
-				p.warn = out
-			}
-		case issuesChannel:
-			s, err = githubIssuesFrom(getenv, client)
-		default:
-			err = fmt.Errorf("reporter: unknown channel %q (stdout, ntfy, pagerduty, pushover, github-issues)", c)
+		}
+		var s sender
+		var err error
+		if kind, ok := channelKindOf(name); ok {
+			s, err = kind.build(getenv, client)
+		} else {
+			err = fmt.Errorf("reporter: unknown channel %q (%s)", c, strings.Join(channelNames(), ", "))
+		}
+		if p, ok := s.(*pushoverSender); ok {
+			p.warn = out
 		}
 		if err != nil {
 			faults = append(faults, channelFault{channel: name, err: err})

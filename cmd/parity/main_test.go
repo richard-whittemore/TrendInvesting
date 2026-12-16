@@ -250,6 +250,8 @@ type fullOrder struct {
 	LastFillTime *string           `json:"lastFillTime"`
 	Tag          string            `json:"tag"`
 	Events       []map[string]any  `json:"events,omitempty"`
+	// Submission is the prices QuantConnect recorded when the order was placed.
+	Submission map[string]float64 `json:"orderSubmissionData,omitempty"`
 }
 
 // cancelled is the events of a carrier cancelled unfilled, as
