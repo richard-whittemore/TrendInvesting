@@ -58,12 +58,18 @@ type Outcome struct {
 // Book is the account as the plan is checked against it: the broker-reported
 // holdings and each holding's reference price (the raw previous close, ADR
 // 0026 point 2, "Valuation basis"), the shares already in working or pending
-// sells, cancel-pending ones included, the orders already planned at this
-// decision time in an earlier phase and how many of those are not
-// risk-reducing, and, for an IRA, the cash its buys may
+// sells, cancel-pending ones included, that Holdings still counts, the
+// orders already planned at this decision time in an earlier phase and how
+// many of those are not risk-reducing, and, for an IRA, the cash its buys may
 // still commit under D5, net of the buys already committed. Holdings and
 // working sells use QuantityScale, which must match the account and every
 // order (ADR 0026 D7-F).
+//
+// WorkingSells is read (PendingSells) before this decision time releases a
+// sell: Check takes each sell it releases from Holdings, so counting it here
+// too would net it twice. The IRA's rebalance sets it. Boost leaves it unset:
+// its planner has netted PendingSells already, and the broker-holding check
+// nets the gate's own count at the latest broker snapshot.
 type Book struct {
 	QuantityScale int64
 	Holdings      map[string]int64

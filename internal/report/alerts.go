@@ -9,6 +9,7 @@ import (
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/nysecalendar"
+	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
 )
 
 // Severity is how loudly an alert is delivered.
@@ -40,6 +41,11 @@ const (
 	// its mark is missing; it pages until acknowledged (ADR 0026, amendment
 	// of 2026-10-29).
 	KindPickWithheld Kind = "pick-withheld"
+	// KindSellHeldBack is a momentum account's exit or reduction skipped or
+	// cut at the month-end because its shares are counted as already being
+	// sold by a sell the rebalance-in-progress rule does not see; it pages
+	// until acknowledged (ADR 0026, point 2.5, clarified 2026-12-15).
+	KindSellHeldBack Kind = "sell-held-back"
 	KindMissingData  Kind = "missing-data"
 	KindHeartbeat    Kind = "heartbeat-lost"
 	// KindJournalRefused is the reporter's own failure to read the journal:
@@ -149,23 +155,28 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     in the journal carried the flag. Without that proof the journal may
 //     predate the flag, so an unflagged refusal alerts as any other (ADR
 //     0019, "Alerting": an alert is a safety requirement).
+//
 //   - A risk.sale.withheld the gate flagged opens the account's stale
 //     episode and is that episode's one urgent alert, as missing data
 //     (ADR 0019, amendment of 2026-10-17, reading 10, "Stale episode"); it
 //     proves the gate flags stale episodes, as a flagged stale refusal does.
+//
 //   - A sale back to 98% the owner must make by hand pages with the hand-sale
 //     steps (docs/manual/states-and-kill-switch.md, "Selling by hand
 //     safely"): withheld for a reason that spends the attempt, once per
 //     record; withheld for values that are not positive, once per sale; and
 //     refused at the gate as broker-holding, beside its refusal alert.
+//
 //   - A strategy.engine.state record is an incident when its state, reason and
 //     scope differ from the previous one: a repeat of the same state is the
 //     same incident, and Degraded to Halted is a new one (ADR 0019). The
 //     incident is keyed by its start, so a state that returns after another
 //     is a new incident too.
+//
 //   - A Boost decision recording a re-plan withheld after the venue rejected
 //     the re-planned order again is one urgent refusal incident, keyed by
 //     the order (ADR 0026, point 2, "Boost", amended 2026-10-18).
+//
 //   - A run of consecutive withheld decisions with one reason is one
 //     incident; a decided outcome ends it. A stale-account-snapshot withhold
 //     whose latest account.broker.snapshot before it is a version-2 reading
@@ -180,6 +191,7 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     all-unaffordable, which may rest on a bad valuation, and
 //     labels-missing, which may rest on a broken sector-label source; both
 //     are urgent.
+//
 //   - A risk.reconciliation.result that degrades, halts or alerts is one
 //     incident, however many components it names; the engine-state record
 //     the same reconciliation caused is that incident too, not another
@@ -196,8 +208,12 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     state in force, Normal when none is, and states the difference, its
 //     day and when it becomes Degraded instead.
 //
-// Engine-state, reconciliation, and withheld monthly rebalance or pick alerts
-// repeat until acknowledged; an
+//   - A momentum exit or reduction skipped or cut because its shares are
+//     counted as already being sold is one urgent incident, keyed by the
+//     month's order (ADR 0026, point 2.5, clarified 2026-12-15).
+//
+// Engine-state, reconciliation, withheld monthly rebalance or pick, and
+// held-back sell alerts repeat until acknowledged; an
 // operator.alert.acknowledged anywhere in the journal acknowledges the alert
 // whose key it names, provided it is for this account: the journal records an
 // acknowledgement for another account with no effect. The engine journals only
@@ -270,13 +286,20 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// of that reason earlier in the journal carried the flag.
 	flagged := map[string]bool{}
 	pending := sales{}
-	// paged holds the by-hand pages already raised: a sale withheld again
-	// for values that are not positive is the same incident.
+	// paged holds the by-hand, withheld-pick and held-back pages already
+	// raised: a sale withheld again for values that are not positive is the
+	// same incident, as is a decision's record repeated in the journal.
 	paged := map[string]bool{}
 	// A missing-mark refusal and its recorded withheld pick are one page
 	// (ADR 0026, amendment of 2026-10-29). Earlier journals without the pick
 	// evidence retain their refusal alerts.
 	withheldPicks := map[[2]string]bool{}
+	heldBack := func(e event.Envelope, sell heldBackSell) {
+		if a := sellHeldBackAlert(account, instance, e, sell); !paged[a.Key] {
+			paged[a.Key] = true
+			out = append(out, a)
+		}
+	}
 	// A buy phase can append missing-mark evidence after the original
 	// decision. Join it through the recorded decision session while orders
 	// retain their original tags (ADR 0026, amendment of 2026-10-29).
@@ -409,6 +432,17 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 				return nil, err
 			}
 			pending.plan(p)
+			if sell, ok := plannedHeldBack(p); ok && isMomentum(strategy) {
+				heldBack(e, sell)
+			}
+		case event.OrderSkippedEventType:
+			var p event.OrderSkippedPayload
+			if err := read(e, skippedVersions, &p); err != nil {
+				return nil, err
+			}
+			if sell, ok := skippedHeldBack(p); ok && isMomentum(strategy) {
+				heldBack(e, sell)
+			}
 		case event.OrderReleasedEventType:
 			var p event.OrderReleasedPayload
 			if err := read(e, releasedVersions, &p); err != nil {
@@ -1335,4 +1369,67 @@ func pickWithheldAlert(account string, e event.Envelope, p event.TargetsDecidedP
 	return Alert{Key: key, Kind: KindPickWithheld, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: %s withheld this month (missing mark: %s — %s)", account, pick.InstrumentID, pick.Failure, pick.Detail),
 		Body:  body + acknowledgeLine(key)}
+}
+
+// heldBackSell is a momentum exit or reduction the planner skipped or cut
+// for shares already being sold, as the journal records it.
+type heldBackSell struct {
+	clientOrderID, instrumentID string
+	// counted is the shares counted as being sold, held the holding and
+	// ordered what was still planned (0 for a skip), in scale's units.
+	counted, held, ordered, scale int64
+	increment                     string
+}
+
+// skippedHeldBack is the held-back sell of a skipped trade; ok is false for
+// any other skip.
+func skippedHeldBack(p event.OrderSkippedPayload) (s heldBackSell, ok bool) {
+	return heldBackSell{
+		clientOrderID: p.ClientOrderID, instrumentID: p.InstrumentID, scale: p.QuantityScale, increment: p.FractionalIncrement,
+		counted: p.HeldQuantity, held: p.HeldQuantity,
+	}, p.Reason == event.OrderSkippedHeldByWorkingSells
+}
+
+// plannedHeldBack is the held-back sell of a planned order, read from the
+// figures it was sized from (orderplan.SellHeldBack); ok is false for one
+// planned in full.
+func plannedHeldBack(p event.OrderPlannedPayload) (s heldBackSell, ok bool) {
+	counted, cut := orderplan.SellHeldBack(p)
+	return heldBackSell{
+		clientOrderID: p.ClientOrderID, instrumentID: p.InstrumentID, scale: p.QuantityScale, increment: p.FractionalIncrement,
+		counted: counted, held: p.HeldQuantity, ordered: p.Quantity,
+	}, cut
+}
+
+// sellHeldBackAlert pages that a momentum month-end could not sell all it
+// decided to, because shares are counted as already being sold (ADR 0026,
+// point 2.5, clarified 2026-12-15). One incident per month's order, urgent and
+// repeated until acknowledged, as a withheld rebalance is: the next attempt
+// is a month away (docs/live-trading/lessons-2026-10.md L11; ADR 0019,
+// "Alerting").
+//
+// It says what releases the count: a fresh run, which counts only what
+// IBKR's own snapshots list (docs/manual/momentum.md).
+//
+// Invariant: no order of the run is working when a rebalance is planned,
+// since one withholds it (ADR 0026, point 5), so every held-back sell in the
+// journal is one no still-working page explains.
+func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSell) Alert {
+	label, stop := stopUnits(instance)
+	key := fmt.Sprintf("%s:%s@%s", KindSellHeldBack, s.clientOrderID, account)
+	counted, held := event.FormatQuantity(s.counted, s.scale), event.FormatQuantity(s.held, s.scale)
+	done := "Nothing more was sold for it."
+	if s.ordered > 0 {
+		done = fmt.Sprintf("Only %s shares were planned to be sold.", event.FormatQuantity(s.ordered, s.scale))
+	}
+	rounded := ""
+	if s.scale != 0 {
+		rounded = fmt.Sprintf(" (rounded up to the order increment, %s)", s.increment)
+	}
+	return Alert{
+		Key: key, Kind: KindSellHeldBack, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
+		Title: fmt.Sprintf("%s: sell of %s held back, %s of its %s shares counted as already being sold", label, s.instrumentID, counted, held),
+		Body: fmt.Sprintf("The month-end rebalance for the session ending %s decided to sell %s, but %s of the %s shares held are counted as already being sold%s, though no order of this run is known to be working. %s The count is either a sell placed by hand that IBKR lists as open, or a sell you cleared with operator rebalance-cleared that IBKR never reported ended. This alone does not degrade the account: the month's other sells and its buys go ahead within the cash available (a Degraded or Halted engine refuses its buys), and this holding stays until the next month-end decides afresh. Check IBKR: is a sell of %s open from any client, cancel-pending included, and how many shares are held? If a sell placed by hand is open, let it fill or cancel it; it stops being counted once IBKR's snapshot no longer lists it. If none is open, the count is a cleared sell; if the sell ended, start a fresh run to release it: until then the count stays and holds back every later month's sell too. To release it, or to sell the shares now: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, cancel-pending included; (3) if you want the shares sold now, sell them by hand and wait until that order has filled or been cancelled; (4) start a fresh run approved with the book as it then is (docs/runbooks/missed-rebalance.md, 'A sell held back'); resuming the stopped run keeps the count.%s",
+			e.EventTime.UTC().Format(time.DateOnly), s.instrumentID, counted, held, rounded, done, s.instrumentID, stop, acknowledgeLine(key)),
+	}
 }

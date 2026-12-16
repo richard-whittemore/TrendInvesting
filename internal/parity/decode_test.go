@@ -102,6 +102,35 @@ func TestABoostPayloadDecodesExactly(t *testing.T) {
 	}
 }
 
+// TestABoostRowCarriesItsNetLiquidation: an eighth field, null in warm-up.
+// A row of an earlier export has none, which is left unset, never guessed.
+func TestABoostRowCarriesItsNetLiquidation(t *testing.T) {
+	const payload = `{"rows":[["2001-01-02",10.0,null,null,null,null,null,null],["2001-01-03",10.5,50.0,null,10.25,0,0.98,1000.5]]}`
+	s, err := parity.DecodeBoost([]byte(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s[0].NetLiquidation != nil || s[1].NetLiquidation == nil || *s[1].NetLiquidation != 1000.5 {
+		t.Errorf("sessions %+v", s)
+	}
+	old, err := parity.DecodeBoost([]byte(boostPayload))
+	if err != nil || old[1].NetLiquidation != nil {
+		t.Errorf("an earlier export: %+v, %v", old, err)
+	}
+	for name, bad := range map[string]string{
+		"null after warm-up": strings.Replace(payload, "1000.5", "null", 1),
+		"zero":               strings.Replace(payload, "1000.5", "0", 1),
+		"negative":           strings.Replace(payload, "1000.5", "-1", 1),
+		"text":               strings.Replace(payload, "1000.5", `"x"`, 1),
+		"given in warm-up":   strings.Replace(payload, "null,null]", "null,1000.5]", 1),
+		"a ninth field":      strings.Replace(payload, "1000.5", "1000.5,1", 1),
+	} {
+		if _, err := parity.DecodeBoost([]byte(bad)); err == nil {
+			t.Errorf("%s: decoded", name)
+		}
+	}
+}
+
 func TestAMalformedBoostPayloadIsRefused(t *testing.T) {
 	for name, payload := range map[string]string{
 		"not JSON":               "[",

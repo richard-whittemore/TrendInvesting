@@ -11,12 +11,12 @@ import (
 )
 
 // stopLimitSharedCases is the table of ADR 0005's stop-limit buy, as amended
-// 2026-09-24, that two implementations answer: ExecuteStopLimit here, and the
-// LEAN adapter's own fill model (adapter/lean/orders.py,
-// stop_limit_buy_fill_price), which reproduces the rule inside LEAN. The
-// adapter's test suite reads the same file, so a change to either
-// implementation that the other does not share fails one of the two suites.
-const stopLimitSharedCases = "../../adapter/lean/tests/testdata/stop_limit_fill_cases.json"
+// 2026-09-24, that ExecuteStopLimit answers. It was written to be shared with
+// the LEAN adapter's own fill model, which reproduced the rule inside LEAN and
+// read the same file; that adapter is retired to the turtle-final tag (ADR
+// 0029), so the file's own description still names it. The file is unchanged,
+// so the hand-worked prices stay the evidence for the rule.
+const stopLimitSharedCases = "testdata/stop_limit_fill_cases.json"
 
 type stopLimitSharedCase struct {
 	Name      string   `json:"name"`
