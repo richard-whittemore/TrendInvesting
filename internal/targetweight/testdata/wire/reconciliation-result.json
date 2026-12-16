@@ -1,0 +1,33 @@
+{
+  "id": "reconciliation-result:joint:snapshot:1",
+  "type": "risk.reconciliation.result",
+  "schema_version": 1,
+  "event_time": "2025-01-03T21:00:00Z",
+  "causation_id": "snapshot:1",
+  "payload": {
+    "account_id": "joint",
+    "reconciliation_id": "close-snapshot:snapshot:1",
+    "input_id": "snapshot:1",
+    "anchor_id": "snapshot:0",
+    "classification": "unexplained",
+    "action": "degrade",
+    "cash_compared": false,
+    "currency": "",
+    "components": [
+      {
+        "component": "position",
+        "instrument_id": "SPY",
+        "book": 147,
+        "expected": 147,
+        "observed": 150,
+        "residual": 3,
+        "explanations": [],
+        "explained": false
+      }
+    ],
+    "scope_instrument_ids": [
+      "SPY"
+    ],
+    "detail": "unexplained: holdings no journalled fill explains (a trade the engine did not place, a fill it was not given, or a journalled fill IBKR does not show): SPY: book 147, expected 147, broker 150 (residual +3); the holdings of the close snapshot snapshot:1 are compared with the book and the changes journalled since it, and its cash is not compared"
+  }
+}
