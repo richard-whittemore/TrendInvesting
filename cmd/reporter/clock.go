@@ -230,7 +230,7 @@ func exists(path string) bool {
 }
 
 // resolver is a channel that can close an incident it opened: an alert's
-// GitHub issue (issuesSender) or its PagerDuty incident (pagerDutySender).
+// GitHub issue (issuesSender).
 // ntfy posts are messages, with nothing to close, and a Pushover emergency is
 // cancelled by its receipt (receipter).
 type resolver interface {

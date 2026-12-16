@@ -233,7 +233,7 @@ back to 98%.
 **Margin reading** (`account.margin.reading`). IBKR's **Excess Liquidity**
 and net liquidation alone, read while the market is open. Only the
 **margin-cushion alarm** reads it; nothing is sized from it, and it is not a
-**broker snapshot**. The engine accepts it; the adapter does not send it yet.
+**broker snapshot**. The adapter sends one every 5 minutes while the market is open.
 See [states and kill switch](states-and-kill-switch.md#the-margin-cushion-alarm).
 
 **Mark.** An instrument's recorded price at a close (`market.mark.recorded`):

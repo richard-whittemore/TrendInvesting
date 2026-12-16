@@ -350,13 +350,13 @@ func TestPagingStateAtStartCannotBypassOperationalDelay(t *testing.T) {
 		if key == "TI_ESCALATE_AFTER" {
 			return "30m"
 		}
-		return twoChannels()(key)
+		return withPushover(key)
 	}
-	args := []string{"-journal", path, "-state", dir + "/state.json", "-channel", "ntfy,pagerduty", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	args := []string{"-journal", path, "-state", dir + "/state.json", "-channel", "ntfy,pushover", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	if err := run(args, get, func() time.Time { return at }, io.Discard, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.to(pdHost); len(got) != 0 {
+	if got := r.to("api.pushover.net"); len(got) != 0 {
 		t.Fatalf("operational delay bypassed by standing: %v", got)
 	}
 	if got := r.to(ntfyHost); len(got) != 1 {
@@ -493,13 +493,13 @@ func TestPagingSessionStartupEveningUnitFailure(t *testing.T) {
 		if key == "TI_ESCALATE_AFTER" {
 			return "session"
 		}
-		return twoChannels()(key)
+		return withPushover(key)
 	}
-	args := []string{"-journal", path, "-state", dir + "/state.json", "-channel", "ntfy,pagerduty", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
+	args := []string{"-journal", path, "-state", dir + "/state.json", "-channel", "ntfy,pushover", "-units", unit, "-systemctl", systemd.systemctl(), "-journalctl", systemd.journalctl()}
 	if err := run(args, get, func() time.Time { return at }, io.Discard, &http.Client{Transport: r}); err != nil {
 		t.Fatal(err)
 	}
-	if got := r.to(pdHost); len(got) != 0 {
+	if got := r.to("api.pushover.net"); len(got) != 0 {
 		t.Fatalf("operational delay bypassed by standing: %v", got)
 	}
 	if got := r.to(ntfyHost); len(got) != 1 {

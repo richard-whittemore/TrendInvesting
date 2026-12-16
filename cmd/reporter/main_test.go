@@ -371,16 +371,16 @@ func TestStdoutAloneIsNotADeliveryChannel(t *testing.T) {
 	}
 }
 
-// pagerDuty is a fake Events API: it records what it was sent and answers as
-// the real one does.
-type pagerDuty struct {
+// incidentsServer takes the incidents channel's posts: it records what it was
+// sent and answers as it is told.
+type incidentsServer struct {
 	mu     sync.Mutex
 	status int
 	body   string
 	got    []map[string]any
 }
 
-func (p *pagerDuty) handler(w http.ResponseWriter, r *http.Request) {
+func (p *incidentsServer) handler(w http.ResponseWriter, r *http.Request) {
 	var m map[string]any
 	_ = json.NewDecoder(r.Body).Decode(&m)
 	p.mu.Lock()
@@ -391,74 +391,17 @@ func (p *pagerDuty) handler(w http.ResponseWriter, r *http.Request) {
 }
 
 // answer sets how the fake answers and forgets what it was sent.
-func (p *pagerDuty) answer(status int, body string) {
+func (p *incidentsServer) answer(status int, body string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.status, p.body, p.got = status, body, nil
 }
 
 // received returns what the fake was sent.
-func (p *pagerDuty) received() []map[string]any {
+func (p *incidentsServer) received() []map[string]any {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]map[string]any(nil), p.got...)
-}
-
-func TestPagerDutyTriggersWithTheAlertKeyAndReadsTheAcknowledgementBack(t *testing.T) {
-	pd := &pagerDuty{status: http.StatusAccepted, body: `{"status":"success","message":"Event processed","dedup_key":"x"}`}
-	server := httptest.NewServer(http.HandlerFunc(pd.handler))
-	defer server.Close()
-	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "pagerduty"}
-	environment := env(map[string]string{"TI_PAGERDUTY_ROUTING_KEY": "routing-secret-9", "TI_PAGERDUTY_URL": server.URL})
-	var out bytes.Buffer
-	if err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &out, server.Client()); err != nil {
-		t.Fatal(err)
-	}
-	got := pd.received()
-	if len(got) == 0 {
-		t.Fatal("nothing was sent")
-	}
-	first := got[0]
-	payload, _ := first["payload"].(map[string]any)
-	if first["routing_key"] != "routing-secret-9" || first["event_action"] != "trigger" || first["dedup_key"] == "" || payload["severity"] == "" || payload["summary"] == "" {
-		t.Fatalf("request = %v", first)
-	}
-	if strings.Contains(out.String(), "routing-secret-9") {
-		t.Fatalf("routing key printed:\n%s", out.String())
-	}
-}
-
-func TestPagerDutyAnswerThatIsNotASuccessIsNotADelivery(t *testing.T) {
-	for name, pd := range map[string]*pagerDuty{
-		"http error":          {status: http.StatusBadRequest, body: `{"status":"invalid event"}`},
-		"accepted not stated": {status: http.StatusAccepted, body: `{"status":"throttled"}`},
-		"unreadable answer":   {status: http.StatusAccepted, body: `not json`},
-	} {
-		server := httptest.NewServer(http.HandlerFunc(pd.handler))
-		dir := t.TempDir()
-		args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "pagerduty"}
-		environment := env(map[string]string{"TI_PAGERDUTY_ROUTING_KEY": "routing-secret-9", "TI_PAGERDUTY_URL": server.URL})
-		err := run(args, environment, func() time.Time { return t0.Add(time.Hour) }, &bytes.Buffer{}, server.Client())
-		server.Close()
-		if err == nil || strings.Contains(err.Error(), "routing-secret-9") {
-			t.Errorf("%s: error = %v", name, err)
-		}
-		if _, statErr := os.Stat(filepath.Join(dir, "s.json")); statErr == nil {
-			raw, _ := os.ReadFile(filepath.Join(dir, "s.json"))
-			if strings.Contains(string(raw), channelKey("pagerduty", "")) {
-				t.Errorf("%s: recorded as delivered: %s", name, raw)
-			}
-		}
-	}
-}
-
-func TestPagerDutyWithoutARoutingKeyIsAConfigurationError(t *testing.T) {
-	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "pagerduty"}
-	if err := run(args, env(nil), time.Now, &bytes.Buffer{}, http.DefaultClient); err == nil {
-		t.Fatal("expected an error")
-	}
 }
 
 func TestAFailureOnOneChannelIsNeverADeliveryAndOnlyThatChannelIsRetried(t *testing.T) {
@@ -475,15 +418,15 @@ func TestAFailureOnOneChannelIsNeverADeliveryAndOnlyThatChannelIsRetried(t *test
 		return ntfyHits
 	}
 	defer ntfy.Close()
-	pd := &pagerDuty{status: http.StatusInternalServerError, body: `{}`}
+	pd := &incidentsServer{status: http.StatusInternalServerError, body: `{}`}
 	pager := httptest.NewServer(http.HandlerFunc(pd.handler))
 	defer pager.Close()
 	dir := t.TempDir()
-	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty"}
-	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": ntfy.URL, "TI_PAGERDUTY_ROUTING_KEY": "k", "TI_PAGERDUTY_URL": pager.URL})
+	args := []string{"-journal", writeJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents"}
+	environment := env(map[string]string{"TI_NTFY_TOPIC": "t", "TI_NTFY_SERVER": ntfy.URL, "TEST_INCIDENTS_KEY": "k", "TEST_INCIDENTS_URL": pager.URL})
 	now := func() time.Time { return t0.Add(time.Hour) }
 	if err := run(args, environment, now, &bytes.Buffer{}, http.DefaultClient); err == nil {
-		t.Fatal("ntfy took the alerts but PagerDuty did not: that is not delivered")
+		t.Fatal("ntfy took the alerts but the incidents channel did not: that is not delivered")
 	}
 	sent := hits()
 	pd.answer(http.StatusAccepted, `{"status":"success"}`)
@@ -494,7 +437,7 @@ func TestAFailureOnOneChannelIsNeverADeliveryAndOnlyThatChannelIsRetried(t *test
 		t.Fatalf("ntfy was sent %d alerts again though it had taken them", hits()-sent)
 	}
 	if len(pd.received()) == 0 {
-		t.Fatal("PagerDuty was not retried")
+		t.Fatal("the incidents channel was not retried")
 	}
 	pd.answer(http.StatusAccepted, `{"status":"success"}`)
 	if err := run(args, environment, now, &bytes.Buffer{}, http.DefaultClient); err != nil || len(pd.received()) != 0 {

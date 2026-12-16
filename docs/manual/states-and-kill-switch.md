@@ -485,7 +485,7 @@ sale.
 Each full broker snapshot (`account.broker.snapshot`) is checked for the margin
 account's Excess Liquidity as a share of net liquidation, and so is each
 **margin reading** (`account.margin.reading`), a small record of those two
-figures alone meant for while the market is open:
+figures alone, sent every 5 minutes while the market is open:
 
 | Level | When |
 | --- | --- |
@@ -493,12 +493,13 @@ figures alone meant for while the market is open:
 | warning | below 40% |
 | urgent | below 20%, or no reading for 30 minutes while the market is open (judged when a full snapshot arrives, so a total silence is not seen here) |
 
-**The adapter does not send margin readings yet.** The engine can read them
-(rules version 1.36.0), but until the adapter's part is installed the only
-Excess Liquidity figures are the full snapshots', normally one after each
+**The adapter sends the margin readings** to a Boost engine on rules version
+1.36.0 or later ([when, and when not](ibkr-adapter.md#the-margin-reading-during-the-day)).
+With an older engine or an older adapter there are none: the only Excess
+Liquidity figures are then the full snapshots', normally one after each
 close, so a cushion that falls during the day is first seen after the close.
 
-What a margin reading does, once it is sent (ADR 0026, note of 2026-12-15):
+What a margin reading does (ADR 0026, note of 2026-12-15):
 
 - **It moves this alarm and nothing else.** It carries no holdings, orders or
   prices, so no sale is sized from it, and it never replaces the latest full
@@ -513,7 +514,17 @@ What a margin reading does, once it is sent (ADR 0026, note of 2026-12-15):
   first ("Selling by hand safely").
 - **If the latest full snapshot could not be read**, or the run has none yet,
   the sale is withheld as `broker-values-unreadable` and counts as attempted,
-  as it always has: you sell by hand.
+  as it always has: you sell by hand. So that a reading during the day never
+  spends the one attempt this way, the adapter sends none in those cases, nor
+  while that snapshot is still fresh but has a holding with no price. The
+  price is that the alarm then sees nothing new until the next full snapshot
+  that can be used: watch Excess Liquidity in IBKR's own app meanwhile.
+  Nothing pages you about the missing readings themselves yet. The adapter
+  never delivers a full snapshot it could not read whole; what it does
+  instead is in [IBKR adapter](ibkr-adapter.md), "What can go wrong". If one
+  ever did reach the engine, only unreadable **positions** are confirmed to
+  page you: the reconciliation that goes with the snapshot then halts the
+  account, with an urgent alert ([reconciliation](reconciliation.md)).
 - **A reading that clears the alarm** lapses the waiting sale.
 - **Later evidence wins, by when it was read.** A reading no later than the
   last one is refused. A full snapshot read before the latest margin reading

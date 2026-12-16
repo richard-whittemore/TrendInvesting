@@ -578,13 +578,13 @@ func leakyJournal(t *testing.T, dir string) string {
 }
 
 // The whole run: every alert becomes an issue with the journal's evidence
-// redacted, a GitHub outage never holds back PagerDuty or ntfy, the issue is
+// redacted, a GitHub outage never holds back the incidents channel or ntfy, the issue is
 // made at the next firing when GitHub is back, and a repeat is a comment.
 func TestGitHubIssuesChannelEndToEnd(t *testing.T) {
 	gh := &fakeGitHub{status: http.StatusInternalServerError}
 	ghServer := httptest.NewServer(http.HandlerFunc(gh.handler))
 	defer ghServer.Close()
-	pd := &pagerDuty{status: http.StatusAccepted, body: `{"status":"success"}`}
+	pd := &incidentsServer{status: http.StatusAccepted, body: `{"status":"success"}`}
 	pdServer := httptest.NewServer(http.HandlerFunc(pd.handler))
 	defer pdServer.Close()
 	ntfy := &ntfyRecorder{}
@@ -592,10 +592,10 @@ func TestGitHubIssuesChannelEndToEnd(t *testing.T) {
 	defer ntfyServer.Close()
 
 	environment := issuesEnv(ghServer.URL)
-	environment["TI_PAGERDUTY_ROUTING_KEY"], environment["TI_PAGERDUTY_URL"] = "k", pdServer.URL
+	environment["TEST_INCIDENTS_KEY"], environment["TEST_INCIDENTS_URL"] = "k", pdServer.URL
 	environment["TI_NTFY_TOPIC"], environment["TI_NTFY_SERVER"] = "t", ntfyServer.URL
 	dir := t.TempDir()
-	args := []string{"-journal", leakyJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,pagerduty,github-issues", "-repeat-interval", "30m"}
+	args := []string{"-journal", leakyJournal(t, dir), "-state", filepath.Join(dir, "s.json"), "-channel", "ntfy,incidents,github-issues", "-repeat-interval", "30m"}
 	runAt := func(after time.Duration) (string, error) {
 		var out bytes.Buffer
 		err := run(args, env(environment), func() time.Time { return t0.Add(after) }, &out, http.DefaultClient)
@@ -609,8 +609,8 @@ func TestGitHubIssuesChannelEndToEnd(t *testing.T) {
 	if strings.Contains(out, issuesToken) {
 		t.Fatalf("the token reached the output:\n%s", out)
 	}
-	if summaries, _ := pagerDutySummaries(pd); !anyContains(summaries, "engine halted") {
-		t.Errorf("PagerDuty was held back by the GitHub outage: %v", summaries)
+	if summaries, _ := incidentSummaries(pd); !anyContains(summaries, "engine halted") {
+		t.Errorf("the incidents channel was held back by the GitHub outage: %v", summaries)
 	}
 	if titles, _ := ntfy.posted(); !anyContains(titles, "engine halted") {
 		t.Errorf("ntfy was held back by the GitHub outage: %v", titles)
