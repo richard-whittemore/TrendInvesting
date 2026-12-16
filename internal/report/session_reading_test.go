@@ -3,6 +3,7 @@ package report_test
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -300,6 +301,56 @@ func TestAFailedReadingWithNoMarkIsSaidWithoutGuessingItsSession(t *testing.T) {
 		_, text = summaryOn(t, s, day(1))
 		wantText(t, text, []string{driftNotYet}, openOrder)
 		_, text = summaryOn(t, s, day(2))
+		wantText(t, text, []string{driftNotChecked + openOrder}, driftShown)
+	})
+}
+
+// TestTheLatestCashCheckIsTheLatestClosedSessions: a failed reading taken
+// the next morning dates the log's latest event after its session, so the
+// dashboard's cash check is put to that session's own. With no session
+// closed the summary is left as it was.
+func TestTheLatestCashCheckIsTheLatestClosedSessions(t *testing.T) {
+	bothAccounts(t, func(t *testing.T, s *stream) {
+		s.reading("broker:early", openOrder, day(0))
+		got, _ := summaryOn(t, s, day(1))
+		before := got
+		got.LatestCashCheck(s.out)
+		if !reflect.DeepEqual(got, before) {
+			t.Errorf("no session is closed, yet the summary changed:\n%+v\nwas\n%+v", got, before)
+		}
+
+		s.session(1, "")
+		s.session(2, openOrder)
+		got, _ = summaryOn(t, s, day(3))
+		if got.CashSession != day(3).Format(time.DateOnly) || !got.CashNotRead {
+			t.Fatalf("before: session %s, not read %v; want the summary's own date, with no reading", got.CashSession, got.CashNotRead)
+		}
+		got.LatestCashCheck(s.out)
+		if got.CashSession != day(2).Format(time.DateOnly) || !got.CashUnchecked || got.CashUncheckedReason != openOrder || got.CashChecked || got.CashNotRead {
+			t.Errorf("after a failed reading: %+v", got)
+		}
+
+		s.session(3, "")
+		got.LatestCashCheck(s.out)
+		if got.CashSession != day(3).Format(time.DateOnly) || !got.CashChecked || got.CashDrift != 3.25 || got.UnexplainedCash != 3.25 || got.CashUnchecked || got.CashUncheckedReason != "" {
+			t.Errorf("after a reading that stands: %+v", got)
+		}
+	})
+}
+
+// TestACloseThisBuildDoesNotReadTakesNoReading: such a record closes no day
+// (ClosedSessionDate), so the failed reading before it stays untied until a
+// close that reads, whose it then is.
+func TestACloseThisBuildDoesNotReadTakesNoReading(t *testing.T) {
+	bothAccounts(t, func(t *testing.T, s *stream) {
+		s.session(0, "")
+		s.reading("broker:1", openOrder, day(1))
+		s.mark(day(1))
+		s.add(event.SessionClosedEventType, 9, "session:future", day(1), event.SessionClosedPayload{PeriodEnd: day(1), InstrumentIDs: []string{"SPY"}})
+		_, text := summaryOn(t, s, day(1))
+		wantText(t, text, []string{driftNotYet}, openOrder, driftShown)
+		s.closed(day(1), "")
+		_, text = summaryOn(t, s, day(1))
 		wantText(t, text, []string{driftNotChecked + openOrder}, driftShown)
 	})
 }
