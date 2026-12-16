@@ -25,7 +25,7 @@ blocks a merge.
 | Part | Files | Tester |
 | --- | --- | --- |
 | The adapter's sending and session-date rules | `adapter/ibkr/sender.py` | mutmut |
-| The relay's send, retire and resend rules and its session dates: the relay's settling of each released order, the write-ahead record's marks, resolving, retiring, and the session-date helpers (`RELAY_FUNCTIONS` in `scripts/mutation/run.py`); the rest of `relay.py` reads and records the engine's log and is left out, since its mutants would take hours | `adapter/ibkr/relay.py` | mutmut |
+| The relay's send, retire and resend rules and its session dates: the relay's settling of each released order, the write-ahead record's marks, resolving, retiring, and the session-date helpers listed in `RELAY_FUNCTIONS` (`scripts/mutation/run.py`). The rest of `relay.py` mostly reads and records the engine's log and is left out, since its mutants would take hours; the part of it that decides orders is named under "Not covered yet" below | `adapter/ibkr/relay.py` | mutmut |
 | Order mapping between the engine and IBKR | `adapter/ibkr/orders.py` | mutmut |
 | The engine's order planning (Boost, the IRAs, the sale back to 98%) | `internal/orderplan` | gremlins |
 | The risk gate that releases or refuses each order | `internal/risklimit` | gremlins |
@@ -35,8 +35,8 @@ blocks a merge.
 
 **Not covered yet in the adapter:** its second check of the hard limits
 (`adapter/ibkr/limits.py`), and the part of `relay.py` that dates an order
-released by a fill or a cancel (`_working_session`, `_reported_order` and
-`ReleasedSessions`), which was added after the list of functions was made. A
+released by a fill or a cancel (`_working_session`, `_reported_order`,
+`ReleasedSessions` and `_released_sessions`), which was added after the list of functions was made. A
 weekly run says nothing about them.
 
 Both testers are free and pinned ([dependency policy](../dependency-policy.md),

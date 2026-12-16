@@ -137,7 +137,8 @@ themselves, once; `TI_REHEARSAL_ENGINE` names one already built).
 3. Never give any part its own date or time: every time comes from the
    scenario's clock (`adapter/ibkr/tests/scenario_harness.py`).
 4. Run it and watch it fail first where the code is wrong; then make it
-   pass. Use invented prices, accounts and contract numbers only.
+   pass. Use invented prices and accounts only, and invented contract
+   numbers for everything but SPY.
 5. Add its row to the table above.
 
 ## The tests
