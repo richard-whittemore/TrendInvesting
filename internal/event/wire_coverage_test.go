@@ -64,6 +64,10 @@ const (
 	decisionJournal     = "internal/targetweight/testdata/held-one-lot-short.journal.jsonl"
 	decisionJournalTest = "cmd/journal-query/compatibility_test.go:TestWholeShareViewsMatchMainGolden"
 
+	// The operator tool's inbox records, as the engine reads them.
+	operatorFixtures  = "internal/operator/testdata/"
+	operatorInboxTest = "cmd/engine/operator_wire_test.go:TestTheEngineReadsTheOperatorToolsInboxFixtures"
+
 	// turtleOnly holds for a type only the Turtle reducer (internal/strategy)
 	// or a backtest of it makes: cmd/engine's registry of live strategies
 	// does not hold it.
@@ -108,15 +112,19 @@ var wireCoverage = map[string]wireEntry{
 	"strategy.target-weight.configuration": {fixture: engineLog, test: engineLogTest, payload: func() any { return new(event.TargetWeightConfigurationPayload) }},
 	"strategy.engine.state":                {fixture: engineLog, test: engineLogTest, payload: func() any { return new(event.EngineStatePayload) }},
 	"strategy.order.planned":               {fixture: decisionJournal, test: decisionJournalTest, payload: func() any { return new(event.OrderPlannedPayload) }},
+	// The operator tool to the engine, which reads its inbox and approval
+	// file; for the approval, the IBKR adapter and the data job read it from
+	// the engine's log. The tool's tests write exactly these files
+	// (cmd/operator/wire_fixtures_test.go).
+	"operator.kill-switch":        {fixture: operatorFixtures + "kill-switch.json", test: operatorInboxTest, payload: func() any { return new(event.KillSwitchPayload) }},
+	"operator.rebalance.cleared":  {fixture: operatorFixtures + "rebalance-cleared.json", test: operatorInboxTest, payload: func() any { return new(event.RebalanceClearedPayload) }},
+	"operator.alert.acknowledged": {fixture: operatorFixtures + "alert-acknowledged.json", test: operatorInboxTest, payload: func() any { return new(event.AlertAcknowledgedPayload) }},
+	"operator.run.approved":       {fixture: "cmd/operator/testdata/run-approved.json", test: "cmd/engine/operator_wire_test.go:TestTheEngineReadsTheOperatorToolsRunApprovalFixture", payload: func() any { return new(event.OperatorRunApprovedPayload) }, version: event.OperatorRunApprovedSchemaVersion},
 	// Known gaps: sent between live programs, with no fixture that both
 	// sides are held to.
 	"strategy.targets.decided":       {knownGap: "the engine logs it; the reporter, the operator tool's restart check and the IBKR adapter's probe read it: held-one-lot-short.journal.jsonl (internal/targetweight) pins the writer's side, and no reader's test decodes it"},
 	"market.mark.unavailable":        {knownGap: "the IBKR adapter (snapshot.py) sends it to the engine"},
 	"account.flex-status":            {knownGap: "the Flex reader (flex.py) writes the status file the engine reads it from"},
-	"operator.kill-switch":           {knownGap: "the operator tool writes it to the engine's inbox"},
-	"operator.rebalance.cleared":     {knownGap: "the operator tool writes it to the engine's inbox"},
-	"operator.alert.acknowledged":    {knownGap: "the operator tool writes it to the engine's inbox"},
-	"operator.run.approved":          {knownGap: "the operator tool writes the approval file the engine reads; the adapter and the data job read it from the engine's log"},
 	"strategy.run.approval-accepted": {knownGap: "the engine logs it; the operator tool's restart check reads it"},
 	"strategy.order.skipped":         {knownGap: "the engine logs it; the reporter reads it"},
 	"risk.order.refused":             {knownGap: "the engine logs it; the reporter and the IBKR adapter's probe read it"},
@@ -156,7 +164,7 @@ var wireCoverage = map[string]wireEntry{
 
 // wireGaps is how many known gaps wireCoverage holds. Only ever lower it: a
 // new type that crosses a boundary comes with its fixture.
-const wireGaps = 13
+const wireGaps = 9
 
 // TestEveryEventTypeHasAWireFixtureOrAStatedReason holds wireCoverage to the
 // source: the event types internal/event declares, the fixtures that prove

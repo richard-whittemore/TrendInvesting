@@ -451,15 +451,31 @@ func (r *momentumRun) applyMarkUnavailable(in event.Envelope) error {
 	return nil
 }
 
+// usableMark returns the instrument's latest mark, and whether a decision on
+// the session may use it: recorded at or after the session's close
+// (docs/manual/states-and-kill-switch.md, "Orders the gate refuses"), and not
+// superseded by a later unavailable observation. applyMark and
+// applyMarkUnavailable refuse two observations at one instant, so a tie can't
+// arise in a run; here it counts as unusable. Withholding a pick (ADR 0026,
+// amendment of 2026-10-29) and giving the gate its mark must both ask here, so
+// they agree.
+func (r *momentumRun) usableMark(id string, session time.Time) (event.MarkRecordedPayload, bool) {
+	mark, marked := r.marks[id]
+	failure, failed := r.unavailable[id]
+	if !marked || mark.AsOf.Before(session) || (failed && !mark.AsOf.After(failure.AsOf)) {
+		return event.MarkRecordedPayload{}, false
+	}
+	return mark, true
+}
+
 // missingMark returns the evidence for a missing mark at this decision,
 // never relabelling absent evidence as an IBKR refusal or timeout (ADR 0026,
 // amendment of 2026-10-29).
 func (r *momentumRun) missingMark(id string, session time.Time) *event.WithheldPick {
-	mark, marked := r.marks[id]
-	failure, failed := r.unavailable[id]
-	if marked && !mark.AsOf.Before(session) && (!failed || mark.AsOf.After(failure.AsOf)) {
+	if _, usable := r.usableMark(id, session); usable {
 		return nil
 	}
+	failure, failed := r.unavailable[id]
 	pick := &event.WithheldPick{InstrumentID: id, Reason: event.RefusedMissingMark,
 		Detail: fmt.Sprintf("no mark recorded for %s at or after the session's close; no adapter failure detail recorded", id), Failure: event.MarkFailureUnknown}
 	if failed && !failure.AsOf.Before(session) {
@@ -1100,9 +1116,7 @@ func (r *momentumRun) check(b *emissions, reb *rebalance, orders []event.OrderPl
 	plan := make([]risklimit.Order, len(orders))
 	for i, o := range orders {
 		plan[i] = risklimit.Order{PlanID: "order-planned:" + o.ClientOrderID, Planned: o}
-		failure, failed := r.unavailable[o.InstrumentID]
-		if mark, ok := r.marks[o.InstrumentID]; ok && !mark.AsOf.Before(reb.session) &&
-			(!failed || mark.AsOf.After(failure.AsOf)) && !reb.withheld[o.InstrumentID] {
+		if mark, usable := r.usableMark(o.InstrumentID, reb.session); usable && !reb.withheld[o.InstrumentID] {
 			plan[i].MarkSet = true
 			plan[i].Mark, plan[i].MarkSource = bandMark(mark, r.markAt[o.InstrumentID])
 		}

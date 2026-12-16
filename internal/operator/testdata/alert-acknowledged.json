@@ -1,0 +1,1 @@
+{"id":"operator.alert.acknowledged:acct-fixture-1:2026-10-17T14:30:05Z","type":"operator.alert.acknowledged","schema_version":1,"at":"2026-10-17T14:30:05Z","account_id":"acct-fixture-1","payload":{"account_id":"acct-fixture-1","alert_key":"alert-key-fixture-1","acknowledged_by":"owner","acknowledged_at":"2026-10-17T14:30:05Z","detail":"synthetic fixture"}}

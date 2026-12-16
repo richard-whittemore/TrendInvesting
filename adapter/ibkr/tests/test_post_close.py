@@ -1057,6 +1057,216 @@ class PostCloseTests(unittest.TestCase):
             loop.step()
         self.assertIsNone(self.episode())
 
+    # -- a reconciliation owed after a reconnect that IBKR never finishes (docs/manual/ibkr-adapter.md, "What can go wrong") --
+    def cut_off_when_owed(self, loop, knob="end_positions"):
+        """IBKR leaves the answer knob names unfinished in every reading for the reconciliation owed, and finishes it
+        in every other read. Returns the switch: clear() it and IBKR finishes that reading too."""
+        cut = threading.Event()
+        cut.set()
+        read = loop._read_reconciliation
+
+        def reading():
+            setattr(self.fake, knob, not cut.is_set())
+            try:
+                return read()
+            finally:
+                setattr(self.fake, knob, True)
+        loop._read_reconciliation = reading
+        return cut
+
+    def owed_and_cut_off(self, knob="end_positions"):
+        """A run whose engine holds a book, reconnected, with the reconciliation owed cut off from now on."""
+        loop = self.deliver()
+        self.assertEqual(len(self.sent(RECONCILIATION)), 1, "setup: the engine holds a book")
+        self.assertIsNone(self.episode(), "setup: no episode")
+        cut = self.cut_off_when_owed(loop, knob)
+        self.fake.drop()
+        return loop, cut
+
+    def test_a_reconciliation_owed_cut_off_for_ever_pages_though_every_reconnect_succeeds(self):
+        # AGENTS.md (fail closed and tell a person): the engine is never
+        # given the reconciliation, nothing of a new session goes to it, and
+        # the link is made again and matched each time.
+        loop, _ = self.owed_and_cut_off()
+        with self.assertLogs("ibkr", "INFO") as logs:
+            self.steps(loop, 1)
+            self.steps(loop, 6, minutes=9)
+            early = self.pages_at_60_minutes()
+            self.steps(loop, 2, minutes=9)
+        said = "\n".join(logs.output)
+        self.assertGreater(said.count("ibkr reconciled client_id="), 5, "setup: every reconnect succeeds")
+        self.assertGreater(said.count("IBKR had not ended its positions"), 5, "setup: every reading owed is cut off")
+        self.assertEqual(len(self.sent(RECONCILIATION)), 1, "the reconciliation owed is never sent")
+        self.assertTrue(self.pages_at_60_minutes(), "over 60 minutes of readings cut off, the adapter runs on, and "
+                                                    "no record makes the reporter page")
+        self.assertFalse(early, "not before 60 minutes")
+
+    def test_the_record_of_a_reconciliation_owed_names_what_was_cut_off_and_the_delivery_behind_it(self):
+        # ADR 0025, amended 2026-12-14, clarification 3: an incomplete
+        # reconnect read, so a delivery waiting behind it is named, from the
+        # second cut-off in a row (clarification of 2026-12-15).
+        for knob, named in (("end_positions", "positions"), ("end_open_orders", "open-orders"),
+                            ("end_summary", "account-values")):
+            with self.subTest(knob=knob):
+                self.setUp()
+                loop, _ = self.owed_and_cut_off(knob)
+                self.steps(loop, 2)
+                record = self.episode()
+                self.assertEqual(record["reason"], "the reconciliation owed after the start or reconnect was cut off: "
+                                                   "IBKR did not finish its " + named)
+                self.assertEqual((record["deliveries_waiting"], record["order_due"]), ([], ""))
+        with mock.patch.object(loop.delivery, "waiting", return_value=["stream file synthetic"]):
+            self.steps(loop, 2)
+        self.assertEqual(self.episode()["deliveries_waiting"], ["stream file synthetic"])
+
+    def test_one_cut_off_names_no_delivery_and_the_second_in_a_row_names_it(self):
+        # ADR 0025, clarification of 2026-12-15: one brief cut-off
+        # that recovers pages nobody at once; the 60-minute page is unchanged.
+        loop, cut = self.owed_and_cut_off()
+
+        def until(attempts):
+            for _ in range(10):
+                if self.episode() is not None and self.episode()["attempts"] >= attempts:
+                    break
+                self.steps(loop, 1)
+            self.assertEqual(self.episode()["attempts"], attempts, "setup")
+            return self.episode()
+        with mock.patch.object(loop.delivery, "waiting", return_value=["stream file synthetic"]):
+            first = until(1)
+            self.assertEqual(first["deliveries_waiting"], [])
+            second = until(2)
+            self.assertEqual(second["deliveries_waiting"], ["stream file synthetic"])
+            self.assertEqual(second["started"], first["started"])
+            self.assertFalse(self.pages_at_60_minutes())
+            self.wall = datetime.fromisoformat(first["started"]) + timedelta(minutes=60)
+            self.assertTrue(self.pages_at_60_minutes(), "60 minutes from the first cut-off")
+            with mock.patch.object(loop.delivery, "deliver"):
+                cut.clear()
+                self.steps(loop, 3)
+                self.assertIsNone(self.episode(), "setup: the reconciliation is finished")
+                cut.set()
+                self.fake.drop()
+                self.assertEqual(until(1)["deliveries_waiting"], [], "a finished reading starts the count again")
+
+    def test_a_link_that_goes_during_the_reading_owed_is_recorded_too(self):
+        loop, cut = self.owed_and_cut_off()
+        cut.clear()
+        read = loop_module.read_account
+
+        def dropped(conn):
+            reading = read(conn)
+            if loop._reconciliation_due:
+                self.fake.drop()
+                conn.pump(0)
+            return reading
+        with mock.patch.object(loop_module, "read_account", side_effect=dropped):
+            self.steps(loop, 4)
+        self.assertEqual(len(self.sent(RECONCILIATION)), 1)
+        self.assertIn("was cut off: the link to IB Gateway went", self.episode()["reason"])
+
+    def test_a_finished_reconciliation_ends_the_episode_its_cut_offs_began(self):
+        loop, cut = self.owed_and_cut_off()
+        self.steps(loop, 2, minutes=10)
+        first = self.episode()
+        self.steps(loop, 3, minutes=10)
+        record = self.episode()
+        self.assertGreater(record["attempts"], first["attempts"])
+        self.assertEqual(record["started"], first["started"], "the start is kept across the cut-offs")
+        self.assertGreater(record["last_read"], first["last_read"])
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertIsNone(self.episode())
+        self.assertEqual(len(self.sent(RECONCILIATION)), 2, "the reconciliation is sent")
+
+    def test_a_recorded_reconciliation_goes_on_though_its_episodes_record_cannot_be_removed(self):
+        # ADR 0025, "How it is built": the failure is logged and stops nothing. The removal is tried again at the
+        # next recorded reconciliation, and not at a good reconcile that still owes one.
+        loop, cut = self.owed_and_cut_off()
+        self.steps(loop, 3, minutes=10)
+        old = self.episode()
+        cut.clear()
+        with mock.patch.object(loop._incomplete, "_clear", wraps=loop._incomplete._clear) as tried:
+            remove = os.remove
+
+            def stuck(path, *args, **kwargs):
+                if str(path).endswith(".incomplete-read"):
+                    raise PermissionError(13, "denied")
+                return remove(path, *args, **kwargs)
+            with mock.patch("incomplete_read.os.remove", side_effect=stuck), self.assertLogs("ibkr", "ERROR") as logs:
+                self.steps(loop, 3)
+            self.assertIn("could not be removed", "\n".join(logs.output))
+            self.assertEqual(len(self.sent(RECONCILIATION)), 2, "the reconciliation is sent")
+            self.assertEqual(self.episode(), old, "setup: the record stayed")
+            before = tried.call_count
+            cut.set()
+            self.fake.drop()
+            self.steps(loop, 2, minutes=10)
+            self.assertEqual(tried.call_count, before, "a reconcile that still owes the reconciliation ends nothing")
+        record = self.episode()
+        self.assertGreater(record["started"], old["last_read"], "a new episode, so its own 60 minutes and page")
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertIsNone(self.episode())
+        self.assertEqual(len(self.sent(RECONCILIATION)), 3)
+
+    def test_a_restart_keeps_the_start_of_an_episode_of_reconciliations_cut_off(self):
+        loop, _ = self.owed_and_cut_off()
+        self.steps(loop, 4, minutes=10)
+        before = self.episode()
+        loop.close()
+        loop = self.loop()
+        cut = self.cut_off_when_owed(loop)
+        loop.start()
+        self.assertTrue(loop.ready(), "setup: the restart's reconcile succeeds")
+        self.assertEqual(self.episode(), before, "a good reconcile with the reconciliation still owed ends nothing")
+        self.steps(loop, 3, minutes=10)
+        after = self.episode()
+        self.assertEqual((after["started"], after["start_known"]), (before["started"], True))
+        self.assertGreater(after["attempts"], before["attempts"])
+        self.assertTrue(self.pages_at_60_minutes(), "the 60 minutes ran on through the restart")
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertIsNone(self.episode())
+
+    def test_a_reconciliation_cut_off_during_an_after_close_episode_joins_it_and_its_finish_does_not_end_it(self):
+        loop, cut = self.owed_and_cut_off()
+        loop._incomplete.cut_off("at C was cut off")
+        started = self.episode()["started"]
+        self.wall += timedelta(minutes=1)
+        self.steps(loop, 2)
+        record = self.episode()
+        self.assertEqual(record["started"], started)
+        self.assertTrue(record["reason"].startswith("the reading after the close at C was cut off; since then, at a "
+                                                    "start or reconnect: the reconciliation owed"), record["reason"])
+        cut.clear()
+        self.steps(loop, 3)
+        self.assertEqual(len(self.sent(RECONCILIATION)), 2, "setup: the reconciliation is finished and sent")
+        self.assertEqual(self.episode()["started"], started, "only a finished reading after the close ends it")
+
+    def test_a_reconciliation_cut_off_that_cannot_be_recorded_stops_the_adapter(self):
+        loop, _ = self.owed_and_cut_off()
+        self.steps(loop, 2)
+        self.assertIsNotNone(self.episode())
+        with mock.patch("incomplete_read._write_whole", side_effect=OSError(28, "no space")):
+            with self.assertRaises(OSError):
+                self.steps(loop, 2)
+        self.assertIsNone(self.episode(), "the exit pages; a later start never resumes the episode")
+
+    def test_a_reconciliation_cut_off_inside_the_nightly_restart_window_is_not_counted(self):
+        loop, _ = self.owed_and_cut_off()
+        for _ in range(5):
+            loop.conn.pump(0)
+            loop.conn.maintain()
+            if loop.conn.connected and loop.conn.needs_reconciliation:
+                loop.reconcile()
+            if loop._reconciliation_due:
+                break
+        self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: matched, the reconciliation owed")
+        with mock.patch.object(loop.conn, "in_nightly_restart", return_value=True), \
+                self.assertLogs("ibkr", "INFO") as logs:
+            self.assertFalse(loop._send_reconciliation())
+        self.assertIn("IBKR had not ended its positions", "\n".join(logs.output), "setup: the reading is cut off")
+
     # -- the wall clock is judged at every step while an episode is open (ADR 0025, amended 2026-12-14,
     # clarification 4: a step back never delays the 60-minute page) --
     def measured_minutes(self, loop, count, back_at=None):
@@ -1105,6 +1315,44 @@ class PostCloseTests(unittest.TestCase):
         loop._reconciliation_due = True
         with mock.patch.object(loop.reports, "awaiting_commission", return_value=True):
             self.assertEqual(self.measured_minutes(loop, 95, back_at=40), 60)
+        self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: the reconciliation was owed throughout")
+        self.assertEqual(self.episode(), dict(before, start_known=False), "only the mark: no read is counted")
+
+    def owed_after_a_cut_off(self):
+        """An adapter whose reading for the reconciliation owed was cut off, its link then made again and matched, with
+        IBKR finishing every answer from now on."""
+        loop, cut = self.owed_and_cut_off()
+        for _ in range(5):
+            if self.episode() is not None:
+                break
+            loop.step()
+        self.assertIn("the reconciliation owed", self.episode()["reason"], "setup: an episode is open")
+        cut.clear()
+        loop.conn.maintain()
+        loop.reconcile()
+        self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: matched, the reconciliation owed")
+        # No heartbeat falls due, so the turns a minute apart never drop the link.
+        no_heartbeat = mock.patch.object(loop.conn, "check_heartbeat")
+        no_heartbeat.start()
+        self.addCleanup(no_heartbeat.stop)
+        return loop
+
+    def test_a_clock_step_back_after_an_owed_cut_off_while_a_commission_is_awaited_never_delays_the_page(self):
+        loop = self.owed_after_a_cut_off()
+        before = self.episode()
+        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True):
+            self.assertEqual(self.measured_minutes(loop, 95, back_at=40), 60)
+        self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: the reconciliation was owed throughout")
+        self.assertEqual(self.episode(), dict(before, start_known=False), "only the mark: no read is counted")
+
+    def test_a_clock_step_back_after_an_owed_cut_off_while_the_account_keeps_changing_never_delays_the_page(self):
+        loop = self.owed_after_a_cut_off()
+        before = self.episode()
+        with mock.patch.object(loop, "_activity", side_effect=itertools.count()), \
+                self.assertLogs("ibkr", "INFO") as logs:
+            self.assertEqual(self.measured_minutes(loop, 95, back_at=40), 60)
+        self.assertGreaterEqual("\n".join(logs.output).count("an order report or execution arrived during its read"),
+                                59, "setup: every reading was discarded")
         self.assertTrue(loop.ready() and loop._reconciliation_due, "setup: the reconciliation was owed throughout")
         self.assertEqual(self.episode(), dict(before, start_known=False), "only the mark: no read is counted")
 
