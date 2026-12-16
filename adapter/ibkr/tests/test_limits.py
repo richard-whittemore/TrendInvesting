@@ -1088,25 +1088,27 @@ class CommittedCash(unittest.TestCase):
     orderplan.Committed does; the cash is never counted down.
     """
 
-    def basket(self, buys, cash, max_fees=2.0, sells=(), cash_rule="total-cash", later=()):
+    def basket(self, buys, cash, max_fees=2.0, sells=(), cash_rule="total-cash", later=(), scale=0):
         """The check, the releases in order and the report that released them, for an IRA holding cash and sells."""
         inputs, sold = [], []
         names = ["S%02d" % i for i in range(max(len(sells), 1))]
-        inputs.append(snapshot_input(1, DECIDED, net=1e7, positions=[(n, 1000) for n in names], total=cash))
+        inputs.append(snapshot_input(1, DECIDED, net=1e7, positions=[(n, 1000) for n in names], total=cash,
+                                     scale=scale))
         for name in names:
             inputs.append(bar_input(len(inputs) + 1, name, 1.0, DECIDED))
         releases = []
         for i, (quantity, limit) in enumerate(buys):
             instrument = "B%02d" % i
             payload = release("c%d" % i, tag=REBALANCE, instrument=instrument, quantity=quantity,
-                              reference=limit / 1.05)
+                              reference=limit / 1.05, scale=scale)
             payload["limit_price"] = limit
             releases.append(payload)
             inputs.append(mark_input(len(inputs) + 1, instrument, limit / 1.05, DECIDED))
         for name, (quantity, price, commission) in zip(names, sells):
             cid = client_order_id(REBALANCE, name, "sell")
-            sold.append(sell_release(quantity=quantity, cid=cid))
-            inputs.append(fill_input(len(inputs) + 1, cid, name, quantity, price, commission, "2030-01-07T15:00:00Z"))
+            sold.append(sell_release(quantity=quantity, cid=cid, scale=scale))
+            inputs.append(fill_input(len(inputs) + 1, cid, name, quantity, price, commission, "2030-01-07T15:00:00Z",
+                                     scale=scale))
         last = len(inputs) + 1
         report = report_trigger(last, client_order_id(REBALANCE, names[0], "sell"), "2030-01-07T15:30:00Z",
                                 instrument=names[0])
@@ -1130,7 +1132,8 @@ class CommittedCash(unittest.TestCase):
                 self.assertEqual(len(case["fits"]), len(case["buys"]))
                 checker, releases, report = self.basket(
                     [(b["quantity"], b["limit_price"]) for b in case["buys"]], case["cash"], case["max_fees"],
-                    [(s["quantity"], s["price"], s["commission"]) for s in case["sells"]])
+                    [(s["quantity"], s["price"], s["commission"]) for s in case["sells"]],
+                    scale=case.get("quantity_scale", 0))
                 released = []  # the engine releases only the buys that fit
                 for order, want in zip(releases, case["fits"]):
                     self.assertEqual(self.fits(checker, released + [order], report, order), want, order)
@@ -1154,6 +1157,34 @@ class CommittedCash(unittest.TestCase):
             with self.subTest(cash=cash):
                 checker, releases, report = self.basket([(23, 121.43), (18, 187.20)], cash, later=later)
                 self.assertIs(self.fits(checker, releases, report, releases[1]), want)
+
+    def test_a_fractional_buys_cost_is_its_exact_product_rounded_up_to_the_cent_plus_fees(self):
+        # ADR 0026, "Per-execution rounding reserve": the whole quantity at
+        # the limit, rounded up to cents, plus the order's fees.
+        for units, limit, fees, want in ((1000, 30.3, 0.0, 3.03), (1000, 30.3, 1.0, 4.03),
+                                         (12501, 10.0, 0.0, 12.51), (1, 0.01, 0.0, 0.01), (10000, 10.0, 0.35, 10.35)):
+            with self.subTest(units=units, limit=limit, fees=fees):
+                order = limits.order_from_release(dict(release("c1", quantity=units, scale=10000), limit_price=limit))
+                cost = limits._cost(order, ira_limits(max_fees_per_order=fees))
+                self.assertEqual(cost, want)
+
+    def test_a_fractional_cost_that_is_not_finite_or_cannot_be_read_never_passes(self):
+        lim = ira_limits(max_order_fraction=1.0)
+        order = limits.order_from_release(release("c1", quantity=1000, scale=10000))
+        check(order, lim, account(), orders_in_decision=1, at=NOW)
+        for fees in (math.nan, math.inf, -math.inf):
+            with self.subTest(fees=fees), self.assertRaisesRegex(LimitRefused, "adapter-limit:cash"):
+                check(order, replace(lim, max_fees_per_order=fees), account(), orders_in_decision=1, at=NOW)
+        huge = limits.order_from_release(dict(release("c1", quantity=1000000, scale=10000), limit_price=1.7e308))
+        with self.assertRaisesRegex(LimitRefused, "adapter-limit:cash"):
+            check(huge, lim, account(net_liquidation=1e7), orders_in_decision=1, at=NOW)
+        for limit in (math.nan, math.inf, "30.3", None):
+            unread = limits.order_from_release(dict(release("c1", quantity=1000, scale=10000), limit_price=limit))
+            with self.subTest(limit=limit):
+                with self.assertRaisesRegex(LimitRefused, "adapter-limit:release-figures"):
+                    check(unread, lim, account(), orders_in_decision=1, at=NOW)
+                with self.assertRaisesRegex(LimitRefused, "adapter-limit:cash"):
+                    check(order, lim, account(), orders_in_decision=1, at=NOW, prior=[unread])
 
     def test_cash_or_a_cost_that_is_not_finite_never_passes(self):
         first, second = buy(1, instrument_id="BBB"), buy(1, client_order_id="c2")

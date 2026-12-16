@@ -30,5 +30,29 @@
     "sells": [{"quantity": 18, "price": 88.11, "commission": 1}, {"quantity": 20, "price": 53.17, "commission": 1.01}],
     "buys": [{"quantity": 49, "limit_price": 150.39}],
     "fits": [false]
+  },
+  {
+    "name": "fractional: 0.1 at 30.30 is 3.03 exactly, though the float product is 3.0300000000000002",
+    "cash": 3.03, "sells": [], "max_fees": 0, "quantity_scale": 10000,
+    "buys": [{"quantity": 1000, "limit_price": 30.30}],
+    "fits": [true]
+  },
+  {
+    "name": "fractional: the same buy with one cent less cash",
+    "cash": 3.02, "sells": [], "max_fees": 0, "quantity_scale": 10000,
+    "buys": [{"quantity": 1000, "limit_price": 30.30}],
+    "fits": [false]
+  },
+  {
+    "name": "fractional: 1.2501 at 10.00 is 12.501, so each buy costs 12.51 and two cost 25.02",
+    "cash": 25.02, "sells": [], "max_fees": 0, "quantity_scale": 10000,
+    "buys": [{"quantity": 12501, "limit_price": 10}, {"quantity": 12501, "limit_price": 10}],
+    "fits": [true, true]
+  },
+  {
+    "name": "fractional: the same two buys with one cent less cash, which holds their unrounded 25.002",
+    "cash": 25.01, "sells": [], "max_fees": 0, "quantity_scale": 10000,
+    "buys": [{"quantity": 12501, "limit_price": 10}, {"quantity": 12501, "limit_price": 10}],
+    "fits": [true, false]
   }
 ]

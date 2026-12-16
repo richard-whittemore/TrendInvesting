@@ -351,9 +351,13 @@ moves the account the next is checked against: a sell lowers its holding,
 and a buy adds its shares and, for an IRA, takes its cost out of the cash.
 So two buys that each fit alone but not together are refused at the second.
 The adapter adds up the buys' worst-case costs itself, in the order they were
-released, and compares the sum with the starting cash, as the engine does. So
-a sum equal to the cash goes, one cent more is refused, and a restart
-part-way through the buys makes the same sum again from the same reply.
+released, and compares the sum with the decision's cash plus, under
+`total-cash`, the sells' proceeds. A sum equal to that cash goes and one cent
+more is refused. The engine compares against less: it also takes off the cash
+buffer and any cash a newer snapshot shows gone, and adds the rounding slack to
+each fractional buy. The adapter leaves those out, so its check is the looser
+of the two. A restart part-way through the buys makes the same sum again from
+the same reply.
 Any price that is not a finite positive number (in the snapshot, a mark or
 the release) is never used: an order that needs it is refused.
 

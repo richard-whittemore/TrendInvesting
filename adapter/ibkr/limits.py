@@ -18,7 +18,9 @@ the same reply moves the book the next is checked against: its shares, at
 its reference price, and an IRA buy's worst-case cost committed against the
 cash: the costs are added in release order and their sum compared with the
 cash the reply started from, this module's own making of the engine's sum
-(orderplan.Committed). Every other holding is valued at its session's raw
+(orderplan.Committed). The engine also holds back its rounding slack, cash
+buffer and cash a newer snapshot shows gone; this check does not, so it is
+the looser of the two. Every other holding is valued at its session's raw
 close, the engine's reference price, never IBKR's last price, which only
 the price band compares.
 
@@ -47,9 +49,10 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_DOWN, Decimal
+from fractions import Fraction
 from typing import Mapping, Optional
 
-from quantities import shares
+from quantities import SCALE, shares
 from relay import FILL_TYPE, LIFECYCLE_TERMINAL, LIFECYCLE_TYPE, RETIRED_TYPE, SESSION_ZONE
 from sender import UnsendableOrder
 from wire import kinds, marketdata_module
@@ -152,6 +155,7 @@ class Order:
 
     limit_price or reference_price is None when the release carries no
     finite positive one: only an order that is not risk-reducing needs them.
+    quantity_scale is the release's: 0 for whole shares, 10000 for D7-F.
     """
     client_order_id: str
     tag: str
@@ -161,6 +165,7 @@ class Order:
     limit_price: Optional[float]
     reference_price: Optional[float]
     risk_reducing: bool
+    quantity_scale: int = 0
 
 
 def is_risk_reducing(order, account):
@@ -197,8 +202,25 @@ def _positive(value):
 
 
 def _cost(order, limits):
-    """An IRA buy's worst-case cost: its quantity at its limit price, plus the most fees an order may cost."""
-    return float(order.quantity) * order.limit_price + limits.max_fees_per_order
+    """An IRA buy's worst-case cost: its quantity at its limit price, plus the most fees an order may cost.
+
+    A fractional (D7-F) buy's exact decimal product is rounded up to the
+    cent before the fees are added, never below what it can cost (ADR 0026,
+    "Per-execution rounding reserve"); a whole-share buy's is the float
+    product (D7-L). The engine's rounding slack is not added: only the
+    engine applies it. A cost that is not finite is infinite, so no cash
+    covers it (fail closed).
+    """
+    if order.quantity_scale != SCALE:
+        return float(order.quantity) * order.limit_price + limits.max_fees_per_order
+    if not math.isfinite(limits.max_fees_per_order):
+        return math.inf
+    # Fractions, so no digit is lost to a decimal context before the rounding.
+    cents = math.ceil(Fraction(repr(order.limit_price)) * Fraction(order.quantity) * 100)
+    try:
+        return float(Fraction(cents, 100) + Fraction(repr(limits.max_fees_per_order)))
+    except OverflowError:
+        return math.inf
 
 
 def _after(account, order, limits):
@@ -652,7 +674,7 @@ def order_from_release(payload):
                  quantity=shares(payload.get("quantity"), payload.get("quantity_scale", 0)),
                  limit_price=limit if _positive(limit) else None,
                  reference_price=reference if _positive(reference) else None,
-                 risk_reducing=figures.get("risk_reducing") is True)
+                 risk_reducing=figures.get("risk_reducing") is True, quantity_scale=payload.get("quantity_scale", 0))
 
 
 def account_from_inputs(inputs, cash_rule, when=None, max_age=None, through=None):
