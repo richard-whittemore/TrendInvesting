@@ -1823,5 +1823,15 @@ the sale."
 at or after the reading that raised the alarm.
 
 The rule can only delay a sale: it adds one condition to that retry and
-removes none. Everything else in reading 1 stays, and the earlier text is
-not edited.
+removes none. It supersedes, for a margin-alarm sale withheld as stale only,
+the statement in the note of 2026-12-15 in
+[ADR 0026](0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md)
+("Order") that a snapshot read before the latest margin reading also decides
+a withheld sale again, "with no condition on when the alarm's own evidence
+was read". Everything else in reading 1 and in that note stays, and the
+earlier text is not edited.
+
+**Build choice, not part of the owner's wording.** The decision speaks of
+the reading that raised the alarm. When a full broker snapshot raised it,
+that snapshot's read time is the alarm's time: its `read_at`, or its `as_of`
+where it states none.
