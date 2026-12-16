@@ -208,7 +208,8 @@ from account import NET_LIQUIDATION, SETTLED_CASH, TOTAL_CASH
 from book_basis import cash_change, fills_since, holdings_after, previous_close
 from book_basis import cents as _cents
 import flex
-from snapshot import (ACCOUNT_SNAPSHOT_TYPE, BROKER_SNAPSHOT_TYPE, CASH, NET, OPEN_ORDERS, POSITIONS, RECONCILIATION_TYPE, Record,
+from snapshot import (ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION, BROKER_SNAPSHOT_TYPE, CASH, NET, OPEN_ORDERS,
+                      POSITIONS, RECONCILIATION_TYPE, Record,
                       account_snapshot_record, broker_snapshot_record, close_valuation, mark_record,
                       mark_unavailable_record, read_account, read_marks, reconciliation_record, resolve_contracts)
 
@@ -2179,6 +2180,15 @@ class AdapterLoop:
         then goes alone, its snapshots withheld (delivery._entries), never
         adopted. A cash check that cannot be bounded fails the comparison,
         and so does a basis that cannot be compared with (Basis.refused).
+
+        A run whose snapshots state cash, after one whose snapshots stated
+        none (Basis.cashless), would make IBKR's cash the engine's anchor
+        with nothing having verified it, so here the bound does not serve:
+        the reading fails unless the unexplained cash, counted from the
+        latest starting book or explained reconciliation of the chain, is
+        zero to the cent, and fails when the chain holds neither (ADR 0019,
+        "Explained means", condition 1: the anchor is a verified
+        reconciliation or an approved opening baseline).
         """
         inputs = read_engine_log(self._engine_log_path).inputs
         committed = {i.id for i in inputs}
@@ -2256,6 +2266,16 @@ class AdapterLoop:
         transferred, _ = self._transfers(cumulative.as_of, reading.as_of, executions)
         booked = list(cumulative.booked) + pending
         unexplained = _cents(cash - (cumulative.cash + cash_change(since, booked) + transferred))
+        if (self.config.account_snapshot_version != ACCOUNT_SNAPSHOT_VERSION and daily.cashless
+                and (unexplained != 0 or cumulative.cashless)):
+            reasons.append("{} states no cash, so the engine never compared it, and IBKR's total cash {}: it is never "
+                           "adopted as the first cash of the book. Approve a fresh run with the holdings and cash "
+                           "checked in IBKR (operator approve -positions ... -cash ... -currency USD; "
+                           "docs/manual/reconciliation.md)".format(
+                               daily.source, "has no starting book or explained reconciliation behind it"
+                               if cumulative.cashless else "differs by {} from {} and every fill, transfer and cost "
+                               "recorded since".format(unexplained, cumulative.source)))
+            failed = True
         return drift, unexplained, failed and not daily.own
 
     def _transfers(self, since, until, executions=()):

@@ -27,7 +27,9 @@ Two bases are read in one walk, newest first:
   with every fill committed after it. A Boost book (account.snapshot
   version 3) states no cash, so the engine compares none, and the basis is
   then the starting book: the cash IBKR shows beyond it and every fill
-  since is the drift accepted day after day, added up. A chain with
+  since is the drift accepted day after day, added up. Such a book is
+  marked cashless (Basis), so a run that first states cash never takes its
+  cash as verified (loop.AdapterLoop._since_previous_close). A chain with
   neither takes the daily basis, so the figure is the day's drift.
 
 A starting book is stated in the account's currency, the one the adapter
@@ -87,18 +89,23 @@ EXPLAINED = ("matched", "explained")
 TOTAL_CASH_COMPONENT = "total-cash"
 CENT = Decimal("0.01")
 # The kept bases' file format (see the module).
-CACHE_VERSION = 3
+CACHE_VERSION = 4
+# The account.snapshot versions that state no cash (internal/event
+# AccountPositionsSnapshotVersions).
+CASHLESS_SNAPSHOTS = (3, 5)
 
 log = logging.getLogger("ibkr")
 
-Basis = namedtuple("Basis", "positions cash fills source own refused as_of booked", defaults=("", None, ()))
+Basis = namedtuple("Basis", "positions cash fills source own refused as_of booked cashless",
+                   defaults=("", None, (), False))
 """A book a reading is compared with: positions (symbol to shares), cash (a Decimal, or None when it was not
 recorded), the fill payloads committed after it and stamped at or after its as-of time (fills_since), what
 it is (for a person), whether it is the run now running's own account snapshot (own: the engine then holds
 it as its book), refused: why it cannot be compared with at all ("" when it can), such as a starting book
 stated in another currency, as_of: the time it stands for (an aware datetime), its observation
 cutoff, and booked: the fills booked before and with its own, in journal order, each order's back to its release
-(see the module), the base its fills' commissions are booked on (cash_change)."""
+(see the module), the base its fills' commissions are booked on (cash_change), and cashless: whether it is an
+account snapshot that states no cash, so the engine never compared the cash recorded with it (ADR 0019)."""
 
 
 def cents(amount):
@@ -278,7 +285,7 @@ def _walk(stream):
                            for p in payload["positions"]}, cash,
                           fills_since(later, as_of),
                           "the previous close's account snapshot (as of {}) in {}".format(payload["as_of"], name),
-                          mine, "", as_of)
+                          mine, "", as_of, cashless=envelope["schema_version"] in CASHLESS_SNAPSHOTS)
         elif kind_of == RECONCILIATION_TYPE and unexplained is None and envelope["id"] in explained:
             as_of = _time(payload["as_of"])
             unexplained = Basis({}, Decimal(str(payload["total_cash"])), fills_since(later, as_of),
@@ -340,10 +347,10 @@ def _to_json(basis):
     return {"positions": {s: str(q) for s, q in basis.positions.items()},
             "cash": None if basis.cash is None else str(basis.cash),
             "fills": basis.fills, "source": basis.source, "refused": basis.refused,
-            "as_of": basis.as_of.isoformat()}
+            "as_of": basis.as_of.isoformat(), "cashless": basis.cashless}
 
 
-BASIS_FIELDS = ("as_of", "cash", "fills", "positions", "refused", "source")
+BASIS_FIELDS = ("as_of", "cash", "cashless", "fills", "positions", "refused", "source")
 
 
 def _from_json(raw):
@@ -379,7 +386,9 @@ def _from_json(raw):
     as_of = datetime.fromisoformat(raw["as_of"])
     if as_of.tzinfo is None:
         raise ValueError("as_of")
-    return Basis(positions, cash, raw["fills"], raw["source"], False, raw["refused"], as_of)
+    if not isinstance(raw["cashless"], bool):
+        raise ValueError("cashless")
+    return Basis(positions, cash, raw["fills"], raw["source"], False, raw["refused"], as_of, cashless=raw["cashless"])
 
 
 def _kept(cache_path, key):

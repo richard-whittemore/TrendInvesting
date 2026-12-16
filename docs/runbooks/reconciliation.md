@@ -96,8 +96,9 @@ signature:
 
 Two things the morning check never sees, so check them yourself:
 
-- **The joint account's cash.** Boost's book carries no cash yet, so its
-  cash is not compared, and **margin interest on the joint account is never
+- **The joint account's cash.** Its adapter still sends an account snapshot
+  without cash (`docs/manual/reconciliation.md`, "The joint account's cash"),
+  so its cash is not compared, and **margin interest on the joint account is never
   compared**. Nothing will tell you about an unexpected charge: read the
   joint account's monthly statement.
 - **A difference that arises during a session** (a fill report lost while

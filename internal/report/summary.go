@@ -193,7 +193,7 @@ type Summary struct {
 	HaveSnapshot   bool
 	HoldingsAsOf   time.Time
 	NetLiquidation float64
-	// HaveCash identifies a version-4, version-6 or version-7 IRA cash snapshot (ADR 0026 point 2).
+	// HaveCash identifies a snapshot that states cash: version 4 (an IRA's, or Boost's), or an IRA's version 6 or 7 (ADR 0026 point 2).
 	HaveCash      bool
 	SettledCash   *float64
 	TotalCash     float64

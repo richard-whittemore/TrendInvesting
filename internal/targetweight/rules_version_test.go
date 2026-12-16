@@ -525,3 +525,17 @@ func TestRulesVersionDeclaresTheOrdersInstruments(t *testing.T) {
 		}
 	}
 }
+
+// TestRulesVersionDeclaresTheJointAccountsCash pins ADR 0016's
+// same-rules-version replay guarantee for the joint account's cash: a Boost
+// run reads account.snapshot version 4, which 1.38.0 refused, and compares
+// its total cash (ADR 0019), so the build must not claim 1.38.0 or earlier.
+func TestRulesVersionDeclaresTheJointAccountsCash(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.36.0", "1.37.0", "1.38.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.39.0 or later once Boost compares cash", targetweight.RulesVersion)
+		}
+	}
+}

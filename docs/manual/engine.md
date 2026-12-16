@@ -367,8 +367,10 @@ it sells again, sized from the 14 shares held.
   [IBKR adapter](ibkr-adapter.md)).
 - The reconciliations ADR 0019 also asks for after every fill, before every
   order and on a timer; a comparison of open orders; and the joint
-  account's cash. The engine's reconciliation does not compare it, because
-  Boost's book states none after the first reading; the adapter's own check
+  account's cash. The engine's reconciliation can compare it, but does not on
+  the server, because the joint account's adapter still sends account snapshot
+  version 3, which states none ([reconciliation](reconciliation.md), "The
+  joint account's cash"); the adapter's own check
   compares it only on a run's first reading, with the stated book or the
   previous close, and afterwards reports the daily cash as drift and
   unexplained cash. The

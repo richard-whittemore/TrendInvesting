@@ -66,6 +66,19 @@ class BookBasisTests(unittest.TestCase):
         self.assertEqual((unexplained.cash, len(unexplained.fills)), (Decimal("100.0"), 2),
                          "a Boost book states no cash, so the owner's starting book is the last cash explained")
 
+    def test_a_basis_says_whether_its_snapshot_states_cash_kept_or_walked(self):
+        for version, cashless in ((3, True), (4, False)):
+            with self.subTest(version=version):
+                first, fresh, cache = (str(self.root / "{}{}".format(name, version)) for name in ("a.log", "b.log", "basis"))
+                engine = LoggedEngine(first, approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
+                commit(engine, "b1:account.snapshot", kind="account.snapshot", version=version, payload={
+                    "as_of": "2027-01-13T21:00:00Z", "positions": []})
+                LoggedEngine(fresh, approval=run_approval(ACCOUNT, previous_log=Path(first).name,
+                                                          previous_log_final_hash=final_hash(first)))
+                for read in ("walked", "kept"):
+                    daily, unexplained = previous_close(fresh, cache)
+                    self.assertEqual((daily.cashless, unexplained.cashless), (cashless, False), read)
+
     def test_the_runs_own_snapshot_is_its_book(self):
         engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))
         snapshot(engine, "b1", {"SPY": 2}, 90.0)
