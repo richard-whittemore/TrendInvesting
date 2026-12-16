@@ -95,7 +95,6 @@ func TestMemoryManualExplainsTheKillOrderAndTheMeasuredDataPeak(t *testing.T) {
 		}
 		return "", value
 	}
-	// row requires the table row for the units cell to carry the score.
 	row := func(cell string, units ...string) (sign, digits string) {
 		sign, digits = score(units...)
 		requireEvery(t, section, memory, regexp.QuoteMeta(cell)+` \| `+sign+`{N} \|`, regexp.QuoteMeta(digits), "the OOMScoreAdjust of "+cell)
@@ -109,13 +108,31 @@ func TestMemoryManualExplainsTheKillOrderAndTheMeasuredDataPeak(t *testing.T) {
 	requireEvery(t, section, memory, `The Gateways take their `+sign+`{N} only when systemd starts them`, regexp.QuoteMeta(digits), "the Gateway score at systemd start")
 	requireEvery(t, section, memory, `the Gateway's Java process carries `+sign+`{N}`, regexp.QuoteMeta(digits), "the Gateway score a child process inherits")
 
-	// The measured data-job peak and its date are the incident record that
-	// the section exists to explain; no code or unit file owns them.
-	for _, want := range []string{"477 MB", "2026-12-01"} {
-		if !strings.Contains(section, want) {
-			t.Errorf("Memory section lacks %q", want)
+	requireIn(t, section, memory, `keeps the default 0, between the batch jobs and the trading units`, "that every unit outside the three groups keeps the default score")
+	grouped := map[string]bool{}
+	for _, u := range []string{"ti-data.service", "ti-data@.service", "ti-flex@.service", "ti-reporter@.service", "ti-memory.service", "ti-cpu-steal.service", "ti-engine@.service", "ti-adapter-boost.service", "ti-adapter@.service", "ti-gateway.service", "ti-gateway@.service"} {
+		grouped[filepath.Join("deploy", "systemd", u)] = true
+	}
+	root := repoRoot(t)
+	var files []string
+	for _, pattern := range []string{"deploy/systemd/*.service", "deploy/systemd/*/*.conf", "deploy/mac-mini/systemd/*.service"} {
+		found, err := filepath.Glob(filepath.Join(root, pattern))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(found) == 0 {
+			t.Fatalf("no files match %s", pattern)
+		}
+		files = append(files, found...)
+	}
+	for _, f := range files {
+		rel, _ := filepath.Rel(root, f)
+		if len(serviceDirectives(t, f, "OOMScoreAdjust")) > 0 && !grouped[rel] {
+			t.Errorf("%s sets OOMScoreAdjust but is in none of the manual's three groups, which says everything else keeps the default 0", rel)
 		}
 	}
+
+	requireIn(t, section, memory, regexp.QuoteMeta("on 2026-12-01 the Traditional IRA's daily data run (`ti-data@trad-ira`) peaked at **477 MB**"), "the measured data-job peak, its date and the run it belongs to")
 	if strings.Contains(section, "about 53 MB") {
 		t.Error(`Memory section still claims the data job peaks at "about 53 MB"`)
 	}

@@ -60,6 +60,7 @@ func TestPagingManualStatesTheReportersTimes(t *testing.T) {
 	const again = "Repeated until you acknowledge it"
 	repeat := bare(minutes("cmd/reporter/main.go", "defaultRepeatInterval"))
 	rep := manualSection(t, "alerts-and-dashboard.md", again)
+	requireEvery(t, rep, again, "each `-repeat-interval` \\(default {N} minutes", repeat, "the repeat interval the section opens with")
 	requireEvery(t, rep, again, "repeats come every `-repeat-interval` \\(default {N} minutes", repeat, "the repeat interval both channels use")
 	requireEvery(t, rep, again, `{N} minutes is the program's default`, repeat, "the repeat interval default")
 	requireEvery(t, when, runs, `repeats continue overnight, every {N} minutes`, repeat, "the overnight repeat interval")
