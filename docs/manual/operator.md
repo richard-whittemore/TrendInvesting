@@ -766,7 +766,10 @@ the owner's decision of 2026-10-22 (ADR 0026, point 2, "Boost", amended
   fresh run's approval carried in.
 - Acknowledgements in `journal-query operator`: use the `.delivered` marker
   in the engine's notes folder.
-- A day-trade counter is not needed: since 2026-12-10 the joint account is
-  under the intraday margin standards, not the pattern-day-trader rule (the
+- A day-trade counter is retired, for the joint account live and paper (owner
+  decision 2026-12-16): none is built and none is kept by hand, because Boost
+  decides once a day from the close, so its own rule makes no same-day round
+  trips. Since 2026-12-10 the live joint account is also under the intraday
+  margin standards, not the pattern-day-trader rule (the
   [margin-warning runbook](../runbooks/margin-warning.md), "An intraday
   margin call").
