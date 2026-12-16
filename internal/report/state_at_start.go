@@ -3,6 +3,8 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -211,7 +213,11 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 type boostRejections struct {
 	account    string
 	strategy   string // the account's, from its configuration
+	dryRun     bool   // its configuration's mode; set where a report on an order never released is judged
 	verdicts   targetweight.BoostVerdicts
+	venueIDs   map[string]string                     // each order's venue order ID, the first the engine learnt
+	carriers   map[string]bool                       // the latest decision's watched, working and restored-sale orders, and those accepted since
+	watched    string                                // the latest decision's watched order, listed until the next decision even once ended
 	instrument string                                // the Boost decision's instrument, for a clearance
 	boostTags  map[string]bool                       // IDs of the Boost decisions seen
 	released   map[string]event.OrderReleasedPayload // each order's first release
@@ -224,7 +230,7 @@ type boostRejections struct {
 }
 
 func newBoostRejections(account, strategy string) *boostRejections {
-	return &boostRejections{account: account, strategy: strategy, boostTags: map[string]bool{}, released: map[string]event.OrderReleasedPayload{}, fills: newBoostFills(),
+	return &boostRejections{account: account, strategy: strategy, venueIDs: map[string]string{}, carriers: map[string]bool{}, boostTags: map[string]bool{}, released: map[string]event.OrderReleasedPayload{}, fills: newBoostFills(),
 		named: map[string]bool{}, cleared: map[string]bool{}, retired: map[string]bool{}}
 }
 
@@ -232,13 +238,73 @@ func newBoostRejections(account, strategy string) *boostRejections {
 // 2, "Boost", amended 2026-10-18; ADR 0027).
 func (r *boostRejections) freshRun() {
 	r.verdicts, r.boostTags, r.refused, r.unread = targetweight.BoostVerdicts{}, map[string]bool{}, nil, nil
+	r.venueIDs, r.carriers, r.watched = map[string]string{}, map[string]bool{}, ""
 }
 
-// decided takes a Boost decision's recorded count as the count in force.
+// decided takes a Boost decision's recorded count as the count in force,
+// and the orders it lists as those whose venue order IDs no other order may
+// take (sharedVenue).
 func (r *boostRejections) decided(id string, b event.BoostFigures) {
 	r.boostTags[id] = true
 	r.instrument = b.InstrumentID
 	r.verdicts.Recover(b)
+	r.carriers, r.watched = map[string]bool{}, b.Watched.ClientOrderID
+	list := func(id, venueID string) {
+		r.carriers[id] = true
+		r.learnVenueID(id, venueID)
+	}
+	if !b.Watched.IsZero() {
+		list(b.Watched.ClientOrderID, b.Watched.VenueOrderID)
+	}
+	for _, o := range b.WorkingOrders {
+		list(o.ClientOrderID, o.VenueOrderID)
+	}
+	if s := b.RestoredSale; s != nil && s.Order != nil {
+		list(s.Order.ClientOrderID, s.Order.VenueOrderID)
+	}
+	for _, o := range b.UndecidedOrders {
+		r.learnVenueID(o.ClientOrderID, o.VenueOrderID)
+	}
+}
+
+// learnVenueID records venueID as order id's venue order ID, the first
+// named, as the engine does.
+func (r *boostRejections) learnVenueID(id, venueID string) {
+	if venueID != "" && r.venueIDs[id] == "" {
+		r.venueIDs[id] = venueID
+	}
+	r.verdicts.LearnVenueID(id, venueID)
+}
+
+// sharedVenue returns why the Boost engine refuses a report or a listing
+// giving order id the venue order ID venueID, or nil: another order carries
+// it, and a venue order ID names one order. The others are those the engine
+// lists (targetweight's refuseVenue): awaiting the venue's word, watched,
+// working, or the restored sale back to 98%, as the latest decision records
+// it; and, for a sell, every other sell the run released, ended ones
+// included (risklimit.Gate.ObserveLifecycle). ADR 0026, point 5, amended
+// 2026-10-18.
+func (r *boostRejections) sharedVenue(id, venueID string) error {
+	sell := r.released[id].Side == event.OrderSideSell
+	for _, other := range slices.Sorted(maps.Keys(r.venueIDs)) {
+		if other == id || r.venueIDs[other] != venueID {
+			continue
+		}
+		if r.carriers[other] || r.verdicts.Holds(other) || sell && r.released[other].Side == event.OrderSideSell {
+			return fmt.Errorf("it gives order %s venue order %s, which order %s already carries; a venue order ID names one order", id, venueID, other)
+		}
+	}
+	return nil
+}
+
+// observeWord moves the count on the venue's word on order id, as the engine
+// does: an order it accepts works, and is listed, until it ends.
+func (r *boostRejections) observeWord(id string, rejected bool) targetweight.Verdict {
+	v := r.verdicts.Observe(id, rejected)
+	if v == targetweight.VerdictAccepted {
+		r.carriers[id] = true
+	}
+	return v
 }
 
 // release records an order's first release, and an order a Boost decision
@@ -263,14 +329,21 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		if e.SchemaVersion != event.OrderLifecycleLimitVersion || read(e, lifecycleVersions, &p) != nil || p.AccountID != r.account {
 			return targetweight.VerdictNone
 		}
-		if o, ok := r.released[p.ClientOrderID]; !ok || r.neverSent(p.ClientOrderID) != nil || !p.Describes(o) {
+		if o, ok := r.released[p.ClientOrderID]; !ok || r.neverSent(p.ClientOrderID) != nil || !p.Describes(o) || r.sharedVenue(p.ClientOrderID, p.OrderID) != nil {
 			return targetweight.VerdictNone
 		}
 		r.named[p.ClientOrderID] = true
-		r.verdicts.LearnVenueID(p.ClientOrderID, p.OrderID)
+		r.learnVenueID(p.ClientOrderID, p.OrderID)
+		verdict := targetweight.VerdictNone
 		if rejected, decides := targetweight.BoostLifecycleWord(p.Status); decides {
-			return r.verdicts.Observe(p.ClientOrderID, rejected)
+			verdict = r.observeWord(p.ClientOrderID, rejected)
 		}
+		// An order the venue ended no longer works; the watched one stays
+		// listed until the next decision.
+		if p.Terminal() && p.ClientOrderID != r.watched {
+			delete(r.carriers, p.ClientOrderID)
+		}
+		return verdict
 	case event.FillEventType:
 		var p event.TargetWeightFillPayload
 		if read(e, targetWeightFillVersions, &p) != nil || p.AccountID != r.account || r.fills.refusal(p, r.neverSent(p.ClientOrderID)) != nil {
@@ -278,7 +351,7 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		}
 		r.named[p.ClientOrderID] = true
 		// An execution shows the venue accepted the order.
-		return r.verdicts.Observe(p.ClientOrderID, false)
+		return r.observeWord(p.ClientOrderID, false)
 	case event.RebalanceClearedEventType:
 		// Only a Boost account's clearance runs through the Boost count,
 		// whatever the run has decided so far: the momentum engine applies
@@ -362,15 +435,21 @@ func (r *boostRejections) retire(e event.Envelope) bool {
 // it lists: one listed under the client order ID of an order this run
 // released reached IBKR, so it is named, and its venue order ID is learnt
 // for the count, whose rule then refuses its retirement (targetweight's
-// learnListings).
+// learnListings). One listing an order under a venue order ID another
+// carries is refused whole, as the engine refuses it (sharedVenue).
 func (r *boostRejections) listed(e event.Envelope) {
 	var p event.BrokerSnapshotPayload
 	if read(e, brokerSnapshotVersions, &p) != nil || p.AccountID != r.account {
 		return
 	}
 	for _, l := range p.OpenOrders {
+		if o, ok := r.released[l.ClientOrderID]; ok && l.ClientOrderID != "" && o.InstrumentID == l.InstrumentID && r.sharedVenue(l.ClientOrderID, l.BrokerOrderID) != nil {
+			return
+		}
+	}
+	for _, l := range p.OpenOrders {
 		if o, ok := r.released[l.ClientOrderID]; ok && l.ClientOrderID != "" && o.InstrumentID == l.InstrumentID {
-			r.verdicts.LearnVenueID(l.ClientOrderID, l.BrokerOrderID)
+			r.learnVenueID(l.ClientOrderID, l.BrokerOrderID)
 			r.named[l.ClientOrderID] = true
 		}
 	}

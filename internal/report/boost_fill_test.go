@@ -1,6 +1,7 @@
 package report_test
 
 import (
+	"encoding/json"
 	"reflect"
 	"strconv"
 	"strings"
@@ -326,4 +327,164 @@ func TestEveryStatusReportOnABoostOrderNeverSentPagesOnce(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestAStatusReportUnderAnotherOrdersVenueIDIsUnread: a venue order ID names
+// one order, so the Boost engine refuses a status report giving an order the
+// ID another order it lists carries: the watched order, one awaiting the
+// venue's word, a working one, the sale back to 98% the decision restores,
+// or, between two sells, any sell the run released. It acknowledges nothing
+// and raises one urgent page. The same report under an ID no listed order
+// carries is read, one a refused report alone named included (ADR 0026,
+// point 5, amended 2026-10-18; fail closed, AGENTS.md).
+func TestAStatusReportUnderAnotherOrdersVenueIDIsUnread(t *testing.T) {
+	order := func(id, side, tag string) event.OrderReleasedPayload {
+		o := releasedOrder(id, event.TradingModePaper)
+		o.Side, o.Tag = side, tag
+		return o
+	}
+	status := func(r *logRun, input string, o event.OrderReleasedPayload, venueID, status string) {
+		r.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, input, day(1),
+			event.LimitOrderLifecyclePayload{AccountID: "joint", ClientOrderID: o.ClientOrderID, OrderID: venueID, InstrumentID: "SPY", Side: o.Side,
+				Status: status, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: day(1)})
+	}
+	decide := func(r *logRun, tag string, b event.BoostFigures) {
+		b.InstrumentID, b.Close = "SPY", 100
+		r.add(journal.KindDecision, event.TargetsDecidedEventType, event.TargetsDecidedSchemaVersion, tag, day(1), event.TargetsDecidedPayload{
+			AccountID: "joint", StrategyID: event.TargetWeightStrategyBoost, DecisionTime: day(1), SessionPeriodEnd: day(1),
+			Outcome: event.TargetsOutcomeDecided, Targets: []event.TargetWeight{{InstrumentID: "SPY", Weight: 0.98}}, Boost: b})
+	}
+	const buy, sell, submitted, canceled = event.OrderSideBuy, event.OrderSideSell, event.OrderLifecycleStatusSubmitted, event.OrderLifecycleStatusCanceled
+	listing := func(id string) event.BoostWatchedOrder {
+		return event.BoostWatchedOrder{ClientOrderID: id, Side: buy, Released: 9, LimitPrice: 101, VenueOrderID: "7"}
+	}
+	for name, c := range map[string]struct {
+		side   string // the side of tw-b, the order reported under venue order 7
+		before func(*logRun)
+		read   bool
+	}{
+		"an order awaiting the venue's word": {buy, func(r *logRun) {
+			a := order("tw-a", buy, "targets")
+			r.release(0, a)
+			status(r, "a", a, "7", submitted)
+		}, false},
+		"a working order": {buy, func(r *logRun) {
+			a := order("tw-a", buy, "targets")
+			r.release(0, a)
+			status(r, "a", a, "7", event.OrderLifecycleStatusCancelPending)
+		}, false},
+		"the decision's watched order": {buy, func(r *logRun) {
+			decide(r, "targets:1", event.BoostFigures{Watched: listing("tw-a")})
+		}, false},
+		"the decision's working order": {buy, func(r *logRun) {
+			decide(r, "targets:1", event.BoostFigures{WorkingOrders: []event.BoostWatchedOrder{listing("tw-a")}})
+		}, false},
+		"the decision's restored sale": {buy, func(r *logRun) {
+			decide(r, "targets:1", event.BoostFigures{RestoredSale: &event.BoostRestoredSale{IncidentID: "incident", Attempted: true,
+				Order: &event.BoostRestoredSaleOrder{ClientOrderID: "tw-a", Side: sell, Released: 9, LimitPrice: 95, Trigger: event.SaleTriggerExit, Attempt: 1, Named: true, VenueOrderID: "7"}}})
+		}, false},
+		"an ended sell, between two sells": {sell, func(r *logRun) {
+			a := order("tw-a", sell, "alarm:u")
+			r.release(0, a)
+			status(r, "a", a, "7", canceled)
+		}, false},
+		"a broker listing's order": {buy, func(r *logRun) {
+			a := order("tw-a", buy, "targets")
+			r.release(0, a)
+			r.add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", day(1), event.BrokerSnapshotPayload{
+				AccountID: "joint", AsOf: day(1), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{},
+				OpenOrders: []event.BrokerOrder{{BrokerOrderID: "7", ClientOrderID: "tw-a", InstrumentID: "SPY", Side: buy, Status: event.BrokerOrderWorking, RemainingQuantity: 9}}})
+		}, false},
+		"none, the order that had it ended and no longer listed": {buy, func(r *logRun) {
+			a := order("tw-a", buy, "targets")
+			r.release(0, a)
+			status(r, "a", a, "7", canceled)
+			decide(r, "targets:1", event.BoostFigures{})
+		}, true},
+		"none, a refused broker snapshot alone having named it": {buy, func(r *logRun) {
+			a := order("tw-a", buy, "targets")
+			r.release(0, a)
+			r.release(0, order("tw-c", buy, "targets"))
+			r.release(0, order("tw-d", buy, "targets"))
+			status(r, "a", a, "3", submitted)
+			// It gives tw-c the ID tw-a carries, so the engine refuses it whole.
+			r.add(journal.KindInput, event.BrokerSnapshotEventType, event.BrokerSnapshotSchemaVersion, "broker", day(1), event.BrokerSnapshotPayload{
+				AccountID: "joint", AsOf: day(1), NetLiquidation: 10000, ExcessLiquidity: 10000, Positions: []event.BrokerPosition{},
+				OpenOrders: []event.BrokerOrder{
+					{BrokerOrderID: "3", ClientOrderID: "tw-c", InstrumentID: "SPY", Side: buy, Status: event.BrokerOrderWorking, RemainingQuantity: 9},
+					{BrokerOrderID: "7", ClientOrderID: "tw-d", InstrumentID: "SPY", Side: buy, Status: event.BrokerOrderWorking, RemainingQuantity: 9}}})
+		}, true},
+		"none, a refused report on a retired sell alone having named it": {sell, func(r *logRun) {
+			a := order("tw-a", sell, "alarm:u")
+			r.release(0, a)
+			r.add(journal.KindInput, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired", day(1),
+				event.OrderRetiredPayload{AccountID: "joint", ClientOrderID: "tw-a", InstrumentID: "SPY", Side: sell, Quantity: a.Quantity, LimitPrice: a.LimitPrice,
+					Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: day(1)})
+			status(r, "a", a, "7", submitted)
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := &logRun{t: t}
+			boostDecisionOf(r, "targets")
+			c.before(r)
+			b := order("tw-b", c.side, "targets")
+			r.release(1, b)
+			status(r, "b", b, "7", submitted)
+			orders, unread, err := report.OrderLifecycles(r.out, event.TargetWeightStrategyBoost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := stateOf(t, orders, "tw-b").State == report.LifecycleAcknowledged; got != c.read {
+				t.Errorf("tw-b acknowledged = %v, want %v", got, c.read)
+			}
+			var pages []report.Alert
+			for _, a := range report.UnreadReportAlerts("joint", unread) {
+				if a.Key == "venue-report-unread:b@joint" {
+					pages = append(pages, a)
+				}
+			}
+			if c.read && len(pages) != 0 || !c.read && (len(pages) != 1 || pages[0].Severity != report.Urgent || !strings.Contains(pages[0].Body, "venue order 7, which order tw-a already carries")) {
+				t.Errorf("pages %+v, want one naming both orders only for a report the engine refuses", pages)
+			}
+		})
+	}
+}
+
+// TestEveryVenueReportInABoostDryRunPages: a dry-run sends no order, so its
+// engine refuses a fill or a status report even on an order the run never
+// released, and each raises the page; in a paper run such a report is
+// reconciliation's to explain and raises none (ADR 0026, point 3, "Mode",
+// amended 2026-10-22; ADR 0019).
+func TestEveryVenueReportInABoostDryRunPages(t *testing.T) {
+	for mode, want := range map[string]int{event.TradingModeDryRun: 2, event.TradingModePaper: 0} {
+		r := &logRun{t: t}
+		r.add(journal.KindInput, event.TargetWeightConfigurationEventType, event.TargetWeightConfigurationSchemaVersion, "configuration", day(0), boostConfigurationIn(t, mode))
+		r.acknowledge(releasedOrder("tw-stray", mode), day(1))
+		for _, input := range []string{"fill", "fill:again"} {
+			r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, input, day(1),
+				event.TargetWeightFillPayload{AccountID: "joint", ClientOrderID: "tw-stray", FillID: "f1", InstrumentID: "SPY", Side: event.OrderSideBuy, Quantity: 9, Price: 100, FilledAt: day(1)})
+		}
+		_, unread, err := report.OrderLifecycles(r.out, event.TargetWeightStrategyBoost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(unread) != want {
+			t.Errorf("%s: unread %+v, want %d: the status report and the one execution", mode, unread, want)
+		}
+	}
+}
+
+// boostConfigurationIn is the test Boost account's configuration in mode.
+func boostConfigurationIn(t *testing.T, mode string) event.TargetWeightConfigurationPayload {
+	t.Helper()
+	var p event.TargetWeightConfigurationPayload
+	for _, e := range newStream(t).out {
+		if e.Type == event.TargetWeightConfigurationEventType {
+			if err := json.Unmarshal(e.Payload, &p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	p.Mode = mode
+	return p
 }

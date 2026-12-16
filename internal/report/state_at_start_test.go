@@ -717,3 +717,32 @@ func TestAFillOnAnOrderNeverSentUsesUpNoFillIDInTheStanding(t *testing.T) {
 		})
 	}
 }
+
+// TestARejectionUnderAnotherOrdersVenueIDIsNotCountedInTheStanding: the
+// engine refuses a status report giving an order the venue order ID another
+// listed order carries, so it is no rejection and stops no buys (ADR 0026,
+// point 5, amended 2026-10-18).
+func TestARejectionUnderAnotherOrdersVenueIDIsNotCountedInTheStanding(t *testing.T) {
+	build := func(shared bool) *boostLog {
+		l := newBoostLog(t)
+		l.decide(0, "tw-6")
+		l.report(1, "tw-6", event.OrderLifecycleStatusInvalid)
+		l.inARow, l.undecided = []event.BoostRejectedOrder{{ClientOrderID: "tw-6", VenueOrderID: "ib-tw-6"}}, nil
+		l.decide(1, "tw-7", "tw-8")
+		l.report(2, "tw-7", event.OrderLifecycleStatusSubmitted)
+		venueID := "ib-tw-8"
+		if shared {
+			venueID = "ib-tw-7"
+		}
+		l.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "life:tw-8", day(2),
+			event.LimitOrderLifecyclePayload{AccountID: "joint", ClientOrderID: "tw-8", OrderID: venueID, InstrumentID: "SPY",
+				Side: event.OrderSideBuy, Status: event.OrderLifecycleStatusInvalid, Quantity: 10, LimitPrice: 101, OccurredAt: day(2)})
+		return l
+	}
+	if _, ok := stateAtStart(t, build(false).stream); !ok {
+		t.Fatal("under its own venue order ID the second rejection stops buys")
+	}
+	if a, ok := stateAtStart(t, build(true).stream); ok {
+		t.Errorf("a rejection the engine refuses stops buys in the standing:\n%s", a.Body)
+	}
+}
