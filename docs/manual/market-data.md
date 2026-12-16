@@ -1401,8 +1401,10 @@ days), it takes them all, oldest first.
    passes: the band has teeth only when IBKR provides a price; ADR 0026
    point 3, amended 2026-10-18), and the order records which
    (`mark_source`). Without IBKR market-data permissions on the paper login
-   there is no last price, and nothing else changes: **no decision needs
-   IBKR market data**. The engine therefore records the
+   there is no last price, and nothing else changes: **no decision after a
+   close needs IBKR market data** (an urgent margin sale during the session
+   does: [IBKR adapter](ibkr-adapter.md#the-extra-full-snapshot-for-an-urgent-sale)).
+   The engine therefore records the
    account snapshot before the bars, the mark before the close, and each
    session closes only after its bar, before anything for that day is
    decided (ADR 0019, ADR 0021). Each line goes with the engine's next

@@ -1484,8 +1484,8 @@ class AdapterLoop:
         balance is not zero): two account reads that agree around the marks,
         then IBKR's open orders and executions, with no report or execution
         arriving meanwhile, in at most BROKER_SNAPSHOT_ATTEMPTS attempts with
-        its waits. instrument, when held, needs its mark: the engine cannot
-        size its sale without one. A read cut off before answers that carry
+        its waits. instrument, when held, needs its mark, IBKR's LAST price
+        (read_marks): the engine sizes and prices its sale from it. A read cut off before answers that carry
         no request ID ended drops the link, as there, and ends this one.
 
         Unlike there, giving up raises nothing and touches no episode record

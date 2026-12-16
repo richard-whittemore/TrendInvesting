@@ -35,7 +35,17 @@ already read after the next open, so it is stamped at its read time and
 withheld with or without it (AdapterLoop._morning_proof, _not_as_of_close).
 It goes as a reconciliation and the broker snapshot of one
 reading, with no account.snapshot, so the next reading after the close is
-compared with the same previous close as without it (book_basis).
+compared with the same previous close as without it: the daily basis
+(book_basis). The unexplained-cash basis is the latest reconciliation whose
+cash the engine compared and explained, so it moves to this one when that
+holds of it, as to a reconnect's. The engine compares cash only when its book
+states some; under a Boost book that states none it stays where it was.
+
+The log judged is the run's own. A fresh run starts with the alarm clear and
+restores no level, so an episode the run before left open is not this run's:
+no margin reading goes to it before its first full snapshot (margin_reading),
+and one still urgent then raises a new alarm there, whose sale is sized from
+that same snapshot.
 
 While anything is to go first (held) it waits, and is still owed. What it
 records is sent in the turn that read it; one still in the outbox at a later
@@ -44,9 +54,11 @@ would size a sale from old figures. So a stop between its reconciliation and
 itself leaves the reconciliation alone with the engine, as a reconnect's is,
 and the sale waits for the next scheduled snapshot.
 
-A failure here is logged and nothing more. It writes no incomplete-read
+A read that fails is logged and nothing more. It writes no incomplete-read
 record and ends none, so ADR 0025's stops and pages are judged by their own
-reads alone.
+reads alone. An engine that refuses either input stops the adapter, as any
+refusal does (engine_client.EngineRejected): the input stays pending, and
+every start asks for it again and stops again until a person settles it.
 """
 import json
 import logging
@@ -73,6 +85,7 @@ VERSIONS = {ALARM: {1}, WITHHELD: {1}, PLANNED: {1, 2, 3}, BROKER_SNAPSHOT_TYPE:
 TRIGGER, STALE, URGENT = "margin-urgent", "stale-broker-snapshot", "urgent"
 # How the ID of an extra snapshot's input ends; its reconciliation's ID extends it, as a delivery's does.
 ID_SUFFIX = ":urgent-snapshot"
+SENT_IDS = (ID_SUFFIX, ID_SUFFIX + ":" + RECONCILIATION_TYPE)
 # The snapshot's own statement of why it is stamped at its read time (ADR 0019's snapshot rule).
 WHY = "read during the session for a margin-alarm sale withheld as stale (ADR 0019, amended 2026-12-15)"
 _NEXT = ("it is not tried again for this alarm: the next scheduled full snapshot decides the sale again, and the "
@@ -161,7 +174,7 @@ class UrgentSnapshots:
         input is (ADR 0027 section 4).
         """
         left = [e["id"] for e in self._outbox.load()
-                if e["id"].endswith((ID_SUFFIX, ID_SUFFIX + ":" + RECONCILIATION_TYPE))]
+                if e["id"].endswith(SENT_IDS)]
         if not left:
             return
         waiting = self._pending.load()
@@ -179,6 +192,8 @@ class UrgentSnapshots:
         instrument named, or (None, why).
         """
         if self._judge:
+            if (self._pending.load() or {}).get("id", "").endswith(SENT_IDS):
+                return False  # an extra snapshot's input awaits its reply: judged once that is in the log
             self._look()
         owed = self._owed
         if owed is None:
@@ -229,6 +244,7 @@ class UrgentSnapshots:
             found = episode(_committed_groups(self._engine_log_path).groups)
         except Exception as err:  # noqa: BLE001 - reads a file only; the loop's own reads of the log stop the adapter
             self._unjudged = stamp
+            self._owed = None  # judged from an older log: none is taken on it, and the next judgement says whether one is owed
             why = "the engine's log could not be judged ({}: {})".format(type(err).__name__, err)
             if why != self._said:
                 self._said = why

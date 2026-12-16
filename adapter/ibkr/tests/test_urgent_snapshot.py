@@ -7,6 +7,7 @@ Synthetic figures only; nothing here reaches IBKR.
 """
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -18,8 +19,11 @@ if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
 import test_margin_reading as margin
+from connection import StopRequested
+from engine_client import EngineRejected
 from engine_double import LoggedEngine
 from fake_tws import ACCOUNT, FakeTWS, contract
+from incomplete_read import EPISODE_SUFFIX
 from margin_reading import MARGIN_READING_TYPE
 from relay import EngineUnavailable
 from account import EXCESS_LIQUIDITY, NET_LIQUIDATION, Money
@@ -265,13 +269,38 @@ class ExtraSnapshotTests(unittest.TestCase):
         self.assertIn("before the alarm's reading", "".join(said.output))
 
     def test_it_never_touches_the_incomplete_read_record(self):
-        """ADR 0025's page and stop are judged by their own reads alone."""
-        loop = self.started()
-        self.withheld_only(loop)
-        with mock.patch.object(loop, "_incomplete", wraps=loop._incomplete) as record:
-            with mock.patch.object(loop, "_drain"):
+        """ADR 0025's page and stop are judged by their own reads alone, whether this one succeeds or fails."""
+        for fails in (False, True):
+            with self.subTest(fails=fails):
+                self.setUp()
+                loop = self.started()
+                self.withheld_only(loop)
+                self.fake.marks = {} if fails else self.fake.marks
+                before = self.reads()
+                with mock.patch.object(loop, "_incomplete", wraps=loop._incomplete) as record:
+                    with mock.patch.object(loop, "_drain"):
+                        loop.step()
+                self.assertEqual(self.reads() - before, 8 if fails else 2, "the extra read ran")
+                self.assertEqual([e["event_type"] for e in loop.outbox.load()],
+                                 [] if fails else [RECONCILIATION_TYPE, BROKER_SNAPSHOT_TYPE])
+                self.assertEqual({c[0] for c in record.method_calls}, {"judge_clock"})
+
+    def test_it_leaves_an_open_episode_as_it_was(self):
+        """An episode a reading after the close began: its start, count, reason and page are that reading's."""
+        for fails in (False, True):
+            with self.subTest(fails=fails):
+                self.setUp()
+                loop = self.started()
+                self.withheld_only(loop)
+                loop._incomplete.cut_off("at a synthetic close was cut off")
+                record = Path(self.pending + EPISODE_SUFFIX)
+                held, before = record.read_bytes(), self.reads()
+                self.fake.marks = {} if fails else self.fake.marks
                 loop.step()
-        self.assertEqual({c[0] for c in record.method_calls} - {"judge_clock"}, set())
+                self.assertEqual(self.reads() - before, 8 if fails else 2, "the extra read ran")
+                self.assertEqual(len(self.full()), 0 if fails else 1)
+                self.assertEqual(record.read_bytes(), held)
+                self.assertTrue(loop._incomplete.judge_clock(), "the episode is still open")
 
     # -- not while held -----------------------------------------------------------
     def test_it_waits_while_held_says_why_once_and_is_then_taken(self):
@@ -401,8 +430,9 @@ class ExtraSnapshotTests(unittest.TestCase):
 
     def test_a_stop_at_its_reconciliation_drops_the_snapshot_and_takes_no_second(self):
         """The snapshot was not sent when it was read, so it is never sent late; the sale waits for the scheduled one."""
-        for commits in (True, False):
-            with self.subTest(commits=commits):
+        for commits, error in ((True, EngineUnavailable("synthetic")), (False, EngineUnavailable("synthetic")),
+                               (False, EngineRejected("invalid", "synthetic refusal"))):
+            with self.subTest(commits=commits, error=type(error).__name__):
                 self.setUp()
                 loop = self.started()
                 self.withheld_only(loop)
@@ -413,9 +443,10 @@ class ExtraSnapshotTests(unittest.TestCase):
                         return decide(envelope)
                     if commits:
                         decide(envelope)
-                    raise EngineUnavailable("synthetic")
-                with mock.patch.object(self.engine, "decide", cut), self.assertRaises(EngineUnavailable):
+                    raise error
+                with mock.patch.object(self.engine, "decide", cut), self.assertRaises(type(error)):
                     loop.step()
+                self.assertEqual((loop.pending.load()["type"], self.full()), (RECONCILIATION_TYPE, []))
                 with self.assertLogs("ibkr", "WARNING") as said:
                     again = self.restarted(loop)
                     before = self.reads()
@@ -425,6 +456,77 @@ class ExtraSnapshotTests(unittest.TestCase):
                 self.assertEqual(len(self.engine.inputs(RECONCILIATION_TYPE)), 1)
                 self.assertEqual((self.full(), self.planned(), self.reads(), again.outbox.load()), ([], [], before, []))
                 self.assertTrue(self.engine.waits)
+
+    def test_a_stop_asked_for_between_its_two_sends_never_sends_the_snapshot_late(self):
+        """SIGTERM while the reconciliation is answered: that exchange ends, and no other starts (ADR 0027 section 4)."""
+        loop = self.started()
+        self.withheld_only(loop)
+        decide, stop = self.engine.decide, threading.Event()
+        stop.set()
+
+        def asked(envelope):
+            if envelope["type"] == RECONCILIATION_TYPE:
+                loop.conn.stop_event = stop
+            return decide(envelope)
+        with mock.patch.object(self.engine, "decide", asked), self.assertRaises(StopRequested):
+            loop.step()
+        self.assertIsNone(loop.pending.load())
+        self.assertEqual([e["event_type"] for e in loop.outbox.load()], [BROKER_SNAPSHOT_TYPE])
+        with self.assertLogs("ibkr", "WARNING") as said:
+            again = self.restarted(loop)
+            before = self.reads()
+            self.at(again, 10, 2, steps=4)
+        self.assertIn("dropped unsent", "".join(said.output))
+        self.assertEqual(len(self.engine.inputs(RECONCILIATION_TYPE)), 1)
+        self.assertEqual((self.full(), self.reads(), again.outbox.load()), ([], before, []))
+
+    def test_an_engine_that_refuses_either_input_stops_the_adapter_and_every_start(self):
+        for kind in (RECONCILIATION_TYPE, BROKER_SNAPSHOT_TYPE):
+            with self.subTest(kind):
+                self.setUp()
+                loop = self.started()
+                self.withheld_only(loop)
+                decide, asked = self.engine.decide, []
+
+                def refuse(envelope):
+                    if envelope["type"] == kind:
+                        asked.append(envelope)
+                        raise EngineRejected("invalid", "synthetic refusal")
+                    return decide(envelope)
+                with mock.patch.object(self.engine, "decide", refuse):
+                    with self.assertRaises(EngineRejected):
+                        loop.step()
+                    for _ in range(2):
+                        loop.close()
+                        loop = self.loop()
+                        with self.assertRaises(EngineRejected):
+                            loop.start()
+                self.assertEqual(len(asked), 3)
+                self.assertEqual([a["payload"] for a in asked], [asked[0]["payload"]] * 3)
+                self.assertEqual({a["id"] for a in asked}, {loop.pending.load()["id"]})
+                self.assertEqual((self.full(), self.planned()), ([], []))
+
+    def test_one_still_awaiting_its_reply_is_never_said_not_to_have_reached_the_engine(self):
+        loop = self.started()
+        self.withheld_only(loop)
+        decide = self.engine.decide
+
+        def cut(envelope):
+            if envelope["type"] == BROKER_SNAPSHOT_TYPE:
+                raise EngineUnavailable("synthetic")
+            return decide(envelope)
+        with mock.patch.object(self.engine, "decide", cut), self.assertRaises(EngineUnavailable):
+            loop.step()
+        loop.close()
+        again = self.loop()
+        with self.assertLogs("ibkr", "INFO") as said:
+            with mock.patch.object(again, "_settle_waiting"), mock.patch.object(again, "_drain"):
+                again.start()
+                again.step()
+            self.assertEqual(self.full(), [])
+            self.at(again, 10, 2, steps=3)
+        self.assertEqual([o for o in said.output if "extra full snapshot" in o], [])
+        self.assertEqual((len(self.full()), len(self.planned())), (1, 1))
 
     def test_one_left_queued_is_dropped_never_sent_late(self):
         for restart in (False, True):
@@ -481,6 +583,21 @@ class ExtraSnapshotTests(unittest.TestCase):
         self.assertIn("synthetic_field", lines[0])
         self.at(loop, 10, 10)
         self.assertEqual(len(self.planned()), 1, "judged again with a new record, and the sale still gets its snapshot")
+
+    def test_one_owed_is_not_taken_while_the_engines_log_cannot_be_judged(self):
+        loop = self.started()
+        self.withheld_only(loop)
+        with mock.patch.object(loop.reports, "awaiting_commission", return_value=True):
+            self.at(loop, 10, 2)  # judged: owed, and waiting
+            before = self.reads()
+            with mock.patch("urgent_snapshot.episode", side_effect=KeyError("synthetic")):
+                self.scheduled(loop)  # a record that bears on it
+                with mock.patch.object(self.engine, "alarm_at", self.wall + timedelta(hours=1)):  # and leaves it open
+                    self.at(loop, 10, 3)
+                with mock.patch.object(loop.reports, "awaiting_commission", return_value=False):
+                    self.at(loop, 10, 4, steps=3)
+        self.assertEqual((len(self.full()), self.reads(), self.claim.exists()), (1, before, False),
+                         "the scheduled one alone")
 
     def test_the_waits_are_bounded_and_the_page_clock_is_judged_between_them(self):
         """ADR 0025, clarification 4: an open episode's clock is judged through each long wait."""

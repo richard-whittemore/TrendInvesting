@@ -166,4 +166,6 @@ phase 5):
   and an engine on rules 1.40.0 or later are installed on the server;
 - this runbook has been rehearsed in paper trading with an injected low Excess
   Liquidity reading, handled end to end, the sale during the session
-  included.
+  included. Check in it that IBKR gives a last price for SPY in session: the
+  sale is sized from it, and without one the extra snapshot fails (`IBKR gave
+  no last price for SPY` in the adapter's journal).
