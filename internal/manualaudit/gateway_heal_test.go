@@ -6,34 +6,50 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/gatewayheal"
 )
 
+// The healer's numbers are owned by internal/gatewayheal; the manual must state
+// them where the healer is explained (server.md, "The units and timers" for the
+// one-line summary, "The Gateway is logged out" for the cases).
+func TestGatewayHealerManualStatesCodeBounds(t *testing.T) {
+	units := manualSection(t, "server.md", "The units and timers")
+	logout := manualSection(t, "server.md", "The Gateway is logged out")
+	restart := durationForm(t, gatewayheal.RestartInterval)
+	budget := durationForm(t, gatewayheal.RecoveryBudget)
+	margin := durationForm(t, gatewayheal.ColdRestartMargin)
+	requireIn(t, units, "The units and timers", `no more than once in `+restart, "the healer's restart interval")
+	requireIn(t, logout, "The Gateway is logged out", `one occurred in the last `+restart, "the healer's restart interval")
+	requireIn(t, logout, "The Gateway is logged out", `wait at most `+budget+` for`, "the healer's login wait")
+	requireIn(t, logout, "The Gateway is logged out", `no login within `+budget, "the healer's login timeout")
+	requireIn(t, logout, "The Gateway is logged out", `with a `+margin+` margin`, "the Sunday cold-restart margin")
+}
+
+// Kept pins, all scoped to the "The Gateway is logged out" section where the
+// healer is explained: the install consent ("owner's yes", the provision.sh
+// step) and the one-restart-per-incident rule guard what the owner must not do
+// unasked on a trading server.
 func TestGatewayHealerManualStatesGatesAndInstallConsent(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", "server.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := strings.Join(strings.Fields(string(raw)), " ")
-	for _, want := range []string{"ti-gateway-heal@.service", "gateway-heal:", "two hours", "ten minutes", "pending.json.lock", "deploy/provision.sh services", "owner's yes", "last-restart.json", "once per incident"} {
+	text := manualSection(t, "server.md", "The Gateway is logged out")
+	for _, want := range []string{"ti-gateway-heal@.service", "gateway-heal:", "pending.json.lock", "deploy/provision.sh services", "owner's yes", "last-restart.json", "once per incident"} {
 		if !strings.Contains(text, want) {
-			t.Errorf("manual lacks %q", want)
+			t.Errorf("manual section \"The Gateway is logged out\" lacks %q", want)
 		}
 	}
 }
 
+// Kept pins, scoped to the healer's section: the veto and refusal reasons and
+// the login contract say when the owner must leave the Gateway alone.
 func TestGatewayHealerVetoRecoveryAndLoginContract(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docs", "manual", "server.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := strings.Join(strings.Fields(string(raw)), " ")
+	text := manualSection(t, "server.md", "The Gateway is logged out")
 	for _, want := range []string{
 		"contains the exact", "sudo systemctl reset-failed <adapter>", "owner-stopped", "another-healer", "evidence-error",
 		"only its own adapter", "already-restarted", "same unattended login", "every nightly and Sunday restart", "phone approval", "existing page stands",
-		"10-minute margin", "/etc/trend-investing/gateway.env", "/var/lib/ti-gateway-heal/last-restart.json", "provisional attempt", "before publishing",
+		"/etc/trend-investing/gateway.env", "/var/lib/ti-gateway-heal/last-restart.json", "provisional attempt", "before publishing",
 	} {
 		if !strings.Contains(text, want) {
-			t.Errorf("manual lacks %q", want)
+			t.Errorf("manual section \"The Gateway is logged out\" lacks %q", want)
 		}
 	}
 	for _, path := range []string{"docs/manual/server.md", "deploy/systemd/ti-adapter-boost.service", "deploy/systemd/ti-adapter@.service"} {
