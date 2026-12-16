@@ -2,6 +2,7 @@ package restart_test
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -101,5 +102,27 @@ func TestAVersion1ApprovalInTheApprovedLogStaysReadable(t *testing.T) {
 	}
 	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(false)}}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "decided nothing") {
 		t.Fatalf("its latch is the one in force: %v", err)
+	}
+}
+
+// TestTheRestartCheckReadsTheLatchOfTheEnginesWireFixture: the check reads
+// the latch from the decision the engine's tests journal
+// (internal/targetweight, TestTheHandlerJournalsTheLatchedDecisionTheRestartCheckReads),
+// so an approval must state it latched (ADR 0026, point 5; ADR 0015).
+func TestTheRestartCheckReadsTheLatchOfTheEnginesWireFixture(t *testing.T) {
+	raw, err := os.ReadFile("../targetweight/testdata/wire/targets-decided-latched.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decided event.Envelope
+	if err := json.Unmarshal(raw, &decided); err != nil {
+		t.Fatal(err)
+	}
+	entries := []journal.Entry{{Kind: journal.KindDecision, Envelope: decided}}
+	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(true)}}, "run-1.log"); err != nil {
+		t.Errorf("an approval stating the latch the fixture holds: %v", err)
+	}
+	if err := restart.CheckApprovedLatch(entries, event.OperatorRunApprovedPayload{Boost: event.BoostStateInForce{Latched: new(false)}}, "run-1.log"); err == nil || !strings.Contains(err.Error(), "latched_after true") {
+		t.Errorf("an approval stating no latch = %v, want a refusal saying latched_after true", err)
 	}
 }
