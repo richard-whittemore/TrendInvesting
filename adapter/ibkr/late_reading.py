@@ -8,12 +8,14 @@ still withholds every reading taken at or after that open
 (loop.AdapterLoop._morning_proof).
 """
 from collections import namedtuple
-from datetime import datetime, time as clock_time, timedelta
+from collections.abc import Collection, Mapping, Set
+from datetime import date, datetime, time as clock_time, timedelta
 
 import flex
 from delivery import SESSION_OPEN, nyse_calendar
+from orders import BrokerOrders
 from sender import PRE_CLOSE_MARGIN
-from snapshot import OPEN_ORDERS, _stamp
+from snapshot import OPEN_ORDERS, AccountReading, _stamp
 from values import to_decimal
 
 # How long before the next session's pre-close cut-off (sender.PRE_CLOSE_MARGIN
@@ -31,15 +33,18 @@ def why_not_for_close(close, reading, broker, proof, other_reasons, asked, last_
     """Why reading, taken after the next session's open, does not stand for the account as of close: [] when it does.
 
     ADR 0026, amended 2026-12-15: all five conditions must hold, and anything
-    unread, missing or of unknown time fails its condition. Every condition
+    unread, missing, of another type or of unknown time fails its condition. Every condition
     that failed is named, unless the close, the next session or the reading's
     own time is unknown: nothing else can be judged without them.
 
     - close: the session's close (an aware datetime).
     - reading: the account read (snapshot.AccountReading), None when there is
-      none; judged at its as_of, IBKR's time after everything was read.
-    - broker: IBKR's last open-order and executions lists
-      (orders.BrokerOrders), None or "unread" when not read in full.
+      none; judged at its as_of. The loop reads the account twice, before and
+      after the marks: callers must pass the second read, whose as_of is
+      IBKR's time after the marks, and only once the two agree.
+    - broker: IBKR's open-order and executions lists (orders.BrokerOrders),
+      read last, after that second read; None or "unread" when not read in
+      full.
     - proof: the Flex reader's executions proof (flex.Proof), None without one.
     - other_reasons: a list of why any other condition of today's reading
       failed (condition 3), [] when all were checked and held, None when they
@@ -48,7 +53,8 @@ def why_not_for_close(close, reading, broker, proof, other_reasons, asked, last_
       starts before the close), holdings and cash against
       the previous close's, IBKR's net liquidation above zero, an official
       close for every holding, no engine snapshot as of this close or later,
-      and IB Gateway's clock on New York time. The one condition left out is
+      IB Gateway's clock on New York time, and the time zone of every
+      execution time IBKR gave (loop.AdapterLoop._morning_proof). The one condition left out is
       "read before the next session's open", which this rule replaces.
     - asked: every instrument the reading asks IBKR a price for, those that
       got no answer, or whose contract was not resolved, included.
@@ -61,7 +67,7 @@ def why_not_for_close(close, reading, broker, proof, other_reasons, asked, last_
     opens, why = _next_session(close)
     if why:
         return [why]
-    if reading is None:
+    if not isinstance(reading, AccountReading):
         return ["the account was not read"]
     if not _known(reading.as_of):
         return ["the reading's own time is unknown"]
@@ -109,6 +115,11 @@ def _outside_next_session(read_at, opens):
     return []
 
 
+def _listed(rows):
+    """Whether rows is a list as the readers give one, not a value standing for none."""
+    return isinstance(rows, (list, tuple))
+
+
 def _since(executions, close):
     """The IDs of executions ((ID, time) pairs) at or after close, or whose time is unknown."""
     return [str(exec_id) for exec_id, at in executions if not _known(at) or at >= close]
@@ -117,7 +128,7 @@ def _since(executions, close):
 def _flex_proof(proof, close, read_at):
     """Condition 1, its first part: why proof (a flex.Proof) does not show that nothing executed from close up to the
     New York midnight that starts read_at's day, where IBKR's own list begins (ADR 0019, amended 2026-10-27)."""
-    if proof is None:
+    if not isinstance(proof, flex.Proof):
         return ["no executions proof was read from the Flex reader"]
     if proof.state != flex.PROOF_READ:
         return ["the executions proof is {}: {}".format(proof.state, proof.reason)]
@@ -125,18 +136,20 @@ def _flex_proof(proof, close, read_at):
     day = close.astimezone(nyse_calendar.NEW_YORK).date()
     midnight = datetime.combine(read_at.astimezone(nyse_calendar.NEW_YORK).date(), clock_time(0),
                                 nyse_calendar.NEW_YORK)
-    if proof.from_day is None or proof.from_day > day:
+    # A datetime is a date to isinstance, but the two do not compare.
+    dated = isinstance(proof.from_day, date) and not isinstance(proof.from_day, datetime)
+    if not dated or proof.from_day > day:
         reasons.append("the executions proof starts on {}, not by the session's day {}".format(
-            proof.from_day or "an unknown day", day))
+            proof.from_day if dated else "an unknown day", day))
     if not _known(proof.covered_until) or proof.covered_until < midnight:
         reasons.append("the executions proof lists every execution only up to {}, not up to {}, the midnight IBKR's "
                        "own list starts at".format(
                            _stamp(proof.covered_until) if _known(proof.covered_until) else "an unknown time",
                            _stamp(midnight)))
-    if proof.executions is None:
+    if not _listed(proof.executions):
         reasons.append("the executions proof does not state its executions")
     else:
-        after = _since(proof.executions, close)
+        after = _since([e if isinstance(e, tuple) and len(e) == 2 else (e, None) for e in proof.executions], close)
         if after:
             reasons.append("the executions proof lists {} execution(s) at or after the close, or at an unknown time: "
                            "{}".format(len(after), ", ".join(after)))
@@ -147,12 +160,14 @@ def _broker_lists(broker, close):
     """Conditions 1 and 2 in IBKR's own lists (orders.BrokerOrders, or "unread"), from any client: why they do not
     show that no order is open and nothing has executed since the midnight the executions start at. Executions count
     from the close: one between the two is a trade since the close as well."""
-    if broker is None or broker == "unread" or broker.open_orders is None or broker.executions is None:
+    if not isinstance(broker, BrokerOrders) or not _listed(broker.open_orders) or not _listed(broker.executions):
         return ["IBKR's open orders and executions were not read in full"]
     reasons = []
     if broker.open_orders:
-        reasons.append(_open_orders("IBKR's last open-order list", [o.broker_order_id for o in broker.open_orders]))
-    since = _since([(e.exec_id, e.occurred_at) for e in broker.executions], close)
+        reasons.append(_open_orders("IBKR's last open-order list", [getattr(o, "broker_order_id", "unnamed")
+                                                                        for o in broker.open_orders]))
+    since = _since([(getattr(e, "exec_id", "unnamed"), getattr(e, "occurred_at", None)) for e in broker.executions],
+                   close)
     if since:
         reasons.append("IBKR's own list shows {} execution(s) in the account since the close, or at an unknown time: "
                        "{}".format(len(since), ", ".join(since)))
@@ -167,19 +182,22 @@ def _open_orders(where, broker_order_ids):
 def _account_read(reading):
     """Condition 2 in the account read (snapshot.AccountReading), whose every component must have been read: one that
     was not proves nothing (ADR 0019: an unavailable balance is not zero)."""
+    if not isinstance(reading.unread, Set) or not isinstance(reading.unended, Set):
+        return ["the account read does not say which of its components could not be read"]
     unread = set(reading.unread) | set(reading.unended)
-    if reading.open_orders is None:
+    if not _listed(reading.open_orders):
         unread.add(OPEN_ORDERS)
     if unread:
         return ["the account could not be read in full: {}".format(", ".join(sorted(unread)))]
     if reading.open_orders:
-        return [_open_orders("the account read", [o["broker_order_id"] for o in reading.open_orders])]
+        return [_open_orders("the account read", [o.get("broker_order_id", "unnamed") if isinstance(o, Mapping)
+                                                  else "unnamed" for o in reading.open_orders])]
     return []
 
 
 def _other_conditions(other_reasons):
     """Condition 3: the reasons today's own checks gave, passed on as they are; not judged again here."""
-    if not isinstance(other_reasons, (list, tuple)):
+    if not _listed(other_reasons):
         return ["the other conditions of a reading after the close were not judged"]
     return list(other_reasons)
 
@@ -187,15 +205,19 @@ def _other_conditions(other_reasons):
 def _last_prices(asked, last_prices, opens, read_at):
     """Condition 5: why IBKR's last prices do not cover every instrument asked for.
 
-    Each needs a positive price that traded at or after opens: an older one
-    says nothing of a move since the close. A time after the reading cannot
-    be right, so it counts as unknown.
+    Each needs a positive price that traded at or after opens, at a known
+    time, and one without it fails the whole reading (ADR 0026, the
+    supervisor's clarifications of 2026-12-15 to that amendment). A time
+    after the reading cannot be right, so it counts as unknown.
     """
-    if not asked:
+    if (not isinstance(asked, Collection) or isinstance(asked, str) or not asked
+            or not all(isinstance(symbol, str) for symbol in asked)):
         return ["no instrument's last price was asked for"]
+    if not isinstance(last_prices, Mapping):
+        last_prices = {}
     failed = []
     for symbol in sorted(asked):
-        why = _price_problem((last_prices or {}).get(symbol), opens, read_at)
+        why = _price_problem(last_prices.get(symbol), opens, read_at)
         if why:
             failed.append("{} ({})".format(symbol, why))
     if failed:
@@ -206,8 +228,12 @@ def _last_prices(asked, last_prices, opens, read_at):
 
 def _price_problem(last, opens, read_at):
     """Why last (a LastPrice, or None) is not a price traded from opens to read_at ("" when it is)."""
+    if last is None:
+        return "no last price"
+    if not isinstance(last, LastPrice):
+        return "its trade time is unknown"
     try:
-        if last is None or not to_decimal(last.price, "last price") > 0:
+        if not to_decimal(last.price, "last price") > 0:
             return "no last price"
     except ValueError:
         return "no last price"

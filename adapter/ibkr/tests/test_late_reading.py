@@ -249,6 +249,51 @@ class LateReadingTest(unittest.TestCase):
         self.assert_not(late, "the latest", "no executions proof", "not read in full", "synthetic: drift",
                         "no last price")
 
+    # -- inputs of the wrong shape fail their condition, with a reason, and never raise --
+
+    def test_a_bare_price_has_no_trade_time(self):
+        # snapshot.read_marks returns bare Decimals.
+        self.assert_not(facts(last_prices={"SPY": Decimal("100.00")}), "SPY (its trade time is unknown)")
+
+    def test_last_prices_that_are_no_mapping_are_no_prices(self):
+        for prices in ([("SPY", facts()["last_prices"]["SPY"])], "SPY", 5):
+            self.assert_not(facts(last_prices=prices), "SPY (no last price)")
+
+    def test_instruments_that_are_no_collection_of_names_were_not_asked(self):
+        for asked in ("SPY", 5, ("SPY", None)):
+            self.assert_not(facts(asked=asked), "no instrument's last price was asked for")
+
+    def test_broker_lists_of_another_shape_were_not_read(self):
+        for broker in ("not read", "", ((), ()), BrokerOrders("", ()), BrokerOrders((), 5)):
+            self.assert_not(facts(broker=broker), "IBKR's open orders and executions were not read in full")
+
+    def test_an_execution_of_another_shape_counts_as_since_the_close(self):
+        self.assert_not(facts(broker=BrokerOrders((), (None,))), "IBKR's own list shows 1 execution(s)")
+        self.assert_not(facts(proof=facts()["proof"]._replace(executions=["flex.01"])),
+                        "the executions proof lists 1 execution(s)")
+
+    def test_an_open_order_of_another_shape_is_still_open(self):
+        self.assert_not(facts(broker=BrokerOrders((None,), ())), "IBKR's last open-order list shows 1 open order(s)")
+        self.assert_not(facts(reading=facts()["reading"]._replace(open_orders=[None])),
+                        "the account read shows 1 open order(s)")
+
+    def test_an_account_read_that_does_not_say_what_is_unread_proves_nothing(self):
+        reading = facts()["reading"]
+        for changed in ({"unread": None}, {"unended": None}, {"unread": ""}):
+            self.assert_not(facts(reading=reading._replace(**changed)),
+                            "does not say which of its components could not be read")
+        self.assert_not(facts(reading=reading._replace(open_orders="")), "could not be read in full: open-orders")
+        self.assert_not(facts(reading="unread"), "the account was not read")
+
+    def test_a_proofs_first_day_must_be_a_date(self):
+        proof = facts()["proof"]
+        for day in (ny(FRIDAY, 0), "2026-12-11"):
+            self.assert_not(facts(proof=proof._replace(from_day=day)), "starts on an unknown day")
+
+    def test_a_proof_of_another_shape_was_not_read(self):
+        self.assert_not(facts(proof="read"), "no executions proof was read")
+        self.assert_not(facts(proof=facts()["proof"]._replace(executions="")), "does not state its executions")
+
 
 if __name__ == "__main__":
     unittest.main()
