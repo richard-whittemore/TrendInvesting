@@ -140,6 +140,57 @@ func TestIRANeverSellsBeyondTheHoldingNetOfWorkingSells(t *testing.T) {
 	}
 }
 
+// TestSellHeldBackReadsWhatThePlannerCut: the planned sell's own figures say
+// whether it was cut for working sells and by how many shares, for an exit
+// and a reduction, in whole shares and in ticks (ADR 0026, point 2.5).
+func TestSellHeldBackReadsWhatThePlannerCut(t *testing.T) {
+	// 500 AAA worth 50% of the account go to 10%: 400 to sell. 30 BBB exit.
+	for name, c := range map[string]struct {
+		unit      int64
+		increment string
+		working   map[string]int64
+		counted   map[string]int64
+	}{
+		"none working":                        {1, "", nil, map[string]int64{}},
+		"working beside the reduction":        {1, "", map[string]int64{"AAA": 100}, map[string]int64{}},
+		"both cut":                            {1, "", map[string]int64{"AAA": 120, "BBB": 1}, map[string]int64{"AAA": 120, "BBB": 1}},
+		"ticks, none working":                 {event.FractionalQuantityScale, "", nil, map[string]int64{}},
+		"ticks, working beside the reduction": {event.FractionalQuantityScale, "", map[string]int64{"AAA": 1000000}, map[string]int64{}},
+		"ticks, both cut":                     {event.FractionalQuantityScale, "", map[string]int64{"AAA": 1000001, "BBB": 1}, map[string]int64{"AAA": 1000001, "BBB": 1}},
+		// A count between two increments leaves the sell rounded down, so
+		// the count read back is rounded up to the increment.
+		"quarter shares": {event.FractionalQuantityScale, "0.25", map[string]int64{"BBB": 1}, map[string]int64{"BBB": 2500}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := momentumDecision(event.TargetWeight{InstrumentID: "AAA", Weight: 0.1})
+			in := iraInput(d, 10000, map[string]float64{"AAA": 10, "BBB": 10},
+				event.AccountPosition{InstrumentID: "AAA", Quantity: 500 * c.unit}, event.AccountPosition{InstrumentID: "BBB", Quantity: 30 * c.unit})
+			if c.unit != 1 {
+				in.QuantityScale, in.Snapshot.QuantityScale, in.Decision.QuantityScale = c.unit, c.unit, c.unit
+			}
+			in.FractionalIncrement, in.WorkingSells = c.increment, c.working
+			plan := planIRA(t, in)
+			if len(plan.Sells) != 2 {
+				t.Fatalf("setup: sells %+v, want two", plan.Sells)
+			}
+			for _, o := range plan.Sells {
+				counted, cut := orderplan.SellHeldBack(o)
+				want, wantCut := c.counted[o.InstrumentID]
+				if counted != want || cut != wantCut {
+					t.Errorf("%s: counted %d, cut %t; want %d, %t", o.InstrumentID, counted, cut, want, wantCut)
+				}
+			}
+		})
+	}
+	if _, cut := orderplan.SellHeldBack(buy("AAA", 5, 10)); cut {
+		t.Error("a buy read as cut")
+	}
+	bad := event.OrderPlannedPayload{Side: event.OrderSideSell, Quantity: 1, HeldQuantity: 2, QuantityScale: event.FractionalQuantityScale, FractionalIncrement: "0.3", NetLiquidation: 1, ReferencePrice: 1}
+	if counted, cut := orderplan.SellHeldBack(bad); counted != 1 || !cut {
+		t.Errorf("an increment that does not divide a share hid a cut: counted %d, cut %t", counted, cut)
+	}
+}
+
 // TestIRAZeroTargetNotHeldIsNoTrade: a target of 0 on a name not held (a
 // momentum name with the whole book in the bond sleeve) is neither ordered
 // nor recorded as skipped: there is nothing to trade.
