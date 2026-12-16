@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -331,7 +331,7 @@ func CompareIRA(run string, planned []string, months []IRAMonth, orders []Order,
 		exported[months[i].Month] = true
 		r.month(&months[i])
 	}
-	for _, month := range sortedMonths(r.orders) {
+	for _, month := range slices.Sorted(maps.Keys(r.orders)) {
 		if !exported[month] {
 			r.checks[CheckIRAOrders].compare(false, 0, fmt.Sprintf("%s: orders placed, no export", month))
 		}
@@ -580,15 +580,6 @@ func (r *iraRun) sellWorking(t time.Time) bool {
 	return false
 }
 
-func sortedMonths(m map[string]map[string][]Order) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
-}
-
 func (r *iraRun) month(m *IRAMonth) {
 	export := r.checks[CheckIRAExport]
 	in, err := iraInput(m)
@@ -654,7 +645,7 @@ func (r *iraRun) month(m *IRAMonth) {
 	for _, phase := range []string{PhaseSell, PhaseBuy} {
 		var a map[string]setAsideSell
 		qcBy[phase], a = r.orderShares(o, m.Month, phase, placed[phase], names, m.Placed)
-		for _, n := range unionKeys(a, nil) {
+		for _, n := range slices.Sorted(maps.Keys(a)) {
 			g, inGo := goBy[phase][n]
 			_, filled := qcBy[phase][n]
 			if inGo && !filled && g == a[n].shares {
@@ -737,7 +728,7 @@ func (r *iraRun) month(m *IRAMonth) {
 	for n := range salesAside {
 		sold[n] = true
 	}
-	for _, n := range unionKeys(sold, nil) {
+	for _, n := range slices.Sorted(maps.Keys(sold)) {
 		what := ""
 		switch {
 		case !unpriced[n]:
@@ -817,7 +808,7 @@ func (r *iraRun) scale(m *IRAMonth, plan orderplan.IRAPlan) map[string]int64 {
 	for _, a := range m.ScaledSkipped {
 		qcAway[a.Ticker] = a.Shares
 	}
-	for _, n := range union(goAway, qcAway) {
+	for _, n := range unionKeys(goAway, qcAway) {
 		g, inGo := goAway[n]
 		q, inQC := qcAway[n]
 		s.compare(inGo && inQC && g == q, math.Abs(g-q), fmt.Sprintf("%s scaled away %s: Go %v (set %v), QuantConnect %v (set %v)", m.Month, n, g, inGo, q, inQC))
@@ -1050,6 +1041,7 @@ func (r *iraRun) orderShares(c *Check, month, phase string, orders []Order, name
 	return out, aside
 }
 
+// unionKeys returns the keys of a and b, sorted.
 func unionKeys[V any](a, b map[string]V) []string {
 	keys := map[string]bool{}
 	for k := range a {
@@ -1058,12 +1050,7 @@ func unionKeys[V any](a, b map[string]V) []string {
 	for k := range b {
 		keys[k] = true
 	}
-	out := make([]string, 0, len(keys))
-	for k := range keys {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+	return slices.Sorted(maps.Keys(keys))
 }
 
 // unit is the planner's quantity per share: event.FractionalQuantityScale
@@ -1118,22 +1105,18 @@ func iraInput(m *IRAMonth) (orderplan.IRAInput, error) {
 		return orderplan.IRAInput{}, fmt.Errorf("delay %d, waited %d (%d, %d)", m.Delay, m.Waited, m.ForSells, m.ForPrice)
 	}
 	var targets []event.TargetWeight
-	for _, s := range sortedKeys(m.Targets) {
+	for _, s := range slices.Sorted(maps.Keys(m.Targets)) {
 		w := m.Targets[s]
 		targets = append(targets, event.TargetWeight{InstrumentID: s, Weight: w,
 			Shares: []event.SleeveShare{{Sleeve: event.SleeveMomentum, Weight: w}}})
 	}
-	held := make([]string, 0, len(m.Held))
-	for s := range m.Held {
-		held = append(held, s)
-	}
-	sort.Strings(held)
+	held := slices.Sorted(maps.Keys(m.Held))
 	// A D7-F share count is upcast to ticks with overflow checked (ADR 0026,
 	// amendment 2026-10-30), held then working names in order, so the same
 	// record is refused with the same name (AGENTS.md rule 5).
 	limit := math.MaxInt64 / m.unit()
 	for _, q := range []map[string]int64{m.Held, m.Working} {
-		for _, s := range unionKeys(q, nil) {
+		for _, s := range slices.Sorted(maps.Keys(q)) {
 			if n := q[s]; n > limit || n < -limit {
 				return orderplan.IRAInput{}, fmt.Errorf("%s: %d shares overflow %d ticks a share", s, n, m.unit())
 			}
