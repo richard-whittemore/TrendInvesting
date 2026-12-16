@@ -109,7 +109,7 @@ func run(args []string, stdout, stderr io.Writer) (bool, error) {
 	sessions := parity.Sessions(parity.NYSESessions)
 	// momentum is the one kind whose flags are not NAME and NAME-months, and
 	// whose input line does not state the planned months.
-	momentumKind := &kind{flag: "momentum", monthsFlag: "months", what: "a momentum run", prefix: momentumPrefix, noPlan: "%s has no planned months",
+	momentumKind := &kind{flag: "momentum", monthsFlag: "months", what: "a momentum run", prefix: momentumPrefix,
 		compare: func(name string, _ []byte, plan []string, tags []tag) (parity.Report, int, error) {
 			ms, err := decodeAll(tags, parity.DecodeMomentum)
 			if err != nil {
@@ -118,9 +118,9 @@ func run(args []string, stdout, stderr io.Writer) (bool, error) {
 			return parity.CompareMomentum(momentum.FCombo(), name, plan, ms), len(ms), nil
 		}}
 	kinds := []*kind{
-		{flag: "glide", what: "a glide-path run", prefix: glidePrefix, noPlan: "%s: has no planned months", planned: true, compare: compareGlide},
-		{flag: "lot", what: "a D7-L run", prefix: lotPrefix, noPlan: "%s: has no planned months", planned: true, compare: compareLot},
-		{flag: "ira", what: "an IRA run", prefix: iraPrefix, noPlan: "%s: has no planned months", planned: true,
+		{flag: "glide", what: "a glide-path run", prefix: glidePrefix, planned: true, colon: true, compare: compareGlide},
+		{flag: "lot", what: "a D7-L run", prefix: lotPrefix, planned: true, colon: true, compare: compareLot},
+		{flag: "ira", what: "an IRA run", prefix: iraPrefix, planned: true, colon: true,
 			compare: func(name string, raw []byte, plan []string, tags []tag) (parity.Report, int, error) {
 				return compareIRA(name, raw, plan, tags, sessions)
 			}},
@@ -173,7 +173,10 @@ func run(args []string, stdout, stderr io.Writer) (bool, error) {
 		for _, name := range k.runs.names {
 			line, report, err := k.run(name)
 			if errors.Is(err, errNoPlan) {
-				return fmt.Errorf(k.noPlan, name)
+				if k.colon {
+					return fmt.Errorf("%s: %w", name, errNoPlan)
+				}
+				return fmt.Errorf("%s %w", name, errNoPlan)
 			}
 			if err != nil {
 				return fmt.Errorf("%s: %w", name, err)
@@ -282,12 +285,12 @@ func taggedIn(raw []byte, path, prefix string) ([]tag, int, error) {
 	return out, len(orders), nil
 }
 
-// kind is one of the remaining parity exports: its flags, its tag prefix,
+// kind is one of the parity exports compared by months: its flags, its tag prefix,
 // and how its decoded months are compared.
 type kind struct {
 	flag, what, prefix string
 	monthsFlag         string // the months flag when it is not flag+"-months"
-	noPlan             string // the error for a run with no planned months, with the run's name as its one %s
+	colon              bool   // a run with no planned months is reported as "NAME: has ...", not "NAME has ..."
 	planned            bool   // the input line states the number of planned months
 	runs, months       named
 	compare            func(name string, raw []byte, plan []string, payloads []tag) (parity.Report, int, error)

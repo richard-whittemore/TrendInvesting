@@ -17,12 +17,16 @@ func TestAMixedRunPrintsItsInputsAndReportsInAFixedOrder(t *testing.T) {
 	momentumPath := writeOrders(t, []order{{ID: 1, Tag: monthTag}})
 	glidePath := writeOrders(t, []order{{ID: 1, Tag: glideTag}})
 	var out, errs bytes.Buffer
-	if _, err := run([]string{
+	pass, err := run([]string{
 		"-glide", "G=" + glidePath, "-glide-months", "G=2002-08..2002-09",
 		"-boost", "BX=" + boostPath, "-sessions", "BX=" + plan(t, rows),
 		"-momentum", "FU=" + momentumPath, "-months", "FU=2009-06,2009-07",
-	}, &out, &errs); err != nil {
+	}, &out, &errs)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if pass {
+		t.Error("the run has failing checks, so it must not pass")
 	}
 	golden := filepath.Join("testdata", "mixed_run.golden")
 	want, err := os.ReadFile(golden)
