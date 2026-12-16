@@ -224,7 +224,9 @@ tell you.
 
 - The reconciliations after each fill, before each order and on a timer
   (ADR 0019); the start, reconnect and daily-delivery ones are built.
-- The comparison of open orders, and of the joint account's cash.
+- Running the comparison of open orders (it is written, but the engine does not
+  run it), and the joint account's cash on the server (the engine compares it,
+  but the adapter is not switched to it).
 - Any command that records a missed fill, dividend, fee, interest charge or
   corporate action.
 - Matching each cash item with IBKR's own activity rows, rather than one net
