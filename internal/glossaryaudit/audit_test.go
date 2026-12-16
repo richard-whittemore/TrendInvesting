@@ -453,13 +453,13 @@ func TestGlossaryTermsScopesBodyToDefinitionProse(t *testing.T) {
 	}
 }
 
-// TestCompoundCitationCatchesAFabricatedSecondQuotation demonstrates the
-// fix for the defect this package exists to close: a compound citation that
-// names a header and then separately quotes that header's own body prose
-// must have EVERY quotation checked, not only the first. A real term named
-// first must never let a fabricated quotation following it escape — which
-// is exactly the shape the one real fabrication this PR fixed (in
-// exit_proposal.go) took.
+// TestCompoundCitationCatchesAFabricatedSecondQuotation demonstrates the fix
+// for the defect this package exists to close: a compound citation that names
+// a header and then separately quotes that header's own body prose must have
+// EVERY quotation checked, not only the first. A real term named first must
+// never let a fabricated quotation following it escape — which is exactly the
+// shape the one real fabrication found took, in the doc comment of Turtle's
+// exit proposal (retired; ADR 0029, point 4).
 func TestCompoundCitationCatchesAFabricatedSecondQuotation(t *testing.T) {
 	t.Parallel()
 	const fixture = "**Campaign**:\nThe complete life of a position in one instrument, from the first Unit's entry to the exit of the last. A Campaign, not a Unit, is what gets entered, added to, stopped out, and exited.\n"

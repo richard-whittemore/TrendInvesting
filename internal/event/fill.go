@@ -59,13 +59,12 @@ const (
 	// Stop: it names the CampaignID it closes and must not name a
 	// ProposalID, since a stop closes a position, not a proposal.
 	FillKindStop = "stop"
-	// FillKindExit is the fill that closes a Campaign at its Exit Channel
-	// (The Turtle Rules p.26): unlike a stop fill, it names BOTH the
-	// CampaignID it closes AND the ProposalID of the exit proposal
-	// (strategy.exit.proposed, retired; ADR 0029, point 4) it executes —
-	// an exit, unlike a stop, is always proposed first (ADR 0005 makes it a resting
-	// order at the Exit Channel level), so the fill has a proposal to join
-	// back to.
+	// FillKindExit is the fill that closes a Campaign at its Exit Channel (The
+	// Turtle Rules p.26): unlike a stop fill, it names BOTH the CampaignID it
+	// closes AND the ProposalID of the exit proposal (strategy.exit.proposed,
+	// retired; ADR 0029, point 4) it executes — an exit, unlike a stop, is
+	// always proposed first (ADR 0005 makes it a resting order at the Exit
+	// Channel level), so the fill has a proposal to join back to.
 	FillKindExit = "exit"
 	// FillKindAdd is the fill that adds a further Unit to an open Campaign
 	// (The Turtle Rules p.19-20): like an exit fill, and unlike a stop
@@ -173,13 +172,13 @@ type FillPayload struct {
 	// internal/), so this is what any decision caused by the fill is stamped
 	// with.
 	FilledAt time.Time `json:"filled_at"`
-	// Level is the price the order rested at: the trade proposal's
-	// EntryLevel for an entry, the Add proposal's rung for an add, the Exit
-	// Channel level for an exit, and the Unit's own Protective Stop for a
-	// stop. Required and positive — every fill in this system executes a
-	// resting order at a stated level (ADR 0005), so a fill that cannot say
-	// which level it rested at cannot be reconciled against the order it
-	// claims to have executed.
+	// Level is the price the order rested at: the entry level Turtle's trade
+	// proposal named for an entry, its Add proposal's rung for an add (both
+	// retired; ADR 0029, point 4), the Exit Channel level for an exit, and the
+	// Unit's own Protective Stop for a stop. Required and positive — every
+	// fill in this system executes a resting order at a stated level (ADR
+	// 0005), so a fill that cannot say which level it rested at cannot be
+	// reconciled against the order it claims to have executed.
 	//
 	// It is recorded so a journal reader can see the cost of the fill model
 	// itself — how far each execution landed from the level it was aiming

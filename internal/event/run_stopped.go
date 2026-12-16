@@ -59,7 +59,8 @@ const (
 // AdapterRunStoppedPayload records a deliberate stop: Reason names why,
 // InstrumentID names the instrument the reason concerns where the reason has
 // one, and Detail carries the figures behind it in prose — the same
-// requirement EngineStatePayload.Detail states, that a reason without its figures cannot be checked.
+// requirement EngineStatePayload.Detail states, that a reason without its
+// figures cannot be checked.
 //
 // It carries no timestamp of its own: the envelope's own EventTime states
 // when, exactly as RunCompletedPayload's own doc comment explains for the

@@ -13,10 +13,10 @@ import (
 
 // campaignEntryPrice is the price the fixtures below fill at.
 //
-// It is deliberately NOT the trade proposal's entry level (200): the
-// whole point is that a Campaign records the price that actually filled, including the producer's slippage (ADR 0013),
-// rather than the level the Signal fired at. A fixture that used 200 for both
-// could not tell the two apart.
+// It is deliberately NOT the trade proposal's entry level (200): the whole
+// point is that a Campaign records the price that actually filled, including
+// the producer's slippage (ADR 0013), rather than the level the Signal fired
+// at. A fixture that used 200 for both could not tell the two apart.
 //
 // A float64 variable rather than an untyped constant, for the reason recorded
 // on proposalN: Validate re-derives the Protective Stop exactly, and Go

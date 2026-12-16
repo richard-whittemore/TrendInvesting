@@ -63,9 +63,9 @@ const ConfigurationEventType = "strategy.configuration"
 const ConfigurationSchemaVersion uint32 = 8
 
 // OrderType is the order an entry or Add rests as (ADR 0005, as amended
-// 2026-09-24). It is carried by the configuration (BuyOrderType) and by every
-// trade and Add proposal (OrderType), so a consumer placing the order never
-// infers it.
+// 2026-09-24). It is carried by the configuration (BuyOrderType), so a consumer
+// placing the order never infers it. Turtle's trade and Add proposals, retired
+// (ADR 0029, point 4), restated it.
 type OrderType string
 
 // The two declared buy order types. Stop-limit is the Baseline: a buy stop
@@ -441,9 +441,8 @@ func (c ConfigurationPayload) Validate() error {
 }
 
 // validateGapBuffer checks an order type and its gap buffer together, for a
-// configuration and a proposal alike: a stop-limit's buffer is finite and at
-// least zero, and a stop-market order carries none (ADR 0005, as amended
-// 2026-09-24).
+// configuration: a stop-limit's buffer is finite and at least zero, and a
+// stop-market order carries none (ADR 0005, as amended 2026-09-24).
 func validateGapBuffer(orderType OrderType, gapBufferN float64) []error {
 	switch orderType {
 	case OrderTypeStopLimit:

@@ -144,10 +144,10 @@ type CampaignOpenedPayload struct {
 //     that shape (strictly below entry, positive) is stated; a long position
 //     cannot be stopped out at or below zero, so a level failing it would
 //     leave a Campaign unprotected in fact while looking protected in the
-//     journal. Exact float64 equality on the derivation is deliberate:
-//     the stated value must be the identical value the derivation produces,
-//     so any tolerance would let a differently-derived stop through, which is
-//     the defect the check exists to catch. A producer must therefore compute the
+//     journal. Exact float64 equality on the derivation is deliberate: the
+//     stated value must be the identical value the derivation produces, so any
+//     tolerance would let a differently-derived stop through, which is the
+//     defect the check exists to catch. A producer must therefore compute the
 //     level in float64, in this expression order.
 func (p CampaignOpenedPayload) Validate() error {
 	var errs []error

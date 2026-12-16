@@ -27,8 +27,9 @@ var proposalPeriodEnd = time.Date(2026, time.February, 27, 0, 0, 0, 0, time.UTC)
 // producer's arithmetic.
 var proposalN = 37.57779214788228
 
-// validCampaignOpened returns the Campaign that validFill opens: the
-// full 133-share Unit, frozen at the proposal's N, entered at the actual fill price rather than the proposed entry level.
+// validCampaignOpened returns the Campaign that validFill opens: the full
+// 133-share Unit, frozen at the proposal's N, entered at the actual fill price
+// rather than the proposed entry level.
 //
 // Hand-worked: the Protective Stop is the actual fill price less two campaign
 // N (The Turtle Rules p.22; ADR 0006 freezes the N), 201.25 - 2 x 37.5777...
