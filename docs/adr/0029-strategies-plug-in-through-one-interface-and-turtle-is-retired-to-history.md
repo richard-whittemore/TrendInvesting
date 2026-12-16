@@ -115,6 +115,12 @@ to Boost and Momentum.
   payloads check their figures with it, and
   `internal/strategy/rules_version.go` stays because CI refuses a change that
   removes a released version's recorded rule surface.*
+  *Note, 2026-12-16: the payloads no journal reader decodes have begun to
+  leave. First out are the Notional Account's four (cash adjusted, drawdown
+  step applied, rebased, recovered), the campaign dividend, the watchlist and
+  the exit order. `journal-query` never decoded any of them: it checks such a
+  record's envelope and hash chain, as before, and what it reads from a Turtle
+  journal is unchanged.*
 - `-mode backtest` exists in `cmd/engine` for Turtle configurations and for
   the LEAN adapter's end-to-end test. The change that removes them decides
   whether the mode stays, and what for.
