@@ -424,6 +424,11 @@ def _batch_run(entry):
     return entry.get("run")
 
 
+def _unfinished(components):
+    """How a reading after the close was cut off, naming the answers IBKR did not finish (AccountReading.unended)."""
+    return "IBKR did not finish its " + ", ".join(sorted(components))
+
+
 def _holdings(reading):
     """What a trade or an order changes in an account read: its positions, open orders, total cash and, for an IRA's
     reading (account.account_tags), its settled cash, which a settlement moves too (ADR 0019: one cutoff). A Boost
@@ -607,7 +612,8 @@ class AdapterLoop:
         self.config = config
         # The wait behind an incomplete read and its episode record, which the
         # reporter pages from (incomplete_read; ADR 0019, "Alerting").
-        self._incomplete = IncompleteReadWait(pending_path + EPISODE_SUFFIX, now, monotonic)
+        self._incomplete = IncompleteReadWait(pending_path + EPISODE_SUFFIX, now, monotonic,
+                                              reads_after_close=streams is not None)
         # Incomplete account reads in a row while an order is due (ADR 0025, amended 2026-10-18 and 2026-12-14).
         self._incomplete_due_reads = 0
         # IBKR's open orders from the last reconcile completed on any link, None before one (_order_due).
@@ -689,6 +695,12 @@ class AdapterLoop:
         self._clock_checked_inbox = None
         self._last_clock_staleness = None
         self._last_wait = ""
+        # How the reading after the close now being taken was cut off, "" while it was not (_batch_reading).
+        self._cut_off = ""
+        # The wait for which that reading was not taken, "" when it was (_batch_reading).
+        self._no_reading = ""
+        # Whether IBKR finished its positions, open orders and account values in an attempt of that reading.
+        self._answered = False
         self.delivery = None if streams is None else Deliverer(
             streams, pending_path + DELIVERED_SUFFIX, self.outbox, engine_log_path, self._batch_reading, new_id,
             wait_reason=lambda: self._last_wait)
@@ -714,7 +726,8 @@ class AdapterLoop:
         """Take the pending file's lock, connect, reconcile, and settle any input left awaiting its reply."""
         cfg = self.config
         self.conn = Connection(self._api, cfg, self._status, sleep=self._sleep, monotonic=self._monotonic,
-                               wall_clock=self._now, maintenance=self._maintenance, stop_event=self._stop_event)
+                               wall_clock=self._now, maintenance=self._maintenance, stop_event=self._stop_event,
+                               while_waiting=self._incomplete.judge_clock)
         sender = make_sender(cfg, self._sent, conn=self.conn, today=self._today)
         # The relay takes the adapter's exclusive lock first; the report
         # journal reads its held file only while that lock is held.
@@ -776,6 +789,7 @@ class AdapterLoop:
                 # No order is due: the wait goes on in step, the link kept and nothing sent (ADR 0025,
                 # amended 2026-12-14).
                 break
+            self._incomplete.judge_clock()
             self.conn.maintain()
             if self.conn.connected and self.conn.needs_reconciliation:
                 self.reconcile()
@@ -939,7 +953,7 @@ class AdapterLoop:
         if self.ready():
             self._incomplete_due_reads = 0
             if not self._reconciliation_due:
-                self._incomplete.complete()
+                self._incomplete.reconciled()
 
     def _wait_behind_incomplete_read(self):
         """While an incomplete read's back-off runs: take IBKR's callbacks, sleep a slice, and say so (True)."""
@@ -1370,7 +1384,7 @@ class AdapterLoop:
                     input_id=input_id)
         self._reconciliation_due = False
         self._incomplete_due_reads = 0
-        self._incomplete.complete()
+        self._incomplete.reconciled()
         log.info("ibkr reconciliation recorded for the engine id=%s as_of=%s", input_id, record.payload["as_of"])
         return True
 
@@ -1384,6 +1398,9 @@ class AdapterLoop:
         # First, whatever the link does: a margin reading is never sent late,
         # nor counted as a delivery waiting (_waiting_deliveries).
         self.margin.drop_unsent()
+        # Nor does an open episode's page wait for a link or a reading
+        # (ADR 0025, amended 2026-12-14, clarification 4).
+        self._incomplete.judge_clock()
         self.conn.maintain()
         if self.conn.connected and self.conn.needs_reconciliation:
             self.reconcile()
@@ -1569,8 +1586,25 @@ class AdapterLoop:
 
     def _batch_reading(self, close, closes):
         """_post_close_reading, keeping the last line it logged when it gives no reading: the reason the batch's
-        outcome line states (delivery.Deliverer, outcome=waiting)."""
+        outcome line states (delivery.Deliverer, outcome=waiting).
+
+        A reading cut off is put in the episode record, so the reporter
+        pages once it has stayed so for 60 minutes: the link is made again
+        and reconciled after each, with no limit, so nothing else would
+        tell a person (fail closed, AGENTS.md; incomplete_read). Inside the
+        nightly restart window none is counted, as a reconnect's is not
+        (docs/manual/ibkr-adapter.md, "Nightly Gateway restart").
+        SnapshotRefused ends the episode, as every stop for a person does,
+        and so does a reading IBKR finished, whether it is delivered or the
+        adapter holds it. That is judged once the reading is over: one cut
+        off after an attempt IBKR finished is still cut off. A wait in which
+        no reading is taken neither counts nor ends it; its reason names the
+        wait. A cut-off that cannot be recorded stops the adapter, whose
+        exit pages (OSError): no finished reading is lost by it. A wait that
+        cannot be recorded does not (no_reading).
+        """
         said = []
+        self._cut_off, self._no_reading, self._answered = "", "", False
 
         class Last(logging.Handler):
             def emit(self, record):
@@ -1588,8 +1622,26 @@ class AdapterLoop:
         log.addHandler(handler)
         try:
             reading = self._post_close_reading(close, closes)
+        except SnapshotRefused:
+            self._incomplete.stopped()
+            raise
         finally:
             log.removeHandler(handler)
+        try:
+            if self._cut_off:
+                if not self.conn.in_nightly_restart():
+                    self._incomplete.cut_off("at {} was cut off: {}".format(_stamp(close), self._cut_off))
+            elif self._answered:
+                self._incomplete.finished()
+            elif self._no_reading:
+                self._incomplete.no_reading(self._no_reading)
+        except OSError:
+            # A stop ends the episode, so a later start never resumes one that
+            # has paged (ADR 0025, amended 2026-12-14, clarification 4).
+            log.error("ibkr the incomplete-read record could not be written, so the adapter stops: without it nobody "
+                      "would be told that the reading after the close is not finished")
+            self._incomplete.stopped()
+            raise
         # A reading that waits again without a new word (the proof wait is
         # said once per close) keeps the last reason it gave, so the batch's
         # waiting line names it, never a generic one.
@@ -1702,9 +1754,12 @@ class AdapterLoop:
         Callers must not deliver anything when it raises SnapshotRefused.
         """
         if self._held_for_later_close(close):
+            self._no_reading = "the batch is held for session {}'s closes file".format(self._held_for.isoformat())
             return None
         self._check_gateway_clock()
         if self._awaits_proof(close):
+            self._no_reading = "the batch waits for the Flex reader's executions proof until {} New York".format(
+                PROOF_WAIT_UNTIL.strftime("%H:%M"))
             return None
         unread = None
         summary = ""
@@ -1719,9 +1774,11 @@ class AdapterLoop:
                 self.conn.pause(wait)
             self._pump_all()
             if not self.ready():
+                self._cut_off = "the link to IB Gateway went"
                 log.info("ibkr link went during the broker snapshot; the stream waits until it is reconciled")
                 return None
             if self.reports.awaiting_commission():
+                self._no_reading = "an execution awaits its commission, so its fill is not recorded yet"
                 log.info("ibkr broker snapshot waits: an execution awaits its commission, so its fill is not "
                          "recorded yet")
                 return None
@@ -1733,12 +1790,14 @@ class AdapterLoop:
                 if pending:
                     resolved = self._contracts(pending)
                     if resolved is None:
+                        self._cut_off = "the link to IB Gateway went while contracts were resolved"
                         return None
                     found, refused = resolved
                     contracts = {**(contracts or {}), **found}
             before = self._activity()
             reading = read_account(self.conn)
             if self._unended(reading):
+                self._cut_off = _unfinished(reading.unended)
                 return None
             symbols = set(closes) | set(reading.positions)
             con_ids = {s: self.config.con_ids[s] for s in symbols if s in self.config.con_ids}
@@ -1751,16 +1810,20 @@ class AdapterLoop:
             # shows it.
             confirm = read_account(self.conn) if not reading.unread else None
             if confirm is not None and self._unended(confirm):
+                self._cut_off = _unfinished(confirm.unended)
                 return None
             # IBKR's open orders and executions, read last and inside the
             # same cutoff: the open-order list checked is the last one IBKR
             # returned, and an execution arriving during it reads again.
             broker = self._broker_lists() if confirm is not None else "unread"
             if broker is None:
-                return None
+                return None  # _broker_lists says how it was cut off
             if not self.ready():
+                self._cut_off = "the link to IB Gateway went"
                 log.info("ibkr link went during the broker snapshot; the stream waits until it is reconciled")
                 return None
+            if confirm is not None and not reading.unread and not confirm.unread:
+                self._answered = True
             if self._activity() != before:
                 log.info("ibkr broker snapshot read again (attempt %d of %d): an order report or execution "
                          "arrived between its reads", attempt, BROKER_SNAPSHOT_ATTEMPTS)
@@ -1857,18 +1920,22 @@ class AdapterLoop:
         no request ID, so the link is dropped first; see the module);
         "unread" when only the executions could not be read in full.
         """
+        self._cut_off = "the link to IB Gateway went"
         if not self.ready():
             return None
         try:
-            return collect_broker_orders(self.conn)
+            broker = collect_broker_orders(self.conn)
         except NotConnected:
             return None
         except BrokerOrdersIncomplete as err:
             if "open-orders" in err.missing and "connection" not in err.missing:
+                self._cut_off = _unfinished({OPEN_ORDERS})
                 self.conn.drop("untagged-read-interrupted")
             if "connection" in err.missing or "open-orders" in err.missing:
                 return None
-            return "unread"
+            broker = "unread"
+        self._cut_off = ""
+        return broker
 
     def _not_as_of_close(self, reading, close, closes, broker):
         """Whether reading stands for the account as of close: (why, valuation, drift, unexplained, unverified), or None.

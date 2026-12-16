@@ -16,6 +16,17 @@ import (
 )
 
 const GatewayUnit = "ti-gateway.service"
+
+// The healer's own bounds (docs/manual/server.md, "The Gateway is logged out",
+// Gateway healer): at most one restart per RestartInterval, a recovery
+// deadline of RecoveryBudget, and a ColdRestartMargin either side of the
+// Sunday cold restart.
+const (
+	RestartInterval   = 2 * time.Hour
+	RecoveryBudget    = 10 * time.Minute
+	ColdRestartMargin = 10 * time.Minute
+)
+
 const Remedy = "adapter stopped: MaintenanceExpired: IBKR connectivity did not return by the end of its scheduled window; a Gateway restart is the remedy"
 
 var AdapterUnits = []string{"ti-adapter-boost.service", "ti-adapter@trad-ira.service", "ti-adapter@roth-ira.service"}
@@ -113,7 +124,7 @@ func Run(unit string, clock Clock, reader Reader, store Store, journal Journal, 
 	}
 	// Maintenance waits may span days; serialization and recovery share one
 	// ten-minute budget after that wait (server.md, Gateway healer).
-	deadline := clock.Now().Add(10 * time.Minute)
+	deadline := clock.Now().Add(RecoveryBudget)
 	if bounded, ok := ctl.(interface{ SetDeadline(time.Time) }); ok {
 		bounded.SetDeadline(deadline)
 	}
@@ -150,7 +161,7 @@ func Run(unit string, clock Clock, reader Reader, store Store, journal Journal, 
 	if prior.Incident == failed.Invocation || (!prior.LastRestart.IsZero() && !failed.Finished.After(prior.LastRestart)) {
 		return h.say("same-incident", "no-action")
 	}
-	if !prior.LastRestart.IsZero() && clock.Now().Sub(prior.LastRestart) < 2*time.Hour {
+	if !prior.LastRestart.IsZero() && clock.Now().Sub(prior.LastRestart) < RestartInterval {
 		return h.say("rate-limit", "no-action")
 	}
 	checks.priorRestart = prior.LastRestart
@@ -338,7 +349,7 @@ func (c actionChecks) check(unit string, failed, gateway Status) (string, error)
 		return "owner-stopped", nil
 	}
 	// Evidence queries can cross a window too. Evaluate the clock last.
-	if !c.priorRestart.IsZero() && c.clock.Now().Sub(c.priorRestart) < 2*time.Hour {
+	if !c.priorRestart.IsZero() && c.clock.Now().Sub(c.priorRestart) < RestartInterval {
 		return "rate-limit", nil
 	}
 	if !c.deadline.IsZero() && !c.clock.Now().Before(c.deadline) {
@@ -457,7 +468,7 @@ func (input Inputs) windowEnd(now time.Time) (time.Time, error) {
 	if err != nil || cold.Format("15:04") != value {
 		return time.Time{}, errors.New("missing or invalid Gateway cold restart time")
 	}
-	start, end := cold.Add(-10*time.Minute), cold.Add(10*time.Minute)
+	start, end := cold.Add(-ColdRestartMargin), cold.Add(ColdRestartMargin)
 	day := "Sun"
 	if start.Day() != cold.Day() {
 		day = "Sat"
