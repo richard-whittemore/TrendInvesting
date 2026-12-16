@@ -796,13 +796,36 @@ file you write by hand, and only this way, with the adapter stopped.
 
 1. Keep the bad file:
    `sudo mv /var/lib/trend-investing/adapters/INSTANCE/pending.json.order-id /var/lib/trend-investing/adapters/INSTANCE/pending.json.order-id.bad`
-2. Find the highest number used. Each send is one line in the adapter's log:
-   `sudo journalctl -u UNIT -o cat | grep "ibkr sent"`. Take the largest
-   `order_id=` in any of the lines, and any larger `order_id` still readable
-   in the bad file. The log may not go back to the first order.
-3. Add 1000 to it. A number too high is harmless; one too low can be used
-   twice. If you find no number at all, do not guess: leave the adapter
-   stopped and ask.
+2. Find the highest number used, in both places below. `CLIENT_ID` is the
+   `client_id` in `/etc/trend-investing/adapters/INSTANCE.json`. Each command
+   prints one line, the earliest day it found and the highest number:
+   `first 2026-11-30T14:31:02Z highest 41`.
+
+   The engine's logs hold IBKR's reports, in every run's log, set-aside ones
+   included:
+
+   ```sh
+   sudo -u ti-trader find /var/lib/trend-investing/engines/INSTANCE -type f -exec grep -ahoE '"event_time":"[^"]*".*"order_id":"order:CLIENT_ID:[0-9]+"' {} + |
+     sed -E 's/^"event_time":"([^"]*)".*:([0-9]+)"$/\1 \2/' |
+     awk '{ if (!f || $1 < f) f = $1; if ($2 + 0 > h) h = $2 + 0 } END { print "first", f, "highest", h }'
+   ```
+
+   The adapter's own log has one line for each send, but the server drops old
+   lines:
+
+   ```sh
+   sudo journalctl -u UNIT -o cat --no-pager | grep "ibkr sent" |
+     sed -E 's/^([^ ]+) .* order_id=([0-9]+)$/\1 \2/' |
+     awk '{ if (!f || $1 < f) f = $1; if ($2 + 0 > h) h = $2 + 0 } END { print "first", f, "highest", h }'
+   ```
+
+   At least one `first` must be no later than the day of the account's first
+   paper order (2026-11-30 for `boost`, 2026-12-01 for `trad-ira`). If neither
+   is, or both print no number, a higher number may be missing: leave the
+   adapter stopped and ask. Do not guess.
+3. Take the larger `highest`, or any larger `order_id` still readable in the
+   bad file, and add 1000. A number too high is harmless; one too low can be
+   used twice.
 4. Write the file with that number and the `client_id` in
    `/etc/trend-investing/adapters/INSTANCE.json`. For client ID 12 and number
    1041: `echo '{"version":1,"client_id":12,"order_id":1041}' | sudo -u ti-trader tee /var/lib/trend-investing/adapters/INSTANCE/pending.json.order-id`

@@ -1,11 +1,12 @@
 """The saved order-ID high-water mark: durable before an order goes out, never lowered, and refused when unreadable.
 
-docs/manual/ibkr-adapter.md, "The saved order number"; ADR 0025 point 2 (each
-engine keeps its own client ID, which an IBKR order ID belongs to).
+docs/manual/ibkr-adapter.md, "The saved order number". IBKR assigns order IDs
+per client ID (orders.order_key).
 """
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -110,11 +111,20 @@ class MarkTests(unittest.TestCase):
     def test_nothing_is_reserved_before_the_mark_is_read_or_without_the_adapters_lock(self):
         with self.assertRaises(OrderIDNotSaved):
             self.mark().reserve(41, "tag-1")
-        unlocked = self.mark(owned=False)
-        unlocked.load()
+        held = [True]
+        closed = OrderIDMark(self.path, CLIENT, lambda: held[0])
+        closed.load()
+        held[0] = False
         with self.assertRaises(OrderIDNotSaved):
-            unlocked.reserve(41, "tag-1")
+            closed.reserve(41, "tag-1")
         self.assertFalse(os.path.exists(self.path))
+
+    def test_the_mark_is_not_read_without_the_adapters_lock(self):
+        self.loaded().reserve(41, "tag-1")
+        unlocked = self.mark(owned=False)
+        with self.assertRaises(OrderIDMarkInvalid) as refused:
+            unlocked.load()
+        self.assertIn("exclusive lock", str(refused.exception))
 
     def test_the_mark_is_synced_then_renamed_then_its_folder_synced(self):
         steps = []
@@ -152,6 +162,39 @@ class MarkTests(unittest.TestCase):
             with self.assertRaises(OrderIDMarkInvalid) as refused:
                 mark.raise_to(41)
         self.assertIn(self.path, str(refused.exception))
+
+
+class RepairCommandTests(unittest.TestCase):
+    """The manual's two commands that find the highest order ID used, run as printed on the formats they read."""
+
+    def printed(self, holding):
+        manual = (Path(__file__).resolve().parents[3] / "docs/manual/ibkr-adapter.md").read_text(encoding="utf-8")
+        blocks = [b for b in manual.split("```")[1::2] if holding in b]
+        self.assertEqual(len(blocks), 1)
+        return blocks[0].split("\n", 1)[1]
+
+    def run_shell(self, command, given=""):
+        return subprocess.run(["sh", "-c", command], input=given, capture_output=True, text=True, check=True).stdout
+
+    def test_the_engine_log_command_reads_every_runs_order_ids(self):
+        folder = "/var/lib/trend-investing/engines/INSTANCE"
+        command = self.printed("sudo -u ti-trader find " + folder)
+        line = (Path(__file__).resolve().parent / "testdata/engine_log.jsonl").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as engines:
+            # A run set aside, its numbers higher and its day earlier; one under another client ID.
+            os.mkdir(engines + "/quarantine")
+            Path(engines, "run-2.log").write_text(line, encoding="utf-8")
+            Path(engines, "quarantine/run-1.log").write_text(
+                line.replace("order:11:7", "order:11:120").replace("2026-10-17T", "2026-10-02T")
+                + line.replace("order:11:7", "order:12:900"), encoding="utf-8")
+            command = command.replace("sudo -u ti-trader ", "").replace(folder, engines).replace("CLIENT_ID", "11")
+            self.assertEqual(self.run_shell(command), "first 2026-10-02T13:30:01Z highest 120\n")
+
+    def test_the_adapter_log_command_reads_every_send(self):
+        command = self.printed("journalctl -u UNIT").replace("sudo journalctl -u UNIT -o cat --no-pager", "cat")
+        log = "2026-11-30 09:31:02,118 ibkr sent client_order_id=tw-{} client_id=11 order_id={}\n"
+        given = log.format("a", 120) + "2026-12-01 09:31:02,118 ibkr reconciled\n" + log.format("b", 9)
+        self.assertEqual(self.run_shell(command, given), "first 2026-11-30 highest 120\n")
 
 
 class SenderMarkTests(unittest.TestCase):

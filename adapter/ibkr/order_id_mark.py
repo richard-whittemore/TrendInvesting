@@ -17,8 +17,8 @@ The rules, each failing closed (AGENTS.md):
     there but is not exactly what this module writes refuses the start
     (OrderIDMarkInvalid) and is left as it was.
 
-An order ID belongs to the client ID it was sent under (ADR 0025 point 2),
-so the file names that client ID, and another's is refused: taking its mark
+IBKR assigns order IDs per client ID (orders.order_key), so the file names
+the client ID its mark belongs to, and another's is refused: taking its mark
 over would lose it for the client that wrote it. It names no account: the
 mark only rises, so one carried to another account is at worst too high,
 which is safe.
@@ -77,7 +77,12 @@ class OrderIDMark:
         self._mark = None
 
     def load(self):
-        """Read the saved mark and return it, 0 when there is no file; OrderIDMarkInvalid for anything not written here."""
+        """Read the saved mark and return it, 0 when there is no file.
+
+        OrderIDMarkInvalid for anything not written here, or without the lock.
+        """
+        if not self._owns_lock():
+            raise self._invalid("it is not read while this adapter does not hold its exclusive lock")
         try:
             with open(self.path, encoding="utf-8") as f:
                 saved = json.load(f, object_pairs_hook=_once)
