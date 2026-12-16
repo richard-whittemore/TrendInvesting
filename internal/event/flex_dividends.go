@@ -194,11 +194,10 @@ func decodeFlexDividendLine(line []byte) (FlexDividendRecord, error) {
 // decodeFlexDividendObject decodes raw, one JSON object, into v
 // (DecodeStrict) and returns the fields it states. encoding/json matches a
 // name in any case and keeps the last of two, so one spelled other than in
-// fields, or stated twice, is refused here.
+// fields, or stated twice, is refused here. The names are read first and stop
+// at the object's end; DecodeStrict then refuses an object cut short,
+// anything after it, and a value of the wrong type.
 func decodeFlexDividendObject(raw []byte, fields []string, v any) (map[string]bool, error) {
-	if err := DecodeStrict(raw, v); err != nil {
-		return nil, err
-	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	if start, err := decoder.Token(); err != nil || start != json.Delim('{') {
 		return nil, errors.New("it is not a JSON object")
@@ -221,6 +220,9 @@ func decodeFlexDividendObject(raw []byte, fields []string, v any) (map[string]bo
 		if err := decoder.Decode(&value); err != nil {
 			return nil, err
 		}
+	}
+	if err := DecodeStrict(raw, v); err != nil {
+		return nil, err
 	}
 	return stated, nil
 }
