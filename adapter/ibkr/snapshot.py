@@ -64,27 +64,29 @@ from orders import FINISHED, UnrecognisedOrderReport, open_order_record, order_k
 from sender import CURRENCY, EXCHANGE, SEC_TYPE
 from spelling import ibkr_symbol
 from values import to_decimal
-from quantities import quantity_scale, units, shares
+from quantities import SCALE, quantity_scale, units, shares
+from wire import kinds
 
 log = logging.getLogger("ibkr")
 
-BROKER_SNAPSHOT_TYPE = "account.broker.snapshot"
-# internal/event BrokerSnapshotReadAtVersion: the read time beside the stamp.
-BROKER_SNAPSHOT_VERSION = 2
-# internal/event AccountSnapshotPositionsVersion: what Boost reads.
-ACCOUNT_SNAPSHOT_TYPE = "account.snapshot"
-ACCOUNT_SNAPSHOT_VERSION = 3
-# internal/event AccountSnapshotCashVersion: version 3 with IBKR's settled and
-# total cash, what the momentum engine reads (ADR 0026 point 2).
-ACCOUNT_SNAPSHOT_CASH_VERSION = 4
-# internal/event MarkRecordedEvidenceVersion: IBKR's last price beside the mark.
-MARK_TYPE = "market.mark.recorded"
-MARK_VERSION = 2
-# internal/event MarkRecordedContractVersion: version 2 with the IBKR contract
-# the mark is for, as reqContractDetails resolved it (ADR 0026 point 3).
-MARK_CONTRACT_VERSION = 3
-RECONCILIATION_TYPE = "account.reconciliation"
-RECONCILIATION_VERSION = 1
+# The read time beside the stamp.
+BROKER_SNAPSHOT_TYPE, BROKER_SNAPSHOT_VERSION = kinds.BROKER_SNAPSHOT
+# What Boost reads.
+ACCOUNT_SNAPSHOT_TYPE, ACCOUNT_SNAPSHOT_VERSION = kinds.ACCOUNT_SNAPSHOT
+# Version 3 with IBKR's settled and total cash, what the momentum engine
+# reads (ADR 0026 point 2).
+ACCOUNT_SNAPSHOT_CASH_VERSION = kinds.ACCOUNT_SNAPSHOT_CASH[1]
+# The cash version in D7-F's fixed-point units, and the same without settled
+# cash, which account_snapshot_record writes when IBKR gave none (ADR 0015;
+# ADR 0026, D7-F).
+ACCOUNT_SNAPSHOT_FRACTIONAL_VERSION = kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1]
+ACCOUNT_SNAPSHOT_NO_SETTLED_VERSION = kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1]
+# IBKR's last price beside the mark.
+MARK_TYPE, MARK_VERSION = kinds.MARK
+# Version 2 with the IBKR contract the mark is for, as reqContractDetails
+# resolved it (ADR 0026 point 3).
+MARK_CONTRACT_VERSION = kinds.MARK_CONTRACT[1]
+RECONCILIATION_TYPE, RECONCILIATION_VERSION = kinds.RECONCILIATION
 MORNING = "morning"
 
 # The payloads' unreadable markers (internal/event).
@@ -253,7 +255,7 @@ def read_account(conn):
         if tag not in balances:
             # ADR 0019: only an ended download with no row means unavailable.
             # Invalid rows retain their unread marker; version 4 still requires it.
-            if (tag == SETTLED_CASH and conn.config.account_snapshot_version == 6
+            if (tag == SETTLED_CASH and conn.config.account_snapshot_version == ACCOUNT_SNAPSHOT_FRACTIONAL_VERSION
                     and summary is not None and summary.ended and summary.error is None
                     and tag not in invalid):
                 continue
@@ -304,7 +306,7 @@ def _summary_outcome(conn, summary, balances, invalid):
             elif tag in invalid:
                 problems.append("{} unreadable".format(MARKERS[tag]))
             elif tag not in balances:
-                problems.append("{} unavailable".format(tag) if tag == SETTLED_CASH and conn.config.account_snapshot_version == 6
+                problems.append("{} unavailable".format(tag) if tag == SETTLED_CASH and conn.config.account_snapshot_version == ACCOUNT_SNAPSHOT_FRACTIONAL_VERSION
                                 else "{} missing".format(tag))
             elif balances[tag].currency != BASE_CURRENCY:
                 problems.append("{} in {}".format(tag, balances[tag].currency))
@@ -699,7 +701,7 @@ def broker_snapshot_record(reading, market_open, marks=None, close=None, why="",
             "instrument_id": symbol, "quantity": units(reading.positions[symbol], reading.quantity_scale),
             "mark": 0 if mark is None else float(to_decimal(mark, "mark")), "mark_set": mark is not None,
         })
-    return _scaled_record(BROKER_SNAPSHOT_TYPE, BROKER_SNAPSHOT_VERSION, 3, reading, {
+    return _scaled_record(BROKER_SNAPSHOT_TYPE, BROKER_SNAPSHOT_VERSION, kinds.BROKER_SNAPSHOT_FRACTIONAL[1], reading, {
         "account_id": reading.account_id,
         "as_of": _stamp(as_of),
         "market_open": market_open,
@@ -733,18 +735,19 @@ def account_snapshot_record(reading, as_of, net_liquidation=None, version=ACCOUN
     writes version 7 with settled cash absent. An invalid row still refuses
     the reading (ADR 0019); total cash remains required.
     """
-    if version not in (ACCOUNT_SNAPSHOT_VERSION, ACCOUNT_SNAPSHOT_CASH_VERSION, 6):
+    if version not in (ACCOUNT_SNAPSHOT_VERSION, ACCOUNT_SNAPSHOT_CASH_VERSION, ACCOUNT_SNAPSHOT_FRACTIONAL_VERSION):
         raise ValueError("account.snapshot version {} is not one the adapter writes".format(version))
-    if (version == 6) != (reading.quantity_scale == 10000):
+    if (version == ACCOUNT_SNAPSHOT_FRACTIONAL_VERSION) != (reading.quantity_scale == SCALE):
         raise ValueError("account snapshot version and reading quantity scale policy disagree")
-    needed = {POSITIONS, NET} | ({CASH, SETTLED} if version in (ACCOUNT_SNAPSHOT_CASH_VERSION, 6) else set())
+    with_cash = version in (ACCOUNT_SNAPSHOT_CASH_VERSION, ACCOUNT_SNAPSHOT_FRACTIONAL_VERSION)
+    needed = {POSITIONS, NET} | ({CASH, SETTLED} if with_cash else set())
     if reading.unread & needed:
         raise ValueError("an account snapshot at version {} needs {}, and {} could not be read".format(
             version, ", ".join(sorted(needed)), ", ".join(sorted(reading.unread & needed))))
-    if version == 6 and SETTLED_CASH not in reading.balances:
-        version = 7
-    cash_balances = {TOTAL_CASH} | ({SETTLED_CASH} if version != 7 else set())
-    if version in (ACCOUNT_SNAPSHOT_CASH_VERSION, 6, 7) and not cash_balances <= set(reading.balances):
+    if version == ACCOUNT_SNAPSHOT_FRACTIONAL_VERSION and SETTLED_CASH not in reading.balances:
+        version = ACCOUNT_SNAPSHOT_NO_SETTLED_VERSION
+    cash_balances = {TOTAL_CASH} | ({SETTLED_CASH} if version != ACCOUNT_SNAPSHOT_NO_SETTLED_VERSION else set())
+    if with_cash and not cash_balances <= set(reading.balances):
         raise ValueError("an account snapshot at version {} needs IBKR's {}, and the reading holds {}".format(
             version, ", ".join(sorted(cash_balances)), ", ".join(sorted(reading.balances)) or "no balance"))
     balance = reading.balances[NET_LIQUIDATION]
@@ -756,9 +759,9 @@ def account_snapshot_record(reading, as_of, net_liquidation=None, version=ACCOUN
         "positions": [{"instrument_id": s, "quantity": units(reading.positions[s], reading.quantity_scale)}
                       for s in sorted(reading.positions)],
     }
-    if version in (ACCOUNT_SNAPSHOT_CASH_VERSION, 6):
+    if with_cash and version != ACCOUNT_SNAPSHOT_NO_SETTLED_VERSION:
         payload["settled_cash"] = float(reading.balances[SETTLED_CASH].amount)
-    if version in (ACCOUNT_SNAPSHOT_CASH_VERSION, 6, 7):
+    if with_cash:
         payload["total_cash"] = float(reading.balances[TOTAL_CASH].amount)
     if reading.quantity_scale:
         payload["quantity_scale"] = reading.quantity_scale
@@ -806,7 +809,7 @@ def mark_unavailable_record(symbol, as_of, detail):
     error message mentioning a timeout is still a final IBKR refusal.
     """
     transient = detail.startswith("IBKR's answer to its contract request did not end within ")
-    return Record("market.mark.unavailable", 1, {
+    return Record(*kinds.MARK_UNAVAILABLE, {
         "instrument_id": symbol, "as_of": _stamp(as_of), "source": "ibkr",
         "detail": detail, "failure": "transient" if transient else "final",
     })
@@ -819,7 +822,7 @@ def reconciliation_record(reading, reconciliation_id, trigger=MORNING):
     if not reconciliation_id:
         raise ValueError("a reconciliation names its id")
     cash_read = CASH not in reading.unread
-    return _scaled_record(RECONCILIATION_TYPE, RECONCILIATION_VERSION, 2, reading, {
+    return _scaled_record(RECONCILIATION_TYPE, RECONCILIATION_VERSION, kinds.RECONCILIATION_FRACTIONAL[1], reading, {
         "account_id": reading.account_id,
         "reconciliation_id": reconciliation_id,
         "trigger": trigger,

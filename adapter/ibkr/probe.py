@@ -62,7 +62,9 @@ import re
 from datetime import datetime
 
 from masking import mask_accounts
-from relay import LOG_DECISION, LOG_INPUT, ResolveRefused, _committed_groups
+from quantities import INT64_MAX, SCALE, shares
+from relay import FILL_TYPE, LOG_DECISION, LOG_INPUT, RELEASED, ResolveRefused, _committed_groups
+from wire import kinds
 
 STARTED = re.compile(r"ibkr adapter starting mode=(\S+) client_id=(\d+) sending=(on|off) ibapi=(\S+)")
 CONNECTED = re.compile(r"ibkr link state=connected reason=(\S*) client_id=(\d+)")
@@ -78,14 +80,17 @@ CAUGHT_UP = re.compile(r"ibkr stream no new file since (\S+); caught up")
 WAITS = re.compile(r"(ibkr broker snapshot waits.*)$")
 # The adapter's stamp: whole seconds in UTC (snapshot._stamp), as every mark's as_of.
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-# The largest contract ID the engine holds (MarkContract.ConID is an int64).
-MAX_INT64 = 2 ** 63 - 1
 STOPPED = re.compile(r"^adapter stopped: (.*)$")
 REFUSED = re.compile(r"^refused: (.*)$")
 
-SNAPSHOT, MARK, CLOSED = "account.snapshot", "market.mark.recorded", "market.session.closed"
-RECONCILIATION, DECIDED = "account.reconciliation", "strategy.targets.decided"
-RELEASED, ORDER_REFUSED = "risk.order.released", "risk.order.refused"
+SNAPSHOT, MARK, CLOSED = kinds.ACCOUNT_SNAPSHOT[0], kinds.MARK[0], kinds.SESSION_CLOSED[0]
+RECONCILIATION, DECIDED = kinds.RECONCILIATION[0], "strategy.targets.decided"
+ORDER_REFUSED = "risk.order.refused"
+# The account snapshot versions: whole-share cash, fractional, and fractional
+# without settled cash (ADR 0015; ADR 0026, D7-F).
+CASH_VERSION = kinds.ACCOUNT_SNAPSHOT_CASH[1]
+FRACTIONAL_VERSION = kinds.ACCOUNT_SNAPSHOT_FRACTIONAL_CASH[1]
+NO_SETTLED_VERSION = kinds.ACCOUNT_SNAPSHOT_UNAVAILABLE_SETTLED_CASH[1]
 
 
 class Report:
@@ -121,7 +126,7 @@ def _positions(payload):
         return "positions"
     for i, row in enumerate(rows):
         if (not isinstance(row, dict) or not _text(row.get("instrument_id")) or not _count(row.get("quantity"))
-                or not -(1 << 63) <= row["quantity"] < (1 << 63)
+                or not -INT64_MAX - 1 <= row["quantity"] <= INT64_MAX
                 or row["quantity"] == 0 or (payload.get("quantity_scale") and row["quantity"] < 0)):
             return "positions[{}]".format(i)
     return ""
@@ -131,7 +136,7 @@ def snapshot_fault(payload, version):
     """The first field of an account snapshot the engine would not read as valid, or ""."""
     if not isinstance(payload, dict):
         return "payload"
-    if _scale_fault(payload, version in (6, 7)):
+    if _scale_fault(payload, version in (FRACTIONAL_VERSION, NO_SETTLED_VERSION)):
         return "quantity_scale (account policy or schema mismatch)"
     for name, ok in (("account_id", _text(payload.get("account_id"))), ("as_of", _text(payload.get("as_of"))),
                      ("net_liquidation", _number(payload.get("net_liquidation")) and payload["net_liquidation"] > 0),
@@ -140,10 +145,10 @@ def snapshot_fault(payload, version):
             return name
     if _positions(payload):
         return _positions(payload)
-    if version == 7 and payload.get("settled_cash") is not None:
+    if version == NO_SETTLED_VERSION and payload.get("settled_cash") is not None:
         return "settled_cash (version 7 requires absence)"
-    if version in (4, 6, 7):
-        for name in (("total_cash",) if version == 7 else ("settled_cash", "total_cash")):
+    if version in (CASH_VERSION, FRACTIONAL_VERSION, NO_SETTLED_VERSION):
+        for name in (("total_cash",) if version == NO_SETTLED_VERSION else ("settled_cash", "total_cash")):
             if not _number(payload.get(name)):
                 return name
     return ""
@@ -153,8 +158,10 @@ def reconciliation_fault(payload, snapshot_version=None, version=None):
     """The first field of a reconciliation the engine would not read as valid, or ""."""
     if not isinstance(payload, dict):
         return "payload"
-    fractional = snapshot_version == 6 if snapshot_version is not None else payload.get("quantity_scale", 0) == 10000
-    if _scale_fault(payload, fractional) or (version is not None and version != (2 if fractional else 1)):
+    fractional = (snapshot_version == FRACTIONAL_VERSION if snapshot_version is not None
+                  else payload.get("quantity_scale", 0) == SCALE)
+    expected = (kinds.RECONCILIATION_FRACTIONAL if fractional else kinds.RECONCILIATION)[1]
+    if _scale_fault(payload, fractional) or (version is not None and version != expected):
         return "quantity_scale (account policy or schema mismatch)"
     unreadable = payload.get("unreadable")
     if not isinstance(unreadable, list):
@@ -212,14 +219,14 @@ def mark_fault(payload, version, close=None):
         return "broker_last_set"
     if not _number(last) or (last_set and not last > 0) or (not last_set and last != 0):
         return "broker_last"
-    if version == 1 and (last_set or last != 0):
+    if version == kinds.MARK_V1[1] and (last_set or last != 0):
         return "broker_last"
     contract = payload.get("contract")
-    if version != 3:
+    if version != kinds.MARK_CONTRACT[1]:
         return "contract" if contract is not None else ""
     if not isinstance(contract, dict):
         return "contract"
-    if not (_count(contract.get("con_id")) and 0 < contract["con_id"] <= MAX_INT64):
+    if not (_count(contract.get("con_id")) and 0 < contract["con_id"] <= INT64_MAX):
         return "contract.con_id"
     for name, ok in (("contract.exchange", contract.get("exchange") == "SMART"),
                      ("contract.primary_exchange", _text(contract.get("primary_exchange"))),
@@ -362,7 +369,7 @@ def check_engine_log(path, snapshot_version, mode, report, queued, answered, lat
         _check_batch([g[0][2] for g in own if g[0][2]["id"] in batch], snapshot_version, report)
     for group in own:
         envelope = group[0][2]
-        if envelope["type"] == "execution.fill":
+        if envelope["type"] == FILL_TYPE:
             fault = fill_fault(envelope["payload"], envelope["schema_version"], snapshot_version)
             if fault:
                 report.fail("fill {} has no valid {}".format(envelope["id"], fault))
@@ -398,7 +405,9 @@ def _check_batch(inputs, snapshot_version, report):
         report.fail("the batch this start queued has no account snapshot among the inputs it delivered: the engine "
                     "did not receive it (an earlier start's records are never taken for this one)")
     else:
-        wrong = [e["id"] for e in snapshots if e["schema_version"] not in ((6, 7) if snapshot_version == 6 else (snapshot_version,))]
+        expected = ((FRACTIONAL_VERSION, NO_SETTLED_VERSION) if snapshot_version == FRACTIONAL_VERSION
+                    else (snapshot_version,))
+        wrong = [e["id"] for e in snapshots if e["schema_version"] not in expected]
         faults = [(e["id"], snapshot_fault(e["payload"], e["schema_version"])) for e in snapshots]
         faults = [(i, f) for i, f in faults if f]
         last = snapshots[-1]["payload"]
@@ -409,16 +418,16 @@ def _check_batch(inputs, snapshot_version, report):
             report.fail("account snapshot {} has no valid {}".format(*faults[0]))
         else:
             actual_version = snapshots[-1]["schema_version"]
-            cash = ("total_cash",) if actual_version == 7 else ("settled_cash", "total_cash") if actual_version in (4, 6) else ()
+            cash = (("total_cash",) if actual_version == NO_SETTLED_VERSION
+                    else ("settled_cash", "total_cash") if actual_version in (CASH_VERSION, FRACTIONAL_VERSION) else ())
             report.ok("account snapshot version {} as of {}: {}".format(
                 actual_version, last.get("as_of"),
                 ", ".join("{} {}".format(k, last[k]) for k in ("net_liquidation",) + cash)))
-            if actual_version == 7:
+            if actual_version == NO_SETTLED_VERSION:
                 report.ok("settled cash unavailable")
-            if snapshot_version == 6:
-                from quantities import shares
+            if snapshot_version == FRACTIONAL_VERSION:
                 holdings = ", ".join("{} {}".format(row["instrument_id"],
-                                      format(shares(row["quantity"], 10000).normalize(), "f"))
+                                      format(shares(row["quantity"], SCALE).normalize(), "f"))
                                      for row in last["positions"])
                 report.ok("holdings: " + (holdings or "none"))
     reconciliations = [e for e in inputs if e["type"] == RECONCILIATION]
@@ -432,7 +441,7 @@ def _check_batch(inputs, snapshot_version, report):
         report.ok("reconciliation journalled ({})".format(len(reconciliations)))
     marks = [e for e in inputs if e["type"] == MARK]
     closes = [e for e in inputs if e["type"] == CLOSED]
-    want = 3 if snapshot_version in (4, 6) else 2
+    want = (kinds.MARK_CONTRACT if snapshot_version in (CASH_VERSION, FRACTIONAL_VERSION) else kinds.MARK)[1]
     wrong = [e["id"] for e in marks if e["schema_version"] != want]
     close = closes[-1]["payload"].get("period_end") if closes else None
     faults = [(e["id"], mark_fault(e["payload"], e["schema_version"], close)) for e in marks]
@@ -476,7 +485,7 @@ def run(journal_path, engine_log_path, client_id, snapshot_version=4, mode="dry-
 def _scale_fault(payload, fractional):
     """Quantity units must agree with this account's schema (ADR 0026 D7; ADR 0015)."""
     scale = payload.get("quantity_scale", 0)
-    return type(scale) is not int or scale != (10000 if fractional else 0)
+    return type(scale) is not int or scale != (SCALE if fractional else 0)
 
 
 def fill_fault(payload, version, snapshot_version):
@@ -484,7 +493,8 @@ def fill_fault(payload, version, snapshot_version):
     from relay import is_fill
     if not isinstance(payload, dict):
         return "payload"
-    fractional = snapshot_version == 6
-    if _scale_fault(payload, fractional) or version != (6 if fractional else 5):
+    fractional = snapshot_version == FRACTIONAL_VERSION
+    expected = (kinds.TARGET_WEIGHT_FILL_FRACTIONAL if fractional else kinds.TARGET_WEIGHT_FILL)[1]
+    if _scale_fault(payload, fractional) or version != expected:
         return "quantity_scale (account policy or schema mismatch)"
     return "" if is_fill(payload) else "fill fields"
