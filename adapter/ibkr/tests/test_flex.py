@@ -992,6 +992,34 @@ class ReadOnceTests(ReadOnceHarness):
         self.ledger.write_bytes(whole[:-5])
         self.assert_set_aside(fixture("statement.xml"), "whole line")
 
+    def test_a_ledger_not_utf8_is_refused_by_name_and_never_appended_to(self):
+        # A later line's bad byte, one inside a transaction ID and so valid JSON once replaced, and a torn character.
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_bytes()
+        for name, raw in (("no text at all", b"\xff\xfe\n"), ("a byte in an ID", good.replace(b"900000101", b"9000\xff0101")),
+                          ("a byte on the second line", good + b"\xff\n"), ("half a character", good + b"\xc3\n")):
+            with self.subTest(name):
+                self.ledger.write_bytes(raw)
+                with self.assertRaises(flex.StatementRefused) as refused:
+                    flex.read_ledger(str(self.ledger))
+                self.assertIn("the ledger {} is not UTF-8 text".format(self.ledger), str(refused.exception))
+                self.assert_set_aside(fixture("statement.xml"), str(self.ledger), "UTF-8")
+        self.ledger.write_bytes(good)
+        self.assertTrue(self.read(FakeFlex()), "put back, the ledger is read and appended to again")
+        self.assertEqual(len(self.records()), 2)
+
+    def test_a_ledger_holding_valid_text_past_ascii_is_read_and_kept(self):
+        # U+FFFD written in the file is valid text: only bytes that are not UTF-8 refuse the ledger.
+        self.read(FakeFlex(statements=(self.statement(("900000101", "20270114", "2500")),)))
+        good = self.ledger.read_bytes()
+        for text in ("\u00e9\u20ac", "\U0001f4b0", "\ufffd"):
+            with self.subTest(text):
+                kept = good.replace(b"900000101", b"9" + text.encode("utf-8"))
+                self.ledger.write_bytes(kept)
+                self.assertEqual(list(flex.read_ledger(str(self.ledger))), ["ibkr-flex:9" + text])
+                self.assertTrue(self.read(FakeFlex()))
+                self.assertTrue(self.ledger.read_bytes().startswith(kept), "what was there is kept byte for byte")
+
     def test_a_ledger_value_not_as_the_reader_writes_it_sets_the_reader_aside_naming_its_line(self):
         self.read(FakeFlex())
         good = self.ledger.read_text().splitlines()

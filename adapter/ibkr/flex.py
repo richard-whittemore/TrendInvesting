@@ -1080,6 +1080,9 @@ def read_ledger(path):
         return {}
     except OSError as err:
         raise StatementRefused("the ledger {} cannot be read: {}".format(path, err.strerror or err)) from None
+    except UnicodeDecodeError:
+        raise StatementRefused("the ledger {} is not UTF-8 text, so not as this reader writes it; it is never "
+                               "appended to until it is put back".format(path)) from None
     if lines[-1] != "":
         raise StatementRefused("the ledger {} does not end with a whole line".format(path))
     records = {}

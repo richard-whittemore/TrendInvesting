@@ -723,6 +723,10 @@ func TestARestatementNotStatingItsAmountOnceRefusesTheLedger(t *testing.T) {
 			t.Errorf("%s: ledger %+v, want it refused at line 2", name, got)
 		}
 	}
+	notText := strings.Replace(restated(`"amount":-11.0,`), "restated: was", "restated: was \xff", 1)
+	if got := report.ParseCostLedger([]byte(good + notText)); got.Read || got.Unreadable != "costs ledger line 2 is not a cost as the Flex reader writes it" {
+		t.Errorf("a note not UTF-8: %+v, want the ledger refused at line 2", got)
+	}
 	twice := strings.Replace(good, `"source":`, `"source":"ibkr-flex","source":`, 1)
 	if got := report.ParseCostLedger([]byte(twice)); got.Read || got.Unreadable == "" {
 		t.Errorf("a record's field stated twice is read: %+v", got)
