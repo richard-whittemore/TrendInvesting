@@ -895,15 +895,17 @@ $busy"
       old_build=$(cat "$bin/BUILD")
     fi
   fi
-  # The reporter unit installed below names the network watchdog, and a
-  # reporter that does not know the name fails every firing and cannot page for
+  # The reporter unit installed below names the host watch units, and a
+  # reporter that does not know a name fails every firing and cannot page for
   # it, so an older one is refused before anything is written
   # (docs/manual/server.md, "The network watchdog"). Its names are compiled in.
-  local reporter=$bin/ti-reporter watch=ti-network-watchdog
+  local reporter=$bin/ti-reporter watch
   case " $programs " in *" ti-reporter "*) if test -f "$dist/ti-reporter"; then reporter=$dist/ti-reporter; fi ;; esac
   if test -f "$reporter"; then
-    LC_ALL=C grep -aqF -- "$watch" "$reporter" ||
-      die "$reporter does not know $watch, which the reporter's unit file names, so every reporter firing would fail. Install a newer build first (sudo ti-release <tag>, or a newer dist/), then run services again; nothing installed"
+    for watch in ti-cpu-steal ti-network-watchdog; do
+      LC_ALL=C grep -aqF -- "$watch" "$reporter" ||
+        die "$reporter does not know $watch, which the reporter's unit file names, so every reporter firing would fail. Install a newer build first (sudo ti-release <tag>, or a newer dist/), then run services again; nothing installed"
+    done
   fi
   # Preserve the owner's joint login choice; stale selectors must be resolved
   # before installation (docs/manual/server.md, The Traditional IRA's Gateway).
@@ -1220,9 +1222,10 @@ EOF
     if mac_mini; then
       systemctl enable --now ti-clock-check.timer
     else
-      # It runs unattended in every week (docs/manual/server.md, "The network
-      # watchdog"); the Mac mini's container has no networkd of its own.
-      systemctl enable --now ti-network-watchdog.timer
+      # Both run unattended in every week (docs/manual/server.md, "The network
+      # watchdog" and "CPU steal"); the Mac mini's container has neither a
+      # networkd nor CPU credits of its own.
+      systemctl enable --now ti-network-watchdog.timer ti-cpu-steal.timer
     fi
     systemctl enable ti-dashboard.service
     if ! systemctl restart ti-dashboard.service; then

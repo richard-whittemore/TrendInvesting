@@ -47,8 +47,9 @@ from decimal import ROUND_DOWN, Decimal
 from typing import Mapping, Optional
 
 from quantities import shares
-from relay import FILL_TYPE, LIFECYCLE_TERMINAL, LIFECYCLE_TYPE, RETIRED_TYPE, SESSION_ZONE, marketdata_module
+from relay import FILL_TYPE, LIFECYCLE_TERMINAL, LIFECYCLE_TYPE, RETIRED_TYPE, SESSION_ZONE
 from sender import UnsendableOrder
+from wire import kinds, marketdata_module
 
 # The limit names a refusal carries, as "adapter-limit:<name>".
 MAX_ORDER_FRACTION = "max-order-fraction"
@@ -65,10 +66,10 @@ CONFIGURATION = "configuration"
 STALE_DECISION = "stale-decision"
 SELL_FILLS = "sell-fills"
 
-# The engine-log inputs the account is read from (snapshot.py's types).
-ACCOUNT_SNAPSHOT_TYPE = "account.snapshot"
-MARK_TYPE = "market.mark.recorded"
-BAR_TYPE = "market.bar.completed"
+# The engine-log inputs the account is read from.
+ACCOUNT_SNAPSHOT_TYPE = kinds.ACCOUNT_SNAPSHOT[0]
+MARK_TYPE = kinds.MARK[0]
+BAR_TYPE = kinds.BAR[0]
 # The configuration's D5 cash rules and the snapshot field each reads.
 CASH_FIELDS = {"settled-cash": "settled_cash", "total-cash": "total_cash"}
 

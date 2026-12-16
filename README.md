@@ -126,8 +126,8 @@ ntfy server. Alerts go to Pushover (urgent pages: a short page with the title, w
 now and the alert key; the full text is on the reporter's other channels, and the dashboard for an alert it lists), a Healthchecks heartbeat,
 the project's own ntfy (the daily summary) and issues in a private alerts
 repository. Built, not yet installed there: a watchdog that restarts
-networking when the server's network interface fails. When something goes
-wrong, start with `docs/runbooks/halted-account.md`.
+networking when the server's network interface fails, and a page when CPU
+steal stays high. When something goes wrong, start with `docs/runbooks/halted-account.md`.
 
 The eight Go programs are built as tagged GitHub releases (a `v*` tag on main;
 `.github/workflows/release.yml`). A merge that changes one of them, or

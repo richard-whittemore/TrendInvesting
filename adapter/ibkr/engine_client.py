@@ -26,12 +26,12 @@ import hashlib
 import json
 import socket
 
-from relay import EngineUnavailable
+from relay import ENVELOPE_VERSION, EngineUnavailable
 
 MAX_FRAME_BYTES = 1 << 20
 CODE_UNAVAILABLE = "unavailable"
 DECISIONS_TYPE = "engine.decisions"
-ACCEPTED_ENVELOPE_VERSIONS = (1,)
+ACCEPTED_ENVELOPE_VERSIONS = (ENVELOPE_VERSION,)
 ACCEPTED_SCHEMA_VERSIONS = (1,)
 _PAYLOAD_KEY = b'"payload":'
 

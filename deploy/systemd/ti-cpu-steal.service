@@ -1,0 +1,25 @@
+[Unit]
+Description=Read CPU steal and fail while it stays high
+# docs/live-trading/lessons-2026-10.md L1/L8: a failed reading must be visible, never a zero.
+# The unit also fails, and so pages once, while steal stays above its limit
+# (docs/manual/server.md, "CPU steal"; ADR 0019, "Alerting").
+OnFailure=ti-unit-failed@%n.service
+
+[Service]
+# docs/manual/server.md, "Memory": a batch job is the first thing the kernel kills when memory runs out.
+OOMScoreAdjust=1000
+Type=oneshot
+User=ti-trader
+Group=ti-trader
+ExecStart=/usr/bin/python3 /usr/local/libexec/trend-investing/memory.py steal --record /var/lib/trend-investing/memory/cpu-steal.json
+TimeoutStartSec=2min
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/trend-investing/memory
+InaccessiblePaths=-/var/lib/trend-investing/engines/boost/operator -/var/lib/trend-investing/engines/trad-ira/operator -/var/lib/trend-investing/engines/roth-ira/operator
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true

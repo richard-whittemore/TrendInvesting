@@ -155,32 +155,12 @@ import os
 import re
 import sys
 import threading
-import importlib.util
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from sender import SessionOver, UnsendableOrder
-from quantities import shares, valid_scale
-
-_LOADED = {}
-
-
-def marketdata_module(name):
-    """The data job's module adapter/marketdata/<name>.py, loaded from its file, once per process.
-
-    The adapter is installed beside it in the same layout (provision.sh
-    adapter), so the data job and the adapter share one reader of the
-    engine's durable log (engine_log.py), one NYSE calendar (nyse_calendar.py)
-    and one table of the inputs a stream delivers (kinds.py).
-    """
-    if name not in _LOADED:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "marketdata", name + ".py")
-        spec = importlib.util.spec_from_file_location("marketdata_" + name, path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _LOADED[name] = module
-    return _LOADED[name]
-
+from quantities import INT64_MAX, shares, valid_scale
+from wire import kinds, marketdata_module
 
 engine_log = marketdata_module("engine_log")
 
@@ -256,8 +236,8 @@ NEVER_SENT_DECISIONS = (DECIDE_NEVER_SENT, DECIDE_NOT_HANDED_OVER, DECIDE_RETIRE
 # The input a retirement is journalled as (internal/event OrderRetiredPayload):
 # a refusal of an order that never left the adapter, never a cancel of an
 # order at IBKR. Its reason is one of two, and who retired it fits the reason.
-RETIRED_TYPE = "execution.order.retired"
-RETIRED_VERSION = 1
+RETIRED_TYPE, RETIRED_VERSION = kinds.ORDER_RETIRED
+RETIRED_FRACTIONAL_VERSION = kinds.ORDER_RETIRED_FRACTIONAL[1]
 RETIRED_SESSION_OVER = "session over"
 RETIRED_BY_OWNER = "owner retired"
 RETIRED_BY_ADAPTER = "adapter"
@@ -274,10 +254,6 @@ CLIENT_ORDER_ID_SHAPE = re.compile(r"tw-[0-9a-z]+(?:-[0-9a-z]+)*")
 # The shape of the input ID a retirement's entry ID may end with
 # (_finish_retirement): non-empty, with no space.
 INPUT_ID_SHAPE = re.compile(r"\S+")
-# The largest whole number the engine reads as an int64 (internal/event
-# OrderRetiredPayload's quantity), so a queued retirement's quantity past it
-# is not one the relay queues (fail closed, AGENTS.md).
-INT64_MAX = 2 ** 63 - 1
 # The input an earlier engine run left awaiting its reply (resolve_run_ended),
 # settled apart from the order decisions above.
 DECIDE_RUN_ENDED = "run-ended"
@@ -364,17 +340,17 @@ PAYLOAD_HASH = engine_log.PAYLOAD_HASH
 TIME = engine_log.TIME
 TIME_PARTS = engine_log.TIME_PARTS
 WHOLE_SECOND = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})")
-# A fill input, as the IBKR adapter journals it (reports.FILL_TYPE and
-# FILL_VERSION: internal/event TargetWeightFillPayload).
-FILL_TYPE = "execution.fill"
-FILL_VERSION = 5
+# A fill input, as the IBKR adapter journals it (reports.py; internal/event
+# TargetWeightFillPayload).
+FILL_TYPE, FILL_VERSION = kinds.TARGET_WEIGHT_FILL
+FILL_FRACTIONAL_VERSION = kinds.TARGET_WEIGHT_FILL_FRACTIONAL[1]
 FILL_FIELDS = ("account_id", "client_order_id", "commission", "fill_id", "filled_at", "instrument_id", "price",
                "quantity", "side")
-# A lifecycle input, as the IBKR adapter journals it (reports.LIFECYCLE_TYPE
-# and LIFECYCLE_VERSION), and the statuses that end an order (reports.TERMINAL).
-LIFECYCLE_TYPE = "execution.order.lifecycle"
-LIFECYCLE_VERSION = 2
-LIFECYCLE_TERMINAL = ("canceled", "invalid")
+# A lifecycle input, as the IBKR adapter journals it (reports.py), and the
+# statuses that end an order.
+LIFECYCLE_TYPE, LIFECYCLE_VERSION = kinds.ORDER_LIFECYCLE_LIMIT
+LIFECYCLE_FRACTIONAL_VERSION = kinds.ORDER_LIFECYCLE_FRACTIONAL[1]
+LIFECYCLE_TERMINAL = kinds.LIFECYCLE_TERMINAL
 # The fields of one acknowledged late fill, as acknowledge_late_fill writes it.
 LATE_FILL_FIELDS = ("after", "at", "exec_id", "reason")
 # What the engine's durable log holds of the venue's reports: the fill IDs of
@@ -1823,7 +1799,7 @@ def retire_order(pending, order, reason, detail, by, at, today, input_id, entry_
     if scale:
         payload["quantity_scale"] = scale
     Outbox(pending.path + OUTBOX_SUFFIX).append_once({
-        "id": entry_id or RETIRED_ID + cid, "event_type": RETIRED_TYPE, "schema_version": 2 if scale else RETIRED_VERSION,
+        "id": entry_id or RETIRED_ID + cid, "event_type": RETIRED_TYPE, "schema_version": RETIRED_FRACTIONAL_VERSION if scale else RETIRED_VERSION,
         "event_time": stamp, "payload": payload})
     pending.record_decision({"client_order_id": cid, "decision": DECIDE_RETIRED, "reason": detail,
                              "retired": reason, "retired_by": by, "at": stamp, "session_date": today.isoformat(),
@@ -2007,7 +1983,7 @@ def _is_queued_retirement(entry):
     """
     if tuple(sorted(entry)) != OUTBOX_FIELDS or entry["event_type"] != RETIRED_TYPE:
         return False
-    if not _quantity_schema(entry["schema_version"], entry["payload"], RETIRED_VERSION, 2):
+    if not _quantity_schema(entry["schema_version"], entry["payload"], RETIRED_VERSION, RETIRED_FRACTIONAL_VERSION):
         return False
     p = entry["payload"]
     if not _quantity_fields(p, NEVER_SENT_RETIREMENT_FIELDS):
@@ -2836,7 +2812,8 @@ def _is_synthetic(kind, envelope):
     """
     payload = envelope["payload"]
     return (kind == LOG_DECISION and envelope["type"] == LIFECYCLE_TYPE
-            and _quantity_schema(envelope["schema_version"], payload, 3, 5)
+            and _quantity_schema(envelope["schema_version"], payload, kinds.ORDER_LIFECYCLE_SYNTHETIC[1],
+                                 kinds.ORDER_LIFECYCLE_FRACTIONAL_SYNTHETIC[1])
             and payload.get("synthetic") is True and payload.get("status") == "canceled"
             and payload.get("order_id") == "")
 
@@ -3127,8 +3104,7 @@ def _released_contracts(groups):
     for group in groups:
         for _, kind, envelope in group:
             payload = envelope["payload"]
-            if (kind == LOG_INPUT and envelope["type"] == "market.mark.recorded"
-                    and envelope["schema_version"] == 3):
+            if (kind == LOG_INPUT and (envelope["type"], envelope["schema_version"]) == kinds.MARK_CONTRACT):
                 # A payload that is not an object, or names no stock by a
                 # string, is one the engine refused; it names no stock.
                 if not isinstance(payload, dict) or not isinstance(payload.get("instrument_id"), str):
@@ -3291,11 +3267,11 @@ def _quantity_schema(version, payload, legacy, fractional):
 def _fill_id(path, n, kind, envelope):
     """The fill ID of a committed fill input exactly as the engine reads one, else ResolveRefused."""
     payload = envelope["payload"]
-    if (kind != LOG_INPUT or not _quantity_schema(envelope["schema_version"], payload, FILL_VERSION, 6)
+    if (kind != LOG_INPUT or not _quantity_schema(envelope["schema_version"], payload, FILL_VERSION, FILL_FRACTIONAL_VERSION)
             or not is_fill(payload)):
         raise _unreadable(path, n, "it is a fill but not an input {} version {} (whole shares) or "
-                                   "version 6 (quantity_scale integer 10000) as the engine reads one".format(
-            FILL_TYPE, FILL_VERSION))
+                                   "version {} (quantity_scale integer 10000) as the engine reads one".format(
+            FILL_TYPE, FILL_VERSION, FILL_FRACTIONAL_VERSION))
     return payload["fill_id"]
 
 
@@ -3313,21 +3289,23 @@ def is_fill(payload):
 def _lifecycle(path, n, kind, envelope):
     """(client order ID, status) of a committed lifecycle input as the IBKR adapter journals one, else ResolveRefused."""
     payload = envelope["payload"]
-    if (kind != LOG_INPUT or not _quantity_schema(envelope["schema_version"], payload, LIFECYCLE_VERSION, 4)
+    if (kind != LOG_INPUT or not _quantity_schema(envelope["schema_version"], payload, LIFECYCLE_VERSION, LIFECYCLE_FRACTIONAL_VERSION)
             or not isinstance(payload, dict)
             or not _is_text(payload.get("client_order_id")) or not _is_text(payload.get("status"))):
         raise _unreadable(path, n, "it is a lifecycle report but not an input {} version {} (whole shares) or "
-                                   "version 4 (quantity_scale integer 10000) as the adapter journals one".format(LIFECYCLE_TYPE, LIFECYCLE_VERSION))
+                                   "version {} (quantity_scale integer 10000) as the adapter journals one".format(
+            LIFECYCLE_TYPE, LIFECYCLE_VERSION, LIFECYCLE_FRACTIONAL_VERSION))
     return payload["client_order_id"], payload["status"]
 
 
 def _retired(path, n, envelope):
     """The client order ID a committed retirement input names, else ResolveRefused."""
     payload = envelope["payload"]
-    if (not _quantity_schema(envelope["schema_version"], payload, RETIRED_VERSION, 2) or not isinstance(payload, dict)
+    if (not _quantity_schema(envelope["schema_version"], payload, RETIRED_VERSION, RETIRED_FRACTIONAL_VERSION) or not isinstance(payload, dict)
             or not _is_text(payload.get("client_order_id"))):
         raise _unreadable(path, n, "it is a retirement but not an input {} version {} (whole shares) or "
-                                   "version 2 (quantity_scale integer 10000) as the adapter journals one".format(RETIRED_TYPE, RETIRED_VERSION))
+                                   "version {} (quantity_scale integer 10000) as the adapter journals one".format(
+            RETIRED_TYPE, RETIRED_VERSION, RETIRED_FRACTIONAL_VERSION))
     return payload["client_order_id"]
 
 
@@ -3513,7 +3491,7 @@ def _ends(envelope, client_order_id):
     if not isinstance(envelope, dict) or envelope.get("type") != LIFECYCLE_TYPE:
         return False
     payload = envelope.get("payload")
-    return (_quantity_schema(envelope.get("schema_version"), payload, LIFECYCLE_VERSION, 4) and isinstance(payload, dict)
+    return (_quantity_schema(envelope.get("schema_version"), payload, LIFECYCLE_VERSION, LIFECYCLE_FRACTIONAL_VERSION) and isinstance(payload, dict)
             and payload.get("client_order_id") == client_order_id and payload.get("status") in LIFECYCLE_TERMINAL)
 
 
