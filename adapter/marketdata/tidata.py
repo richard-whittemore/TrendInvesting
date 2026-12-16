@@ -140,6 +140,9 @@ the same file contract, with these differences:
   record a window long past) is re-encoded alone, each with the holdings its
   own bars name, and must match byte for byte (_reencode_changed; more than
   MAX_REENCODED is a run by hand, --reencode-all);
+- a new file is read as the IBKR adapter reads it before it is given its name
+  and listed (_refuse_as_adapter): one the adapter would refuse is not
+  written, and the job fails naming it and why;
 - retractions (one rule, on every path): a published file covers sessions
   first..last and is encoded under exactly the retractions recorded for
   sessions on or before last (encode's ``retracted_through=last``), when it
@@ -1342,7 +1345,8 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
     (its own calendar and its own last close), the files form one unbroken chain from the base, and no
     other stream file is in the folder, except one newest file published by a run that stopped before its
     manifest was updated (the first file included: the manifest is written before it), which is taken in
-    only if it encodes again byte for byte. With ``rebuild`` (by hand, --rebuild-manifest) every file is
+    only if it encodes again byte for byte and the adapter would not refuse it (_refuse_as_adapter). With
+    ``rebuild`` (by hand, --rebuild-manifest) every file is
     taken in by that rule, in chain order, into a new manifest. Returns (manifest, [(first, last, path)]);
     refuses anything else, so a published file truncated, changed or gone, the newest included, is never
     written again from today's recordings and holdings."""
@@ -1414,6 +1418,7 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         without = [dt.date.fromisoformat(d) for d in _stream_without_universe(path)]
         _verify_momentum([(first, last, path)], data, cfg, base, identity, engine_log, ranker,
                          without_universe=without)
+        _refuse_as_adapter(path, path, identity, spans)
         manifest["files"].append(_manifest_entry(path, first, last, without))
         spans.append((first, last, path))
         newest = last
@@ -1425,6 +1430,51 @@ def _published(directory, instance, existing, base, data, cfg, identity, engine_
         manifest["actions"] = checked_actions
         _write_manifest(directory, manifest)
     return manifest, spans
+
+
+# The start of a line as encode.write_stream writes it, whose ID needs no escape.
+_LINE_ID = re.compile(rb'\{"id":"([^"\\]*)"')
+
+
+def _refuse_as_adapter(file, path, identity, spans):
+    """Refuses a new stream file the IBKR adapter would refuse, so it is never listed (docs/manual/market-data.md,
+    "A file the adapter would refuse").
+
+    ``file`` holds the bytes that are, or are to be, installed as ``path``;
+    ``spans`` are the run's published files before it. The checks are the
+    adapter's own (engine_log.py, "The stream file"): its strict read, the
+    closes it marks the last session at, and the file against those before
+    it. Each file is read a line at a time, and only the new file's input
+    IDs are kept (docs/live-trading/lessons-2026-10.md L1)."""
+    named = {}
+    try:
+        closes = engine_log.LastCloses(engine_log.stream_session(os.path.basename(path)), kinds,
+                                       nyse_calendar.NEW_YORK)
+
+        def keep(envelope):
+            closes.add(envelope)
+            if spans:   # only a retraction may be named again, and only with its own payload
+                kind = (envelope["type"], envelope["schema_version"])
+                named[envelope["id"]] = {"id": envelope["id"], "type": kind[0], "schema_version": kind[1],
+                                         "payload": envelope["payload"] if kind == kinds.RETRACTED else None}
+        read = engine_log.read_stream(file, os.path.basename(path), identity.run_id, identity.configuration_hash,
+                                      identity.strategy_version, kinds, nyse_calendar.NEW_YORK, keep)
+        closes.closes()
+        engine_log.check_follows(read.first, spans[-1][1] if spans else None)
+        for _, _, earlier in spans:
+            with open(earlier, "rb") as f:
+                for line in f:
+                    quick = _LINE_ID.match(line)
+                    if quick and quick.group(1).decode("utf-8") not in named:
+                        continue
+                    envelope = json.loads(line)
+                    if envelope["id"] in named:
+                        engine_log.check_named_once(envelope, named[envelope["id"]], os.path.basename(earlier), kinds)
+    except engine_log.StreamFault as e:
+        raise Refused("the IBKR adapter would refuse {}: {}. {}; this stops the job for a person (docs/manual/"
+                      "market-data.md, \"A file the adapter would refuse\")".format(
+                          path, e, "It was not written or listed" if file != path else
+                          "It is in the run's folder but not in its manifest; it is left as it is, unlisted")) from None
 
 
 def _without_universe(data, first, last, retracted):
@@ -1600,7 +1650,9 @@ def _run_momentum(data, streams, engine_log, key, now, settle, instance, ranker,
         manifest = {"manifest_version": MANIFEST_VERSION, "base": base.isoformat(), "files": [], "actions": {}}
         _write_manifest(directory, manifest)
     _write_skipped_dividends(os.path.dirname(directory), skipped, session)
-    path = encode.write_stream(os.path.join(directory, "{}-{}.jsonl".format(instance, session)), envelopes)
+    path = os.path.join(directory, "{}-{}.jsonl".format(instance, session))
+    # Read as the adapter reads it before it has its name: the adapter takes any file of that name it finds.
+    encode.write_stream(path, envelopes, check=lambda file: _refuse_as_adapter(file, path, identity, spans))
     manifest["files"].append(_manifest_entry(path, first, session, without))
     manifest["actions"] = actions
     _write_manifest(directory, manifest)
