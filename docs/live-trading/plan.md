@@ -485,7 +485,11 @@ Lightsail VM (Ubuntu, 4 GB plan, $24/month since 2026-12-10, US East)
   effective 2026-12-10** (IBKR's message to the owner of 2026-12-09 and
   IBKR's FAQ, recorded on #331). The pattern-day-trader rule and its
   $25,000 minimum no longer apply to it, and nobody counts day trades; Reg
-  T's $2,000 minimum still applies to trades on margin. What applies now:
+  T's $2,000 minimum still applies to trades on margin. *(Note, 2026-12-16,
+  owner decision, #821: the day-trade count is retired for Boost, live and
+  paper. None is built or kept by hand, because Boost decides once a day from
+  the close, so its own rule makes no same-day round trips; the Excess
+  Liquidity alarm is the guard. ADR 0026, amendment of that date.)* What applies now:
   - **An intraday margin deficiency (IMD)** is the largest
     maintenance-margin deficiency at, or immediately after, a transaction
     that reduces excess liquidity (a purchase or sale, an option expiring
@@ -532,6 +536,8 @@ Lightsail VM (Ubuntu, 4 GB plan, $24/month since 2026-12-10, US East)
   to 98%), even if it is a fourth day trade. A broker's pattern-day-trader
   restriction limits new buying, not closing sales, so the cost was that
   Boost stops: no boost buy while the restriction lasts, SPY held at 98%.
+  *(Note, 2026-12-16: the margin runbook no longer counts day trades, for the
+  paper account either; owner decision, #821.)*
 - **Kill switch**: a file or command that stops all new orders, with one
   exception: the margin account's one sale back to 98% (D6; ADR 0019's
   2026-10-15 and 2026-10-16 amendments) still goes, so leverage is never
@@ -615,6 +621,8 @@ questions, kept for the record (answers in #331):
   Excess Liquidity alarm, with each IMD call met within five business days
   (section 5). Still open on #331: SPY's house margin, whether the joint
   account's paper account mirrors the migration, and D7's IRA questions.
+  *(Note, 2026-12-16, owner decision: the count is retired for the paper
+  account too, whichever regime IBKR applies to it; section 5.)*
 
 Momentum's monthly trades
 make Pro's $1 minimum matter for the smaller IRA, and the IRAs never borrow,
@@ -632,10 +640,10 @@ so Pro's margin rate does not help them.
 | 5 | Limited live: each account goes live as soon as its own gates are met, in parallel, with no serialisation between accounts (owner decision 2026-10-17, superseding "one account at a time") | A clean live month for each account, judged per account. The joint account goes live only after the margin-warning runbook has been rehearsed in paper trading (an injected low Excess Liquidity reading, handled end to end) |
 
 Each phase is a ticket with its own work log, worked test-first and merged
-only after the findings of whichever reviewers ran are addressed. Greptile
-reviews the capital-safety paths only; CodeRabbit reviews everything, and a
-Claude reviewer stands in for it on docs-only and config-only PRs while it is rate-limited
-(owner decision 2026-10-17; `docs/development.md`, "Review cost").
+only after the findings of the review are addressed. Every PR head gets an
+independent Fable review (owner decision 2026-12-11, replacing Greptile). A
+merge needs CI green on both architectures and no unresolved review threads
+(`docs/development.md`, "Review cost").
 
 ## 10. Owner decisions
 
@@ -664,7 +672,10 @@ Claude reviewer stands in for it on docs-only and config-only PRs while it is ra
   paper account mirrors its move to the intraday margin standards, and that
   each IRA's paper account is the same type. The joint account's
   day-trading regime is settled: IBKR moved it to the intraday margin
-  standards effective 2026-12-10 (section 5). Research with sources: #331.
+  standards effective 2026-12-10 (section 5). *(Note, 2026-12-16, owner
+  decision: the day-trade count is retired for the paper account too,
+  whichever regime IBKR applies to it; section 5.)* Research with sources:
+  #331.
 - **D6** A Halted joint account **flattens to 98% by itself**, with an
   alert when the account freezes, when the sale is sent and when it fills
   or fails (decided 2026-10-15; section 3).

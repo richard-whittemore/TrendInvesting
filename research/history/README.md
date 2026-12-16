@@ -1,6 +1,6 @@
 # Research history
 
-These folders hold the Turtle, Sublime and futures research that came before Boost and Momentum. They are kept as history. They are not built or tested by `make research-test` or `make check`. To run one, check out the tag `turtle-final`, where its tests ran.
+These folders hold the Turtle, Sublime and futures research that came before Boost and Momentum. They are kept as history. They are not built or tested by `make research-test` or `make check`, with one exception: `research/edge-search/futures/carry.py` and `blend.py` import `futures-local` (and, through it, `qc-cloud-futures/rules.py`), and the tests of `make research-test` import and run both, so those files must keep importing. To run the rest, check out the tag `turtle-final`, where its tests ran.
 
 The search that produced Boost and Momentum stays live in `research/edge-search`. Its overall write-up is `docs/research/edge-search-2026-09.md`.
 

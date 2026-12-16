@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -87,14 +87,57 @@ func TestAnUnknownStrategyIDIsRefusedAtStart(t *testing.T) {
 	}
 }
 
-// In -mode backtest a configuration that is neither a live strategy nor a
-// valid Turtle configuration names the registry's refusal, not only Turtle's
-// validation errors (ADR 0029, point 2).
-func TestAnUnknownStrategyIDInBacktestNamesTheRegistryRefusal(t *testing.T) {
-	path := writeStrategyConfiguration(t, "mean-reversion")
-	_, err := composeForMode(path, "test", modeBacktest, time.Now().UTC())
-	if err == nil || !errors.Is(err, errNotLiveStrategy) ||
-		!strings.Contains(err.Error(), `strategy_id "mean-reversion" is not a live strategy`) {
-		t.Fatalf("composeForMode(backtest) = %v, want the registry's refusal among its errors", err)
+// refusedStart runs opts, bounded so a run that wrongly starts serving fails
+// the test rather than hanging it, and checks it is refused saying want and
+// leaves nothing behind.
+func refusedStart(t *testing.T, opts options, want string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := run(ctx, opts, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("run() = %v, want a refusal saying %q", err, want)
+	}
+	for _, path := range []string{opts.logPath, opts.outPath, opts.socketPath} {
+		if path == "" {
+			continue
+		}
+		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+			t.Errorf("the refused run left %s behind", path)
+		}
+	}
+}
+
+// TestTheBacktestModeIsRefused: the retired backtest mode (ADR 0029, point 4)
+// is refused as any unknown mode is, with and without a durable log, whatever
+// the configuration names.
+func TestTheBacktestModeIsRefused(t *testing.T) {
+	for _, config := range []string{boostConfigPath, testConfigPath} {
+		for _, withLog := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, log %t", filepath.Base(config), withLog), func(t *testing.T) {
+				opts := boostOptions(t, t.TempDir())
+				opts.mode, opts.configPath = "backtest", config
+				if !withLog {
+					opts.logPath = ""
+				}
+				refusedStart(t, opts, `-mode must be one of dry-run, paper or live, not "backtest"`)
+			})
+		}
+	}
+}
+
+// TestARetiredTurtleConfigurationIsRefusedInEveryMode: the engine composes no
+// retired strategy in any mode, and the refusal offers no mode that does
+// (ADR 0029, points 2 and 4).
+func TestARetiredTurtleConfigurationIsRefusedInEveryMode(t *testing.T) {
+	for _, mode := range []string{modeDryRun, modePaper, modeLive} {
+		t.Run(mode, func(t *testing.T) {
+			opts := boostOptions(t, t.TempDir())
+			opts.mode, opts.configPath = mode, testConfigPath
+			refusedStart(t, opts, "is not a live strategy: the engine runs only boost or momentum (ADR 0029, point 2)")
+			if _, err := compose(testConfigPath, "test-build", mustTestAsOf(t)); err == nil || strings.Contains(err.Error(), "backtest") {
+				t.Errorf("compose() = %v, want a refusal naming no backtest mode", err)
+			}
+		})
 	}
 }

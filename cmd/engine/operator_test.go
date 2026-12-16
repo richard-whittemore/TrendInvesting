@@ -298,13 +298,10 @@ func TestAnOperatorRecordTheEngineRefusesIsNoted(t *testing.T) {
 	}
 }
 
-// TestTheOperatorInboxIsForARunThatCanReachABroker: a backtest takes no
-// operator input, and the inbox must be a directory that exists.
-func TestTheOperatorInboxIsForARunThatCanReachABroker(t *testing.T) {
+// TestTheOperatorInboxMustBeADirectoryThatExists: the engine refuses to
+// start on an inbox path that is absent or is a file.
+func TestTheOperatorInboxMustBeADirectoryThatExists(t *testing.T) {
 	dir := t.TempDir()
-	backtest := boostOptions(t, dir)
-	backtest.mode, backtest.logPath, backtest.operatorDir = modeBacktest, "", dir
-	refuse(t, "a backtest", backtest, "-operator")
 	missing := boostOptions(t, dir)
 	missing.operatorDir = filepath.Join(dir, "absent")
 	refuse(t, "no such directory", missing, "absent")

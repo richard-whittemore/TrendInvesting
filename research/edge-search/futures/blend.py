@@ -1,5 +1,6 @@
 # Research script, not production code: no ADR citations. Runs locally on
-# the research/history/futures-local engine and Pinnacle CLC files (never committed);
+# the research/history/futures-local engine and Pinnacle CLC files (never committed),
+# found through the PINNACLE_DIR and TB3MS_CSV environment variables;
 # see docs/research/boost-followup-2026-09.md.
 """SPY-proxy + TSMOM blends, monthly rebalanced. Research only.
 PROJECT combination: fixed weights chosen before any run (80/20, 60/40,
@@ -13,14 +14,20 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.a
 sys.path.insert(0, os.path.join(ROOT, "research", "history", "futures-local"))
 import tsmom, tsmom_markets, loader, rates  # noqa: E402
 
-DATA = os.environ.get("PINNACLE_DIR", os.path.expanduser("~/Desktop/Trend_Investing/data/pinnacle/DATA/CLCDATA"))
-TB3MS = os.environ.get("TB3MS_CSV", os.path.expanduser("~/Desktop/Trend_Investing/data/rates/TB3MS.csv"))
+def _required(name):
+    """The path in environment variable ``name``; there is no default, so a
+    run never reaches for anyone's home folder."""
+    value = os.environ.get(name)
+    if not value:
+        raise SystemExit("set %s: PINNACLE_DIR is the Pinnacle CLC directory, TB3MS_CSV the TB3MS rate CSV" % name)
+    return value
 
 def run(start, end, holdout, proxy='SP'):
-    curve = rates.load_rate_curve(TB3MS)
+    data = _required('PINNACLE_DIR')
+    curve = rates.load_rate_curve(_required('TB3MS_CSV'))
     series = {}
     for s in sorted(tsmom_markets.TSMOM_MARKETS):
-        paths = [loader.find_market_file(DATA, s + '_' + k) for k in ('REV', 'NON')]
+        paths = [loader.find_market_file(data, s + '_' + k) for k in ('REV', 'NON')]
         if None in paths: continue
         rev, non = (loader.load_series(p, end=end) for p in paths)
         series[s] = tsmom.join_rows(rev, non, s)
@@ -29,7 +36,7 @@ def run(start, end, holdout, proxy='SP'):
     for name, rc in (('tsmom_tr', curve), ('tsmom_xs', None)):
         res = tsmom.run_backtest(replace(base, interest_rates=rc), tsmom_markets.TSMOM_MARKETS, series)
         out[name] = tsmom.monthly_returns(res.equity_curve, res.starting_equity, start)
-    rev, non = (loader.load_series(loader.find_market_file(DATA, proxy + '_' + k), end=end) for k in ('REV', 'NON'))
+    rev, non = (loader.load_series(loader.find_market_file(data, proxy + '_' + k), end=end) for k in ('REV', 'NON'))
     sp = tsmom.join_rows(rev, non, proxy)
     v, spc = 1.0, []
     for a, b in zip(sp, sp[1:]):

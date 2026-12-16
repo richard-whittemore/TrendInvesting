@@ -294,10 +294,15 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// (ADR 0026, amendment of 2026-10-29). Earlier journals without the pick
 	// evidence retain their refusal alerts.
 	withheldPicks := map[[2]string]bool{}
+	// A held-back page's remedy rests on the engine state at the journal's
+	// end, which a later record may still set, so its text is written once
+	// every record is read: text[i] writes out[i].
+	text := map[int]func() Alert{}
 	heldBack := func(e event.Envelope, sell heldBackSell) {
-		if a := sellHeldBackAlert(account, instance, e, sell); !paged[a.Key] {
-			paged[a.Key] = true
-			out = append(out, a)
+		if key := sell.key(account); !paged[key] {
+			paged[key] = true
+			text[len(out)] = func() Alert { return sellHeldBackAlert(account, instance, e, sell, inForce) }
+			out = append(out, Alert{})
 		}
 	}
 	// A buy phase can append missing-mark evidence after the original
@@ -534,6 +539,9 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 		}
 	}
 	for i := range out {
+		if write, ok := text[i]; ok {
+			out[i] = write()
+		}
 		out[i].Acknowledged = acknowledged[out[i].Key]
 	}
 	return out, nil
@@ -586,6 +594,17 @@ func recordedState(p event.EngineStatePayload) gateState {
 // instrument (event.EveryInstrumentFrozen).
 func (g gateState) everyInstrumentFrozen() bool {
 	return event.EveryInstrumentFrozen(g.orders, g.placed, g.ordersUnstated)
+}
+
+// freezes reports whether the state refuses a sell of instrument, as the gate
+// does (risklimit.Gate): Halted refuses every order; Degraded refuses the
+// orders of its named instruments and of its named orders' instruments, or of
+// every one (everyInstrumentFrozen). It fails closed to true when the
+// incident's orders are unknown (unknownOrders) or its scope names nothing.
+func (g gateState) freezes(instrument string) bool {
+	return g.state == event.EngineStateHalted || g.ordersUnknown || g.everyInstrumentFrozen() ||
+		len(g.instruments)+len(g.orders)+len(g.cash) == 0 || slices.Contains(g.instruments, instrument) ||
+		slices.ContainsFunc(g.placed, func(o event.OrderInstrument) bool { return o.InstrumentID == instrument })
 }
 
 // with is the gate's state after result p when p moved nothing (ADR 0019,
@@ -1381,6 +1400,12 @@ type heldBackSell struct {
 	increment                     string
 }
 
+// key is the page's: one incident per month's order, whatever the engine's
+// state.
+func (s heldBackSell) key(account string) string {
+	return fmt.Sprintf("%s:%s@%s", KindSellHeldBack, s.clientOrderID, account)
+}
+
 // skippedHeldBack is the held-back sell of a skipped trade; ok is false for
 // any other skip.
 func skippedHeldBack(p event.OrderSkippedPayload) (s heldBackSell, ok bool) {
@@ -1409,14 +1434,23 @@ func plannedHeldBack(p event.OrderPlannedPayload) (s heldBackSell, ok bool) {
 // "Alerting").
 //
 // It says what releases the count: a fresh run, which counts only what
-// IBKR's own snapshots list (docs/manual/momentum.md).
+// IBKR's own snapshots list (docs/manual/momentum.md). inForce is the engine
+// state at the journal's end, nil when Normal. While it freezes the holding
+// the gate refuses the sell whatever the count, and a fresh run carries the
+// incident in force unless its approval clears it (ADR 0019, amended
+// 2026-09-24, "The state survives a restart"), so the text puts clearing it
+// first. A Degraded state that freezes other instruments, or cash alone,
+// refuses only the buys and those instruments' orders (ADR 0026, point 3),
+// so the fresh run still releases this sell, which the gate then lets go
+// only when a readable broker snapshot sizes it (ADR 0019, amended
+// 2026-10-17, reading 10, "Any other sell").
 //
 // Invariant: no order of the run is working when a rebalance is planned,
 // since one withholds it (ADR 0026, point 5), so every held-back sell in the
 // journal is one no still-working page explains.
-func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSell) Alert {
+func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSell, inForce *gateState) Alert {
 	label, stop := stopUnits(instance)
-	key := fmt.Sprintf("%s:%s@%s", KindSellHeldBack, s.clientOrderID, account)
+	key := s.key(account)
 	counted, held := event.FormatQuantity(s.counted, s.scale), event.FormatQuantity(s.held, s.scale)
 	done := "Nothing more was sold for it."
 	if s.ordered > 0 {
@@ -1426,10 +1460,26 @@ func sellHeldBackAlert(account, instance string, e event.Envelope, s heldBackSel
 	if s.scale != 0 {
 		rounded = fmt.Sprintf(" (rounded up to the order increment, %s)", s.increment)
 	}
+	const runbook = "docs/runbooks/halted-account.md"
+	effect := ": the month's other sells and its buys go ahead within the cash available (a Degraded or Halted engine refuses its buys), and this holding stays until the next month-end decides afresh."
+	approve := fmt.Sprintf("start a fresh run approved with the book as it then is (docs/runbooks/missed-rebalance.md, 'A sell held back'). If the engine is Halted, or Degraded on %s, by then, clear that incident in the same approval (%s), or the sell stays refused", s.instrumentID, runbook)
+	if inForce != nil {
+		switch {
+		case inForce.freezes(s.instrumentID):
+			refuses := "while it stands the gate refuses every order, this sell and the month's other sells and its buys included."
+			if inForce.state != event.EngineStateHalted {
+				refuses = "while it stands the gate refuses every buy; " + inForce.frozen() + ", so count on no sell of " + s.instrumentID + "."
+			}
+			effect = fmt.Sprintf(", but the engine is %s: %s Clear that incident first, as %s says: a fresh run whose approval does not clear it carries it in force, so it releases the count and the sell still does not go.", inForce.name(), refuses, runbook)
+			approve = fmt.Sprintf("once the incident's cause is found and the account reconciled, start a fresh run approved with the book as it then is and with the incident cleared (operator approve -clear-incident <incident id>; %s, \"Recover\", and docs/runbooks/missed-rebalance.md, 'A sell held back'): that one fresh run clears the incident and releases the count", runbook)
+		default:
+			effect = fmt.Sprintf(", but the engine is %s: while it stands the gate refuses every buy and every order of an instrument it freezes. It does not freeze %s, so the steps below still release this sell, but until the incident is cleared the gate lets it go only when IBKR's latest snapshot, its holdings and open orders both readable, sizes it; this holding stays until the next month-end decides afresh. The buys wait for that incident to be cleared (%s).", inForce.name(), s.instrumentID, runbook)
+		}
+	}
 	return Alert{
 		Key: key, Kind: KindSellHeldBack, Severity: Urgent, AccountID: account, At: e.EventTime, Repeat: true,
 		Title: fmt.Sprintf("%s: sell of %s held back, %s of its %s shares counted as already being sold", label, s.instrumentID, counted, held),
-		Body: fmt.Sprintf("The month-end rebalance for the session ending %s decided to sell %s, but %s of the %s shares held are counted as already being sold%s, though no order of this run is known to be working. %s The count is either a sell placed by hand that IBKR lists as open, or a sell you cleared with operator rebalance-cleared that IBKR never reported ended. This alone does not degrade the account: the month's other sells and its buys go ahead within the cash available (a Degraded or Halted engine refuses its buys), and this holding stays until the next month-end decides afresh. Check IBKR: is a sell of %s open from any client, cancel-pending included, and how many shares are held? If a sell placed by hand is open, let it fill or cancel it; it stops being counted once IBKR's snapshot no longer lists it. If none is open, the count is a cleared sell; if the sell ended, start a fresh run to release it: until then the count stays and holds back every later month's sell too. To release it, or to sell the shares now: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, cancel-pending included; (3) if you want the shares sold now, sell them by hand and wait until that order has filled or been cancelled; (4) start a fresh run approved with the book as it then is (docs/runbooks/missed-rebalance.md, 'A sell held back'); resuming the stopped run keeps the count.%s",
-			e.EventTime.UTC().Format(time.DateOnly), s.instrumentID, counted, held, rounded, done, s.instrumentID, stop, acknowledgeLine(key)),
+		Body: fmt.Sprintf("The month-end rebalance for the session ending %s decided to sell %s, but %s of the %s shares held are counted as already being sold%s, though no order of this run is known to be working. %s The count is either a sell placed by hand that IBKR lists as open, or a sell you cleared with operator rebalance-cleared that IBKR never reported ended. This alone does not degrade the account%s Check IBKR: is a sell of %s open from any client, cancel-pending included, and how many shares are held? If a sell placed by hand is open, let it fill or cancel it; it stops being counted once IBKR's snapshot no longer lists it. If none is open, the count is a cleared sell; if the sell ended, start a fresh run to release it, approved as step (4) says: until then the count stays and holds back every later month's sell too. To release it, or to sell the shares now: (1) %s; (2) in IBKR confirm no open order exists for the account from any client, cancel-pending included; (3) if you want the shares sold now, sell them by hand and wait until that order has filled or been cancelled; (4) %s; resuming the stopped run keeps the count.%s",
+			e.EventTime.UTC().Format(time.DateOnly), s.instrumentID, counted, held, rounded, done, effect, s.instrumentID, stop, approve, acknowledgeLine(key)),
 	}
 }
