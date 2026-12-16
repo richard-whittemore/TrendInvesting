@@ -122,7 +122,7 @@ upgraded to 4 GB on 2026-12-10 ("Memory", below).
 | --- | --- | --- |
 | `ti-gateway` | IB Gateway and IBC | the IBKR login, handed to it alone |
 | `ti-ntfy` | your own ntfy server (below) | its own cache folder, `/var/lib/ntfy`, and nothing else |
-| `ti-trader` | the data step, the engines, the Boost adapter, the reporter, the dashboard, and the `operator` and `journal-query` tools when you run them | the market data, the engines' logs; a private view of the secrets file holding only the keys it reads (the data step, the reporter; "Where the secrets live", below) or a private copy of the Boost account's file (the Boost adapter), each handed only to the units that need it; never the IBKR login |
+| `ti-trader` | the data step, the Flex readers, the engines, the adapters, the reporter, the failed-unit page, the dashboard, the memory sampler, and the `operator` and `journal-query` tools when you run them | the market data, the engines' logs; a private view of the secrets file holding only the keys it reads (the data step, the Flex readers, the reporter, the failed-unit page; "Where the secrets live", below) or a private copy of its own account's file (the adapters, the Flex readers), each handed only to the units that need it; never the IBKR login |
 
 All are system users with no login shell. You log in as `ubuntu` and use
 `sudo`.
