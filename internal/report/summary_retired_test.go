@@ -2,6 +2,7 @@ package report_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -166,5 +167,118 @@ func TestARetirementTheEngineRefusesNeverSaysAnOrderWasNotSent(t *testing.T) {
 				t.Errorf("orders %+v, want tw-a alone, still released:\n%s", got.Orders, text)
 			}
 		})
+	}
+}
+
+// TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent: a venue's
+// report on a retired order proves the retirement wrong (the engine refuses
+// the report, and the reporter pages it as unread), so the line must not say
+// the order was not sent. The day the retirement is recorded says both facts;
+// a report of a later day is that day's, and never changes it.
+func TestAnOrderIBKRReportedOnAfterItsRetirementIsNeverCalledUnsent(t *testing.T) {
+	const unsent = "tw-a buy 9 SPY limit 101.00: retired without being sent (session over)\n"
+	const contradicted = "tw-a buy 9 SPY limit 101.00: released (send requested) (retired as session over, but IBKR reported on it: check IBKR)\n"
+	for name, reportOn := range map[string]func(*stream, event.OrderReleasedPayload, time.Time){
+		"submitted": func(s *stream, o event.OrderReleasedPayload, at time.Time) {
+			s.add(event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "ack", at,
+				event.LimitOrderLifecyclePayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: "7", InstrumentID: o.InstrumentID,
+					Side: o.Side, Status: event.OrderLifecycleStatusSubmitted, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at})
+		},
+		"fill": func(s *stream, o event.OrderReleasedPayload, at time.Time) { s.filled(o, o.Quantity, at) },
+		// The Boost fill rule refuses it, and it still names the order.
+		"fill past the order's quantity": func(s *stream, o event.OrderReleasedPayload, at time.Time) { s.filled(o, o.Quantity+1, at) },
+	} {
+		for _, retiredOn := range []int{0, 1} {
+			t.Run(fmt.Sprintf("%s, retired on day %d", name, retiredOn), func(t *testing.T) {
+				at := day(retiredOn).Add(time.Minute)
+				date, next := at.Format(time.DateOnly), at.AddDate(0, 0, 1).Format(time.DateOnly)
+				start := func() (*stream, event.OrderReleasedPayload) {
+					s := newStream(t)
+					s.decided(0, 0.98)
+					o := s.toSend(0, "tw-a")
+					s.retired(sessionOver(o, at))
+					return s, o
+				}
+				s, o := start()
+				reportOn(s, o, at.Add(time.Minute))
+				if _, text := summaryText(t, s, date); !contains(text, contradicted) || contains(text, "without being sent") {
+					t.Errorf("summary lacks %q:\n%s", contradicted, text)
+				}
+				if _, text := summaryText(t, s, next); contains(text, "tw-a") {
+					t.Errorf("the next day lists the order:\n%s", text)
+				}
+				s, o = start()
+				reportOn(s, o, at.AddDate(0, 0, 1))
+				if _, text := summaryText(t, s, date); !contains(text, unsent) {
+					t.Errorf("a report of a later day changed the day:\n%s", text)
+				}
+				if got, text := summaryText(t, s, next); len(got.Orders) != 0 || contains(text, "without being sent") {
+					t.Errorf("the next day's summary:\n%s", text)
+				}
+			})
+		}
+	}
+}
+
+func (s *stream) filled(o event.OrderReleasedPayload, quantity int64, at time.Time) {
+	s.add(event.FillEventType, event.FillTargetWeightVersion, "fill", at, event.TargetWeightFillPayload{FillID: "f1", AccountID: o.AccountID,
+		ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side, Quantity: quantity, Price: 100, FilledAt: at})
+}
+
+// TestARecordOutOfPlaceNeverRefusesARetirementsSummary: the log keeps inputs
+// the engine refused, so a report at a dry-run engine's synthetic version that
+// came as an input, or a past release that does not read, must not silence
+// the day's summary. The order is then not said to be unsent (fail closed).
+func TestARecordOutOfPlaceNeverRefusesARetirementsSummary(t *testing.T) {
+	for name, spoil := range map[string]func(*stream, event.OrderReleasedPayload){
+		"synthetic report as an input": func(s *stream, o event.OrderReleasedPayload) {
+			s.add(event.OrderLifecycleEventType, event.OrderLifecycleSyntheticVersion, "synthetic", day(1), map[string]any{"client_order_id": o.ClientOrderID})
+		},
+		"unreadable past release": func(s *stream, _ event.OrderReleasedPayload) { s.out[len(s.out)-1].SchemaVersion = 99 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStream(t)
+			s.decided(0, 0.98)
+			o := s.toSend(0, "tw-a")
+			spoil(s, o)
+			s.retired(sessionOver(o, day(1).Add(time.Minute)))
+			for _, date := range []string{"2024-01-03", "2024-01-04"} {
+				if _, text := summaryText(t, s, date); contains(text, "without being sent") {
+					t.Errorf("%s says the order was not sent:\n%s", date, text)
+				}
+			}
+		})
+	}
+}
+
+// TestARetirementRecordedAgainIsListedOnce: the engine reads an order's first
+// retirement and refuses a second, so a copy recorded on a later day under
+// another input ID does not list the order again.
+func TestARetirementRecordedAgainIsListedOnce(t *testing.T) {
+	s := newStream(t)
+	s.decided(0, 0.98)
+	p := sessionOver(s.toSend(0, "tw-a"), day(0).Add(time.Minute))
+	s.retired(p)
+	s.add(event.OrderRetiredEventType, p.SchemaVersion(), "retired again", day(1), p)
+	if _, text := summaryText(t, s, "2024-01-02"); !contains(text, "retired without being sent (session over)") {
+		t.Errorf("the day it was retired:\n%s", text)
+	}
+	if got, _ := summaryText(t, s, "2024-01-03"); len(got.Orders) != 0 {
+		t.Errorf("the later copy lists %+v", got.Orders)
+	}
+}
+
+// TestADryRunOrderIsNeverRetired: a dry-run sends nothing, so the engine
+// refuses a retirement of its order (ADR 0026, point 3, "Mode"), and the
+// line keeps saying it was released and not sent.
+func TestADryRunOrderIsNeverRetired(t *testing.T) {
+	s := newStream(t)
+	s.decided(0, 0.98)
+	o := releasedOrder("tw-a", event.TradingModeDryRun)
+	o.Tag = "targets:0"
+	s.add(event.OrderReleasedEventType, o.SchemaVersion(), "release", day(0), o)
+	s.retired(sessionOver(o, day(0).Add(time.Minute)))
+	if _, text := summaryText(t, s, "2024-01-02"); !contains(text, "tw-a buy 9 SPY limit 101.00: released (not sent)\n") {
+		t.Errorf("summary:\n%s", text)
 	}
 }

@@ -3,7 +3,6 @@ package report
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 	"sort"
 	"time"
 
@@ -338,7 +337,7 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 	}
 	decisions := map[decisionSession]int{}
 	orders := map[string]int{}
-	var retirements []event.OrderRetiredPayload
+	retirements := map[string]bool{} // the day's, by input ID
 	closes := map[string]benchBar{}
 	var points []equityPoint
 	netBy := map[string]float64{}
@@ -463,7 +462,7 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 				s.RejectedInputs++
 				continue
 			}
-			retirements = append(retirements, p)
+			retirements[e.ID] = true
 		case event.FillEventType:
 			if !today {
 				continue
@@ -497,9 +496,7 @@ func SummarizeWithCosts(history History, ledger CashLedger, costs CostLedger, en
 				QuantityScale: p.QuantityScale, RequestedValue: p.RequestedValue, FractionalIncrement: p.FractionalIncrement})
 		}
 	}
-	if err := s.markRetired(orders, retirements, envelopes, end); err != nil {
-		return Summary{}, err
-	}
+	s.markRetired(orders, retirements, envelopes, end)
 	for d, c := range closes {
 		if net, ok := closeNet[c.at.UTC()]; ok && !unknown[d] && !withheld[c.at.UTC()] && c.split > 0 && net > 0 {
 			points = append(points, equityPoint{date: d, net: net, benchmark: c.split})
@@ -690,41 +687,55 @@ func (s *Summary) order(index map[string]int, id, instrument, side string, quant
 	return &s.Orders[i]
 }
 
-// markRetired marks the order each of the day's retirements names as retired,
-// with its recorded reason. The log keeps a retirement the engine refused,
-// and such an order may be working at the venue, so only one the engine reads
-// counts (OrderLifecycles): any other leaves the order's line as it was.
-// envelopes before end are read, so a later event changes nothing.
-func (s *Summary) markRetired(index map[string]int, retirements []event.OrderRetiredPayload, envelopes []event.Envelope, end time.Time) error {
+// markRetired marks each order that one of the day's retirements (by input
+// ID) retired, with its recorded reason. The log keeps a retirement the
+// engine refused, and such an order may be working at the venue, so only the
+// one the engine reads counts (OrderLifecycles): any other leaves the line as
+// it was, and so does a log OrderLifecycles refuses. A venue's report naming
+// a retired order, read or not, proves the retirement wrong, so that line
+// stays released and its reason says both. envelopes before end are read, so
+// a later event changes nothing.
+func (s *Summary) markRetired(index map[string]int, retirements map[string]bool, envelopes []event.Envelope, end time.Time) {
 	if len(retirements) == 0 {
-		return nil
+		return
 	}
 	var entries []journal.Entry
+	reported := map[string]bool{}
 	for _, e := range envelopes {
 		if !e.EventTime.Before(end) {
 			continue
 		}
-		// Of the records OrderLifecycles reads by kind, the engine decides
-		// releases and a dry-run's synthetic reports; the rest are inputs.
+		// Of the types OrderLifecycles reads by kind, only a release is taken
+		// as a decision. A dry-run's synthetic report is taken as an input
+		// nothing reads: a dry-run order is never retired.
 		kind := journal.KindInput
-		if e.Type == event.OrderReleasedEventType || e.Type == event.OrderLifecycleEventType && slices.Contains(syntheticVersions, e.SchemaVersion) {
+		switch e.Type {
+		case event.OrderReleasedEventType:
 			kind = journal.KindDecision
+		case event.OrderLifecycleEventType, event.FillEventType:
+			var named struct {
+				ClientOrderID string `json:"client_order_id"`
+			}
+			if json.Unmarshal(e.Payload, &named) == nil {
+				reported[named.ClientOrderID] = true
+			}
 		}
 		entries = append(entries, journal.Entry{Kind: kind, Envelope: e})
 	}
 	lifecycles, _, err := OrderLifecycles(entries, s.StrategyID)
 	if err != nil {
-		return err
+		return
 	}
-	for _, p := range retirements {
-		for _, o := range lifecycles {
-			if o.ClientOrderID == p.ClientOrderID && o.State == LifecycleRetired && o.RetiredAt.Equal(p.RetiredAt) {
-				line := s.order(index, o.ClientOrderID, o.InstrumentID, o.Side, o.Quantity, o.QuantityScale, o.LimitPrice)
-				line.Status, line.Reason, line.Send = OrderRetired, o.Retirement, o.Send
-			}
+	for _, o := range lifecycles {
+		if o.State != LifecycleRetired || !retirements[o.retiredIn] {
+			continue
+		}
+		line := s.order(index, o.ClientOrderID, o.InstrumentID, o.Side, o.Quantity, o.QuantityScale, o.LimitPrice)
+		line.Status, line.Reason, line.Send = OrderRetired, o.Retirement, o.Send
+		if reported[o.ClientOrderID] {
+			line.Status, line.Reason = OrderReleased, "retired as "+o.Retirement+", but IBKR reported on it: check IBKR"
 		}
 	}
-	return nil
 }
 
 type equityPoint struct {
