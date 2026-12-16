@@ -24,7 +24,7 @@ func TestJournalQueryManualListsFractionalSchemas(t *testing.T) {
 		"6 (fractional target-weight)", "4 (fractional venue reports)", "5 (fractional synthetic reports)",
 		"5 (fractional positions)", "6 (fractional positions and cash)",
 		"planned orders of versions 1, 2 and 3", "releases of versions 1 through 4", "refusals of versions 1 through 5",
-		"skipped trades of versions 1 and 2",
+		"skipped trades of versions 1 and 2", "retired orders of versions 1 and 2",
 	} {
 		if !strings.Contains(manual, want) {
 			t.Errorf("journal-query manual omits supported schema: %s", want)

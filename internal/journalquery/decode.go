@@ -36,6 +36,7 @@ type item struct {
 	withheld  *event.SaleWithheldPayload
 	skipped   *event.OrderSkippedPayload
 	lifecycle *lifecycle
+	retired   *event.OrderRetiredPayload
 	engine    *event.EngineStatePayload
 	snapshot  *event.AccountPositionsSnapshotPayload
 	renamed   *event.InstrumentSymbolChangedPayload
@@ -133,6 +134,10 @@ func decode(j Journal) ([]item, error) {
 			it.account = it.skipped.AccountID
 		case event.OrderLifecycleEventType:
 			it.lifecycle, it.account, err = readLifecycle(env)
+		case event.OrderRetiredEventType:
+			it.retired = new(event.OrderRetiredPayload)
+			err = read(env, event.OrderRetiredVersions(), it.retired)
+			it.at, it.account = it.retired.RetiredAt, it.retired.AccountID
 		case event.InstrumentSymbolChangedEventType:
 			it.renamed = new(event.InstrumentSymbolChangedPayload)
 			err = read(env, []uint32{event.InstrumentSymbolChangedSchemaVersion}, it.renamed)
@@ -533,6 +538,8 @@ func (it item) quantityScale() (int64, bool) {
 		return it.refused.QuantityScale, true
 	case it.lifecycle != nil:
 		return it.lifecycle.QuantityScale, true
+	case it.retired != nil:
+		return it.retired.QuantityScale, true
 	case it.skipped != nil:
 		return it.skipped.QuantityScale, true
 	case it.cashInLieu != nil:
