@@ -584,10 +584,12 @@ The engine, the reporter and the dashboard read each costs line by one rule,
 and refuse the whole ledger when one line breaks it. The amount must be
 stated: a line with no amount, or an empty one (`null`), is damaged, and is
 never read as 0, which on a restatement means the cost was reversed. Every
-field must be under the reader's own spelling and stated only once, and the
-note belongs to a restatement alone, so a line holding `amount` twice, or `Amount` in place of or beside `amount`, is refused
-rather than one of the two being picked. The reader writes no such line; only
-a damaged or hand-edited file could hold one.
+field must be under the reader's own spelling and stated only once, so a line
+holding `amount` twice, or `Amount` in place of or beside `amount`, is refused
+rather than one of the two being picked. The note belongs to a restatement
+alone: a cost's first record that states one, even an empty one, is refused.
+The reader writes no such line; only a damaged or hand-edited file could hold
+one.
 
 The costs are read **in their own step, after the cash ledger is written**,
 so nothing in the costs can stop a deposit or withdrawal being recorded: a
