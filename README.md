@@ -59,7 +59,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   the current rules version gate it (`ti-engine shadow-replay`,
   `docs/manual/shadow-replay.md`); any undeclared difference in a log
   recorded under the current rules blocks the install, and logs recorded
-  under older rules versions are reported without blocking it. Every
+  under older rules versions are reported without blocking it, unless one
+  names an account with no session compared, or no account at all. Every
   release replays the Linux program it built against committed synthetic
   logs and publishes the attested result: `ti-release --engine` refuses an
   engine without a PASS, and the other programs install either way; a
