@@ -726,7 +726,7 @@ adapter/ibkr/relay.py ...`.
 | `resolve ... --never-sent` | The one order the adapter is refusing before it wrote "about to send", and always will: kept as a refusal with your reason; the engine is not told | For a link that is merely down today: that order goes out once the link is back. For an order IBKR can never accept (refused): `retire` is its only settlement, since it tells the engine |
 | `retire PENDING_FILE CLIENT_ORDER_ID --by NAME --reason "..."` | The order the adapter stopped at because IBKR can never accept it as it stands: journalled for the engine as a refusal with your name and reason, and the adapter goes on. Owner only, as `ti-trader` | For any other stop (refused) |
 | `acknowledge-correction` | IBKR's correction of a trade already recorded: passed over, never a second fill. A dry-run engine's own synthetic reports in `ENGINE_LOG` are skipped, here and by `acknowledge-late-fill`: they are never IBKR's | When the original was never recorded as a fill (refused) |
-| `acknowledge-late-fill` | A trade on an order already recorded as ended: passed over, left to reconciliation | For a trade the log holds as a fill (refused) |
+| `acknowledge-late-fill` | A trade on an order already recorded as ended: passed over, left to reconciliation | For a trade the log holds as a fill (refused). If the engine refused that fill, the command says so and what to do instead ([re-delivery](redelivery.md), "What can go wrong") |
 
 Each command keeps your decision and reason in a file beside the pending
 file: `.handover.decisions`, `.corrections` or `.late-fills`. The adapter's

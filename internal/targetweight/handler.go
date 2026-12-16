@@ -9,7 +9,6 @@
 package targetweight
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -371,7 +370,14 @@ import (
 //     (ADR 0019, amended 2026-12-15). 1.39.0 released it from the next
 //     snapshot that could size it, so a journal where that one was read
 //     before the alarm's reading decides differently under it.
-const RulesVersion = "1.40.0"
+//   - 1.41.0 records each fill, lifecycle report, retirement or clearance it
+//     refuses (strategy.input.refused version 1, with the reason), where
+//     1.40.0 left the refused input alone in the journal. It refuses exactly
+//     what 1.40.0 did, and decides the same from everything else; a journal
+//     holding a refused report has one record more here. The reason is part
+//     of the record, so a refusal worded otherwise is another rules version
+//     (ADR 0016).
+const RulesVersion = "1.41.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -617,8 +623,8 @@ func (h *Handler) AwaitApproval() { h.awaiting = true }
 // ConfigurationHash returns the hash every emission carries.
 func (h *Handler) ConfigurationHash() string { return h.hash }
 
-// Apply implements replay.Handler.
-func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+// apply reads one input, for Apply.
+func (h *Handler) apply(in event.Envelope) ([]event.Envelope, error) {
 	if !h.configured && in.Type != event.TargetWeightConfigurationEventType {
 		return nil, fmt.Errorf("targetweight: %s %s arrived before the configuration", in.Type, in.ID)
 	}

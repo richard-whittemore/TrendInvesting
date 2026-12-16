@@ -293,6 +293,42 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 The reporter's own alerts about a silent engine are in
 [alerts-and-dashboard](alerts-and-dashboard.md).
 
+### A venue report the engine refuses
+
+A report of what became of an order can be one the engine must refuse: a
+trade on an order it never released, one that takes an order past its
+shares, a cancellation of an order already ended, a retirement or a
+clearance that names the wrong order. The engine's log keeps every input it
+was sent, refused or not (ADR 0027), so it would otherwise hold that trade
+looking just like one the engine counted.
+
+From rules version 1.41.0 the engine writes one record beside a refused
+trade (`execution.fill`), order status (`execution.order.lifecycle`),
+retirement (`execution.order.retired`) or clearance
+(`operator.rebalance.cleared`): `strategy.input.refused`, with the input's
+ID, its type and the reason, the same words the adapter was given. Both
+strategies do. Nothing else changes: the refusal still reaches the adapter,
+which still stops, and the engine refuses exactly what it refused before.
+
+- **A refused trade is in no book, but IBKR may well have made it.** Your
+  account then differs from the engine's book by its shares.
+- **A refused approval is not recorded this way** (ADR 0027), nor is any
+  other refused input.
+- **A log written under earlier rules holds no such record whatever it
+  refused.** The log's first line names its rules version; below 1.41.0,
+  "no record" never means "counted".
+- Today one program reads the record: `relay.py acknowledge-late-fill`
+  ([re-delivery](redelivery.md), "What can go wrong"). The comparison after
+  the close, journal-query, the daily summary and the alerts do not yet, so
+  they still show or count a refused trade as any other.
+
+`TestARefusedVenueReportIsRecordedWithItsReason` and
+`TestOnlyAVenueReportsRefusalIsRecorded` (`internal/targetweight`) check what
+is recorded, `TestALogHoldingARefusedFillResumesUnderTheSameBuild`
+(`cmd/engine`) that a log holding a refusal resumes, and
+`test_a_trade_the_engine_refused_is_said_to_be_in_no_book_and_is_never_acknowledged`
+(`adapter/ibkr`) what the command says.
+
 ## Try it
 
 `make demo-boost-dry-run` builds a stamped engine, plays the adapter with an

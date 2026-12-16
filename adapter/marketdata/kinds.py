@@ -83,6 +83,9 @@ MARGIN_READING = ("account.margin.reading", 1)             # MarginReadingSchema
 # The Flex reader's ledger records (ADR 0019).
 CASH_MOVEMENT_TRANSFER = ("account.cash-movement", 2)      # CashMovementTransferVersion
 COST = ("account.cost", 1)                                 # CostSchemaVersion
+# The engine's decision that it refused the venue report in its own group
+# (docs/manual/engine.md, "A venue report the engine refuses").
+INPUT_REFUSED = ("strategy.input.refused", 1)              # InputRefusedSchemaVersion
 
 # Every input a run's stream delivers: the data job's KINDS plus the adapter's
 # own. A log holding any of these holds copied history, which a fresh run's

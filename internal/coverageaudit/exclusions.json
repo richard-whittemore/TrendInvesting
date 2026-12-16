@@ -90,13 +90,6 @@
     {
       "file": "internal/targetweight/handler.go",
       "function": "(*Handler).stamp",
-      "statement": "return event.Envelope{}, fmt.Errorf(\"targetweight: %s %s: %w\", eventType, id, err)",
-      "category": "unreachable-by-construction",
-      "reason": "Every payload stamped is built by this handler, internal/orderplan or internal/risklimit from validated inputs; the orderplan and risklimit tests validate every payload those packages return, and the targetweight run tests decode and use every emission."
-    },
-    {
-      "file": "internal/targetweight/handler.go",
-      "function": "(*Handler).stamp",
       "statement": "return event.Envelope{}, fmt.Errorf(\"targetweight: %w\", err)",
       "category": "unreachable-by-construction",
       "reason": "validated-payload-json (docs/development.md), pinned by event.TestValidatedPayloadsMarshal; the payload passed Validate immediately before json.Marshal."

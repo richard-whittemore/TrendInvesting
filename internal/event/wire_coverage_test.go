@@ -111,6 +111,7 @@ var wireCoverage = map[string]wireEntry{
 	// The engine's log to the programs that read it (ADR 0027).
 	"strategy.target-weight.configuration": {fixture: engineLog, test: engineLogTest, payload: func() any { return new(event.TargetWeightConfigurationPayload) }},
 	"strategy.engine.state":                {fixture: engineLog, test: engineLogTest, payload: func() any { return new(event.EngineStatePayload) }},
+	"strategy.input.refused":               {fixture: adapterFixtures + "engine_log_refused.jsonl", test: "internal/event/input_refused_test.go:TestTheRefusedInputsLogFixtureDecodes", payload: func() any { return new(event.InputRefusedPayload) }},
 	"strategy.order.planned":               {fixture: decisionJournal, test: decisionJournalTest, payload: func() any { return new(event.OrderPlannedPayload) }},
 	// The operator tool to the engine, which reads its inbox and approval
 	// file; for the approval, the IBKR adapter and the data job read it from

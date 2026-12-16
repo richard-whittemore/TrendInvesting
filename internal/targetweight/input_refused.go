@@ -1,0 +1,28 @@
+package targetweight
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+)
+
+// Apply implements replay.Handler. A venue report the run refuses
+// (event.RecordsRefusal) is recorded as refused, beside the error: the log
+// commits an input whether or not the run read it, so without the record
+// nothing in the log tells a fill the run counted from one it refused. The
+// handler makes the record, never the recorder around it, so a replay of
+// the inputs makes it again (ADR 0017). A refused approval records nothing
+// (ADR 0027).
+func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope, error) {
+	out, err := h.apply(in)
+	if err == nil || !event.RecordsRefusal(in.Type) {
+		return out, err
+	}
+	refused, stampErr := h.stamp("input-refused:"+in.ID, event.InputRefusedEventType, event.InputRefusedSchemaVersion, in.EventTime, in,
+		event.InputRefusedPayload{InputID: in.ID, InputType: in.Type, Reason: err.Error()})
+	if stampErr != nil {
+		return out, fmt.Errorf("%w; the refusal could not be recorded: %w", err, stampErr)
+	}
+	return append(out, refused), err
+}

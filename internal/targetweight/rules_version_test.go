@@ -554,3 +554,18 @@ func TestRulesVersionDeclaresTheMarginSalesSnapshot(t *testing.T) {
 		}
 	}
 }
+
+// TestRulesVersionDeclaresTheRefusedReports pins ADR 0016's
+// same-rules-version replay guarantee for a venue report the run refuses
+// (strategy.input.refused): a journal holding one has no record of the
+// refusal under 1.40.0 and one here, so the build must not claim 1.40.0 or
+// earlier.
+func TestRulesVersionDeclaresTheRefusedReports(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.38.0", "1.39.0", "1.40.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.41.0 or later once a refused venue report is recorded", targetweight.RulesVersion)
+		}
+	}
+}
