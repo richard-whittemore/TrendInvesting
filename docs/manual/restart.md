@@ -73,7 +73,14 @@ runbook has the template; the file must also hold the key `starting_book`,
   whether
   its one sale back to 98% was already attempted, with
   that sale's client order ID if it was sent. The rule is one attempt per
-  incident (ADR 0019), so a new run told "attempted" never tries it again;
+  incident (ADR 0019), so a new run told "attempted" never tries it again.
+  The attempt also stays used up when the log retires the sale as never sent
+  after a report from IBKR that the engine refused and that may have been
+  about that sale: the sale may have reached IBKR. Engines before rules
+  version 1.42.0 accepted such a retirement, and could then plan another
+  sale. The incident still counts as attempted, whatever became of the later
+  one ([engine](engine.md), "A refused report from IBKR, and the order it
+  names");
 - the **starting book**, or `null`: the holdings and total cash you checked
   in IBKR. A fresh run's approval states it after a change no fill the
   program recorded explains: you moved shares or cash in or out, or you
