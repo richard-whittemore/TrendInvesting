@@ -98,9 +98,12 @@ names was known, so check IBKR for every order around the time it was
 recorded. It also covers a report about an order the run released that the
 rule above does not count. A report that can be read about an order the run
 never released raises no alert: it is reconciliation's to explain. A fill in
-a Boost run that can be read is judged by the risk gate's own rule: one the
-rule refuses raises this alert only when its order is already acknowledged or
-retired, since otherwise the order's "not acknowledged" alert covers it. The
+a Boost run that can be read raises this alert on an order already retired,
+whatever it says. On any other order it is judged by the risk gate's own rule,
+and one the rule refuses raises this alert only when the order is already
+acknowledged. Before that, the order's "not acknowledged" alert covers it,
+unless the order is acknowledged or retired before that alert is due: then no
+page names that fill. The
 reporter's other alerts keep coming: one bad report in the log does not stop the
 reporter reading the rest of it.
 
@@ -425,4 +428,5 @@ know the previous run's orders that are still working, so IBKR's report
 about one of them is refused by the engine and raises no "not read" alert.
 And a Boost run's fills are read by the risk gate's rule, which the reporter
 shares: an accepted fill acknowledges its order, and a refused one raises the
-"not read" alert only when its order is already acknowledged or retired.
+"not read" alert only when its order is already acknowledged. On an order
+already retired, every fill raises it.

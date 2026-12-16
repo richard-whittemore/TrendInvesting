@@ -120,9 +120,11 @@ type Order struct {
 // reports before it said, a late fill after a cancellation included, so such
 // a fill acknowledges the order (ADR 0022). A fill that cannot be read is
 // unread whatever order it names, as above. A fill the rule refuses
-// acknowledges nothing: on an order neither acknowledged nor retired the
-// order alerts as unacknowledged, and on one already acknowledged, where
-// nothing else would alert, it is a report the engine did not read, as in a momentum run.
+// acknowledges nothing: on one already acknowledged, where nothing else would
+// alert, it is a report the engine did not read, as in a momentum run. On an
+// order not yet acknowledged it is returned nowhere, and the order alerts as
+// unacknowledged unless it is acknowledged or retired first
+// (docs/manual/order-lifecycle.md).
 func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []UnreadReport, error) {
 	var orders []*Order
 	var unread []UnreadReport
