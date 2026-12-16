@@ -468,3 +468,16 @@ be built"; it now is (`cmd/engine/adapter_identity.go`):
   accept time (`MaxConnections` 1, set in `cmd/engine/engine.go` and enforced
   in `transport/server.go`;
   `TestMaxConnectionsRefusesASecondConnectionWhoseCallsDoNotOverlap`).
+
+## Amendment (2026-12-15, owner decision): a reading after the next open can stand for the close
+
+**Status: accepted by the owner on 2026-12-15; not built yet.** Nothing
+changes until it is built and installed.
+
+To the amendments of 2026-10-18 and 2026-10-27, where they say the reading
+is taken "before the next open". The same-dated amendment of
+[ADR 0026](0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md)
+decides that, for every account, a reading taken after that open still
+stands for the close when all five conditions it lists hold. The rule is
+stated there once, and that text governs. It supersedes "before the next
+open" here for that case only; the earlier text is not edited.
