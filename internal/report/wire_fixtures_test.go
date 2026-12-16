@@ -66,7 +66,7 @@ func TestTheReporterReadsTheEnginesWireFixtures(t *testing.T) {
 		!strings.Contains(alarms[0].Body, "Excess Liquidity 400.00 of net liquidation 4000.00, 10.00%") ||
 		!strings.Contains(alarms[0].Body, "warning below 40%, urgent below 20%") ||
 		!strings.Contains(alarms[0].Body, "margin reading") || !strings.Contains(alarms[0].Body, "since 2025-01-03T18:00:00Z") ||
-		!strings.Contains(alarms[0].Body, "The automatic sale waits for a fresh account reading") {
+		!strings.Contains(alarms[0].Body, "the automatic sale was withheld to wait for a fresh account reading") {
 		t.Errorf("margin alarm alerts %+v, want one urgent alert stating the reading and thresholds", alarms)
 	}
 
