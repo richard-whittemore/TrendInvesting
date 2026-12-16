@@ -528,13 +528,21 @@ and nobody is told.
 - When a wait's name cannot be recorded, the adapter tries again while the
   wait lasts. A whole record stays with the episode's start and still pages,
   with or without the wait's name.
-- **Known limit: the page can be late after a clock step back.** If the wall
-  clock also stepped back while a wait's name cannot be recorded, the page
-  may be late by that step until a write succeeds. In that one case this
+- The clock is judged at every step of such a wait. A step back marks the
+  start unknown as soon as the clock is before the latest read, or the
+  measured time reaches 60 minutes and the clock does not.
+- **Known limit: the page can be late after a clock step back.** While the
+  adapter runs, this needs a refused write: if the record cannot be written
+  during a wait, the step back cannot be marked, and the page may be late by
+  that step until a write succeeds. The step is remembered, and time is
+  measured, only by the running process. So if the adapter restarts before
+  the mark is on disk, because a write was refused or because the step did
+  not show yet, the page may be late by that step. In these cases this
   departs from the 2026-12-14 clock rule (clarification 4), under which a
-  step back never delays the page. It follows from the ratified rule that a
-  failed write of a wait's name is only logged. It is kept as a known limit,
-  outside the ratified text, and the owner has not been asked about it by name.
+  step back never delays the page. The first follows from the ratified rule
+  that a failed write of a wait's name is only logged. Both are kept as a
+  known limit, outside the ratified text, and the owner has not been asked
+  about them by name.
 - A failure to remove the record never discards a finished reading and never
   replaces a stop's own reason.
 - In an adapter that takes post-close readings, a record it cannot read is

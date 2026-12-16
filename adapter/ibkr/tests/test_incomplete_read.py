@@ -290,6 +290,73 @@ class EpisodeRecordTests(unittest.TestCase):
                 self.assertTrue(read_episode(self.path)["start_known"], "a new episode has a start of its own")
                 wait.complete()
 
+    # -- a named wait judges the wall clock at every step (ADR 0025, amended
+    # 2026-12-14, clarification 4: a step back never delays the page) --
+    def named_wait(self):
+        wait = self.wait()
+        wait.cut_off("at C was cut off")
+        wait.no_reading("the batch is held")
+        self.assertEqual(read_episode(self.path)["reason"], self.HELD)
+        return wait
+
+    def test_a_clock_step_back_during_a_named_wait_marks_the_start_unknown_at_60_measured_minutes(self):
+        wait = self.named_wait()
+        self.clock.advance(50 * 60)
+        self.clock.wall -= timedelta(minutes=30)  # still after the latest read, so only the measured time shows it
+        wait.no_reading("the batch is held")
+        self.assertTrue(read_episode(self.path)["start_known"], "measured 50 minutes: not yet")
+        self.clock.advance(12 * 60)
+        before = read_episode(self.path)
+        with self.assertLogs("ibkr", "WARNING") as logs:
+            wait.no_reading("the batch is held")
+        self.assertEqual(read_episode(self.path), dict(before, start_known=False), "measured 62 minutes: page at once")
+        self.assertEqual(len(logs.output), 1, logs.output)
+
+    def test_a_clock_before_the_latest_read_during_a_named_wait_marks_the_start_unknown_at_once(self):
+        wait = self.named_wait()
+        self.clock.advance(5 * 60)
+        self.clock.wall -= timedelta(minutes=30)
+        before = read_episode(self.path)
+        wait.no_reading("the batch is held")
+        self.assertEqual(read_episode(self.path), dict(before, start_known=False))
+
+    def test_a_restart_during_a_named_wait_judges_the_clock_from_the_time_already_waited(self):
+        for minutes_back, marked_at_once in ((30, False), (90, True)):
+            with self.subTest(minutes_back=minutes_back):
+                self.named_wait()
+                self.clock.advance(40 * 60)
+                wait = self.wait()
+                wait.no_reading("the batch is held")  # the name is on disk already: nothing to write
+                self.assertTrue(read_episode(self.path)["start_known"])
+                self.clock.wall -= timedelta(minutes=minutes_back)
+                wait.no_reading("the batch is held")
+                self.assertEqual(read_episode(self.path)["start_known"], not marked_at_once)
+                self.clock.advance(20 * 60)
+                wait.no_reading("the batch is held")
+                self.assertFalse(read_episode(self.path)["start_known"], "40 minutes before the restart and 20 since")
+                self.assertEqual(read_episode(self.path)["attempts"], 1)
+                wait.complete()
+
+    def test_a_named_wait_writes_nothing_while_the_clock_is_right_nor_once_marked(self):
+        for restarted in (False, True):
+            with self.subTest(restarted=restarted):
+                wait = self.named_wait()
+                if restarted:
+                    wait = self.wait()
+                with mock.patch("incomplete_read._write_whole", side_effect=AssertionError("written again")):
+                    for _ in range(90):
+                        self.clock.advance(60)
+                        wait.no_reading("the batch is held")
+                self.clock.wall -= timedelta(hours=3)
+                wait.no_reading("the batch is held")
+                self.assertFalse(read_episode(self.path)["start_known"])
+                with mock.patch("incomplete_read._write_whole", side_effect=AssertionError("written again")):
+                    for _ in range(90):
+                        self.clock.advance(60)
+                        wait.no_reading("the batch is held")
+                    self.wait().no_reading("the batch is held")
+                wait.complete()
+
     def test_a_wait_whose_folder_cannot_be_synced_leaves_a_whole_record_and_says_no_more(self):
         wait = self.wait()
         wait.cut_off("at C was cut off")

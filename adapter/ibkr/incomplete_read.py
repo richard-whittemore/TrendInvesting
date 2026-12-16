@@ -63,11 +63,14 @@ reading is lost, and without the record nobody would be told. A wait whose
 name cannot be written is logged as an error, once, and the adapter goes on
 and tries again at each step of the wait: a whole record stays on disk
 (written whole, then put in place) and keeps the episode's start, so its
-page still comes, with or without the wait's name. A step back of the wall
-clock found at such a write is remembered by this run of the adapter until a
-record on disk says it; until then the page may be late by that step. A
-record that cannot be removed is logged as an error and decides nothing else:
-a finished reading goes on, and a stop keeps its own reason.
+page still comes, with or without the wait's name. The wall clock is judged
+at every step of a wait too, and a step back marks the start unknown. One
+whose mark cannot be written is remembered by this run of the adapter until a
+record on disk says it; until then the page may be late by that step. Only
+the running adapter measures time, so after a restart before the mark is on
+disk the page may be late by the step too. A record that cannot be removed is
+logged as an error and decides nothing else: a finished reading goes on, and
+a stop keeps its own reason.
 
 Invariant: nothing here sends anything to the engine or IBKR; a wait only
 postpones a read (ADR 0019: an unavailable balance is not zero).
@@ -233,12 +236,14 @@ class IncompleteReadWait:
 
         No read is counted and the start is kept, so the page comes when it
         would have; the next cut-off or reconnect read replaces the wait. It
-        is written once per wait. Without such an episode, or with a record
-        that cannot be read, nothing is written. A failed write is logged
-        once and never raised, unlike cut_off's: a whole record stays on
-        disk with the episode's start, so the page still comes. The record
-        in memory goes back to the one before the write, so it never runs
-        ahead of the disk and the next step of the wait tries again.
+        is written once per wait, and again only to mark the start unknown
+        when the wall clock stepped back (clarification 4). Without such an
+        episode, or with a record that cannot be read, nothing is written. A
+        failed write is logged once and never raised, unlike cut_off's: a
+        whole record stays on disk with the episode's start, so the page
+        still comes. The record in memory goes back to the one before the
+        write, so it never runs ahead of the disk and the next step of the
+        wait tries again.
         """
         try:
             record = self._record if self._record is not None else read_episode(self._path)
@@ -247,8 +252,9 @@ class IncompleteReadWait:
         if record is None or not _after_close(record):
             return
         reason = _cut_off_reason(record) + _NO_READING + why
-        unmarked = self._stepped_back and record["start_known"]  # a refused write's mark is still owed
-        if reason == record["reason"] and not unmarked:
+        # Judged at every step, so a step back of the wall clock during a long
+        # wait, or one a refused write left unmarked, never delays the page.
+        if not self._clock_stepped_back(record) and reason == record["reason"]:
             return
         try:
             self._write(dict(record, reason=reason))
@@ -309,10 +315,12 @@ class IncompleteReadWait:
         or short of 60 minutes since the start when the measured time is not (clarification 4)."""
         if not record["start_known"]:
             return False
-        if self._stepped_back:
-            return True
         now = self._now()
         started = _instant(record["started"], "started")
+        if self._measured_start is None:  # the episode's first read, or a resumed record's first step or read
+            self._measured_start = self._monotonic() - max(0.0, (now - started).total_seconds())
+        if self._stepped_back:
+            return True
         latest = (self._record or record)["last_read"]  # the read before this one, when there was one
         if now < started or now < _instant(latest, "last_read"):
             return True
@@ -322,9 +330,6 @@ class IncompleteReadWait:
     def _write(self, record):
         """Write record whole and durably, first marking its start unknown if the wall clock stepped back; and
         keep last_read from going back, so it is never before the start or an earlier read."""
-        if self._measured_start is None:
-            waited = (self._now() - _instant(record["started"], "started")).total_seconds()
-            self._measured_start = self._monotonic() - max(0.0, waited)
         if self._clock_stepped_back(record):
             if not self._stepped_back:
                 log.warning("ibkr the wall clock is behind the incomplete-read record started %s; its start is marked "
