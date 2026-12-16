@@ -167,3 +167,25 @@ func TestAnAcceptanceThatCannotBeReadBackIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// TestTheRestartCheckReadsTheEnginesApprovalAcceptedFixture: the check reads
+// the rebalance carried in from the acceptance the engine's tests journal
+// (internal/targetweight,
+// TestTheHandlerJournalsTheApprovalAcceptedTheRestartCheckReads), so a new
+// approval must state it in progress (ADR 0026, point 5; ADR 0015).
+func TestTheRestartCheckReadsTheEnginesApprovalAcceptedFixture(t *testing.T) {
+	raw, err := os.ReadFile("../targetweight/testdata/wire/run-approval-accepted.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepted event.Envelope
+	if err := json.Unmarshal(raw, &accepted); err != nil {
+		t.Fatal(err)
+	}
+	run, _ := newHandlerRun(t)
+	entries := append(run.recorder.Entries(), journal.Entry{Kind: journal.KindDecision, Envelope: accepted})
+	want := "targets-decided:DUIRA:2024-12-31T21:00:00Z 2024-12-31T21:00:00Z " + event.RebalancePhaseSellsWorking + " DUIRA-dec-1,DUIRA-dec-2"
+	if got, err := restart.RebalanceAtEnd(entries, "run-1.log"); err != nil || describeRebalance(got) != want {
+		t.Errorf("the check read %s, %v; want %s", describeRebalance(got), err, want)
+	}
+}

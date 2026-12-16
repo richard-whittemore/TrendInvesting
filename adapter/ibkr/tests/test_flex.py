@@ -427,6 +427,11 @@ class ReadOnceTests(ReadOnceHarness):
         self.assertEqual(self.records()[0]["payload"],
                          json.loads((TESTDATA / "cash_movement_approximated.json").read_text()))
 
+    def test_the_status_file_is_the_one_the_engine_reads(self):
+        # cmd/engine's TestTheEngineReadsTheStatusFileTheFlexReaderWrites reads this file (ADR 0015).
+        self.read(FakeFlex())
+        self.assertEqual(Path(str(self.ledger) + flex.STATUS_SUFFIX).read_bytes(), fixture("status.json"))
+
     def test_a_second_run_writes_nothing_already_in_the_ledger(self):
         self.read(FakeFlex())
         first = self.ledger.read_bytes()
