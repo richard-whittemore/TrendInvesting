@@ -1396,6 +1396,32 @@ class RelayTests(unittest.TestCase):
         self.relay(Restarts(log, decisions)).exchange(envelope(0))
         self.assertEqual([r.client_order_id for r in self.sent], ["tw-1"], "the next adapter asks again and sends it once")
 
+    def test_only_a_closed_relay_turns_the_last_asks_failure_into_its_own_refusal(self):
+        for closes, raises in ((True, PendingInUse), (False, EngineUnavailable)):
+            with self.subTest(closes=closes):
+                failures = []
+
+                def connect():
+                    engine = FakeEngine({}, {})
+
+                    def fails(asked):
+                        failures.append(EngineUnavailable("synthetic: the engine stopped"))
+                        if closes and len(failures) == 2:
+                            relay.close()
+                        raise failures[-1]
+
+                    engine.decide = fails
+                    return engine
+
+                relay = self.relay(connect)
+                with self.assertRaises(raises) as raised:
+                    relay.exchange(envelope(0))
+                relay.close()
+                self.assertEqual(len(failures), 2, "the first ask and the one reconnect allowed")
+                said = raised.exception.__context__ if closes else raised.exception
+                self.assertIs(said, failures[-1], "the engine's own failure is kept")
+                self.assertEqual(self.pending.load(), envelope(0), "the input still awaits its reply")
+
     def test_a_relay_closed_by_a_send_that_handed_nothing_over_records_nothing_and_still_raises_it(self):
         def close_then_refuse(request):
             relay.close()

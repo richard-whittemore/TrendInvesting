@@ -1536,6 +1536,9 @@ class Relay:
         Opened outside the step, so close never waits on the engine: one
         opened while the relay was being closed is closed here, since close
         could not see it and the engine takes one at a time (cmd/engine).
+        One caller at a time, as exchange has (the loop's one thread): only
+        close may run beside it. Two callers could each open a connection,
+        and the first kept would be dropped unclosed.
         """
         with self._step:
             self._require_held()
@@ -1558,6 +1561,8 @@ class Relay:
                 return engine.decide(envelope)
             except EngineUnavailable:
                 self._engine = None
+                # Closed during the ask: its own refusal, the engine's failure kept as its context.
+                self._require_held()
                 if attempt == self._reconnects:
                     raise
         raise AssertionError("unreachable")
