@@ -511,10 +511,16 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   waits.** The sale is sized only from the latest full snapshot, which during
   the day is normally the last close's and too old. It is withheld as
   `stale-broker-snapshot`, its attempt unspent, and decided again at the next
-  full snapshot read at or after that reading, normally after the close, if
-  the alarm is still urgent. The
-  page says so: *the automatic sale waits for a fresh account reading; sell
-  by hand if it matters now*. If you do, stop the adapter, then the engine,
+  full snapshot read at or after that reading, if the alarm is still urgent.
+  The adapter takes one such snapshot at once, so the sale can go
+  during the session
+  ([the extra full snapshot](ibkr-adapter.md#the-extra-full-snapshot-for-an-urgent-sale));
+  if that fails, the sale waits for the next scheduled one, normally after the
+  close. (An adapter without this piece always waits for the scheduled one: it
+  is built, not yet installed on the server.) The page
+  still says *the automatic sale waits for a fresh account reading; sell by
+  hand if it matters now*, and it can reach you after the sale has gone: look
+  for "sale back to 98% sent" first. If you do sell by hand, stop the adapter, then the engine,
   first ("Selling by hand safely").
 - **If the latest full snapshot could not be read**, or the run has none yet,
   the sale is withheld as `broker-values-unreadable` and counts as attempted,

@@ -208,10 +208,10 @@ class MarginReadings:
                          "none (Boost from rules %s, with the Excess Liquidity thresholds set)",
                          ".".join(map(str, FIRST_RULES)))
             return False
-        why = held() or self._held_by_queue() or unfit
+        why = held() or self.held_by_queue() or unfit
         if not why:
             payload, why = self._payload(conn, last, spends)
-            why = why or held() or self._held_by_queue()
+            why = why or held() or self.held_by_queue()
         if not why:
             try:
                 self._submit(MARGIN_READING_TYPE, MARGIN_READING_VERSION, payload, payload["as_of"])
@@ -223,7 +223,8 @@ class MarginReadings:
                     "" if "; no reading " in why else "; the next tick tries again")
         return False
 
-    def _held_by_queue(self):
+    def held_by_queue(self):
+        """Why an input goes first, "" when none does: one awaiting the engine's reply, or one in the outbox."""
         if self._pending.load() is not None:
             return "an input awaits the engine's reply"
         return "an input waits to be sent" if self._outbox.load() else ""

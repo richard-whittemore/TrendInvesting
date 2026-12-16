@@ -167,6 +167,10 @@ and goes ahead of the stream once its commission arrives; one that never
 arrives stops the adapter for a person after commission_wait
 (OrderReportJournal.check_overdue).
 
+One full broker snapshot is taken outside the delivery: when the engine
+withholds an urgent margin-alarm sale as stale, one is read at once, during
+the session, once an alarm (urgent_snapshot; ADR 0019, amended 2026-12-15).
+
 The engine must be running, with its durable log begun, before the adapter
 starts: the log is the run's identity. The loop connects to the engine's
 socket before it reads that log or IBKR (EngineUnavailable otherwise): the
@@ -198,6 +202,7 @@ from orders import (EASTERN_LABELS, NEW_YORK, NEW_YORK_ZONES, OPEN_ORDER_DISAGRE
                     order_key, unverified_receipt)
 from incomplete_read import EPISODE_SUFFIX, OWED_CUT_OFF, WAIT_SLICE, IncompleteReadWait
 from margin_reading import MarginReadings, delivery_part_sent
+from urgent_snapshot import CLAIM_SUFFIX, UrgentSnapshots
 from relay import (AT_BROKER, HANDING_OVER, RESEND, SENT, LOG_INPUT, OUTBOX_SUFFIX, UNCHECKED, EarlierRunInput, Outbox, OutboxInvalid, PendingInput,
                    FollowedEngineLog, Relay, ReleasedContracts, ReleasedSessions, ResolveRefused, earlier_run, read_engine_log, released_client_order_ids, run_chain, run_identity,
                    released_orders, released_quantity, run_logs)
@@ -711,6 +716,9 @@ class AdapterLoop:
             wait_reason=lambda: self._last_wait)
         # The margin account's intraday Excess Liquidity readings (margin_reading; ADR 0026, note of 2026-12-15).
         self.margin = MarginReadings(engine_log_path, self.outbox, self.pending, now, self.submit)
+        # The extra full snapshot for an urgent sale withheld as stale (urgent_snapshot; ADR 0019, amended 2026-12-15).
+        self.urgent = UrgentSnapshots(engine_log_path, pending_path + CLAIM_SUFFIX, self.outbox, self.pending, now,
+                                      new_id)
 
     def _limit_check(self):
         """The relay's check of each order against the engine configuration's hard limits (ADR 0026 point 3).
@@ -784,6 +792,7 @@ class AdapterLoop:
         self.conn.subscribe(self.tracker.on_event)
         self.conn.subscribe(self._count_execution)
         self.margin.drop_unsent()  # one a stop left queued, before the start's reads can wait behind it
+        self.urgent.drop_unsent()
         self.conn.connect_with_backoff()
         self.reconcile()
         # A link that went during that reconcile is made again and
@@ -1461,6 +1470,7 @@ class AdapterLoop:
         # First, whatever the link does: a margin reading is never sent late,
         # nor counted as a delivery waiting (_waiting_deliveries).
         self.margin.drop_unsent()
+        self.urgent.drop_unsent()
         # Nor does an open episode's page wait for a link or a reading
         # (ADR 0025, amended 2026-12-14, clarification 4).
         self._incomplete.judge_clock()
@@ -1479,6 +1489,10 @@ class AdapterLoop:
         # what it records is sent at once, or dropped by the next turn.
         if self.margin.step(self.conn, self._margin_held):
             self._drain()
+        # Behind it, so the read begins only once the alarm's record is
+        # committed (urgent_snapshot).
+        if self.urgent.step(self._urgent_held, self._session_reading):
+            self._drain()
 
     def _margin_held(self):
         """Why no margin reading may be taken or recorded now, "" when one may (margin_reading.MarginReadings.step)."""
@@ -1489,6 +1503,69 @@ class AdapterLoop:
         if self.delivery is not None and delivery_part_sent(self.delivery):
             return "a delivery is part sent"
         return ""
+
+    def _urgent_held(self):
+        """Why no extra full snapshot may be read now, "" when one may (urgent_snapshot.UrgentSnapshots.step)."""
+        return (self._margin_held() or self.margin.held_by_queue()
+                or ("an execution awaits its commission" if self.reports.awaiting_commission() else ""))
+
+    def _session_reading(self, instrument):
+        """((reading, IBKR's last prices), "") for a full broker snapshot during the session, or (None, why).
+
+        One consistent reading, by the rules of the reading after the close
+        (_post_close_reading; ADR 0019: one cutoff, and an unavailable
+        balance is not zero): two account reads that agree around the marks,
+        then IBKR's open orders and executions, with no report or execution
+        arriving meanwhile, in at most BROKER_SNAPSHOT_ATTEMPTS attempts with
+        its waits. instrument, when held, needs its mark, IBKR's LAST price
+        (read_marks): the engine sizes and prices its sale from it. A read cut off before answers that carry
+        no request ID ended drops the link, as there, and ends this one.
+
+        Unlike there, giving up raises nothing and touches no episode record
+        (ADR 0025's are judged by their own reads); what the callbacks'
+        handlers and check_overdue raise still stops the adapter.
+        """
+        why = ""
+        for wait in (0.0,) + SNAPSHOT_RETRY_WAITS:
+            if why:
+                log.info("ibkr extra full snapshot read again in %.0fs: %s", wait, why)
+                self.conn.pause(wait)
+            # A wait applies IBKR's callbacks and nothing else of a step, so
+            # an open episode's clock is judged here (ADR 0025, amended
+            # 2026-12-14, clarification 4) and overdue commissions below.
+            self._incomplete.judge_clock()
+            self._pump_all()
+            if not self.ready():
+                return None, "the link to IB Gateway went"
+            if not market_open(self._now()):
+                return None, "the session closed before it could be read"
+            if self.reports.awaiting_commission():
+                why = "an execution awaits its commission"
+                continue
+            before = self._activity()
+            reading = read_account(self.conn)
+            if self._unended(reading):
+                return None, _unfinished(reading.unended)
+            prices = read_marks(self.conn, {s: self.config.con_ids[s] for s in reading.positions
+                                            if s in self.config.con_ids})
+            confirm = read_account(self.conn) if not reading.unread else reading
+            if self._unended(confirm):
+                return None, _unfinished(confirm.unended)
+            broker = self._broker_lists() if not confirm.unread else "unread"
+            if broker is None:
+                return None, self._cut_off
+            if not self.ready():
+                return None, "the link to IB Gateway went"
+            unread = sorted(reading.unread | confirm.unread)
+            if unread or broker == "unread":
+                why = "{} could not be read".format(", ".join(unread) or "IBKR's executions")
+            elif instrument in confirm.positions and instrument not in prices:
+                why = "IBKR gave no last price for {}".format(instrument)
+            elif self._activity() != before or _holdings(reading) != _holdings(confirm):
+                why = "an order report, execution or account change came between its reads"
+            else:
+                return (confirm, prices), ""
+        return None, why
 
     def run(self, should_stop):
         """start, then step until should_stop() is true; the adapter's files are released however it ends."""
@@ -2539,6 +2616,7 @@ class AdapterLoop:
         # an input a stop left awaiting its reply and asked for again
         # (_settle_waiting) included.
         self._settled(envelope["id"], answered=True)
+        self.urgent.answered(envelope, kinds)
 
     def _drain(self):
         try:
