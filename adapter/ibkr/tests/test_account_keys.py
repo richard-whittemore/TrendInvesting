@@ -16,7 +16,7 @@ from test_connection import Clock, config
 from test_account_shape import captured_fractional
 from account_keys import escape_text, value_shape
 from cli import main
-from connection import Connection
+from connection import ACCOUNT_VALUES_ASKED, Connection
 from tws import Inbox
 
 
@@ -150,15 +150,22 @@ class AccountKeysTests(unittest.TestCase):
         slow = 2 * self.cfg.connect_timeout
         for wait, name, refused, expected, said in (
                 ("handshake", "managed_accounts", True, 1, "2101"),
-                ("download", "account_values_asked", True, 1, "2101"),
+                ("download", ACCOUNT_VALUES_ASKED, True, 1, "2101"),
                 ("summary", "account_summary", False, 0, "account-keys: summary ended")):
-            with self.subTest(wait=wait), self.during_wait_for(name, lambda: time.sleep(slow)):
+            lost = []
+
+            def lose_time():
+                time.sleep(slow)
+                lost.append(wait)
+
+            with self.subTest(wait=wait), self.during_wait_for(name, lose_time):
                 self.fake = self.scripted_fake()
                 self.fake.summary_error = 2101 if refused else None
                 self.out, self.err = io.StringIO(), io.StringIO()
                 status, output = self.run_command()
                 self.assertEqual(status, expected, output)
                 self.assertIn(said, output)
+                self.assertTrue(lost, "no time was lost inside the " + wait + " wait")
 
     def test_only_the_handshake_wait_turns_a_refused_download_into_two(self):
         """Run each wait ahead of the refusal out: the handshake's gives 2, the download's own gives 1.
@@ -173,7 +180,7 @@ class AccountKeysTests(unittest.TestCase):
         self.fake.summary_error = 2101
         for wait, name, expected, said, asked in (
                 ("handshake", "managed_accounts", 2, "no handshake within connect_timeout", False),
-                ("download", "account_values_asked", 1, "download did NOT end within 0.01s", True)):
+                ("download", ACCOUNT_VALUES_ASKED, 1, "download did NOT end within 0.01s", True)):
             def run_out():
                 self.clock.now += self.cfg.connect_timeout + 1
 
