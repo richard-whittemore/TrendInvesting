@@ -28,14 +28,27 @@ func TestCommittedFitsTheRunningSum(t *testing.T) {
 
 // TestAScaledBasketIsTrimmedUntilItFits: a scaled whole-share basket whose
 // worst-case sum lands a hair above the budget loses one share at a time
-// from its last buy until it fits (ADR 0026, amendment of 2026-10-17, "Buy
-// scaling always fits the budget"), fees included.
+// from its last buy, which is how the code makes the scaled result fit the
+// budget with worst-case fees included (ADR 0026, amendment of 2026-10-17,
+// "Buy scaling always fits the budget").
 func TestAScaledBasketIsTrimmedUntilItFits(t *testing.T) {
 	// Scaled by 0.5: 7 x 1.03 + 2 = 9.21 and 26 x 3.09 + 2 = 82.34, which sum
 	// to 91.55000000000001.
 	kept, skipped, scale := orderplan.ScaleBuys([]event.OrderPlannedPayload{buy("AAA", 14, 1.03), buy("BBB", 52, 3.09)}, 91.55, 2)
 	sameLegs(t, "one share trimmed", kept, leg{"AAA", event.OrderSideBuy, 7}, leg{"BBB", event.OrderSideBuy, 25})
 	if len(skipped) != 0 || scale >= 1 {
+		t.Errorf("skipped %+v at scale %v", skipped, scale)
+	}
+}
+
+// TestABasketAtItsCashToTheCentIsScaledWhenTheSumLandsAbove: 9.21 and 82.34
+// are 91.55 to the cent but sum to 91.55000000000001, so the unscaled basket
+// does not fit. It is scaled by a hair under 1, and rounding down takes a
+// share from each buy, not only the last (ADR 0026, point 2, "Scaling").
+func TestABasketAtItsCashToTheCentIsScaledWhenTheSumLandsAbove(t *testing.T) {
+	kept, skipped, scale := orderplan.ScaleBuys([]event.OrderPlannedPayload{buy("AAA", 7, 1.03), buy("BBB", 26, 3.09)}, 91.55, 2)
+	sameLegs(t, "a share from each", kept, leg{"AAA", event.OrderSideBuy, 6}, leg{"BBB", event.OrderSideBuy, 25})
+	if len(skipped) != 0 || !(scale < 1) {
 		t.Errorf("skipped %+v at scale %v", skipped, scale)
 	}
 }

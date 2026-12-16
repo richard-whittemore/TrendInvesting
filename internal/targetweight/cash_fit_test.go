@@ -3,6 +3,7 @@ package targetweight_test
 import (
 	"bytes"
 	"context"
+	"math"
 	"testing"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
@@ -68,5 +69,50 @@ func TestARebalanceCostingItsCashToTheCentIsReleasedAndRebuilt(t *testing.T) {
 	}
 	if d := replay.Equivalent(decisions, rebuilt); d != nil {
 		t.Fatalf("the rebuilt run decides differently: %+v", d)
+	}
+}
+
+// TestTheBuyPhaseRunsOnceFromTheCashTheSellsLeft: February's buys wait for
+// both sells and are then planned together, once. Their committed sum starts
+// from the decision's cash plus the sells' proceeds net of commission, what
+// the first buy records as available, and the buys' own fills plan no second
+// phase from what is left (ADR 0026, point 2, "Budget").
+func TestTheBuyPhaseRunsOnceFromTheCashTheSellsLeft(t *testing.T) {
+	r := simulateMomentum(t, momentumOptions{stopAfter: "2025-03-03", mutate: func(c *event.TargetWeightConfigurationPayload) {
+		c.Execution.CashRule = event.CashRuleTotal
+	}})
+	orders := released(t, r.decisions)
+	sells := map[string]bool{}
+	for _, o := range orders[2:4] {
+		sells[o.ClientOrderID] = o.Side == event.OrderSideSell
+	}
+	cash, proceeds, fills := 0.0, 0.0, 0
+	for _, in := range r.inputs {
+		switch in.Type {
+		case event.AccountSnapshotEventType:
+			if in.EventTime.Equal(closeOf("2025-02-28")) {
+				var p event.AccountCashSnapshotPayload
+				decode(t, in, &p)
+				cash = p.TotalCash
+			}
+		case event.FillEventType:
+			var p event.TargetWeightFillPayload
+			decode(t, in, &p)
+			if sells[p.ClientOrderID] {
+				proceeds += event.SaleProceeds(p.Quantity, p.QuantityScale, p.Price, p.Commission)
+				fills++
+			}
+		}
+	}
+	buys := orders[4:]
+	if fills != 2 || len(buys) != 2 {
+		t.Fatalf("%d sell fills and %d buys, want 2 of each", fills, len(buys))
+	}
+	if got, want := buys[0].Figures.CashAvailable, cash+proceeds; cash <= 0 || math.Abs(got-want) > 1e-6 {
+		t.Errorf("the buys start from %v, want %v of cash and %v of proceeds", got, cash, proceeds)
+	}
+	planned := ofType(r.decisions, event.OrderPlannedEventType)[4:]
+	if len(planned) != 2 || !planned[0].EventTime.Equal(planned[1].EventTime) {
+		t.Errorf("%d buys planned, want both in one phase", len(planned))
 	}
 }

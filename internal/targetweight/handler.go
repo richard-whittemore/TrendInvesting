@@ -371,15 +371,16 @@ import (
 //     (ADR 0019, amended 2026-12-15). 1.39.0 released it from the next
 //     snapshot that could size it, so a journal where that one was read
 //     before the alarm's reading decides differently under it.
-//   - 1.41.0 checks an IRA's buys against their cash by one sum, shared by
-//     the fit and the risk gate: worst-case costs added in release order and
-//     compared with the starting cash (ADR 0026, point 2, "Scaling", and its
-//     amendment of 2026-10-17, "Buy scaling always fits the budget").
-//     1.40.0's gate counted the cash down, which rounds differently in the
-//     last bits, so at a budget equal to the cent it could refuse a buy the
-//     fit had kept. A whole-share basket still over by that sum after scaling
-//     loses a share at a time from its last buy, where 1.40.0 planned it as
-//     it stood. Fractional baskets are fitted as before.
+//   - 1.41.0 checks an IRA's buys against their cash by one float sum, shared
+//     by the fit and the risk gate: worst-case costs added in release order
+//     and compared with the starting cash. 1.40.0's gate counted the cash
+//     down, which rounds differently in the last bits, so at a budget equal
+//     to the cent it could refuse a buy the fit had kept. A basket whose sum
+//     lands a hair above the cash is still scaled, as under 1.40.0. A scaled
+//     whole-share basket must fit the budget (ADR 0026, amendment of
+//     2026-10-17, "Buy scaling always fits the budget"); where float error
+//     leaves it over, 1.41.0 takes a share at a time from its last buy, and
+//     1.40.0 planned it as it stood. Fractional baskets are fitted as before.
 const RulesVersion = "1.41.0"
 
 // source names this handler on every envelope it emits.

@@ -231,11 +231,16 @@ section 5; ADR 0026, point 2):
    and rounded down again; a buy left with no share is recorded as skipped.
    Whether the buys fit is decided by adding their worst-case costs in order
    and comparing the sum with the cash, the same sum the risk gate then
-   releases each buy by (rules version 1.41.0 on), so a set of buys that
-   costs exactly the cash goes whole. Under whole shares (D7-L), if rounding
-   in that sum still leaves the scaled buys a hair over the cash, the last
-   buy gives up one share at a time until they fit; a buy that gives up its
-   only share is recorded as skipped with 0 shares.
+   releases each buy by (rules version 1.41.0 on). The sum is kept in binary
+   floating point, so buys that cost the cash to the cent go whole only when
+   the sum does not land a hair above it. When it does, they are scaled like
+   any others, and under whole shares (D7-L) rounding down can then take a
+   share from every buy: 7 shares at $1.03 and 26 at $3.09, with $2 fees
+   each, cost $91.55, and against $91.55 of cash 6 and 25 are bought. If the
+   scaled whole-share buys are themselves still a hair over, the last buy
+   gives up one share at a time until they fit; a buy that gives up its only
+   share is recorded as skipped with 0 shares. None of this buys more than
+   the cash covers.
    This scaling is not in the backtest.
 
 Every order is a DAY limit order at the band's edge, in decimal shares

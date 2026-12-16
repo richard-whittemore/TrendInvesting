@@ -275,11 +275,13 @@ func CashBuffer(netLiquidation, fraction float64) float64 {
 // over the n buys, which fits but for float error. With no budget, or an
 // unknown (NaN) one, no buy is kept.
 //
-// What fits is decided by Committed, the sum the risk gate checks each
-// release with. A scaled basket that sum still puts over the budget loses one
-// share at a time from its last buy until it fits ("Buy scaling always fits
-// the budget", amendment of 2026-10-17), so the gate never refuses a buy kept
-// here for cash. A share trimmed does not change the scale returned.
+// What fits is decided by Committed, the float sum the risk gate checks each
+// release with. The scaled result must fit the budget with worst-case fees
+// included (ADR 0026, amendment of 2026-10-17, "Buy scaling always fits the
+// budget"). Float error can leave it a hair over after both scales; this code
+// meets the rule by taking one share at a time from the last buy until the sum
+// fits, so the gate never refuses a buy kept here for cash. A share trimmed
+// does not change the scale returned.
 //
 // This scaling is not in the backtest; the parity rerun measures it.
 //
@@ -360,14 +362,17 @@ func commit(buys []event.OrderPlannedPayload, budget, maxFees float64) Committed
 	return committed
 }
 
-// Committed is the one sum an IRA's buys are held to its cash by (ADR 0026,
-// point 2, "Scaling", and point 3): their worst-case costs, added in release
-// order and compared with the cash the buy phase started from. ScaleBuys fits
+// Committed is how the code holds an IRA's buys to its cash, the limit ADR
+// 0026 sets in point 3 ("buy cost <= cash available under D5"): their
+// worst-case costs, added in release order and compared with the cash the buy
+// phase started from. ScaleBuys fits
 // a basket with it and the risk gate releases each buy with it, so the two
 // make the same additions in the same order and cannot disagree. Counting the
 // cash down instead rounds differently in the last bits. The sum is a float,
-// so a basket costing its cash to the cent fits. Costs are never negative;
-// leaving one out of a basket that fits leaves one that fits.
+// so a basket costing its cash to the cent fits unless the sum lands a hair
+// above the cash; ScaleBuys then scales it like any other, which can take a
+// share from every whole-share buy. Costs are never negative; leaving one out
+// of a basket that fits leaves one that fits.
 type Committed struct {
 	cash, total float64
 }
