@@ -293,7 +293,9 @@ refusals` and `journal-query orders` show which orders are open; the
 A cleared IRA **sell** that IBKR never reported ended still counts as being
 sold until a fresh run (ADR 0026, point 2.5), so a later month's exit of that
 holding is held back, and pages you. Start a fresh run once IBKR shows no open
-order, before the next month-end if you can.
+order, before the next month-end if you can. If the engine is Halted, or
+Degraded on that holding, the run's approval must also clear that incident
+(`-clear-incident`), or the sell stays refused.
 
 For an IRA, clear only after IBKR shows the order finished. A later IBKR
 report on a cleared IRA order is refused, which stops the engine until you
