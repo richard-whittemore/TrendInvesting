@@ -236,56 +236,76 @@ func minutesOf(t *testing.T, clock string) int {
 
 func clockOf(mins int) string { return fmt.Sprintf("%02d:%02d", mins/60, mins%60) }
 
-// requireResetLiteralsAgree reads the New York reset hours out of the three
-// places that apply them as literals and fails unless each is the shipped
-// daily window (server.md, "The Gateway is logged out"), or when an
+// codeMatches returns every match of the pattern in the file's code, with
+// line comments removed so a comment quoting an old expression is not read, and
+// fails when there is none: the expression's shape is gone.
+func codeMatches(t *testing.T, file, pattern, what string) [][]string {
+	t.Helper()
+	code := regexp.MustCompile(`(?m)//.*$`).ReplaceAllString(readRepoFile(t, file), "")
+	matches := regexp.MustCompile(pattern).FindAllStringSubmatch(code, -1)
+	if len(matches) == 0 {
+		t.Fatalf("%s no longer has %s; reconcile the manual's reset window with it and update this test", file, what)
+	}
+	return matches
+}
+
+func atoi(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// requireResetLiteralsAgree reads the New York reset hours out of the places
+// that apply them as literals (code only, every match) and fails unless each is
+// the shipped daily window (server.md, "The Gateway is logged out"), or when an
 // expression's shape is gone, so a changed literal is reconciled with the
-// schedule and the manual together.
+// schedule and the manual together. The start program and the reporter bound
+// the night with "minute >= 60 && minute < 23*60+40"; the reporter ends a night
+// at a time.Date hour on the day it rolls to from the start literal; the start
+// program's cutoff is midnight plus a duration, rolled to the next day from the
+// start's hour.
 func requireResetLiteralsAgree(t *testing.T, start, end string) {
 	t.Helper()
-	// The start program and the reporter's night bound read "minute >= 60 &&
-	// minute < 23*60+40": the end is the first number, the start the rest.
-	inNight := regexp.MustCompile(`(?:minute|mins) >= (\d+) && (?:minute|mins) < (\d+)\*60\+(\d+)`)
 	for _, file := range []string{"cmd/gateway-start/main.go", "cmd/reporter/gatewayjournal.go"} {
-		m := inNight.FindStringSubmatch(readRepoFile(t, file))
-		if m == nil {
-			t.Fatalf("%s no longer has the reset night's literal bounds; reconcile the manual's reset window with it and update this test", file)
-		}
-		endMin, _ := strconv.Atoi(m[1])
-		h, _ := strconv.Atoi(m[2])
-		mn, _ := strconv.Atoi(m[3])
-		if got := clockOf(endMin); got != end {
-			t.Errorf("%s ends the reset night at %s; the shipped schedule and the manual say %s, so reconcile them", file, got, end)
-		}
-		if got := clockOf(h*60 + mn); got != start {
-			t.Errorf("%s starts the reset night at %s; the shipped schedule and the manual say %s, so reconcile them", file, got, start)
+		for _, m := range codeMatches(t, file, `(?:minute|mins) >= (\d+) && (?:minute|mins) < (\d+)\*60\+(\d+)`, "the reset night's literal bounds") {
+			if got := clockOf(atoi(t, m[1])); got != end {
+				t.Errorf("%s ends the reset night at %s; the shipped schedule and the manual say %s, so reconcile them", file, got, end)
+			}
+			if got := clockOf(atoi(t, m[2])*60 + atoi(t, m[3])); got != start {
+				t.Errorf("%s starts the reset night at %s; the shipped schedule and the manual say %s, so reconcile them", file, got, start)
+			}
 		}
 	}
-	journal := readRepoFile(t, "cmd/reporter/gatewayjournal.go")
-	if !regexp.MustCompile(`mins >= (\d+)\*60\+(\d+) \{\s*day\+\+`).MatchString(journal) {
-		t.Fatalf("cmd/reporter/gatewayjournal.go no longer moves a night's end to the next day from its start literal; reconcile the manual's reset window with it and update this test")
-	}
-	if m := regexp.MustCompile(`mins >= (\d+)\*60\+(\d+) \{\s*day\+\+`).FindStringSubmatch(journal); m != nil {
-		h, _ := strconv.Atoi(m[1])
-		mn, _ := strconv.Atoi(m[2])
-		if got := clockOf(h*60 + mn); got != start {
-			t.Errorf("cmd/reporter/gatewayjournal.go moves the night to the next day from %s; the shipped schedule says %s, so reconcile them", got, start)
+	const journal = "cmd/reporter/gatewayjournal.go"
+	for _, m := range codeMatches(t, journal, `mins >= (\d+)\*60\+(\d+) \{\s*day\+\+`, "the roll of a night's end to the next day") {
+		if got := clockOf(atoi(t, m[1])*60 + atoi(t, m[2])); got != start {
+			t.Errorf("%s moves the night to the next day from %s; the shipped schedule says %s, so reconcile them", journal, got, start)
 		}
 	}
-	// The cutoff, in the start program, is an hour past midnight.
-	cut := readRepoFile(t, "cmd/gateway-start/reset.go")
-	m := regexp.MustCompile(`midnight\.Add\((\d*) ?\*? ?time\.(Hour|Minute)\)`).FindStringSubmatch(cut)
-	if m == nil {
-		t.Fatalf("cmd/gateway-start/reset.go no longer sets the cutoff as midnight plus a duration; reconcile the manual's reset window with it and update this test")
+	for _, m := range codeMatches(t, journal, `time\.Date\(at\.Year\(\), at\.Month\(\), day, (\d+), (\d+), 0, 0, at\.Location\(\)\)`, "the time that ends a night") {
+		if got := clockOf(atoi(t, m[1])*60 + atoi(t, m[2])); got != end {
+			t.Errorf("%s ends a night at %s; the shipped schedule and the manual say %s, so reconcile them", journal, got, end)
+		}
 	}
-	n := 1
-	if m[1] != "" {
-		n, _ = strconv.Atoi(m[1])
+	const cutFile = "cmd/gateway-start/reset.go"
+	for _, m := range codeMatches(t, cutFile, `midnight\.Add\((\d*) ?\*? ?time\.(Hour|Minute)\)`, "the cutoff as midnight plus a duration") {
+		n := 1
+		if m[1] != "" {
+			n = atoi(t, m[1])
+		}
+		if m[2] == "Hour" {
+			n *= 60
+		}
+		if got := clockOf(n); got != end {
+			t.Errorf("%s cuts the reset night off at %s; the shipped schedule and the manual say %s, so reconcile them", cutFile, got, end)
+		}
 	}
-	if m[2] == "Hour" {
-		n *= 60
-	}
-	if got := clockOf(n); got != end {
-		t.Errorf("cmd/gateway-start/reset.go cuts the reset night off at %s; the shipped schedule and the manual say %s, so reconcile them", got, end)
+	for _, m := range codeMatches(t, cutFile, `et\.Hour\(\) == (\d+)`, "the hour that rolls the cutoff to the next day") {
+		if want := minutesOf(t, start) / 60; atoi(t, m[1]) != want {
+			t.Errorf("%s rolls the cutoff to the next day from hour %s; the shipped window starts in hour %d, so reconcile them", cutFile, m[1], want)
+		}
 	}
 }
