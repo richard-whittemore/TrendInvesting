@@ -83,21 +83,23 @@ type Order struct {
 // the engine reads it, and only one the engine reads acknowledges an order.
 // A Boost run reads a lifecycle report (version 2) that describes the order
 // as released (event.LimitOrderLifecyclePayload's Describes), but none on an
-// order no venue can have received (neverSent), nor one naming a venue order
-// ID another order carries (boostRejections' sharedVenue). A momentum run
-// reads lifecycle reports and fills (version 5) by event.OrderReports, the
-// rule the engine applies: one that does not describe the order, takes it past
+// order no venue can have received (neverSent). One limit: the engine also
+// refuses a report whose venue order ID another order already holds (ADR
+// 0026, point 5, amended 2026-10-18); that is not recognised here, so such a
+// report acknowledges its order and raises no alert. A momentum run reads
+// lifecycle reports and fills (version 5) by event.OrderReports, the rule
+// the engine applies: one that does not describe the order, takes it past
 // its quantity in total, reuses a fill id for another execution, or arrives
 // once the order is terminal is refused. A lifecycle report or a fill, in
 // either run, at a schema version the run does not read, or that does not
 // validate, is returned as unread whatever order it names, and its client
 // order ID may be unknown (empty): it is refused before the order it names
-// is known. A report that is read
-// and refused by the rule above is returned as unread when it names a
-// released order. Each unread report gets its own alert rather than refusing
-// the log, since the log is append-only and would be refused on every later
-// reading. A report that can be read and names no released order changes
-// nothing and raises no alert: it is reconciliation's to explain (ADR 0019).
+// is known. A report that is read and refused by the rule above is returned
+// as unread when it names a released order. Each unread report gets its own
+// alert rather than refusing the log, since the log is append-only and would
+// be refused on every later reading. A report that can be read and names no
+// released order changes nothing and raises no alert: it is
+// reconciliation's to explain (ADR 0019).
 // The exception is a Boost dry-run: it sends no order, so its engine refuses
 // every venue report, and each is returned as unread (ADR 0026, point 3,
 // "Mode", amended 2026-10-22).
@@ -326,8 +328,6 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 		} else if refused = o.neverSent(boost); refused == nil && !p.Describes(o.released()) {
 			refused = fmt.Errorf("it reports %s %s %s %s at %v, which does not describe order %s as released (%s %s %s %s at %.2f)",
 				p.AccountID, p.Side, event.FormatQuantity(p.Quantity, p.QuantityScale), p.InstrumentID, p.LimitPrice, o.ClientOrderID, o.AccountID, o.Side, event.FormatQuantity(o.Quantity, o.QuantityScale), o.InstrumentID, o.LimitPrice)
-		} else if refused == nil && boost != nil {
-			refused = boost.sharedVenue(client, p.OrderID)
 		}
 	case e.Type == event.FillEventType && momentum:
 		var p event.TargetWeightFillPayload
