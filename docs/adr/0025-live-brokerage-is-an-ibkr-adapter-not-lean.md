@@ -532,8 +532,9 @@ and nobody is told.
   clock also stepped back while a wait's name cannot be recorded, the page
   may be late by that step until a write succeeds. In that one case this
   departs from the 2026-12-14 clock rule (clarification 4), under which a
-  step back never delays the page. The owner has not been asked about this
-  departure by name.
+  step back never delays the page. It follows from the ratified rule that a
+  failed write of a wait's name is only logged. It is kept as a known limit,
+  outside the ratified text, and the owner has not been asked about it by name.
 - A failure to remove the record never discards a finished reading and never
   replaces a stop's own reason.
 - In an adapter that takes post-close readings, a record it cannot read is
