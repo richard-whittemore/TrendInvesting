@@ -299,20 +299,67 @@ func TestARetirementTheEngineCannotReadLeavesTheSaleAttempted(t *testing.T) {
 	}
 }
 
-// TestAVenueRecordTheEngineCannotReadStillNamesTheSale: a venue's execution
-// or listing naming the sale is evidence that it was sent, whatever else in
-// the record does not validate, so its retirement is never applied and the
-// sale is never attempted twice (fail closed, AGENTS.md; ADR 0019, amended
-// 2026-10-15).
+// TestAVersion2RetirementLeavesABoostSaleAttempted: Boost's engine reads a
+// retirement at version 1 only, and a sale back to 98% is released in whole
+// shares, so a version 2 retirement, which holds fractional quantities (ADR
+// 0026, D7-F), retires none, whatever quantity it states (ADR 0015; ADR 0019,
+// amended 2026-10-15).
+func TestAVersion2RetirementLeavesABoostSaleAttempted(t *testing.T) {
+	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
+	whole := retiredEntry(t, "joint-sale-1")
+	whole.Envelope.SchemaVersion = event.OrderRetiredFractionalVersion
+	fractional := func(quantity int64) journal.Entry {
+		return recorded(t, journal.KindInput, "retired:joint-sale-1", event.OrderRetiredEventType, event.OrderRetiredFractionalVersion, event.OrderRetiredPayload{
+			AccountID: "joint", ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: quantity, QuantityScale: event.FractionalQuantityScale, LimitPrice: 90,
+			Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter,
+			RetiredAt: time.Date(2026, time.October, 17, 14, 0, 0, 0, time.UTC),
+		})
+	}
+	for name, retired := range map[string]journal.Entry{"in whole shares": whole, "of the same shares": fractional(5 * event.FractionalQuantityScale), "of the same number": fractional(5)} {
+		end, err := restart.ReadEndState([]journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), retired}, "joint", "run-1.log")
+		if err != nil || !end.SaleAttempted || end.SaleClientOrderID != "joint-sale-1" || end.SaleRetiredAttempts != 0 {
+			t.Errorf("a version 2 retirement %s: ReadEndState = %+v, %v, want the sale still attempted", name, end, err)
+		}
+	}
+}
+
+// TestAVenueRecordTheEngineCannotReadStillNamesTheSale: a venue's report at
+// a version the engine reads, or its execution or listing at any, is evidence
+// that the sale it names was sent, whatever else in it does not validate, so
+// the sale's retirement is never applied and the sale never attempted twice
+// (fail closed, AGENTS.md; ADR 0019, amended 2026-10-15).
 func TestAVenueRecordTheEngineCannotReadStillNamesTheSale(t *testing.T) {
 	halted := engineStateEntry(t, event.EngineStatePayload{State: event.EngineStateHalted, Reason: event.EngineStateReasonRiskLimitBreached, Detail: "x"})
-	fill := fillOf(t, "joint-sale-1", "joint")
-	fill.Envelope.SchemaVersion = 99
-	for name, named := range map[string]journal.Entry{"execution": fill, "listing": saleListed(t, "joint-sale-1")} {
+	fill, listing := fillOf(t, "joint-sale-1", "joint"), saleListed(t, "joint-sale-1")
+	fill.Envelope.SchemaVersion, listing.Envelope.SchemaVersion = 99, 99
+	report := event.LimitOrderLifecyclePayload{AccountID: "joint", ClientOrderID: "joint-sale-1", InstrumentID: "SPY", Side: event.OrderSideSell, Quantity: 5, LimitPrice: 90}
+	if report.ValidateSchema(event.OrderLifecycleLimitVersion) == nil {
+		t.Fatal("setup: a report with no venue order, status or time validates")
+	}
+	for name, named := range map[string]journal.Entry{
+		"execution at version 99":                    fill,
+		"listing at version 99":                      listing,
+		"report with no venue order, status or time": recorded(t, journal.KindInput, "lifecycle:joint-sale-1", event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, report),
+	} {
 		end, err := restart.ReadEndState([]journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), named, retiredEntry(t, "joint-sale-1")}, "joint", "run-1.log")
 		if err != nil || !end.SaleAttempted || end.SaleRetiredAttempts != 0 {
-			t.Errorf("an unreadable %s: ReadEndState = %+v, %v, want the sale still attempted", name, end, err)
+			t.Errorf("a venue's %s: ReadEndState = %+v, %v, want the sale still attempted", name, end, err)
 		}
+	}
+}
+
+// TestCheckSaleAttemptRefusesAnUnreadableInheritedApproval: the approved
+// log's own approval may carry the incident's sale as attempted, so one that
+// cannot be read refuses by its ID, with no other check before this one,
+// rather than reading as no attempt (ADR 0019, amended 2026-10-15; fail
+// closed, AGENTS.md).
+func TestCheckSaleAttemptRefusesAnUnreadableInheritedApproval(t *testing.T) {
+	broken := approvalEntry(t, event.OperatorRunApprovedPayload{})
+	err := restart.CheckSaleAttempt([]journal.Entry{broken}, event.OperatorRunApprovedPayload{
+		AccountID: "joint", IncidentInForce: &event.IncidentInForce{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: new(false)},
+	}, "run-1.log")
+	if err == nil || !strings.Contains(err.Error(), broken.Envelope.ID) || !strings.Contains(err.Error(), "run-1.log") {
+		t.Errorf("CheckSaleAttempt = %v, want a refusal naming %s in run-1.log", err, broken.Envelope.ID)
 	}
 }
 

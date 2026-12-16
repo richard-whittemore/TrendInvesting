@@ -252,8 +252,10 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 		}
 		switch {
 		case entry.Kind == journal.KindInput && env.Type == event.OperatorRunApprovedEventType:
-			// Decoded already by incidentAtEnd, at its recorded version.
-			inherited, _ := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
+			inherited, err := event.DecodeRecordedOperatorRunApproved(env.Payload, env.SchemaVersion)
+			if err != nil {
+				return saleAttempt{}, fmt.Errorf("engine: %s in %s: %w", env.ID, logName, err)
+			}
 			if in := inherited.IncidentInForce; in != nil && incident != "" && in.IncidentID == incident {
 				a.attempted, a.clientOrderID, a.retired = *in.SaleAttempted, in.SaleClientOrderID, in.SaleRetiredAttempts
 			}
@@ -280,7 +282,10 @@ func saleAttemptAtEnd(entries []journal.Entry, incident, accountID, logName stri
 				return saleAttempt{}, err
 			}
 			// The engine refuses a retirement it cannot read (ADR 0015), so
-			// it retired nothing and the attempt stays spent.
+			// it retired nothing and the attempt stays spent. Boost's engine
+			// reads version 1 only; version 2 holds fractional quantities
+			// (ADR 0026, D7-F), so it never describes a sale back to 98%,
+			// released in whole shares, and retire refuses it.
 			if !slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) || p.ValidateSchema(env.SchemaVersion) != nil {
 				continue
 			}
@@ -356,13 +361,14 @@ func newRetirements(account string) *retirements {
 // record that cannot be decoded refuses, through decode, and so does a
 // release that does not read at its schema version (readDecision).
 //
-// Invariant: a venue's report, execution or listing is held to nothing
-// beyond the above, so one that does not validate still names its order. It
-// is evidence that the order was sent, and an earlier build may have read
-// one this build would not (ADR 0015): passing it over could apply a
-// retirement that build refused and attempt the incident's one sale twice
-// (ADR 0019, amended 2026-10-15; fail closed, AGENTS.md). Taken at its word,
-// it leaves the attempt spent.
+// Invariant: none of the three is validated beyond the above. A lifecycle
+// report names its order only at version 2 in whole shares or version 4 at
+// the fractional scale, and not when synthetic; at any other version it
+// names none. An execution or a listing names its order at any version. One
+// that meets this and does not validate still names its order: it is
+// evidence that the order was sent, and passing it over could apply a
+// retirement an earlier build refused and attempt the incident's one sale
+// twice (ADR 0015; ADR 0019, amended 2026-10-15; fail closed, AGENTS.md).
 //
 // input is the input whose decisions entry is among, recorded with an
 // order's first release.
