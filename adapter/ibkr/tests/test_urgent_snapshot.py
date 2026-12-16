@@ -399,6 +399,33 @@ class ExtraSnapshotTests(unittest.TestCase):
                 self.assertEqual((len(self.full()), len(self.planned())), (1, 1))
                 self.assertLessEqual(self.reads() - before, start + 1, "the start's own reads, and no extra one")
 
+    def test_a_stop_at_its_reconciliation_drops_the_snapshot_and_takes_no_second(self):
+        """The snapshot was not sent when it was read, so it is never sent late; the sale waits for the scheduled one."""
+        for commits in (True, False):
+            with self.subTest(commits=commits):
+                self.setUp()
+                loop = self.started()
+                self.withheld_only(loop)
+                decide = self.engine.decide
+
+                def cut(envelope):
+                    if envelope["type"] != RECONCILIATION_TYPE:
+                        return decide(envelope)
+                    if commits:
+                        decide(envelope)
+                    raise EngineUnavailable("synthetic")
+                with mock.patch.object(self.engine, "decide", cut), self.assertRaises(EngineUnavailable):
+                    loop.step()
+                with self.assertLogs("ibkr", "WARNING") as said:
+                    again = self.restarted(loop)
+                    before = self.reads()
+                    self.at(again, 10, 2, steps=4)
+                self.assertIn("dropped unsent", "".join(said.output))
+                self.assertIn("already begun", "".join(said.output))
+                self.assertEqual(len(self.engine.inputs(RECONCILIATION_TYPE)), 1)
+                self.assertEqual((self.full(), self.planned(), self.reads(), again.outbox.load()), ([], [], before, []))
+                self.assertTrue(self.engine.waits)
+
     def test_one_left_queued_is_dropped_never_sent_late(self):
         for restart in (False, True):
             with self.subTest(restart=restart):
@@ -437,20 +464,43 @@ class ExtraSnapshotTests(unittest.TestCase):
         self.urgent(again, 12, 0)
         self.assertEqual(len(self.full()), 1, "the next alarm gets its own")
 
-    def test_an_engine_log_that_cannot_be_judged_costs_only_the_snapshot(self):
+    def test_an_engine_log_that_cannot_be_judged_is_read_again_only_once_it_has_new_records(self):
+        """Read whole at every turn, it would hold the loop's one thread for the rest of the session."""
         loop = self.started()
         self.withheld_only(loop)
-        with mock.patch("urgent_snapshot.episode", side_effect=KeyError("synthetic")), \
+        with mock.patch("urgent_snapshot.episode", side_effect=KeyError("synthetic_field")) as judged, \
                 self.assertLogs("ibkr", "WARNING") as said:
+            for _ in range(20):
+                loop.step()
+            self.assertEqual(judged.call_count, 1)
+            self.at(loop, 10, 5, steps=20)  # the next margin reading is a new record
+            self.assertEqual(judged.call_count, 2)
+        lines = [o for o in said.output if "extra full snapshot" in o]
+        self.assertEqual(len(lines), 1, "said once")
+        self.assertIn("KeyError", lines[0])
+        self.assertIn("synthetic_field", lines[0])
+        self.at(loop, 10, 10)
+        self.assertEqual(len(self.planned()), 1, "judged again with a new record, and the sale still gets its snapshot")
+
+    def test_the_waits_are_bounded_and_the_page_clock_is_judged_between_them(self):
+        """ADR 0025, clarification 4: an open episode's clock is judged through each long wait."""
+        loop = self.started()
+        self.withheld_only(loop)
+        self.fake.marks = {}
+        calls, pause = [], loop.conn.pause
+
+        def paused(seconds):
+            calls.append(seconds)
+            pause(seconds)
+        with mock.patch.object(loop.conn, "pause", paused), \
+                mock.patch.object(loop._incomplete, "judge_clock", lambda: calls.append("clock")):
             loop.step()
-        self.assertIn("could not be judged", "".join(said.output))
-        self.at(loop, 10, 2)
-        self.assertEqual(len(self.full()), 1, "judged again at the next turn")
+        self.assertEqual(calls[1:], ["clock", 5.0, "clock", 15.0, "clock", 30.0, "clock"])
 
 
 def group(n, kind, payload, *decisions):
-    return [(n, "input", {"id": "in-{}".format(n), "type": kind, "payload": payload, "recorded_at": "2026-12-16T15:00:00Z"})] + [
-        (n, "decision", {"id": "d", "type": t, "payload": p}) for t, p in decisions]
+    return [(n, "input", {"id": "in-{}".format(n), "type": kind, "payload": payload, "schema_version": 1})] + [
+        (n, "decision", {"id": "d", "type": t, "payload": p, "schema_version": 1}) for t, p in decisions]
 
 
 class EpisodeTests(unittest.TestCase):
@@ -479,6 +529,13 @@ class EpisodeTests(unittest.TestCase):
             self.assertIsNone(episode(self.opened() + [group(2, "x", self.READING, (kind, payload))]), (kind, payload))
         other = group(2, "x", {}, (PLANNED, {"client_order_id": "tw-boost-exit"}))
         self.assertIsNotNone(episode(self.opened() + [other]), "another order ends nothing")
+
+    def test_a_record_of_a_schema_version_this_adapter_does_not_read_is_refused_by_name(self):
+        for kind in (ALARM, WITHHELD):
+            groups = self.opened()
+            next(e for _, _, e in groups[0] if e["type"] == kind)["schema_version"] = 99
+            with self.assertRaisesRegex(ValueError, kind + ".*schema version 99"):
+                episode(groups)
 
     def test_only_a_full_snapshot_read_at_or_after_the_alarm_answers_it(self):
         for read_at, answered in (("2026-12-16T14:59:59Z", False), ("2026-12-16T15:00:00Z", True)):
@@ -536,6 +593,38 @@ class RealEngineTests(ScenarioTest):
                          (margin.stamp(nyse_calendar.session_close(monday)), True), latest["not_as_of_close"])
         decided = [d["payload"] for d in s.decisions(close) if d["type"] == "strategy.targets.decided"]
         self.assertEqual([d.get("withheld_reason", "") for d in decided], [""])
+
+    def test_an_earlier_close_delivered_after_the_extra_snapshot_is_withheld_and_stops_nothing(self):
+        """Monday's file comes only on Tuesday at 11:00, after Tuesday's extra snapshot: read after Tuesday's open, it
+        cannot stand for Monday's close (ADR 0019, amended 2026-10-27), and is stamped at its read time, so the engine
+        takes every snapshot in order and withholds Monday, as with no extra snapshot."""
+        monday, tuesday = date(2027, 1, 11), date(2027, 1, 12)
+        for urgent in (False, True):
+            with self.subTest(urgent=urgent):
+                s = self.begin(monday)
+                s.gateway.marks = {SPY_CON_ID: 650.0}
+                net = s.held * Decimal("650.00") / Decimal("1.47")
+                if urgent:
+                    s.gateway.summary = [(a, t, str(round({"NetLiquidation": net, "ExcessLiquidity": net / 10}.get(
+                        t, Decimal(v)), 2)), c) for a, t, v, c in s.gateway.summary]
+                s.at(tuesday, 9, 59)
+                steps = [0]
+
+                def until():
+                    steps[0] += 1
+                    if steps[0] == 30:
+                        s.clock.set(ny(tuesday, 10))
+                    return steps[0] > 200 and s.outbox_empty()
+                self.assertEqual(s.adapter(until), 0, s.log_tail())
+                self.assertEqual(len(s.gateway.placed), int(urgent))
+                close = close_id(monday)
+                self.assertEqual(self.morning(tuesday, lambda: s.committed(close) and s.outbox_empty(), hour=11), 0,
+                                 s.log_tail())
+                stamps = [i["payload"]["as_of"] for i in s.of(BROKER_SNAPSHOT_TYPE)]
+                self.assertEqual((len(stamps), stamps), (3 if urgent else 2, sorted(set(stamps))))
+                self.assertFalse(s.of(BROKER_SNAPSHOT_TYPE)[-1]["payload"]["as_of_close"])
+                decided = [d["payload"] for d in s.decisions(close) if d["type"] == "strategy.targets.decided"]
+                self.assertEqual([d.get("withheld_reason") for d in decided], ["stale-account-snapshot"])
 
 
 if __name__ == "__main__":

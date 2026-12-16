@@ -1497,6 +1497,10 @@ class AdapterLoop:
             if why:
                 log.info("ibkr extra full snapshot read again in %.0fs: %s", wait, why)
                 self.conn.pause(wait)
+            # A wait applies IBKR's callbacks and nothing else of a step, so
+            # an open episode's clock is judged here (ADR 0025, amended
+            # 2026-12-14, clarification 4) and overdue commissions below.
+            self._incomplete.judge_clock()
             self._pump_all()
             if not self.ready():
                 return None, "the link to IB Gateway went"

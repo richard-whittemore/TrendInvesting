@@ -691,7 +691,19 @@ decide the sale during the session. The engine still makes the decision.
   for a complete IBKR reading" page. If IBKR never finished its positions or
   open orders, the link is made again and matched, as after any such read.
 - **Never late.** One that could not go to the engine at once is dropped at the
-  adapter's next turn or start.
+  adapter's next turn or start. If the adapter stops after sending the
+  reconciliation but before the snapshot, the engine keeps the reconciliation
+  alone (as after a reconnect), and the sale waits for the next scheduled
+  snapshot.
+- **What waits meanwhile.** The waits between tries add up to at most 50
+  seconds, and each try's own reads are on top, as for the reading after the
+  close. IBKR's messages are still taken in, overdue commissions and the clock
+  of the 60-minute page are still checked between tries. A margin reading due
+  in that time may be missed, and an input recorded meanwhile goes to the engine
+  when the read ends. It never starts with an input or order already waiting.
+- **If the engine's log can't be judged** (for example, a record in a version
+  this adapter does not know), no extra snapshot is taken. The journal says once
+  what was wrong, and the adapter looks again when the log has a new record.
 
 What the journal says (`journalctl -u ti-adapter-boost`): `ibkr extra full
 snapshot begun`, then `recorded for the engine`; or `waits: <why>`, `not taken:

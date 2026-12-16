@@ -30,14 +30,19 @@ figures from before it.
 It belongs to the alarm's own session: it is begun and stamped while the NYSE
 is open, on the alarm's New York date. One stamped at or after the close would
 be later than that close's own snapshot, which the engine would then refuse as
-not following it. It goes as a reconciliation and the broker snapshot of one
+not following it. An earlier close delivered only after it, its file late, was
+already read after the next open, so it is stamped at its read time and
+withheld with or without it (AdapterLoop._morning_proof, _not_as_of_close).
+It goes as a reconciliation and the broker snapshot of one
 reading, with no account.snapshot, so the next reading after the close is
 compared with the same previous close as without it (book_basis).
 
 While anything is to go first (held) it waits, and is still owed. What it
 records is sent in the turn that read it; one still in the outbox at a later
 turn or start is dropped (drop_unsent), as a margin reading is: sent late it
-would size a sale from old figures.
+would size a sale from old figures. So a stop between its reconciliation and
+itself leaves the reconciliation alone with the engine, as a reconnect's is,
+and the sale waits for the next scheduled snapshot.
 
 A failure here is logged and nothing more. It writes no incomplete-read
 record and ends none, so ADR 0025's stops and pages are judged by their own
@@ -45,11 +50,12 @@ reads alone.
 """
 import json
 import logging
+import os
 from collections import namedtuple
 
 from delivery import market_open, nyse_calendar
 from flex import _write_whole
-from margin_reading import _time
+from margin_reading import MARGIN_READING_TYPE, _time
 from relay import LOG_INPUT, _committed_groups
 from snapshot import BROKER_SNAPSHOT_TYPE, RECONCILIATION_TYPE, broker_snapshot_record, reconciliation_record
 
@@ -61,6 +67,8 @@ CLAIM_VERSION = 1
 ALARM = "risk.margin.alarm"
 WITHHELD = "risk.sale.withheld"
 PLANNED = "strategy.order.planned"
+# The schema versions read here of each record an episode is judged from (internal/event; ADR 0015).
+VERSIONS = {ALARM: {1}, WITHHELD: {1}, PLANNED: {1, 2, 3}, BROKER_SNAPSHOT_TYPE: {1, 2, 3}, MARGIN_READING_TYPE: {1}}
 # The trigger, reason and level that open one (internal/event target_weight_safety.go).
 TRIGGER, STALE, URGENT = "margin-urgent", "stale-broker-snapshot", "urgent"
 # How the ID of an extra snapshot's input ends; its reconciliation's ID extends it, as a delivery's does.
@@ -76,9 +84,17 @@ sale's instrument and client order ID, and whether a full snapshot read at or af
 
 
 def episode(groups):
-    """The Episode open at the end of groups, the engine log's committed groups (relay._committed_groups), or None."""
+    """The Episode open at the end of groups, the engine log's committed groups (relay._committed_groups), or None.
+
+    ValueError names a record it is judged from whose schema version this
+    adapter does not read: never guessed at (ADR 0015; fail closed, AGENTS.md).
+    """
     level = alarm = alarm_at = found = None
     for group in groups:
+        for _, _, e in group:
+            if e["type"] in VERSIONS and e.get("schema_version") not in VERSIONS[e["type"]]:
+                raise ValueError("the engine's log holds {} {} at schema version {}, which this adapter does not "
+                                 "read".format(e["type"], e["id"], e.get("schema_version")))
         _, kind, envelope = group[0]
         payload = envelope["payload"]
         if found and kind == LOG_INPUT and envelope["type"] == BROKER_SNAPSHOT_TYPE and _read_at(payload) >= alarm_at:
@@ -127,6 +143,7 @@ class UrgentSnapshots:
         self._now = now
         self._new_id = new_id
         self._judge = True  # whether the engine's log may hold something not judged yet
+        self._unjudged = None  # the log's size and time when it last could not be judged
         self._owed = None  # the Episode whose extra snapshot is still to be taken
         self._done = None  # the alarm whose one extra snapshot is settled, taken or not
         self._said = ""  # the last reason said for waiting, or for a log not judged
@@ -196,16 +213,29 @@ class UrgentSnapshots:
         return not why
 
     def _look(self):
-        """Judge the engine's log: the episode open now, and whether its extra snapshot is still owed."""
+        """Judge the engine's log: the episode open now, and whether its extra snapshot is still owed.
+
+        A log that cannot be judged is judged again only once it has changed
+        (the engine only appends to it), so it is not read whole at every turn.
+        """
+        try:
+            stat = os.stat(self._engine_log_path)
+            stamp = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            stamp = ("no log",)  # which the read below says
+        if stamp == self._unjudged:
+            return
         try:
             found = episode(_committed_groups(self._engine_log_path).groups)
         except Exception as err:  # noqa: BLE001 - reads a file only; the loop's own reads of the log stop the adapter
-            why = "the engine's log could not be judged ({})".format(type(err).__name__)
+            self._unjudged = stamp
+            why = "the engine's log could not be judged ({}: {})".format(type(err).__name__, err)
             if why != self._said:
                 self._said = why
-                log.warning("ibkr extra full snapshot: %s; it is judged again at the next turn", why)
+                log.warning("ibkr extra full snapshot: %s; no extra full snapshot is taken until it can be, and it is judged "
+                            "again when the log has a new record", why)
             return
-        self._judge, self._said = False, ""
+        self._judge, self._unjudged, self._said = False, None, ""
         if self._owed is not None and (found is None or found.alarm != self._owed.alarm):
             log.info("ibkr extra full snapshot not taken: the urgent sale of %s no longer waits for one (its alarm "
                      "changed or the sale was decided)", self._owed.instrument)
