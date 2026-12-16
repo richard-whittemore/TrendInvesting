@@ -896,7 +896,7 @@ func TestEngineRunHonoursContextCancellation(t *testing.T) {
 // emissions from earlier, successful Apply calls, PLUS the failing call's
 // own emission — rather than discarding everything the moment Apply returns
 // an error. Without this, a handler's own halt-and-explain event (e.g.
-// internal/strategy's capital-safety halt) would never reach the journal:
+// a capital-safety halt) would never reach the journal:
 // the run would fail closed silently at exactly the moment a reviewer most
 // needs to see why.
 func TestEngineRunJournalsPriorAndFinalEmissionsAlongsideHandlerError(t *testing.T) {

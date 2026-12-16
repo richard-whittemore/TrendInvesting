@@ -223,3 +223,200 @@ func TestAReadingTheGateRefusesChangesNothing(t *testing.T) {
 		t.Errorf("an IRA: %v, want it refused", err)
 	}
 }
+
+// readAs is boosted with the margin alarm's ratio still urgent, stamped asOf
+// minutes after the fixture time and read at readAt minutes after it: as of
+// a close when it was read later, at its read time when they are the same.
+func readAs(asOf, readAt time.Duration) event.BrokerSnapshotPayload {
+	s := boosted()
+	s.AsOf, s.ReadAt, s.ExcessLiquidity, s.ReadNetLiquidation = at.Add(asOf), at.Add(readAt), 1000, s.NetLiquidation
+	if s.AsOfClose = readAt > asOf; !s.AsOfClose {
+		s.NotAsOfClose = "read during the session"
+	}
+	return s
+}
+
+// withheldStale asks for trigger's sale when minutes after the fixture time
+// and requires it withheld as stale.
+func withheldStale(t *testing.T, g *risklimit.Gate, trigger string, when time.Duration) {
+	t.Helper()
+	s, ok, err := g.Sale(trigger, "SPY", at.Add(when), 0.98, 0.05)
+	if err != nil || !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldStaleBrokerSnapshot {
+		t.Fatalf("setup: %+v %v %v, want the sale withheld as stale", s, ok, err)
+	}
+}
+
+// decides requires snapshot s to fire the urgent alarm's sale or not, and
+// BrokerFires to say so first, with no alarm record and no lapse.
+func decides(t *testing.T, g *risklimit.Gate, id string, s event.BrokerSnapshotPayload, want bool) {
+	t.Helper()
+	if urgent, exit, err := g.BrokerFires(id, s); err != nil || urgent != want || exit {
+		t.Errorf("%s: BrokerFires %v %v %v, want urgent %v", id, urgent, exit, err, want)
+	}
+	if obs := observe(t, g, id, s); obs.Urgent != want || obs.RetryExit || obs.Alarm != nil || len(obs.Lapsed) != 0 {
+		t.Errorf("%s: %+v, want urgent %v and nothing else", id, obs, want)
+	}
+}
+
+// sells requires the urgent alarm's sale to be planned under tag from the
+// snapshot id.
+func sells(t *testing.T, g *risklimit.Gate, tag, id string) {
+	t.Helper()
+	if s, ok := requestSale(t, g, event.SaleTriggerMarginUrgent); !ok || s.Order == nil || s.Order.Tag != tag || s.Order.Sale.SnapshotID != id {
+		t.Errorf("sale: %+v, want %s sized from %s", s, tag, id)
+	}
+}
+
+// TestAStaleWithheldMarginSaleWaitsForASnapshotReadAtOrAfterTheAlarm: the
+// release is judged by when the snapshot was read, to the second and not by
+// its stamp, against the reading that raised the alarm; one read earlier
+// leaves the sale waiting for the next (ADR 0019, amended 2026-12-15).
+func TestAStaleWithheldMarginSaleWaitsForASnapshotReadAtOrAfterTheAlarm(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		readAt   time.Duration
+		released bool
+	}{
+		{"read a second before the alarm's reading", time.Hour - time.Second, false},
+		{"read at the same instant", time.Hour, true},
+		{"read a second after", time.Hour + time.Second, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			observe(t, g, "broker:0", boosted())
+			observeReading(t, g, "margin:60", reading(60, 1000))
+			withheldStale(t, g, event.SaleTriggerMarginUrgent, time.Hour)
+			decides(t, g, "broker:10", readAs(10*time.Minute, c.readAt), c.released)
+			id := "broker:10"
+			if !c.released {
+				id = "broker:70"
+				decides(t, g, id, readAs(70*time.Minute, 70*time.Minute), true)
+			}
+			sells(t, g, "margin-alarm:joint:margin:60", id)
+		})
+	}
+}
+
+// TestAnAlarmASnapshotRaisedIsTimedByThatSnapshotsRead: an alarm a full
+// snapshot raised, by its ratio or by having no reading, is as of when that
+// snapshot was read, not its stamp, so a later snapshot read before it
+// leaves the stale sale waiting (ADR 0019, amended 2026-12-15).
+func TestAnAlarmASnapshotRaisedIsTimedByThatSnapshotsRead(t *testing.T) {
+	blind := readAs(40*time.Minute, time.Hour)
+	blind.Unreadable, blind.ExcessLiquidity = []string{event.BrokerComponentExcessLiquidity}, 0
+	for _, c := range []struct {
+		cause  string
+		raises event.BrokerSnapshotPayload
+	}{{event.MarginAlarmCauseRatio, readAs(40*time.Minute, time.Hour)}, {event.MarginAlarmCauseNoReading, blind}} {
+		t.Run(c.cause, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			observe(t, g, "broker:0", boosted())
+			if obs := observe(t, g, "broker:40", c.raises); !obs.Urgent || obs.Alarm == nil || obs.Alarm.Cause != c.cause {
+				t.Fatalf("setup: %+v, want urgent by %s", obs, c.cause)
+			}
+			withheldStale(t, g, event.SaleTriggerMarginUrgent, 3*time.Hour)
+			decides(t, g, "broker:50", readAs(50*time.Minute, 50*time.Minute), false)
+			decides(t, g, "broker:60", readAs(time.Hour, time.Hour), true)
+			sells(t, g, "margin-alarm:joint:broker:40", "broker:60")
+		})
+	}
+}
+
+// TestALaterUrgentReadingDoesNotMoveTheAlarmsTime: the reading that raised
+// the alarm is the one that turned it urgent, so a later reading that finds
+// it urgent still does not make the sale wait longer (ADR 0019, amended
+// 2026-12-15).
+func TestALaterUrgentReadingDoesNotMoveTheAlarmsTime(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	observe(t, g, "broker:0", boosted())
+	observeReading(t, g, "margin:60", reading(60, 1000))
+	withheldStale(t, g, event.SaleTriggerMarginUrgent, time.Hour)
+	observeReading(t, g, "margin:65", reading(65, 900))
+	decides(t, g, "broker:62", readAs(62*time.Minute, 62*time.Minute), true)
+	sells(t, g, "margin-alarm:joint:margin:60", "broker:62")
+}
+
+// TestANewAlarmsSaleWaitsForItsOwnReading: an alarm that cleared lapses its
+// waiting sale, and the next one's sale waits from the reading that raised
+// the next one (ADR 0019, amended 2026-12-15).
+func TestANewAlarmsSaleWaitsForItsOwnReading(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	observe(t, g, "broker:0", boosted())
+	observeReading(t, g, "margin:60", reading(60, 1000))
+	withheldStale(t, g, event.SaleTriggerMarginUrgent, time.Hour)
+	if obs := observeReading(t, g, "margin:65", reading(65, 5000)); len(obs.Lapsed) != 1 {
+		t.Fatalf("cleared: %+v, want the waiting sale lapsed", obs)
+	}
+	observeReading(t, g, "margin:70", reading(70, 1000))
+	withheldStale(t, g, event.SaleTriggerMarginUrgent, 70*time.Minute)
+	decides(t, g, "broker:10", readAs(10*time.Minute, 66*time.Minute), false)
+	decides(t, g, "broker:20", readAs(20*time.Minute, 70*time.Minute), true)
+	sells(t, g, "margin-alarm:joint:margin:70", "broker:20")
+}
+
+// TestTheExitsRetryDoesNotWaitForTheAlarm: a sale Boost's exit fired is
+// decided again from the next snapshot that can size it, as before, though
+// the urgent alarm's sale under the same engagement waits for one read at or
+// after the alarm (ADR 0019, amended 2026-10-17, reading 1, and 2026-12-15).
+func TestTheExitsRetryDoesNotWaitForTheAlarm(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	observe(t, g, "broker:0", boosted())
+	kill(t, g, "kill:1", true)
+	withheldStale(t, g, event.SaleTriggerExit, time.Hour)
+	observeReading(t, g, "margin:60", reading(60, 1000))
+	withheldStale(t, g, event.SaleTriggerMarginUrgent, time.Hour)
+	if obs := observe(t, g, "broker:10", readAs(10*time.Minute, 50*time.Minute)); obs.Urgent || !obs.RetryExit {
+		t.Fatalf("%+v, want the exit's sale alone decided again", obs)
+	}
+	if s, ok := requestSale(t, g, event.SaleTriggerExit); !ok || s.Order == nil || s.Order.Tag != "kill:1" || s.Order.Sale.Trigger != event.SaleTriggerExit {
+		t.Errorf("sale: %+v, want the exit's", s)
+	}
+	// It is one sale under one tag, so the alarm does not sell again.
+	decides(t, g, "broker:70", readAs(70*time.Minute, 70*time.Minute), false)
+}
+
+// TestAMissingTimeNeverReleasesTheMarginSale: a snapshot that states no read
+// time is taken as read at its stamp, which is then its read time; one that
+// should state it and does not is refused; and with no time for the
+// alarm nothing releases the sale (fail closed, AGENTS.md).
+func TestAMissingTimeNeverReleasesTheMarginSale(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	observe(t, g, "broker:0", boosted())
+	observeReading(t, g, "margin:60", reading(60, 1000))
+	withheldStale(t, g, event.SaleTriggerMarginUrgent, time.Hour)
+	unstated := func(minutes int) event.BrokerSnapshotPayload {
+		s := boosted()
+		s.AsOf, s.ExcessLiquidity = at.Add(time.Duration(minutes)*time.Minute), 1000
+		return s
+	}
+	decides(t, g, "broker:59", unstated(59), false)
+	missing := readAs(61*time.Minute, 62*time.Minute)
+	missing.ReadAt = time.Time{}
+	if _, err := g.ObserveBroker("broker:61", missing); err == nil || !strings.Contains(err.Error(), "read at") {
+		t.Errorf("a close stamp with no read time: %v, want it refused", err)
+	}
+	if _, err := g.ObserveBroker("broker:none", event.BrokerSnapshotPayload{AccountID: "joint"}); err == nil {
+		t.Error("a snapshot with no time was read")
+	}
+	restore := g.ForgetAlarmTime()
+	decides(t, g, "broker:63", unstated(63), false)
+	restore()
+	decides(t, g, "broker:64", unstated(64), true)
+	sells(t, g, "margin-alarm:joint:margin:60", "broker:64")
+}
+
+// TestOnlyASaleWithheldAsStaleWaitsForTheAlarmsReading: the rule names a
+// margin sale withheld as stale, so one withheld for values that are not
+// positive is decided again from the next snapshot that can size it, as
+// before (ADR 0019, amended 2026-10-17, reading 1, and 2026-12-15).
+func TestOnlyASaleWithheldAsStaleWaitsForTheAlarmsReading(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	worthless := boosted()
+	worthless.Positions[0].Mark = 0
+	observe(t, g, "broker:0", worthless)
+	observeReading(t, g, "margin:10", reading(10, 1000))
+	if s, ok, err := g.Sale(event.SaleTriggerMarginUrgent, "SPY", at.Add(10*time.Minute), 0.98, 0.05); err != nil || !ok || s.Withheld == nil || s.Withheld.Reason != event.SaleWithheldNotPositive {
+		t.Fatalf("setup: %+v %v %v, want it withheld as not positive", s, ok, err)
+	}
+	decides(t, g, "broker:5", readAs(5*time.Minute, 9*time.Minute), true)
+}

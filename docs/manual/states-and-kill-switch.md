@@ -429,7 +429,10 @@ readable and positive, while what fired it is still in force:
   or under the kill switch);
 - for the alarm, while it stays urgent. A snapshot with no Excess Liquidity
   reading leaves the alarm where it was, so a later snapshot that can size
-  the sale still sends it, even without that reading.
+  the sale still sends it, even without that reading. A sale withheld as
+  `stale-broker-snapshot` also waits for a snapshot **read at or after the
+  reading that raised the alarm** (rules version 1.40.0; ADR 0019, amended
+  2026-12-15), which can only delay it. Boost's exit does not wait for this.
 
 Otherwise the withheld sale lapses, its attempt unspent, and the program
 records one more `risk.sale.withheld`, with reason `lapsed`, so the journal
@@ -508,7 +511,8 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
   waits.** The sale is sized only from the latest full snapshot, which during
   the day is normally the last close's and too old. It is withheld as
   `stale-broker-snapshot`, its attempt unspent, and decided again at the next
-  full snapshot, normally after the close, if the alarm is still urgent. The
+  full snapshot read at or after that reading, normally after the close, if
+  the alarm is still urgent. The
   page says so: *the automatic sale waits for a fresh account reading; sell
   by hand if it matters now*. If you do, stop the adapter, then the engine,
   first ("Selling by hand safely").
@@ -528,9 +532,17 @@ What a margin reading does (ADR 0026, note of 2026-12-15):
 - **A reading that clears the alarm** lapses the waiting sale.
 - **Later evidence wins, by when it was read.** A reading no later than the
   last one is refused. A full snapshot read before the latest margin reading
-  becomes the latest snapshot but does not move the alarm back. As the
-  latest snapshot it still decides a waiting sale again, so that sale can go
-  from a snapshot read before the reading that raised the alarm.
+  becomes the latest snapshot but does not move the alarm back. If it was
+  also read before the reading that raised the alarm, the alarm's sale
+  withheld as stale keeps waiting for a later one; one read in the same
+  second as that reading, or after it, can release the sale. A later urgent
+  reading does not move that time (ADR 0019, amended 2026-12-15).
+- **A snapshot passed over this way leaves no record of it.** The journal
+  shows the snapshot arriving and no sale, and nothing says the sale is still
+  waiting; no alert is sent. The snapshot also ends the stale episode, as any
+  new one does. So a full snapshot after an urgent alarm does not by itself
+  mean the sale was decided: compare its `read_at` (or `as_of`, where it has
+  none) with the `as_of` of the margin reading that raised the alarm.
 - **A reading that could not be taken leaves no record.** Silence never sells.
 - An IRA's engine refuses the record: it has no margin alarm.
 
@@ -731,7 +743,7 @@ account's name; an IRA's alerts carry its own.
 | `<account>: sale back to 98% refused, sell by hand (<instrument>)`, urgent, beside `<account>: order refused (broker-holding)` | The risk gate refused the sale back to 98% itself because it is larger than IBKR's holding net of working sells. The refusal spends the attempt, so the program cannot make that sale again in this incident, engagement or alarm. Once per sale. The page names the order and the gate's detail and carries the steps of "Selling by hand safely" | Before any hand sale, stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, sell back to 98% by hand, and start again as a fresh run whose approval states the book after your sale |
 | `broker-values-unreadable`. Alert: `joint: sale of SPY withheld, sell by hand (broker-values-unreadable)` | IBKR's holding, net liquidation, open orders or mark could not be read, or no IBKR snapshot is recorded yet. Nothing is guessed; the attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm. Degraded sells are refused too | Check the Gateway ([gateway-login runbook](../runbooks/gateway-login.md)). Sell back to 98% by hand if still needed, following "Selling by hand safely" |
 | `unknown-working-sell`. Alert: `joint: sale of SPY withheld, sell by hand (unknown-working-sell)`; the body says CONTAINMENT REQUIRED | A sell is working at IBKR that this program did not release (one you placed by hand, say). The attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm | Follow "Selling by hand safely": stop the adapter, then the engine (step 1, with its guard), cancel or settle that order and anything else working at IBKR, confirm nothing is working, then sell back to 98% by hand if still needed; then recover |
-| `stale-broker-snapshot` (a withheld sale). Alert: `<account>: sale of <instrument> withheld (<reason>)`, urgent, for the first withheld sale of an outage only, its reason always `stale-broker-snapshot` (for example `joint: sale of SPY withheld (stale-broker-snapshot)`) | The latest IBKR snapshot was too old to size the sale. Not an attempt: no state change, and **the program can still sell**: the sale is decided again from the next readable, positive snapshot while what fired it is still in force; otherwise it lapses | Check the Gateway and the adapter; if snapshots stay old and you must sell by hand, first stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), or the sale decided from the next good snapshot can go out beside yours |
+| `stale-broker-snapshot` (a withheld sale). Alert: `<account>: sale of <instrument> withheld (<reason>)`, urgent, for the first withheld sale of an outage only, its reason always `stale-broker-snapshot` (for example `joint: sale of SPY withheld (stale-broker-snapshot)`) | The latest IBKR snapshot was too old to size the sale. Not an attempt: no state change, and **the program can still sell**: the sale is decided again from the next readable, positive snapshot (for the margin alarm's sale, the next one read at or after the reading that raised the alarm) while what fired it is still in force; otherwise it lapses | Check the Gateway and the adapter; if snapshots stay old and you must sell by hand, first stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), or the sale decided from the next good snapshot can go out beside yours |
 | `non-positive-broker-values`. Alert: `joint: sale of SPY withheld, sell by hand (non-positive-broker-values)`, urgent, once per sale (the same sale withheld again at the next snapshot sends nothing more); also listed in `journal-query refusals` and the daily summary | IBKR reported a net liquidation or mark of zero or less, so the shares to keep cannot be worked out. Not an attempt, so **the program can still sell**: the sale is decided again from the next positive snapshot; until one comes, nothing sells. Other sells are not affected | Check the account at IBKR. If the next snapshots stay wrong and you must sell by hand, follow the steps the page gives ("Selling by hand safely") first: stop the adapter, then the engine (step 1, with its guard), or the sale decided again from the next good snapshot can go out beside yours |
 | `nothing-to-sell`. No alert; listed in `journal-query refusals` and the daily summary | The account is already at or below 98%, net of working sells. Nothing is sent | Nothing |
 | `lapsed`. No urgent alert; listed in the daily summary and `journal-query refusals` | What needed a withheld sale has ended (the exit no longer refused or planned, or the alarm no longer urgent), so it will not be decided again. The attempt stays unspent | Nothing, unless the account is still borrowed above Boost's target: then check why with `journal-query` |
