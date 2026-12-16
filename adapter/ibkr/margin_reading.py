@@ -65,12 +65,12 @@ from delivery import QUEUING, SESSION_OPEN, _remaining, market_open, nyse_calend
 from relay import read_engine_log
 from reports import UNSET_FIGURE
 from snapshot import BROKER_SNAPSHOT_TYPE, NET, OPEN_ORDERS, POSITIONS
+from wire import kinds
 
 log = logging.getLogger("ibkr")
 
-# internal/event MarginReadingEventType, MarginReadingSchemaVersion and MarginReadingCurrency.
-MARGIN_READING_TYPE = "account.margin.reading"
-MARGIN_READING_VERSION = 1
+MARGIN_READING_TYPE, MARGIN_READING_VERSION = kinds.MARGIN_READING
+# internal/event MarginReadingCurrency.
 CURRENCY = "USD"
 # The strategy whose engine reads the type, and the first rules version that
 # does (internal/targetweight RulesVersion).
