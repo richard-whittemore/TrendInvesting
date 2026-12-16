@@ -309,18 +309,28 @@ class AccountNotNamed(ValueError):
     """
 
 
+def names_an_account(row_account):
+    """Whether IBKR names any account at all on a row: a string with a visible character.
+
+    The one test of "names no account", for open orders and executions (names_this_account) and for positions
+    (account._add_position). Rule: ADR 0025 point 5 and AGENTS.md (fail closed): callers must never skip a row that
+    names none as if it named another account.
+    """
+    return isinstance(row_account, str) and any(c.isprintable() and not c.isspace() for c in row_account)
+
+
 def names_this_account(account, row_account, order_id, row, exec_id=None):
     """Whether IBKR names account on row (an Order or an Execution), or another of the login's accounts (ADR 0026
-    point 8); AccountNotNamed when it names none: anything but a string with a visible character.
+    point 8); AccountNotNamed when it names none (names_an_account).
 
-    The one check of whose a row is. Every path that records an open order or an execution, or lists one in a read,
-    must call it before the row's numbers are read: another account's that cannot be read must not stop this account's
-    adapter, and one naming no account must never be skipped, for it may be this account's own order, which would then
-    be placed a second time (ADR 0025 point 5; AGENTS.md: fail closed). The loop's clock cross-check and execution
-    count do neither: they only pass over a row that does not name this account, and the tracker's call stops on an
-    unnamed one. The message names no account number (ADR 0028).
+    The one check of whose an order or execution is. Every path that records an open order or an execution, or lists
+    one in a read, must call it before the row's numbers are read: another account's that cannot be read must not stop
+    this account's adapter, and one naming no account must never be skipped, for it may be this account's own order,
+    which would then be placed a second time (ADR 0025 point 5; AGENTS.md: fail closed). The loop's clock cross-check
+    and execution count do neither: they only pass over a row that does not name this account, and the tracker's call
+    stops on an unnamed one. The message names no account number (ADR 0028).
     """
-    if not isinstance(row_account, str) or not any(c.isprintable() and not c.isspace() for c in row_account):
+    if not names_an_account(row_account):
         raise AccountNotNamed(mask_accounts(
             "IBKR names no account on {}order {} of client {} (perm ID {}, order reference {!r}), so nobody can tell "
             "whose it is; look for it in IBKR: every start stops here while IBKR lists it".format(

@@ -142,6 +142,31 @@ class BrokerSnapshotTests(unittest.TestCase):
                 self.assertIn("positions", payload["unreadable"])
                 self.assertEqual(payload["positions"], [])
 
+    def test_a_position_row_naming_no_account_leaves_the_positions_unread_whatever_its_numbers(self):
+        # ADR 0019 and ADR 0025, amended 2026-12-14: nobody can tell whose the holding is, so the positions are a
+        # component IBKR did not give, beside this account's own rows or alone, and the reading says why.
+        for account in ("", None, " ", 7):
+            for quantity in (Decimal("9"), Decimal("0"), None):
+                for held in ([], [(ACCOUNT, contract(con_id=8314, symbol="IEF"), Decimal("2"), 1.0)]):
+                    with self.subTest(account=account, quantity=quantity, held=len(held)):
+                        h = connected()
+                        h.fake.summary = full_summary()
+                        h.fake.positions = held + [(account, contract(symbol=ACCOUNT), quantity, 1.0)]
+                        with self.assertLogs("ibkr", "WARNING") as logs:
+                            reading = read_account(h.conn)
+                            self.assertEqual((reading.unread, reading.positions), (frozenset({"positions"}), {}))
+                        self.assertEqual(reading.unended, frozenset(), "IBKR ended its list: the link is kept")
+                        self.assertIn("names no account", reading.summary)
+                        self.assertNotIn(ACCOUNT, reading.summary + "".join(logs.output))
+
+    def test_a_position_row_of_another_account_is_skipped_bad_numbers_included(self):
+        h = connected()
+        h.fake.summary = full_summary()
+        h.fake.positions = [(OTHER_ACCOUNT, contract(), None, None),
+                            (ACCOUNT, contract(), Decimal("2"), 1.0)]
+        reading = read_account(h.conn)
+        self.assertEqual((reading.positions, reading.unread), ({"SPY": 2}, frozenset()))
+
     def test_an_open_order_the_engine_cannot_read_makes_open_orders_unreadable(self):
         for name, row in {
             "an unknown status": (7, contract(), order(action="SELL"), state("Mystery")),

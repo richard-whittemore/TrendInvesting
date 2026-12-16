@@ -98,10 +98,13 @@ names was known, so check IBKR for every order around the time it was
 recorded. It also covers a report about an order the run released that the
 rule above does not count. A report that can be read about an order the run
 never released raises no alert: it is reconciliation's to explain. A fill in
-a Boost run that can be read is judged by the risk gate's own rule: one the
-rule refuses raises this alert only when its order is already acknowledged,
-since otherwise the order's "not acknowledged" alert covers it. The reporter's
-other alerts keep coming: one bad report in the log does not stop the
+a Boost run that can be read raises this alert on an order already retired,
+whatever it says. On any other order it is judged by the risk gate's own rule,
+and one the rule refuses raises this alert only when the order is already
+acknowledged. Before that, the order's "not acknowledged" alert covers it,
+unless the order is acknowledged or retired before that alert is sent: then no
+page names that fill. The
+reporter's other alerts keep coming: one bad report in the log does not stop the
 reporter reading the rest of it.
 
 Dry-run orders are recorded with `send` false and are never sent, so they are
@@ -229,8 +232,9 @@ momentum rebalance a retired sell ends the rebalance's buying: its buys,
 which would have been bought from that decision's prices and cash, are never
 planned, and once its orders are all finished the next decision decides
 afresh. A report from IBKR on a
-retired order afterwards proves the retirement wrong: the engine refuses it
-and the reporter raises the "venue report … not read" alert for it. A
+retired order afterwards proves the retirement wrong: the engine refuses it,
+which stops the adapter, and the reporter raises the "venue report … not
+read" alert for it, whether or not it matches the order as released. A
 dry-run never sends an order, so the engine refuses any retirement there.
 Engines before target-weight rules version 1.23.0 did not read a
 retirement at all, so a journal holding one does not replay under them.
@@ -332,6 +336,10 @@ incident reach a person; an order IBKR never acknowledged is one.
   retired order gets one routine notice and is never paged as
   unacknowledged; a retirement the engine refuses retires nothing; a report
   on a retired order afterwards is "not read".
+- `internal/report`, `TestEveryVenueReportOnARetiredOrderPagesOnce`, and
+  `cmd/reporter`, `TestABoostFillPastARetiredOrdersQuantityIsPagedOnce`: any
+  report or fill naming a retired order, matching it or not, pages once
+  however often the log is read.
 - `internal/report`, `TestARetiredOrderIsNoRejectionInTheStanding`: a
   report on a retired order is no rejection on the state-at-start message.
 - `internal/targetweight`, `TestBoostVerdictsRetireAnOrderNeverSent`: Boost's
@@ -420,4 +428,5 @@ know the previous run's orders that are still working, so IBKR's report
 about one of them is refused by the engine and raises no "not read" alert.
 And a Boost run's fills are read by the risk gate's rule, which the reporter
 shares: an accepted fill acknowledges its order, and a refused one raises the
-"not read" alert only when its order is already acknowledged.
+"not read" alert only when its order is already acknowledged. On an order
+already retired, every fill raises it.

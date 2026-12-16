@@ -175,7 +175,9 @@ def read_account(conn):
     arrive, came in a form the engine cannot represent, or was lost with the
     link is marked unread, so the record still states what could be read. An
     open order naming no account does raise (orders.AccountNotNamed): it is
-    a stop for a person, not a list to read again (ADR 0025 point 5). A link
+    a stop for a person, not a list to read again (ADR 0025 point 5). A
+    position row naming no account leaves the positions unread, the summary
+    saying why (account._add_position; ADR 0025, amended 2026-12-14). A link
     that changed state at all during the read (Connection.link_changes:
     lost, even if Gateway restored it, or dropped) leaves every component
     unread: nothing read before an outage is combined with anything read
@@ -341,15 +343,16 @@ def _take(event, account, summary, positions, orders, unread, done, open_order_l
 
 
 def _take_position(positions, account, unread, row_account, contract, quantity, avg_cost, scale=0, reasons=None):
-    """One stock position under the configured D7 policy (ADR 0026), never rounded."""
-    if row_account != account:
-        return
+    """One stock position under the configured D7 policy (ADR 0026), never rounded. Another account's is skipped; one
+    naming no account leaves the positions unread (account._add_position; ADR 0019)."""
     rows = {}
     try:
         _add_position(rows, account, row_account, contract, quantity, avg_cost)
     except SnapshotInvalid as err:
         _quantity_refused(unread, POSITIONS, str(err), reasons)
         return
+    if not rows:
+        return  # another account's
     row = rows[contract.conId]
     try:
         count = units(row.quantity, scale, "position " + row.symbol)
