@@ -144,22 +144,101 @@ func TestAPageNamingTwoComponentsStandsUntilBothAreRead(t *testing.T) {
 	}
 }
 
-// TestASnapshotTheEngineRefusesNeitherPagesNorEndsAPage: the log keeps an
-// input the engine refused, and one for another account or no later than the
-// last snapshot is never the account's latest.
-func TestASnapshotTheEngineRefusesNeitherPagesNorEndsAPage(t *testing.T) {
+// TestAnotherAccountsSnapshotNeitherPagesNorEndsAPage: the log keeps an input
+// the engine refused for naming another account.
+func TestAnotherAccountsSnapshotNeitherPagesNorEndsAPage(t *testing.T) {
 	s := newStream(t)
 	s.fullSnapshot("other", 0, event.BrokerComponentOpenOrders)
-	s.fullSnapshot("joint", 1)
-	s.fullSnapshot("joint", 1, event.BrokerComponentOpenOrders)
 	if got := unreadablePages(t, s); len(got) != 0 {
 		t.Fatalf("pages = %+v, want none", got)
 	}
-	s.fullSnapshot("joint", 3, event.BrokerComponentOpenOrders)
-	s.fullSnapshot("other", 4)
-	s.fullSnapshot("joint", 2)
+	s.fullSnapshot("joint", 1, event.BrokerComponentOpenOrders)
+	s.fullSnapshot("other", 2)
 	if got := unreadablePages(t, s); len(got) != 1 || got[0].History {
 		t.Errorf("pages = %+v, want one standing", got)
+	}
+}
+
+// TestASnapshotOutOfTimeOrderMayPageButNeverEndsAPage: the reporter cannot
+// tell which of two snapshots the engine refused, so one no later than the
+// last still pages for what it misses, and never ends a page (ADR 0019,
+// "Alerting": fail toward telling a person).
+func TestASnapshotOutOfTimeOrderMayPageButNeverEndsAPage(t *testing.T) {
+	for _, n := range []int{1, 0} {
+		s := newStream(t)
+		s.fullSnapshot("joint", 1)
+		s.fullSnapshot("joint", n, event.BrokerComponentOpenOrders)
+		if got := unreadablePages(t, s); len(got) != 1 || got[0].History {
+			t.Fatalf("session %d after 1: pages = %+v, want one standing", n, got)
+		}
+		s.fullSnapshot("joint", 1)
+		if got := unreadablePages(t, s); len(got) != 1 || got[0].History {
+			t.Errorf("a snapshot out of order ended the page: %+v", got)
+		}
+		s.fullSnapshot("joint", 2)
+		if got := unreadablePages(t, s); len(got) != 1 || !got[0].History {
+			t.Errorf("pages = %+v, want it ended by a later snapshot", got)
+		}
+	}
+}
+
+// TestALateSnapshotOfAnEndedEpisodeReopensItsPage: a snapshot that misses the
+// component, recorded after the page ended but no later than the reading
+// that ended it, is the same episode: the page stands again under its key,
+// never a second page, and ends again at the next reading.
+func TestALateSnapshotOfAnEndedEpisodeReopensItsPage(t *testing.T) {
+	for _, late := range []int{1, 2, 3} {
+		s := newStream(t)
+		s.fullSnapshot("joint", 1, event.BrokerComponentOpenOrders)
+		first := unreadablePages(t, s)
+		s.fullSnapshot("joint", 3)
+		s.fullSnapshot("joint", late, event.BrokerComponentOpenOrders)
+		if got := unreadablePages(t, s); !slices.Equal(got, first) {
+			t.Fatalf("late session %d: pages = %+v, want the first page standing as it was: %+v", late, got, first)
+		}
+		s.fullSnapshot("joint", 4)
+		if got := unreadablePages(t, s); len(got) != 1 || !got[0].History || strings.Count(got[0].Body, "This has ended") != 1 {
+			t.Errorf("late session %d: pages = %+v, want it ended once", late, got)
+		}
+	}
+}
+
+// TestEverySnapshotVersionPagesAndEnds: the versions the adapter writes, read
+// as of the close or at the read time and with fractional quantities, page
+// and end a page as version 1 does.
+func TestEverySnapshotVersionPagesAndEnds(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		version uint32
+		scale   int64
+		close   bool
+	}{
+		{"version 2 at its read time", event.BrokerSnapshotReadAtVersion, 0, false},
+		{"version 2 as of the close", event.BrokerSnapshotReadAtVersion, 0, true},
+		{"fractional at its read time", event.BrokerSnapshotFractionalVersion, event.FractionalQuantityScale, false},
+		{"fractional as of the close", event.BrokerSnapshotFractionalVersion, event.FractionalQuantityScale, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newStream(t)
+			add := func(n int, net float64, unread ...string) {
+				p := event.BrokerSnapshotPayload{QuantityScale: c.scale, AccountID: "joint", AsOf: day(n), ReadAt: day(n), NetLiquidation: net, ReadNetLiquidation: net,
+					ExcessLiquidity: 6000, Positions: []event.BrokerPosition{}, OpenOrders: []event.BrokerOrder{}, Unreadable: unread}
+				if c.close {
+					p.AsOfClose, p.ReadAt = true, day(n).Add(time.Hour)
+				} else {
+					p.NotAsOfClose = "synthetic"
+				}
+				s.add(event.BrokerSnapshotEventType, c.version, fmt.Sprintf("broker:%d", n), p.ReadAt, p)
+			}
+			add(0, 0, event.BrokerComponentNetLiquidation)
+			if got := unreadablePages(t, s); len(got) != 1 || got[0].History {
+				t.Fatalf("pages = %+v, want one standing", got)
+			}
+			add(1, 10000)
+			if got := unreadablePages(t, s); len(got) != 1 || !got[0].History {
+				t.Errorf("pages = %+v, want it ended", got)
+			}
+		})
 	}
 }
 

@@ -210,9 +210,9 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //
 //   - A broker snapshot that lists open orders, net liquidation or, for the
 //     margin account, Excess Liquidity as unreadable is one urgent incident
-//     for each component's run of snapshots that miss it (ADR 0019, "An
-//     unavailable balance is not zero"). A later snapshot that has read it
-//     ends the incident, which is then History.
+//     for the components it is the first to miss, however many (ADR 0019,
+//     "An unavailable balance is not zero"). It ends, and is then History,
+//     once later snapshots have read every one of them.
 //
 //   - A momentum exit or reduction skipped or cut because its shares are
 //     counted as already being sold is one urgent incident, keyed by the
@@ -318,7 +318,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 	// notAtClose is the latest broker snapshot stamped at its read time, if
 	// the latest one is: its ID and why it was not as of the close.
 	var notAtClose [2]string
-	unread := unreadableSnapshots{account: account, boost: isBoost(strategy), open: map[string]int{}}
+	unread := unreadableSnapshots{account: account, boost: isBoost(strategy), open: map[string]int{}, ended: map[string]endedPage{}}
 	// readAt holds each reconciliation input's observation time, by its ID:
 	// the day a pending cash read names.
 	readAt := map[string]time.Time{}

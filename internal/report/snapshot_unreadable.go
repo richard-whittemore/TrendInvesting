@@ -21,42 +21,72 @@ var brokerComponentNames = map[string]string{
 	event.BrokerComponentOpenOrders:      "open orders",
 }
 
-// unreadableSnapshots follows the components the account's latest broker
-// snapshot could not read. A component pages when it is first unreadable and
-// not again until a snapshot has read it: one incident, as a run of withheld
-// decisions with one reason is. Positions are left to the reconciliation
-// taken with the snapshot, which halts the account and pages. Excess
-// Liquidity counts for the margin account alone (boost): an IRA has no margin
-// alarm (ADR 0026, point 6).
+// unreadableSnapshots follows the components the account's broker snapshots
+// could not read. A snapshot pages once for the components it is the first to
+// miss, and not again until a snapshot has read them. Positions are left to
+// the reconciliation taken with the snapshot, which halts the account and
+// pages. Excess Liquidity counts for the margin account alone (boost): an IRA
+// has no margin alarm (ADR 0026, point 6).
+//
+// The log keeps a snapshot the engine refused, and the engine's reasons (the
+// account, the time order, the run's approval, the quantity scale, a shared
+// venue order ID, a sale whose incident is not stated) are not all checked
+// here. So this fails toward paging: a snapshot for the account no later than
+// the last can page but never end a page. Two limits remain. A refused, later
+// snapshot that read everything ends a page early. A snapshot that does not
+// read (an unknown component name, or values that fail validation) is passed
+// over before it gets here, and neither pages nor ends a page.
 type unreadableSnapshots struct {
 	account string
 	boost   bool
-	// last is the latest snapshot's time: the engine refuses one that does
-	// not follow it, which is then never the account's latest.
+	// last is the latest as-of time seen for the account.
 	last time.Time
 	// open is each unreadable component's page, by its index in the alerts.
 	open map[string]int
+	// ended is each component's last ended page and the as-of time of the
+	// snapshot that read it.
+	ended map[string]endedPage
 }
+
+type endedPage struct {
+	page int
+	asOf time.Time
+}
+
+// endedNote begins the sentence a page gains when it ends.
+const endedNote = " This has ended: "
 
 // observe applies broker snapshot p, recorded as e, to the alerts so far: it
 // ends each page whose every component has been read since, and adds one for
-// the components p is the first to miss. A page that has ended is History.
+// the components p is the first to miss. A page that has ended is History. A
+// component missed no later than the reading that ended its page is the same
+// episode, so that page stands again, under its key, and is not a second one.
 func (u *unreadableSnapshots) observe(out []Alert, e event.Envelope, p event.BrokerSnapshotPayload) []Alert {
-	if p.AccountID != u.account || !p.AsOf.After(u.last) {
+	if p.AccountID != u.account {
 		return out
 	}
-	u.last = p.AsOf
+	follows := p.AsOf.After(u.last)
+	if follows {
+		u.last = p.AsOf
+	}
 	var missed []string
 	for _, c := range []string{event.BrokerComponentExcessLiquidity, event.BrokerComponentNetLiquidation, event.BrokerComponentOpenOrders} {
 		page, open := u.open[c]
 		switch {
-		case p.Readable(c) && open:
+		case p.Readable(c) && open && follows:
 			delete(u.open, c)
+			u.ended[c] = endedPage{page, p.AsOf}
 			if !u.names(page) {
 				out[page].History, out[page].Standing = true, false
-				out[page].Body += fmt.Sprintf(" This has ended: by broker snapshot %s every value named here had been read again.", e.ID)
+				out[page].Body += endedNote + fmt.Sprintf("by broker snapshot %s every value named here had been read again.", e.ID)
 			}
 		case !p.Readable(c) && !open && (u.boost || c != event.BrokerComponentExcessLiquidity):
+			if was, ok := u.ended[c]; ok && !p.AsOf.After(was.asOf) {
+				u.open[c] = was.page
+				out[was.page].History, out[was.page].Standing = false, true
+				out[was.page].Body, _, _ = strings.Cut(out[was.page].Body, endedNote)
+				continue
+			}
 			u.open[c] = len(out)
 			missed = append(missed, c)
 		}
