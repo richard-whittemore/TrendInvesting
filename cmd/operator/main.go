@@ -412,14 +412,23 @@ func approve(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// A fresh run without a stated book starts from the last close, which
+	// holds nothing of a refused report, and could sell the same shares again
+	// (ADR 0026, point 6). Any other refusal is given with this one: a book
+	// stated to answer either would pass the other unread.
+	var refusedSales strings.Builder
+	var blind error
+	if writeRefusedSaleReports(&refusedSales, name, recovery.Entries, end, book != nil) && book == nil {
+		blind = fmt.Errorf("operator: no approval is written without a stated book: %s may hold a sale its last close does not show\n%s", name, strings.TrimSuffix(refusedSales.String(), "\n"))
+	}
 	if end.LatestSnapshotMissingCash && book == nil {
-		return fmt.Errorf("operator: the adapter would refuse the latest account snapshot in %s as the previous close because its total cash is not recorded (no reconciliation of the same reading, or its cash unread), so the fresh run would hold no book and halt on its first reading; read the account in IBKR and state it with -positions SYM=shares,... (empty when none) -cash <TotalCashValue> -currency USD (docs/manual/reconciliation.md)", name)
+		return errors.Join(blind, fmt.Errorf("operator: the adapter would refuse the latest account snapshot in %s as the previous close because its total cash is not recorded (no reconciliation of the same reading, or its cash unread), so the fresh run would hold no book and halt on its first reading; read the account in IBKR and state it with -positions SYM=shares,... (empty when none) -cash <TotalCashValue> -currency USD (docs/manual/reconciliation.md)", name))
 	}
 	approval, err := restart.ProposeApproval(end, restart.ApprovalRequest{
 		AccountID: *account, PreviousLog: name, PreviousLogFinalHash: recovery.FinalRecordHash,
 		ApprovedBy: *by, ApprovedAt: at, ClearIncident: *clearIncident, SaleAttempted: *saleAttempted, StartingBook: book != nil,
 	})
-	if err != nil {
+	if err := errors.Join(blind, err); err != nil {
 		return err
 	}
 	if book != nil {
@@ -433,7 +442,7 @@ func approve(args []string, out io.Writer) error {
 	if err := create(*outPath, append(raw, '\n')); err != nil {
 		return err
 	}
-	return describe(out, name, recovery.Entries, end, approval, *outPath)
+	return describe(out, name, refusedSales.String(), end, approval, *outPath)
 }
 
 // startingBook reads the starting book from -positions, -cash and
@@ -528,11 +537,10 @@ func create(path string, raw []byte) error {
 }
 
 // describe says what the approval states and what the operator does next,
-// after any refused report from IBKR on a sale that entries, the log's
-// records, hold (writeRefusedSaleReports).
-func describe(out io.Writer, name string, entries []journal.Entry, end restart.EndState, approval event.OperatorRunApprovedPayload, path string) error {
+// after refusedSales, what writeRefusedSaleReports wrote of the log.
+func describe(out io.Writer, name, refusedSales string, end restart.EndState, approval event.OperatorRunApprovedPayload, path string) error {
 	var b strings.Builder
-	writeRefusedSaleReports(&b, name, entries, end, approval.StartingBook != nil)
+	b.WriteString(refusedSales)
 	switch r := end.Rebalance; {
 	case !end.Momentum:
 		fmt.Fprintf(&b, "%s ends with Boost latched %t", name, end.Latched)

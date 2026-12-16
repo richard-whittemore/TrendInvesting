@@ -159,7 +159,8 @@ The engine reads its settings from
    `-clear-incident <id>` clears the incident instead
    ([operator](../manual/operator.md)); if the kill switch was engaged when
    that log ended, it says so, and you record it again before the start (a
-   fresh run starts with it released). By hand, it looks like this:
+   fresh run starts with it released). If it refuses with `CHECK IBKR FIRST`,
+   do what it says and add the book. By hand, it looks like this:
 
    ```json
    {"account_id": "joint", "previous_log": "run-2026-10-20.log",
@@ -176,8 +177,10 @@ The engine reads its settings from
    has changed the account since. State the book you checked in IBKR,
    `{"positions": [{"instrument_id": "SPY", "quantity": 100}], "total_cash":
    10000.00, "currency": "USD"}`, when you moved shares or cash or sold by
-   hand, when that cash was not read, or when the log ends with a pending
-   cash difference that a transfer you made explains. With a book,
+   hand, when that cash was not read, when the log ends with a pending
+   cash difference that a transfer you made explains, or when the engine
+   refused a report from IBKR that may be about a sale: check IBKR first
+   ([operator](../manual/operator.md), "A refused report on a sale"). With a book,
    `approved_at` is the moment you read it in IBKR: it is the book's cutoff,
    so a fill before it is taken as in the book and a later one as a change
    since. `positions` is `[]` when nothing is held, else the instruments in
@@ -191,8 +194,9 @@ The engine reads its settings from
    reading. The engine itself
    refuses `null` only for the pending difference (and for a paper or live
    account whose only start was cut short); in the other cases it starts and
-   then halts on its first reading, so prefer `operator approve`, which also
-   checks the cash. `boost.latched` is the state in
+   then halts on its first reading, or, after a refused report on a sale, may
+   sell the same shares again, so use `operator approve`, which also
+   checks the cash and looks for such a report. `boost.latched` is the state in
    force: the `latched_after` of the latest `strategy.targets.decided` in the
    previous log, or, if that run decided nothing, the latch its own approval
    stated; the engine refuses any other value. An IRA's approval states

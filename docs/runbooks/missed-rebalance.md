@@ -179,7 +179,11 @@ restart mid-rebalance sends nothing for that decision time until you clear it
    its orders not finished, and the tool prints them and the clearance to
    record ([operator](../manual/operator.md), "An approval"). The engine
    refuses an approval that states none, or another rebalance, so the fresh
-   run cannot start as if nothing were working.
+   run cannot start as if nothing were working. If the tool refuses with
+   `CHECK IBKR FIRST`, the engine refused a report from IBKR that may be about
+   a sale: do what it says at IBKR now, not at step 3, then add the book you
+   read after that ([operator](../manual/operator.md), "A refused report on a
+   sale").
 2. Start the fresh run with that approval. Every month it decides is
    withheld as `rebalance-in-progress`, nothing planned, while the rebalance
    stands.

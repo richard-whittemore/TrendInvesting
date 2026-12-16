@@ -115,6 +115,12 @@ to an earlier snapshot or the latest stated starting book. A snapshot with
 its paired cash read, or a stated starting book, follows the existing approval
 procedure.
 
+**A refused report from IBKR that may be about a sale** needs the book too:
+`operator approve -log` refuses with `CHECK IBKR FIRST` until you state it,
+because the last close may not show the sale. Wait until IBKR shows the sale
+filled or cancelled before you read the book ([operator](operator.md), "A
+refused report on a sale").
+
 **An account's first run** has no previous log, so its approval names none
 and states the starting book instead, the boost not latched and no
 incident (`operator approve -first-run`; [operator](operator.md)). A first

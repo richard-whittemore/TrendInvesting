@@ -179,16 +179,21 @@ func reportLog(t *testing.T, path string, decisions []event.Envelope, report eve
 	})
 }
 
-// approvedRun approves a fresh run after r with `operator approve`, checks
-// the approval as the engine does at its start, and returns the fresh run,
+// approvedRun approves a fresh run after r with `operator approve`, the book
+// stated as IBKR shows it at stated, without which it is refused, checks the
+// approval as the engine does at its start, and returns the fresh run,
 // started from it, and what the tool printed.
-func (r *saleRun) approvedRun() (fresh *saleRun, said string) {
+func (r *saleRun) approvedRun(stated reading) (fresh *saleRun, said string) {
 	t := r.t
 	t.Helper()
 	dir := t.TempDir()
 	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
 	writeGroups(t, path, r.hash, r.groups)
-	said, err := invoke(t, "approve", "-log", path, "-account", saleAccount, "-by", "owner", "-out", out, "-at", saleClock(3).Format(time.RFC3339))
+	args := []string{"approve", "-log", path, "-account", saleAccount, "-by", "owner", "-out", out, "-at", saleClock(3).Format(time.RFC3339)}
+	if _, err := invoke(t, args...); err == nil || !strings.Contains(err.Error(), "no approval is written without a stated book") {
+		t.Fatalf("with no stated book: %v, want it refused", err)
+	}
+	said, err := invoke(t, append(args, "-positions", fmt.Sprintf("SPY=%d", stated.held), "-cash", fmt.Sprint(stated.cash), "-currency", "USD")...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +282,7 @@ func TestAFreshRunSizesAnUrgentSaleFromWhatIBKRShowsOfTheRefusedOne(t *testing.T
 			if sale.Quantity != 20 {
 				t.Fatalf("setup: the first sale is %d shares, want 20", sale.Quantity)
 			}
-			fresh, said := ended.approvedRun()
+			fresh, said := ended.approvedRun(c.after(sale))
 			if !strings.Contains(said, "CHECK IBKR FIRST") || !strings.Contains(said, "sale "+sale.ClientOrderID+" (20 SPY)") {
 				t.Errorf("printed %q, want it to name the sale whose fill was refused", said)
 			}
@@ -320,7 +325,7 @@ func TestTheApprovalNamesAFillPastItsSharesTheEngineRefused(t *testing.T) {
 		t.Fatalf("setup: sold %+v, want one sale", sold)
 	}
 	run.refuseFill(sold[0], 21, event.FillTargetWeightVersion, "past its 20 shares")
-	_, said := run.approvedRun()
+	_, said := run.approvedRun(reading{held: 40})
 	for _, want := range []string{"CHECK IBKR FIRST", "sale " + sold[0].ClientOrderID + " (20 SPY): execution.fill fill:exec-1, refused: ", "past its 20 shares"} {
 		if !strings.Contains(said, want) {
 			t.Errorf("printed %q, want %q in it", said, want)
@@ -333,8 +338,9 @@ func TestTheApprovalNamesAFillPastItsSharesTheEngineRefused(t *testing.T) {
 // holds what it says. The tool names the sale and what was refused, and says
 // to check IBKR before the fresh run starts, with the account Normal or in
 // an incident (docs/manual/operator.md, "A refused report on a sale"). The
-// approval is byte for byte the one of the same log without the report, but
-// for previous_log_final_hash, which names the log's last record.
+// approval, with the book it needs stated, is byte for byte the one of the
+// same log without the report, but for previous_log_final_hash, which names
+// the log's last record.
 func TestTheApprovalNamesARefusedReportOnASale(t *testing.T) {
 	sale := event.OrderReleasedPayload{AccountID: "joint", ClientOrderID: "tw-sale-1", Tag: "margin-alarm:joint:broker:1", InstrumentID: "SPY",
 		Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95, Mode: event.TradingModePaper, Send: true,
@@ -358,29 +364,25 @@ func TestTheApprovalNamesARefusedReportOnASale(t *testing.T) {
 		incident bool
 		version  uint32
 		report   any
-		args     []string
-		want     []string // nil for no warning
+		want     []string // nil for no warning, and no book stated
 	}{
-		"normal, a fill past its shares": {false, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 21), nil,
-			[]string{"sale tw-sale-1 (20 SPY)", "execution.fill report:1", "past its 20 shares", "approve again", wait, "it ended normal"}},
-		"an incident, a fill past its shares": {true, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 21), nil,
+		"normal, a fill past its shares": {false, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 21),
+			[]string{"sale tw-sale-1 (20 SPY)", "execution.fill report:1", "past its 20 shares", "the book you stated must be the one after that", wait, "it ended normal"}},
+		"an incident, a fill past its shares": {true, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 21),
 			[]string{"sale tw-sale-1 (20 SPY)", "past its 20 shares", "in force, halted"}},
-		"normal, with the book stated": {false, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 21),
-			[]string{"-positions", "SPY=40", "-cash", "0", "-currency", "USD"},
-			[]string{"sale tw-sale-1 (20 SPY)", "the book you stated", wait}},
-		"a version the engine does not read, on the sale": {false, 99, fill("e1", sale.ClientOrderID, 20), nil,
+		"a version the engine does not read, on the sale": {false, 99, fill("e1", sale.ClientOrderID, 20),
 			[]string{"sale tw-sale-1 (20 SPY)", "schema version 99"}},
-		"a version the engine does not read, naming no order": {false, 99, map[string]int{"order": 7}, nil,
+		"a version the engine does not read, naming no order": {false, 99, map[string]int{"order": 7},
 			[]string{"an order the report does not name, which may be a sale: execution.fill report:1", "schema version 99", "where a line gives none, or IBKR shows no order with it, check every order and trade"}},
-		"a version the engine does not read, on an order the log never released": {false, 99, fill("e1", "tw-sale-9", 20), nil,
+		"a version the engine does not read, on an order the log never released": {false, 99, fill("e1", "tw-sale-9", 20),
 			[]string{`order "tw-sale-9", which the log did not release and which may be a sale: execution.fill report:1`, "schema version 99", "its orderRef is the client order ID above"}},
-		"a sale under a released buy's ID": {false, event.FillTargetWeightVersion, soldUnderABuysID, nil,
+		"a sale under a released buy's ID": {false, event.FillTargetWeightVersion, soldUnderABuysID,
 			[]string{"tw-buy-1 (20 SPY), released as a buy, which the report calls a sale: execution.fill report:1"}},
-		"a sale under a released buy's ID, at a version the engine does not read": {false, 99, soldUnderABuysID, nil,
+		"a sale under a released buy's ID, at a version the engine does not read": {false, 99, soldUnderABuysID,
 			[]string{"tw-buy-1 (20 SPY), released as a buy, which the report calls a sale", "schema version 99"}},
-		"a fill the engine applied":                    {false, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 20), nil, nil},
-		"a refused fill on a buy":                      {false, event.FillTargetWeightVersion, fill("e1", buy.ClientOrderID, 21), nil, nil},
-		"a version the engine does not read, on a buy": {false, 99, fill("e1", buy.ClientOrderID, 20), nil, nil},
+		"a fill the engine applied":                    {false, event.FillTargetWeightVersion, fill("e1", sale.ClientOrderID, 20), nil},
+		"a refused fill on a buy":                      {false, event.FillTargetWeightVersion, fill("e1", buy.ClientOrderID, 21), nil},
+		"a version the engine does not read, on a buy": {false, 99, fill("e1", buy.ClientOrderID, 20), nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -393,7 +395,11 @@ func TestTheApprovalNamesARefusedReportOnASale(t *testing.T) {
 				decisions = append(decisions, halted)
 			}
 			reportLog(t, path, decisions, event.Envelope{ID: "report:1", Type: event.FillEventType, SchemaVersion: c.version, Payload: encoded(t, c.report)})
-			said, err := invoke(t, append([]string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}, c.args...)...)
+			var book []string
+			if c.want != nil {
+				book = []string{"-positions", "SPY=40", "-cash", "0", "-currency", "USD"}
+			}
+			said, err := invoke(t, append([]string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}, book...)...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -413,7 +419,7 @@ func TestTheApprovalNamesARefusedReportOnASale(t *testing.T) {
 			bare := t.TempDir()
 			barePath, bareOut := filepath.Join(bare, "run-1.log"), filepath.Join(bare, "approval.json")
 			reportLog(t, barePath, decisions, event.Envelope{ID: "session:2", Type: event.SessionClosedEventType, SchemaVersion: 1, Payload: encoded(t, map[string]string{"x": "y"})})
-			if _, err := invoke(t, append([]string{"approve", "-log", barePath, "-account", "joint", "-by", "owner", "-out", bareOut, "-at", at}, c.args...)...); err != nil {
+			if _, err := invoke(t, append([]string{"approve", "-log", barePath, "-account", "joint", "-by", "owner", "-out", bareOut, "-at", at}, book...)...); err != nil {
 				t.Fatal(err)
 			}
 			without, err := os.ReadFile(bareOut)
@@ -508,7 +514,7 @@ func TestARepeatedStatusOfASaleFilledInFullIsNotNamed(t *testing.T) {
 // is refused. The text names it and still sends the person to IBKR, but says
 // the log counts every share, not that the sale may be working, and asks for
 // no new book unless IBKR disagrees. Anything more than that plain status
-// keeps the whole warning.
+// keeps the whole warning, and needs a stated book.
 func TestALateStatusOfASaleFilledInFullSaysTheLogCountsIt(t *testing.T) {
 	sale := event.OrderReleasedPayload{AccountID: "DUIRA", ClientOrderID: "tw-sale-1", InstrumentID: "SYN", Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95,
 		PlanID: "planned:1", Tag: "targets-decided:1", Mode: event.TradingModePaper, Send: true, Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100}}
@@ -554,7 +560,9 @@ func TestALateStatusOfASaleFilledInFullSaysTheLogCountsIt(t *testing.T) {
 			entries := append([]journal.Entry{entry(journal.KindDecision, "released:1", event.OrderReleasedEventType, sale.SchemaVersion(), sale),
 				entry(journal.KindDecision, "released:2", event.OrderReleasedEventType, other.SchemaVersion(), other)}, c.entries...)
 			var b strings.Builder
-			writeRefusedSaleReports(&b, "run-1.log", entries, restart.EndState{Momentum: true}, c.book)
+			if needsBook := writeRefusedSaleReports(&b, "run-1.log", entries, restart.EndState{Momentum: true}, c.book); needsBook == c.softer {
+				t.Errorf("needs a stated book: %t, want %t", needsBook, !c.softer)
+			}
 			said := b.String()
 			if !strings.HasPrefix(said, "CHECK IBKR FIRST: ") || !strings.Contains(said, "late, refused: ") {
 				t.Fatalf("printed %q, want the late status named and IBKR checked first", said)
@@ -608,18 +616,33 @@ func TestAnIRAsRefusedReportIsReadByItsOwnRule(t *testing.T) {
 	}
 }
 
-// TestTheApprovalSaysWhenItCannotReadTheSalesReports: a log whose order
-// record this build does not read is still approved, as before, and the tool
-// says it could not look for refused reports, never that there are none.
+// TestTheApprovalSaysWhenItCannotReadTheSalesReports: in a log whose order
+// record this build does not read, the tool could not look for refused
+// reports and cannot rule out a sale. It says so, never that there are none,
+// and writes no approval until the book is stated (fail closed).
 func TestTheApprovalSaysWhenItCannotReadTheSalesReports(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "run-1.log")
-	previousLog(t, path, event.Envelope{ID: "released:1", Type: event.OrderReleasedEventType, SchemaVersion: 99, Payload: encoded(t, map[string]int{"x": 1})})
-	said, err := invoke(t, "approve", "-log", path, "-account", "joint", "-by", "owner", "-out", filepath.Join(dir, "approval.json"), "-at", at)
+	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
+	endedLog(t, path, event.TargetWeightStrategyBoost, []event.Envelope{{ID: "released:1", Type: event.OrderReleasedEventType, SchemaVersion: 99, Payload: encoded(t, map[string]int{"x": 1})}})
+	args := []string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}
+	_, err := invoke(t, args...)
+	if err == nil {
+		t.Fatal("approved with no stated book, want it refused")
+	}
+	for _, want := range []string{"operator: no approval is written without a stated book: run-1.log ", "could not be read for", "schema version 99",
+		"-positions SYM=shares,... (empty when none) -cash <TotalCashValue> -currency USD", "don't round it: stop and raise it"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("refusal %q does not contain %q", err, want)
+		}
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused approval's file: %v, want none", err)
+	}
+	said, err := invoke(t, append(args, "-positions", "SPY=40", "-cash", "0", "-currency", "USD")...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(said, "CHECK IBKR FIRST") || !strings.Contains(said, "could not be read for") || !strings.Contains(said, "schema version 99") {
+	if !strings.Contains(said, "CHECK IBKR FIRST") || !strings.Contains(said, "could not be read for") {
 		t.Errorf("printed %q, want it to say the reports could not be checked", said)
 	}
 }
