@@ -1517,18 +1517,42 @@ being a refusal, login dialog or stopped retries counts as logged out. Adapter
 in the adapter's current invocation. A newer `ibkr adapter starting` ends loss
 evidence from earlier invocations, even if the new invocation exits before
 connecting; within an invocation, only restoration (`state=connected reason=restored`,
-1101/1102) or successful reconciliation (`ibkr reconciled client_id=`) ends loss.
+1101/1102) or successful reconciliation (`ibkr reconciled client_id=`)
+ends loss in the adapter's own journal.
 Plain `ibkr link connected` and `state=connected` API handshakes to the local
 Gateway do not end loss evidence: during an IBKR outage the adapter reconnects
 every five minutes and the Gateway reports 1100/2110 again, so repeated losses
 retain the first loss time across those connects.
+
+A completed login also ends a loss that is strictly older than it: the login
+proves that the Gateway has reached IBKR since. This is what clears the page
+after an adapter stopped during an outage, because a stopped adapter never
+writes that the link came back. The rule is narrow, so that doubt keeps the alert:
+
+- Only that Gateway's own login counts, and only while it is IBC's newest login
+  event. One account's login never clears another Gateway's loss.
+- A loss at the same time as the login, or after it, still counts. If the same
+  adapter run also reported the loss before the login, with no restoration
+  between, the three hours count from the first loss: a login that does not
+  hold never restarts the clock.
+- With no login event, or one dated more than two minutes ahead of the clock,
+  the old loss still counts. A login line whose time cannot be read fails the
+  firing, which pages as a failed reporter and resolves nothing.
+
+After that login the stopped adapter is still yours to restart. An adapter that
+exited with an error has its own page, `<host>: ti-adapter-boost.service failed`
+(or the account's own unit), which a Gateway login does not resolve. One stopped
+by hand has no page. If the clock was stepped back after the login was written,
+a real loss can look older than the login until the adapter reports it again
+(a running adapter does so about every five minutes).
+
 A silent IBKR session drop without an IBC event therefore takes
 about three hours plus the ten-minute detection grace to detect; paging eligibility
 can defer Pushover further. Any new adapter process starts that clock again (a restart by hand, an
 install or the Gateway healer's start), which postpones this page; an adapter
 that exits with an error is paged on its own as a failed unit. Within one
-running process, plain reconnects never restart the clock; only restoration
-or reconciliation ends the loss. This detection limit still needs the owner's explicit
+running process, plain reconnects never restart the clock; only restoration,
+reconciliation or a newer completed login ends the loss. This detection limit still needs the owner's explicit
 agreement before live money. Missing IBC journal access fails the firing. An
 adapter journal read or parse failure also fails the firing. If IBC has already
 established the outage, the reporter first decides and, when due, delivers that

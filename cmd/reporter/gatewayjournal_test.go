@@ -7,9 +7,9 @@
 //
 // TestGatewayAdapterCurrentInvocation/<row>/{login,logout}
 // Row                     Evidence          Login: open/keep/resolve  Logout: open/keep/resolve
-// loss                    loss              yes/yes/no               yes/yes/no
+// loss                    loss              no/no/yes+               yes/yes/no
 // loss_rest               loss,rest         no/no/yes                yes/yes/no
-// loss_conn               loss,conn         yes/yes/no               yes/yes/no
+// loss_conn               loss,conn         no/no/yes+               yes/yes/no
 // loss_start              loss,start        no/no/yes*               yes/yes/no
 // loss_start_conn         loss,start,conn   no/no/yes                yes/yes/no
 // loss_start_conn_loss    loss,start,conn,loss yes/yes/no             yes/yes/no
@@ -19,6 +19,7 @@
 // adapter's state=connected handshake), rest = existing restoration/reconciliation.
 // loss_conn_loss keeps the FIRST loss time; loss_start_conn_loss uses the first
 // loss of the NEW invocation. Plain connects never restart the three-hour clock.
+// + The completed login is newer than every loss, so the loss is over.
 // * Resolution uses a completed IBC login newer than the open incident; the
 // existing positive-recovery requirement remains unchanged for a start alone.
 package main
@@ -94,15 +95,17 @@ func TestGatewayAdapterCurrentInvocation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				wantOut := tc.lost || ibcState == "logout"
+				// The login at 10:20 outdates a loss reported only before it.
+				stands := tc.lost && (ibcState == "logout" || strings.HasSuffix(tc.name, "conn_loss"))
+				wantOut := stands || ibcState == "logout"
 				if ev.out != wantOut {
 					t.Errorf("current-invocation outage = %v, want %v: %s", ev.out, wantOut, ev.said)
 				}
-				if strings.Contains(ev.said, "ti-adapter-boost.service has reported") != tc.lost {
-					t.Errorf("adapter loss evidence must stand = %v: %s", tc.lost, ev.said)
+				if strings.Contains(ev.said, "ti-adapter-boost.service has reported") != stands {
+					t.Errorf("adapter loss evidence must stand = %v: %s", stands, ev.said)
 				}
-				if ev.ibkrUnreachable != (tc.lost && ibcState == "login") {
-					t.Errorf("IBKR-unreachable wording = %v, want %v", ev.ibkrUnreachable, tc.lost && ibcState == "login")
+				if ev.ibkrUnreachable != (stands && ibcState == "login") {
+					t.Errorf("IBKR-unreachable wording = %v, want %v", ev.ibkrUnreachable, stands && ibcState == "login")
 				}
 				if err := gatewayRun(t, r, existing, g.path(), "boost", tuesday(13, 30)); err != nil {
 					t.Fatal(err)
