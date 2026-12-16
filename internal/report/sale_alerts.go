@@ -112,10 +112,12 @@ func (s sales) release(account string, e event.Envelope, p event.OrderReleasedPa
 
 // fill returns the alert for one execution of a released sale (execution.fill
 // versions 5 and 6), once per fill ID: a redelivered fill is the same execution.
-// Units must match the release (ADR 0026 D7-F); owner text shows shares.
+// Owner text shows shares (ADR 0026 D7-F). The caller must pass only a fill the
+// engine reads (boostRejections.readsFill): one it refused would tell a sale
+// as filled that is not, and silence the failed page (lifecycle).
 func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPayload) (Alert, bool) {
 	sl, ok := s[p.ClientOrderID]
-	if !ok || sl.released == nil || p.AccountID != account || p.QuantityScale != sl.released.QuantityScale || sl.fills[p.FillID] {
+	if !ok || sl.released == nil || sl.fills[p.FillID] {
 		return Alert{}, false
 	}
 	sl.fills[p.FillID] = true
@@ -149,7 +151,7 @@ func (s sales) lifecycle(account, instance string, e event.Envelope, p event.Lim
 	return Alert{
 		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% failed (%s, %s)", account, p.Status, p.InstrumentID),
-		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s): %s of %s filled. The program will not try the sale again: %s left to sell by hand, if exposure is still above 98%% of net liquidation (docs/runbooks/margin-warning.md). %s",
+		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s): %s of %s filled. The program will not try the sale again. Before selling by hand, check IBKR's executions for this order: this count leaves out any fill the engine refused. %s left to sell by hand, if exposure is still above 98%% of net liquidation (docs/runbooks/margin-warning.md). %s",
 			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale), event.FormatQuantity(want-sl.filled, p.QuantityScale), handSaleSteps(account, instance, incident.adviceFor(sl.planned.Tag))),
 	}, true
 }

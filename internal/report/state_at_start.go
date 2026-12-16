@@ -413,6 +413,31 @@ func (r *boostRejections) observe(e event.Envelope, kind string) {
 	}
 }
 
+// readsFill keeps what judging a fill needs as the log's records move it, in
+// recording order, and reports whether e is a fill the engine reads: one the
+// gate's fill rule applied, a redelivery included, on an order a venue can
+// have received (boostFills). Call it once for every record of the log.
+func (r *boostRejections) readsFill(e event.Envelope) bool {
+	switch e.Type {
+	case event.OrderReleasedEventType:
+		var p event.OrderReleasedPayload
+		if read(e, releasedVersions, &p) == nil {
+			r.release(p)
+		}
+	case event.OrderRetiredEventType:
+		r.retire(e)
+	case event.RebalanceClearedEventType:
+		r.venue(e)
+	case event.FillEventType:
+		r.venue(e)
+		var p event.TargetWeightFillPayload
+		return read(e, targetWeightFillVersions, &p) == nil && r.fills.holds(p)
+	default:
+		r.observe(e, journal.KindInput)
+	}
+	return false
+}
+
 // boostStopped names Boost's stop: the count the engine holds, the orders
 // it names, and whether the boost is on, which a fresh run's approval
 // states (ADR 0026, points 2, "Boost", amended 2026-10-18, and 5).
