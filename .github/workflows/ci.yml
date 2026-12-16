@@ -8,16 +8,6 @@ on:
 permissions:
   contents: read
 
-# A push to a pull request (synchronize) cancels the run of the head it
-# replaced, whose result no merge can use. A reopened pull request's run is for
-# the same head, so it has a group of its own: no event cancels a run of the
-# current head, whose `go` check gates the merge. A run on main has its own
-# too, so it is never cancelled and never waits for another
-# (docs/development.md, "Local checks").
-concurrency:
-  group: ci-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
-
 env:
   COVERAGE_MIN: "80.0"
   GOTOOLCHAIN: local
@@ -28,6 +18,14 @@ env:
   SHELLCHECK_VERSION: "0.11.0"
   SHELLCHECK_SHA256: 8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 
+# Each job that `go` needs has a concurrency group: a push to a pull request
+# (synchronize) cancels the job for the head it replaced, whose result no merge
+# can use. A reopened pull request's jobs are for the same head, so they have
+# groups of their own, as a run on main has: no event cancels a job of the
+# current head, or one on main. The groups are not on the whole workflow, since
+# `go` always runs: a cancelled run would last until `go` got a runner, and the
+# new head would wait for it. Here the replaced run's `go` fails on its own
+# commit (docs/development.md, "Local checks").
 jobs:
   go:
     # The one check the main-branch ruleset requires, so every gating job
@@ -57,6 +55,9 @@ jobs:
           fi
 
   rule-surface-append-only:
+    concurrency:
+      group: ci-rule-surface-append-only-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     # A pull request may append a rule surface for a new RulesVersion; it may
     # not rewrite the one a released version already records. The Go test
     # beside RuleSurfaceFingerprints compares today's source against today's
@@ -108,6 +109,9 @@ jobs:
           /tmp/rule-surface-append-only.sh FETCH_HEAD
 
   workflow-and-shell-lint:
+    concurrency:
+      group: ci-workflow-and-shell-lint-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     # actionlint and shellcheck are pinned release binaries verified by
     # SHA-256, not `tool` directives: actionlint's YAML dependency cannot
     # share this module's graph with golangci-lint's (see
@@ -146,6 +150,9 @@ jobs:
         run: actionlint
 
   go-arm64:
+    concurrency:
+      group: ci-go-arm64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Check out repository
@@ -168,6 +175,9 @@ jobs:
         run: make adapter-test
 
   go-amd64:
+    concurrency:
+      group: ci-go-amd64-${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event.action == 'synchronize' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository

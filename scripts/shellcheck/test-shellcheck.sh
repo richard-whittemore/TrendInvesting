@@ -9,8 +9,8 @@
 # - the install advice links the pinned release and never suggests brew;
 # - the pin is set once, at workflow level, and the job that runs make check
 #   installs the checksum-verified release;
-# - the same workflow cancels only a pull request's replaced run, never one on
-#   main (docs/development.md, "Local checks").
+# - the same workflow cancels only the jobs of a pull request's replaced head,
+#   never one on main (docs/development.md, "Local checks").
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -107,16 +107,22 @@ printf '%s\n' "$job" | grep -q 'make check' || fail "the go-amd64 job no longer 
 printf '%s\n' "$job" | grep -q 'sha256sum -c' || fail "the go-amd64 job does not verify a checksum before make check"
 printf '%s\n' "$job" | grep -q 'SHELLCHECK_SHA256' || fail "the go-amd64 job does not install the pinned shellcheck"
 
-# A push to a pull request cancels the unfinished run of the head it replaced.
-# No other event cancels a run: a reopened pull request's run is for the same
-# head, and it and a run on main each have a group of their own
-# (docs/development.md, "Local checks").
-concurrency=$(awk '/^[a-z]+:/ { in_block = ($0 == "concurrency:") } in_block' "$ci")
-printf '%s\n' "$concurrency" | grep -qxF "  group: ci-\${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}" \
-  || fail "ci.yml does not give each pull request one concurrency group, and each reopened run and run on main its own"
-printf '%s\n' "$concurrency" | grep -qxF "  cancel-in-progress: \${{ github.event.action == 'synchronize' }}" \
-  || fail "ci.yml does not cancel a pull request's replaced run, or may cancel a current head's or main's"
-# A job's own group could cancel a run on main past the block above.
-[ "$(grep -vE '^ *#' "$ci" | grep -cE 'concurrency["'\'']?:')" -eq 1 ] || fail "ci.yml sets concurrency in more than one place"
+# A push to a pull request cancels the unfinished jobs of the head it replaced.
+# No other event cancels a job: a reopened pull request's jobs are for the same
+# head, and they and a run on main have groups of their own. The groups are on
+# the jobs and never on the whole workflow or on `go`: `go` always runs, so a
+# cancelled run would last until `go` got a runner, and the new head's jobs
+# would wait for it (docs/development.md, "Local checks").
+needed=$(sed -n 's/^    needs: \[\(.*\)\]$/\1/p' "$ci" | tr -d ' ' | tr ',' '\n')
+[ -n "$needed" ] || fail "cannot read the jobs go needs from ci.yml"
+for name in $needed; do
+  job=$(awk -v want="  $name:" '/^  [a-z0-9-]+:$/ { in_job = ($0 == want) } in_job' "$ci")
+  printf '%s\n' "$job" | grep -qxF "      group: ci-$name-\${{ github.event.action != 'reopened' && github.event.pull_request.number || github.run_id }}" \
+    || fail "ci.yml's $name has no group per pull request, or shares one with a reopened run or a run on main"
+  printf '%s\n' "$job" | grep -qxF "      cancel-in-progress: \${{ github.event.action == 'synchronize' }}" \
+    || fail "ci.yml's $name is not cancelled by a push that replaces its head, or may be cancelled by another event"
+done
+[ "$(grep -vE '^ *#' "$ci" | grep -cE 'concurrency["'\'']?:')" -eq "$(printf '%s\n' "$needed" | wc -l)" ] \
+  || fail "ci.yml sets concurrency somewhere other than the jobs go needs"
 
 echo "test-shellcheck: ok"
