@@ -62,11 +62,11 @@ comment-refs:
 	python3 scripts/comment-refs/comment_refs.py
 
 # The decision whether a merge to main gets a release tag, and the release
-# workflow's check of the tag it runs on (docs/manual/server.md, "Tagging a
-# release").
+# workflow's check of the tag it runs on and its alert when it fails
+# (docs/manual/server.md, "Tagging a release", "When a release fails").
 .PHONY: release-tag-test
 release-tag-test:
-	cd scripts/release-tag && python3 -m unittest test_next_tag test_check_release_tag
+	cd scripts/release-tag && python3 -m unittest test_next_tag test_check_release_tag test_alert_failed_release
 
 # The shadow replay the release and the nightly run on main make of the
 # committed synthetic logs, and those workflows' replay steps

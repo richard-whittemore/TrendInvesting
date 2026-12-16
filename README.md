@@ -132,8 +132,8 @@ so a merge whose own run was dropped or failed is released by the next one,
 and re-running a run that tagged but started no release starts it. A file a
 program embeds (`//go:embed`, subdirectories included) counts as a change to
 it. A merge that needs no tag starts the last version tag's release again if
-that release run failed; the manual's "Tagging a release" says what a failed
-"Release" run looks like and what to do. A version
+that release run failed. A failed "Release" run opens or updates one issue in
+this repository; the manual's "When a release fails" says what to do. A version
 tag that is lightweight or not on main stops the tagging, naming it, until
 the owner deletes it.
 Releases are installed on the server with
