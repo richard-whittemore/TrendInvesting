@@ -607,11 +607,12 @@ with such a record is refused outright, book or no book: see the table below,
 `cannot be read back`.)
 
 A report on an order released as a buy before the report arrived is not listed
-and needs no book, as long as the report itself says buy. A report that arrived
-before its order was released is not read as that order's, buy or sale. If it says sell, gives no side or spells it
-another way, it is held back too. One refused report on a sale is left out: a status that repeats,
-but for its time, one the engine had read, when the fills it read are the
-whole sale and it refused none. Such a report says nothing new, and nothing
+and needs no book, as long as the report itself says buy. If it says sell,
+gives no side or spells it another way, it is held back too. A report that
+arrived before its order was released is not read as that order's, buy or
+sale. One refused report on a sale is left out: a status that repeats, but for
+its time, one the engine had read, when the fills it read are the whole sale
+and it refused none. Such a report says nothing new, and nothing
 more of the sale can fill. Any other late status is still listed.
 
 If the fills the engine read are the whole sale and it refused none, the line
