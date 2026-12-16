@@ -54,6 +54,18 @@ func TestDashboardListsAFailedReadingUntilOneStandsForTheClose(t *testing.T) {
 			t.Fatal(err)
 		}
 		rec := get(newHandlerFor([]string{path}, nil), http.MethodGet, "/")
+		// The JSON states the latest closed session's own check, though the
+		// log's latest event, a failed reading, is dated the day after.
+		want := []string{`"CashSession":"` + end.Format(time.DateOnly) + `"`, `"CashChecked":true,"CashUnchecked":false,"CashUncheckedReason":""`}
+		if c.why != "" {
+			want[1] = `"CashChecked":false,"CashUnchecked":true,"CashUncheckedReason":"` + c.why + `"`
+		}
+		body := strings.ReplaceAll(get(newHandlerFor([]string{path}, nil), http.MethodGet, "/api/summary.json").Body.String(), `\u0027`, "'")
+		for _, w := range want {
+			if !strings.Contains(body, w) {
+				t.Errorf("session %d: the JSON lacks %s:\n%s", n, w, body)
+			}
+		}
 		if got := strings.Contains(rec.Body.String(), "reading after the close could not stand for the close"); rec.Code != http.StatusOK || got != c.listed {
 			t.Errorf("session %d: status %d, listed %v, want %v", n, rec.Code, got, c.listed)
 		}

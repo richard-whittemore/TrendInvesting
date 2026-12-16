@@ -1,0 +1,31 @@
+{
+  "id": "risk-order-released:tw-f1ad18a7d3a715ad2b4c51f7",
+  "type": "risk.order.released",
+  "schema_version": 3,
+  "event_time": "2025-02-28T21:00:00Z",
+  "causation_id": "session:2025-02-28",
+  "payload": {
+    "account_id": "DUIRA",
+    "plan_id": "order-planned:tw-f1ad18a7d3a715ad2b4c51f7",
+    "tag": "targets-decided:DUIRA:2025-02-28T21:00:00Z",
+    "client_order_id": "tw-f1ad18a7d3a715ad2b4c51f7",
+    "instrument_id": "AAA",
+    "side": "sell",
+    "quantity": 62,
+    "limit_price": 48.26,
+    "mode": "paper",
+    "send": true,
+    "figures": {
+      "net_liquidation": 10059.78,
+      "reference_price": 50.8,
+      "exposure_before": 0.9470883061060977,
+      "exposure_after": 0.6339999483090087,
+      "order_fraction": 0.313088357797089,
+      "mark": 50.8,
+      "mark_set": true,
+      "mark_deviation": 0,
+      "orders_in_decision": 2,
+      "risk_reducing": true
+    }
+  }
+}

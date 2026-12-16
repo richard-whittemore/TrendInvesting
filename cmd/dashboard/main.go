@@ -782,6 +782,9 @@ func view(history report.History, ledger report.CashLedger, costs report.CostLed
 	if err != nil {
 		return account{}, err
 	}
+	// The log's latest event is often dated after its latest session, a
+	// failed reading's among them, so the cash check is that session's.
+	summary.LatestCashCheck(envelopes)
 	alerts, err := report.AlertsForDashboard(envelopes, instance)
 	if err != nil {
 		return account{}, err

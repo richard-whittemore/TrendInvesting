@@ -1421,9 +1421,9 @@ adapter was stopped for some days), it takes them all, oldest first.
      one. A fresh run's first failed reading pages again. The page is the
      reporter's alone: the engine withholds and orders exactly as before.
 
-   The daily summary's "Cash drift: not checked" gives no reason, and with
-   the reading taken the next morning, as both accounts run today, it first
-   shows after a second failed reading in a row.
+   The daily summary of the session whose reading failed says "Cash drift:
+   not checked" with the reason, from the first failure on, though the
+   reading was taken the next morning.
 
    Two related faults page whether or not a decision is due: holdings
    (and for the Traditional IRA, cash) the engine's reconciliation cannot

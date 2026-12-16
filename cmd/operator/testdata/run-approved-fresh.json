@@ -1,0 +1,33 @@
+{
+  "account_id": "joint",
+  "previous_log": "run-1.log",
+  "previous_log_final_hash": "sha256:12b994854900a224371853978dc0912a7d4d73c9ac7817b1d0194ae194659465",
+  "incident_id": "",
+  "approved_by": "owner",
+  "approved_at": "2026-10-17T14:30:05Z",
+  "boost": {
+    "latched": true
+  },
+  "incident_in_force": {
+    "incident_id": "engine-state:joint:1",
+    "state": "degraded",
+    "scope_instrument_ids": [
+      "SPY"
+    ],
+    "scope_cash_components": [
+      "total-cash"
+    ],
+    "scope_order_ids": [
+      "order-fixture-1"
+    ],
+    "scope_order_instruments": [
+      {
+        "order_id": "order-fixture-1",
+        "instrument_id": "SPY"
+      }
+    ],
+    "sale_attempted": true,
+    "sale_client_order_id": "sale-fixture-1"
+  },
+  "starting_book": null
+}
