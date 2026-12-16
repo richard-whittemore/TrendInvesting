@@ -147,4 +147,6 @@ kept after `runs/` leaves is decided in that change.
 Update (2026-12-15): `cmd/backtest`, its registry and `runs/` have left the live
 tree and are kept at the `turtle-final` tag. `runs/` held no entry, so no anchor
 had to move. Nothing in the live tree now writes an anchor for an end-of-run
-journal; a live run's record is its durable log (ADR 0027).
+journal; a live run's record is its durable log (ADR 0027). Anchoring a final
+record hash outside the system stays the only thing that shows records dropped
+from a journal's end. Where such an anchor would be kept is still undecided.

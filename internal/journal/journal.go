@@ -11,9 +11,10 @@
 // to be — breaks all of them, so neither a silent edit to recorded history
 // nor a silent re-attribution of it is possible without a secret. It is evidence, not proof: whoever
 // can rewrite one record can rewrite the whole file, and dropping records
-// from the end leaves a valid chain. Anchoring each run's final record hash outside the system —
-// the git-committed run registry — is what closes that, and is why Verify
-// reports the final hash.
+// from the end leaves a valid chain. Anchoring a run's final record hash outside the system is
+// what closes that, and is why Verify reports the final hash. The run
+// registry that held those anchors is retired (ADR 0029), and nothing in
+// this tree writes one.
 //
 // # Two properties, two checks
 //
@@ -482,7 +483,7 @@ func Split(records []Record) (inputs, decisions []event.Envelope, err error) {
 }
 
 // Verification is what a journal that verifies reports about itself. The
-// final record hash is the value a run registry anchors, turning "detectable
+// final record hash is the value an anchor outside the system holds, turning "detectable
 // if you kept the original" into "detectable, full stop" (ADR 0017).
 type Verification struct {
 	Header          Header
