@@ -49,7 +49,7 @@ leaves every volume as it was.
 
 | Volume | Mounted at | What it holds |
 | --- | --- | --- |
-| `ti-etc` | `/etc/trend-investing` | the configuration and the root-only secret files (`secrets.env`, `accounts/boost.env`, the engines' settings, the adapter's configuration) |
+| `ti-etc` | `/etc/trend-investing` | the configuration and the secret files, kept encrypted as on the server (`secrets.env`, `accounts/boost.env`, the engines' settings, the adapter's configuration) |
 | `ti-state` | `/var/lib/trend-investing` | the market data, each engine's durable logs and journals, `run.env`, the adapter's files, the reporter's state |
 | `ti-opt` | `/opt/trend-investing` | the installed programs |
 | `ti-journal` | `/var/log/journal` | systemd's own log (`journalctl`) |
@@ -230,8 +230,10 @@ website, as the server chapter's "The clock" describes:
 A failed check fails the unit `ti-clock-check`. You see it in
 `docker exec ti systemctl --failed`, with the reason in
 `docker exec ti journalctl -u ti-clock-check`, and the next `up.sh` stops on
-it. The reporter does not send an alert for it: a clock that drifts between
-checks is seen only there. After the Mac wakes from sleep, the virtual
+it. That unit's failure sends no alert of its own. The reporter makes the
+same check each time it runs, and two failures in a row page you, if you
+have given the container alert channels ([server](server.md), "The clock").
+After the Mac wakes from sleep, the virtual
 machine's clock can lag until Docker Desktop corrects it, so do not let the
 Mac sleep during a rehearsal you care about.
 
@@ -242,9 +244,15 @@ restart ti`) has the server's rules:
 
 - The container comes back by itself (Docker's restart policy "unless
   stopped"; Docker Desktop must start when you sign in).
+- **You unlock the secrets after every start**, with `docker exec -it ti
+  ti-unlock`. They are kept encrypted, and until you unlock them every unit
+  that needs one (the engine, the adapter, the reporter, the data job)
+  refuses to start ([server](server.md), "Unlocking the secrets after a
+  boot"; ADR 0028).
 - The data job's timer, the reporter's timer, the clock check's timer and
-  the dashboard come back. The reporter fires within 5 minutes. A data job
-  firing missed while the Mac was off runs when it is back.
+  the dashboard come back. Once the secrets are unlocked the reporter fires
+  within 5 minutes. A data job firing missed while the Mac was off runs when
+  it is back, and fails if the secrets are still locked.
 - **The engine and the adapter stay stopped.** systemd never starts them.
   A restart is not a crash, so the engine's next start is a fresh run you
   approve ([restart](restart.md)), then the adapter after it.
@@ -265,7 +273,8 @@ the programs built for arm64.
 
 **Built for arm64 from the same commit.** `deploy/build-engine.sh --arch
 arm64 --out "$HOME/ti-arm64"` builds the engine, the reporter, the dashboard,
-`operator` and `journal-query` for the container. They are built from the
+`operator`, `journal-query`, `universe-rank` and the two Gateway programs
+(`ti-gateway-start`, `ti-gateway-heal`) for the container. They are built from the
 same commit, with the same stamp, as the linux/amd64 build for Lightsail
 (still the default, unchanged byte for byte). The stamp is what every
 decision the engine records names as its build. A tree with uncommitted
@@ -308,6 +317,20 @@ short-lived program a step starts, so "nothing x86_64 runs" rests on those
 steps never starting one: it runs `base` for real under the Mac mini target,
 and the provisioner's own tests check `twsapi`.
 
+## The kill switch in the container
+
+The kill switch is an instruction you record with `operator kill-switch`.
+The engine reads it from its operator inbox and then refuses every order,
+routine sells included, except a margin account's sale back to 98%
+([operator](operator.md), "The kill switch"). The provisioner creates each
+engine's inbox in the container as it does on the server, and the engine's
+service file reads it. **Stopping the engine is not the kill switch**
+(`docker exec ti systemctl stop ti-engine@boost`): it records nothing, it
+leaves every order already resting at IBKR where it is, and there is no
+sale back to 98%. The engine's next start is a fresh run that needs your
+approval ([restart](restart.md)). To pull orders that are resting, cancel
+them in IBKR itself.
+
 ## What is not built yet
 
 - The adapter's installation in the container is a step of its own
@@ -317,21 +340,7 @@ and the provisioner's own tests check `twsapi`.
   it yet.
 - The `ti` command for `edit`, `start`, `stop`, `status` and `logs`. Until
   it exists, use `docker exec -it ti ...`, as the runbook shows.
-- **The kill switch.** The kill switch is an instruction you record with
-  `operator kill-switch`. The engine reads it from its operator inbox and
-  then refuses every order, routine sells included, except a margin
-  account's sale back to 98% ([operator](operator.md), "The kill switch").
-  The container has no operator inbox yet. It arrives with the change that
-  creates the inbox in the engines' service file, on the server and here.
-  Until then there is no kill switch in the container. **Stopping the engine
-  is not the kill switch**
-  (`docker exec ti systemctl stop ti-engine@boost`): it records nothing, it
-  leaves every order already resting at IBKR where it is, and there is no
-  sale back to 98%. The engine's next start is a fresh run that needs your
-  approval ([restart](restart.md)). To pull orders that are resting, cancel
-  them in IBKR itself.
-- An alert for a failed clock check, nightly backups, and the outside
-  heartbeat.
+- Nightly backups.
 
 ## What can go wrong
 
