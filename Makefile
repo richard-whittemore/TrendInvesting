@@ -107,11 +107,17 @@ deps:
 # includes the whole-day scenarios (scenario-test, below).
 # It first lints the adapters' Python with the pinned ruff
 # (docs/development.md, "Python lint").
+# Each suite's modules run in processes of their own, several at once, and
+# the run fails unless every discovered test ran (docs/development.md,
+# "Parallel Python suites"). An --alone module asserts bounds of about a
+# second or less on real elapsed time, so nothing runs beside it.
 adapter-test: research-test
 	./scripts/ruff/test-ruff.sh
 	./scripts/ruff/ruff.sh
-	cd adapter/ibkr && python3 -m unittest discover -s tests
-	cd adapter && python3 -m unittest discover -s marketdata/tests -t .
+	cd adapter/ibkr && python3 ../../scripts/parallel-tests/run.py -s tests --split test_ira --split test_rehearsal \
+		--alone test_maintenance --alone test_real_client --alone test_shutdown
+	cd adapter && python3 ../scripts/parallel-tests/run.py -s marketdata/tests -t . \
+		--split test_memory --split test_memory.MomentumMemoryBudgetTest --alone test_bounded_read
 
 # The whole-day scenarios alone: the data job, the adapter's start command
 # and the real engine (built once) on one clock, against the fake gateway
@@ -196,6 +202,17 @@ mutation-test:
 isolated-tmp-test:
 	./scripts/isolated-tmp/test-isolated-tmp.sh
 
+# The parallel suite runner's own tests (scripts/parallel-tests).
+.PHONY: parallel-tests-test
+parallel-tests-test:
+	cd scripts/parallel-tests && python3 -m unittest test_run
+
+# CI's gating jobs together run every check of check-run
+# (docs/development.md, "What CI runs").
+.PHONY: ci-jobs-test
+ci-jobs-test:
+	cd scripts/ci-jobs && python3 -m unittest test_ci_jobs
+
 # make check runs its checks (check-run) under its worktree's own temporary
 # folder, /tmp/ti. and eight hex digits derived from the worktree's path,
 # emptied when a run starts and when it ends and left in place
@@ -205,16 +222,20 @@ isolated-tmp-test:
 # of the first has ended), and a later run there keeps go test's cached
 # results (docs/development.md, "Local checks", which also lists the inputs
 # that cache does not see).
-.PHONY: check-run
+.PHONY: check-run check-main
 check:
 	./scripts/isolated-tmp/run.sh $(MAKE) check-run
 
 # The momentum memory-budget test (adapter/marketdata/tests/test_memory.py)
 # runs its two-year fixture under make check (TI_MOMENTUM_MEMORY_FULL=1, as
-# make check sets it, in check-run below), so a local run checks
+# make check sets it, in check-main below), so a local run checks
 # the same bound CI does; a plain make adapter-test runs its fourteen-month
 # fixture in about half the time. Those tests are single-threaded Python
 # traced by tracemalloc, so their time grows with every other run sharing the
 # machine's cores.
+# check-run is everything; CI runs its two parts in two jobs at once
+# (docs/development.md, "What CI runs").
 check-run: export TI_MOMENTUM_MEMORY_FULL = 1
-check-run: deps lint coverage vuln build adapter-test research-test deploy-test mutation-test release-tag-test shadow-replay-test isolated-tmp-test
+check-main: export TI_MOMENTUM_MEMORY_FULL = 1
+check-main: deps lint coverage vuln build adapter-test research-test mutation-test release-tag-test shadow-replay-test isolated-tmp-test parallel-tests-test ci-jobs-test
+check-run: check-main deploy-test

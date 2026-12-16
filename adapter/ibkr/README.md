@@ -255,7 +255,9 @@ services`) ships in dry-run with sending off and an empty `con_ids`.
 
 ## Tests
 
-`make adapter-test` runs `python3 -m unittest discover -s tests` here, against
+`make adapter-test` runs the suite here, each module in a process of its own
+(`docs/development.md`, "Parallel Python suites"); `python3 -m unittest
+discover -s tests` runs the same tests in one process. They run against
 `tests/fake_tws.py`, a scripted stand-in for IB Gateway with synthetic
 accounts and prices, and `tests/engine_double.py`, a stand-in for the
 engine that writes its durable log as the engine lays it out. A
