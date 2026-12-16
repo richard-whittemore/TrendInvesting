@@ -86,6 +86,8 @@ PY_NOT_COVERED = {
     "tws.py": "the interface real_client.py implements; holds no rule of its own",
     "values.py": "on the send path: reads a number as an exact decimal; small, and reached through the covered files' tests, "
         "but its own lines are not mutated",
+    "wire.py": "on the send path: loads the trading calendar the sender, the relay and the limit check use, and the table of "
+        "schema versions; small, and reached through the covered files' tests, but its own lines are not mutated",
 }
 # The mutants run: all of PY_SOURCES but relay.py, and of relay.py
 # only its send, retire and resend rules and its session dates (the rest of
