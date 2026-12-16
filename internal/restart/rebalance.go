@@ -201,18 +201,25 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 		}
 		// The venue's reports, retirements and clearances the run was sent;
 		// one the run refused is refused by the same rule here and read as
-		// nothing.
+		// nothing, but that a refused report still names its order, whose
+		// retirement the run then refuses (event.OrderReports' Refused).
 		switch env.Type {
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload
 			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.LimitOrderLifecycleInputVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil && p.AccountID == accountID {
-				_, _ = reports.Lifecycle(p)
+				if _, err := reports.Lifecycle(p); err == nil {
+					continue
+				}
 			}
+			reports.Refused(env)
 		case event.FillEventType:
 			var p event.TargetWeightFillPayload
 			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.TargetWeightFillVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil && p.AccountID == accountID {
-				_, _, _ = reports.Fill(p)
+				if _, _, err := reports.Fill(p); err == nil {
+					continue
+				}
 			}
+			reports.Refused(env)
 		case event.OrderRetiredEventType:
 			var p event.OrderRetiredPayload
 			if json.Unmarshal(env.Payload, &p) == nil && slices.Contains(event.OrderRetiredVersions(), env.SchemaVersion) && p.ValidateSchema(env.SchemaVersion) == nil && p.AccountID == accountID {

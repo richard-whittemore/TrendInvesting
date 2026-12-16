@@ -554,7 +554,10 @@ not attempted, with one more of the incident's sales retired and the
 settlement carried as its evidence; it prints "settled by the adapter as
 never sent" for each. Beside `-sale-attempted` (you sold by hand) the
 order is still retired, but the sale stays attempted as you state, and
-the tool prints that the fresh run makes no sale. Settlements of another log in the file are left
+the tool prints that the fresh run makes no sale. It stays attempted too when
+the log shows an earlier sale of the incident may have reached IBKR
+([engine](engine.md), "A refused report from IBKR, and the order it names");
+the tool then names that sale. Settlements of another log in the file are left
 out. A settlement the log does not bear out (the order was reported on or
 executed, so it was sent; another input released it; it does not describe
 the order as released) refuses the approval, naming the order, and
@@ -592,17 +595,24 @@ of them at once, so read each one first.
 A report that cannot be read, on an order the log did not release, is held
 back the same way, since the tool cannot rule out a sale: it is listed with
 the client order ID it gives, or, if it gives none, as `an order the report
-does not name`. So is a Boost log that `could not be read for reports`,
+does not name`. So is a report the tool can read whose client order ID matches
+no order released before it, if the log had released a sale by then: the ID may
+be cut short or have a stray space, so the report may be about that sale, and
+the engine reads it the same way ([engine](engine.md), "A refused report from
+IBKR, and the order it names"). It may also be about an order an earlier run
+released; the tool can't tell, so check IBKR all the same. So is a Boost log that `could not be read for reports`,
 because an order record is at a version this tool does not read: check IBKR's
 orders, trades and holdings against everything the run released. (An IRA's log
 with such a record is refused outright, book or no book: see the table below,
 `cannot be read back`.)
 
-A report on an order released as a buy is not listed and needs no book, as
-long as the report itself says buy. If it says sell, gives no side or spells it
-another way, it is held back too. One refused report on a sale is left out: a status that repeats,
-but for its time, one the engine had read, when the fills it read are the
-whole sale and it refused none. Such a report says nothing new, and nothing
+A report on an order released as a buy before the report arrived is not listed
+and needs no book, as long as the report itself says buy. If it says sell,
+gives no side or spells it another way, it is held back too. A report that
+arrived before its order was released is not read as that order's, buy or
+sale. One refused report on a sale is left out: a status that repeats, but for
+its time, one the engine had read, when the fills it read are the whole sale
+and it refused none. Such a report says nothing new, and nothing
 more of the sale can fill. Any other late status is still listed.
 
 If the fills the engine read are the whole sale and it refused none, the line
@@ -622,8 +632,8 @@ A late cancellation, or a status whose quantity or IBKR order ID disagrees,
 keeps the first message, with the count on its line, and needs the book.
 
 The message changes nothing in the approval itself. The tool
-reads only the log you approve, so a report on an order an earlier run
-released is not named. Only the tool makes this check: the engine does not
+reads only the log you approve, so a report in an earlier run's log is not
+named. Only the tool makes this check: the engine does not
 refuse an approval written by hand without the book, so don't write one.
 
 Take most care over the margin alarm's sale back to 98% made while the

@@ -104,8 +104,10 @@ reporter checks every 5 minutes, around the clock, seven days a week).
    - **The adapter stopped with "the engine refused the input"** after the
      sale went out: the engine could not accept IBKR's report on it. Treat the
      sale as sent, and check its order and trades at IBKR before any sale by
-     hand. Look at every stop since, not only the latest
-     (`journalctl -u ti-adapter-boost | grep 'adapter stopped'`). If the first
+     hand. Look at every stop since the alarm, not only the latest
+     (`journalctl -u ti-adapter-boost --since '2027-01-11 10:00' | grep 'adapter stopped:'`,
+     with the alarm's own date and time, in the server's time zone, in place of these;
+     keep the colon, which leaves out the stops that were asked for). If the first
      says "schema version ... is not the version ... this build reads", or a
      later start's says the engine's durable log "cannot be read at line ...",
      **no working restart exists today**: a fresh run's adapter stops too.

@@ -11,8 +11,9 @@ steps in (docs/manual/order-lifecycle.md, "After a refused report"). A
 rebalance's order is held to the same: a retirement is only for an order no
 venue has named.
 
-That protection is the adapter's one pending file: the engine itself would
-still accept the retirement.
+The adapter's one pending file holds it at the refused record. Behind it, the
+engine refuses the retirement too (docs/manual/engine.md, "A refused report
+from IBKR, and the order it names"); these tests are of the adapter's stop.
 
 The real engine (cmd/engine, built by the harness), its real refusal over
 its socket and the adapter's real start command, on one clock against the
@@ -195,8 +196,9 @@ class RefusedRecords(ScenarioTest):
         """A connection the engine is serving, shown by its answer to an empty envelope, which decides nothing.
 
         The engine serves one connection at a time and closes another at accept, before reading from it (ADR
-        0025). It may not yet have let the adapter's last one go, so only this opening is tried again: what is
-        asked on the connection returned is asked once, and an engine that died or drops it fails the test.
+        0025). It may not yet have let the adapter's last one go, so only that close is tried again: any other
+        failure, a timeout or an unreadable answer, fails the test, and what is asked on the connection returned is
+        asked once.
         """
         deadline = time.monotonic() + scenario_harness.ENGINE_TIMEOUT
         while True:
@@ -209,6 +211,10 @@ class RefusedRecords(ScenarioTest):
                 self.assertEqual(answer.code, "invalid_envelope")
                 return client
             except engine_client.EngineUnavailable as err:
+                closed = str(err) == "the engine closed the connection mid-exchange" or isinstance(
+                    err.__context__, (BrokenPipeError, ConnectionResetError))
+                if not closed:
+                    raise
                 if time.monotonic() > deadline:
                     raise AssertionError("the engine admitted no connection: {}".format(err)) from None
             time.sleep(0.01)

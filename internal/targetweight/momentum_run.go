@@ -281,9 +281,9 @@ func (r *momentumRun) apply(in event.Envelope) ([]event.Envelope, error) {
 		// 0026, point 2.5); an IRA has no margin alarm, so this emits nothing.
 		return r.h.applyBrokerSnapshot(in)
 	case event.OrderLifecycleEventType:
-		return r.applyLifecycle(in)
+		return r.refusedReport(in, r.applyLifecycle)
 	case event.FillEventType:
-		return r.applyFill(in)
+		return r.refusedReport(in, r.applyFill)
 	case event.OrderRetiredEventType:
 		return r.applyRetired(in)
 	case event.ReconciliationEventType:
@@ -1160,6 +1160,18 @@ func (r *momentumRun) forAccount(in event.Envelope, account string) error {
 	return nil
 }
 
+// refusedReport reads the venue's report in by read. When the run refuses it,
+// each order it may be about may have reached IBKR, so its retirement as
+// never sent is refused (event.OrderReports' Refused; ADR 0026, point 2,
+// "Boost", amended 2026-10-22, read alike here; fail closed, AGENTS.md).
+func (r *momentumRun) refusedReport(in event.Envelope, read func(event.Envelope) ([]event.Envelope, error)) ([]event.Envelope, error) {
+	out, err := read(in)
+	if err != nil {
+		r.orders.Refused(in)
+	}
+	return out, err
+}
+
 func (r *momentumRun) applyLifecycle(in event.Envelope) ([]event.Envelope, error) {
 	p, err := decodeVersions[event.LimitOrderLifecyclePayload](in, []uint32{event.OrderLifecycleLimitVersion, event.OrderLifecycleFractionalVersion})
 	if err != nil {
@@ -1192,7 +1204,8 @@ func (r *momentumRun) applyLifecycle(in event.Envelope) ([]event.Envelope, error
 // owner's decision of 2026-10-22; ADR 0026, point 2, "Boost", amended
 // 2026-10-22, read alike here). By the shared report rule
 // (event.OrderReports' Retire) it must name an order this run released, as
-// released, that no venue has reported on and that is not terminal; it then
+// released, that no venue has reported on, in a report this run read or
+// refused (refusedReport), and that is not terminal; it then
 // ends the order with nothing filled, as a venue's cancellation of an
 // unfilled order would: the gate no longer counts a sell as pending, a buy
 // commits nothing more, a retired sell means the rebalance's buy phase is

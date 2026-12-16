@@ -381,7 +381,15 @@ import (
 //     2026-10-17, "Buy scaling always fits the budget"); where float error
 //     leaves it over, 1.41.0 takes a share at a time from its last buy, and
 //     1.40.0 planned it as it stood. Fractional baskets are fitted as before.
-const RulesVersion = "1.41.0"
+//   - 1.42.0 refuses the retirement as never sent of an order that a venue's
+//     fill or status report it refused names, or of every order released
+//     before one that names none of the run's: the order may have reached
+//     IBKR (ADR 0026, point 2, "Boost", amended 2026-10-22; fail closed,
+//     AGENTS.md). 1.41.0 read the retirement and could plan the order again,
+//     so a journal holding both decides differently under it, as does a Boost
+//     journal holding such a report alone, whose next decision lists its
+//     order among the named ones.
+const RulesVersion = "1.42.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -538,7 +546,8 @@ type Handler struct {
 	retired []event.BoostRetiredOrder
 	// named are the orders a venue has named, by client order ID: a lifecycle
 	// report, an execution or a broker snapshot's open-order listing, which
-	// show the order reached IBKR, so it is never retired.
+	// show the order reached IBKR, so it is never retired; a report or an
+	// execution this run refused names its order too (refusedReport).
 	named map[string]bool
 	// working are the orders the venue accepted that were not fully filled
 	// or ended when last read, in the order the venue accepted them, whichever order is watched
@@ -662,9 +671,9 @@ func (h *Handler) Apply(_ context.Context, in event.Envelope) ([]event.Envelope,
 	case event.SessionClosedEventType:
 		return h.applySession(in)
 	case event.FillEventType:
-		return nil, h.applyFill(in)
+		return nil, h.refusedReport(in, h.applyFill(in))
 	case event.OrderLifecycleEventType:
-		return nil, h.applyLifecycle(in)
+		return nil, h.refusedReport(in, h.applyLifecycle(in))
 	case event.ReconciliationEventType:
 		return h.applyReconciliation(in)
 	case event.MarketCorporateActionEventType:
@@ -1866,8 +1875,8 @@ func (h *Handler) applyClearance(in event.Envelope) error {
 // order among those awaiting the venue's word leaves them by that count's
 // rule (BoostVerdicts.Retire), counted neither accepted nor rejected; any
 // other, the sale back to 98% and any order released outside a decided
-// session among them, by its own: no venue may have named it or reported an
-// execution of it. A retired sale back to 98% spent no attempt, so it is
+// session among them, by its own. No venue may have named either or reported
+// an execution of it, in a record this run read or refused (refusedReport). A retired sale back to 98% spent no attempt, so it is
 // attempted again under its own rule at the next opportunity
 // (risklimit.Gate.RetireSale). The watched order so retired ends as
 // canceled at its retirement, so the session's close re-plans it as
@@ -1933,6 +1942,29 @@ func (h *Handler) retirementState() RetirementState {
 // isRetired reports whether order id was retired as never sent.
 func (h *Handler) isRetired(id string) bool {
 	return slices.ContainsFunc(h.retired, func(r event.BoostRetiredOrder) bool { return r.ClientOrderID == id })
+}
+
+// refusedReport returns err, the refusal of the venue's report in, or nil
+// when it was read. A refused report changes nothing this run holds but one
+// thing: each released order it may be about (event.VenueReportNames) is
+// named, since it may have reached IBKR, so its retirement as never sent is
+// refused and a decision records it named (BoostFigures.NamedOrders, ADR
+// 0026, point 5; point 2, "Boost", amended 2026-10-22; fail closed,
+// AGENTS.md). The log commits a refused input like any other and a resume
+// applies it again (ADR 0027, section 6), so a resumed run names the same
+// orders. A dry-run's orders reach no venue and its retirements are all
+// refused, so it names none.
+func (h *Handler) refusedReport(in event.Envelope, err error) error {
+	if err == nil || h.cfg.Mode == event.TradingModeDryRun {
+		return err
+	}
+	names, _ := event.VenueReportNames(in, func(id string) bool { _, ok := h.released[id]; return ok })
+	for id := range h.released {
+		if names(id) {
+			h.name(id)
+		}
+	}
+	return err
 }
 
 // name records that a venue named order id.

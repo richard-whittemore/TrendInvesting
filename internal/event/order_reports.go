@@ -41,8 +41,9 @@ type ReportedOrder struct {
 	Filled   int64
 	Terminal bool
 	Fills    map[string]TargetWeightFillPayload // its fills read, by fill id
-	// Venue is set once a lifecycle report or a fill on it is read: the
-	// venue received it, so it can no longer be retired as never sent.
+	// Venue is set once a lifecycle report or a fill on it is read, or one
+	// the run refused names it (Refused): the venue received it, or may
+	// have, so it can no longer be retired as never sent.
 	Venue bool
 }
 
@@ -126,6 +127,27 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 	return o, nil
 }
 
+// Refused reads, from a venue's report in that the run refused, only which
+// released orders it may be about (VenueReportNames): the venue may have
+// received each, so none is retired as never sent (Retire). Nothing else
+// changes: each stays as working and as filled as it was. Any other input
+// changes nothing. others are the books that hold the rest of the run's
+// orders, when it keeps more than one: a report on an order in one of them
+// matches an order of the run.
+func (r *OrderReports) Refused(in Envelope, others ...*OrderReports) {
+	names, ok := VenueReportNames(in, func(id string) bool {
+		return slices.ContainsFunc(append(others, r), func(book *OrderReports) bool { _, held := book.orders[id]; return held })
+	})
+	if !ok {
+		return
+	}
+	for id, o := range r.orders {
+		if names(id) {
+			o.Venue = true
+		}
+	}
+}
+
 // Retire reads the retirement of a released order the adapter never sent,
 // or says why it is not read: the session it was released for ended before
 // it could be sent, or the owner retired an order the adapter can never
@@ -133,7 +155,8 @@ func (r *OrderReports) Lifecycle(p LimitOrderLifecyclePayload) (*ReportedOrder, 
 // amended 2026-10-22). It must name a released order that is not terminal,
 // describe it as released (OrderRetiredPayload's Describes), and name one no
 // venue has reported on: a lifecycle report or a fill shows the venue
-// received it, so it was sent. Once read the order is terminal with nothing
+// received it, so it was sent, and one the run refused that it may have been
+// (Refused). Once read the order is terminal with nothing
 // filled, so a later venue report on it is refused as on any terminal order.
 func (r *OrderReports) Retire(p OrderRetiredPayload) (*ReportedOrder, error) {
 	o, err := r.open(p.ClientOrderID)
@@ -146,7 +169,7 @@ func (r *OrderReports) Retire(p OrderRetiredPayload) (*ReportedOrder, error) {
 		return nil, fmt.Errorf("retires %s %s %d %s at %v, which describes no order %s as released (%s %s %d %s at %v)",
 			p.AccountID, p.Side, p.Quantity, p.InstrumentID, p.LimitPrice, q.ClientOrderID, q.AccountID, q.Side, q.Quantity, q.InstrumentID, q.LimitPrice)
 	case o.Venue:
-		return nil, fmt.Errorf("retires order %s, which the venue has reported on, so it was sent: only an order no venue received is retired", q.ClientOrderID)
+		return nil, fmt.Errorf("retires order %s, which a venue record names, so it was sent or may have been: only an order no venue received is retired", q.ClientOrderID)
 	}
 	o.Terminal = true
 	return o, nil
