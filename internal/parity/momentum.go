@@ -512,7 +512,7 @@ func (r *momentumRun) book(m *MomentumMonth, book momentum.Book) {
 	}
 	goW := targets(book)
 	c := r.checks[CheckWeights]
-	for _, n := range union(goW, m.Weights) {
+	for _, n := range unionKeys(goW, m.Weights) {
 		g, inGo := goW[n]
 		q, inQC := m.Weights[n]
 		d := math.Abs(g - q)
@@ -526,23 +526,6 @@ func targets(b momentum.Book) map[string]float64 {
 	for _, t := range b.Targets {
 		out[t.InstrumentID] = t.Weight
 	}
-	return out
-}
-
-// union returns the names of a and b, sorted.
-func union(a, b map[string]float64) []string {
-	names := map[string]bool{}
-	for n := range a {
-		names[n] = true
-	}
-	for n := range b {
-		names[n] = true
-	}
-	out := make([]string, 0, len(names))
-	for n := range names {
-		out = append(out, n)
-	}
-	sort.Strings(out)
 	return out
 }
 
@@ -585,7 +568,7 @@ func (r *momentumRun) stageDepartures(m *MomentumMonth, prev, next momentum.Book
 	}
 	pw, nw := targets(prev), targets(next)
 	changed, largest := 0, 0.0
-	for _, n := range union(pw, nw) {
+	for _, n := range unionKeys(pw, nw) {
 		p, inP := pw[n]
 		q, inN := nw[n]
 		if inP != inN || p != q {
@@ -626,7 +609,7 @@ func (r *momentumRun) unexplained(m *MomentumMonth, last, withGaps, live momentu
 		}
 	}
 	lw, sw := targets(live), targets(last)
-	for _, n := range union(lw, sw) {
+	for _, n := range unionKeys(lw, sw) {
 		g, inL := lw[n]
 		w, inS := sw[n]
 		if inL != inS || g != w {

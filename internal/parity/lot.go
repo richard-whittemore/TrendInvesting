@@ -143,13 +143,13 @@ func lotMonth(cfg momentum.Config, run string, checks map[string]*Check, m *LotM
 			}
 		}
 		goPicks := set(picks)
-		for _, n := range union(goPicks, qcPicks) {
+		for _, n := range unionKeys(goPicks, qcPicks) {
 			_, inGo := goPicks[n]
 			_, inQC := qcPicks[n]
 			c.compare(inGo && inQC, 0, fmt.Sprintf("%s %s: picked by Go %v, by QuantConnect %v", m.Month, n, inGo, inQC))
 		}
 		goW, w := targets(book), checks[CheckLotWeights]
-		for _, n := range union(goW, m.Weights) {
+		for _, n := range unionKeys(goW, m.Weights) {
 			g, inGo := goW[n]
 			q, inQC := m.Weights[n]
 			d := math.Abs(g - q)

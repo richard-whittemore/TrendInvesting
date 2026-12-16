@@ -131,25 +131,14 @@ func newYorkDateOf(at time.Time) string {
 	return at.In(nysecalendar.NewYork).Format(time.DateOnly)
 }
 
-// costRestated and costRestatedNote mark a cost IBKR restated, as the Flex
-// reader records it (adapter/ibkr/flex.py, RESTATED): the cost's ID with
-// costRestated and the restatement's number appended, and a note naming the
-// value it replaces.
-const (
-	costRestated     = ":restated:"
-	costRestatedNote = "restated: was "
-)
-
 // ParseCostLedger reads a costs ledger's bytes, strictly as ParseCashLedger
-// reads the cash ledger's: every line must be an account.cost at version 1
-// from the Flex reader that validates (event.CostPayload.ValidateSchema),
-// whose ID is its transaction ID and is not repeated, and the file must end
-// with a whole line. The one exception is a restatement line (its transaction
-// already seen) with amount 0, a reversal: ValidateSchema refuses a zero
-// amount, so readCostLine checks that line with 1 in its place and every
-// other field as ValidateSchema requires. A cost IBKR restated is recorded
-// again under its next restatement's ID (costRestated) with a note, and the
-// latest value counts. One line that is not refuses the whole ledger.
+// reads the cash ledger's: every line must be a cost as the Flex reader
+// writes it, by the engine's own rule (event.DecodeFlexCostLine), and the
+// file must end with a whole line. A cost's first record is under its own ID
+// and is not repeated; a cost IBKR restated is recorded again under its next
+// restatement's ID (event.FlexCostRestated), the latest value counts, and a
+// restatement to a stated 0 is a reversal. One line that is not so refuses
+// the whole ledger.
 func ParseCostLedger(raw []byte) CostLedger {
 	if len(raw) == 0 {
 		return CostLedger{Read: true}
@@ -163,17 +152,13 @@ func ParseCostLedger(raw []byte) CostLedger {
 	var restatedTo string
 	var postings []CostPosting
 	for n, line := range bytes.Split(raw[:len(raw)-1], []byte("\n")) {
-		c, id, note, ok := readCostLine(line)
+		c, id, ok := readCostLine(line)
 		i, seen := at[c.TransactionID]
-		// A restatement to zero reverses the earlier amount; a new cost of nothing is not a cost.
-		if ok && c.Amount == 0 && !seen {
-			ok = false
-		}
-		want := flexIDPrefix + c.TransactionID
+		want := event.FlexLedgerIDPrefix + c.TransactionID
 		if seen {
-			want += costRestated + strconv.Itoa(restatements[c.TransactionID]+1)
+			want += event.FlexCostRestated + strconv.Itoa(restatements[c.TransactionID]+1)
 		}
-		if !ok || id != want || seen != strings.HasPrefix(note, costRestatedNote) || (!seen && note != "") {
+		if !ok || id != want {
 			return CostLedger{Unreadable: fmt.Sprintf("costs ledger line %d is not a cost as the Flex reader writes it", n+1)}
 		}
 		if seen {
@@ -192,26 +177,15 @@ func ParseCostLedger(raw []byte) CostLedger {
 	return CostLedger{Read: true, Postings: postings, Restated: restatedLines, RestatedTo: restatedTo, Reversed: reversed}
 }
 
-// readCostLine is a costs line's posting, ID and note, and whether it is an
-// account.cost from the Flex reader that validates.
-func readCostLine(line []byte) (c CostPosting, id, note string, ok bool) {
-	var r ledgerRecord
-	if event.DecodeStrict(line, &r) != nil || r.Type != event.CostEventType || r.SchemaVersion != event.CostSchemaVersion || r.Source != flexSource {
-		return CostPosting{}, "", "", false
+// readCostLine is a costs line's posting and ID, and whether it is a cost as
+// the Flex reader writes it (event.DecodeFlexCostLine).
+func readCostLine(line []byte) (c CostPosting, id string, ok bool) {
+	r, err := event.DecodeFlexCostLine(line)
+	if err != nil {
+		return CostPosting{}, "", false
 	}
-	var p event.CostPayload
-	if event.DecodeStrict(r.Payload, &p) != nil {
-		return CostPosting{}, "", "", false
-	}
-	// Nothing is a valid amount only on a restatement line (ParseCostLedger decides which this is).
-	checked := p
-	if checked.Amount == 0 {
-		checked.Amount = 1
-	}
-	if checked.ValidateSchema(r.SchemaVersion) != nil || !r.EventTime.Equal(p.AsOf) {
-		return CostPosting{}, "", "", false
-	}
-	return CostPosting{Kind: p.Kind, Amount: p.Amount, Currency: p.Currency, AsOf: p.AsOf, TransactionID: p.TransactionID}, r.ID, r.Note, true
+	p := r.Payload
+	return CostPosting{Kind: p.Kind, Amount: p.Amount, Currency: p.Currency, AsOf: p.AsOf, TransactionID: p.TransactionID}, r.ID, true
 }
 
 // CostTotals are the money paid out, by kind, over a period: commissions,

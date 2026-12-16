@@ -148,7 +148,10 @@ the tests. `real_client.py` imports it only if present.
 On the server, `sudo deploy/provision.sh twsapi` (its own step, not run by
 `all`) fetches the installer and the protobuf wheel, verifies both SHA-256s
 and stops on a mismatch with nothing installed,
-runs it unprivileged (as `nobody`) into a scratch directory, installs only
+runs it unprivileged (as `nobody`) into a scratch directory, with a scratch
+home (`HOME`, and `-Duser.home` both as install4j's `-J` option and through
+`INSTALL4J_ADD_VM_PARAMS`, because its Java otherwise uses `nobody`'s
+`/nonexistent`), installs only
 the Python client it unpacks, as root, under
 `/opt/trend-investing/twsapi/10.51.01/pythonclient`, installs that
 Python client (`source/pythonclient`) offline into a fresh

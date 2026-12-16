@@ -472,6 +472,13 @@ class OrderTracker:
         self._commissions.add(report.execId)
 
 
+def _names_another_account(row_account, account):
+    """Whether IBKR names another of the login's accounts on a row, so its numbers are not this engine's to read
+    (ADR 0026 point 8). A row naming no account is not known to be another's, so its numbers are still checked
+    (AGENTS.md: fail closed)."""
+    return bool(row_account) and row_account != account
+
+
 def collect_broker_orders(conn):
     """Read every open order and this session's executions for the configured account.
 
@@ -486,6 +493,11 @@ def collect_broker_orders(conn):
     list's late rows and end before this one is asked. A start or reconnect
     reads through collect_settled_broker_orders, which takes a list as
     whole only once two reads agree.
+
+    A row's account is checked before its numbers and times are read
+    (_names_another_account): one of another account's that cannot be read
+    must not stop this account's adapter, and one of this account's, or on a
+    row naming no account, raises ValueError.
     """
     conn.require_connected()
     account = conn.config.account_id
@@ -500,14 +512,16 @@ def collect_broker_orders(conn):
             break
         name, args = event.name, event.args
         if name == "open_order" and conn.open_order_list(ticket) == LIST_READING:
-            record = open_order_record(*args)
-            if record.account_id == account:
-                key = order_key(record.client_id, record.broker_order_id, record.perm_id)
-                open_orders[key] = record
+            if not _names_another_account(args[2].account, account):
+                record = open_order_record(*args)
+                if record.account_id == account:
+                    key = order_key(record.client_id, record.broker_order_id, record.perm_id)
+                    open_orders[key] = record
         elif name == "exec_details" and args[0] == exec_req:
-            report = execution_report(args[1], args[2], unverified_receipt(conn, event.received_at))
-            if report.account_id == account:
-                executions[report.exec_id] = report
+            if not _names_another_account(args[2].acctNumber, account):
+                report = execution_report(args[1], args[2], unverified_receipt(conn, event.received_at))
+                if report.account_id == account:
+                    executions[report.exec_id] = report
         elif name == "exec_details_end" and args[0] == exec_req:
             execs_done = True
         orders_done = conn.open_order_list(ticket) == LIST_ENDED
