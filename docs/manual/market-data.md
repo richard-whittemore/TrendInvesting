@@ -1339,9 +1339,11 @@ If the new file fails, the job fails (exit status 1, and it pages) with
 `ti-data refused: Refused: the IBKR adapter would refuse <file>: <reason>. ...`
 
 - **"It was not written or listed"** is the usual case. Nothing of the file is
-  left in the folder, so the adapter never sees it. The earlier files, the
-  list and the recordings are as they were (a run's first try may leave a
-  list with no files in it). The next firing
+  left in the folder, so the adapter never sees it. The earlier files and
+  the list are as they were (a run's first try may leave a list with no files
+  in it), and no recording is changed. The firing may have added that
+  session's recordings, and the skipped-dividends list may already be that
+  session's. The next firing
   makes the file again from the recordings and checks it again, so once the
   cause is fixed it carries on by itself; until then every firing fails and
   says so. The same recordings give the same file, so the cause is normally
