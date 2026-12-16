@@ -104,11 +104,6 @@ var (
 	// A reconciliation input, for the day a pending cash read names.
 	reconciliationInputVersions = event.ReconciliationVersions()
 	acknowledgedVersions        = []uint32{event.AlertAcknowledgedSchemaVersion}
-	// A fresh run's approval, for the incident it carries in force: every
-	// recorded version, version 1 included, since the report reads old
-	// journals as they were written; a run itself never starts from version
-	// 1, which could not state a cash scope (ADR 0015).
-	approvalVersions = event.OperatorRunApprovedRecordedVersions()
 )
 
 // readSnapshot reads the account's own snapshot shape (ADR 0015; ADR 0026

@@ -496,14 +496,6 @@ func OperatorRunApprovedVersions() []uint32 {
 	return []uint32{OperatorRunApprovedCashScopeVersion, startingBookVersion, retiredAttemptsVersion, settlementsVersion, momentumVersion, orderScopeVersion, orderInstrumentsVersion}
 }
 
-// OperatorRunApprovedRecordedVersions returns every approval version a
-// reader of a recorded journal reads: version 1, which older journals hold
-// and which is read as it was written, and each version a run starts from
-// (ADR 0015). Each call returns a new slice.
-func OperatorRunApprovedRecordedVersions() []uint32 {
-	return append([]uint32{OperatorRunApprovedNoCashScopeVersion}, OperatorRunApprovedVersions()...)
-}
-
 // momentumKey is an IRA approval's momentum state, a key from schema
 // version 6, left out of a Boost approval; rebalanceKey is the key it must
 // state, null when no rebalance is in progress, and rebalanceKeys the keys a

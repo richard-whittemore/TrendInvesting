@@ -24,7 +24,8 @@ procedure. An upgrade is always a new run.
    runs now (the newest any copied log records) decided exactly as
    production did, or differing only as declared in advance. Logs recorded
    under older rules versions are replayed and their differences reported
-   in their own section, which does not fail the replay ([shadow
+   in their own section, which does not fail the replay unless one names
+   an account with no session compared, or no account at all ([shadow
    replay](../manual/shadow-replay.md), "Logs recorded under older rules");
    read it. On **FAIL**, stop here and leave
    the old engine running ([shadow replay](../manual/shadow-replay.md), "At

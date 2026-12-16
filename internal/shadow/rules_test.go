@@ -69,7 +69,7 @@ func TestALogUnderOlderRulesIsReportedAndDoesNotDecideTheResult(t *testing.T) {
 		RecordedStrategy: "momentum", RecordedRules: "1.9.0", RecordedVersion: "momentum/1.9.0+a", CandidateVersion: "momentum/1.34.0+c",
 		Run: Run{Records: 3, Inputs: 2, Decisions: 1, Sessions: []string{"2026-11-02"}, Stopped: "the candidate did not record input x",
 			Differences: []Difference{{Kind: KindChanged, Session: "2026-11-02", Record: 3, Type: "t", ID: "d", Detail: "payload.commission: recorded 1, candidate 2"}}}}
-	unreadable := LogReport{Name: "older.log", RecordedStrategy: "momentum", RecordedRules: "1.30.0", RecordedVersion: "momentum/1.30.0+z",
+	unreadable := LogReport{Name: "older.log", Strategy: "momentum", Account: "trad-ira", RecordedStrategy: "momentum", RecordedRules: "1.30.0", RecordedVersion: "momentum/1.30.0+z",
 		Failure: "engine: decode the target-weight configuration: unknown field"}
 	logs := []LogReport{older, current, unreadable}
 	ClassifyRules(logs)
@@ -144,7 +144,7 @@ func TestEveryAccountNeedsASessionAndRepeatedSessionsCountOnce(t *testing.T) {
 	logs[2].Run = run()
 	out.Reset()
 	pass, _ = WriteReport(&out, "c", logs)
-	if text := out.String(); pass || !strings.Contains(text, "account trad-ira (momentum): no session compared") || !strings.Contains(text, "no session was compared for account(s) trad-ira") {
+	if text := out.String(); pass || !strings.Contains(text, "account trad-ira (momentum): no session compared") || !strings.Contains(text, "no session was compared for account(s) trad-ira (momentum), so") {
 		t.Fatalf("an account with no session passed:\n%s", text)
 	}
 }
@@ -198,7 +198,83 @@ func TestAnAccountWhoseLogsAreAllOlderFails(t *testing.T) {
 	pass, err := WriteReport(&out, "c", logs)
 	text := out.String()
 	if err != nil || pass || !strings.Contains(text, "account trad-ira (momentum): no session compared under the current rules") ||
-		!strings.Contains(text, "no session was compared for account(s) trad-ira") {
+		!strings.Contains(text, "no session was compared for account(s) trad-ira (momentum), so") {
 		t.Fatalf("an account with only older-rules logs passed: %v, %v\n%s", pass, err, text)
+	}
+}
+
+// TestAnOlderLogThatCannotBeReplayedNeverDropsItsAccount: an older-rules
+// log that cannot be replayed is still checked for the account it names,
+// and one that names none fails the replay, since an account nothing was
+// compared for may be the one it holds (docs/manual/shadow-replay.md,
+// "Logs recorded under older rules").
+func TestAnOlderLogThatCannotBeReplayedNeverDropsItsAccount(t *testing.T) {
+	for name, tc := range map[string]struct {
+		account string
+		pass    bool
+		want    string
+	}{
+		"the account compared": {"roth-ira", true, "PASS: every decision of 1 session(s) in 1 log(s)"},
+		"another account":      {"trad-ira", false, "no session was compared for account(s) trad-ira (momentum), so"},
+		"no account":           {"", false, "1 log(s) recorded under older rules name no account"},
+	} {
+		logs := []LogReport{
+			{Name: "roth.log", Strategy: "momentum", Account: "roth-ira", Mode: "paper", RecordedStrategy: "momentum", RecordedRules: "1.34.0",
+				Run: Run{Records: 2, Inputs: 2, Sessions: []string{"2026-12-10"}}},
+			{Name: "old.log", Strategy: "momentum", Account: tc.account, RecordedStrategy: "momentum", RecordedRules: "1.31.0",
+				Failure: "engine: decode the target-weight configuration: unknown field"},
+		}
+		ClassifyRules(logs)
+		var out bytes.Buffer
+		pass, err := WriteReport(&out, "c", logs)
+		if text := out.String(); err != nil || pass != tc.pass || !strings.Contains(text, tc.want) {
+			t.Errorf("%s: WriteReport = %v, %v, want %v and %q\n%s", name, pass, err, tc.pass, tc.want, text)
+		}
+	}
+}
+
+// TestAnAccountIsCheckedUnderEachStrategyItsLogsName: rules are classified
+// per strategy, so an account's sessions under one strategy prove nothing
+// for its logs under another. An account with only older logs under a
+// strategy another account sets the newest rules of fails, whatever it
+// compared elsewhere; with a current session under each it passes.
+func TestAnAccountIsCheckedUnderEachStrategyItsLogsName(t *testing.T) {
+	log := func(name, strategy, account, rules, session string) LogReport {
+		return LogReport{Name: name, Strategy: strategy, Account: account, Mode: "paper", RecordedStrategy: strategy, RecordedRules: rules,
+			Run: Run{Records: 2, Inputs: 2, Sessions: []string{session}}}
+	}
+	boost := log("a-boost.log", "boost", "a", "1.34.0", "2026-12-10")
+	other := log("b-momentum.log", "momentum", "b", "1.34.0", "2026-12-10")
+	older := log("a-momentum.log", "momentum", "a", "1.31.0", "2026-11-20")
+	report := func(logs ...LogReport) (bool, string) {
+		t.Helper()
+		ClassifyRules(logs)
+		var out bytes.Buffer
+		pass, err := WriteReport(&out, "c", logs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pass, out.String()
+	}
+	pass, text := report(boost, other, older)
+	if pass || !strings.Contains(text, "account a (momentum): no session compared under the current rules") ||
+		!strings.Contains(text, "account a (boost): 1 session(s) compared") || !strings.Contains(text, "no session was compared for account(s) a (momentum), so") {
+		t.Errorf("an account with nothing compared under momentum passed on its boost session:\n%s", text)
+	}
+	pass, text = report(boost, other, older, log("a-now.log", "momentum", "a", "1.34.0", "2026-12-11"))
+	if !pass || !strings.Contains(text, "account a (momentum): 1 session(s) compared") || !strings.Contains(text, "PASS: every decision of 3 session(s) in 3 log(s)") {
+		t.Errorf("an account with a session under each strategy failed:\n%s", text)
+	}
+}
+
+// TestALogNamingNoStrategyProvesNothing: sessions are counted for a
+// strategy and account together, so a log naming no strategy counts none
+// and fails the replay (fail closed, AGENTS.md).
+func TestALogNamingNoStrategyProvesNothing(t *testing.T) {
+	var out bytes.Buffer
+	pass, err := WriteReport(&out, "c", []LogReport{{Name: "run.log", Account: "a", Mode: "paper",
+		Run: Run{Records: 2, Inputs: 2, Sessions: []string{"2026-12-10"}}}})
+	if err != nil || pass || !strings.Contains(out.String(), "no session was compared for account(s) a (), so") {
+		t.Fatalf("a log naming no strategy passed: %v, %v\n%s", pass, err, out.String())
 	}
 }
