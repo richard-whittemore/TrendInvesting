@@ -10,11 +10,11 @@ import (
 	"time"
 )
 
-// effectRig records every effect Run makes, in order, and can fail any one of
-// them. The order is the safety property: reserve before restart, fresh
+// effectRig records every effect Run makes and every clock read, in order, and
+// can fail any one effect. The order is the safety property: reserve before restart, fresh
 // evidence between the last write and the action, relay locks released before
 // the adapter starts and before the server-wide lock (docs/manual/server.md,
-// Gateway healer; ADR 0026 point 8).
+// Gateway healer).
 type effectRig struct {
 	*rig
 	effects []string
@@ -32,6 +32,10 @@ func (r *effectRig) record(format string, args ...any) error {
 		return errEffect
 	}
 	return nil
+}
+func (r *effectRig) Now() time.Time {
+	_ = r.record("now")
+	return r.rig.Now()
 }
 func (r *effectRig) SetDeadline(at time.Time) { _ = r.record("deadline +%s", at.Sub(r.start)) }
 func (r *effectRig) Wait(d time.Duration) error {
@@ -98,7 +102,7 @@ func (r *effectRig) Log(line string) error {
 }
 
 // TestRunOrdersEveryEffectAndStopsAtEachFailure pins the whole sequence of
-// reads, writes, log rows and unit actions for each way through Run, then
+// reads (the clock included), writes, log rows and unit actions for each way through Run, then
 // fails each effect in turn: Run returns that error and does nothing more
 // except release what it holds. Two failures have their own rule (server.md,
 // Gateway healer): a failed restart still records its completion, and a relay
@@ -111,15 +115,18 @@ func TestRunOrdersEveryEffectAndStopsAtEachFailure(t *testing.T) {
 		newLogin = "lines " + gateway + " new-login"
 		remedy   = "lines " + adapter + " failed-run"
 	)
-	opening := []string{"status " + adapter, remedy, "read"}
+	opening := []string{"status " + adapter, remedy, "read", "now"}
+	locked := []string{"now", "deadline +10m0s", "now", "lock"}
 	evidence := []string{"load", "status " + gateway, "loss " + adapter + " failed-run"}
+	// The gates read the clock last, for the deadline and then the window.
 	gates := func(login string) []string {
-		return []string{"status " + gateway, "read", login, "read", "status " + adapter}
+		return []string{"status " + gateway, "read", login, "read", "status " + adapter, "now", "now"}
 	}
-	// reserve is the sequence from relay exclusion to the final gates.
+	// reserve is the sequence from relay exclusion to the final gates. The
+	// reservation's time is read before the row that announces it.
 	reserve := func(at string) []string {
 		return slices.Concat([]string{"acquire"}, gates(oldLogin),
-			[]string{"row=eligible step=reserve-restart", "save " + at + ` "failed-run"`, "row=eligible step=restart"}, gates(oldLogin))
+			[]string{"now", "row=eligible step=reserve-restart", "save " + at + ` "failed-run"`, "row=eligible step=restart"}, gates(oldLogin))
 	}
 	for _, tc := range []struct {
 		name  string
@@ -137,12 +144,12 @@ func TestRunOrdersEveryEffectAndStopsAtEachFailure(t *testing.T) {
 				}
 			}
 		}, slices.Concat(opening,
-			[]string{"row=window step=wait-until=2026-11-02T16:00:00Z", "wait 1h0m0s", "deadline +1h10m0s",
-				"lock", "row=another-healer step=wait", "wait 1s", "lock"},
+			[]string{"row=window step=wait-until=2026-11-02T16:00:00Z", "now", "wait 1h0m0s", "now", "deadline +1h10m0s",
+				"now", "lock", "row=another-healer step=wait", "now", "wait 1s", "now", "lock"},
 			evidence, reserve("+1h0m1s"),
-			[]string{"restart " + gateway, `save +1h1m1s "failed-run"`, "status " + gateway, "row=eligible step=wait-login",
-				"status " + gateway, newLogin, "read", "wait 5s",
-				"status " + gateway, newLogin, "read", "row=eligible step=login-completed", "release",
+			[]string{"restart " + gateway, "now", `save +1h1m1s "failed-run"`, "status " + gateway, "row=eligible step=wait-login",
+				"now", "status " + gateway, newLogin, "now", "read", "now", "wait 5s",
+				"now", "status " + gateway, newLogin, "now", "read", "row=eligible step=login-completed", "release",
 				remedy, "row=eligible step=adapter-start"},
 			gates(newLogin), []string{"start " + adapter, "unlock"})},
 		{"refusal after the reservation", func(r *effectRig) {
@@ -152,26 +159,44 @@ func TestRunOrdersEveryEffectAndStopsAtEachFailure(t *testing.T) {
 					r.input.Counter = []byte("1\n")
 				}
 			}
-		}, slices.Concat(opening, []string{"deadline +10m0s", "lock"}, evidence,
-			// The counter stops the final gates at their first read.
-			reserve("+0s")[:11],
-			[]string{`save +-3h0m0s "previous"`, "row=login-problem step=before-restart", "release", "unlock"})},
+		}, slices.Concat(opening, locked, evidence,
+			// An earlier restart adds a clock read for the two-hour limit, here and
+			// in the first gates; the counter stops the final gates at their first read.
+			[]string{"now", "acquire"}, gates(oldLogin),
+			[]string{"now", "now", "row=eligible step=reserve-restart", `save +0s "failed-run"`, "row=eligible step=restart",
+				"status " + gateway, "read",
+				`save +-3h0m0s "previous"`, "row=login-problem step=before-restart", "release", "unlock"})},
 		{"login refused after the restart", func(r *effectRig) {
 			r.journals["new-login"] = []string{"gateway-start: login retries stopped"}
-		}, slices.Concat(opening, []string{"deadline +10m0s", "lock"}, evidence, reserve("+0s"),
-			[]string{"restart " + gateway, `save +0s "failed-run"`, "status " + gateway, "row=eligible step=wait-login",
-				"status " + gateway, newLogin, "row=login-problem step=after-restart", "release", "unlock"})},
+		}, slices.Concat(opening, locked, evidence, reserve("+0s"),
+			[]string{"restart " + gateway, "now", `save +0s "failed-run"`, "status " + gateway, "row=eligible step=wait-login",
+				"now", "status " + gateway, newLogin, "now", "row=login-problem step=after-restart", "release", "unlock"})},
+		// The deadline outranks a login problem read at the same moment: no
+		// decision is taken on evidence gathered after the recovery budget.
+		{"login refused, read at the deadline", func(r *effectRig) {
+			r.journals["new-login"] = []string{"gateway-start: login retries stopped"}
+			r.onLines = func(invocation string) {
+				if invocation == "new-login" {
+					r.at = r.start.Add(RecoveryBudget)
+				}
+			}
+		}, slices.Concat(opening, locked, evidence, reserve("+0s"),
+			[]string{"restart " + gateway, "now", `save +0s "failed-run"`, "status " + gateway, "row=eligible step=wait-login",
+				"now", "status " + gateway, newLogin, "now", "row=login-timeout step=stop-existing-page-stands", "release", "unlock"})},
+		{"an order is between hand-over and its record", func(r *effectRig) { r.lockErr = ErrOrderBusy },
+			slices.Concat(opening, locked, evidence,
+				[]string{"acquire", "row=order-busy step=no-action", "unlock"})},
 		{"Gateway already restarted", func(r *effectRig) {
 			r.statuses[gateway] = Status{Active: "active", Invocation: "new-login", Started: r.loss.Add(time.Second)}
-		}, slices.Concat(opening, []string{"deadline +10m0s", "lock"}, evidence,
+		}, slices.Concat(opening, locked, evidence,
 			[]string{remedy, "row=already-restarted step=adapter-start"}, gates(newLogin),
 			[]string{"start " + adapter, "unlock"})},
 		{"no remedy evidence of a loss", func(r *effectRig) { r.loss = time.Time{} },
-			slices.Concat(opening, []string{"deadline +10m0s", "lock"}, evidence,
+			slices.Concat(opening, locked, evidence,
 				[]string{"row=no-remedy step=missing-incident-loss", "unlock"})},
 		{"restart allowance used", func(r *effectRig) { r.state.LastRestart = r.at.Add(-119 * time.Minute) },
-			slices.Concat(opening, []string{"deadline +10m0s", "lock"}, evidence,
-				[]string{"row=rate-limit step=no-action", "unlock"})},
+			slices.Concat(opening, locked, evidence,
+				[]string{"now", "row=rate-limit step=no-action", "unlock"})},
 	} {
 		run := func(failOn int) (*effectRig, error) {
 			r := &effectRig{rig: fixture(), failOn: failOn}
@@ -188,7 +213,7 @@ func TestRunOrdersEveryEffectAndStopsAtEachFailure(t *testing.T) {
 				t.Fatalf("effects:\n%s\nwant:\n%s", strings.Join(r.effects, "\n"), strings.Join(tc.want, "\n"))
 			}
 			for n, failing := range tc.want {
-				if failing == "unlock" || failing == "release" || strings.HasPrefix(failing, "deadline ") {
+				if failing == "now" || failing == "unlock" || failing == "release" || strings.HasPrefix(failing, "deadline ") {
 					continue // these can't report a failure
 				}
 				t.Run(fmt.Sprintf("failing %d %s", n, failing), func(t *testing.T) {
@@ -199,10 +224,10 @@ func TestRunOrdersEveryEffectAndStopsAtEachFailure(t *testing.T) {
 						want = append(want, "row=guard-unreadable step=no-action: "+wantErr)
 						wantErr = ""
 					case "restart " + gateway:
-						want = append(want, tc.want[n+1])
+						want = append(want, tc.want[n+1], tc.want[n+2]) // the clock, then the save
 					}
 					done := tc.want[:n]
-					if slices.Contains(done, "acquire") && !slices.Contains(done, "release") {
+					if slices.Contains(tc.want, "release") && slices.Contains(done, "acquire") && !slices.Contains(done, "release") {
 						want = append(want, "release")
 					}
 					if slices.Contains(done, "load") || failing == "load" {

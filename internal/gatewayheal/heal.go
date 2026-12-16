@@ -63,7 +63,8 @@ type Systemctl interface {
 }
 
 // Guard excludes every relay until release, including other accounts sharing
-// Gateway (ADR 0026 point 8; adapter/ibkr/relay.py's lifetime pending lock).
+// Gateway (server.md, Gateway healer: every recovery takes every adapter's
+// pending.json.lock; adapter/ibkr/relay.py's lifetime pending lock).
 type Guard interface {
 	Acquire() (release func(), err error)
 }
@@ -73,8 +74,9 @@ type Guard interface {
 var ErrAnotherHealer = errors.New("another healer is running")
 
 // ErrOrderBusy is the guard's report that an adapter holds its hand-over lock
-// or has a hand-over without its journal record (ADR 0026 point 8). Any other
-// guard error means the check itself could not be made; both stop recovery.
+// or has a hand-over without its journal record (server.md, Gateway healer, the
+// order-busy row and the invariant below the table). Any other guard error
+// means the check itself could not be made; both stop recovery.
 var ErrOrderBusy = errors.New("an order is between hand-over and its journal record")
 
 type healer struct{ log func(string) error }
@@ -215,7 +217,8 @@ func (r *recovery) restartRefusal() string {
 
 // restartThenStart restarts the Gateway with every relay excluded, and starts
 // the adapter only after the login completes and the relays are released
-// (ADR 0026 point 8; server.md, Gateway healer).
+// (server.md, Gateway healer: no restart between order hand-over and its
+// journal record, and relay locks are released before the adapter starts).
 func (r *recovery) restartThenStart() error {
 	r.priorRestart = r.prior.LastRestart
 	release, ok, err := r.excludeRelays()
@@ -401,7 +404,7 @@ type actionChecks struct {
 
 // check refreshes the evidence and identities for each named mutation. No
 // durable save or audit write may intervene before the systemctl action
-// (server.md, Gateway healer; ADR 0026 point 8).
+// (server.md, Gateway healer, "What the checks cannot close").
 func (c actionChecks) check(unit string, failed, gateway Status) (string, error) {
 	if gateway.Active != "active" || gateway.Invocation == "" {
 		return "logged-out", nil
