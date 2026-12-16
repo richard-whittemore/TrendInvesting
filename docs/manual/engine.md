@@ -279,6 +279,7 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | `missing-bars`. Alert: `<account>: decision withheld (missing-bars)`, urgent, sent once for each run of sessions withheld for this reason | A session closed without the bar the decision needs, so nothing is decided. **Boost** withholds that session only and decides again at the next session with a bar, its readings computed over the closes it has (the missing close is not filled in), naming the gap (`gap_sessions`); one page per gap ([boost](boost.md)). A **momentum IRA** withholds when a held or targeted name, a ranked name or the trend instrument has no bar for the decision session, or a decision session never closed. | Find why the bar is missing: `journalctl -u ti-data` and the data job's stream ([market data](market-data.md)). For Boost nothing more: the run recovers by itself, so do not start a fresh run for a gap. For a momentum IRA, see [momentum](momentum.md). |
 | An order breaks a hard limit, or the kill switch or a Degraded or Halted state stops it | The risk gate refuses it. | See [states-and-kill-switch](states-and-kill-switch.md), "What can go wrong". |
 | An input refused with a message starting `targetweight:` (a bar out of order, for another instrument, on another price base, or before the warm-up start) | Nothing is decided from that input; the adapter is told why. | Read the adapter's journal: it is a fault in what was delivered, not in the decision. See [IBKR adapter](ibkr-adapter.md) and [market data](market-data.md). |
+| `targetweight: retirement ... names order ..., which a venue has named or reported executed, in a record read or refused` (Boost), or `... retires order ..., which a venue record names, so it was sent or may have been` (the Traditional IRA) | The order may have reached IBKR, so the engine refuses to count it as never sent, and plans nothing in its place: "A refused report from IBKR, and the order it names", below. | Do not retire it again. Look in IBKR for the order and any fill of it, then start a fresh run you approve with what the account really holds ([restart](restart.md)); in Boost, if the order is the sale back to 98%, the approval states it attempted, and any sale still needed is yours to make by hand. |
 | `input "..." of type "..." names source "...", and this run's configuration names the adapter "ibkr"` | Something other than the IBKR adapter sent the engine an input in dry-run, paper or live, or claimed one of the engine's own names (`engine`, `operator`, `ibkr-flex`). The engine refuses it, decides nothing from it and stops with an error, so its unit fails and you are paged (ADR 0025, point 3). The input is **not** in the durable log; this line, in the service journal, is the record of it, with its ID, type and source. | Find what connected to the engine's socket and stop it first: a restart with it still sending stops again. Then resume the run as after a crash ([restart](restart.md)). If a resume was itself stopped this way before it recorded anything new, its log is only a copy: resume the run it copied, which the engine names. |
 | `... was given sequence N and not recorded; the run stops, so its log ends at sequence N-1` | The durable log could not be written (the disk is full, or failing), or the run reached one of its own limits (the records one run may hold, or the decisions one input may cause: ADR 0017); the text before it says which. It releases nothing more and stops: a decision is never answered before it is on disk (ADR 0027). The process exits with an error. | Free space (`df -h /var/lib/trend-investing`). The log is intact up to the last recorded input, so resume it as after a crash ([restart](restart.md)); the adapter sends the unrecorded input again. If the text names a limit, freeing space does not help and a resumed run may stop the same way: start a fresh run you approve instead, and open an issue. |
 | `this decision's deadline passed while it was still running ...; no further decisions will be made` | A decision took longer than `-decision-timeout` (5 seconds). The engine can no longer vouch for its state, so it decides nothing more. | Stop the engine and start a fresh run you approve ([restart](restart.md)). Open an issue: no decision should take that long. If the same message goes on to say `... was given sequence N and not recorded; the run stops`, the input was also refused by the engine's own record: the engine has already stopped itself with an error and its log has no clean-stop mark, so follow the row above instead (the first part can also appear when the engine was asked to stop during that input). |
@@ -293,6 +294,32 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 
 The reporter's own alerts about a silent engine are in
 [alerts-and-dashboard](alerts-and-dashboard.md).
+
+### A refused report from IBKR, and the order it names
+
+The engine refuses a fill for more shares than its order has left, and a fill
+or status report at a schema version it does not know. Such a report changes
+no holding, count or target. But it still says that the order it names may
+have reached IBKR. So from then on the engine refuses the **retirement** of
+that order as never sent: a retirement would let the order, or the one sale
+back to 98%, be planned a second time while the first may have been filled
+(ADR 0026, the amendment of 2026-10-22; rules version 1.41.0).
+
+- It holds for every fill or status report the engine refuses, for Boost and
+  for the Traditional IRA, and whatever account the report states.
+- From a report it cannot read, the engine takes only the order's ID. If there
+  is none, or it cannot be read, the report may be about any order, so no order
+  released before it can be retired in that run. An order released later can.
+- A report naming another order stops nothing for this one.
+- The log keeps the refused report, and a resumed engine reads it again, so it
+  gives the same answer as one that never stopped. The reporter's pages and
+  `operator approve` read the log by the same rule: the order is not shown as
+  retired, and a sale back to 98% stays attempted.
+
+*Limits.* A list of open orders (a broker snapshot) that the engine refuses
+names no order. And your own clearance of a Boost order as never sent
+(`operator rebalance-cleared`) is not stopped by a refused report; the cleared
+order stays counted, so it is not planned again in that run.
 
 ## Try it
 
@@ -324,6 +351,16 @@ it sells again, sized from the 14 shares held.
   introduced for momentum in target-weight rules version 1.11.0 and for
   Boost in 1.22.0 (ADR 0016; the rules have moved on since (the current version is in the README's [versions table](README.md#built-today-and-not-built-yet)); the changes up to 1.25.0 were: 1.23.0 also reads a retired order, [order lifecycle](order-lifecycle.md), 1.24.0 keeps a sale back to 98% IBKR has named across a restart, and 1.25.0 keeps one that had ended, so a late fill of it is read, [states and the kill switch](states-and-kill-switch.md)), so a dry-run
   journal written under an earlier rules version does not replay.
+- Tests of a refused report and its order's retirement:
+  `TestARefusedVenueRecordRefusesTheRetirementOfItsOrder`,
+  `TestARefusedVenueRecordNamingNoOrderRefusesEveryRetirement`,
+  `TestARecoveredRunRefusesTheRetirementARefusedRecordForbids` and
+  `TestAMomentumRefusedVenueRecordRefusesTheRetirementOfItsOrder` in
+  `internal/targetweight`;
+  `TestAResumedEngineRefusesTheRetirementARefusedRecordForbids` in
+  `cmd/engine`, after a crash; and
+  `TestARetirementAfterAReportTheEngineRefusedEndsNoOrder` in
+  `internal/report`.
 - Tests of the withheld sessions, in `internal/targetweight`:
   `TestAMissingBarIsSkippedAndBoostDecidesAcrossTheGap`,
   `TestAGapWhileBoostedNeverBlocksTheExit`,

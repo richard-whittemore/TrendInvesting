@@ -83,6 +83,11 @@ func (r *handlerRun) retire(o event.OrderReleasedPayload) {
 		Reason: event.OrderRetiredSessionOver, Detail: "the session was over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: afterMonth})
 }
 
+// refused is a fill at a schema version no build reads, which the run refuses.
+func (r *handlerRun) refused(payload any) {
+	r.apply("refused", event.FillEventType, 99, r.hash, afterMonth, payload)
+}
+
 func (r *handlerRun) clear(account, decision string, orders []string) {
 	r.apply("cleared:"+decision+":"+account, event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, r.hash, afterMonth, event.RebalanceClearedPayload{
 		AccountID: account, AsOf: afterMonth, DecisionID: decision, ClientOrderIDs: orders, Operator: "owner", Detail: "cancelled at IBKR"})
@@ -146,6 +151,22 @@ func TestTheRebalanceInProgressIsReadFromTheLog(t *testing.T) {
 			orders := r.month()
 			r.clear(iraLogAccount, janDecision, ids(orders))
 			return nil
+		},
+		"a buy retired after a venue record the run refused named it": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			r.refused(map[string]any{"client_order_id": orders[0].ClientOrderID})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders[:1])
+		},
+		"every buy retired after a venue record naming no order": func(r *handlerRun) *event.RebalanceInProgress {
+			orders := r.month()
+			r.refused(map[string]any{})
+			for _, o := range orders {
+				r.retire(o)
+			}
+			return buysWorking(orders)
 		},
 		"a clearance short of an order": func(r *handlerRun) *event.RebalanceInProgress {
 			orders := r.month()

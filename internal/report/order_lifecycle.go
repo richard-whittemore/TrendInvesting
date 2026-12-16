@@ -172,6 +172,9 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 				continue
 			}
 			if u := acknowledge(e, strategyID, byID, reports, fills, boost); u != nil {
+				// Refused, it still names its order, whose retirement the
+				// momentum run then refuses; boost reads its own above.
+				reports.Refused(e)
 				unread = append(unread, *u)
 			}
 			continue

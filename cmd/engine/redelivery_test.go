@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -303,5 +304,96 @@ func TestTheLogRecordsAnOrderCommittedThenReleasedThenAcknowledged(t *testing.T)
 	_ = feed.client.Close()
 	if err := stop(); err != nil {
 		t.Fatalf("stop the engine: %v", err)
+	}
+}
+
+// TestAResumedEngineRefusesTheRetirementARefusedRecordForbids: the log
+// commits a refused venue record like any other input (ADR 0027, section 6:
+// replay goes on past a refused input), so an engine resumed from its log
+// refuses the retirement of the order the record names with the same words
+// as the engine that never stopped (ADR 0026, point 2, "Boost", amended
+// 2026-10-22; fail closed, AGENTS.md).
+func TestAResumedEngineRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
+	for name, record := range map[string]struct {
+		typ     string
+		version uint32
+		payload func(o event.OrderReleasedPayload, at time.Time) any
+	}{
+		"a fill past the order's shares": {event.FillEventType, event.FillTargetWeightVersion, func(o event.OrderReleasedPayload, at time.Time) any {
+			return event.TargetWeightFillPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, FillID: "past", InstrumentID: o.InstrumentID,
+				Side: o.Side, Quantity: o.Quantity + 1, Price: o.LimitPrice, FilledAt: at}
+		}},
+		"a fill at an unknown version": {event.FillEventType, 99, func(o event.OrderReleasedPayload, _ time.Time) any {
+			return map[string]any{"client_order_id": o.ClientOrderID}
+		}},
+		"a status report at an unknown version": {event.OrderLifecycleEventType, 99, func(o event.OrderReleasedPayload, _ time.Time) any {
+			return map[string]any{"client_order_id": o.ClientOrderID}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// answers runs an engine that refuses the record and is then asked
+			// for the retirement, crashes times over: once the record is in
+			// its log, and again once the retirement's refusal is. It returns
+			// every answer to the retirement.
+			answers := func(crashes int) []string {
+				dir := t.TempDir()
+				opts, cfg := paperBoostOptions(t, dir)
+				opts.logPath, opts.outPath = filepath.Join(dir, "run-1.log"), filepath.Join(dir, "run-1.journal")
+				stop := startEngine(t, opts)
+				feed := newBoostFeed(t, opts.socketPath, cfg, "test-build", paperFirstInput)
+				session := feedUntilReleased(t, feed)
+				order, at := feed.released[0], boostSession(session).Add(time.Minute)
+				refused := func(typ string, version uint32, id string, sequence uint64, payload any) string {
+					t.Helper()
+					raw, err := json.Marshal(payload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					_, err = feed.client.Decide(context.Background(), event.Envelope{
+						ID: id, Type: typ, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: version,
+						EventTime: at, RecordedAt: at, Sequence: sequence, Source: event.AdapterIBKR,
+						StrategyVersion: feed.version, ConfigurationHash: feed.hash, PayloadHash: event.HashPayload(raw), Payload: raw,
+					})
+					if err == nil {
+						t.Fatalf("%s was read, want it refused", id)
+					}
+					return err.Error()
+				}
+				halt := func() {
+					t.Helper()
+					_ = feed.client.Close()
+					if err := stop(); err != nil {
+						t.Fatalf("stop the engine: %v", err)
+					}
+				}
+				next := feed.sequence
+				refused(record.typ, record.version, "bad-record", next, record.payload(order, at))
+				var out []string
+				for n := 0; ; n++ {
+					if n > 0 || crashes == 0 {
+						out = append(out, refused(event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:late", next+1, event.OrderRetiredPayload{
+							AccountID: order.AccountID, ClientOrderID: order.ClientOrderID, InstrumentID: order.InstrumentID, Side: order.Side,
+							Quantity: order.Quantity, LimitPrice: order.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over",
+							RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}))
+					}
+					halt()
+					if n == crashes {
+						return out
+					}
+					asCrashed(t, opts.logPath)
+					opts.resumePath, opts.approvalPath = opts.logPath, "" // a crash resumes from its log, its approval included
+					opts.logPath, opts.outPath = filepath.Join(dir, fmt.Sprintf("run-%d.log", n+2)), filepath.Join(dir, fmt.Sprintf("run-%d.journal", n+2))
+					stop = startEngine(t, opts)
+					feed = newBoostFeed(t, opts.socketPath, cfg, "test-build", next+1)
+				}
+			}
+			never, resumed := answers(0), answers(2)
+			if len(never) != 1 || !strings.Contains(never[0], "a venue has named") {
+				t.Fatalf("the engine that never stopped answers the retirement %q, want it refused as an order a venue named", never)
+			}
+			if len(resumed) != 2 || resumed[0] != never[0] || resumed[1] != never[0] {
+				t.Errorf("the resumed engines answer the retirement %q, want the never-stopped engine's %q each time", resumed, never[0])
+			}
+		})
 	}
 }

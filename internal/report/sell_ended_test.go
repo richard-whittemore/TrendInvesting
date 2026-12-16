@@ -694,3 +694,64 @@ func TestAHistoryPageSaysALaterRebalanceWasDecided(t *testing.T) {
 		})
 	}
 }
+
+// TestARetirementAfterAReportTheEngineRefusedEndsNoOrder: a venue's report the
+// momentum run refuses still names its order, so the run refuses the order's
+// retirement as never sent (event.OrderReports' Refused; ADR 0026, point 2,
+// "Boost", amended 2026-10-22, read alike there). The sell has not ended, so
+// no page says it did, and a buy so named is not counted as never sent.
+func TestARetirementAfterAReportTheEngineRefusedEndsNoOrder(t *testing.T) {
+	at := day(1).Add(-2 * time.Hour)
+	for name, refused := range map[string]func(r *logRun, o event.OrderReleasedPayload){
+		"a fill at an unknown version": func(r *logRun, o event.OrderReleasedPayload) {
+			r.add(journal.KindInput, event.FillEventType, 99, "refused", at, map[string]string{"client_order_id": o.ClientOrderID})
+		},
+		"a status report at an unknown version": func(r *logRun, o event.OrderReleasedPayload) {
+			r.add(journal.KindInput, event.OrderLifecycleEventType, 99, "refused", at, map[string]string{"client_order_id": o.ClientOrderID})
+		},
+		"a fill past its shares": func(r *logRun, o event.OrderReleasedPayload) {
+			r.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "refused", at, event.TargetWeightFillPayload{AccountID: o.AccountID,
+				ClientOrderID: o.ClientOrderID, FillID: "past", InstrumentID: o.InstrumentID, Side: o.Side, Quantity: o.Quantity + 1, Price: o.LimitPrice, FilledAt: at})
+		},
+		"a status report not describing it": func(r *logRun, o event.OrderReleasedPayload) {
+			o.Quantity++
+			r.sellCancel(at, o, event.OrderLifecycleStatusCanceled)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := &logRun{t: t}
+			sell := iraSell("tw-sell-a")
+			run.session(0)
+			run.release(0, sell)
+			refused(run, sell)
+			run.sellRetire(at.Add(time.Minute), sell)
+			if got := sellEnded(t, run); len(got) != 0 {
+				t.Errorf("pages %+v, want none: the engine refused the retirement, so the sell has not ended", got)
+			}
+			orders, unread, err := report.OrderLifecycles(run.out, event.TargetWeightStrategyMomentum)
+			if err != nil || len(unread) != 1 || stateOf(t, orders, sell.ClientOrderID).State != report.LifecycleReleased {
+				t.Errorf("orders %+v, unread %+v, %v; want the sell still released and the refused report paged", orders, unread, err)
+			}
+
+			buys := func(named bool) string {
+				run := &logRun{t: t}
+				run.session(0)
+				run.release(0, sell)
+				run.sellCancel(at, sell, event.OrderLifecycleStatusCanceled)
+				buy := run.releaseBuy(at, "tw-buy-b", "BBB")
+				if named {
+					refused(run, buy)
+				}
+				run.retireOrder("retire:buy", at.Add(time.Minute), buy, event.OrderRetiredSessionOver, event.OrderRetiredByAdapter)
+				got := sellEnded(t, run)
+				if len(got) != 1 {
+					t.Fatalf("pages %+v, want the canceled sell's one", got)
+				}
+				return got[0].Body
+			}
+			if buys(true) == buys(false) {
+				t.Error("the page says of the buy phase what it says when the buy was retired as never sent; the engine refused that retirement")
+			}
+		})
+	}
+}

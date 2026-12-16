@@ -1,0 +1,217 @@
+package targetweight_test
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/orderplan"
+)
+
+// refusedRecord is a venue record the engine refuses, about order o.
+type refusedRecord struct {
+	typ     string
+	version uint32
+	payload any
+}
+
+// refusedRecords are the venue records the engine refuses that name order o:
+// a fill past its shares, and a fill and a status report at a schema version
+// no build reads, the last in a shape of its own but for the order's ID.
+func refusedRecords(o event.OrderReleasedPayload, at time.Time) map[string]refusedRecord {
+	return map[string]refusedRecord{
+		"a fill past the order's shares": {event.FillEventType, event.FillTargetWeightVersion, (&account{}).fill(o, "refused", o.Quantity+1, o.LimitPrice, at)},
+		"a fill at an unknown version":   {event.FillEventType, 99, (&account{}).fill(o, "refused", 1, o.LimitPrice, at)},
+		"a status report at an unknown version": {event.OrderLifecycleEventType, 99,
+			map[string]any{"client_order_id": o.ClientOrderID, "quantity": map[string]any{"shares": "5"}}},
+	}
+}
+
+// lateRetirement is the adapter's retirement of order o at at.
+func lateRetirement(o event.OrderReleasedPayload, at time.Time) event.OrderRetiredPayload {
+	return event.OrderRetiredPayload{AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side,
+		Quantity: o.Quantity, LimitPrice: o.LimitPrice, Reason: event.OrderRetiredSessionOver, Detail: "session over",
+		RetiredBy: event.OrderRetiredByAdapter, RetiredAt: at}
+}
+
+// unsentBoost is a Boost run that released an order its adapter never sent,
+// the order, and an instant after the run's last input: the decided session
+// 16's order, which awaits the venue's word, or the sale back to 98%, which
+// no decided session released.
+func unsentBoost(t *testing.T, sale bool) (run, event.OrderReleasedPayload, time.Time) {
+	t.Helper()
+	if sale {
+		r := simulate(t, options{brokers: true, kill: map[int]bool{19: true}, unsentIDs: []string{orderplan.SaleClientOrderID("kill:19", "SPY")}})
+		return r, saleOf(t, r, "kill:19"), sessionEnd(len(syntheticCloses()) - 1).Add(time.Hour)
+	}
+	closes := flippingCloses()[:20]
+	r := simulate(t, options{closes: closes, hold: heldFrom(2), unsent: []int{16}})
+	o := releasedBy(t, r.decisions, 16)
+	if len(o) != 1 {
+		t.Fatalf("setup: session 16 releases %+v, want one order", o)
+	}
+	return r, o[0], sessionEnd(len(closes) - 1).Add(time.Hour)
+}
+
+// TestARefusedVenueRecordRefusesTheRetirementOfItsOrder: Boost refuses a
+// venue record it cannot read or that does not fit the order, and goes on.
+// The record still says the order may have reached IBKR, so the order's
+// retirement as never sent is refused, for the sale back to 98% and for a
+// decided session's order alike: a retirement never ends an order that may
+// be working, nor lets it be planned a second time (ADR 0026, point 2,
+// "Boost", amended 2026-10-22; fail closed, AGENTS.md). With no such record
+// the same retirement is read, as it is after a record naming another order.
+func TestARefusedVenueRecordRefusesTheRetirementOfItsOrder(t *testing.T) {
+	for kind, sale := range map[string]bool{"a decided session's order": false, "the sale back to 98%": true} {
+		retire := func(t *testing.T, r run, o event.OrderReleasedPayload, at time.Time) error {
+			return applyAfter(t, r, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:late", at, lateRetirement(o, at))
+		}
+		t.Run(kind+", no refused record", func(t *testing.T) {
+			r, o, at := unsentBoost(t, sale)
+			if err := retire(t, r, o, at); err != nil {
+				t.Fatalf("the retirement of an order no venue record names: %v, want it read", err)
+			}
+		})
+		_, named, at := unsentBoost(t, sale)
+		for name, record := range refusedRecords(named, at) {
+			t.Run(kind+", "+name, func(t *testing.T) {
+				r, o, at := unsentBoost(t, sale)
+				if err := applyAfter(t, r, record.typ, record.version, "refused", at, record.payload); err == nil {
+					t.Fatal("setup: the record was read, want it refused")
+				}
+				if err := retire(t, r, o, at); err == nil || !strings.Contains(err.Error(), "a venue has named") {
+					t.Errorf("the retirement after the refused record: %v, want it refused as an order a venue named", err)
+				}
+			})
+		}
+		other := named
+		other.ClientOrderID = "tw-another"
+		for name, record := range refusedRecords(other, at) {
+			t.Run(kind+", another order: "+name, func(t *testing.T) {
+				r, o, at := unsentBoost(t, sale)
+				if err := applyAfter(t, r, record.typ, record.version, "refused", at, record.payload); err == nil {
+					t.Fatal("setup: the record was read, want it refused")
+				}
+				if err := retire(t, r, o, at); err != nil {
+					t.Errorf("the retirement after a refused record naming another order: %v, want it read", err)
+				}
+			})
+		}
+	}
+}
+
+// TestARefusedVenueRecordNamingNoOrderRefusesEveryRetirement: a venue record
+// that names no order, or whose order cannot be read, may be about any order
+// released before it, so the retirement of each is refused (ADR 0019,
+// amended 2026-09-24, "An affected order freezes its instrument": orders that
+// are unknown freeze every instrument; fail closed, AGENTS.md).
+func TestARefusedVenueRecordNamingNoOrderRefusesEveryRetirement(t *testing.T) {
+	for name, payload := range map[string]any{
+		"no order named":       map[string]any{"status": "working"},
+		"an empty order ID":    map[string]any{"client_order_id": " "},
+		"an unreadable ID":     map[string]any{"client_order_id": 7},
+		"not an object":        []int{1},
+		"a list of its orders": map[string]any{"orders": []map[string]any{{"client_order_id": "tw-another"}}},
+	} {
+		for _, typ := range []string{event.FillEventType, event.OrderLifecycleEventType} {
+			t.Run(typ+", "+name, func(t *testing.T) {
+				r, o, at := unsentBoost(t, true)
+				if err := applyAfter(t, r, typ, 99, "refused", at, payload); err == nil {
+					t.Fatal("setup: the record was read, want it refused")
+				}
+				if err := applyAfter(t, r, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:late", at, lateRetirement(o, at)); err == nil || !strings.Contains(err.Error(), "a venue has named") {
+					t.Errorf("the retirement after it: %v, want it refused", err)
+				}
+			})
+		}
+	}
+}
+
+// TestARecoveredRunRefusesTheRetirementARefusedRecordForbids: a refused
+// record on the watched order stands between two sessions, so the next
+// decision records the order as named, and a run restarted from that
+// decision refuses the retirement as the full run does (ADR 0026, point 5:
+// recovered, never recomputed).
+func TestARecoveredRunRefusesTheRetirementARefusedRecordForbids(t *testing.T) {
+	closes := flippingCloses()[:18]
+	opts := options{closes: closes, hold: heldFrom(2), unsent: []int{17}}
+	full := simulate(t, opts)
+	o := releasedBy(t, full.decisions, 17)[0]
+	at := sessionEnd(17).Add(time.Minute)
+	if err := applyAfter(t, full, event.FillEventType, 99, "refused", at, map[string]any{"client_order_id": o.ClientOrderID}); err == nil {
+		t.Fatal("setup: the record was read, want it refused")
+	}
+	// A session that closes with no bar is withheld, and its decision
+	// records the orders as they stand.
+	end := sessionEnd(18)
+	s := &stream{hash: full.hash, sequence: uint64(len(full.inputs) + 1)}
+	out, err := full.recorder.Apply(t.Context(), s.envelope(t, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "session:18", end, event.SessionClosedPayload{PeriodEnd: end, InstrumentIDs: []string{"QQQ"}}))
+	if err != nil {
+		t.Fatalf("setup: close session 18: %v", err)
+	}
+	decisions := ofType(out, event.TargetsDecidedEventType)
+	if len(decisions) != 1 {
+		t.Fatalf("setup: session 18 decides %d times, want once", len(decisions))
+	}
+	var p event.TargetsDecidedPayload
+	if err := json.Unmarshal(decisions[0].Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(p.Boost.NamedOrders, o.ClientOrderID) {
+		t.Fatalf("the decision names %v, want %s", p.Boost.NamedOrders, o.ClientOrderID)
+	}
+	recovered := simulate(t, options{recovery: &decisions[0], snapshots: full.inputs, closes: closes})
+	for name, r := range map[string]run{"the full run": full, "the recovered run": recovered} {
+		if err := applyAfter(t, r, event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, "retired:late", end.Add(time.Hour), lateRetirement(o, end.Add(time.Hour))); err == nil || !strings.Contains(err.Error(), "a venue has named") {
+			t.Errorf("%s: the retirement: %v, want it refused", name, err)
+		}
+	}
+}
+
+// TestAMomentumRefusedVenueRecordRefusesTheRetirementOfItsOrder: the IRA's
+// run reads a refused venue record as Boost does: the order it names may
+// have reached IBKR, so its retirement is refused and the rebalance stays in
+// progress; one naming another order, and an order nothing names, retire as
+// before; and one naming no order refuses every retirement (ADR 0026, point
+// 2, "Boost", amended 2026-10-22, read alike here; fail closed, AGENTS.md).
+func TestAMomentumRefusedVenueRecordRefusesTheRetirementOfItsOrder(t *testing.T) {
+	orders := januaryReleases(t)
+	if len(orders) < 2 {
+		t.Fatalf("setup: January released %d orders, want two or more", len(orders))
+	}
+	at := closeOf("2025-02-28")
+	decided, held := []string{"decided:", "decided:"}, []string{"decided:", "withheld:rebalance-in-progress"}
+	check := func(name string, record refusedRecord, refused []event.OrderReleasedPayload, want []string) {
+		t.Run(name, func(t *testing.T) {
+			refusals := map[string]string{"refused": ""}
+			for _, o := range refused {
+				refusals["retired:"+o.ClientOrderID] = "was sent"
+			}
+			r := simulateMomentum(t, momentumOptions{silentVenue: true, refusals: refusals, beforeClose: func(s *stream, session string) []event.Envelope {
+				if session != "2025-02-28" {
+					return nil
+				}
+				out := []event.Envelope{s.envelope(t, record.typ, record.version, "refused", at, record.payload)}
+				for _, o := range orders {
+					out = append(out, retiredAt(t, s, "retired:"+o.ClientOrderID, session, o))
+				}
+				return out
+			}})
+			if got := withheldReasons(t, r); !equalStrings(got, want) {
+				t.Errorf("decisions %v, want %v", got, want)
+			}
+		})
+	}
+	other := orders[0]
+	other.ClientOrderID = "tw-another"
+	for name, record := range refusedRecords(orders[0], at) {
+		check(name, record, orders[:1], held)
+	}
+	for name, record := range refusedRecords(other, at) {
+		check("another order: "+name, record, nil, decided)
+	}
+	check("no order named", refusedRecord{event.FillEventType, 99, map[string]any{}}, orders, held)
+}

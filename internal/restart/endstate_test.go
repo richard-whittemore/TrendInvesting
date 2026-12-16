@@ -203,15 +203,16 @@ func TestReadEndStateFindsWhatAFreshRunMustBeToldOf(t *testing.T) {
 		{"halted, two sales retired, the first after a refused clearance", []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), saleCleared(t, "joint-sale-1"), retiredEntry(t, "joint-sale-1"),
 			incidentSaleAgain(t, incidentID), saleReleased(t, "joint-sale-2"), retiredEntry(t, "joint-sale-2")},
 			restart.EndState{IncidentID: incidentID, State: event.EngineStateHalted, SaleRetiredAttempts: 2}},
-		// A venue report or listing the engine refuses names no order.
+		// A venue report the engine refuses still names its order, whose
+		// retirement the engine then refuses; a listing it refuses names none.
 		{"halted, a sale's retirement after another account's report on it", []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), reportOn(t, "joint-sale-1", "ira", 5), retiredEntry(t, "joint-sale-1")},
-			restart.EndState{IncidentID: incidentID, State: event.EngineStateHalted, SaleRetiredAttempts: 1}},
+			restart.EndState{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: true, SaleClientOrderID: "joint-sale-1"}},
 		{"halted, a sale's retirement after a report not describing it", []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), reportOn(t, "joint-sale-1", "joint", 6), retiredEntry(t, "joint-sale-1")},
-			restart.EndState{IncidentID: incidentID, State: event.EngineStateHalted, SaleRetiredAttempts: 1}},
+			restart.EndState{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: true, SaleClientOrderID: "joint-sale-1"}},
 		{"halted, the retirement of a sale a venue reported executed", []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), fillOf(t, "joint-sale-1", "joint"), retiredEntry(t, "joint-sale-1")},
 			restart.EndState{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: true, SaleClientOrderID: "joint-sale-1"}},
 		{"halted, a sale's retirement after another account's execution of it", []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), fillOf(t, "joint-sale-1", "ira"), retiredEntry(t, "joint-sale-1")},
-			restart.EndState{IncidentID: incidentID, State: event.EngineStateHalted, SaleRetiredAttempts: 1}},
+			restart.EndState{IncidentID: incidentID, State: event.EngineStateHalted, SaleAttempted: true, SaleClientOrderID: "joint-sale-1"}},
 		{"halted, a sale's retirement after another account's listing of it", []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), listingOf(t, "joint-sale-1", "ira", "SPY"), retiredEntry(t, "joint-sale-1")},
 			restart.EndState{IncidentID: incidentID, State: event.EngineStateHalted, SaleRetiredAttempts: 1}},
 		{"halted, a sale's retirement after a listing under another instrument", []journal.Entry{halted, incidentSale(t, incidentID), saleReleased(t, "joint-sale-1"), listingOf(t, "joint-sale-1", "joint", "QQQ"), retiredEntry(t, "joint-sale-1")},
@@ -532,9 +533,9 @@ func TestFractionalLifecyclePreventsRetirement(t *testing.T) {
 		scale            int64
 		synthetic, named bool
 	}{
-		{"venue", 4, 10000, false, true}, {"wrong scale", 4, 0, false, false},
-		{"legacy version with fractional scale", 2, 10000, false, false},
-		{"synthetic", 5, 10000, true, false},
+		{"venue", 4, 10000, false, true}, {"wrong scale", 4, 0, false, true},
+		{"legacy version with fractional scale", 2, 10000, false, true},
+		{"synthetic, which no venue writes, as an input", 5, 10000, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			release := saleReleased(t, "joint-sale-1")
@@ -708,6 +709,12 @@ func TestACashReadingAtAnUnknownVersionRefusesTheReading(t *testing.T) {
 	}
 }
 
+// atVersion is entry recorded at schema version v.
+func atVersion(entry journal.Entry, v uint32) journal.Entry {
+	entry.Envelope.SchemaVersion = v
+	return entry
+}
+
 // TestTheReportersReadingOfARetirementIsTheApprovals: SaleRetirements applies
 // a retirement of the incident's sale exactly when ReadEndState, which the
 // approval is proposed from, takes the same log's sale as retired, and never
@@ -723,14 +730,16 @@ func TestTheReportersReadingOfARetirementIsTheApprovals(t *testing.T) {
 		shares  int64
 		applied bool
 	}{
-		"released and named by no venue":           {[]journal.Entry{saleReleased(t, sale)}, "joint", 5, true},
-		"never released":                           {nil, "joint", 5, false},
-		"reported by the venue":                    {[]journal.Entry{saleReleased(t, sale), saleReported(t, sale)}, "joint", 5, false},
-		"executed":                                 {[]journal.Entry{saleReleased(t, sale), fillOf(t, sale, "joint")}, "joint", 5, false},
-		"listed open at IBKR":                      {[]journal.Entry{saleReleased(t, sale), saleListed(t, sale)}, "joint", 5, false},
-		"executed for another account":             {[]journal.Entry{saleReleased(t, sale), fillOf(t, sale, "other")}, "joint", 5, true},
-		"retired for another account":              {[]journal.Entry{saleReleased(t, sale)}, "other", 5, false},
-		"retired in other shares than it released": {[]journal.Entry{saleReleased(t, sale)}, "joint", 4, false},
+		"released and named by no venue": {[]journal.Entry{saleReleased(t, sale)}, "joint", 5, true},
+		"never released":                 {nil, "joint", 5, false},
+		"reported by the venue":          {[]journal.Entry{saleReleased(t, sale), saleReported(t, sale)}, "joint", 5, false},
+		"executed":                       {[]journal.Entry{saleReleased(t, sale), fillOf(t, sale, "joint")}, "joint", 5, false},
+		"listed open at IBKR":            {[]journal.Entry{saleReleased(t, sale), saleListed(t, sale)}, "joint", 5, false},
+		"executed, a record the engine refuses as another account's": {[]journal.Entry{saleReleased(t, sale), fillOf(t, sale, "other")}, "joint", 5, false},
+		"reported at a version the engine refuses":                   {[]journal.Entry{saleReleased(t, sale), atVersion(saleReported(t, sale), 99)}, "joint", 5, false},
+		"a refused report on another order":                          {[]journal.Entry{saleReleased(t, sale), atVersion(saleReported(t, "joint-other"), 99)}, "joint", 5, true},
+		"retired for another account":                                {[]journal.Entry{saleReleased(t, sale)}, "other", 5, false},
+		"retired in other shares than it released":                   {[]journal.Entry{saleReleased(t, sale)}, "joint", 4, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			retired := otherRetiredEntry(t, sale, tc.account, tc.shares)
@@ -758,10 +767,12 @@ func TestTheReportersReadingOfARetirementIsTheApprovals(t *testing.T) {
 	}
 }
 
-// TestARecordTheReporterCannotDecodeNamesNoOrder: a record that does not
-// decode changes nothing SaleRetirements holds, where the approval's own
-// reading refuses the log over it. A release it cannot read leaves the
-// order's retirement not applied (fail closed, AGENTS.md).
+// TestARecordTheReporterCannotDecodeNamesNoOrder: a release or a listing that
+// does not decode changes nothing SaleRetirements holds, where the
+// approval's own reading refuses the log over it. A release it cannot read
+// leaves the order's retirement not applied, and so does a venue's report or
+// execution it cannot read, which may be about any order released, as the
+// engine reads it (event.VenueReportNames; fail closed, AGENTS.md).
 func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 	const sale = "joint-sale-1"
 	var p event.OrderRetiredPayload
@@ -779,10 +790,16 @@ func TestARecordTheReporterCannotDecodeNamesNoOrder(t *testing.T) {
 		t.Error("a retirement of an order whose release does not decode was applied")
 	}
 	r.Observe(saleReleased(t, sale).Envelope)
-	r.Observe(broken(saleReported(t, sale)))
-	r.Observe(broken(fillOf(t, sale, "joint")))
 	r.Observe(broken(saleListed(t, sale)))
 	if !r.Retire("retired:2", p) {
 		t.Error("a retirement of a released order no readable record names was not applied")
+	}
+	for name, record := range map[string]journal.Entry{"report": saleReported(t, sale), "execution": fillOf(t, sale, "joint")} {
+		r := restart.NewSaleRetirements("joint")
+		r.Observe(saleReleased(t, sale).Envelope)
+		r.Observe(broken(record))
+		if r.Retire("retired:3", p) {
+			t.Errorf("a retirement after a venue's %s that does not decode was applied", name)
+		}
 	}
 }

@@ -339,8 +339,8 @@ func (a *saleAttempt) retireSale(id string) {
 // retirements reads a log's retirements of the incident's sales back to 98%
 // by the engine's own rule (targetweight.RetirementVerdict), against what
 // the log records of each sale as the engine reads it: its first release,
-// the retirements applied, and the venue's reports, executions and broker
-// listings naming it that the engine reads (ADR 0026, point 2, "Boost",
+// the retirements applied, the broker listings naming it that the engine
+// reads, and the venue's reports and executions naming it (ADR 0026, point 2, "Boost",
 // amended 2026-10-22, and point 5: recovered, never recomputed). No
 // clearance the engine applies names a sale: it clears only an order its
 // Boost count holds as awaiting a decided session's verdict
@@ -353,7 +353,7 @@ type retirements struct {
 	// release is recorded.
 	releasedBy map[string]string
 	retired    map[string]bool // retirements applied
-	named      map[string]bool // named by a venue as the engine reads it: it was sent
+	named      map[string]bool // named by a venue, in a record read or refused: it was sent or may have been
 }
 
 func newRetirements(account string) *retirements {
@@ -361,22 +361,20 @@ func newRetirements(account string) *retirements {
 }
 
 // observe records what entry says of an order a retirement may name, as the
-// engine reads it: a lifecycle report of its account, at the version the
-// engine reads, describing the order as released (event's Describes); an
-// execution of its account; and a broker snapshot of its account listing
-// the order under its instrument. A report or execution on an order retired
-// already contradicts the retirement and is refused, naming nothing. A
-// record that cannot be decoded refuses, through decode, and so does a
-// release that does not read at its schema version (readDecision).
+// engine reads it: a venue's lifecycle report or execution, whether the
+// engine read it or refused it, names its order, or every order released
+// before it when it names none (event.VenueReportNames); and a broker
+// snapshot of its account names each order it lists under its instrument. A
+// report or execution on an order retired already contradicts the
+// retirement and is refused, naming nothing. A record that cannot be
+// decoded refuses, through decode, and so does a release that does not read
+// at its schema version (readDecision).
 //
-// Invariant: none of the three is validated beyond the above. A lifecycle
-// report names its order only at version 2 in whole shares or version 4 at
-// the fractional scale, and not when synthetic; at any other version it
-// names none. An execution or a listing names its order at any version. One
-// that meets this and does not validate still names its order: it is
-// evidence that the order was sent, and passing it over could apply a
-// retirement an earlier build refused and attempt the incident's one sale
-// twice (ADR 0015; ADR 0019, amended 2026-10-15; fail closed, AGENTS.md).
+// Invariant: none of the three is validated beyond the above. One that does
+// not validate, at any version, still names its order: it is evidence that
+// the order may have been sent, and passing it over could apply a retirement
+// the engine refused and attempt the incident's one sale twice (ADR 0015;
+// ADR 0019, amended 2026-10-15; fail closed, AGENTS.md).
 //
 // input is the input whose decisions entry is among, recorded with an
 // order's first release.
@@ -392,23 +390,19 @@ func (r *retirements) observe(entry journal.Entry, input, logName string, decode
 			r.released[p.ClientOrderID], r.releasedBy[p.ClientOrderID] = p, input
 		}
 	case entry.Kind != journal.KindInput:
-	case env.Type == event.OrderLifecycleEventType:
-		var p event.LimitOrderLifecyclePayload
-		if err := decode(env, &p); err != nil {
-			return err
+	case env.Type == event.OrderLifecycleEventType, env.Type == event.FillEventType:
+		// Read or refused, it names its order (event.VenueReportNames).
+		names, _ := event.VenueReportNames(env)
+		for id := range r.released {
+			if !r.retired[id] && names(id) {
+				r.named[id] = true
+			}
 		}
-		if o, ok := r.released[p.ClientOrderID]; ok && ((env.SchemaVersion == event.OrderLifecycleLimitVersion && p.QuantityScale == 0) ||
-			(env.SchemaVersion == event.OrderLifecycleFractionalVersion && p.QuantityScale == event.FractionalQuantityScale)) && !p.Synthetic && p.AccountID == r.account && !r.retired[p.ClientOrderID] && p.Describes(o) {
-			r.named[p.ClientOrderID] = true
+		// The log is still refused over a report that does not decode.
+		if env.Type == event.FillEventType {
+			return decode(env, &event.TargetWeightFillPayload{})
 		}
-	case env.Type == event.FillEventType:
-		var p event.TargetWeightFillPayload
-		if err := decode(env, &p); err != nil {
-			return err
-		}
-		if _, ok := r.released[p.ClientOrderID]; ok && p.AccountID == r.account && !r.retired[p.ClientOrderID] {
-			r.named[p.ClientOrderID] = true
-		}
+		return decode(env, &event.LimitOrderLifecyclePayload{})
 	case env.Type == event.BrokerSnapshotEventType:
 		var p struct {
 			AccountID  string `json:"account_id"`
