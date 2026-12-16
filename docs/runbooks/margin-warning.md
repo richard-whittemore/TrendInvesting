@@ -108,6 +108,14 @@ account, not the pattern-day-trader rule (plan.md section 5, D5). **Day
 trades are no longer counted**, and the $25,000 minimum no longer applies;
 Reg T's $2,000 minimum still applies to trades on margin.
 
+**The day-trade count is retired for the paper account too** (owner decision,
+2026-12-16; ADR 0026, amendment of that date). No counter is built and you
+keep none by hand: do not count day trades before a sale, urgent or by hand.
+The reason: Boost decides once a day, from the close, so its own rule makes no
+same-day round trips. An urgent sale, or a sale by hand, on the day of a buy
+can still be one: make the sale anyway, and don't count it. The guard is the
+Excess Liquidity alarm above.
+
 **What a call is.** If, at or just after a trade (or a withdrawal) that
 lowers Excess Liquidity during the day, the account's maintenance margin is
 more than its equity, the largest such shortfall that day is an intraday

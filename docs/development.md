@@ -177,7 +177,7 @@ Ruff is pinned by version and SHA-256 in `scripts/ruff/requirements.txt` (`docs/
 
 ## Shell lint
 
-`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check-main`, whose lint this is). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check-main`, and that the same workflow cancels only the jobs of a pull request's replaced head.
+`make lint` (and so `make check`) runs shellcheck over every tracked `*.sh` file, the way CI's `workflow-and-shell-lint` job does: the same files, no extra options (`scripts/shellcheck/shellcheck.sh`). The version is pinned in one place, `SHELLCHECK_VERSION` in the workflow-level `env` of `.github/workflows/ci.yml`, and the script reads it from there. CI installs the checksum-verified release in both the `workflow-and-shell-lint` job and the `go-amd64` job (which runs `make check-main`, whose lint this is). The local script checks only the version, not a checksum (CI verifies the release checksum). It fails, with a link to the pinned release, when shellcheck is missing or is any other version, and when `git ls-files` fails; it never skips. An empty file list passes, as in CI. `scripts/shellcheck/test-shellcheck.sh` checks that an unquoted variable (SC2086) fails, that a clean file passes, that a missing or different version fails naming the pin, that a missing pin, a failing git and the no-argument path behave as stated, that the pin is set once and installed in the job that runs `make check-main`, and that the same workflow cancels only the jobs of a pull request's replaced head, and on `main` only a waiting run that a newer one replaces.
 
 ## Local checks
 
@@ -185,9 +185,21 @@ Before pushing, run the tests for what you changed and `make lint`. CI runs the
 full suite on every push to a pull request, and it gates the merge (`AGENTS.md`,
 rule 2). A new push cancels the unfinished jobs of the head it replaced, whose
 `go` check then fails; the merge reads only the current head's result. No other
-event cancels a job, and a run on `main` is never cancelled. Don't re-run a
-replaced head's run by hand while the current head's is going: it would cancel
-the current head's jobs, whose `go` would then fail until they are run again.
+event cancels a job. Don't re-run a replaced head's run by hand while the
+current head's is going: it would cancel the current head's jobs, whose `go`
+would then fail until they are run again.
+
+On `main`, one CI run goes at a time and one waits. A run that has started is
+never cancelled; a waiting one is dropped when a newer merge's run arrives. So
+a merge followed closely by another may have no CI result of its own: the
+newest run tests its changes together with the later ones. A dropped run shows
+as cancelled, starts no job and never reports `go` as passed. If a run on
+`main` fails, the cause may be any merge since the last commit whose run
+passed. GitHub does not promise the order of runs that start at nearly the same
+moment, so check that the newest commit on `main` has a run; if it was dropped,
+re-run it. Don't re-run an older commit's run while a newer one waits: it would
+take the newer one's place.
+
 To run the same checks locally:
 
 ```sh
@@ -535,9 +547,8 @@ The engine runs only the strategies in one registry, `liveStrategies` in
 `cmd/engine/compose.go` (ADR 0029, point 2). A configuration names its
 strategy by `strategy_id`; the engine looks that id up and refuses to start
 on any id the registry does not hold. There is no fallback strategy. Today
-the registry holds `boost` and `momentum`. The retired Turtle reducer is
-composed only under `-mode backtest`, until that mode leaves the
-tree (ADR 0029, point 4).
+the registry holds `boost` and `momentum`, and they are composed the same
+way in every mode (`-mode dry-run`, `paper` or `live`).
 
 A new strategy is three things:
 
@@ -599,54 +610,14 @@ Never hide a failed research result by rewriting or removing its recorded config
 
 ## Review cost
 
-Bot reviews are metered, so:
+Greptile is no longer a reviewer (owner decision, 2026-12-11: its credits ran out and will not be renewed). CodeRabbit's paid plan ended in October 2026 and it is optional. The review that runs on every pull request is:
 
-- Push once per review round. Batch all fixes for a round into one push.
-- While automatic review is active, do not request a bot review manually.
-  Every review event, whether an automatic incremental review on a push or a
-  manual request, uses one review from CodeRabbit's per-developer hourly
-  allowance (usage charges apply only beyond the included limits, when
-  enabled), and that allowance is what has throttled us. Some plans also lower
-  the refill rate as a developer's review count over the last 7 days rises.
-  `.coderabbit.yaml` sets `auto_pause_after_reviewed_commits: 2`: after two
-  reviewed commits CodeRabbit pauses, and `@coderabbitai review` reviews the
-  incremental changes when the branch is ready.
-- Drafts are not reviewed (`.coderabbit.yaml` and `.greptile/config.json`), so
-  stacked work stays draft until its base merges.
-- Review scope: both bots review the capital-safety paths (`internal/risklimit`,
-  `internal/reconcile`, `internal/orderplan`, `internal/targetweight`, `internal/journal`,
-  `internal/event`, `internal/replay`, `cmd/engine`, `adapter/ibkr`,
-  `adapter/marketdata/adjust.py`, `adapter/marketdata/history.py`, `transport/`,
-  `deploy/`). `transport/` is the live adapter socket path. The review tooling's
-  own configuration (`.greptile/`, `.coderabbit.yaml`) is reviewed too: it is
-  safety-relevant, so a PR that loosens the Greptile scope must still get a
-  Greptile review. Everywhere else CodeRabbit alone reviews. Greptile is scoped
-  through `ignorePatterns` in `.greptile/config.json` (a deny list, so a new path
-  outside the safety list must be added there); CodeRabbit is unscoped.
-- Greptile bills per completed review (1, 3 or 10 credits by review tier; 50
-  credits per active developer per billing period, then $1 per credit).
-  Skipped reviews are free. Scoping by path therefore saves money only on PRs
-  that touch no safety path; a mixed PR still costs a full review. Listed in
-  `ignorePatterns` ahead of need: `cmd/reporter/`, `cmd/dashboard/`,
-  `cmd/triage/`, `internal/report/`, `internal/procgroup/`, `/tools/` (not
-  all exist yet). The Turtle-only packages
-  `internal/strategy`, `internal/sizing`, `internal/indicator` and
-  `internal/universe` are ignored because they are off the live path (owner
-  approved their retirement in principle, 2026-10-17); `/transport/` is the live
-  adapter socket path and stays reviewed.
-- On non-safety PRs the orchestrator may run a Claude review agent as a second
-  reader when warranted.
-- Option 3 (owner decision, 2026-10-17): while CodeRabbit is rate-limited, a
-  Claude review agent stands in for CodeRabbit on docs-only and config-only PRs.
-- The merge rule: every finding from whichever reviewer ran is addressed. The
-  merge gate (`tools/gate.py`) currently requires `Greptile Review` to report
-  success.
-- Open owner decision: Greptile may post no check on a PR whose changed files
-  are all ignored, which would leave the required `Greptile Review` check
-  missing (the gate would end in `TIMEOUT`, or `REVIEW_STOP` if the check
-  description says the review was skipped). Proposed: remove the bot checks from
-  the required status checks and let the merge gate enforce review. The ruleset
-  is unchanged until decided. Until then a docs-only PR may need a manual
-  `@greptileai review` to obtain the check (a single, deliberate exception to
-  the no-manual-request rule above).
-- The orchestrator's watcher nudges once if no review appears.
+- An independent Fable review of every PR head. The reviewer reads whole files, not only the diff, and works from the brief in `.greptile/rules.md` (the file keeps its old path because `tools/review.py prepare` reads it there; the brief is the project's review guidance, not a Greptile setting; `tools/review.py` and `tools/gate.py` are the orchestrating session's own tools, kept outside this repository). A fix head gets a review of its delta against the head that was reviewed.
+- Every finding is addressed or answered, and no review thread is left unresolved.
+- The merge gate (`tools/gate.py`) runs with its Greptile-outage waiver (`--greptile-outage-hours`), on every pull request, a docs-only one included: with `ignorePatterns` gone, no change is exempt without it. The waiver holds only when a posted Claude review covers the exact head and Greptile has not run recently. The gate also requires CI green: `make check` on amd64, the Go and adapter suites on arm64, and CodeQL.
+- The gate does not count unresolved threads from a Fable review: it looks only for Greptile's and CodeRabbit's. Whoever merges must confirm separately that the pull request has no unresolved review thread.
+- Push once per review round: batch all fixes for a round into one push, so each head costs one review.
+- Draft pull requests are reviewed and gated like any other. Stacked work stays draft until its base merges.
+- A change to the review brief or the review tooling is safety-relevant: it gets the same review as a capital-safety path.
+
+History: until 2026-12-11 Greptile reviewed the capital-safety paths (scoped by `ignorePatterns` in `.greptile/config.json`, since removed) and CodeRabbit, until its plan ended, reviewed everything; the merge gate required a `Greptile Review` check. The earlier rules about review metering, `ignorePatterns` and the manual `@greptileai review` exception no longer apply.

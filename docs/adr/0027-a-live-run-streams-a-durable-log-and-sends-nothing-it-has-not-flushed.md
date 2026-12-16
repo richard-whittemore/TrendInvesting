@@ -704,3 +704,9 @@ or left from an earlier crash, is what the refusal catches. No unit changes.
   still accepts it, guided by the runbook.
 - Whether the dashboard or reporter should show that a run ended cleanly.
 - Whether the stop should record who asked for it, or when.
+
+## Status note (2026-12-15): `-mode backtest` is removed
+
+The mode left `cmd/engine` with the Turtle composition (ADR 0029, point 4),
+so `-log` is required in every mode, and every fresh run after an earlier one
+needs the owner's approval. Nothing changes for dry-run, paper or live.

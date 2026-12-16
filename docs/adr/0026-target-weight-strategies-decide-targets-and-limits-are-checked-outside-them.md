@@ -1,6 +1,6 @@
 # ADR 0026: Target-weight strategies decide targets; orders and limits are decided outside them
 
-- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot)
+- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8)
 - Date: 2026-10-15
 - Relates to: ADR 0004, ADR 0012, ADR 0015, ADR 0016, ADR 0017, ADR 0019 (amendments of 2026-09-24 to 2026-10-17), ADR 0020, ADR 0022, ADR 0025
 
@@ -352,6 +352,9 @@ IBKR bars:
   belongs to the closed episode and opens none, so a restart does
   not resend the alert.
 - The day-trade count, under the legacy regime (`plan.md` lines 393-404).
+  *(Retired 2026-12-16 by the owner: nothing recovers it, because none is
+  kept; see "Amendment (2026-12-16, owner decision): the day-trade count is
+  retired for the Boost account" below.)*
 
 **Missing bars fail closed:**
 - A missing final bar for SPY, IEF or SHY at a decision time gives `withheld`
@@ -383,7 +386,8 @@ run and is hashed by ADR 0016's derivation. It holds:
   2026-10-16),
   which lives only in server configuration (`plan.md` lines 109-110).
 - **Execution:** the D7 choice and its parameters; the D5 cash rule; the
-  day-trading regime; `MaxSnapshotAge`, the age past which the latest broker
+  day-trading regime *(retired 2026-12-16 by the owner: no value is
+  configured for it; see the amendment of that date below)*; `MaxSnapshotAge`, the age past which the latest broker
   snapshot is stale: the sale back to 98% is withheld and any other sell is
   refused, each with `stale-broker-snapshot` (ADR 0019 amendment,
   2026-10-17, readings 1 and 10; point 3). The age is the journalled time
@@ -437,7 +441,7 @@ the module's own rules version and decision corpus (ADR 0016;
 
 | Open | Enters as |
 | --- | --- |
-| D5: IRA cash basis, Lite, day-trading regime (`plan.md` 445-457) | execution configuration values; no code path changes |
+| D5: IRA cash basis, Lite, day-trading regime (`plan.md` 445-457) | execution configuration values; no code path changes. **Day-trading regime: decided 2026-12-16 by the owner:** the Boost account's day-trade count is retired, live and paper, and no value is configured for it (amendment of that date below) |
 | D7: fractional shares or minimum lot (`plan.md` 491-492) | D7-L built; D7-F engine built by the 2026-10-30 amendment below; adapter and surfaces follow separately |
 | Sector-label source (`plan.md` 280-290; `docs/research/sector-labels-2026-10.md`) | a field of `market.universe.snapshot` rows, with the source named in configuration |
 | Live universe data source (`plan.md` 247-253) | the producer of `market.universe.snapshot`; the module sees only the input |
@@ -2344,3 +2348,41 @@ condition, and only for a reading that meets all five conditions above. A
 reading that fails any of them is stamped at its read time and withholds the
 session, as today. A reading taken before the next open is judged as today.
 The earlier text is not edited.
+
+## Amendment (2026-12-16, owner decision): the day-trade count is retired for the Boost account
+
+To point 5 ("State recovered from the journal on restart"), point 6
+("Configuration and its hash") and point 8 ("What remains open"), where this
+ADR names the day-trade count or the day-trading regime. The owner decided on
+2026-12-16 (the supervisor session, recorded on issue #821):
+
+- **The day-trade count is retired for the Boost account, both live and
+  paper.** No counter is built, and none is kept by hand.
+- **The Excess Liquidity margin alarm is the guard** (point 6's thresholds;
+  the note of 2026-12-15 above).
+- **The reason:** Boost decides once a day, from the close, and does not make
+  same-day round trips.
+
+What this changes in the text above, each place left as recorded:
+
+1. **Point 5, recovered state.** The line "The day-trade count, under the
+   legacy regime" no longer lists anything to recover, since no count is kept.
+2. **Point 6, execution configuration.** The "day-trading regime" is no longer
+   a configured value for the Boost account; none is added to the account
+   configuration or its hash.
+3. **Point 8, the D5 row.** Its day-trading regime part is decided, as above.
+   The rest of the row (the IRA cash basis and Lite) is not touched by this
+   amendment.
+
+The repository already records, in `docs/live-trading/plan.md` section 5, that
+IBKR moved the joint account to the intraday margin standards effective
+2026-12-10 (from IBKR's message to the owner and its FAQ, recorded on issue
+#331), and that an intraday margin call is met within five business days;
+this amendment adds no IBKR fact to that. The owner's decision covers the paper
+account as well, whatever regime IBKR applies to it. It changes no rule, limit
+or code path: a search of the repository's source found no day-trade count
+computed, journalled or used in a gate, so there is nothing to remove, and the
+rules version does not change.
+
+**Not covered.** The decision is the Boost account's. It says nothing about
+the Traditional IRA.

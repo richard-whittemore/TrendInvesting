@@ -1807,3 +1807,32 @@ stands for the close when all five conditions it lists hold. The rule is
 stated there once, and that text governs. It supersedes those two statements
 for that case only; every other condition of this ADR stays, and the
 earlier text is not edited.
+
+## Amendment (2026-12-15, owner decision): a margin-alarm sale withheld as stale waits for a snapshot read at or after the alarm's reading
+
+**Status: accepted by the owner on 2026-12-15; built in rules version
+1.40.0.** Nothing changes on the server until an engine with those rules is
+installed.
+
+To reading 1 of the amendment of 2026-10-17, "Retry", which says that "while
+the condition that produced the withheld sale is still in force, the next
+latest snapshot that is readable, fresh and strictly positive re-evaluates
+the sale."
+
+**Decision.** A margin-alarm sale withheld as stale
+(`stale-broker-snapshot`) is released only from a full broker snapshot read
+at or after the reading that raised the alarm.
+
+The rule can only delay a sale: it adds one condition to that retry and
+removes none. It supersedes, for a margin-alarm sale withheld as stale only,
+the statement in the note of 2026-12-15 in
+[ADR 0026](0026-target-weight-strategies-decide-targets-and-limits-are-checked-outside-them.md)
+("Order") that a snapshot read before the latest margin reading also decides
+a withheld sale again, "with no condition on when the alarm's own evidence
+was read". Everything else in reading 1 and in that note stays, and the
+earlier text is not edited.
+
+**Build choice, not part of the owner's wording.** The decision speaks of
+the reading that raised the alarm. When a full broker snapshot raised it,
+that snapshot's read time is the alarm's time: its `read_at`, or its `as_of`
+where it states none.

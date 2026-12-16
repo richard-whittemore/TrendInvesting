@@ -200,18 +200,11 @@ func TestTheLedgerMustBeTheInstances(t *testing.T) {
 		t.Errorf("a ledger whose folder is missing is refused")
 	}
 	if _, err := openFlexLedger(options{logPath: logPath, cashLedger: other, mode: modePaper}, composition{strategyVersion: "test"}, nil, &bytes.Buffer{}); err == nil {
-		t.Errorf("a Turtle run reads no ledger")
+		t.Errorf("a composition naming no account reads no ledger")
 	}
 	mine := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(logPath))), "flex", "trad-ira", "cash-movements.jsonl")
 	if _, err := openFlexLedger(options{logPath: logPath, cashLedger: mine, mode: modePaper}, comp, nil, &bytes.Buffer{}); err != nil {
 		t.Errorf("the instance's own ledger, not yet written: %v", err)
-	}
-}
-
-func TestTheCashLedgerFlagIsChecked(t *testing.T) {
-	err := run(context.Background(), options{socketPath: "s", configPath: "c", outPath: "o", asOf: "2026-01-01T00:00:00Z", build: "b", mode: modeBacktest, cashLedger: "l"}, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "-cash-ledger") {
-		t.Errorf("a backtest takes no ledger: %v", err)
 	}
 }
 

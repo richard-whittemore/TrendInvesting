@@ -111,6 +111,12 @@ to Boost and Momentum.
 - `-mode backtest` exists in `cmd/engine` for Turtle configurations and for
   the LEAN adapter's end-to-end test. The change that removes them decides
   whether the mode stays, and what for.
+  *Note, 2026-12-15: decided. The mode is removed: `cmd/engine` runs only
+  dry-run, paper and live, refuses `-mode backtest` as any unknown mode, and
+  refuses a Turtle configuration in every mode. The recorded backtest journal
+  its comparison test read,
+  `cmd/engine/testdata/backtest-flat-bars.golden.jsonl`, is newer than the
+  `turtle-final` tag, so it stays in the tree as evidence, unused.*
 - The owner's manual describes Boost and Momentum. It names Turtle only
   where `journal-query` and the dashboard read Turtle's fill and bar
   versions (`docs/manual/journal-query.md`,

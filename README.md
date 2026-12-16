@@ -22,8 +22,8 @@ in `research/history` (its README gives each one's result). Turtle and the
 LEAN backtest path built for it are retired (ADR 0029): the git tag
 `turtle-final` keeps all of it; `docs/running-a-backtest.md` says what the
 tag lacks. The LEAN adapter, the backtest command, its run registry and its
-fill simulator have left the live tree; the Turtle reducer leaves in later
-changes (ADR 0029, point 4).
+fill simulator have left the live tree, and the engine no longer runs the
+Turtle reducer; its code leaves in later changes (ADR 0029, point 4).
 
 The owner's manual, `docs/manual/README.md`, says in plain language what
 each piece does, which decision backs it, and what can go wrong. Its table
@@ -38,9 +38,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   from Massive. LEAN, which fed the Turtle backtests, is retired (ADR 0029).
 - Each strategy is its own package behind one strategy interface
   (ADR 0029). The engine runs only the strategies in its one list of live
-  strategies, today Boost and Momentum, and refuses any other (only
-  `-mode backtest` still composes the retired Turtle); adding one is
-  a package, a list entry and a configuration section
+  strategies, today Boost and Momentum, and refuses any other; adding one
+  is a package, a list entry and a configuration section
   (`docs/development.md`, "Adding a strategy").
 - Every consequential input and output is an ordered, versioned event. Each
   engine streams its inputs to a hash-chained durable log before answering,
@@ -62,7 +61,8 @@ each piece does, which decision backs it, and what can go wrong. Its table
   recorded under the current rules blocks the install, and logs recorded
   under older rules versions are reported without blocking it. Every
   release replays the Linux program it built against committed synthetic
-  logs before publishing it, and a difference fails that release; a
+  logs and publishes the attested result: `ti-release --engine` refuses an
+  engine without a PASS, and the other programs install either way; a
   nightly run builds `main` the same way and replays it, and a difference
   fails that run only.
 - The joint account's **margin alarm** watches IBKR's Excess Liquidity. The
@@ -141,7 +141,9 @@ and re-running a run that tagged but started no release starts it. A file a
 program embeds (`//go:embed`, subdirectories included) counts as a change to
 it. A merge that needs no tag starts the last version tag's release again if
 that release run failed. A failed "Release" run opens or updates one issue in
-this repository; the manual's "When a release fails" says what to do. A version
+this repository; the manual's "When a release fails" says what to do. A release
+whose shadow replay says FAIL is still published and opens or updates an issue
+of its own: only its engine is held back. A version
 tag that is lightweight or not on main stops the tagging, naming it, until
 the owner deletes it.
 Releases are installed on the server with
