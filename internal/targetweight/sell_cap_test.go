@@ -10,9 +10,11 @@ import (
 
 // TestBoostsExitAboveTheLatestSnapshotIsRefused: the account snapshot sizes
 // Boost's exit, and the gate caps it at the latest broker snapshot's holding.
-// One share past it, the exit is refused whole, SPY is Degraded and the
-// session sells nothing (ADR 0019, amendment of 2026-10-17, reading 10); at
-// the holding exactly, it goes.
+// One share past it, the exit is refused whole and SPY is Degraded (ADR 0019,
+// amendment of 2026-10-17, reading 10). The refusal fires the sale back to 98%
+// at once (reading 7), which here has nothing to sell: the snapshot's holding
+// is already below the shares 98% keeps (reading 4). At the holding exactly,
+// the exit goes.
 func TestBoostsExitAboveTheLatestSnapshotIsRefused(t *testing.T) {
 	const session = 20
 	exitOf := func(r run) (sold []event.OrderReleasedPayload) {
@@ -52,6 +54,15 @@ func TestBoostsExitAboveTheLatestSnapshotIsRefused(t *testing.T) {
 	decode(t, refused[0], &p)
 	if p.ClientOrderID != full[0].ClientOrderID || p.Reason != event.RefusedBrokerHolding || p.Figures.BrokerHolding != full[0].Quantity-1 {
 		t.Errorf("refusal: %+v", p)
+	}
+	withheld := ofType(r.decisions, event.SaleWithheldEventType)
+	if len(withheld) != 1 {
+		t.Fatalf("%d sales withheld, want the one the refusal fired", len(withheld))
+	}
+	var sale event.SaleWithheldPayload
+	decode(t, withheld[0], &sale)
+	if !withheld[0].EventTime.Equal(sessionEnd(session)) || sale.Trigger != event.SaleTriggerExit || sale.Reason != event.SaleWithheldNothingToSell {
+		t.Errorf("withheld at %s: %+v", withheld[0].EventTime, sale)
 	}
 	states := ofType(r.decisions, event.EngineStateEventType)
 	if len(states) != 1 {
@@ -152,18 +163,20 @@ func TestARetriedSaleIsSizedFromTheSnapshotThatReleasesIt(t *testing.T) {
 	}
 }
 
-// TestTheCapReadsOneSnapshotNotAnEarlierRunsSale records the limit of the
+// TestTheCapReadsOneSnapshotNotAnEarlierSale records the limit of the
 // holding cap. 120 shares at 100 with 8,000 borrowed (300% of net
-// liquidation) keep 40, so the urgent sale is 80. A fresh run knows nothing
-// of an ended run's sale made while Normal, and an urgent alarm in it is a
-// new alarm with its own sale (ADR 0019, amendment of 2026-10-17, readings 1
-// and 5; ADR 0026, point 6). From a snapshot that still shows 120 and lists
-// no sale, it sells 80 again: within the 120 the snapshot holds, so the cap
-// passes it, though the two sales come to 160. The sale is bounded once the
-// snapshot shows the first one, sold or listed. The run that made the first
-// sale counts it until it ends or its fill is reported; a later snapshot is
-// then taken at its word, so one still showing 120 sells 80 again there too.
-func TestTheCapReadsOneSnapshotNotAnEarlierRunsSale(t *testing.T) {
+// liquidation) keep 40, so the urgent sale is 80, and each urgent alarm has a
+// sale of its own (ADR 0019, amendment of 2026-10-17, readings 1 and 5; ADR
+// 0026, point 6). A handler with no record of an earlier sale sells 80 from a snapshot that still shows 120 and lists no sale: within the
+// 120 the snapshot holds, so the cap passes it, though with the earlier sale
+// that comes to 160. It sells nothing once the snapshot shows the earlier
+// sale, sold or listed. That handler is new, given an approval written here
+// that states no sale; it is not a run started from an ended run's log, so
+// these cases do not show what such a start carries over. The run that made
+// the first sale counts it until it ends or its fill is reported; a later
+// snapshot is then taken at its word, so one still showing 120 sells 80 again
+// there too.
+func TestTheCapReadsOneSnapshotNotAnEarlierSale(t *testing.T) {
 	const held, cash = 120, -8000
 	first := func(t *testing.T) (*targetweight.Handler, *stream) {
 		h, s := configured(t)
@@ -172,27 +185,26 @@ func TestTheCapReadsOneSnapshotNotAnEarlierRunsSale(t *testing.T) {
 		}
 		return h, s
 	}
-	fresh := func(t *testing.T) (*targetweight.Handler, *stream) {
+	unaware := func(t *testing.T) (*targetweight.Handler, *stream) {
 		h, s := configured(t)
 		mustApply(t, h, s.envelope(t, event.OperatorRunApprovedEventType, event.OperatorRunApprovedSchemaVersion, "approval", sessionEnd(0), approval(false)))
 		return h, s
 	}
-	first(t)
 
-	t.Run("a fresh run, the first sale not yet visible", func(t *testing.T) {
-		h, s := fresh(t)
-		if sold := see(t, h, s, "broker:1", marginView(5, held, cash, 0.1)); len(sold) != 1 || sold[0] != 80 || sold[0] > held {
-			t.Errorf("sold %v, want a second 80, which the cap of %d allows", sold, held)
+	t.Run("a new handler, the earlier sale not visible", func(t *testing.T) {
+		h, s := unaware(t)
+		if sold := see(t, h, s, "broker:1", marginView(5, held, cash, 0.1)); len(sold) != 1 || sold[0] != 80 {
+			t.Errorf("sold %v, want 80, which the cap of %d allows", sold, held)
 		}
 	})
-	t.Run("a fresh run, the first sale shown sold", func(t *testing.T) {
-		h, s := fresh(t)
+	t.Run("a new handler, the earlier sale shown sold", func(t *testing.T) {
+		h, s := unaware(t)
 		if sold := see(t, h, s, "broker:1", marginView(5, 40, 0, 0.1)); len(sold) != 0 {
 			t.Errorf("sold %v, want none", sold)
 		}
 	})
-	t.Run("a fresh run, the first sale listed", func(t *testing.T) {
-		h, s := fresh(t)
+	t.Run("a new handler, the earlier sale listed", func(t *testing.T) {
+		h, s := unaware(t)
 		b := marginView(5, held, cash, 0.1)
 		b.OpenOrders = []event.BrokerOrder{{BrokerOrderID: "ib-1", InstrumentID: "SPY", Side: event.OrderSideSell, RemainingQuantity: 80, Status: event.BrokerOrderWorking}}
 		if sold := see(t, h, s, "broker:1", b); len(sold) != 0 {

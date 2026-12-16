@@ -10,8 +10,9 @@ import (
 // TestASaleBackTo98AboveTheLatestSnapshotIsRefused: every kind of sale back
 // to 98% is checked again as it is released, so one sized from a snapshot
 // that a smaller holding has replaced is refused whole, never cut down, and
-// its one attempt is spent (ADR 0019, amended 2026-10-15; ADR 0026, point
-// 4). One exactly at the latest holding goes.
+// its one attempt is spent: asked for again from a snapshot that could size
+// it, no sale is planned (ADR 0019, amended 2026-10-15; ADR 0026, point 4).
+// One exactly at the latest holding goes.
 func TestASaleBackTo98AboveTheLatestSnapshotIsRefused(t *testing.T) {
 	urgently := func(s event.BrokerSnapshotPayload) event.BrokerSnapshotPayload {
 		s.ExcessLiquidity = 0.1 * s.NetLiquidation
@@ -55,7 +56,10 @@ func TestASaleBackTo98AboveTheLatestSnapshotIsRefused(t *testing.T) {
 				t.Errorf("%s: a sale of %d against a latest holding of %d: released %+v, refused %+v", name, sale.Order.Quantity, sale.Order.Quantity-1, got.Released, got.Refused)
 				continue
 			}
-			refusedFor(t, check(t, g, saleOrder(sale.Order))[0], event.RefusedSaleAttempted)
+			observe(t, g, "broker:3", later(s, 2))
+			if again, ok := requestSale(t, g, c.trigger); ok {
+				t.Errorf("%s: the refused sale is decided again: %+v", name, again)
+			}
 		}
 	}
 }
@@ -99,7 +103,11 @@ func TestAnOrdinarySellAboveTheLatestSnapshotIsRefusedInEitherUnit(t *testing.T)
 // 10). A sale back to 98% is refused too.
 func TestWithNoReadableSnapshotTheBookIsTheCap(t *testing.T) {
 	unreadable := func(g *risklimit.Gate) {
-		observe(t, g, "broker:1", broker(100))
+		// Enough IEF for the Degraded sell below, so only leaving this
+		// snapshot unused refuses it.
+		older := broker(100)
+		older.Positions = append([]event.BrokerPosition{{InstrumentID: "IEF", Quantity: 5000, Mark: 1, MarkSet: true}}, older.Positions...)
+		observe(t, g, "broker:1", older)
 		s := later(broker(0), 1)
 		s.Unreadable = []string{event.BrokerComponentPositions}
 		observe(t, g, "broker:2", s)
