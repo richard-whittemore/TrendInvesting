@@ -26,28 +26,40 @@ supplied them, so it would pass for IBKR's own report. An order IBKR filled,
 or filled further than the recorded fills, is refused and left to
 reconciliation (ADR 0019).
 
+IBKR's executions reach back only to midnight (ADR 0025 point 5), so an
+order that ended on an earlier day may have filled with nothing left in that
+list to show it. The shares show it: IBKR's position in the order's
+instrument, read in the same session, must be exactly the last book recorded
+before the order was released with the recorded fills since
+(_expected_position). A book read after the release is never the start: it
+would already hold the missing shares.
+
 Every check fails closed (AGENTS.md): what cannot be read, or is missing or
 ambiguous, refuses the command with nothing recorded.
 """
 import json
 import os
 import re
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 import relay
+from account import read_positions
 from connection import Connection
-from loop import HELD_SUFFIX
+from loop import HELD_SUFFIX, close_window
 from masking import mask_accounts
 from orders import collect_settled_broker_orders
 from quantities import shares
 from relay import ResolveRefused
 from reports import FILL_TYPE, LIFECYCLE_TYPE, TERMINAL
+from snapshot import ACCOUNT_SNAPSHOT_TYPE, BASE_CURRENCY
 
 STATES = ("cancelled", "expired", "filled")
 SOURCES = ("tws", "client-portal", "flex")
 # The outbox entry is named after its order, so a second run records nothing (Outbox.append_once).
 ENDED_ID = "order-ended:"
 CLEARED_TYPE = "operator.rebalance.cleared"
+CORPORATE_ACTION_TYPE = "market.corporate-action"
 # IBKR's own reference: one token holding a digit (a permanent, order or execution ID), so "unknown" is not one.
 IBKR_REFERENCE = re.compile(r"(?=[^0-9]*[0-9])[0-9A-Za-z][0-9A-Za-z._:-]{0,63}")
 
@@ -61,7 +73,8 @@ def resolve_ended(cfg, api_factory, pending_path, engine_log_path, client_order_
     person read it), by and reason are the person's evidence. Holds the
     adapter's lock throughout, so no adapter runs, and reads IBKR's open
     orders and the day's executions under the adapter's own client ID
-    (IBKR gives a client its own executions), asking for nothing else. ResolveRefused, with nothing recorded,
+    (IBKR gives a client its own executions), and the account's positions,
+    asking for nothing else. ResolveRefused, with nothing recorded,
     for anything that does not show an order this run sent, IBKR
     acknowledged and IBKR no longer lists.
     """
@@ -97,7 +110,8 @@ def resolve_ended(cfg, api_factory, pending_path, engine_log_path, client_order_
     try:
         outbox = relay.Outbox(pending.path + relay.OUTBOX_SUFFIX)
         _refuse_later_log(engine_log_path)
-        acknowledged, fills = _sent_order(pending, outbox, engine_log_path, client_order_id, cfg.account_id)
+        unsent = _not_yet_answered(pending, outbox)
+        acknowledged, fills = _sent_order(pending, unsent, engine_log_path, client_order_id, cfg.account_id)
         recorded = sum(fills.values(), Decimal(0))
         if filled != recorded:
             raise ResolveRefused(
@@ -105,7 +119,11 @@ def resolve_ended(cfg, api_factory, pending_path, engine_log_path, client_order_
                 "missing fill is never recorded by hand. Start the adapter if it was made today (IBKR gives it the "
                 "day's trades), else reconcile the account (docs/runbooks/reconciliation.md)".format(
                     filled, client_order_id, recorded))
-        _refuse_if_shown(_read_ibkr(cfg, api_factory), acknowledged.payload, fills)
+        instrument = acknowledged.payload["instrument_id"]
+        expected, book = _expected_position(engine_log_path, unsent, client_order_id, instrument)
+        broker, positions = _read_ibkr(cfg, api_factory)
+        _refuse_if_shown(broker, acknowledged.payload, fills)
+        _refuse_other_position(positions, instrument, expected, book, client_order_id)
         stamp = relay._stamp((now or relay._utc_now)())
         message = ("recorded by {} from IBKR's own record ({}), not a report from IBKR's API: {}, filled {}, IBKR ID "
                    "{}; {}").format(by, source, state, format(filled.normalize(), "f"), reference, reason)
@@ -162,13 +180,23 @@ def _refuse_later_log(engine_log_path):
                                  "running".format(other, name))
 
 
-def _sent_order(pending, outbox, engine_log_path, cid, account_id):
+def _not_yet_answered(pending, outbox):
+    """The inputs recorded but not known to be in the engine's log: the one awaiting its reply, then the outbox's."""
+    waiting = pending.load()
+    found = [] if waiting is None else [relay.CommittedInput(
+        waiting.get("id"), waiting.get("type"), waiting.get("schema_version"), None, waiting.get("payload") or {})]
+    return found + [relay.CommittedInput(e["id"], e["event_type"], e["schema_version"], None, e["payload"])
+                    for e in outbox.load()]
+
+
+def _sent_order(pending, unsent, engine_log_path, cid, account_id):
     """cid's acknowledgement as recorded, and its recorded fills by fill ID in shares; ResolveRefused unless this run sent it and nothing ends it.
 
     Read from every place the report journal is seeded from for this run
     (loop.AdapterLoop._journalled): the run's log, whose record hash chain
-    is checked, the input awaiting its reply and the outbox, with the
-    adapter's own settlements (PendingInput.settled_orders).
+    is checked, the input awaiting its reply and the outbox (unsent), with
+    the adapter's own settlements (PendingInput.settled_orders). The owner's
+    clearance is looked for in each of them.
     """
     _, groups, _ = next(relay.run_chain(engine_log_path))
     released, reports = [], []
@@ -178,9 +206,6 @@ def _sent_order(pending, outbox, engine_log_path, cid, account_id):
             if not isinstance(payload, dict):
                 continue
             if kind == relay.LOG_INPUT:
-                if envelope["type"] == CLEARED_TYPE and cid in (payload.get("client_order_ids") or ()):
-                    raise ResolveRefused("the owner's clearance {} already names order {}, and the engine refuses a "
-                                         "report on a cleared order".format(envelope["id"], cid))
                 reports.append(relay.CommittedInput(envelope["id"], envelope["type"], envelope["schema_version"], None,
                                                     payload))
             elif envelope["type"] == relay.RELEASED and payload.get("client_order_id") == cid \
@@ -194,18 +219,16 @@ def _sent_order(pending, outbox, engine_log_path, cid, account_id):
     if mark not in (None, relay.SENT):
         raise ResolveRefused("order {} is marked {!r} in the hand-over record: settle it with relay.py resolve "
                              "first".format(cid, mark))
-    waiting = pending.load()
-    if waiting is not None:
-        reports.append(relay.CommittedInput(waiting.get("id"), waiting.get("type"), waiting.get("schema_version"), None,
-                                            waiting.get("payload") or {}))
-    reports += [relay.CommittedInput(e["id"], e["event_type"], e["schema_version"], None, e["payload"])
-                for e in outbox.load()]
+    reports += unsent
     if cid in pending.settled_orders().ended:
         raise ResolveRefused("order {} is already settled as ended in the adapter's own records".format(cid))
     _refuse_held(pending.path + HELD_SUFFIX, cid)
     acknowledged, fills, names = None, {}, {}
     for report in reports:
         payload = report.payload
+        if report.event_type == CLEARED_TYPE and cid in (payload.get("client_order_ids") or ()):
+            raise ResolveRefused("the owner's clearance {} already names order {}, and the engine refuses a report on "
+                                 "a cleared order".format(report.id, cid))
         if report.event_type == LIFECYCLE_TYPE:
             names[payload.get("order_id")] = payload.get("client_order_id")
         if payload.get("client_order_id") != cid:
@@ -250,6 +273,131 @@ def _shares(payload, what):
         raise ResolveRefused("{} states no quantity that can be read: {}".format(what, err)) from None
 
 
+def _expected_position(engine_log_path, unsent, cid, instrument):
+    """(shares, book): what the records say the account holds of instrument, and the book that starts from.
+
+    The start is the latest account snapshot, or starting book of a Run
+    approval, committed before the engine first released cid, back through
+    the chain of runs (relay.run_chain): IBKR's holdings before the order
+    could trade. To it are added the fills recorded since, the unsent ones
+    too, each once. The shares are exact or ResolveRefused:
+
+    - a fill counts only when its order was released after the book, since
+      the book may hold an earlier order's fill already, whatever the two
+      times say;
+    - a fill recorded before the book but stamped from close_window of its
+      time on may not be in it;
+    - an account snapshot since, IBKR's own holdings, must be the shares the
+      records came to at that point;
+    - a corporate action recorded on the instrument changes the shares by no
+      fill.
+    """
+    def refuse(why):
+        raise ResolveRefused("what the account should hold of {} cannot be worked out from the records ({}), so "
+                             "whether order {} traded is not known: reconcile the account "
+                             "(docs/runbooks/reconciliation.md)".format(instrument, why, cid))
+    since, book = [], None
+    try:
+        for n, (path, groups, _) in enumerate(relay.run_chain(engine_log_path)):
+            last = len(groups) if n else 1 + next(i for i, group in enumerate(groups) if cid in _releases(group))
+            at = next((i for i in reversed(range(last)) if _book(groups[i], instrument) is not None), None)
+            since = groups[0 if at is None else at + 1:] + since
+            if at is not None:
+                book = groups[at]
+                break
+        if book is None:
+            refuse("no account snapshot or starting book is recorded before the order's release")
+        held, as_of = _book(book, instrument)
+        for group in groups[:at]:
+            _, kind, envelope = group[0]
+            if kind == relay.LOG_INPUT and envelope["type"] == FILL_TYPE:
+                fill = _fill(envelope["payload"])
+                if fill["instrument_id"] == instrument and _time(fill["filled_at"]) >= close_window(as_of):
+                    refuse("fill {} may be later than the book {} recorded after it".format(
+                        fill["fill_id"], book[0][2]["id"]))
+        released, counted = _releases(book), {}
+        steps = [(_releases(group), group[0][2]["id"], group[0][2]["type"], group[0][2]["payload"], group)
+                 for group in since if group[0][1] == relay.LOG_INPUT]
+        steps += [(set(), report.id, report.event_type, report.payload, None) for report in unsent]
+        for releases, input_id, kind, payload, group in steps:
+            if kind == FILL_TYPE:
+                fill = _fill(payload)
+                if fill["instrument_id"] == instrument and counted.setdefault(fill["fill_id"], fill) != fill:
+                    refuse("fill {} is recorded two ways".format(fill["fill_id"]))
+                elif fill["instrument_id"] == instrument and fill["client_order_id"] not in released:
+                    refuse("fill {} is of order {}, not released since the book {}".format(
+                        fill["fill_id"], fill["client_order_id"], book[0][2]["id"]))
+            elif kind == CORPORATE_ACTION_TYPE and instrument in payload.values():
+                refuse("the corporate action {} is recorded on it".format(input_id))
+            elif kind == ACCOUNT_SNAPSHOT_TYPE and group is not None:
+                shown, expected = _book(group, instrument)[0], _after(held, counted)
+                if shown != expected:
+                    refuse("the account snapshot {} shows {}, where the records come to {}".format(
+                        input_id, shown, expected))
+            released |= releases
+    except (AttributeError, KeyError, StopIteration, TypeError, ValueError) as err:
+        refuse("a record does not read: {}: {}".format(type(err).__name__, err))
+    return _after(held, counted), book[0][2]["id"]
+
+
+def _releases(group):
+    """The client order IDs group's decisions released to be sent."""
+    return {envelope["payload"]["client_order_id"] for _, kind, envelope in group
+            if kind == relay.LOG_DECISION and envelope["type"] == relay.RELEASED
+            and envelope["payload"].get("send") is True}
+
+
+def _book(group, instrument):
+    """(shares of instrument, as-of time) of the book group's input records, or None when it records none."""
+    _, kind, envelope = group[0]
+    payload = envelope["payload"]
+    if kind != relay.LOG_INPUT:
+        return None
+    if envelope["type"] == ACCOUNT_SNAPSHOT_TYPE:
+        book, as_of = payload, payload["as_of"]
+    elif envelope["type"] == relay.RUN_APPROVED and payload.get("starting_book") is not None:
+        book, as_of = payload["starting_book"], payload["approved_at"]
+    else:
+        return None
+    rows = [p["quantity"] for p in book["positions"] if p["instrument_id"] == instrument]
+    if len(rows) > 1:
+        raise ValueError("{} holds {} twice".format(envelope["id"], instrument))
+    return Decimal(shares(rows[0], book.get("quantity_scale", 0)) if rows else 0), _time(as_of)
+
+
+def _fill(payload):
+    if not relay.is_fill(payload):
+        raise ValueError("a fill is not as the engine reads one")
+    return payload
+
+
+def _after(held, fills):
+    """held with fills (fill payloads by fill ID) applied, share for share."""
+    for fill in fills.values():
+        quantity = shares(fill["quantity"], fill.get("quantity_scale", 0))
+        held += quantity if fill["side"] == "buy" else -quantity
+    return held
+
+
+def _time(text):
+    """An RFC 3339 time as an aware datetime."""
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _refuse_other_position(positions, instrument, expected, book, cid):
+    """ResolveRefused unless IBKR's position in instrument is exactly expected, the records' (_expected_position)."""
+    rows = [p for p in positions.values() if p.symbol == instrument]
+    if len(rows) > 1 or any(p.sec_type != "STK" or p.currency != BASE_CURRENCY for p in rows):
+        raise ResolveRefused("IBKR's position in {} is not one US-dollar stock holding, so it cannot be compared with "
+                             "the records".format(instrument))
+    held = rows[0].quantity if rows else Decimal(0)
+    if held != expected:
+        raise ResolveRefused(
+            "IBKR holds {} of {}, but the records come to {} (the book {} and the fills recorded since): order {} may "
+            "have filled with no fill recorded. Nothing is recorded; reconcile the account "
+            "(docs/runbooks/reconciliation.md)".format(held, instrument, expected, book, cid))
+
+
 def _refuse_held(path, cid):
     """ResolveRefused when the held reports file holds IBKR's own end of cid, or cannot be read (reports.OrderReportJournal)."""
     try:
@@ -265,8 +413,10 @@ def _refuse_held(path, cid):
 
 
 def _read_ibkr(cfg, api_factory):
-    """IBKR's open orders and the day's executions, read whole on one unbroken link; ResolveRefused otherwise.
+    """(orders.BrokerOrders, positions) as IBKR has them now, read whole on one unbroken link; ResolveRefused otherwise.
 
+    The positions are read last (account.read_positions): a trade after the
+    executions were listed then shows in them.
     Two clean reads of the open orders must agree
     (orders.collect_settled_broker_orders), the login must manage the
     account (another login's lists would be empty), and an error IBKR
@@ -288,14 +438,15 @@ def _read_ibkr(cfg, api_factory):
             raise ResolveRefused("the IBKR login does not manage the configured account")
         changes = conn.link_changes
         broker = collect_settled_broker_orders(conn)
+        positions = read_positions(conn)
         if not conn.connected or conn.link_changes != changes:
             raise ResolveRefused("IBKR's link changed during the read")
         if errors:
             raise ResolveRefused("IBKR refused part of the read (code {})".format(errors[0]))
-        return broker
+        return broker, positions
     except Exception as err:  # any failed read refuses: an order is never ended on a read not whole (ADR 0019)
-        raise ResolveRefused("IBKR's open orders and executions could not be read in full, so whether the order still "
-                             "works is not known ({}: {}); check IB Gateway and run it again".format(
+        raise ResolveRefused("IBKR's open orders, executions and positions could not be read in full, so whether the order "
+                             "still works or traded is not known ({}: {}); check IB Gateway and run it again".format(
                                  type(err).__name__, err)) from None
     finally:
         if api is not None:

@@ -211,9 +211,10 @@ def _parser():
         "resolve-ended", help="record that an order IBKR acknowledged and no longer lists was cancelled or expired",
         description="For an order the adapter sent and IBKR acknowledged whose end was never recorded, with the "
                     "adapter stopped: records the end a person read in IBKR's own record as the terminal report the "
-                    "engine is sent at the next start. Reads IBKR's open orders and the day's trades first and "
-                    "refuses while IBKR shows the order, or when they cannot be read in full. Never places, changes "
-                    "or cancels an order, and never records a fill (docs/manual/ibkr-adapter.md, \"An order that "
+                    "engine is sent at the next start. Reads IBKR's open orders, the day's trades and the positions "
+                    "first and refuses while IBKR shows the order, when the position is not what the recorded fills "
+                    "come to, or when they cannot be read in full. Never places, changes or cancels an order, and "
+                    "never records a fill (docs/manual/ibkr-adapter.md, \"An order that "
                     "ended at IBKR with no report\").")
     ended.add_argument("client_order_id", metavar="CLIENT_ORDER_ID", help="the order the adapter's stop names")
     ended.add_argument("--config", required=True, metavar="FILE", help="the adapter's JSON configuration")

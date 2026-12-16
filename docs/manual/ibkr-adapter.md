@@ -714,11 +714,14 @@ sudo systemd-run --unit=ti-resolve-ended-boost --wait --pipe --collect \
 ```
 
 4. Start the adapter. It sends the report to the engine before any market
-   data, and the order is no longer due.
+   data, and the order is no longer due. **Do not clear the order** with
+   `operator rebalance-cleared` between the command and this start: the
+   engine refuses a report on a cleared order, and the run stops. The command
+   can only refuse a clearance recorded before it ran.
 
 **What it checks first.** With the adapter's lock held, it reads IBKR's open
-orders (twice, until two readings agree) and the day's trades, under the
-adapter's own client ID. It places, changes and cancels nothing. It refuses,
+orders (twice, until two readings agree), the day's trades and the account's
+positions, in one connection under the adapter's own client ID. It places, changes and cancels nothing. It refuses,
 and records nothing, when:
 
 - IBKR still lists the order in any state, or shows a trade of it that is not
@@ -726,10 +729,32 @@ and records nothing, when:
 - any part of that reading is missing, incomplete, refused or unreadable, or
   the login does not manage the account;
 - the fills recorded for the order do not come to exactly `--filled`;
+- IBKR's position in the order's instrument is not exactly what the records
+  come to, or the records cannot say (below);
 - the run never released the order to be sent, IBKR never acknowledged it, it
-  has already ended, you already cleared it with `operator
-  rebalance-cleared`, or its records disagree;
+  has already ended, its records disagree, or you already cleared it with
+  `operator rebalance-cleared` (looked for in the engine's log, the input
+  awaiting its reply and the outbox);
 - the log named is not the newest of its run, or a later run follows it.
+
+**Why it compares the position.** IBKR lists only the trades made since
+midnight, so an order that ended on an earlier day can have filled with
+nothing left in that list to show it: 40 of 100 shares bought yesterday and
+never recorded, say. The shares still show it. The command starts from the
+last account snapshot, or starting book you approved, recorded **before** the
+order was released (in an earlier run's log if need be), adds every fill
+recorded since, and requires IBKR's position to be exactly that. A snapshot
+taken after the release is not a starting point, because it would already
+hold the missing shares; it must itself agree with the records. The command
+refuses rather than guess when no such book is recorded, when a fill may
+already be in it (its order was released before the book, or its time is
+within 5 minutes of the book's or later), or when a corporate action on the
+instrument is recorded since. After any of these, reconcile the account
+([reconciliation](../runbooks/reconciliation.md)).
+
+It cannot see two changes that cancel out exactly and were never recorded,
+such as a missed purchase and a sale of the same shares by hand with no
+snapshot between them. That is why step 1 still matters.
 
 **What it records.** The same report IBKR's cancellation would have made
 (`execution.order.lifecycle`, `canceled`, which covers an expired order too:

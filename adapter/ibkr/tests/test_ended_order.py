@@ -44,7 +44,13 @@ class ResolveEndedTests(unittest.TestCase):
         self.engine_log = str(self.folder / "run-1.log")
         self.config_path = self.folder / "adapter.json"
         self.write_config()
-        self.engine = LoggedEngine(self.engine_log, {"session:1": [t.released_order()]})
+        self.held = {}  # the shares IBKR says the account holds, by symbol
+        self.engine = self.new_engine({"session:1": [t.released_order()]})
+
+    def new_engine(self, decisions, positions=None):
+        """The engine's first run at engine_log, its Run approval stating the starting book."""
+        return LoggedEngine(self.engine_log, decisions, approval=run_approval(
+            ACCOUNT, starting_book=(positions or {}, 10000.0)))
 
     def write_config(self, **overrides):
         values = config(mode="paper", paper_sending_enabled=True, **overrides)._asdict()
@@ -88,11 +94,16 @@ class ResolveEndedTests(unittest.TestCase):
         self.assertEqual(len(fake.placed), 1)
         self.assertEqual(PendingInput(self.pending).handovers(), {})
         loop.close()
+        if filled:
+            self.held = {"SPY": filled}
         return fake
 
     def gateway(self):
-        """IB Gateway showing nothing of the order: no open order, no execution today."""
-        return FakeTWS()
+        """IB Gateway showing nothing of the order (no open order, no execution today) and the shares held."""
+        fake = FakeTWS()
+        fake.positions = [(ACCOUNT, contract(con_id=900 + n, symbol=symbol), str(shares), 400.0)
+                          for n, (symbol, shares) in enumerate(sorted(self.held.items()))]
+        return fake
 
     def run_command(self, fake=None, cid=CID, log=None, omit=(), **options):
         values = {"state": "cancelled", "filled": "0", "ibkr-id": "0.4711", "source": "client-portal",
@@ -113,7 +124,8 @@ class ResolveEndedTests(unittest.TestCase):
         status = main(args, api_factory=factory, out=out, err=err, now=lambda: t.RECEIVED,
                       engine_connect=lambda *a: self.fail("the command connected to the engine"))
         self.assertLessEqual({c[0] for c in self.fake.calls},
-                             {"connect", "req_all_open_orders", "req_executions", "disconnect"}, "read only")
+                             {"connect", "req_all_open_orders", "req_executions", "req_positions", "cancel_positions",
+                              "disconnect"}, "read only")
         self.assertEqual(self.fake.placed, [])
         return status, out.getvalue() + err.getvalue()
 
@@ -247,7 +259,8 @@ class ResolveEndedTests(unittest.TestCase):
         released = t.released_order()
         released["payload"].update(quantity=25000, quantity_scale=10000)
         self.engine_log = str(self.folder / "run-fractional.log")
-        self.engine = LoggedEngine(self.engine_log, {"s": [released]})
+        self.engine = self.new_engine({"s": [released]})
+        self.held = {"SPY": "1.25"}
         Path(self.pending + ".lock").touch()
         self.commit("s", "market.session.closed", {})
         order_ = {"account_id": ACCOUNT, "client_order_id": CID, "instrument_id": "SPY", "side": "buy",
@@ -311,11 +324,141 @@ class ResolveEndedTests(unittest.TestCase):
                            ("open orders never end", gateway(end_open_orders=False)),
                            ("executions never end", gateway(end_executions=False)),
                            ("executions refused", gateway(executions_error=(321, "synthetic refusal"))),
+                           ("positions never end", gateway(end_positions=False)),
+                           ("a position that is not a number", gateway(
+                               positions=[(ACCOUNT, contract(symbol="QQQ", con_id=901), "some", 1.0)])),
+                           ("two rows of one contract", gateway(
+                               positions=[(ACCOUNT, contract(), "0", 1.0), (ACCOUNT, contract(), "40", 1.0)])),
+                           ("not a stock", gateway(
+                               positions=[(ACCOUNT, contract(sec_type="CFD"), "0", 1.0)])),
                            ("another login", gateway(managed_accounts=("DU0000009",))),
                            ("an unreadable order", gateway(open_orders=unreadable))):
             with self.subTest(name):
                 self.refused("IBKR", fake=fake)
                 self.assertFalse(fake.connected)
+
+    # -- the position (ADR 0019) -------------------------------------------------
+    def released(self, cid, **changes):
+        order_ = t.released_order()
+        order_["payload"].update(changes, client_order_id=cid)
+        return order_
+
+    def filled(self, cid, fill_id, quantity, side="buy", at="2026-10-16T20:05:00Z"):
+        self.commit("fill:" + fill_id, FILL_TYPE, {
+            "account_id": ACCOUNT, "client_order_id": cid, "instrument_id": "SPY", "side": side, "fill_id": fill_id,
+            "quantity": quantity, "price": 400.0, "commission": 1.0, "filled_at": at}, schema_version=5)
+
+    def book(self, name, positions, as_of="2026-10-19T20:00:00Z"):
+        self.commit(name, "account.snapshot", {
+            "account_id": ACCOUNT, "as_of": as_of, "net_liquidation": 10000.0,
+            "positions": [{"instrument_id": s, "quantity": q} for s, q in positions.items()]}, schema_version=3)
+
+    def test_shares_filled_on_an_earlier_day_and_never_recorded_are_refused(self):
+        # 40 of 100 filled yesterday: today IBKR lists neither the order nor the trade.
+        self.engine_log = str(self.folder / "run-hundred.log")
+        self.engine = self.new_engine({"session:1": [self.released(CID, quantity=100)]})
+        self.sent()
+        self.held = {"SPY": 40}
+        self.refused("holds 40", "come to 0", "docs/runbooks/reconciliation.md")
+
+    def test_a_later_book_that_already_holds_the_unrecorded_shares_is_not_the_baseline(self):
+        # IBKR's holdings read after the order was sent show the missing fill as if it were explained.
+        self.sent()
+        self.book("later", {"SPY": 4})
+        for held in (4, 0):  # 0: sold again by hand since, so the position alone would agree
+            with self.subTest(held=held):
+                self.held = {"SPY": held}
+                self.refused("later", "shows 4")
+
+    def test_the_position_is_the_last_book_before_the_order_and_the_fills_since(self):
+        self.engine_log = str(self.folder / "run-fills.log")
+        self.engine = self.new_engine({"session:0": [self.released("tw-old")], "session:1": [t.released_order()],
+                                       "session:2": [self.released("tw-sale", side="sell", quantity=3)]})
+        self.commit("session:0", "market.session.closed", {})
+        self.filled("tw-old", "0001.old.01.01", 9, at="2026-10-15T14:00:00Z")
+        self.book("before", {"SPY": 9, "QQQ": 2}, as_of="2026-10-15T20:00:00Z")
+        self.sent(filled=4)
+        self.commit("session:2", "market.session.closed", {})
+        self.filled("tw-sale", "0001.sale.01.01", 3, side="sell")
+        for held in (9, 4, 13, 0):
+            with self.subTest(held=held):
+                self.held = {"SPY": held, "QQQ": 2}
+                self.refused("come to 10", filled="4")
+        self.held = {"SPY": 10, "QQQ": 77}
+        self.assertEqual(self.run_command(filled="4")[0], 0, "only the order's own instrument is compared")
+
+    def test_a_fill_still_in_the_outbox_is_counted_once(self):
+        self.sent(filled=4)
+        fill = self.engine.inputs(FILL_TYPE)[0]
+        later = dict(fill["payload"], fill_id="0001.later.01.01", quantity=2)
+        outbox = Outbox(self.pending + OUTBOX_SUFFIX)
+        for name, payload in (("again", fill["payload"]), ("later", later)):
+            outbox.append_once({"id": name, "event_type": FILL_TYPE, "schema_version": fill["schema_version"],
+                                "event_time": t.SESSION_CLOSED, "payload": payload})
+        self.held = {"SPY": 4}
+        self.refused("come to 6", filled="6")
+        self.held = {"SPY": 6}
+        self.assertEqual(self.run_command(filled="6")[0], 0)
+
+    def test_the_baseline_is_found_in_the_run_before(self):
+        before = str(self.folder / "run-0.log")
+        LoggedEngine(before, approval=run_approval(ACCOUNT, starting_book=({"SPY": 5}, 10000.0)))
+        self.engine_log = str(self.folder / "run-fresh.log")
+        self.engine = LoggedEngine(self.engine_log, {"session:1": [t.released_order()]},
+                                   approval=run_approval(ACCOUNT, "run-0.log", final_hash(before)))
+        self.sent()
+        self.refused("come to 5")
+        self.held = {"SPY": 5}
+        self.assertEqual(self.run_command()[0], 0)
+
+    def test_records_the_expected_position_cannot_be_derived_from_are_refused(self):
+        def no_book():
+            self.engine = LoggedEngine(self.engine_log, {"session:1": [t.released_order()]})
+            self.sent()
+
+        def earlier_order_fills_after_the_book():
+            self.engine = self.new_engine({"session:0": [self.released("tw-old")],
+                                           "session:1": [t.released_order()]})
+            self.commit("session:0", "market.session.closed", {})
+            self.book("before", {})
+            self.sent()
+            self.filled("tw-old", "0001.old.01.01", 9)
+            self.held = {"SPY": 9}
+
+        def fill_stamped_after_the_book_committed_before_it():
+            self.engine = self.new_engine({"session:0": [self.released("tw-old")],
+                                           "session:1": [t.released_order()]})
+            self.commit("session:0", "market.session.closed", {})
+            self.filled("tw-old", "0001.old.01.01", 9, at="2026-10-15T19:56:00Z")
+            self.book("before", {}, as_of="2026-10-15T20:00:00Z")
+            self.sent()
+
+        def corporate_action():
+            self.sent()
+            self.commit("split", "market.corporate-action", {"instrument_id": "SPY"})
+
+        def unreadable_book():
+            self.engine = self.new_engine({"session:1": [t.released_order()]})
+            self.commit("before", "account.snapshot", {"account_id": ACCOUNT, "as_of": "2026-10-15T20:00:00Z"})
+            self.sent()
+
+        def one_fill_recorded_two_ways():
+            self.sent(filled=4)
+            other = dict(self.engine.inputs(FILL_TYPE)[0]["payload"], quantity=5)
+            self.commit("other", FILL_TYPE, other, schema_version=5)
+
+        for case, filled in ((no_book, "0"), (earlier_order_fills_after_the_book, "0"),
+                             (fill_stamped_after_the_book_committed_before_it, "0"), (corporate_action, "0"),
+                             (unreadable_book, "0"), (one_fill_recorded_two_ways, "5")):
+            with self.subTest(case.__name__):
+                for left in self.folder.glob("pending.json*"):
+                    left.unlink()
+                self.held = {}
+                self.engine_log = str(self.folder / (case.__name__ + ".log"))
+                self.engine = self.new_engine({"session:1": [t.released_order()]}) if case in (
+                    corporate_action, one_fill_recorded_two_ways) else None
+                case()
+                self.refused("cannot be worked out", filled=filled)
 
     # -- which order ------------------------------------------------------------
     def test_an_unknown_order_is_refused(self):
@@ -363,6 +506,19 @@ class ResolveEndedTests(unittest.TestCase):
         self.sent()
         self.commit("clearance", "operator.rebalance.cleared", {"client_order_ids": [CID]})
         self.refused("clearance")
+
+    def test_a_clearance_awaiting_its_reply_is_refused(self):
+        self.sent()
+        PendingInput(self.pending).save({"id": "clearance-pending", "type": "operator.rebalance.cleared",
+                                          "schema_version": 1, "payload": {"client_order_ids": ["tw-x", CID]}})
+        self.refused("clearance-pending")
+
+    def test_a_clearance_in_the_outbox_is_refused(self):
+        self.sent()
+        Outbox(self.pending + OUTBOX_SUFFIX).append_once({
+            "id": "clearance-outbox", "event_type": "operator.rebalance.cleared", "schema_version": 1,
+            "event_time": t.SESSION_CLOSED, "payload": {"client_order_ids": ["tw-x", CID]}})
+        self.refused("clearance-outbox")
 
     def test_records_that_disagree_on_the_order_are_refused(self):
         self.sent()
