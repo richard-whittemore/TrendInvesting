@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -217,7 +218,11 @@ func TestDashboardRereadsOnlyTheCurrentLog(t *testing.T) {
 		opens[filepath.Base(path)]++
 		return os.ReadFile(path)
 	}
-	h := newHandlerWith(source{dirs: []string{dir}}, "SPY", readFile)
+	open := func(path string) (io.ReadCloser, error) {
+		opens[filepath.Base(path)]++
+		return os.Open(path)
+	}
+	h := newHandlerCached(source{dirs: []string{dir}}, "SPY", newLogCache(readFile, open))
 	if got := summaryOf(t, h); len(got.Summary.Equity.Points) != 6 {
 		t.Fatalf("first request: %d points", len(got.Summary.Equity.Points))
 	}
@@ -364,13 +369,21 @@ func TestADirectoryWhoseHeadLogDoesNotVerifyIsItsOwnCard(t *testing.T) {
 func TestADirectoryWhoseHeadLogCannotBeReadIsItsOwnCard(t *testing.T) {
 	boost, trad := twoEngineDirs(t)
 	fail := filepath.Join(boost, "run1.log")
-	readFile := func(p string) ([]byte, error) {
+	opened := 0
+	open := func(p string) (io.ReadCloser, error) {
+		// The first open reads the log's start, to find the current run.
 		if p == fail {
-			return nil, os.ErrPermission
+			opened++
+			if opened > 1 {
+				return nil, os.ErrPermission
+			}
 		}
-		return os.ReadFile(p)
+		return os.Open(p)
 	}
-	rec := get(newHandlerWith(source{dirs: []string{boost, trad}}, "SPY", readFile), http.MethodGet, "/")
+	rec := get(newHandlerCached(source{dirs: []string{boost, trad}}, "SPY", newLogCache(os.ReadFile, open)), http.MethodGet, "/")
+	if opened != 2 {
+		t.Fatalf("opened the head log %d times, want 2", opened)
+	}
 	body := rec.Body.String()
 	if rec.Code != http.StatusOK || !strings.Contains(body, "boost: journal unavailable") || !strings.Contains(body, "halted") {
 		t.Fatalf("status %d body %q", rec.Code, body)

@@ -125,9 +125,9 @@ func TestDashboardKeepsOnlyTheHistoryOfAnEarlierLog(t *testing.T) {
 
 // TestDashboardOfAThousandRunsReadsEachEarlierLogOnce: a directory of a
 // thousand chained runs: the first request reads each earlier log whole
-// once, for its hash and its history, and the current run is found from the
-// logs' starts; after the engine appends to the current log, a request reads
-// that log whole once and no earlier log at all.
+// once, for its hash and its history, and the current run, found from the
+// logs' starts, is streamed; after the engine appends to the current log, a
+// request streams that log and reads no earlier log at all.
 func TestDashboardOfAThousandRunsReadsEachEarlierLogOnce(t *testing.T) {
 	dir := t.TempDir()
 	base := time.Date(2026, time.October, 1, 12, 0, 0, 0, time.UTC)
@@ -147,14 +147,20 @@ func TestDashboardOfAThousandRunsReadsEachEarlierLogOnce(t *testing.T) {
 			t.Fatalf("the first request read %s whole %d times", name, n)
 		}
 	}
-	if len(c.whole) != 1000 {
-		t.Fatalf("the first request read %d logs whole, want each of the thousand once", len(c.whole))
+	if len(c.whole) != 999 || c.whole[last] != 0 {
+		t.Fatalf("the first request read %d logs whole, the current one %d times; want each of the 999 earlier ones once", len(c.whole), c.whole[last])
 	}
 	c.reset()
 	writeRun(t, dir, last, approval("run0998.log", before), 0, base.Add(time.Hour*24), halted(t, 2))
 	summaryOf(t, h)
-	if len(c.whole) != 1 || c.whole[last] != 1 {
-		t.Fatalf("after the current log changed, read whole %v; want %s once", c.whole, last)
+	// Finding the current run reads only a log's start, so one whole stream is
+	// at least the file's size and less than twice it.
+	info, err := os.Stat(filepath.Join(dir, last))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size := int(info.Size()); len(c.whole) != 0 || c.bytes[last] < size || c.bytes[last] >= 2*size {
+		t.Fatalf("after the current log changed, read whole %v and streamed %d bytes of %s (%d bytes long); want it streamed once and nothing read whole", c.whole, c.bytes[last], last, size)
 	}
 	for name := range c.bytes {
 		if name != last {

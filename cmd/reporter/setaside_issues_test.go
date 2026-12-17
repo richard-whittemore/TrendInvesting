@@ -279,7 +279,7 @@ func TestAUnitRecoveryWhileIssuesAreSetAsideClosesTheIssueWhenTheyWork(t *testin
 			t.Fatal(err)
 		}
 		samples := map[string]unitSample{unit: {state: "active", invocation: "x"}}
-		if _, err := unitStep(state, []string{unit}, nil, samples, at, systemd.journalctl(), nil, senders, setAside, at, time.Hour, nil, nil, nil); err != nil {
+		if _, err := unitStep(state, []string{unit}, nil, samples, at, systemd.journalctl(), nil, senders, setAside, at, time.Hour, nil, nil, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -401,7 +401,7 @@ func TestAKeptIssueIsRemindedInTheFiringInWhichAnotherChannelTakesThePage(t *tes
 		if !held {
 			senders = append(senders, pager)
 		}
-		if err := failedRun(u, unit, firstRun, newStandInSystemd(t).journalctl(), nil, senders, setAside, at(minutes), time.Time{}, time.Hour); err != nil {
+		if err := failedRun(u, unit, firstRun, newStandInSystemd(t).journalctl(), nil, senders, setAside, at(minutes), time.Time{}, time.Hour, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -438,7 +438,7 @@ func TestAReminderWithNoStartOnRecordIsDatedFromItsFiring(t *testing.T) {
 	key := report.UnitFailedKey(unit, firstRun)
 	pager := &policyRecorder{channel: "pushover"}
 	u := &unitState{path: filepath.Join(t.TempDir(), "unit-failures.json"), seen: map[string]bool{channelKey("pushover", key): true}, sent: map[string]time.Time{}, repeats: map[string]int{}, baselines: map[string]time.Time{}}
-	if err := remindRun(u, unit, firstRun, "", []sender{pager}, t0); err != nil {
+	if err := remindRun(u, unit, firstRun, "", []sender{pager}, t0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(pager.alerts) != 1 || !strings.Contains(pager.alerts[0].Body, "still failing since "+t0.UTC().Format(time.RFC3339)) {

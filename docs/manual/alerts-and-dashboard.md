@@ -1482,8 +1482,8 @@ again.
 The log still grows over a run, so the records kept still grow with it; a
 fresh run starts a new, small log. What is read, what is alerted and what is
 refused (a damaged log, a line over the length a log line may have) are
-unchanged. The dashboard still reads each log whole (see "The dashboard",
-under "What can go wrong").
+unchanged. The dashboard streams the current run's log in the same way, and
+still reads some other logs whole ("Running the dashboard", below).
 
 ## Running the dashboard
 
@@ -1659,10 +1659,13 @@ than that. The one exception is a tie: after a resume, the resumed run's log
 and the log it copied begin with the same records, so neither names the other,
 and the page reads both whole to pick the one the engine would. The copied log
 is then kept and read again only when it changes, so after the first request
-only the current log is read whole. An earlier run's log is read whole once,
+only the current log is read whole, and only while the tie lasts. An earlier run's log is read whole once,
 for its fingerprint and its share of the equity history, and read again only
 when its size or modification time changes; the current log is read afresh on
-every request.
+every request, as a stream, so the page's memory follows the records it shows
+and not a second copy of the file. A read that fails part-way shows "journal
+unavailable", never "journal does not verify". The triage job's extract of the
+log (`/api/journal-slice`) still reads the log whole.
 
 If a link cannot be followed (an earlier log is missing, was changed, is
 another account's, or the approvals loop back on themselves) the history
