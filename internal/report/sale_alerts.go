@@ -140,7 +140,8 @@ func (s sales) fill(account string, e event.Envelope, p event.TargetWeightFillPa
 // filled in full: canceled or invalid, by a venue's report (versions 2 and 4) that
 // describes the order as released, which is the report the engine reads. The
 // sale is not retried (ADR 0019, amended 2026-10-15: once per incident), so
-// the owner sells what is left by hand, following the hand-sale steps.
+// the owner checks the quantity again at IBKR
+// (docs/manual/states-and-kill-switch.md, "Selling by hand safely", step 5).
 func (s sales) lifecycle(account, instance string, e event.Envelope, p event.LimitOrderLifecyclePayload, incident *incidentSale) (Alert, bool) {
 	sl, ok := s[p.ClientOrderID]
 	if !ok || sl.released == nil || sl.failed || !p.Terminal() || !p.Describes(*sl.released) || sl.filled >= sl.released.Quantity {
@@ -151,7 +152,7 @@ func (s sales) lifecycle(account, instance string, e event.Envelope, p event.Lim
 	return Alert{
 		Key: "sale-failed:" + p.ClientOrderID + "@" + account, Kind: KindSaleFailed, Severity: Urgent, AccountID: account, At: e.EventTime,
 		Title: fmt.Sprintf("%s: sale back to 98%% failed (%s, %s)", account, p.Status, p.InstrumentID),
-		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s): %s of %s filled. The program will not try the sale again. Before selling by hand, check IBKR's executions for this order: this count leaves out any fill the engine refused. %s left to sell by hand, if exposure is still above 98%% of net liquidation (docs/runbooks/margin-warning.md). %s",
+		Body: fmt.Sprintf("IBKR reported order %s %s at %s (%s). The engine counted %s of %s filled. The program will not try the sale again. After confirming nothing is working, check IBKR's executions for this order. This count leaves out any fill the engine refused. Use the %s unfilled in the log as a cross-check only. Before selling by hand, recalculate from IBKR's current holding, net liquidation and price (docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5). At or below 98%% of net liquidation, sell nothing. %s",
 			p.ClientOrderID, p.Status, p.OccurredAt.UTC().Format(time.RFC3339), p.Message, event.FormatQuantity(sl.filled, p.QuantityScale), event.FormatQuantity(want, p.QuantityScale), event.FormatQuantity(want-sl.filled, p.QuantityScale), handSaleSteps(account, instance, incident.adviceFor(sl.planned.Tag))),
 	}, true
 }

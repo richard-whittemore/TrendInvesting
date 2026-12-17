@@ -166,7 +166,11 @@ yourself, this page is that cancellation arriving: carry on below.
    ([reconciliation](reconciliation.md)).
 3. **At IBKR**, confirm no open order exists for the account from any
    client, including cancel-pending orders, and check the actual position.
-4. **Sell by hand.** Wait until that order has filled or been cancelled.
+4. **Check the quantity again.** Use the IRA checks in
+   [Selling by hand safely](../manual/states-and-kill-switch.md#selling-by-hand-safely),
+   step 5. Check IBKR's executions against the holding now. The page can
+   miss a fill. The IRA rule there gives the quantity.
+   Wait until your order has filled or been cancelled.
 5. **Record it with a fresh run**, as "A restart mid-rebalance" below says:
    `operator approve -log <the latest log>` with the post-sale book, then
    start the fresh run with that approval. If the approval states a
@@ -216,9 +220,13 @@ was sent; the dashboard shows the state now.
 3. **If none is open and the sell ended**, start a fresh run to release the
    count: resuming the stopped run keeps it. Stop the account's adapter,
    then its engine, as the page says.
-4. **To sell the shares now**, with both stopped and no order open, sell them
-   by hand and wait until that order has filled or been cancelled. Otherwise
-   the next month-end decides afresh.
+4. **To sell now**, with both stopped and no order open, check IBKR's
+   executions and the current holding again. The count on the page can
+   include shares already sold. Use the IRA checks in
+   [Selling by hand safely](../manual/states-and-kill-switch.md#selling-by-hand-safely),
+   step 5. The IRA rule there gives the quantity, or says not to sell.
+   Neither number on the page is one. Wait until that order has filled
+   or been cancelled. Otherwise the next month-end decides afresh.
 5. **Start a fresh run** with `operator approve -log <the latest log>`, stating
    the book as it then is, and clearing a Halted incident, or one Degraded on
    this instrument, as above.

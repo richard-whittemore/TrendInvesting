@@ -80,6 +80,7 @@ func TestASellThatEndsUnfilledPagesOnceSayingWhatTheBuyPhaseDid(t *testing.T) {
 			}
 			text := a.Title + "\n" + a.Body
 			for _, want := range []string{"AAA", c.how, c.unsold + " still held", c.buyPhase, "tw-sell-a",
+				"check this order's executions and the actual position", "'Selling by hand safely', step 5",
 				"docs/runbooks/missed-rebalance.md", "by hand", "fresh run", "rebalance-cleared", "ti-adapter@" + iraInstance} {
 				if !strings.Contains(text, want) {
 					t.Errorf("the page does not say %q:\n%s", want, text)

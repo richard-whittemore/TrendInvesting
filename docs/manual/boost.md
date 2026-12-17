@@ -269,11 +269,12 @@ order released before the stop is recorded and paged the same way
 So while stopped, a
 program sale may be working, or be sent again at the next close. Before
 you sell anything by hand, follow the hand-sale steps in
-[states](states-and-kill-switch.md#sells-that-keep-going-while-degraded):
+[Selling by hand safely](states-and-kill-switch.md#selling-by-hand-safely):
 stop the adapter, then the engine (the kill switch is not enough: it does not
 stop the sale back to 98%), cancel the working sale in IBKR's app, confirm
-that no `working`, `pending` or `cancel-pending` sell remains, and only then
-sell. Once your sale has filled, start again as a fresh run whose approval
+that no `working`, `pending` or `cancel-pending` sell remains, then use
+step 5 to work out how much to sell from IBKR's current figures.
+Once your sale has filled, start again as a fresh run whose approval
 states the book as it is after your sale (`-positions ... -cash ...
 -currency USD`, typed right after reading the book in IBKR), never a
 resume: the program recorded no fill of your sale, so a fresh run approved
