@@ -128,6 +128,29 @@ book`) until you state it, because the last close may not show the sale. Wait un
 filled or cancelled before you read the book ([operator](operator.md), "A
 refused report on a sale").
 
+**A cleared rebalance that the approval still names** (the Traditional IRA).
+The engine can refuse a cancellation of one sell because it carries another
+sell's IBKR order ID ([engine](engine.md), "When two sells carry one IBKR
+order ID"). The engine then keeps both sells working and takes only a
+clearance naming both. `operator approve` and the fresh run's start check read
+the second sell as ended, so they do not count that clearance, and the first
+sell stays unfinished for them, though you cleared it. What happens next
+depends on how the log ends:
+
+- **Only that rebalance is unfinished.** `operator approve` writes an approval
+  that names it with the first sell alone, and the engine accepts it; one
+  stating no rebalance in progress is refused. Check **both** sells at IBKR,
+  since the approval leaves the second out. Start the fresh run, then record
+  the clearance the tool printed. Until you do, every month is withheld as
+  `rebalance-in-progress`.
+- **A later rebalance has unfinished orders too.** No approval can be written
+  or accepted: both refuse with `cannot be read back: it ends with orders of
+  two rebalances not terminal`. Nothing you type gets past it. Leave the log
+  where it is, unchanged, do not start a run, check every open order at IBKR,
+  and open an issue: the program needs a fix first. To avoid it, after such a
+  clearance stop the engine only when every order of the later rebalance has
+  finished.
+
 **An account's first run** has no previous log, so its approval names none
 and states the starting book instead, the boost not latched and no
 incident (`operator approve -first-run`; [operator](operator.md)). A first

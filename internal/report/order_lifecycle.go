@@ -84,18 +84,24 @@ type Order struct {
 //
 // The log commits an input the engine refused as well as one it read
 // (journal.Recorder.Apply). Before rules 1.43.0 nothing marks which, and the
-// mark since (strategy.input.refused) is not read here, so a venue's report
-// is read as the engine reads it, and only one the engine reads acknowledges an order.
+// mark since (strategy.input.refused) is not read here. A venue's report is
+// judged instead by the run's own rule for its orders, and only one that rule
+// reads acknowledges an order. That is the engine's reading but for one
+// known limit: the engine also refuses a lifecycle report whose venue order ID
+// another order already holds (ADR 0026, point 5, amended 2026-10-18). That
+// is not recognised here, so such a report acknowledges its order and raises
+// no alert. In a momentum run a cancellation so refused also ends its order
+// here while the engine keeps it working: a later fill of it, which the
+// engine counts, is returned as unread, and a clearance naming it, which the
+// engine applies, is not applied (docs/manual/engine.md, "When two sells
+// carry one IBKR order ID").
 // A Boost run reads a lifecycle report (version 2) that describes the order
 // as released (event.LimitOrderLifecyclePayload's Describes), but none on an
-// order no venue can have received (neverSent). One limit: the engine also
-// refuses a report whose venue order ID another order already holds (ADR
-// 0026, point 5, amended 2026-10-18); that is not recognised here, so such a
-// report acknowledges its order and raises no alert. A momentum run reads
+// order no venue can have received (neverSent). A momentum run reads
 // lifecycle reports and fills (version 5) by event.OrderReports, the rule
-// the engine applies: one that does not describe the order, takes it past
-// its quantity in total, reuses a fill id for another execution, or arrives
-// once the order is terminal is refused. A lifecycle report or a fill, in
+// the engine applies before its risk gate's: one that does not describe the
+// order, takes it past its quantity in total, reuses a fill id for another
+// execution, or arrives once the order is terminal is refused. A lifecycle report or a fill, in
 // either run, at a schema version the run does not read, or that does not
 // validate, is returned as unread whatever order it names, and its client
 // order ID may be unknown (empty): it is refused before the order it names
@@ -109,7 +115,7 @@ type Order struct {
 // every venue report, and each is returned as unread (ADR 0026, point 3,
 // "Mode", amended 2026-10-22).
 // In a momentum run the owner's clearance (operator.rebalance.cleared) is
-// read by event.OrderReports too, as the engine reads it, so a report on an
+// read by event.OrderReports too, within the limit above, so a report on an
 // order it cleared is refused as on a terminal order. In a Boost run the
 // clearance is judged by the Boost count's rule (boostRejections), and one
 // the engine refuses, whether the reporter cannot read it or its rule refuses

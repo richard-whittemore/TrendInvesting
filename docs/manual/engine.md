@@ -343,6 +343,7 @@ strategies do. The refusal still reaches the adapter, which still stops.
   already carries), they read the order as ended while the engine still held
   it as working. Before you approve a fresh run of Momentum, look in the log
   for `strategy.input.refused`, and check any order it concerns at IBKR.
+  "When two sells carry one IBKR order ID", below, says what you see.
 - **The reason may name account numbers**, when the report was for another
   account. The log is private and keeps them; `acknowledge-late-fill` masks
   them in what it prints.
@@ -364,6 +365,32 @@ refused report changes no book and still stops its order's retirement,
 (`cmd/engine`) that a log holding a refusal resumes, and
 `test_a_trade_the_engine_refused_is_said_to_be_in_no_book_and_is_never_acknowledged`
 (`adapter/ibkr`) what the command says.
+
+#### When two sells carry one IBKR order ID
+
+This is the Traditional IRA's case of a cancellation only the risk gate
+refused. Sell 1 carries an IBKR order ID, and a cancellation of sell 2 arrives
+with that same ID. The engine refuses it, records the refusal, and keeps sell
+2 working. The reporter and `operator approve` read sell 2 as cancelled.
+
+- **A fill of sell 2 raises the urgent "venue report not read" alert**
+  ([order lifecycle](order-lifecycle.md)), saying the order is already
+  terminal. The alert is wrong about the engine: if the log is of rules
+  version 1.43.0 or later and holds no `strategy.input.refused` naming that
+  fill's input, the engine counted it, and the shares and cash are in its
+  book. Check the fill at IBKR. Do not enter it again or trade to correct for
+  it.
+- **A page may say sell 2 ended cancelled with shares still held.** The order
+  may still be working at IBKR, or have filled since. Look for it there before
+  you sell anything by hand, or you could sell the shares twice.
+- **The running engine accepts only a clearance naming both sells**, while
+  both are unfinished. It refuses any other `operator rebalance-cleared` and
+  lists the orders it wants. Deal with both at IBKR, then clear with every
+  order it lists.
+- **After that clearance, `operator approve` still says the log ends
+  mid-rebalance on sell 1.** It reads sell 2 as ended, so it does not count
+  the clearance that named both. What to do is in [restart](restart.md), "A
+  cleared rebalance that the approval still names".
 
 ### A refused report from IBKR, and the order it names
 

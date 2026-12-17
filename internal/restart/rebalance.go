@@ -124,7 +124,10 @@ func cannotReadBack(logName string, err error) error {
 //     (event.OrderReports), so a report or clearance that rule refuses is not
 //     taken as read here either. One that only the run's risk gate refused
 //     is: its strategy.input.refused record is not read here, so an order
-//     the run still held as working can be read as ended;
+//     the run still held as working can be read as ended, and a clearance
+//     the run applied that names it is then refused here, leaving the other
+//     orders it names not terminal (docs/manual/restart.md, "A cleared
+//     rebalance that the approval still names");
 //   - a carried rebalance, whose orders the run never released, stays in
 //     progress until a clearance names it and exactly its orders, as the run
 //     reads one (momentumRun.applyCleared).
