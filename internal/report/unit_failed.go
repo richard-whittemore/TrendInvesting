@@ -66,6 +66,14 @@ func isDataJob(unit string) bool {
 // and only resolved (ADR 0019, "Alerting"; lessons L8).
 func isFlexReader(unit string) bool { return strings.HasPrefix(unit, "ti-flex@") }
 
+// isGateway is an IB Gateway's unit, ti-gateway.service or an instance's
+// ti-gateway@<instance>.service, which systemd restarts after most stops
+// (docs/manual/server.md, "What can go wrong, and what happens then"). The
+// port guard, ti-gateway-guard.service, must never match: nothing restarts it.
+func isGateway(unit string) bool {
+	return strings.HasPrefix(unit, "ti-gateway.") || strings.HasPrefix(unit, "ti-gateway@")
+}
+
 // isTimerJob is a unit its timer runs again: a data job, Flex reader, memory
 // sampler, CPU steal check or network watchdog (ADR 0019, "Alerting";
 // lessons-2026-10.md L1/L8).
@@ -100,7 +108,7 @@ func restartSentence(unit string) string {
 	if isFlexReader(unit) {
 		return "The Flex reader is run again by its timer at the next firing; you need not start it unless you fixed its cause and want the ledger read sooner."
 	}
-	if strings.HasPrefix(unit, "ti-gateway.") || strings.HasPrefix(unit, "ti-gateway@") {
+	if isGateway(unit) {
 		return "systemd starts the Gateway again after most stops; a stop it does not restart on (the login file, or the bound on login attempts) waits for you."
 	}
 	return "systemd does not restart the engine or the adapter: every stop is for you to read and every start is yours."
@@ -194,11 +202,15 @@ func WithFailedUnits(a Alert, inForce bool, failed []string) (Alert, bool) {
 	if len(failed) == 0 {
 		return a, inForce
 	}
-	var rows, data []string
+	var rows, gateways, data []string
 	for _, unit := range failed {
 		row := fmt.Sprintf("%s (read %s)", unit, UnitManualRow(unit))
 		if isTimerJob(unit) {
 			data = append(data, row)
+			continue
+		}
+		if isGateway(unit) {
+			gateways = append(gateways, row)
 			continue
 		}
 		rows = append(rows, row)
@@ -206,6 +218,9 @@ func WithFailedUnits(a Alert, inForce bool, failed []string) (Alert, bool) {
 	var parts []string
 	if len(rows) > 0 {
 		parts = append(parts, "Failed trading unit(s), which systemd does not restart: "+strings.Join(rows, "; ")+".")
+	}
+	if len(gateways) > 0 {
+		parts = append(parts, "Failed Gateway unit(s), which systemd starts again after most stops; one left failed (the login file, the bound on login attempts, or too many starts in ten minutes) waits for you: "+strings.Join(gateways, "; ")+".")
 	}
 	if len(data) > 0 {
 		parts = append(parts, "Failed data job or Flex reader, which its timer runs again: "+strings.Join(data, "; ")+".")

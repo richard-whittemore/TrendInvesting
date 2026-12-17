@@ -45,8 +45,8 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 	for _, want := range []string{"Inside a scheduled IBKR window", "outside a window, check IBKR's system status", "only when an adapter stops at the end of a scheduled window", restart} {
 		requireIn(t, section, logout, regexp.QuoteMeta(want), "the link-only remedy "+want)
 	}
-	// A healer that stood down for a login problem, an order mid-hand-over or the
-	// owner's veto must not be overridden by a hand restart. The check below proves
+	// A healer that stood down for a login problem, an order mid-hand-over, a
+	// hand-over it could not check or the owner's veto must not be overridden by a hand restart. The check below proves
 	// only that each reason is still a string in the healer's source
 	// (internal/gatewayheal/heal.go), not that the healer says it on every path.
 	const wrong = "What can go wrong, and what the adapter does then"
@@ -55,13 +55,13 @@ func TestGatewayUnreachableNoticeManualRemedy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reasons := []string{"login-problem", "order-busy", "owner-stopped"}
+	reasons := []string{"login-problem", "order-busy", "guard-unreadable", "owner-stopped"}
 	for _, r := range reasons {
 		if !strings.Contains(string(src), `"`+r+`"`) {
 			t.Fatalf("the healer no longer says %q; update the manual's hand-restart warning", r)
 		}
 	}
-	requireIn(t, row, wrong, regexp.QuoteMeta("never restart the Gateway by hand while that row is `"+reasons[0]+"`, `"+reasons[1]+"` or `"+reasons[2]+"`"), "that a hand restart must not override the healer's refusals")
+	requireIn(t, row, wrong, regexp.QuoteMeta("never restart the Gateway by hand while that row is `"+reasons[0]+"`, `"+reasons[1]+"`, `"+reasons[2]+"` or `"+reasons[3]+"`"), "that a hand restart must not override the healer's refusals")
 	for _, file := range []string{"server.md", "ibkr-adapter.md", "alerts-and-dashboard.md"} {
 		text := read(file)
 		if file != "server.md" && !strings.Contains(text, "Gateway healer") {

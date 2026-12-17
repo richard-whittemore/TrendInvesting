@@ -23,6 +23,11 @@ func TestAChannelTheReporterCannotUseIsAnUrgentAlertOnTheOthers(t *testing.T) {
 	if !contains(a.Title, "pushover") || !contains(a.Body, "TI_PUSHOVER_APP_TOKEN is empty") || !contains(a.Body, "other channels") {
 		t.Errorf("alert = %+v, want the channel, the reason and that the other channels still deliver", a)
 	}
+	// The file rests on disk only encrypted and is edited with ti-secrets
+	// (server.md, "Where the secrets live").
+	if !contains(a.Body, "`sudo ti-secrets edit secrets.env`") || contains(a.Body, "/etc/trend-investing/secrets.env)") {
+		t.Errorf("body %q, want the command that edits the encrypted secrets file, not a plaintext path", a.Body)
+	}
 	if b := report.ChannelRefusedAlert("joint", "ntfy", errors.New("TI_PUSHOVER_APP_TOKEN is empty"), at); b.Key == a.Key {
 		t.Error("two channels share a key")
 	}
