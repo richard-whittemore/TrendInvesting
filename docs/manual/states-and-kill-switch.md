@@ -702,8 +702,32 @@ account (for the Traditional IRA, see the end of this section):
    `journal-query orders` lists what the program planned, released and heard
    back, not what is open now ([journal-query](journal-query.md), "Is a sell
    of the program's still working?").
-5. **Sell by hand**, the number the alert gives or back to 98% of net
-   liquidation (`docs/runbooks/margin-warning.md`).
+5. **Work out the sale again after step 4.** At IBKR, check this order's
+   executions and any other trades in the same instrument. Make sure the
+   current holding reflects every fill. If you cannot verify it, stop.
+   Use the alert's number only as a cross-check. It can miss a fill the
+   engine refused or a fill during cancellation.
+   **Never sell more shares than IBKR shows you hold now.**
+
+   **For an IRA, skip the 98% calculation.** Use the IRA instructions
+   at the end of this section.
+
+   **Joint account.** The urgent margin sale targets 98% of net liquidation.
+   Boost's exit also targets 98% (ADR 0026, point 2,
+   [Boost](boost.md#the-one-order)). If the exit was refused or failed
+   and you must finish it by hand, sell only the excess over that target.
+
+   - At IBKR, read the shares you hold now, net liquidation and the current
+     price together. Stop if a figure is missing or the price or net
+     liquidation is zero or negative.
+   - Multiply the SPY shares you hold now by the current price. If that
+     position value is at or below 98% of net liquidation, sell nothing.
+   - Otherwise, calculate `(position value − 0.98 × net liquidation) ÷ price`.
+     Round down to whole shares. If that leaves zero, sell nothing.
+     Otherwise sell only that many shares. This rounds **up** the number
+     of shares you keep (ADR 0019, "One price basis",
+     [PlanSale](../../internal/orderplan/sale.go) and
+     [KeepShares](../../internal/event/target_weight_safety.go)).
 6. **Start again only once your sale has filled or been cancelled, as a
    fresh run you approve** ([restart](restart.md)), **whose approval states
    the book as it is after your sale.** Read the holdings and the total cash
@@ -792,8 +816,14 @@ refuses every new order. It is still not enough before a hand sale: an order
 already released still goes, and a hand trade while the engine runs is a
 difference it cannot explain, which takes the account out of Normal. Follow the
 same six steps with the IRA's own names: `sudo systemctl stop
-ti-adapter@trad-ira`, then `sudo systemctl stop ti-engine@trad-ira`; cancel
-and confirm in IBKR's app; sell; then approve a fresh run with the
+ti-adapter@trad-ira`, then `sudo systemctl stop ti-engine@trad-ira`. Cancel
+and confirm in IBKR's app. In step 5 use the execution and holding checks
+only. Check the latest rebalance and all IBKR fills. Sell only what is
+still needed. A full exit sells the remaining holding when the instrument
+has no target or a zero target. A trim keeps shares
+([Momentum](momentum.md#from-targets-to-orders-the-order-planner),
+ADR 0026, point 2, [PlanIRA](../../internal/orderplan/ira.go)).
+Then approve a fresh run with the
 [account read from `trad-ira.config`](operator.md#reading-the-account)
 and the whole book after your sale (every holding in `-positions`,
 not only the one you sold). `-sale-attempted` is never needed there. If a
@@ -848,7 +878,7 @@ account ID.
 | `unvalued-holding`. Alerts: `joint: order refused (unvalued-holding)` and the Degraded alert | An order that adds exposure, while a holding has no price, so the account's exposure cannot be worked out. Refused; the instrument is frozen | Check the holding named in the detail has prices; then the runbook |
 | `sell-exceeds-holding`. Alerts: `joint: order refused (sell-exceeds-holding)` and the Degraded alert | A sell larger than the account's recorded holding, net of the sells already working. Refused, never cut down; the instrument is frozen | Compare the holding at IBKR with `journal-query positions`; then the runbook |
 | `broker-holding`. Alert: `joint: order refused (broker-holding)` | Three cases. (1) A sell larger than IBKR's latest holding net of working sells: refused, and the instrument is frozen (Degraded alert too); in the joint account the sale back to 98% is then decided at once. (2) While Degraded, a sell with no readable IBKR snapshot to size it from: refused, no state change. (3) The sale back to 98% itself, larger than IBKR's holding when checked: refused, no state change, and its one attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm; you are also paged `<account>: sale back to 98% refused, sell by hand (<instrument>)` (the row below) | (1) and (2): check IBKR is connected and its positions match; then the runbook. (3): check the account at IBKR and, if it is still above 98%, sell back to 98% by hand, following "Selling by hand safely" (stop the adapter, then the engine, first: step 1) |
-| `sale-attempted`. Alert: `joint: order refused (sale-attempted)` | The one sale back to 98% of this incident, engagement or alarm came to the gate a second time. Refused: the attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm. No state change | Check `journal-query orders` for the first attempt and what IBKR did with it; if the account is still above 98%, sell the rest by hand, following "Selling by hand safely" |
+| `sale-attempted`. Alert: `joint: order refused (sale-attempted)` | The one sale back to 98% of this incident, engagement or alarm came to the gate a second time. Refused: the attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm. No state change | Look up the first attempt in `journal-query orders`. Check what IBKR did with it. Follow [Selling by hand safely](#selling-by-hand-safely) from the start. Use step 5 to see whether you still need to sell |
 | `stale-broker-snapshot` (a refused sell). Alert: `joint: order refused (stale-broker-snapshot)`, once per outage | A sell checked against an IBKR snapshot older than `MaxSnapshotAge` (30 minutes for both accounts), or taken after the sell was planned. Refused, no state change; planned again at the next decision. A fresh snapshot ends the outage | Check the Gateway and the adapter ([gateway-login runbook](../runbooks/gateway-login.md)). If snapshots come back, nothing more |
 | A refusal for exposure above the margin account's limit, or for an IRA's exposure or cash | Refused, and the instrument frozen, as above | See [boost](boost.md) and [momentum](momentum.md), "What can go wrong", which own these reasons |
 
@@ -872,7 +902,7 @@ account ID.
 | `<account>: sale back to 98% sent (<instrument>)`, routine | The sale was released to be sent in paper or live. The log is written before the send, so this means "send requested" | Check IBKR for the order whose order reference is the client order ID in the alert. Do not trade that instrument by hand while it works |
 | `<account>: sale back to 98% released, not sent (<mode>)`, routine | Only in dry-run, which neither account runs today (both are on IBKR paper trading, which sends to the paper account). The sale is recorded, never sent. Nothing reaches IBKR. The release spent the attempt, so the program cannot make that sale again in this incident, engagement or alarm | If the account really is borrowed and needs it, stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard), and only then sell back to 98% by hand at IBKR |
 | `<account>: sale back to 98% filled <filled> of <wanted> (<instrument>)`, routine, one per fill | Records each fill; the body says how many are still to fill | Nothing, unless it stops partway: then a sale back to 98% failed alert follows |
-| `<account>: sale back to 98% failed (<status>, <instrument>)`, urgent | IBKR ended the sale (`canceled` or `invalid`, a rejection) before it filled in full. The body says how many filled of how many, and the number left to sell. The attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm; the account stays in its state | Check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale ("Selling by hand safely", step 1; the kill switch does not stop the sale back to 98%). Then check IBKR's executions for the order, since the body's count leaves out any fill the engine refused, and sell by hand only what is really left: cancel anything working in IBKR's app, confirm in IBKR's app that nothing is working, then sell (`docs/runbooks/margin-warning.md`). The page carries the steps of "Selling by hand safely" |
+| `<account>: sale back to 98% failed (<status>, <instrument>)`, urgent | IBKR ended the sale (`canceled` or `invalid`, a rejection). The log shows it as incomplete. Its count omits any fill the engine refused. The attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm; the account stays in its state | Check the account at IBKR; if it is still above 98%, stop the adapter, then the engine, before any hand sale ("Selling by hand safely", step 1; the kill switch does not stop the sale back to 98%). Follow [Selling by hand safely](#selling-by-hand-safely). Cancel open orders and confirm none is working. In step 5 check IBKR's executions and recalculate from the current holding, net liquidation and price. The alert's count is only a cross-check |
 | `<account>: sale of <instrument> withheld, sell by hand (<reason>)`, urgent | The sale was withheld for a reason that counts as its one attempt (`broker-values-unreadable` or `unknown-working-sell`, the two rows below), once per withheld sale: the attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm. Or it was withheld for IBKR values that are not positive (`non-positive-broker-values`, below), once per sale: not an attempt, but nothing sells until a positive snapshot comes. The page carries the steps of "Selling by hand safely": stop the adapter, then the engine (step 1, with its guard), cancel every open order on the instrument in IBKR's app, confirm none is open, sell, and start again as a fresh run whose approval states the book after your sale | Before any hand sale, stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard). broker-values-unreadable: the program will not try again; cancel every open order on the instrument, confirm none is open, sell back to 98% of net liquidation at IBKR, and start again as a fresh run whose approval states the book after your sale (`docs/runbooks/margin-warning.md`). unknown-working-sell: CONTAINMENT REQUIRED: a sell this program did not release is working at IBKR; cancel or settle it first, confirm none is open, and only then sell back to 98% by hand. non-positive-broker-values: the program decides the sale again from the next positive IBKR snapshot; check the account at IBKR, and sell by hand only after those two stops, or its sale can go out beside yours |
 | `<account>: sale back to 98% refused, sell by hand (<instrument>)`, urgent, beside `<account>: order refused (broker-holding)` | The risk gate refused the sale back to 98% itself because it is larger than IBKR's holding net of working sells. The refusal spends the attempt, so the program cannot make that sale again in this incident, engagement or alarm. Once per sale. The page names the order and the gate's detail and carries the steps of "Selling by hand safely" | Before any hand sale, stop the adapter, then the engine ("Selling by hand safely", step 1, with its guard); then check the holding at IBKR and, if the account is still above 98%, cancel every open order on the instrument, confirm none is open, sell back to 98% by hand, and start again as a fresh run whose approval states the book after your sale |
 | `broker-values-unreadable`. Alert: `joint: sale of SPY withheld, sell by hand (broker-values-unreadable)` | IBKR's holding, net liquidation, open orders or mark could not be read, or no IBKR snapshot is recorded yet. Nothing is guessed; the attempt is spent, so the program cannot make that sale again in this incident, engagement or alarm. Degraded sells are refused too | Check the Gateway ([gateway-login runbook](../runbooks/gateway-login.md)). Sell back to 98% by hand if still needed, following "Selling by hand safely" |

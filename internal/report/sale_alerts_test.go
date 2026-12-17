@@ -190,7 +190,7 @@ func TestADryRunSaleIsAlertedAsReleasedNotSent(t *testing.T) {
 
 // TestASaleTheVenueEndsUnfilledIsAlertedAsFailed: a sale IBKR cancels or
 // refuses is not retried (docs/manual/states-and-kill-switch.md), so the
-// owner is told it failed, how much filled, and to sell the rest by hand.
+// owner is told it failed and how much the log shows as filled.
 // A report that does not describe the order as released is not the
 // engine's to read and says nothing.
 func TestASaleTheVenueEndsUnfilledIsAlertedAsFailed(t *testing.T) {

@@ -43,6 +43,67 @@ func TestKillSwitchChecksIncludeRefusalAndEffectiveState(t *testing.T) {
 	requireIn(t, section, heading, `sed -n 2p .*account_id`, "the command that shows the account the run uses")
 }
 
+// A fill during cancellation or one the engine refused can make the page's
+// count too high. Step 5 applies ADR 0019's "One price basis" after step 4
+// and keeps Boost's unlevered target on exit (ADR 0026, point 2).
+func TestHandSaleQuantityAfterCancellation(t *testing.T) {
+	const heading = "Selling by hand safely"
+	section := manualSection(t, "states-and-kill-switch.md", heading)
+	_, after, ok := strings.Cut(section, "4. **Confirm nothing is working.")
+	if !ok {
+		t.Fatal("missing confirmation at step 4")
+	}
+	_, after, ok = strings.Cut(after, "5. **")
+	if !ok {
+		t.Fatal("missing step 5 after confirmation")
+	}
+	step, _, ok := strings.Cut(after, "6. **")
+	if !ok {
+		t.Fatal("missing step 6 after sizing")
+	}
+	if strings.Contains(step, "the number the alert gives") {
+		t.Error("step 5 still tells the owner to sell the alert's number")
+	}
+	for _, want := range []string{
+		"At IBKR, check this order's executions",
+		"shares you hold now, net liquidation and the current price",
+		"alert's number only as a cross-check",
+		"a fill the engine refused",
+		"a fill during cancellation",
+		"Never sell more shares than IBKR shows you hold now",
+		"Boost's exit also targets 98%",
+		"at or below 98% of net liquidation, sell nothing",
+		"(position value − 0.98 × net liquidation) ÷ price",
+		"Round down to whole shares",
+		"If that leaves zero, sell nothing",
+		"For an IRA, skip the 98% calculation",
+	} {
+		if !strings.Contains(step, want) {
+			t.Errorf("%s step 5 lacks %q", heading, want)
+		}
+	}
+}
+
+// The failed-sale instructions must lead back to the broker check in
+// "Selling by hand safely" before the owner chooses a quantity (ADR 0019).
+func TestFailedSaleInstructionsPointToStepFive(t *testing.T) {
+	for file, start := range map[string]string{
+		"docs/runbooks/margin-warning.md":       "sale back to 98% failed",
+		"docs/manual/alerts-and-dashboard.md":   "IBKR canceled or refused a sale back to 98%",
+		"docs/manual/states-and-kill-switch.md": "sale back to 98% failed (<status>",
+	} {
+		text := strings.ReplaceAll(readRepoFile(t, file), "\n   ", " ")
+		_, after, ok := strings.Cut(text, start)
+		if !ok {
+			t.Fatalf("%s lacks %q", file, start)
+		}
+		row, _, _ := strings.Cut(after, "\n")
+		if !strings.Contains(row, "step 5") || !strings.Contains(row, "#selling-by-hand-safely") {
+			t.Errorf("%s: failed sale needs a link to step 5 of Selling by hand safely", file)
+		}
+	}
+}
+
 // An order the engine has released waits in the adapter, so the adapter is
 // stopped before the engine (docs/manual/engine.md, "Your instructions while
 // it runs"). The two stop procedures state that order, and no chapter or

@@ -197,7 +197,7 @@ func TestIncompleteSellPageOrdersSafeHandSaleSteps(t *testing.T) {
 	r.session(1)
 	body := report.IncompleteSellAlerts(iraInstance, r.out, event.TargetWeightStrategyMomentum)[0].Body
 	last := -1
-	for _, step := range []string{"sudo systemctl stop ti-adapter@trad-ira", "cancel the program's working order", "confirm no open order", "by hand", "record the hand sale"} {
+	for _, step := range []string{"sudo systemctl stop ti-adapter@trad-ira", "cancel the program's working order", "confirm no open order", "check this order's executions and the actual position", "'Selling by hand safely', step 5", "by hand", "record the hand sale"} {
 		n := strings.Index(body, step)
 		if n <= last {
 			t.Errorf("missing or out-of-order %q: %s", step, body)

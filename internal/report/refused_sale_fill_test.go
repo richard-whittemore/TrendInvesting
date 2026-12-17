@@ -164,7 +164,7 @@ func executed(o event.OrderReleasedPayload, id string, shares int64) event.Targe
 // to 98% that the Boost engine refuses adds nothing to what the sale has
 // filled: it sends no routine fill message, raises the unread-report page
 // once, and leaves the sale unfilled, so IBKR's cancel after it still pages
-// the sale as failed with what is left to sell by hand. The refusals are the
+// the sale as failed with the log's unfilled count. The refusals are the
 // real handler's (ADR 0019, "Alerting"; ADR 0026, point 2, "Boost";
 // docs/manual/alerts-and-dashboard.md, "What triggers an alert").
 func TestAFillTheEngineRefusesCountsNothingTowardTheSale(t *testing.T) {
@@ -224,10 +224,10 @@ func TestAFillTheEngineRefusesCountsNothingTowardTheSale(t *testing.T) {
 			if len(failed) != 1 || failed[0].Severity != report.Urgent || !strings.Contains(failed[0].Body, c.filled+" filled") {
 				t.Errorf("sale-failed pages %+v, want one urgent page saying %s filled", failed, c.filled)
 			}
-			const check = "Before selling by hand, check IBKR's executions for this order: this count leaves out any fill the engine refused."
+			const check = "After confirming nothing is working, check IBKR's executions for this order. This count leaves out any fill the engine refused."
 			for _, a := range failed {
-				if at := strings.Index(a.Body, check); at < 0 || at > strings.Index(a.Body, "left to sell by hand") {
-					t.Errorf("the page %q does not say %q before the number left to sell", a.Body, check)
+				if at := strings.Index(a.Body, check); at < 0 || at > strings.Index(a.Body, "unfilled in the log") {
+					t.Errorf("the page lacks the execution check or refused-fill warning before the log's unfilled count: %s", a.Body)
 				}
 			}
 		})

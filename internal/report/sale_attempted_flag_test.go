@@ -431,9 +431,9 @@ func TestASpentSalesPageAllowsForTheAdaptersSettlement(t *testing.T) {
 }
 
 // TestTheFailedSalePageStopsTheProgramBeforeAnyHandSale: a sale IBKR ended
-// unfilled is the owner's to finish, and the page gives the stops, the
-// adapter then the engine, before it says to sell (states-and-kill-switch.md,
-// "Selling by hand safely", step 1).
+// unfilled may need a hand sale. The page gives the stops and leaves sizing
+// to the owner after cancellation (states-and-kill-switch.md, "Selling by
+// hand safely", steps 1 and 5).
 func TestTheFailedSalePageStopsTheProgramBeforeAnyHandSale(t *testing.T) {
 	s := newStream(t)
 	s.incidentSaleReleased("alarm:u")
@@ -442,8 +442,13 @@ func TestTheFailedSalePageStopsTheProgramBeforeAnyHandSale(t *testing.T) {
 	body := bodyOf(t, s, "sale-failed:")
 	carriesHandSaleSteps(t, "failed", body)
 	stop := strings.Index(body, "sudo systemctl stop ti-adapter-boost, then sudo systemctl stop ti-engine@boost")
-	if stop < 0 || strings.Contains(body[:max(stop, 0)], "; sell the remaining") || !strings.Contains(body, "15 left to sell") {
-		t.Errorf("the page orders the sale before the stops, or does not say what is left:\n%s", body)
+	if stop < 0 || strings.Contains(body[:max(stop, 0)], "; sell the remaining") || strings.Contains(body, "left to sell by hand") {
+		t.Errorf("the page omits the stops or directs a sale from the log:\n%s", body)
+	}
+	for _, want := range []string{"15 unfilled in the log", "cross-check only", "After confirming nothing is working", "recalculate from IBKR", "'Selling by hand safely', step 5"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("failed sale page lacks %q", want)
+		}
 	}
 }
 

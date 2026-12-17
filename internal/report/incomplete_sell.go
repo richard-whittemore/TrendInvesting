@@ -221,6 +221,10 @@ func (l *sellLog) refused(e event.Envelope) {
 	l.buys.Refused(e, l.reports)
 }
 
+// iraHandSale applies the IRA part of "Selling by hand safely", step 5,
+// after the owner has checked executions and holdings at IBKR.
+const iraHandSale = "Use the IRA checks in docs/manual/states-and-kill-switch.md, 'Selling by hand safely', step 5. Sell by hand only what the rebalance still needs. Use the page's count only as a cross-check."
+
 func incompleteSellAlert(instance string, at event.Envelope, o *event.ReportedOrder, session time.Time) Alert {
 	r := o.Released
 	left := r.Quantity - o.Filled
@@ -230,7 +234,7 @@ func incompleteSellAlert(instance string, at event.Envelope, o *event.ReportedOr
 		Key: fmt.Sprintf("sell-incomplete:%s:%s@%s", r.ClientOrderID, day, r.AccountID), Kind: KindSellIncomplete, Severity: Urgent,
 		AccountID: r.AccountID, At: at.EventTime, Standing: true,
 		Title: fmt.Sprintf("%s: sell of %s incomplete after the session ending %s (%s shares outstanding)", label, r.InstrumentID, day, event.FormatQuantity(left, r.QuantityScale)),
-		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, has not completed: the current journal shows %s of its %s shares outstanding. Sells must finish by fill or another accepted terminal event before buys are budgeted from settled cash; unsold holdings may remain (docs/manual/momentum.md). To act safely: (1) %s; (2) in IBKR cancel the program's working order for this instrument and confirm no open order exists for the account from any client, including cancel-pending orders, then check the actual position; (3) only then sell the outstanding shares by hand; (4) record the hand sale as docs/runbooks/missed-rebalance.md says: only after the manual order has filled or been canceled, start a fresh run approved with the post-sale book, then use operator rebalance-cleared to clear the carried unfinished rebalance. A fresh run carries the unfinished rebalance and withholds every month until the owner clears it (docs/manual/momentum.md; docs/runbooks/missed-rebalance.md, 'A restart mid-rebalance'); it does not plan this rebalance again. This page comes once per session while the sell is incomplete; if it then ends with shares unsold, these pages stop and one sell-ended page follows.",
+		Body: fmt.Sprintf("Order %s, the rebalance's sell of %s, has not completed: the current journal shows %s of its %s shares outstanding. Sells must finish by fill or another accepted terminal event before buys are budgeted from settled cash; unsold holdings may remain (docs/manual/momentum.md). To act safely: (1) %s; (2) in IBKR cancel the program's working order for this instrument and confirm no open order exists for the account from any client, including cancel-pending orders, then check this order's executions and the actual position. (3) "+iraHandSale+" (4) record the hand sale as docs/runbooks/missed-rebalance.md says: only after the manual order has filled or been canceled, start a fresh run approved with the post-sale book, then use operator rebalance-cleared to clear the carried unfinished rebalance. A fresh run carries the unfinished rebalance and withholds every month until the owner clears it (docs/manual/momentum.md; docs/runbooks/missed-rebalance.md, 'A restart mid-rebalance'); it does not plan this rebalance again. This page comes once per session while the sell is incomplete; if it then ends with shares unsold, these pages stop and one sell-ended page follows.",
 			r.ClientOrderID, r.InstrumentID, event.FormatQuantity(left, r.QuantityScale), event.FormatQuantity(r.Quantity, r.QuantityScale), stop),
 	}
 }
