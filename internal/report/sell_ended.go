@@ -88,10 +88,9 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 //
 // An engine that counted a report and then failed has stopped, and its log
 // can start no run until a person has found the cause (ADR 0027, note of
-// 2026-12-17). Unless the log holds an outcome of the rebalance's buys, the
-// page says so before anything else about them.
+// 2026-12-17), so the page says that in place of anything else about the buys.
 func (l sellLog) buyPhase(tag string) string {
-	if l.failed && !l.buysSent[tag] && l.buysRetired[tag] == 0 {
+	if l.failed {
 		return "The engine counted a report from IBKR or the adapter, then failed and stopped, so it plans no more buys. Start no run from this log, step (4) below included, until the cause is found: docs/manual/engine.md, 'A report counted before the engine failed', says what to do."
 	}
 	if l.retiredTags[tag] {

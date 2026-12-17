@@ -486,6 +486,15 @@ func TestASellEndedByACountedReportPagesThatTheEngineStopped(t *testing.T) {
 			ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side, Quantity: o.Quantity, LimitPrice: o.LimitPrice,
 			Reason: event.OrderRetiredSessionOver, Detail: "the session is over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: february})
 	}
+	afterABuy := func(log *logRun, o event.OrderReleasedPayload) {
+		buy := o
+		buy.ClientOrderID, buy.PlanID, buy.Side = "tw-buy", "order-planned:tw-buy", event.OrderSideBuy
+		log.add(journal.KindDecision, event.OrderReleasedEventType, buy.SchemaVersion(), "released:buy", february, buy)
+		log.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "buy", february, event.LimitOrderLifecyclePayload{AccountID: buy.AccountID,
+			ClientOrderID: buy.ClientOrderID, OrderID: "9.1.3", InstrumentID: buy.InstrumentID, Side: buy.Side, Status: event.OrderLifecycleStatusSubmitted,
+			Quantity: buy.Quantity, LimitPrice: buy.LimitPrice, OccurredAt: february})
+		canceled(log, o)
+	}
 	for name, tc := range map[string]struct {
 		end        func(*logRun, event.OrderReleasedPayload)
 		firstEnded bool
@@ -494,6 +503,7 @@ func TestASellEndedByACountedReportPagesThatTheEngineStopped(t *testing.T) {
 		"the last sell canceled":          {canceled, true, 2},
 		"the last sell retired":           {retired, true, 2},
 		"canceled, the other one working": {canceled, false, 1},
+		"canceled, a buy already sent":    {afterABuy, true, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, sells := twoSellRun(t)
