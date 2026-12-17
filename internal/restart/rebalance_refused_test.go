@@ -3,6 +3,7 @@ package restart_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -183,5 +184,25 @@ func TestADamagedRefusalMarkRefusesTheLog(t *testing.T) {
 				t.Errorf("read as %s, %v; want it refused as one that cannot be read back", describeRebalance(got), err)
 			}
 		})
+	}
+}
+
+// TestAProcessingFailureIsNeverReadAsARefusal: the run counted the report and
+// then failed, so recovery does not say what it held (fail closed, AGENTS.md;
+// ADR 0027, note of 2026-12-17).
+func TestAProcessingFailureIsNeverReadAsARefusal(t *testing.T) {
+	run, sells := twoSells(t)
+	run.status("first", sharedVenueID, event.OrderLifecycleStatusCanceled, sells[0])
+	run.collide(event.OrderLifecycleStatusCanceled, sells[1])
+	entries := slices.Clone(run.recorder.Entries())
+	mark := &entries[len(entries)-1].Envelope
+	payload, err := json.Marshal(event.InputProcessingFailedPayload{InputID: "colliding", InputType: event.OrderLifecycleEventType, Outcome: event.OutcomeProcessingFailed, Reason: "no buys planned"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark.SchemaVersion, mark.Payload = event.InputProcessingFailedVersion, payload
+	got, err := restart.RebalanceAtEnd(entries, "run-1.log")
+	if !errors.Is(err, journal.ErrProcessingFailed) || !strings.Contains(err.Error(), "cannot be read back") || !strings.Contains(err.Error(), "no buys planned") {
+		t.Errorf("read as %s, %v; want it refused as one to investigate", describeRebalance(got), err)
 	}
 }

@@ -1,6 +1,7 @@
 package event_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,5 +79,72 @@ func TestTheRefusedInputsLogFixtureDecodes(t *testing.T) {
 	}
 	if len(refused) != 4 {
 		t.Errorf("the fixture records refusals of %v, want a fill, a lifecycle report, a retirement and a clearance", refused)
+	}
+}
+
+func validInputProcessingFailed() event.InputProcessingFailedPayload {
+	return event.InputProcessingFailedPayload{InputID: "fill:1", InputType: event.FillEventType, Outcome: event.OutcomeProcessingFailed, Reason: "the buys could not be planned"}
+}
+
+// TestAProcessingFailedRecordNamesTheReportAndWhy: it is a version of the
+// refusal's own record, so a reader of version 1 alone refuses it (ADR 0015),
+// and it states a venue report, the one outcome and a reason.
+func TestAProcessingFailedRecordNamesTheReportAndWhy(t *testing.T) {
+	if event.InputProcessingFailedVersion != 2 {
+		t.Errorf("version %d, want the refusal record's 2", event.InputProcessingFailedVersion)
+	}
+	if err := validInputProcessingFailed().Validate(); err != nil {
+		t.Error(err)
+	}
+	for want, change := range map[string]func(*event.InputProcessingFailedPayload){
+		"input id is required": func(p *event.InputProcessingFailedPayload) { p.InputID = "" },
+		"input type":           func(p *event.InputProcessingFailedPayload) { p.InputType = event.OperatorRunApprovedEventType },
+		"outcome":              func(p *event.InputProcessingFailedPayload) { p.Outcome = "" },
+		"reason is required":   func(p *event.InputProcessingFailedPayload) { p.Reason = " " },
+	} {
+		p := validInputProcessingFailed()
+		change(&p)
+		if err := p.Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%+v: error %v, want one mentioning %q", p, err, want)
+		}
+	}
+}
+
+// TestTheProcessingFailureLogFixtureDecodes: the log the adapter's readers are
+// tested against (adapter/ibkr/tests/test_engine_log.py) is a whole durable
+// log, its one mark version 2 of the record on the fill beside it.
+func TestTheProcessingFailureLogFixtureDecodes(t *testing.T) {
+	file, err := os.Open(filepath.Join("..", "..", "adapter", "ibkr", "tests", "testdata", "engine_log_processing_failed.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	recovery, err := journal.RecoverLog(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recovery.Entries) != 2 {
+		t.Fatalf("the fixture holds %d records, want the fill and its mark", len(recovery.Entries))
+	}
+	input, mark := recovery.Entries[0].Envelope, recovery.Entries[1].Envelope
+	var p event.InputProcessingFailedPayload
+	if err := event.DecodeStrict(mark.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Validate(); err != nil || mark.Type != event.InputRefusedEventType || mark.SchemaVersion != event.InputProcessingFailedVersion || p.InputID != input.ID || p.InputType != input.Type {
+		t.Errorf("mark %+v (version %d) of input %s: %v", p, mark.SchemaVersion, input.ID, err)
+	}
+}
+
+// TestAProcessingFailedErrorNamesTheReportAndKeepsItsCause: the adapter and
+// the person are told which report was counted and why the engine then failed.
+func TestAProcessingFailedErrorNamesTheReportAndKeepsItsCause(t *testing.T) {
+	cause := errors.New("the buys could not be planned")
+	err := error(&event.ProcessingFailedError{InputID: "fill:1", InputType: event.FillEventType, Err: cause})
+	if want := "the engine counted execution.fill fill:1 and then failed, so its state needs investigation: the buys could not be planned"; err.Error() != want {
+		t.Errorf("says %q, want %q", err, want)
+	}
+	if !errors.Is(err, cause) {
+		t.Error("the cause is lost")
 	}
 }

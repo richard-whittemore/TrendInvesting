@@ -81,7 +81,8 @@ def table():
 
 # The first words of every row the tests below compare; a row matching none is unchecked.
 CHECKED_ROWS = (
-    "Target-weight rules", "Margin reading", "Record of a refused venue report", "IBKR broker snapshot", "Account snapshot",
+    "Target-weight rules", "Margin reading", "Record of a refused venue report",
+    "Record of a venue report counted before the engine failed", "IBKR broker snapshot", "Account snapshot",
     "Target-weight configuration schema", "Decision record", "Fresh-run approval",
     "Cash movement", "IB Gateway", "IBKR TWS API", "IBC", "Go",
 )
@@ -122,6 +123,8 @@ class ManualVersionsTable(unittest.TestCase):
     def test_refused_venue_report(self):
         self.assertEqual(go_const("internal/event/input_refused.go", "InputRefusedSchemaVersion"),
                          row(self.rows, "Record of a refused venue report"))
+        self.assertEqual(go_const("internal/event/input_refused.go", "InputProcessingFailedVersion"),
+                         row(self.rows, "Record of a venue report counted before the engine failed"))
 
     def test_account_snapshot(self):
         """Every version the cell states is derived from code: the Go constants, the example configurations, Boost's read list."""

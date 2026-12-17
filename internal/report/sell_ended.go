@@ -85,7 +85,14 @@ func SellEndedAlerts(instance string, entries []journal.Entry, strategyID string
 // The page therefore says the buy phase went ahead only
 // once a venue reported on one of its buys; with no buy outcome in the log it
 // says the buys are planned now and may yet be retired.
+//
+// An engine that counted a report and then failed has stopped, and its log
+// can start no run until a person has found the cause (ADR 0027, note of
+// 2026-12-17), so the page says that in place of anything else about the buys.
 func (l sellLog) buyPhase(tag string) string {
+	if l.failed {
+		return "The engine counted a report from IBKR or the adapter, then failed and stopped, so it plans no more buys. Start no run from this log, step (4) below included, until the cause is found: docs/manual/engine.md, 'A report counted before the engine failed', says what to do."
+	}
 	if l.retiredTags[tag] {
 		return "The rebalance's buy phase never starts, since a sell of it was retired as never sent: the account holds that cash until the next month-end decides afresh."
 	}

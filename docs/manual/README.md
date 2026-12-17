@@ -61,11 +61,12 @@ are what this build runs):
 
 | What | Version |
 | --- | --- |
-| Target-weight rules (Boost and momentum), `RulesVersion` | 1.43.0 (each fill, order status, retirement or clearance the engine refuses is recorded as refused beside the input, with the reason: [engine](engine.md), "A venue report the engine refuses"; since 1.42.0 a fill or status report from IBKR that the engine refuses stops the retirement, as never sent, of the order it names: [engine](engine.md), "A refused report from IBKR, and the order it names") |
+| Target-weight rules (Boost and momentum), `RulesVersion` | 1.44.0 (a report the engine counted before it failed is recorded as that, never as refused, and the engine stops: [engine](engine.md), "A report counted before the engine failed"; since 1.43.0 each fill, order status, retirement or clearance the engine refuses is recorded as refused beside the input, with the reason: [engine](engine.md), "A venue report the engine refuses"; since 1.42.0 a fill or status report from IBKR that the engine refuses stops the retirement, as never sent, of the order it names: [engine](engine.md), "A refused report from IBKR, and the order it names") |
 | Margin reading (`account.margin.reading`) the adapter sends and Boost's engine reads | 1 |
 | IBKR broker snapshot (`account.broker.snapshot`) and mark (`market.mark.recorded`) the adapter writes | 2 (an IRA's marks: 3, with their IBKR contract) |
 | Account snapshot (`account.snapshot`) the adapter writes | 3 for Boost. An IRA's, by its example configuration: 6 for the Traditional IRA (total and settled cash, fractional shares; 7 when IBKR gives no settled cash), 4 for the Roth IRA (total and settled cash, whole shares). Boost's engine also reads 4, which its adapter is not yet set to write |
 | Record of a refused venue report (`strategy.input.refused`) the engine writes | 1 |
+| Record of a venue report counted before the engine failed (`strategy.input.refused`, with an outcome) | 2 |
 | Target-weight configuration schema | 7 |
 | Decision record (`strategy.targets.decided`) | 10 |
 | Fresh-run approval (`operator.run.approved`); version 3 states the starting book, version 4 the incident's retired sale attempts, version 5 the adapter's settlements of its never-sent sales, version 6 an IRA's momentum state, version 7 the orders the incident's Degraded scope names, version 8 each such order's instrument and whether the orders are unknown | 8 |

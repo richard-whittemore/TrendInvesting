@@ -405,6 +405,14 @@ its order's retirement or a later Boost decision is read ([engine](engine.md),
 until you have looked at it. If none of them holds a refused report it is
 listed as "declared but not seen", which is the usual case and not a fault.
 
+`1.44.0.json` declares the new record of a report the engine counted before it
+failed ([engine](engine.md), "A report counted before the engine failed"), for
+each strategy. A log of 1.43.0 holding only plain refusals replays with no
+difference and needs no declaration. One where the engine failed that way holds a
+refusal this build does not make. That missing record is not declared, so such a
+log still fails until you have looked at it: an engine defect is never declared
+away. `TestAPlainRefusalReplaysUnchangedFromTheRulesBefore` checks the first.
+
 ## At a fresh-run approval
 
 Run it before you approve a fresh run on a new build

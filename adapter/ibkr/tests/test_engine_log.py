@@ -99,6 +99,31 @@ class EngineLogTests(unittest.TestCase):
                 self.assertIsNone(item.refused)
                 self.assertIn("strategy.input.refused", item.damaged)
 
+    def test_a_report_the_engine_counted_before_it_failed_is_damage_never_a_refusal(self):
+        # testdata/engine_log_processing_failed.jsonl is written by the
+        # engine's Momentum handler and log writer (internal/targetweight pins
+        # it to their bytes): it counts the fill of a rebalance's last sell and
+        # then fails to plan the buys.
+        path = str(TESTDATA / "engine_log_processing_failed.jsonl")
+        item, = read_engine_log(path).inputs
+        self.assertIsNone(item.refused)
+        self.assertIn("state needs investigation", item.damaged)
+        self.assertIn("buy tw-buy refused", item.damaged)
+        with self.assertRaisesRegex(ResolveRefused, "state needs investigation"):
+            journalled_reports(path)
+
+    def test_a_processing_failure_not_as_the_engine_records_one_is_damage_too(self):
+        fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))
+        good = {"input_id": "e:1", "input_type": "execution.fill", "outcome": "processing_failed", "reason": "no buys"}
+        for name, version, payload in (("another input", 2, dict(good, input_id="e:9")), ("another outcome", 2, dict(
+                good, outcome="refused")), ("an extra field", 2, dict(good, extra=1)), ("a version unknown", 3, good),
+                ("at a refusal's version", 1, good)):
+            with self.subTest(name):
+                self.write(log_group(1, [fill, ("decision", "strategy.input.refused", version, payload)]))
+                item, = read_engine_log(str(self.path)).inputs
+                self.assertIsNone(item.refused)
+                self.assertIn("not a strategy.input.refused", item.damaged)
+
     def test_a_mark_in_a_group_not_yet_committed_is_not_read_without_its_input(self):
         self.write(log_group(1, [("input", "execution.fill", 5, fill_payload("e.1.01")), refusal("e:1")],
                              committed=False))

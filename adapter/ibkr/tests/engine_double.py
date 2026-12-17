@@ -232,7 +232,8 @@ class LoggedEngine:
         for n, decision in enumerate(decisions, 1):
             draw = json.dumps(decision["payload"], separators=COMPACT, allow_nan=False)
             dhead = {"id": "{}:decision:{}".format(envelope["id"], n), "type": decision["type"], "envelope_version": 1,
-                     "schema_version": 1, "event_time": envelope["event_time"], "recorded_at": envelope["recorded_at"],
+                     "schema_version": decision.get("schema_version", 1),
+                     "event_time": envelope["event_time"], "recorded_at": envelope["recorded_at"],
                      "sequence": envelope["sequence"], "source": "engine", "strategy_version": self.strategy_version,
                      "configuration_hash": self.configuration_hash, "causation_id": envelope["id"],
                      "payload_hash": hashlib.sha256(draw.encode()).hexdigest()}

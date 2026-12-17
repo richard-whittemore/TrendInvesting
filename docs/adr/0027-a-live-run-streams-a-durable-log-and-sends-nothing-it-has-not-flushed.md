@@ -720,3 +720,35 @@ a `strategy.input.refused` record naming it and the reason. A refused
 approval still records nothing, so `strategy.run.approval-accepted` is still the
 only evidence of acceptance. ADR 0026's note of the same date records the
 owner's decision on reading a later true report.
+
+## Note (2026-12-17): a report counted before the engine failed is not a refusal
+
+This only makes things stricter. No trading rule, size or setting changes.
+
+- **Two outcomes, told apart.** A fill, order status, retirement or clearance
+  that a check refuses before the engine changes its books is recorded as
+  `strategy.input.refused` version 1, as before. From rules version 1.44.0 an
+  error after the engine has changed its books is recorded as version 2 of that
+  record, with `"outcome": "processing_failed"`, the input's ID and type, and the
+  reason. The code sets which it is where it changes the books, never from the
+  error's words.
+- **A version, not a new type.** A reader built before this note finds a version
+  it does not read and fails closed (ADR 0015). It would pass over a type it
+  does not know, and read the report as if nothing had happened.
+- **The engine stops for a person.** It answers the adapter, applies no further
+  input and exits with an error. `-resume` refuses a log holding the record.
+- **No reader takes such a report as uncounted.** Every reader that counts
+  nothing from a refused report treats this one as "state needs investigation"
+  and fails closed. The check of the holdings after the close doesn't read the
+  record, and still counts the fill.
+  The reporter's pages about a sale ("sell incomplete" and "sell ended") count
+  the report too, so that none asks for shares already sold to be sold again.
+  They decide nothing, and the reporter still pages that the orders can't be
+  read.
+- **A log of rules 1.43.0 can't tell the two apart.** There a version 1 record
+  may stand beside a report the engine counted.
+
+This also corrects the note above. It says the log's silence about a refusal
+"holds for a refused approval only". In fact only the four report types named
+there are marked: any other input the engine refuses, an approval among them, is
+in the log with no mark.

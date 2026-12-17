@@ -12,7 +12,8 @@ import (
 // the run reads records none, and a refused approval records nothing at all
 // (ADR 0027). A log written under target-weight rules before 1.43.0 holds
 // none whatever it refused, so a reader must never take its absence there as
-// a report counted.
+// a report counted. At InputProcessingFailedVersion it says the opposite: the
+// run counted the report and then failed.
 const InputRefusedEventType = "strategy.input.refused"
 
 // InputRefusedSchemaVersion is the current schema version of
@@ -57,3 +58,68 @@ func (p InputRefusedPayload) Validate() error {
 	}
 	return nil
 }
+
+// InputProcessingFailedVersion is the schema version of an
+// InputProcessingFailedPayload: a strategy.input.refused record that says the
+// run counted the report and then failed (ADR 0027, note of 2026-12-17). It is
+// a version of the refusal's own type, not a type of its own, so a reader
+// built before it finds a mark at a version it does not read and fails
+// closed (ADR 0015); a type it did not know it would pass over.
+const InputProcessingFailedVersion uint32 = 2
+
+// OutcomeProcessingFailed is the outcome an InputProcessingFailedPayload
+// states.
+const OutcomeProcessingFailed = "processing_failed"
+
+// InputProcessingFailedPayload is one venue report the run counted in its
+// books before an error in what follows from it. It is a defect of the
+// engine, which stops.
+//
+// Invariant: a reader never takes the report as refused, nor the log's state
+// as known: it needs a person's investigation (fail closed, AGENTS.md).
+type InputProcessingFailedPayload struct {
+	// InputID and InputType are the counted input's envelope ID and type.
+	InputID   string `json:"input_id"`
+	InputType string `json:"input_type"`
+	// Outcome is OutcomeProcessingFailed.
+	Outcome string `json:"outcome"`
+	// Reason is the failure as the run met it, part of the record a replay
+	// must reproduce (ADR 0016).
+	Reason string `json:"reason"`
+}
+
+// Validate checks the input named, the outcome and the reason.
+func (p InputProcessingFailedPayload) Validate() error {
+	var errs []error
+	if p.InputID == "" {
+		errs = append(errs, errors.New("input id is required: the record names the report counted"))
+	}
+	if !RecordsRefusal(p.InputType) {
+		errs = append(errs, fmt.Errorf("input type %q is not one whose outcome is recorded", p.InputType))
+	}
+	if p.Outcome != OutcomeProcessingFailed {
+		errs = append(errs, fmt.Errorf("outcome %q is not %q", p.Outcome, OutcomeProcessingFailed))
+	}
+	if strings.TrimSpace(p.Reason) == "" {
+		errs = append(errs, errors.New("reason is required"))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("invalid input processing failed payload: %w", err)
+	}
+	return nil
+}
+
+// ProcessingFailedError is a handler's error after it counted a venue report
+// in its books (InputProcessingFailedPayload). A driver that finds one in an
+// error's chain applies nothing more: the books hold the report and not what
+// should follow from it (ADR 0027, note of 2026-12-17).
+type ProcessingFailedError struct {
+	InputID, InputType string
+	Err                error
+}
+
+func (e *ProcessingFailedError) Error() string {
+	return fmt.Sprintf("the engine counted %s %s and then failed, so its state needs investigation: %v", e.InputType, e.InputID, e.Err)
+}
+
+func (e *ProcessingFailedError) Unwrap() error { return e.Err }

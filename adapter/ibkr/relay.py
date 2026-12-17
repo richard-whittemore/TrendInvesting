@@ -361,6 +361,11 @@ LATE_FILL_FIELDS = ("after", "at", "exec_id", "reason")
 # its engine refused.
 REFUSED_TYPE, REFUSED_VERSION = kinds.INPUT_REFUSED
 REFUSED_FIELDS = ("input_id", "input_type", "reason")
+# The same record saying the engine counted the report and then failed, which
+# is never read as a refusal (internal/event InputProcessingFailedPayload).
+PROCESSING_FAILED_VERSION = kinds.INPUT_PROCESSING_FAILED[1]
+PROCESSING_FAILED_FIELDS = ("input_id", "input_type", "outcome", "reason")
+PROCESSING_FAILED = "processing_failed"
 # The inputs whose refusal the engine records (internal/event RecordsRefusal).
 MARKED_TYPES = (FILL_TYPE, LIFECYCLE_TYPE, RETIRED_TYPE, "operator.rebalance.cleared")
 REFUSALS_FROM_RULES = (1, 43, 0)
@@ -380,7 +385,8 @@ SettledOrders = namedtuple("SettledOrders", ("ended", "fills"))
 # One committed input in the engine's durable log, and the log as the adapter
 # reads it (read_engine_log). refused is the engine's reason for refusing the input, as
 # the log marks it, else None; damaged says why a mark in its group cannot be
-# read, so whether the engine counted the input is unknown, else None.
+# read, so whether the engine counted the input is unknown, or that the engine
+# counted it and then failed, so its state is unknown, else None.
 CommittedInput = namedtuple("CommittedInput", ("id", "event_type", "schema_version", "sequence", "payload", "refused",
                                                "damaged"), defaults=(None, None))
 # One committed risk.order.released decision: the sequence of the input whose
@@ -2886,7 +2892,9 @@ def _refusal_reason(path, group):
 
     A record of it not exactly as the engine writes one, or naming another
     input than its group's, is refused (fail closed, AGENTS.md): passed
-    over, it would leave a refused fill read as counted.
+    over, it would leave a refused fill read as counted. So is one saying the
+    engine counted the report and then failed (ADR 0027, note of 2026-12-17):
+    read as a refusal, it would leave a counted fill out.
     """
     reason = None
     source = group[0][2]
@@ -2894,13 +2902,21 @@ def _refusal_reason(path, group):
         if envelope["type"] != REFUSED_TYPE:
             continue
         payload = envelope["payload"]
-        if (kind != LOG_DECISION or envelope["schema_version"] != REFUSED_VERSION or not isinstance(payload, dict)
-                or tuple(sorted(payload)) != REFUSED_FIELDS
+        failed = envelope["schema_version"] == PROCESSING_FAILED_VERSION
+        if (kind != LOG_DECISION or envelope["schema_version"] not in (REFUSED_VERSION, PROCESSING_FAILED_VERSION)
+                or not isinstance(payload, dict)
+                or tuple(sorted(payload)) != (PROCESSING_FAILED_FIELDS if failed else REFUSED_FIELDS)
+                or failed and payload["outcome"] != PROCESSING_FAILED
                 or (payload["input_id"], payload["input_type"]) != (source["id"], source["type"])
                 or source["type"] not in MARKED_TYPES
                 or not _is_text(payload["reason"]) or not payload["reason"].strip()):
-            raise _unreadable(path, at, "it is not a {} version {} decision on its own group's input, as the engine "
-                                        "records one".format(REFUSED_TYPE, REFUSED_VERSION))
+            raise _unreadable(path, at, "it is not a {} version {} or {} decision on its own group's input, as the "
+                                        "engine records one".format(REFUSED_TYPE, REFUSED_VERSION,
+                                                                    PROCESSING_FAILED_VERSION))
+        if failed:
+            raise _unreadable(path, at, "its state needs investigation: the engine counted {} {} and then failed: {} "
+                                        "(docs/manual/engine.md, \"A report counted before the engine failed\")".format(
+                                            payload["input_type"], payload["input_id"], payload["reason"]))
         reason = payload["reason"]
     return reason
 

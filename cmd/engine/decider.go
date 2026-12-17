@@ -163,7 +163,11 @@ type wireGuard struct {
 // ends there, and the adapter's next input continues from it.
 //
 // An envelope the identity check refuses (adapterIdentity; ADR 0025, point 3)
-// also stops the run, with nothing recorded and no sequence spent.
+// also stops the run, with nothing recorded and no sequence spent. So does an
+// input the handler counted and then failed on (event.ProcessingFailedError;
+// ADR 0027, note of 2026-12-17): its books are then not what its decisions
+// say, so nothing more is applied. That input is recorded, and the adapter is
+// answered with its failure first.
 func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder *journal.Recorder, input event.Envelope, inbox *operatorInbox) (committed journal.Committed, sent, ok bool, err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -184,7 +188,13 @@ func (g *wireGuard) answer(ctx context.Context, engine *replay.Engine, recorder 
 	}
 	before, _ := engine.Next()
 	at, err := g.applyLocked(ctx, engine, input, inbox)
-	if g.poisoned != nil && !g.refusedByRecorder(engine, recorder, input.ID, before, at) {
+	poisoned := g.poisoned != nil && !g.refusedByRecorder(engine, recorder, input.ID, before, at)
+	// Stopped whether or not the decision was abandoned meanwhile; one already
+	// stopping (an operator record's failure) keeps its cause.
+	if failed := new(event.ProcessingFailedError); errors.As(err, &failed) && g.failure() == nil {
+		_ = g.stopWith(fmt.Errorf("engine: the run stops for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", err))
+	}
+	if poisoned {
 		return journal.Committed{}, false, false, err
 	}
 	if committed, ok = recorder.Committed(input.ID); ok {

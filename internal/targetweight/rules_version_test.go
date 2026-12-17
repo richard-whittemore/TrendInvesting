@@ -600,3 +600,17 @@ func TestRulesVersionDeclaresTheRefusedReports(t *testing.T) {
 		}
 	}
 }
+
+// TestRulesVersionDeclaresTheProcessingFailures pins ADR 0016's
+// same-rules-version replay guarantee for a report the run counted before it
+// failed (strategy.input.refused version 2): 1.43.0 recorded it as refused, so
+// the build must not claim 1.43.0 or earlier.
+func TestRulesVersionDeclaresTheProcessingFailures(t *testing.T) {
+	t.Parallel()
+
+	for _, earlier := range []string{"1.41.0", "1.42.0", "1.43.0"} {
+		if targetweight.RulesVersion == earlier {
+			t.Fatalf("targetweight.RulesVersion = %q, want 1.44.0 or later once a processing failure is recorded apart from a refusal", targetweight.RulesVersion)
+		}
+	}
+}

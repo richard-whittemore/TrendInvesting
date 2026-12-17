@@ -18,7 +18,10 @@ is read from the durable log alone:
 The log keeps every input, including one the engine refused. From rules version
 1.43.0 it marks each report refused (`strategy.input.refused`;
 [engine](engine.md), "A venue report the engine refuses"), and the reporter
-counts nothing from one so marked. Any other report the reporter reads the way
+counts nothing from one so marked. From 1.44.0 a report the engine counted before
+it failed is marked apart, and the reporter then refuses the log: it pages that
+the orders cannot be read ([engine](engine.md), "A report counted before the
+engine failed"). Any other report the reporter reads the way
 the engine does, and only a report the engine would accept counts:
 
 - a lifecycle report must name the order's account, instrument, side and

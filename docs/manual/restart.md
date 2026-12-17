@@ -152,6 +152,13 @@ it stands beside, refuses the log with `cannot be read back`: the tool can't
 tell whether the engine counted the report. Leave the log where it is,
 unchanged, check every open order at IBKR, and open an issue.
 
+**A report the engine counted before it failed** (rules version 1.44.0 on)
+refuses the log the same way, saying the `state needs investigation`. The engine
+stopped itself at that report, and `-resume` refuses the log too, so a fresh run
+is the only way on, once the cause is known. For Boost, `operator approve` warns
+`CHECK IBKR FIRST` and needs the book. See [engine](engine.md), "A report counted
+before the engine failed".
+
 A log of rules before 1.43.0 (its first line names the version) holds no such
 record. There the tool reads the sell as cancelled and gives no warning, so
 check both sells at IBKR before you approve.

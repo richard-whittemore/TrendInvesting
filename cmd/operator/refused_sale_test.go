@@ -674,3 +674,24 @@ func TestTheApprovalSaysWhenItCannotReadTheSalesReports(t *testing.T) {
 		t.Errorf("printed %q, want it to say the reports could not be checked", said)
 	}
 }
+
+// TestAProcessingFailureNeedsTheBook: in a Boost log whose engine counted a
+// report and then failed, the tool says why the log is not to be trusted and
+// writes no approval until the book is stated (fail closed, AGENTS.md; ADR
+// 0027, note of 2026-12-17).
+func TestAProcessingFailureNeedsTheBook(t *testing.T) {
+	dir := t.TempDir()
+	path, out := filepath.Join(dir, "run-1.log"), filepath.Join(dir, "approval.json")
+	mark := event.Envelope{ID: "input-processing-failed:x", Type: event.InputRefusedEventType, SchemaVersion: event.InputProcessingFailedVersion,
+		Payload: encoded(t, event.InputProcessingFailedPayload{InputID: "x", InputType: event.OrderRetiredEventType, Outcome: event.OutcomeProcessingFailed, Reason: "the count is broken"})}
+	endedLogReleasing(t, path, event.TargetWeightStrategyBoost, nil, map[string]event.Envelope{"x": mark},
+		event.Envelope{ID: "x", Type: event.OrderRetiredEventType, SchemaVersion: event.OrderRetiredSchemaVersion, Payload: encoded(t, map[string]string{"client_order_id": "tw-sell"})})
+	args := []string{"approve", "-log", path, "-account", "joint", "-by", "owner", "-out", out, "-at", at}
+	_, err := invoke(t, args...)
+	if err == nil || !strings.Contains(err.Error(), "no approval is written without a stated book") || !strings.Contains(err.Error(), "state needs investigation") || !strings.Contains(err.Error(), "the count is broken") {
+		t.Errorf("approved with no stated book: %v, want it refused", err)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused approval's file: %v, want none", err)
+	}
+}

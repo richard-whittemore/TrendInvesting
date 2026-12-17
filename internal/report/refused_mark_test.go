@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -388,13 +389,13 @@ func (r *logRun) markRefused(id, inputType string, at time.Time) {
 		event.InputRefusedPayload{InputID: id, InputType: inputType, Reason: markedReason})
 }
 
-// TestALastSellsReportCountedThenMarkedReadsAsUnfinished: an engine that
-// counts the report ending a rebalance's last sell and then fails to plan the
-// buys marks that report as any refused one (targetweight's Handler.Apply).
+// TestALastSellsReportCountedThenMarkedReadsAsUnfinished: an engine of
+// rules 1.43.0 that counts the report ending a rebalance's last sell and then
+// fails to plan the buys marks that report as any refused one.
 // The readers cannot tell, so they hold the sell as unfinished: the approval
 // states its rebalance in progress, the sell pages as incomplete each session,
 // and a later rebalance with an order working leaves the log unreadable
-// (docs/manual/engine.md, "A last sale counted and then marked as refused").
+// (docs/manual/engine.md, "A report counted before the engine failed").
 // The real engine plans the buys here, so the mark stands by hand in place of
 // what it recorded on the fill.
 func TestALastSellsReportCountedThenMarkedReadsAsUnfinished(t *testing.T) {
@@ -429,5 +430,110 @@ func TestALastSellsReportCountedThenMarkedReadsAsUnfinished(t *testing.T) {
 	log.add(journal.KindDecision, event.OrderReleasedEventType, later.SchemaVersion(), "released:later", february.AddDate(0, 0, 25), later)
 	if _, err := restart.RebalanceAtEnd(log.out, "run-1.log"); err == nil || !strings.Contains(err.Error(), "orders of two rebalances not terminal") {
 		t.Errorf("with a later rebalance working: %v, want the log refused", err)
+	}
+}
+
+// failedOn adds report id to the log and then the engine's record that it
+// counted the report and failed, the last thing an engine writes (ADR 0027,
+// note of 2026-12-17).
+func (r *logRun) failedOn(id, inputType string, version uint32, at time.Time, payload any) {
+	r.t.Helper()
+	r.add(journal.KindInput, inputType, version, id, at, payload)
+	r.add(journal.KindDecision, event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-processing-failed:"+id, at,
+		event.InputProcessingFailedPayload{InputID: id, InputType: inputType, Outcome: event.OutcomeProcessingFailed, Reason: "no buys planned"})
+}
+
+// TestAProcessingFailureIsNeverReadAsARefusal: the engine counted the report
+// and then failed, so neither strategy's orders read, and the reason reaches
+// the page that says so (fail closed, AGENTS.md; ADR 0027, note of
+// 2026-12-17). The sell it filled is not paged as unfinished.
+func TestAProcessingFailureIsNeverReadAsARefusal(t *testing.T) {
+	r, sells := twoSellRun(t)
+	last := sells[1]
+	log := &logRun{t: t, out: slices.Clone(r.recorder.Entries())}
+	closed := february.Add(6 * time.Hour)
+	log.add(journal.KindInput, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "session:2025-02-03", closed, event.SessionClosedPayload{PeriodEnd: closed, InstrumentIDs: []string{"SPY"}})
+	filled := february.AddDate(0, 0, 1)
+	log.failedOn("fill", event.FillEventType, event.FillTargetWeightVersion, filled, event.TargetWeightFillPayload{AccountID: last.AccountID, ClientOrderID: last.ClientOrderID,
+		FillID: "e.1.01", InstrumentID: last.InstrumentID, Side: last.Side, Quantity: last.Quantity, Price: last.LimitPrice, FilledAt: filled})
+	for _, strategy := range []string{event.TargetWeightStrategyMomentum, event.TargetWeightStrategyBoost} {
+		if orders, unread, err := report.OrderLifecycles(log.out, strategy); !errors.Is(err, journal.ErrProcessingFailed) || !strings.Contains(err.Error(), "no buys planned") {
+			t.Errorf("%s: read %+v, unread %+v, %v; want the log refused as one to investigate", strategy, orders, unread, err)
+		}
+	}
+	if got := report.SellEndedAlerts(iraInstance, log.out, event.TargetWeightStrategyMomentum); len(got) != 0 {
+		t.Errorf("a sell paged as ended by it: %+v", got)
+	}
+	pages := report.IncompleteSellAlerts(iraInstance, log.out, event.TargetWeightStrategyMomentum)
+	if len(pages) != 1 || !strings.Contains(pages[0].Key, sells[0].ClientOrderID) {
+		t.Errorf("incomplete sells %+v, want the first alone: the engine counted the second's fill", pages)
+	}
+}
+
+// TestASellEndedByACountedReportPagesThatTheEngineStopped: the engine counted
+// the cancellation or retirement that ended a sell and then failed, so the
+// sell-ended page goes out and says no buys are planned and no run starts
+// until the log is investigated, never that the buys follow (docs/manual/engine.md,
+// "A report counted before the engine failed"; ADR 0027, note of 2026-12-17).
+func TestASellEndedByACountedReportPagesThatTheEngineStopped(t *testing.T) {
+	canceled := func(log *logRun, o event.OrderReleasedPayload) {
+		log.failedOn("canceled", event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, february, event.LimitOrderLifecyclePayload{AccountID: o.AccountID,
+			ClientOrderID: o.ClientOrderID, OrderID: "9.1.2", InstrumentID: o.InstrumentID, Side: o.Side, Status: event.OrderLifecycleStatusCanceled,
+			Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: february})
+	}
+	retired := func(log *logRun, o event.OrderReleasedPayload) {
+		log.failedOn("retired", event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, february, event.OrderRetiredPayload{AccountID: o.AccountID,
+			ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side, Quantity: o.Quantity, LimitPrice: o.LimitPrice,
+			Reason: event.OrderRetiredSessionOver, Detail: "the session is over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: february})
+	}
+	afterABuy := func(log *logRun, o event.OrderReleasedPayload) {
+		buy := o
+		buy.ClientOrderID, buy.PlanID, buy.Side = "tw-buy", "order-planned:tw-buy", event.OrderSideBuy
+		buy.Figures.RiskReducing, buy.Figures.CashChecked = false, true
+		buy.Figures.BuyCost, buy.Figures.CashAvailable = 1700, 5000
+		buy.Figures.ExposureBefore, buy.Figures.ExposureAfter = buy.Figures.ExposureAfter, buy.Figures.ExposureBefore
+		if err := buy.Validate(); err != nil {
+			log.t.Fatal(err)
+		}
+		log.add(journal.KindDecision, event.OrderReleasedEventType, buy.SchemaVersion(), "released:buy", february, buy)
+		log.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "buy", february, event.LimitOrderLifecyclePayload{AccountID: buy.AccountID,
+			ClientOrderID: buy.ClientOrderID, OrderID: "9.1.3", InstrumentID: buy.InstrumentID, Side: buy.Side, Status: event.OrderLifecycleStatusSubmitted,
+			Quantity: buy.Quantity, LimitPrice: buy.LimitPrice, OccurredAt: february})
+		canceled(log, o)
+	}
+	for name, tc := range map[string]struct {
+		end        func(*logRun, event.OrderReleasedPayload)
+		firstEnded bool
+		pages      int
+	}{
+		"the last sell canceled":          {canceled, true, 2},
+		"the last sell retired":           {retired, true, 2},
+		"canceled, the other one working": {canceled, false, 1},
+		"canceled, a buy already sent":    {afterABuy, true, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, sells := twoSellRun(t)
+			if tc.firstEnded {
+				if err := r.status("ended", sharedVenueID, event.OrderLifecycleStatusCanceled, february, sells[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			log := &logRun{t: t, out: slices.Clone(r.recorder.Entries())}
+			tc.end(log, sells[1])
+			pages := report.SellEndedAlerts(iraInstance, log.out, event.TargetWeightStrategyMomentum)
+			if len(pages) != tc.pages {
+				t.Fatalf("pages %+v, want %d", pages, tc.pages)
+			}
+			for _, page := range pages {
+				if !strings.Contains(page.Body, "then failed and stopped, so it plans no more buys") || !strings.Contains(page.Body, "Start no run from this log") {
+					t.Errorf("page %q doesn't say the engine stopped", page.Body)
+				}
+				for _, wrong := range []string{"planned now", "goes ahead", "went ahead"} {
+					if strings.Contains(page.Body, wrong) {
+						t.Errorf("page says the buys follow (%q): %q", wrong, page.Body)
+					}
+				}
+			}
+		})
 	}
 }

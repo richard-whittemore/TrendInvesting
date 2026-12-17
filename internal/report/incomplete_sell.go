@@ -1,6 +1,7 @@
 package report
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -78,6 +79,10 @@ type sellLog struct {
 	// plans nothing more for them, so a buy phase still pending is never
 	// planned (ADR 0026, point 5).
 	clearedTags map[string]bool
+	// failed is set when the engine counted a report and then failed: it has
+	// stopped, so it plans no more buys for any rebalance (ADR 0027, note of
+	// 2026-12-17).
+	failed bool
 	// buys follows the released buys by the same rule; buyReleased holds
 	// their client order IDs, so a re-recorded release is read once.
 	buys        *event.OrderReports
@@ -104,14 +109,19 @@ type sellEnd struct {
 
 // readSells reads the log's sells. A report, retirement or clearance the log
 // marks as refused (journal.Refusals) ends, fills and clears nothing. Nor does
-// one whose mark is damaged, which OrderLifecycles refuses the log for.
+// one whose mark is damaged, which OrderLifecycles refuses the log for. A
+// report the engine counted before it failed is read as counted, so no page
+// asks for shares already sold to be sold again, and the log is marked failed;
+// OrderLifecycles refuses that log too (ADR 0027, note of 2026-12-17).
 func readSells(entries []journal.Entry) sellLog {
 	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, history: map[string]bool{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
 		buys: event.NewOrderReports(), buyReleased: map[string]bool{}, buysSent: map[string]bool{}, buysRetired: map[string]int{}, buysRetiredLate: map[string]int{}}
 	refusals := journal.Refusals(entries)
 	for i, entry := range entries {
 		e := entry.Envelope
-		if _, marked := refusals[i]; marked && event.RecordsRefusal(e.Type) {
+		if mark, marked := refusals[i]; marked && errors.Is(mark.Damaged, journal.ErrProcessingFailed) {
+			log.failed = true
+		} else if marked && event.RecordsRefusal(e.Type) {
 			log.refused(e)
 			continue
 		}
