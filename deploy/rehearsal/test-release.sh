@@ -187,10 +187,16 @@ if test -n "\${FAKE_MV_FAIL:-}" && test "\$last" = "\$FAKE_MV_FAIL" && test "\$(
 fi
 exec "$real_mv" "\$@"
 STUB
+# The stand-in rm fails for a path matching FAKE_RM_FAIL, and kills the
+# ti-release that called it, as the stand-in mv does, for the path FAKE_RM_KILL.
 real_rm=$(command -v rm)
 cat >"$work/path/rm" <<STUB
 #!/bin/bash
 for a in "\$@"; do
+  if test -n "\${FAKE_RM_KILL:-}" && test "\$a" = "\$FAKE_RM_KILL"; then
+    case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -9 "\$PPID" ;; esac
+    exit 1
+  fi
   if test -n "\${FAKE_RM_FAIL:-}" && [[ "\$a" == \$FAKE_RM_FAIL ]]; then
     echo "rm: cannot remove: Operation not permitted" >&2
     exit 1
@@ -2275,6 +2281,92 @@ for at in current moved; do
     test ! -e "$TI_PREFIX/releases/v1.1.0/$kept" || fail "a rollback writes $at with the used copy $kept still there"
   done
 done
+# A run killed at any of its state writes never leaves current naming a build
+# that is not the one installed once the next run has looked: --status says
+# which build is in, and either build installs whole and rolls back to the other
+# (docs/manual/server.md, "Installing by class").
+state_is() { # DESCRIPTION CURRENT PREVIOUS: what --status says
+  expect "$1: --status" 0 "$(run --status)"
+  expect "$1: the state" "current: $2 previous: $3" "$(head -n 2 "$work/out" | xargs)"
+}
+for dead in --rollback v1.1.0; do
+  if test "$dead" = --rollback; then was=v1.1.0 now=v1.0.0; else was=v1.0.0 now=v1.1.0; fi
+  for at in previous current moved installing; do
+    nexts=("$was")
+    if test "$at" = current; then nexts+=("$now" v1.3.0 v1.2.0 --rollback); fi
+    for next in "${nexts[@]}"; do
+      what="$dead killed at $at, then $next"
+      fresh_server
+      run v1.0.0 >/dev/null
+      if test "$dead" = --rollback; then run v1.1.0 >/dev/null; fi
+      if test "$at" = installing; then kill_at=FAKE_RM_KILL; else kill_at=FAKE_MV_KILL; fi
+      expect "$what: killed" 137 "$(export "$kill_at=$TI_PREFIX/releases/$at"; run "$dead" 2>/dev/null)"
+      rm -r "$TI_PREFIX/releases/.lock"
+      on "$what: what is installed" "$now" "$now"
+      # Before the first state write the old build is still named, and the mark
+      # says not to rely on it.
+      cur=$now prev=$was
+      if test "$at" = previous; then cur=$was prev=$now; fi
+      if test "$at$dead" = previousv1.1.0; then prev=initial; fi
+      state_is "$what" "$cur" "$prev"
+      says "$what" "programs install: UNFINISHED"
+      case $next in
+        --rollback)
+          expect "$what" 1 "$(run --rollback)"
+          says "$what" "did not finish"
+          on "$what" "$now" "$now"
+          state_is "$what, after the refusal" "$cur" "$prev"
+          continue ;;
+        v1.2.0)
+          expect "$what: a failed install" 1 "$(run v1.2.0)"
+          on "$what" "$cur" "$cur"
+          state_is "$what" "$cur" "$prev"
+          build=$cur back=$prev ;;
+        *)
+          expect "$what" 0 "$(run "$next")"
+          if grep -q 'nothing to do' "$work/out"; then fail "$what: nothing to do"; fi
+          on "$what" "$next" "$next"
+          build=$next back=$cur
+          if test "$next" = "$cur"; then back=$prev; fi
+          state_is "$what" "$build" "$back" ;;
+      esac
+      test ! -e "$TI_PREFIX/releases/installing" || fail "$what: the mark was left"
+      if test "$back" = initial; then back=hand; fi
+      expect "$what: the rollback after it" 0 "$(run --rollback)"
+      on "$what: the rollback after it" "$back" "$back"
+    done
+  done
+done
+# One killed between the state writes, before it dropped the copies it had
+# installed: they go before their build is current, so a later failed install
+# puts back what is installed then.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "a rollback killed before it drops its copies" 137 "$(FAKE_RM_KILL=$TI_PREFIX/releases/v1.1.0/.starter-installed run --rollback 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+test -e "$TI_PREFIX/releases/v1.1.0/.starter-installed" || fail "no used copy was left for the next run"
+for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done
+expect "a failed install after it" 1 "$(run v1.2.0)"
+on "a failed install after it" v1.1.0 own
+state_is "a failed install after it" v1.1.0 v1.3.0
+# Both names alike and no mark, as an older ti-release could leave them: nothing
+# says what is installed, so the tag is installed again, with nothing to roll
+# back to.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+run --rollback >/dev/null
+for name in current previous; do echo v1.1.0 >"$TI_PREFIX/releases/$name"; done
+expect "both names alike and no mark" 0 "$(run v1.1.0)"
+on "both names alike and no mark" v1.1.0 v1.1.0
+expect "both names alike and no mark: previous" none "$(state previous)"
+expect "the rollback after both names alike" 1 "$(run --rollback)"
+says "the rollback after both names alike" "no previous build to roll back to"
+expect "the tag after both names alike" 0 "$(run v1.1.0)"
+says "the tag after both names alike" "already installed; nothing to do"
+
 # The hand-installed build has no tag to finish with, so none is named.
 fresh_server
 run v1.0.0 >/dev/null

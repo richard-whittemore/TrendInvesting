@@ -421,6 +421,23 @@ moved_list() {
     END { if (NR == 0 || got + 0 != want + 0) exit 1; printf "%s", list }' "$1"
 }
 
+# current_build: the build the installed programs are on, as far as the records
+# say. An install and a rollback both write previous, as the build they leave,
+# before current. So when both name one build and releases/installing is for a
+# move between it and another, the run died between the two writes, with that
+# other build installed, checked and kept, and current is the other one
+# (docs/manual/server.md, "Installing by class").
+current_build() {
+  local cur other='' from='' to='' _
+  cur=$(cat "$releases/current" 2>/dev/null || true)
+  if test -n "$cur" && test "$cur" = "$(cat "$releases/previous" 2>/dev/null || true)" && moved_list "$releases/installing" >/dev/null; then
+    read -r from to _ < <(head -n 1 "$releases/installing" 2>/dev/null) || true
+    case $cur in "$from") other=$to ;; "$to") other=$from ;; esac
+    if test -n "$other" && test -d "$releases/$other"; then cur=$other; fi
+  fi
+  printf '%s\n' "$cur"
+}
+
 # class_flag FILE: " --auto-only" when the list FILE (releases/installing or
 # moved) is whole and names no weekend program, else nothing. A printed command
 # carries it, so following it never moves the weekend programs a run left alone
@@ -446,7 +463,7 @@ fi
 
 if test "$mode" = status; then
   st() { cat "$releases/$1" 2>/dev/null || true; }
-  echo "current: $(st current)"
+  echo "current: $(current_build)"
   echo "previous: $(st previous)"
   echo "tag of each program:"
   for p in $programs; do echo "  $p: $(tag_of "$p")"; done
@@ -1410,6 +1427,17 @@ unknown_unit() {
 
 before=$(hashes)
 
+# Finish the records of a run that died between its two state writes, before
+# anything reads them: the copies it installed go first, as in a rollback that
+# was not cut short, since a later failed install would put them back. The mark
+# stays, so the programs still count as unfinished.
+settled=$(current_build)
+if test "$settled" != "$(read_state current)"; then
+  drop_kept "$settled"
+  write_state current "$settled" || die "could not record $settled as the current build; nothing installed"
+  log "the last run died as it recorded $settled; it is now recorded as the current build"
+fi
+
 if test "$mode" = release; then
   cur=$(read_state current)
   # After a run that died, only one that replaces all it could have moved goes
@@ -1437,8 +1465,9 @@ if test "$mode" = release; then
   done
   untouched=${untouched# }
   # Nothing to do only when no such program is left and operator is right too: with --engine the tag's
-  # own, else the installed engine's wherever a kept build holds it.
-  if test "$cur" = "$tag" && test "$still_held" = 0 && test ! -e "$releases/installing" && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
+  # own, else the installed engine's wherever a kept build holds it. With
+  # previous naming the same build the records do not say what is installed.
+  if test "$cur" = "$tag" && test "$cur" != "$(read_state previous)" && test "$still_held" = 0 && test ! -e "$releases/installing" && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
     || { test "$engine" = 1 && same_engine "$releases/$tag" && cmp -s "$bin/operator" "$releases/$tag/operator"; }; }; then
     log "$tag is already installed; nothing to do"
     if test "$engine" = 0; then
@@ -1598,7 +1627,13 @@ if test "$mode" = release; then
     put_back "$cur" || true
     die "release $tag not recorded; the previous build ($cur) was put back${kept_at:+; ALERT: the kept build is at $kept_at}"
   fi
-  if test "$cur" != "$tag"; then write_state previous "$cur"; fi
+  # previous goes first, as current_build expects. One that names the build just
+  # installed is no build to roll back to.
+  if test "$cur" != "$tag"; then
+    write_state previous "$cur"
+  elif test "$(read_state previous)" = "$tag"; then
+    rm -f "$releases/previous"
+  fi
   write_state current "$tag"
   flush_finished "$tag" || die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(finish_flag) $tag"
   end_moves
@@ -1681,6 +1716,7 @@ if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine
   put_back "$cur" || true
   die "not rolled back: $prev did not install or the dashboard did not come back (check journalctl -u ti-dashboard); the current build ($cur) was put back"
 fi
+# previous goes first, as current_build expects.
 write_state previous "$cur"
 # Before $prev is the current build: keep_uncarried never replaces a copy kept
 # with that one, so a later failed install would put these old ones back.
