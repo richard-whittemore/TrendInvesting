@@ -72,10 +72,11 @@ func TestAStaleWithholdSaysWhyThePostCloseReadingWasNotTheClose(t *testing.T) {
 	}
 }
 
-// TestABrokerSnapshotThatDoesNotReadRaisesNoAlert: a broker snapshot is an
-// input the log keeps even when the engine refused it, so one that does not
-// read is passed over, as a venue's report is.
-func TestABrokerSnapshotThatDoesNotReadRaisesNoAlert(t *testing.T) {
+// TestABrokerSnapshotThatDoesNotReadExplainsNoWithhold: a broker snapshot is
+// an input the log keeps even when the engine refused it. One that does not
+// read pages for itself, gives a withheld decision no reason, and moves no
+// figure of the summary, which counts it.
+func TestABrokerSnapshotThatDoesNotReadExplainsNoWithhold(t *testing.T) {
 	s := newStream(t)
 	s.add(event.BrokerSnapshotEventType, event.BrokerSnapshotReadAtVersion, "broker:bad", day(0), event.BrokerSnapshotPayload{})
 	s.withheld(0, event.WithheldStaleAccountSnapshot)
@@ -83,8 +84,8 @@ func TestABrokerSnapshotThatDoesNotReadRaisesNoAlert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || contains(got[0].Body, "could not stand for the close") {
-		t.Fatalf("alerts = %+v", got)
+	if len(got) != 2 || got[0].Kind != kindSnapshotRecordUnread || got[1].Kind != report.KindMissingData || contains(got[1].Body, "could not stand for the close") {
+		t.Fatalf("alerts = %+v, want the unread record's page and the withhold with no reason from it", got)
 	}
 	summary, err := report.Summarize(s.out, day(0).UTC().Format(time.DateOnly), "SPY")
 	if err != nil || summary.RejectedInputs != 1 || summary.CashChecked {

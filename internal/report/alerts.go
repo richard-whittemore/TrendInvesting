@@ -193,9 +193,8 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     stamped at its read time names that snapshot and the reason it states:
 //     why the IBKR adapter's reading after the close could not stand for the
 //     close (the owner's decision of 2026-10-18; ADR 0019, amended). A broker
-//     snapshot that does not read is an input passed over, as a venue's
-//     report is. Reasons that name absent inputs
-//     (missing bars, stale snapshot, missing universe, missing close
+//     snapshot that does not read names no reason here. Reasons that name
+//     absent inputs (missing bars, stale snapshot, missing universe, missing close
 //     histories) and a refusal for a missing mark are missing data; every
 //     other withheld reason is a withheld decision, routine except
 //     all-unaffordable, which may rest on a bad valuation, and
@@ -223,6 +222,11 @@ func Due(a Alert, delivered bool, last, now time.Time, every time.Duration) bool
 //     for the components it is the first to miss, however many (ADR 0019,
 //     "An unavailable balance is not zero"). It ends, and is then History,
 //     once later snapshots have read every one of them.
+//
+//   - A run of broker snapshot records that do not read is one urgent
+//     incident, from its first record: a snapshot passed over may hold what
+//     the incident above would say. It is History once a later snapshot for
+//     the account reads (ADR 0015; ADR 0019, "Alerting").
 //
 //   - A run of a momentum account's readings after the close that could not
 //     stand for the close is one urgent incident, from its first failure, and
@@ -367,8 +371,7 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 		case event.SessionClosedEventType:
 			readings.closed(e)
 		case event.ReconciliationEventType:
-			// An input that does not read is passed over, as a broker
-			// snapshot is; its result names the day by its own time.
+			// An input that does not read is passed over; its result names the day by its own time.
 			var p event.ReconciliationPayload
 			if read(e, reconciliationInputVersions, &p) == nil {
 				readAt[e.ID] = p.AsOf
@@ -377,7 +380,8 @@ func alerts(envelopes []event.Envelope, instance string, requireInstance bool) (
 			marginReadings[e.ID] = true
 		case event.BrokerSnapshotEventType:
 			var p event.BrokerSnapshotPayload
-			if read(e, brokerSnapshotVersions, &p) != nil {
+			if err := read(e, brokerSnapshotVersions, &p); err != nil {
+				out = unread.unread(out, e, err)
 				continue
 			}
 			notAtClose = [2]string{}
