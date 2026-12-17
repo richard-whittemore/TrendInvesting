@@ -272,3 +272,31 @@ func TestMomentumRecordedStateComesFirst(t *testing.T) {
 	mustApply(t, h, s.envelope(t, event.CompletedBarEventType, event.CompletedBarAdjustedVersion, "b", at, spyBar("2025-01-02", 500)))
 	mustRefuse(t, h, s.envelope(t, state.Type, state.SchemaVersion, state.ID, at, state.Payload), "after the run began")
 }
+
+// TestALifecycleReportOnlyTheGateRefusesLeavesItsOrderWorking: a report
+// giving one sell the venue order ID another sell already carries is refused
+// by the gate alone. It ends nothing: the venue's true report on that sell is
+// read after it. It still names the sell, so its retirement as never sent is
+// refused (ADR 0026, point 2, "Boost", clarified 2026-12-16).
+func TestALifecycleReportOnlyTheGateRefusesLeavesItsOrderWorking(t *testing.T) {
+	opts := momentumOptions{silentVenue: true, held: map[string]int64{"AAA": 300, "HHH": 100}, stopAfter: "2025-01-31"}
+	sells := released(t, simulateMomentum(t, opts).decisions)
+	if len(sells) != 2 || sells[0].Side != event.OrderSideSell || sells[1].Side != event.OrderSideSell {
+		t.Fatalf("setup: January released %+v, want two sells", sells)
+	}
+	opts.stopAfter = "2025-02-28"
+	opts.refusals = map[string]string{"colliding": "already carries", "retired:late": "a venue record names"}
+	opts.beforeClose = func(s *stream, session string) []event.Envelope {
+		if session != "2025-02-28" {
+			return nil
+		}
+		ended := func(id, venueID string, o event.OrderReleasedPayload) event.Envelope {
+			return s.envelope(t, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, id, closeOf(session), event.LimitOrderLifecyclePayload{
+				AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: venueID, InstrumentID: o.InstrumentID, Side: o.Side,
+				Status: event.OrderLifecycleStatusCanceled, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: closeOf(session)})
+		}
+		return []event.Envelope{ended("first", "order:11:7", sells[0]), ended("colliding", "order:11:7", sells[1]),
+			retiredAt(t, s, "retired:late", session, sells[1]), ended("second", "order:11:8", sells[1])}
+	}
+	simulateMomentum(t, opts)
+}

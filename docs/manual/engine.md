@@ -307,6 +307,109 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 The reporter's own alerts about a silent engine are in
 [alerts-and-dashboard](alerts-and-dashboard.md).
 
+### A venue report the engine refuses
+
+A report of what became of an order can be one the engine must refuse: a
+trade on an order it never released, one that takes an order past its
+shares, a cancellation of an order already ended, a retirement or a
+clearance that names the wrong order. The engine's log keeps every input it
+was sent, refused or not (ADR 0027), so it would otherwise hold that trade
+looking just like one the engine counted.
+
+From rules version 1.43.0 the engine writes one record beside a refused
+trade (`execution.fill`), order status (`execution.order.lifecycle`),
+retirement (`execution.order.retired`) or clearance
+(`operator.rebalance.cleared`): `strategy.input.refused`, with the input's
+ID, its type and the reason, the same words the adapter was given. Both
+strategies do. The refusal still reaches the adapter, which still stops.
+
+- **A refused trade is in no book, but IBKR may well have made it.** Your
+  account then differs from the engine's book by its shares.
+- **A refused report changes nothing the engine counts.** The strategy's own
+  record of its orders and the risk gate's each check a report, and neither
+  changes until both have accepted it. So an order stays working after a
+  cancellation or a retirement the engine refused. A refused trade or order
+  status does leave one thing: the order it may be about can no longer be
+  retired as never sent ("A refused report from IBKR, and the order it names",
+  below). That holds too when only the risk gate refused it, and the refused
+  retirement gets a record of its own. Two errors are recorded
+  although the report was counted: the last sale of a Momentum rebalance
+  ends and the engine then fails to plan the buys; or the engine ends a
+  retired Boost order and then fails to count the retirement. Each is a
+  defect in the engine, not a refusal of the report.
+- **The reporter and a fresh run's approval don't read this record yet.**
+  They judge each report by the order record's rule alone. If only the risk
+  gate refused a cancellation (it names a venue order ID another order
+  already carries), they read the order as ended while the engine still held
+  it as working. Before you approve a fresh run of Momentum, look in the log
+  for `strategy.input.refused`, and check any order it concerns at IBKR.
+  "When two sells carry one IBKR order ID", below, says what you see.
+- **The reason may name account numbers**, when the report was for another
+  account. The log is private and keeps them; `acknowledge-late-fill` masks
+  them in what it prints.
+- **A refused approval is not recorded this way** (ADR 0027), nor is any
+  other refused input.
+- **A log written under earlier rules holds no such record whatever it
+  refused.** The log's first line names its rules version; below 1.43.0,
+  "no record" never means "counted".
+- Today one program reads the record: `relay.py acknowledge-late-fill`
+  ([re-delivery](redelivery.md), "What can go wrong"). The comparison after
+  the close, journal-query and the daily summary do not yet, so they still
+  show or count a refused trade as any other. The alerts don't read it either,
+  but the alerts on a sale back to 98% leave out a fill the engine refused, by
+  checking the fill themselves ([alerts and dashboard](alerts-and-dashboard.md)).
+
+`TestARefusedVenueReportIsRecordedWithItsReason` and
+`TestOnlyAVenueReportsRefusalIsRecorded` (`internal/targetweight`) check what
+is recorded, `TestAReportOnlyTheGateRefusesLeavesTheHandlerAsItWas` that a
+refused report changes no book and still stops its order's retirement,
+`TestALogHoldingARefusedFillResumesUnderTheSameBuild`
+(`cmd/engine`) that a log holding a refusal resumes, and
+`test_a_trade_the_engine_refused_is_said_to_be_in_no_book_and_is_never_acknowledged`
+(`adapter/ibkr`) what the command says.
+
+#### When two sells carry one IBKR order ID
+
+This is the Traditional IRA's case of a cancellation only the risk gate
+refused. Sell 1 carries an IBKR order ID, and a cancellation of sell 2 arrives
+with that same ID. The engine refuses it, records the refusal, and keeps sell
+2 working. The reporter and `operator approve` read sell 2 as cancelled.
+
+- **A fill of sell 2 raises the urgent "venue report not read" alert**
+  ([order lifecycle](order-lifecycle.md)), saying the order is already
+  terminal. The alert is wrong about the engine: if the log is of rules
+  version 1.43.0 or later and holds no `strategy.input.refused` naming that
+  fill's input, the engine counted it, and the shares and cash are in its
+  book. Check the fill at IBKR. Do not enter it again or trade to correct for
+  it.
+- **A page may say sell 2 ended cancelled with shares still held.** The order
+  may still be working at IBKR, or have filled since. Look for it there before
+  you sell anything by hand, or you could sell the shares twice.
+- **The running engine accepts only a clearance naming both sells**, while
+  both are unfinished. It refuses any other `operator rebalance-cleared` and
+  lists the orders it wants. Deal with both at IBKR, then clear with every
+  order it lists.
+- **After that clearance, sell 1's urgent "sell incomplete" page keeps coming
+  each session**, though it normally stops once you clear the rebalance. The
+  reporter doesn't count the clearance either. Don't sell again because of it:
+  check sell 1 at IBKR first.
+- **The adapter also reads sell 2 as ended**, so it is stricter than the engine.
+  It can stop on a later fill of sell 2 that carries the same IBKR order ID as
+  the refused cancellation, before the engine sees the fill. It then names
+  `acknowledge-late-fill`, which leaves the fill out of the engine's book.
+  A fill with another ID reaches the engine, but the adapter refuses the
+  buys it releases (`adapter-limit:sell-fills`). Check the fill at IBKR.
+- **If sell 1 had already ended**, nothing tells you that sell 2 is still
+  working for the engine until the next month's decision is withheld as
+  `rebalance-in-progress`, which names sell 2. While the engine runs, deal with
+  sell 2 at IBKR, then clear the rebalance naming sell 2 alone. If the engine
+  has stopped, the approval doesn't say so either ([restart](restart.md), "The same refusal when
+  the first sell had already ended").
+- **After that clearance, `operator approve` still says the log ends
+  mid-rebalance on sell 1.** It reads sell 2 as ended, so it does not count
+  the clearance that named both. What to do is in [restart](restart.md), "A
+  cleared rebalance that the approval still names".
+
 ### A refused report from IBKR, and the order it names
 
 The engine refuses a fill for more shares than its order has left, and a fill
@@ -408,7 +511,8 @@ it sells again, sized from the 14 shares held.
   `TestAMomentumRefusedVenueRecordRefusesTheRetirementOfItsOrder` in
   `internal/targetweight`;
   `TestAResumedEngineRefusesTheRetirementARefusedRecordForbids` in
-  `cmd/engine`, after a crash; and
+  `cmd/engine`, after a crash, which also checks that the resumed log is byte
+  for byte the log of an engine that never stopped; and
   `TestARetirementAfterAReportTheEngineRefusedEndsNoOrder` and
   `TestARefusedReportNamingNoOrderOfTheRunStopsEveryRetirement` in
   `internal/report`; and, for a log an earlier engine wrote,

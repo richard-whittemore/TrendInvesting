@@ -8,6 +8,7 @@ applies the input twice. The adapter sends each released order once.
 """
 import copy
 import hashlib
+import io
 import json
 import os
 import sys
@@ -257,6 +258,21 @@ def write_ended_journal(path, fill_ids, statuses):
         lines += log_group(n, [("input", "execution.order.lifecycle", 2, lifecycle_payload(client_order_id, status))])
     with open(path, "a", encoding="utf-8") as f:
         f.write("".join(lines))
+    return str(path)
+
+
+def refusal(input_id, input_type="execution.fill", reason="names an order never released"):
+    """The engine's decision recording that it refused input input_id, as a log_group entry."""
+    return ("decision", "strategy.input.refused", 1,
+            {"input_id": input_id, "input_type": input_type, "reason": reason})
+
+
+def write_refused_journal(path, strategy_version, marked=True):
+    """The engine's durable log: fill e.1.01 counted, order tw-1 cancelled, then fill e.5.01, refused; marked says so."""
+    write_ended_journal(path, ["e.1.01"], [("tw-1", "canceled")])
+    group = [("input", "execution.fill", 5, fill_payload("e.5.01"))] + ([refusal("e:5")] if marked else [])
+    text = Path(path).read_text(encoding="utf-8") + "".join(log_group(5, group))
+    Path(path).write_text(text.replace(LOG_STRATEGY, strategy_version), encoding="utf-8")
     return str(path)
 
 
@@ -2395,6 +2411,115 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.pending.acknowledged_late_fills(), {})
         self.assertEqual(main(ack + ["e.5.01", "--after", "tw-1", "--reason", "x"]), 0)
         self.assertEqual(self.pending.acknowledged_late_fills(), {"e.5.01": "tw-1"})
+
+    def test_a_fill_the_engine_refused_is_read_apart_from_those_it_counted(self):
+        path = Path(self.dir.name) / "journal.jsonl"
+        reports = journalled_reports(write_refused_journal(path, "momentum/1.43.0+test"))
+        self.assertEqual((reports.fills, reports.refused, reports.ended, reports.records_refusals),
+                         ({"e.1.01"}, {"e.5.01": "names an order never released"}, {"tw-1"}, True))
+        # IBKR still reported it: what asks for every fill it made keeps it.
+        self.assertEqual(journalled_fills(str(path)), {"e.1.01", "e.5.01"})
+        # The same execution counted in one group and refused in another was counted.
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("".join(log_group(7, [("input", "execution.fill", 5, fill_payload("e.1.01")), refusal("e:7")])))
+        reports = journalled_reports(str(path))
+        self.assertEqual((reports.fills, set(reports.refused)), ({"e.1.01"}, {"e.5.01"}))
+
+    def test_a_refused_fill_at_a_version_never_written_still_stops_the_reading(self):
+        # The engine's word that it refused the report never excuses a report
+        # this build cannot read (fail closed, AGENTS.md).
+        path = Path(self.dir.name) / "journal.jsonl"
+        path.write_text(log_header() + "".join(log_group(1, [
+            ("input", "execution.fill", 99, fill_payload("e.1.01")), refusal("e:1")])), encoding="utf-8")
+        with self.assertRaises(ResolveRefused) as raised:
+            journalled_reports(str(path))
+        self.assertIn("execution.fill version 99", str(raised.exception))
+        self.assertIn("Treat the order as sent", str(raised.exception))
+
+    def test_only_a_log_of_rules_1_43_0_or_later_records_its_refusals(self):
+        path = Path(self.dir.name) / "journal.jsonl"
+        for version, records in (("boost/1.43.0+x", True), ("momentum/1.43.0+x", True), ("boost/1.100.0+x", True),
+                                 ("boost/2.0.0+x", True), ("boost/1.42.0+x", False),
+                                 ("momentum/1.42.0+x", False), ("boost/1.41.0+x", False), ("momentum/1.9.9+x", False),
+                                 ("boost/1.43+x", False), ("boost/1.43.0", False), ("boost", False),
+                                 ("momentum", False), ("turtle/1.43.0+x", False), ("target-weight-ira/1.43.0+x", False),
+                                 ("Boost/1.43.0+x", False), ("/1.43.0+x", False), ("1.43.0+x", False)):
+            with self.subTest(version):
+                reports = journalled_reports(write_refused_journal(path, version, marked=False))
+                self.assertEqual((reports.fills, reports.refused, reports.records_refusals),
+                                 ({"e.1.01", "e.5.01"}, {}, records))
+
+    def test_a_refusal_not_as_the_engine_records_one_is_never_skipped(self):
+        path = Path(self.dir.name) / "journal.jsonl"
+        fill = ("input", "execution.fill", 5, fill_payload("e.1.01"))
+        kind, event_type, version, good = refusal("e:1")
+        for name, entry in (("another input", refusal("e:9")), ("another type", refusal("e:1", "execution.order.lifecycle")),
+                            ("another version", (kind, event_type, 2, good)),
+                            ("no reason", refusal("e:1", reason=" ")), ("a reason not text", refusal("e:1", reason=7)),
+                            ("an extra field", (kind, event_type, version, dict(good, extra=1))),
+                            ("not an object", (kind, event_type, version, ["e:1"]))):
+            with self.subTest(name):
+                path.write_text(log_header() + "".join(log_group(1, [fill, entry])), encoding="utf-8")
+                with self.assertRaises(ResolveRefused) as raised:
+                    journalled_reports(str(path))
+                self.assertIn("strategy.input.refused", str(raised.exception))
+
+    def acknowledge(self, journal, exec_id):
+        """The acknowledge-late-fill command's exit code and what it told the person."""
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            code = main(["acknowledge-late-fill", self.pending.path, "--journal", journal, exec_id,
+                         "--after", "tw-1", "--reason", "x"])
+        return code, err.getvalue()
+
+    def test_a_trade_the_engine_refused_is_said_to_be_in_no_book_and_is_never_acknowledged(self):
+        journal = write_refused_journal(Path(self.dir.name) / "journal.jsonl", "momentum/1.43.0+test")
+        code, said = self.acknowledge(journal, "e.5.01")
+        self.assertEqual(code, 1)
+        for words in ("the engine refused execution e.5.01", "names an order never released", "in no book",
+                      "settle-ended-run", "approved fresh run"):
+            self.assertIn(words, said)
+        self.assertNotIn("nothing to acknowledge", said)
+        self.assertEqual(self.pending.acknowledged_late_fills(), {})
+        # One it counted is still only that.
+        code, said = self.acknowledge(journal, "e.1.01")
+        self.assertEqual(code, 1)
+        self.assertIn("nothing to acknowledge", said)
+        self.assertNotIn("does not record refusals", said)
+
+    def test_a_refusal_is_told_with_its_account_numbers_masked(self):
+        # A refusal for another account names both (ADR 0028: account numbers are secrets).
+        journal = Path(self.dir.name) / "journal.jsonl"
+        write_refused_journal(journal, "momentum/1.43.0+test", marked=False)
+        reason = 'is for account "DU0000001"; this run decides "DU0000002"'
+        with open(journal, "a", encoding="utf-8") as f:
+            f.write("".join(log_group(6, [("input", "execution.fill", 5, fill_payload("e.6.01")),
+                                          refusal("e:6", reason=reason)])))
+        code, said = self.acknowledge(str(journal), "e.6.01")
+        self.assertEqual(code, 1)
+        self.assertIn('is for account "<account>"; this run decides "<account>"', said)
+        self.assertNotIn("DU000000", said)
+        # What the log holds is read as it is.
+        self.assertEqual(journalled_reports(str(journal)).refused, {"e.6.01": reason})
+
+    def test_a_log_of_older_rules_is_said_not_to_record_refusals(self):
+        # It holds the refused fill as it holds a counted one, so which it
+        # was is never guessed (fail closed, AGENTS.md).
+        journal = write_refused_journal(Path(self.dir.name) / "journal.jsonl", "momentum/1.42.0+test", marked=False)
+        for exec_id in ("e.1.01", "e.5.01"):
+            with self.subTest(exec_id):
+                code, said = self.acknowledge(journal, exec_id)
+                self.assertEqual(code, 1)
+                self.assertIn("this log does not record refusals", said)
+                self.assertIn("check whether the adapter stopped on this input", said)
+                self.assertNotIn("nothing to acknowledge", said)
+        self.assertEqual(self.pending.acknowledged_late_fills(), {})
+
+    def test_a_refused_fill_still_ends_its_order_for_the_walk_of_earlier_runs(self):
+        # The walk asks what IBKR reported, not what the engine counted.
+        _, groups = relay_module._committed_groups(
+            write_refused_journal(Path(self.dir.name) / "journal.jsonl", "momentum/1.43.0+test"))[:2]
+        ended, fills = relay_module._order_ends("journal", groups, set(), {})
+        self.assertEqual((ended, set(fills)), ({"tw-1"}, {"e.1.01", "e.5.01"}))
 
     def test_the_never_sent_at_broker_stop_names_a_resolve_command_that_runs(self):
         message = str(NeverSentAtBroker("tw-1"))

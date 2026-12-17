@@ -90,37 +90,9 @@
     {
       "file": "internal/targetweight/handler.go",
       "function": "(*Handler).stamp",
-      "statement": "return event.Envelope{}, fmt.Errorf(\"targetweight: %s %s: %w\", eventType, id, err)",
-      "category": "unreachable-by-construction",
-      "reason": "Every payload stamped is built by this handler, internal/orderplan or internal/risklimit from validated inputs; the orderplan and risklimit tests validate every payload those packages return, and the targetweight run tests decode and use every emission."
-    },
-    {
-      "file": "internal/targetweight/handler.go",
-      "function": "(*Handler).stamp",
       "statement": "return event.Envelope{}, fmt.Errorf(\"targetweight: %w\", err)",
       "category": "unreachable-by-construction",
       "reason": "validated-payload-json (docs/development.md), pinned by event.TestValidatedPayloadsMarshal; the payload passed Validate immediately before json.Marshal."
-    },
-    {
-      "file": "internal/targetweight/handler.go",
-      "function": "(*Handler).applyLifecycle",
-      "statement": "return fmt.Errorf(\"targetweight: %s %s: %w\", in.Type, in.ID, err)",
-      "category": "unreachable-by-construction",
-      "reason": "risklimit.Gate.ObserveLifecycle refuses an invalid report, one for another account, one naming an order the gate never released, and one whose instrument, side, quantity or limit (event.SameLimitPrice) is not the order's. decodeInput above validated the report; h.released holds exactly the orders the gate released (emissions.order records each Released outcome, TestBoostRecordsAReportOnTheSaleBackTo98), each released for this gate's account at its planned figures (risklimit.Gate.Check); and Describes, checked first, refuses every report naming one of them with another account, instrument, side, quantity or limit by the same SameLimitPrice (TestBoostRecordsAReportOnlyForAnOrderItReleased)."
-    },
-    {
-      "file": "internal/targetweight/momentum_run.go",
-      "function": "(*momentumRun).applyLifecycle",
-      "statement": "return nil, fmt.Errorf(\"targetweight: lifecycle %s: %w\", in.ID, err)",
-      "category": "unreachable-by-construction",
-      "reason": "risklimit.Gate.ObserveLifecycle refuses an invalid report, one for another account, one naming an order the gate never released, and one whose instrument, side, quantity or limit (event.SameLimitPrice) is not the order's. decodeInput above validated the report, forAccount refused another account, and event.OrderReports.Lifecycle, read first, refuses a report on an order it was not given by Release, which check calls for exactly the gate's Released outcomes at their planned figures, and one that does not describe the order by the same SameLimitPrice (LimitOrderLifecyclePayload.Describes; TestMomentumVenueReportRules)."
-    },
-    {
-      "file": "internal/targetweight/momentum_run.go",
-      "function": "(*momentumRun).applyFill",
-      "statement": "return nil, fmt.Errorf(\"targetweight: fill %s: %w\", in.ID, err)",
-      "category": "unreachable-by-construction",
-      "reason": "risklimit.Gate.ObserveFill refuses an invalid fill, a fill id reused for a different execution, a fill for another account, naming an order the gate never released or with another instrument or side, and one taking the order past its shares. decodeInput above validated the fill and forAccount refused another account; event.OrderReports.Fill, read first, returns before the gate for a redelivery and refuses every other fill id it has read, so it reads exactly the fills the gate has read; it was given by Release exactly the gate's Released orders (check), refuses another instrument or side, and refuses a fill past what remains of the same quantity those same fills have taken (TestMomentumVenueReportRules)."
     },
     {
       "file": "internal/nysecalendar/calendar.go",
@@ -136,20 +108,6 @@
       "occurrence": 3,
       "category": "unreachable-by-invariant",
       "reason": "BoostVerdicts.Retire refuses only an order not among those awaiting the venue's word or one the venue has named there (its retirable rule). It is reached only when RetirementVerdict reported the order held, which it does only after that same retirable rule passed against the same count (TestRetirementVerdictIsTheEngineRule), and nothing changes the count between the two calls."
-    },
-    {
-      "file": "internal/targetweight/handler.go",
-      "function": "(*Handler).applyRetired",
-      "statement": "return fmt.Errorf(\"targetweight: %s %s: %w\", in.Type, in.ID, err)",
-      "category": "unreachable-by-invariant",
-      "reason": "The gate's end of a retired order, by a synthetic report the engine never journals, built from the very release the gate holds (its account, client order ID, instrument, side, quantity and limit) with a validated whole-second time, a message and no venue order ID: Validate, reportedOrder and the quantity and limit match all pass by construction, and an empty venue order ID is never held by another sell (venueHolder)."
-    },
-    {
-      "file": "internal/targetweight/momentum_run.go",
-      "function": "(*momentumRun).applyRetired",
-      "statement": "return nil, fmt.Errorf(\"targetweight: retirement %s: %w\", in.ID, err)",
-      "category": "unreachable-by-invariant",
-      "reason": "The gate's end of a retired order, by a synthetic report the engine never journals, built from the very release the gate holds (its account, client order ID, instrument, side, quantity and limit) with a validated whole-second time, a message and no venue order ID: Validate, reportedOrder and the quantity and limit match all pass by construction, and an empty venue order ID is never held by another sell (venueHolder)."
     },
     {
       "file": "internal/risklimit/reconcile.go",

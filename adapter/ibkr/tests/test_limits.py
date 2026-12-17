@@ -707,7 +707,7 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
     The engine reads a repeated fill ID as a redelivery and refuses a fill
     that reuses an ID for another execution, takes an order past its shares,
     names a terminal order or another account (event.OrderReports.Fill). Its
-    log commits a refused input with no mark of the refusal, so a fill the
+    log commits a refused input too, and its mark of the refusal is not read, so a fill the
     adapter cannot show the engine counted refuses the buys (sell-fills).
     """
 

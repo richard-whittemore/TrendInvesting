@@ -2188,6 +2188,29 @@ class LoopTests(unittest.TestCase):
         self.assertEqual([e["type"] for e in third.inputs()], ["operator.run.approved"])
         self.assertEqual(len(self.fake.placed), 1)
 
+    def test_a_fill_the_engine_refused_is_not_sent_to_a_fresh_run_again(self):
+        # IBKR made the trade whether or not the engine counted it, so the
+        # report journal is seeded with it and IBKR's replay of the day's
+        # executions records nothing (docs/manual/redelivery.md).
+        class RefusesFills(dict):
+            def get(self, input_id, default=None):
+                if ":{}:".format(FILL_TYPE) not in input_id:
+                    return super().get(input_id, default)
+                return [{"type": "strategy.input.refused", "payload": {
+                    "input_id": input_id, "input_type": FILL_TYPE, "reason": "refused by the test"}}]
+
+        self.engine.decisions = RefusesFills(self.engine.decisions)
+        self.filled_under_the_first_run()
+        refused = [json.loads(line)["record"]["envelope"] for line in Path(self.engine_log).read_text().splitlines()
+                   if '"type":"strategy.input.refused"' in line]
+        self.assertEqual(len(refused), 2, "setup: both fills are recorded as refused")
+        second = self.fresh_run("engine.log", "run-2.log")
+        loop = self.loop(engine=second, engine_log=second.path)
+        loop.start()
+        self.settle(loop)
+        loop.close()
+        self.assertEqual([e["type"] for e in second.inputs()], ["operator.run.approved"])
+
     def test_a_fresh_run_never_sends_under_an_order_id_an_earlier_run_journalled(self):
         # IBKR's API order IDs restart low: after a restart IBKR may offer
         # the earlier run's order ID again as its next valid ID. The fresh

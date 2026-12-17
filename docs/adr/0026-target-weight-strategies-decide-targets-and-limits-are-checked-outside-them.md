@@ -2418,3 +2418,20 @@ rules version does not change.
 
 **Not covered.** The decision is the Boost account's. It says nothing about
 the Traditional IRA.
+
+## Note (2026-12-17, approved by the owner): a refused venue report is marked in the log
+
+This narrows the text above on the adapter's limits. "The log
+commits a refused input with no mark of the refusal" holds only for logs of rules
+before version 1.43.0. From that version, a fill, order status, retirement or
+clearance the engine refuses is followed by a `strategy.input.refused` record
+naming it and the reason. The adapter's limit on sell fills does not read that
+record and is unchanged: it still refuses the buys `adapter-limit:sell-fills`
+for a fill the engine would refuse.
+
+**The owner's decision (2026-12-17).** A report the risk gate refuses leaves the
+order as it was, so the engine reads IBKR's later true report on that order
+normally. The adapter does not yet: it still treats the order as ended, so it
+can stop on that report or refuse the buys it releases. Both fail closed.
+Before, the engine could wrongly hold the order as ended and refuse that
+report. No trading rule, size or setting changes.

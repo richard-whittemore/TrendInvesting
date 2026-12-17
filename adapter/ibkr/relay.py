@@ -135,7 +135,7 @@ every start while IBKR's replay carries it (reports.py), with
 ENGINE_LOG EXEC_ID --after CLIENT_ORDER_ID --reason TEXT`, under the same
 lock, into a sidecar file read strictly at start
 (PendingInput.acknowledged_late_fills). Only a trade the engine's durable
-log does not hold as a fill, after an order it holds a committed
+log does not hold as a fill, refused or counted, after an order it holds a committed
 cancellation or refusal of, or the input awaiting its reply cancels or
 refuses (the journal holds that input among its own, so both judge "ended"
 alike), is acknowledged. The engine refuses a fill on an order already
@@ -158,6 +158,7 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from masking import mask_account_numbers
 from sender import SessionOver, UnsendableOrder
 from quantities import INT64_MAX, shares, valid_scale
 import report_versions
@@ -354,10 +355,22 @@ LIFECYCLE_FRACTIONAL_VERSION = kinds.ORDER_LIFECYCLE_FRACTIONAL[1]
 LIFECYCLE_TERMINAL = kinds.LIFECYCLE_TERMINAL
 # The fields of one acknowledged late fill, as acknowledge_late_fill writes it.
 LATE_FILL_FIELDS = ("after", "at", "exec_id", "reason")
+# The engine's record that it refused a fill, lifecycle report, retirement or
+# clearance (internal/event InputRefusedPayload), and the first target-weight
+# rules version that writes it: a log of earlier rules holds none whatever
+# its engine refused.
+REFUSED_TYPE, REFUSED_VERSION = kinds.INPUT_REFUSED
+REFUSED_FIELDS = ("input_id", "input_type", "reason")
+REFUSALS_FROM_RULES = (1, 43, 0)
+
+# The strategies those engines run (internal/event, TargetWeightStrategyBoost and TargetWeightStrategyMomentum).
+REFUSALS_FROM_STRATEGIES = ("boost", "momentum")
 # What the engine's durable log holds of the venue's reports: the fill IDs of
-# its committed fills, and the client order IDs of the orders a committed
-# lifecycle input ended.
-JournalledReports = namedtuple("JournalledReports", ("fills", "ended"))
+# its committed fills but those it records as refused, the client order IDs
+# of the orders a committed lifecycle input ended, the fill ID of each fill
+# it records as refused with the engine's reason, and whether its rules
+# record refusals at all. Where they do not, fills may hold refused ones too.
+JournalledReports = namedtuple("JournalledReports", ("fills", "ended", "refused", "records_refusals"))
 # The orders the adapter's own durable records settle (PendingInput.settled_orders),
 # which no engine's log may hold a report on: the client order IDs ended, and
 # each struck-off fill as fill ID to (client order ID, quantity).
@@ -2800,17 +2813,27 @@ def _never_sent_evidence(cid, released_by, waiting, mark, last, refusal, retired
 
 
 def journalled_fills(path):
-    """The fill IDs of every committed fill input in the engine's durable log at path (journalled_reports)."""
-    return journalled_reports(path).fills
+    """The fill IDs of every committed fill input in the engine's durable log at path (journalled_reports).
+
+    Those the engine refused are among them: IBKR reported every one.
+    """
+    reports = journalled_reports(path)
+    return reports.fills | set(reports.refused)
 
 
 def journalled_reports(path):
     """The committed fills and ended orders in the engine's durable log at path (the engine's -log file).
 
-    A JournalledReports: the fill ID of every committed fill input, and the
+    A JournalledReports: the fill ID of every committed fill input, those
+    the engine records as refused apart from the rest with its reason (a
+    fill counted in one group and refused in another was counted), and the
     client order ID of every order a committed lifecycle input ended
-    (cancelled or invalid) or a committed retirement input retired. A lifecycle input not as the IBKR adapter
-    journals one (a version it has written, a client order ID and a status) is refused
+    (cancelled or invalid) or a committed retirement input retired, refused
+    or not. records_refusals is whether the log's rules version records
+    refusals (docs/manual/engine.md, "A venue report the engine refuses");
+    where it is False nothing here says which fills the engine counted. A
+    lifecycle input not as the IBKR adapter journals one (a version it has
+    written, a client order ID and a status) is refused
     like a fill. A dry-run engine's synthetic lifecycle report
     (_is_synthetic) is its own decision, never IBKR's, and is skipped; any
     other lifecycle report, and any fill, that is a decision is refused,
@@ -2830,19 +2853,64 @@ def journalled_reports(path):
     """
     fills = set()
     ended = set()
-    for group in _committed_groups(path).groups:
+    refused = {}
+    header, groups = _committed_groups(path)[:2]
+    for group in groups:
+        reason = _refusal_reason(path, group)
         for at, kind, envelope in group:
             if _is_synthetic(kind, envelope):
                 continue
             if envelope["type"] == FILL_TYPE:
-                fills.add(_fill_id(path, at, kind, envelope))
+                fill_id = _fill_id(path, at, kind, envelope)
+                if reason is None:
+                    fills.add(fill_id)
+                else:
+                    refused[fill_id] = reason
             elif envelope["type"] == LIFECYCLE_TYPE:
                 client_order_id, status = _lifecycle(path, at, kind, envelope)
                 if status in LIFECYCLE_TERMINAL:
                     ended.add(client_order_id)
             elif envelope["type"] == RETIRED_TYPE and kind == LOG_INPUT:
                 ended.add(_retired(path, at, envelope))
-    return JournalledReports(fills, ended)
+    return JournalledReports(fills, ended, {f: why for f, why in refused.items() if f not in fills},
+                             _records_refusals(header["strategy_version"]))
+
+
+def _refusal_reason(path, group):
+    """The engine's reason for refusing a committed group's input, None when the group records no refusal.
+
+    A record of it not exactly as the engine writes one, or naming another
+    input than its group's, is refused (fail closed, AGENTS.md): passed
+    over, it would leave a refused fill read as counted.
+    """
+    reason = None
+    source = group[0][2]
+    for at, kind, envelope in group:
+        if envelope["type"] != REFUSED_TYPE:
+            continue
+        payload = envelope["payload"]
+        if (kind != LOG_DECISION or envelope["schema_version"] != REFUSED_VERSION or not isinstance(payload, dict)
+                or tuple(sorted(payload)) != REFUSED_FIELDS
+                or (payload["input_id"], payload["input_type"]) != (source["id"], source["type"])
+                or not _is_text(payload["reason"]) or not payload["reason"].strip()):
+            raise _unreadable(path, at, "it is not a {} version {} decision on its own group's input, as the engine "
+                                        "records one".format(REFUSED_TYPE, REFUSED_VERSION))
+        reason = payload["reason"]
+    return reason
+
+
+def _records_refusals(strategy_version):
+    """Whether the engine stamping strategy_version ("<strategy>/<rules>+<build>", ADR 0016) records what it refuses.
+
+    A version that cannot be read, or of a strategy that is not Boost or
+    Momentum, does not say so, and is taken as one that does not (fail
+    closed, AGENTS.md).
+    """
+    strategy, _, rest = strategy_version.partition("/")
+    rules, built, _ = rest.partition("+")
+    parts = rules.split(".")
+    return (strategy in REFUSALS_FROM_STRATEGIES and bool(built) and len(parts) == 3 and all(p.isascii() and p.isdigit() for p in parts)
+            and tuple(int(p) for p in parts) >= REFUSALS_FROM_RULES)
 
 
 def _is_synthetic(kind, envelope):
@@ -3481,11 +3549,17 @@ def acknowledge_correction(pending, exec_id, corrects, reason, fills):
         os.close(held)
 
 
-def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended):
+def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended, refused=None, records_refusals=False):
     """Record the owner's acknowledgement that IBKR's execution exec_id was reported after order after ended.
 
-    fills and ended are what the engine's durable log holds
-    (journalled_reports). Refuses (ResolveRefused, nothing changed) while an
+    fills, ended, refused and records_refusals are what the engine's durable
+    log holds (journalled_reports). A trade the engine refused is never
+    acknowledged: the stop is the engine refusing the saved input again at
+    every start, which no acknowledgement ends, so the person is told it is
+    in no book and what does end it, with the engine's reason, its account
+    numbers masked (ADR 0028); in a log whose rules do not record
+    refusals, only that the log cannot say (docs/manual/redelivery.md).
+    Refuses (ResolveRefused, nothing changed) while an
     adapter holds the pending file, an empty reason, an execId without the
     base and last segment IBKR's have or an empty order
     (reports.check_late_fills), a trade the log holds as a fill, an order
@@ -3508,6 +3582,19 @@ def acknowledge_late_fill(pending, exec_id, after, reason, fills, ended):
         check_late_fills({exec_id: after})
     except ValueError as err:
         raise ResolveRefused(str(err)) from None
+    if refused and exec_id in refused:
+        raise ResolveRefused(
+            "the engine refused execution {} ({}): it is in no book, and acknowledging it would not help, since the "
+            "engine refuses it again at every start, so nothing is acknowledged. Check the trade in IBKR, settle the "
+            "ended run (relay.py settle-ended-run) and start an approved fresh run "
+            "(docs/manual/redelivery.md)".format(exec_id, mask_account_numbers(refused[exec_id])))
+    if exec_id in fills and not records_refusals:
+        raise ResolveRefused(
+            "execution {} is recorded as a fill in the engine's durable log, but this log does not record refusals "
+            "(its rules version is not {} or later), so it cannot say whether the engine counted the trade or refused it: "
+            "nothing is acknowledged; check whether the adapter stopped on this input. If it did, the trade is in no "
+            "book: check it in IBKR, settle the ended run (relay.py settle-ended-run) and start an approved fresh "
+            "run (docs/manual/redelivery.md)".format(exec_id, ".".join(map(str, REFUSALS_FROM_RULES))))
     if exec_id in fills:
         raise ResolveRefused("execution {} is recorded as a fill in the engine's durable log: it is not a trade "
                              "after its order ended, so there is nothing to acknowledge".format(exec_id))
@@ -3770,7 +3857,8 @@ def main(argv=None, today=None):
             return 0
         if args.command == "acknowledge-late-fill":
             reports = journalled_reports(args.journal)
-            acknowledge_late_fill(pending, args.exec_id, args.after, args.reason, reports.fills, reports.ended)
+            acknowledge_late_fill(pending, args.exec_id, args.after, args.reason, reports.fills, reports.ended,
+                                  reports.refused, reports.records_refusals)
             print("execution {} acknowledged as a trade after order {} ended; it is not recorded as a fill: "
                   "reconcile the account".format(args.exec_id, args.after))
             return 0

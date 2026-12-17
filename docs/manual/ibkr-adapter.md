@@ -977,7 +977,7 @@ cancel or a refusal (a rebalance's buys after its last sell, say): add
 | `resolve --run-ended PENDING_FILE INPUT_ID --journal ENGINE_LOG --reason "..."` | The input an earlier run left unanswered, once a fresh run is running: the input and the orders it released unsent are never sent. It takes the input's ID, not an order's, and `ENGINE_LOG` is the fresh run's log | Before you have checked IBKR and cancelled what the stop names; the command cannot check it. For an input of the run now running (refused) |
 | `settle-ended-run PENDING_FILE --journal ENDED_LOG --by NAME --reason "..."` | Before you approve a fresh run, with the engine stopped: the orders the ended run released and the adapter never sent, written to a file for `operator approve -never-sent` ([re-delivery](redelivery.md)). Owner only, as `ti-trader` | While the engine runs (refused) |
 | `acknowledge-correction` | IBKR's correction of a trade already recorded: passed over, never a second fill. A dry-run engine's own synthetic reports in `ENGINE_LOG` are skipped, here and by `acknowledge-late-fill`: they are never IBKR's | When the original was never recorded as a fill (refused) |
-| `acknowledge-late-fill` | A trade on an order already recorded as ended: passed over, left to reconciliation | For a trade the log holds as a fill (refused) |
+| `acknowledge-late-fill` | A trade on an order already recorded as ended: passed over, left to reconciliation | For a trade the log holds as a fill (refused). If the engine refused that fill, the command says so and what to do instead ([re-delivery](redelivery.md), "What can go wrong") |
 
 Each command keeps your decision and reason in a file beside the pending
 file: `.handover.decisions`, `.run-ended`, `.never-sent`, `.corrections` or

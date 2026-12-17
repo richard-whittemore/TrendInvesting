@@ -172,8 +172,8 @@ func TestAFillAcknowledgesAnOrder(t *testing.T) {
 }
 
 // TestOnlyAReportTheEngineReadsAcknowledgesAnOrder: the log holds an input
-// the engine refused as well as one it read, and carries no mark of which,
-// so the reporter reads a venue's report as the engine does. A lifecycle
+// the engine refused as well as one it read, and the reporter does not read
+// the engine's mark of which, so it reads a venue's report as the engine does. A lifecycle
 // report acknowledges an order only when it describes the order as
 // released, its limit within half a cent (event.LimitOrderLifecyclePayload's
 // Describes); one that does not is unread. A Boost run reads a fill by the

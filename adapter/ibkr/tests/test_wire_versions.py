@@ -60,6 +60,7 @@ PAIRS = {
     "ORDER_RETIRED_FRACTIONAL": ("OrderRetiredEventType", "OrderRetiredFractionalVersion"),
     "CASH_MOVEMENT_TRANSFER": ("CashMovementEventType", "CashMovementTransferVersion"),
     "COST": ("CostEventType", "CostSchemaVersion"),
+    "INPUT_REFUSED": ("InputRefusedEventType", "InputRefusedSchemaVersion"),
 }
 
 

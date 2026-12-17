@@ -19,7 +19,7 @@ import (
 )
 
 // saleRun is a paper Boost run recorded through the real handler, as the
-// engine's recorder does: a refused input is committed with no mark of it.
+// engine's recorder does: a refused input is committed, with the handler's record of the refusal.
 type saleRun struct {
 	t        *testing.T
 	recorder *journal.Recorder
