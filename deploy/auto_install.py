@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decide whether, and which, release programs may be installed without the owner (docs/manual/server.md, "Automatic installs").
 
-It only answers: it fetches, installs and pages nothing, and nothing runs it yet.
+It only answers: it fetches, installs and pages nothing, and nothing runs it.
 
 Inputs: --now, an ISO 8601 time with its UTC offset; --newest, the newest
 release tag; --programs, a file holding what `ti-release --programs` prints;
