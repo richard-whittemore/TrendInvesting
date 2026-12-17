@@ -269,3 +269,13 @@ func TestGatewayHealerCaseTableNamesNonemptyCounter(t *testing.T) {
 		t.Fatal("case table must say any nonempty login-failures counter file, including retained reset metadata")
 	}
 }
+
+// The healer stands down for good on an unreadable guard, so its row gives the
+// owner's recovery, and settles every hand-over before the restart (server.md,
+// "Gateway healer": no restart between order hand-over and its journal record).
+func TestGatewayHealerUnreadableGuardRowSettlesHandOversBeforeTheRestart(t *testing.T) {
+	const sec = "The Gateway is logged out"
+	requireIn(t, manualSection(t, "server.md", sec), sec,
+		"`guard-unreadable`: nothing;[^|]*fix the named fault;[^|]*pending\\.json\\.handover`[^|]*settle every order it still marks `handing-over`[^|]*only when none is left unsettled[^|]*sudo systemctl restart ti-gateway`[^|]*sudo systemctl start ti-adapter-boost`",
+		"the recovery after an unreadable guard, in order")
+}

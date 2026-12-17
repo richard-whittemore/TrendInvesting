@@ -544,9 +544,8 @@ func fileSystem(files map[string][]byte) func(string) ([]byte, error) {
 	}
 }
 
-// The Flex reader writes the ledger at 21:30 New York, after the close's
-// summary is built, and IBKR may post a day's transfer only the next
-// evening: the sentence says how far the record reaches, from the reader's
+// The Flex reader writes the ledger on weekday mornings, and IBKR may post a
+// day's transfer only after its own end-of-day processing: the sentence says how far the record reaches, from the reader's
 // status file beside the ledger (covered_to).
 func TestTheAssumptionSaysHowFarTheFlexReaderHasRecorded(t *testing.T) {
 	const ledger = "/flex/boost/cash-movements.jsonl"
