@@ -1045,12 +1045,21 @@ unsent does not show at IBKR, so "IBKR shows nothing working" is not enough.
 **Every other order of the rebalance must first have its end in the engine's
 log.** Read `journal-query orders -account <IBKR account ID> <log>` and
 `journal-query fills -account <IBKR account ID> <log>` together, with
-`-account` before the log (`orders` lists no fills). A released
-order has ended only when `orders` has a `lifecycle-canceled`,
-`lifecycle-invalid` or `retired` row for it, or the `fills` rows for that
-stock and side since its release add up to its whole quantity. If any other
-order has no such end, wait. If it never gets one, or you cannot tell, do not
-clear: ask the developer.
+`-account` before the log (`orders` lists no fills). Judge each order by its
+own client order ID, never by its stock and side: two orders can share both.
+A released order has ended only when one of these holds:
+
+- **Its fills cover it.** In `fills`, take only the rows with its
+  `client_order_id` whose `engine` column says `accepted`. Match each
+  `fill_id` to an execution at IBKR and count it once. Together they make up
+  the order's whole quantity.
+- **The log has its end.** `orders` has a `lifecycle-canceled`,
+  `lifecycle-invalid` or `retired` row for that ID, and the engine did not
+  refuse that report ([how to check](engine.md#a-venue-report-the-engine-refuses)).
+
+If any other order has no such end, wait. If it never gets one, a row of its
+says `refused` or `not recorded`, or you cannot tell, do not clear: ask the
+developer. The full steps are in `docs/runbooks/missed-rebalance.md`.
 
 After `--never-sent` or `--not-handed-over`:
 

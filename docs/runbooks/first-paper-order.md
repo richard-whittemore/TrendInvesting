@@ -468,7 +468,7 @@ Check in this order, and compare the three: they must agree.
 
    ```sh
    go run ./cmd/journal-query orders  <durable log>   # planned, released, IBKR's lifecycle changes
-   go run ./cmd/journal-query fills   <durable log>   # each fill: quantity, price, commission
+   go run ./cmd/journal-query fills   <durable log>   # each fill, its order and execution IDs, and the engine's answer; count only `accepted` rows
    go run ./cmd/journal-query refusals <durable log>  # nothing expected
    go run ./cmd/journal-query positions <durable log> # holding rebuilt from the fills
    go run ./cmd/journal-query reconcile <durable log> # fills against the account snapshots; it fails on an empty log or a torn (uncommitted) tail
