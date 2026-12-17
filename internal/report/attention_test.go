@@ -121,6 +121,14 @@ func TestAPendingCashReadIsForInformationOnlyWhileNothingIsWithheld(t *testing.T
 		"an increase, kill switch engaged":   {func(s *stream) { kill(s, 0, "joint", true) }, 50000, report.ActionNeeded},
 		"an increase, kill switch released":  {func(s *stream) { kill(s, 0, "joint", true); kill(s, 1, "joint", false) }, 50000, report.ForInformation},
 		"an increase, another's kill switch": {func(s *stream) { kill(s, 0, "other", true) }, 50000, report.ForInformation},
+		"an increase, release backdated before the engagement": {func(s *stream) {
+			kill(s, 1, "joint", true)
+			kill(s, 0, "joint", false)
+		}, 50000, report.ActionNeeded},
+		"an increase, release at the engagement's own time": {func(s *stream) {
+			kill(s, 1, "joint", true)
+			kill(s, 1, "joint", false)
+		}, 50000, report.ForInformation},
 		"an increase, kill switch unreadable": {func(s *stream) {
 			kill(s, 0, "joint", false)
 			s.out[len(s.out)-1].SchemaVersion = 99
@@ -145,6 +153,34 @@ func TestAPendingCashReadIsForInformationOnlyWhileNothingIsWithheld(t *testing.T
 				}
 			}
 		})
+	}
+}
+
+// TestAnIncreaseWhileADecreasePendsNeedsAction: every buy stays withheld
+// while any pending decrease is undecided, so an increase found then needs
+// action and does not say buys continue; once the decrease is explained, one
+// is for information again (ADR 0019, amended 2026-10-21, point 3).
+func TestAnIncreaseWhileADecreasePendsNeedsAction(t *testing.T) {
+	s := newStream(t)
+	s.pendingRead(1, "reconciliation:1", -50000, "")
+	s.pendingRead(2, "reconciliation:2", 80000, "")
+	s.settled(3, "reconciliation:1", true)
+	s.pendingRead(4, "reconciliation:3", 90000, "")
+	got := pendingAlerts(t, s)
+	if len(got) != 3 {
+		t.Fatalf("alerts = %+v", got)
+	}
+	a := got[1]
+	if a.Attention() != report.ActionNeeded || !a.Repeat {
+		t.Errorf("attention %q, repeat %v, want an alert that needs action and repeats", a.Attention(), a.Repeat)
+	}
+	for _, body := range []string{a.Body, a.PublicBody} {
+		if strings.Contains(body, "buys continue") || !strings.Contains(body, "buys are withheld while an earlier cash decrease is undecided, and sells and exits continue") {
+			t.Errorf("the text does not say buys are withheld:\n%s", body)
+		}
+	}
+	if got[2].Attention() != report.ForInformation || !strings.Contains(got[2].Body, "buys continue") {
+		t.Errorf("after the decrease is explained: %+v", got[2])
 	}
 }
 

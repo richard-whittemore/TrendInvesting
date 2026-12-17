@@ -45,6 +45,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 		return Alert{}, false, err
 	}
 	var state, stopped, unreadable, refused, unreadClearances, killed, pending, alarm []string // each the private line, then the public one
+	var kills killSwitchOrder
 	headline := "Normal"
 	rej := newBoostRejections(account, strategy)
 	var lastBoost event.Envelope
@@ -122,7 +123,7 @@ func StateAtStartAlert(envelopes []event.Envelope, alerts []Alert) (Alert, bool,
 				killed = []string{line, line}
 				continue
 			}
-			if p.AccountID != account {
+			if !kills.applies(account, p) {
 				continue
 			}
 			killed = nil

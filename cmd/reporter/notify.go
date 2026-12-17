@@ -531,8 +531,8 @@ func pushoverFullTextLine(a report.Alert) string {
 }
 
 // pushoverSender sends an alert through the Pushover messages API
-// (https://pushover.net/api). A page (an urgent alert) is an emergency,
-// priority 2: the phone repeats it every pushoverRetry until it is
+// (https://pushover.net/api). A page (an urgent alert that needs
+// action, report.Alert.Attention) is an emergency, priority 2: the phone repeats it every pushoverRetry until it is
 // acknowledged on the phone or pushoverExpire passes. Every other alert is
 // priority 1. It carries the short page (pushoverMessage: the title, what to
 // do now, where the full text is, the alert key and account) and nothing
