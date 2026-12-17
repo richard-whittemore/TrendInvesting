@@ -3,25 +3,31 @@
 import argparse
 import datetime as dt
 import fcntl
+from http.client import HTTPException
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
+import time
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler
 
 HERE = Path(__file__).resolve().parent
+RELEASE = Path("/usr/local/sbin/ti-release")
+BIN = Path("/opt/trend-investing/bin")
 API = "https://api.github.com/repos/richard-whittemore/TrendInvesting/releases"
 DASHBOARD = "http://127.0.0.1:8088/"  # deploy/systemd/ti-dashboard.service
 PAGE_LIMIT = 8 << 20
 CONTEXT = "TI_AUTO_INSTALL"
 # In particular, never inherit ti-release's rehearsal settings, credentials,
 # shell startup files or a caller's search path.
-ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/usr/local/sbin", "LC_ALL": "C"}
+ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/usr/local/sbin", "LC_ALL": "C", "HOME": "/root"}
 
 
 class Failure(Exception):
@@ -50,6 +56,13 @@ def trusted(path, label, executable=False):
         return str(path)
     except OSError:
         raise Failure(f"cannot read {label}") from None
+
+
+def check_clock(args):
+    if args.now is not None:
+        target = Path(shutil.which(args.release, path=ENV["PATH"]) or args.release)
+        if target.resolve() == RELEASE.resolve() or (RELEASE.exists() and target.samefile(RELEASE)):
+            raise Failure("--now is for rehearsals only")
 
 
 def load_decision(args):
@@ -89,13 +102,14 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def bounded(operation, seconds, reason):
-    """Bound the whole operation, including DNS, pagination and slow reads."""
+    """Limit pagination and slow reads. Blocking DNS can delay Python's handler."""
     def expired(*_):
-        raise TimeoutError
+        # Socket retries catch OSError, including TimeoutError.
+        raise Failure(reason)
 
     previous = signal.signal(signal.SIGALRM, expired)
     try:
-        signal.setitimer(signal.ITIMER_REAL, seconds)
+        signal.setitimer(signal.ITIMER_REAL, seconds, min(seconds, 1))
         return operation()
     except Failure:
         raise
@@ -117,7 +131,7 @@ def newest(api, decision, open_url):
     # Follow pagination on the same endpoint. Publication order need not
     # agree with numeric order. Never select from a partial listing.
     versions = {}
-    for page in range(1, 11):
+    for page in range(1, 101):
         with open_url(f"{api}?per_page=100&page={page}", timeout=5) as response:
             body = response.read(PAGE_LIMIT + 1)
             if response.status != 200 or len(body) > PAGE_LIMIT:
@@ -145,7 +159,7 @@ def newest(api, decision, open_url):
                 if not versions:
                     raise Failure("no published GitHub release")
                 return versions[max(versions)]
-    raise Failure("GitHub release listing exceeds ten pages")
+    raise Failure("GitHub release listing exceeds 100 pages")
 
 
 def failed_units(args):
@@ -159,24 +173,66 @@ def failed_units(args):
     return units
 
 
-def health(args, decision, tag, permitted, before, open_url):
+# deploy/systemd, including start-gateway.sh and ti-data@'s ranker.
+UNIT_PROGRAM = {
+    "ti-dashboard.service": "ti-dashboard",
+    "ti-reporter@.service": "ti-reporter",
+    "ti-unit-failed@.service": "ti-reporter",
+    "ti-data@.service": "universe-rank",
+    "ti-gateway.service": "ti-gateway-start",
+    "ti-gateway@.service": "ti-gateway-start",
+    "ti-gateway-heal@.service": "ti-gateway-heal",
+}
+
+
+def check_start(name):
+    # cmd/gateway-start ignores arguments and would start the Gateway.
+    if name == "ti-gateway-start":
+        return
+    subcommand = {"journal-query": ["orders"], "operator": ["approve"]}.get(name, [])
+    command = [str(BIN / name), *subcommand, "-h"]
+    # cmd/gateway-heal uses flag.ExitOnError. The others return flag.ErrHelp
+    # to main, which prints it and exits 1.
+    heal = name == "ti-gateway-heal"
+    usage = command[0] if heal else " ".join([name.removeprefix("ti-"), *subcommand])
+    try:
+        result = subprocess.run(command, timeout=5, env=ENV, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.returncode == (0 if heal else 1) and result.stdout.startswith(f"Usage of {usage}:".encode()):
+            return
+    except (OSError, subprocess.SubprocessError):
+        pass
+    raise Failure(f"{name} failed its start check")
+
+
+def health(args, decision, tag, replaced, before, open_url):
     try:
         tags = decision.pairs(query(args.release, "--installed"), "installed")
     except decision.Refused:
         raise Failure("unreadable installed tags") from None
-    for name in permitted:
-        if tags.get(name) != tag:
+    for name in replaced:
+        if name != "operator" and tags.get(name) != tag:
             raise Failure(f"{name} is not on {tag}")
+        check_start(name)
 
     def dashboard():
-        with open_url(args.dashboard, timeout=5) as response:
-            if response.status != 200:
-                raise Failure("dashboard did not return HTTP 200")
+        while True:
+            try:
+                with open_url(args.dashboard, timeout=5) as response:
+                    if response.status == 200:
+                        return
+            except (OSError, HTTPException):
+                pass
+            time.sleep(1)
 
-    bounded(dashboard, 10, "dashboard did not answer")
-    new = failed_units(args) - before
-    if new:
-        raise Failure(f"systemd reports a new failed unit {min(new)[:80]}")
+    bounded(dashboard, 30, "dashboard did not return HTTP 200")
+    new = sorted(failed_units(args) - before)
+    for unit in new:
+        template = re.sub(r"@.+\.service$", "@.service", unit)
+        if UNIT_PROGRAM.get(template) in replaced:
+            names = ", ".join([unit, *(other for other in new if other != unit)])
+            raise Failure(f"new failed units: {names[:105]}")
+    return new
 
 
 def check_status(args):
@@ -192,8 +248,23 @@ def check_status(args):
 
     current, previous = field("current"), field("previous")
     if (field("lock") != "none" or field(".replaced") != "none"
-            or (current and current == previous) or any("install: UNFINISHED" in line for line in status)):
+            or (current and current == previous) or any("UNFINISHED" in line for line in status)):
         raise Failure("busy or unfinished release, check sudo ti-release --status")
+    return current
+
+
+def redact(line):
+    line = re.sub(r"(?i)https?://\S+|(?:gh[pousr]_|github_pat_)\w+", "[redacted]", line)
+    return re.sub(r"(?i)\b(?:authorization|bearer|\w*token|password|\w*secret|api[_-]?key)\b.*",
+                  "[redacted]", line)
+
+
+def release(command, env):
+    result = subprocess.run(command, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    for line in result.stdout.decode("utf-8", "replace").splitlines():
+        print(redact(line), file=sys.stderr, flush=True)
+    return result
 
 
 def release_error(result):
@@ -203,16 +274,49 @@ def release_error(result):
     reasons = [line for line in lines if line.startswith("ti-release: ")]
     if not reasons:
         return f"ti-release exited {result.returncode}"
-    reason = next((line for line in reversed(reasons) if "ALERT:" in line), reasons[-1])
-    safe = re.split(r"(?i)\b(?:authorization|bearer|\w*token|password|secret|api[_-]?key)\b", reason)[0]
-    return f"ti-release exited {result.returncode}, {safe.removeprefix('ti-release: ')}"
+    alerts = [line for line in reasons if "ALERT:" in line]
+    reason = next((line for line in alerts if "ALERT: the maintenance window" not in line),
+                  alerts[0] if alerts else reasons[-1])
+    return f"ti-release exited {result.returncode}, {reason.removeprefix('ti-release: ')}"
 
 
 def page_reason(error):
     if not isinstance(error, Failure):
         return f"refused ({type(error).__name__})"
     reason = " ".join(str(error).split())
-    return re.sub(r"https?://\S+|(?:gh[pousr]_|github_pat_)\w+", "[redacted]", reason)[:220]
+    return redact(reason)[:220]
+
+
+def flush_folder(path):
+    parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(parent)
+    finally:
+        os.close(parent)
+
+
+def failed_tag(path, decision):
+    try:
+        info = path.lstat()
+        if stat.S_ISREG(info.st_mode) and info.st_size <= 65:
+            data = path.read_bytes()
+            tag = data[:-1].decode("ascii", "replace")
+            if data.endswith(b"\n") and decision.TAG.fullmatch(tag):
+                return tag
+    except FileNotFoundError:
+        return None
+    except OSError:
+        pass
+    raise Failure("unreadable failed tag record")
+
+
+def record_failure(path, tag):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as record:
+        record.write((tag + "\n").encode())
+        record.flush()
+        os.fsync(record.fileno())
+    os.replace(record.name, path)
+    flush_folder(path)
 
 
 def mark(lock, tag):
@@ -223,23 +327,22 @@ def mark(lock, tag):
     os.fsync(lock.fileno())
     if tag:
         # A power cut must not lose a newly created file's directory entry.
-        parent = os.open(Path(lock.name).parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(parent)
-        finally:
-            os.close(parent)
+        flush_folder(Path(lock.name))
 
 
-def rollback(args):
+def rollback(args, tag):
     try:
-        result = subprocess.run([args.release, "--rollback"], env=ENV, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return result.returncode == 0
+        if check_status(args) != tag:
+            raise Failure("wrong current tag")
+    except Failure:
+        raise Failure(f"{tag} release changed meanwhile or status unsafe, no rollback, check sudo ti-release --status") from None
+    try:
+        return release([args.release, "--rollback"], ENV).returncode == 0
     except OSError:
         return False
 
 
-def install(args, lock, decision, tag, permitted, auto_only, open_url):
+def install(args, lock, record, decision, tag, permitted, replaced, auto_only, open_url):
     before = failed_units(args)
     command = [args.release]
     if auto_only:
@@ -250,9 +353,15 @@ def install(args, lock, decision, tag, permitted, auto_only, open_url):
     settings = dict(tag=tag, release=args.release, decision=args.decision, calendar=args.calendar,
                     kill_switch=args.kill_switch, now=args.now, engine=False)
     mark(lock, tag)
-    result = subprocess.run(command, env={**ENV, CONTEXT: json.dumps(settings)},
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    result = release(command, {**ENV, CONTEXT: json.dumps(settings)})
     if result.returncode:
+        # release.sh announces both put_back paths (install and save failure).
+        prefix = f"ti-release: {tag} ".encode()
+        final = f"ti-release: release {tag} not ".encode()
+        if any((line.startswith(prefix) and b"; putting " in line and line.endswith(b" back"))
+               or (line.startswith(final) and b" was put back" in line)
+               for line in result.stdout.splitlines()):
+            record_failure(record, tag)
         if result.returncode > 0:
             mark(lock, "")
         if result.returncode == decision.HELD:
@@ -262,23 +371,37 @@ def install(args, lock, decision, tag, permitted, auto_only, open_url):
         mark(lock, "")
         return f"{tag} already installed"
 
+    repaired = re.search(rb"(?m)^ti-release: +operator: changed\b", result.stdout)
+    if repaired:
+        replaced.append("operator")
     try:
-        health(args, decision, tag, permitted, before, open_url)
+        unrelated = health(args, decision, tag, replaced, before, open_url)
     except Exception as error:
         reason = str(error) if isinstance(error, Failure) else "unreadable health check"
-        worked = rollback(args)
-        if worked:
+        try:
+            record_failure(record, tag)
+        except OSError:
+            reason += ", failed tag could not be saved"
+            saved = False
+        else:
+            saved = True
+        worked = rollback(args, tag)
+        if worked and saved:
             mark(lock, "")
-        raise Failure(f"{tag} {reason}, rollback {'succeeded' if worked else 'failed'}") from None
+        outcome = "succeeded for all programs moved since the previous build" if worked else "failed"
+        raise Failure(f"{tag} {reason}, rollback {outcome}") from None
 
     mark(lock, "")
     summary = f"installed {tag} for {', '.join(permitted)}"
-    if re.search(rb"(?m)^ti-release: +operator: changed\b", result.stdout):
+    if repaired:
         summary += ", put operator back on the installed engine's own build"
+    if unrelated:
+        summary += ", other newly failed units: " + ", ".join(unrelated)
     return summary
 
 
 def run(args, open_url):
+    check_clock(args)
     decision = load_decision(args)
     try:
         return attempt(args, decision, open_url)
@@ -301,7 +424,11 @@ def attempt(args, decision, open_url):
         if os.fstat(lock.fileno()).st_size:
             raise Failure("unfinished automatic install, check sudo ti-release --status")
         check_status(args)
-        tag = bounded(lambda: newest(args.api, decision, open_url), 30, "unreadable GitHub release listing")
+        record = Path(args.lock + ".failed")
+        failed = failed_tag(record, decision)
+        tag = bounded(lambda: newest(args.api, decision, open_url), 120, "unreadable GitHub release listing")
+        if failed and decision.version(tag, "GitHub tag") <= decision.version(failed, "failed tag"):
+            return f"skipped {tag}, {failed} failed previously, waiting for a higher tag"
         programs, installed, classes, tags, now = snapshot(args, decision)
         code, permitted, reason = decision.decide(now, tag, installed, programs, args.calendar, args.kill_switch)
         if code == decision.NOTHING_TO_DO:
@@ -314,12 +441,15 @@ def attempt(args, decision, open_url):
         auto_only = bool(weekend) and not weekend.intersection(permitted)
         # ti-release replaces a whole class. Excluding a due weekend program
         # here would turn a partial install into a spurious health rollback.
+        replaced = []
         for name, kind in classes.items():
             if kind == "engine" or (auto_only and kind == "weekend"):
                 continue
             if name not in permitted and tags[name] != tag:
                 raise Failure(f"installing {tag} would downgrade {name}")
-        return install(args, lock, decision, tag, permitted, auto_only, open_url)
+            replaced.append(name)
+        replaced.sort(key=lambda name: name != "ti-reporter")
+        return install(args, lock, record, decision, tag, permitted, replaced, auto_only, open_url)
 
 
 def main(argv=None, *, open_url=None):
@@ -329,7 +459,7 @@ def main(argv=None, *, open_url=None):
     parser.add_argument("--calendar", default="/opt/trend-investing/adapter/adapter/marketdata/nyse_calendar.py")
     parser.add_argument("--kill-switch", default="/etc/trend-investing/no-auto-install")
     parser.add_argument("--lock", default="/opt/trend-investing/auto-install.lock")
-    parser.add_argument("--release", default="/usr/local/sbin/ti-release")
+    parser.add_argument("--release", default=str(RELEASE))
     parser.add_argument("--systemctl", default="/usr/bin/systemctl")
     parser.add_argument("--api", default=API)
     parser.add_argument("--dashboard", default=DASHBOARD)

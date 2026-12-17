@@ -15,6 +15,7 @@ import auto_install_run as runner
 
 def confirm(argv):
     args = argparse.Namespace(**json.loads(os.environ[runner.CONTEXT]))
+    runner.check_clock(args)
     if args.engine is not False or len(argv) < 2 or argv[0] != args.tag:
         return 1
     names = set(argv[1:])

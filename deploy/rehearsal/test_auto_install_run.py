@@ -2,14 +2,18 @@
 import contextlib
 import fcntl
 import hashlib
+from http.client import BadStatusLine
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shlex
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -31,12 +35,15 @@ STUB = r"""#!/bin/sh
 set -eu
 cd "$(dirname "$0")"
 echo "$*" >> calls
+echo "${HOME-unset}" >> homes
 test -z "${TI_RELEASE_NO_ROOT-}${TI_RELEASE_NOW-}${TI_GH-}${TI_REHEARSAL-}" || exit 33
 case "$1" in
   --status) cat status ;;
   --programs) cat programs ;;
   --installed) cat installed ;;
-  --rollback) test ! -e rollback-fails ;;
+  --rollback)
+    echo 'rollback detail https://private.invalid ghp_NEVER_PRINT' >&2
+    test ! -e rollback-fails ;;
   *)
     names='ti-reporter ti-dashboard'
     if test "$1" = --auto-only; then shift; else names="$names ti-gateway-heal"; fi
@@ -53,6 +60,7 @@ case "$1" in
     echo "$rc" >> answers
     test "$rc" = 0 || exit "$rc"
     cp after installed
+    cp post-status status
     touch swapped
     if test -e operator; then echo "ti-release:   operator: changed (old -> new)"; fi
     ;;
@@ -67,8 +75,25 @@ test ! -e offline || exit 1
 echo 'existing.service loaded failed failed Old'
 if test -e swapped; then
     test ! -e lost || exit 1
-    if test -e failed; then echo 'new.service loaded failed failed New'; fi
+    if test -e failed; then while read -r unit; do echo "$unit loaded failed failed New"; done < failed; fi
 fi
+"""
+
+
+# The Go commands use ContinueOnError except gateway-heal (ExitOnError).
+HELP = r"""#!/bin/sh
+cd "$(dirname "$0")"
+name=${0##*/}
+echo "$name $*" >> starts
+test -z "${SECRET-}${TI_AUTO_INSTALL-}" || exit 3
+case "$name" in
+    ti-gateway-heal) echo "Usage of $0:" >&2; exit 0 ;;
+    journal-query) echo 'Usage of journal-query orders:' ;;
+    operator) echo 'Usage of operator approve:' ;;
+    *) echo "Usage of ${name#ti-}:" ;;
+esac
+echo 'flag: help requested' >&2
+exit 1
 """
 
 
@@ -84,6 +109,20 @@ class Case(unittest.TestCase):
         self.write("installed", OLD + "ti-engine unknown\noperator unknown\n")
         self.write("after", AUTO_DONE)
         self.write("status", CLEAN)
+        self.write("post-status", CLEAN.replace("v0.1.9", TAG))
+        self.runner.BIN = self.root / "probes"
+        self.runner.BIN.mkdir()
+        for name in ("ti-reporter", "ti-dashboard", "ti-gateway-heal", "journal-query", "universe-rank", "operator"):
+            self.write(f"probes/{name}", HELP).chmod(0o755)
+        self.record = self.root / "lock.failed"
+        self.limits = []
+        bounded = self.runner.bounded
+
+        def short(operation, seconds, reason):
+            self.limits.append(seconds)
+            return bounded(operation, 0.15 if "dashboard" in reason else seconds, reason)
+
+        self.runner.bounded = short
         self.write("calls", "")
         for name, script in (("release", STUB), ("systemctl", SYSTEMD)):
             self.write(name, script).chmod(0o755)
@@ -109,7 +148,13 @@ class Case(unittest.TestCase):
         else:
             self.assertEqual(url, "http://127.0.0.1:8088/")
             response = io.BytesIO(b"ok")
-            response.status = self.dashboard
+            if isinstance(self.dashboard, list):
+                status = self.dashboard.pop(0)
+                if isinstance(status, Exception):
+                    raise status
+                response.status = status
+            else:
+                response.status = self.dashboard
             response.headers = {}
         return response
 
@@ -122,9 +167,12 @@ class Case(unittest.TestCase):
         stream = io.StringIO()
         with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
             code = self.runner.main(args, open_url=self.open_url)
-        line = stream.getvalue().strip()
-        self.assertEqual(code, expected, line)
-        self.assertEqual(len(line.splitlines()), 1, line)
+        self.output = stream.getvalue().strip().splitlines()
+        self.assertEqual(code, expected, self.output)
+        line = self.output[-1]
+        self.assertTrue(line.startswith("auto-install: "), self.output)
+        self.assertNotIn("NEVER_PRINT", stream.getvalue())
+        self.assertNotIn("DO_NOT_PRINT", stream.getvalue())
         self.calls = (self.root / "calls").read_text().splitlines()
         self.attempts = [cmd for cmd in self.calls if "--confirm" in cmd]
         for command in self.calls:
@@ -133,6 +181,217 @@ class Case(unittest.TestCase):
 
 
 class Runner(Case):
+    def test_rollback_requires_our_tag_and_idle_finished_status(self):
+        current = (self.root / "post-status").read_text()
+        for status in (CLEAN, current.replace(TAG, "v0.1.11"), current.replace("lock: none", "lock: held"),
+                       current + "engine install: UNFINISHED", current + "programs install: UNFINISHED", ""):
+            with self.subTest(status=status):
+                self.write("lock")
+                self.record.unlink(missing_ok=True)
+                self.write("status", CLEAN)
+                self.write("post-status", status)
+                self.write("installed", OLD)
+                self.write("after", OLD)
+                self.assertIn("release changed meanwhile", self.check(1))
+                self.assertEqual(self.calls[-1], "--status")
+                self.assertNotIn("--rollback", self.calls)
+                self.assertEqual((self.root / "lock").read_text(), TAG)
+
+    def test_failed_tag_flushed_once_then_only_higher(self):
+        self.write("after", OLD)
+        with mock.patch.object(os, "replace", wraps=os.replace) as replace, \
+             mock.patch.object(os, "fsync", wraps=os.fsync) as sync:
+            self.assertIn("rollback succeeded", self.check(1))
+            self.assertEqual(replace.call_count, 1)
+            self.assertGreaterEqual(sync.call_count, 5)  # marker, directory, record, directory, clear
+        self.assertEqual(self.record.read_text().strip(), TAG)
+        self.assertEqual(self.calls[-2:], ["--status", "--rollback"])
+        for tag in (TAG, "v0.1.9", "v0.1.8"):
+            self.pages = [json.dumps([dict(STABLE, tag_name=tag)]).encode()]
+            self.assertIn(TAG, self.check(0))
+            self.assertEqual(len(self.output), 1)
+            self.assertFalse(self.attempts)
+        self.pages = [json.dumps([dict(STABLE, tag_name="v0.1.11")]).encode()]
+        self.write("after", AUTO_DONE.replace(TAG, "v0.1.11"))
+        self.assertIn("installed v0.1.11", self.check(0))
+
+    def test_put_back_blocks_retry_but_pre_swap_error_does_not(self):
+        self.write("bad")
+        self.check(1)
+        self.assertFalse(self.record.exists())
+        (self.root / "bad").unlink()
+        self.write("before", """echo 'ti-release: v0.1.10 did not install, or the dashboard did not stay up on it; putting v0.1.9 back'
+echo 'ti-release: release v0.1.10 not installed; the previous build (v0.1.9) was put back'
+exit 1""")
+        self.check(1)
+        self.assertTrue(self.attempts)
+        self.assertIn("failed", self.check(0))
+        self.assertFalse(self.attempts)
+
+    def test_record_write_failure_keeps_marker_even_after_rollback(self):
+        self.write("after", OLD)
+        with mock.patch.object(os, "replace", side_effect=OSError):
+            line = self.check(1)
+        self.assertIn("could not be saved", line)
+        self.assertIn("rollback succeeded", line)
+        self.assertIn("unfinished", self.check(1))
+
+    def test_put_back_after_save_failure(self):
+        self.write("before", """echo 'ti-release: release v0.1.10 not recorded; the previous build (v0.1.9) was put back'
+exit 1""")
+        self.check(1)
+        self.assertIn("failed", self.check(0))
+        self.assertFalse(self.attempts)
+
+    def test_bad_record_blocks_install(self):
+        for data in ("", "bad", TAG + "\n" + TAG):
+            self.write("lock.failed", data)
+            self.assertIn("failed tag", self.check(1))
+            self.assertFalse(self.attempts)
+        self.record.unlink()
+        self.record.symlink_to(self.write("other", TAG + "\n"))
+        self.assertIn("failed tag", self.check(1))
+        self.record.unlink()
+        self.record.mkdir()
+        self.assertIn("failed tag", self.check(1))
+
+    def test_release_gets_root_home(self):
+        with mock.patch.dict(os.environ, HOME="/tmp"):
+            self.check(0)
+        self.assertEqual(set((self.root / "homes").read_text().splitlines()), {"/root"})
+
+    def test_listing_page_100_and_total_budget(self):
+        self.pages = [json.dumps([dict(STABLE, tag_name="v0.1.9")]).encode()] * 99 + self.pages
+        self.assertIn(TAG, self.check(0))
+        self.assertEqual(self.limits[0], 120)
+
+    def test_read_only_start_checks_for_whole_swap(self):
+        self.write("programs", PROGRAMS + "journal-query auto\nuniverse-rank auto\nti-gateway-start weekend\n")
+        extra = "journal-query v0.1.9\nuniverse-rank v0.1.9\nti-gateway-start v0.1.9\n"
+        self.write("installed", AUTO_DONE + extra)
+        self.write("after", DONE + extra.replace("v0.1.9", TAG))
+        self.write("before", 'names="$names operator journal-query universe-rank ti-gateway-start"\ntouch operator')
+        with mock.patch.dict(os.environ, SECRET="private"), mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.check(0, now=SATURDAY)
+        self.assertTrue((self.runner.BIN / "starts").is_file())
+        starts = (self.runner.BIN / "starts").read_text().splitlines()
+        self.assertEqual(starts[0], "ti-reporter -h")
+        self.assertCountEqual(starts, ["ti-reporter -h", "ti-dashboard -h", "ti-gateway-heal -h",
+                                       "journal-query orders -h", "universe-rank -h", "operator approve -h"])
+        for call in run.call_args_list:
+            if "-h" in call.args[0]:
+                self.assertLessEqual(call.kwargs["timeout"], 5)
+
+    def test_broken_reporter_rolls_back_even_on_exit_one(self):
+        self.write("probes/ti-reporter", "#!/bin/sh\necho crashed >&2\nexit 1\n")
+        line = self.check(1)
+        self.assertIn("ti-reporter", line)
+        self.assertIn("rollback succeeded", line)
+
+    def test_unrelated_units_are_named_without_rollback(self):
+        units = ["ti-flex@boost.service", "ti-data.service", "ti-gateway.service", "ti-reporter@boost.timer"]
+        self.write("failed", "\n".join(units) + "\n")
+        line = self.check(0)
+        for unit in units:
+            self.assertIn(unit, line)
+        self.assertNotIn("--rollback", self.calls)
+
+    def test_failure_pager_runs_replaced_reporter(self):
+        self.write("failed", "ti-unit-failed@ti-data.service.service\nti-flex@boost.service\n")
+        line = self.check(1)
+        self.assertIn("rollback succeeded", line)
+        self.assertIn("ti-unit-failed@ti-data.service.service", line)
+        self.assertIn("ti-flex@boost.service", line)
+
+    def test_dashboard_retries_with_one_budget(self):
+        self.dashboard = [ConnectionRefusedError(), BadStatusLine("bad"), 503, 200]
+        with mock.patch.object(time, "sleep"):
+            self.check(0)
+        self.assertEqual(self.limits, [120, 30])
+        self.assertFalse(self.dashboard)
+
+    def test_first_non_window_alert_and_redacted_journal_before_summary(self):
+        self.write("before", """echo 'tool detail token=NEVER_PRINT'
+echo 'ti-release: ALERT: the maintenance window could not be closed'
+echo 'ti-release: ALERT: putting v0.1.9 back failed partway'
+echo 'ti-release: ALERT: later'
+echo 'ti-release: ALERT: the maintenance window could not be closed'
+exit 1""")
+        line = self.check(1)
+        self.assertIn("failed partway", line)
+        self.assertIn("tool detail", self.output[0])
+        self.assertIn("maintenance window", self.output[-2])
+
+    def test_failed_weekend_rolls_back_whole_move_and_logs_both_commands(self):
+        self.write("installed", AUTO_DONE)
+        self.write("before", "echo 'install detail password=NEVER_PRINT'")
+        self.write("after", DONE)
+        self.write("lost")
+        self.assertIn("all programs moved since the previous build", self.check(1, now=SATURDAY))
+        self.assertIn("install detail", self.output[0])
+        self.assertIn("rollback detail", self.output[-2])
+        self.assertNotIn("private.invalid", str(self.output))
+
+    def test_hanging_open_and_repeated_alarm_not_swallowed_as_socket_error(self):
+        def hang(*args, **kwargs):
+            try:
+                time.sleep(0.25)
+            except OSError:
+                return "socket swallowed alarm"
+            except Exception:
+                time.sleep(0.25)  # a second alarm must interrupt this too
+            return "late"
+        self.open_url = hang
+        bounded = self.runner.bounded
+        self.runner.bounded = lambda op, seconds, reason: bounded(op, 0.02, reason)
+        self.assertIn("GitHub", self.check(1))
+        self.assertFalse(self.attempts)
+        with self.assertRaises(self.runner.Failure):
+            bounded(hang, 0.02, "deadline")
+
+    def test_fixed_time_refused_before_real_release_lookup(self):
+        with mock.patch.object(self.runner, "query", side_effect=AssertionError) as query:
+            line = self.check(1, "--release", "/usr/local/sbin/ti-release")
+            self.assertIn("--now", line)
+            query.assert_not_called()
+
+    def test_signalled_release_keeps_marker_and_blocks_next_run(self):
+        self.write("before", 'kill -TERM "$$"')
+        self.assertIn("exited -", self.check(1))
+        self.assertEqual((self.root / "lock").read_text(), TAG)
+        self.assertIn("unfinished", self.check(1))
+        self.assertFalse(self.calls)
+
+    def test_group_writable_parent(self):
+        parent = self.root / "shared"
+        parent.mkdir()
+        parent.chmod(0o770)
+        calendar = self.write("shared/calendar.py", CALENDAR.read_text())
+        self.assertIn("writable", self.check(1, "--calendar", str(calendar)))
+
+    def test_short_content_length(self):
+        original = self.open_url
+
+        def short(url, timeout):
+            response = original(url, timeout)
+            response.headers["Content-Length"] = str(len(self.pages[0]) + 1)
+            return response
+        self.open_url = short
+        self.assertIn("incomplete", self.check(1))
+        self.assertFalse(self.attempts)
+
+    def test_proxies_disabled(self):
+        with mock.patch.object(self.runner, "build_opener") as build, contextlib.redirect_stdout(io.StringIO()):
+            self.runner.main(["--kill-switch", str(self.write("stop"))])
+            proxy = next(h for h in build.call_args.args if isinstance(h, self.runner.ProxyHandler))
+            self.assertEqual(proxy.proxies, {})
+
+    def test_engine_programs_must_keep_engine_class(self):
+        for name in ("operator", "ti-engine"):
+            self.write("programs", PROGRAMS.replace(name + " engine", name + " auto"))
+            self.assertIn("unexpected class", self.check(1))
+            self.assertFalse(self.attempts)
+
     def test_real_release_installs_only_auto_in_a_temporary_prefix(self):
         # As in test-release.sh, tiny inert ELF headers stand in for the
         # programs. Only local copies, no GitHub, credentials, root or systemd.
@@ -260,9 +519,9 @@ exit 1
         self.pages.append(b"bad")
         self.assertIn("GitHub", self.check(1))
         self.assertFalse(self.attempts)
-        self.pages = self.pages[:1] * 11
+        self.pages = self.pages[:1] * 101
         self.assertIn("GitHub", self.check(1))
-        self.assertEqual(len(self.requests), 10)
+        self.assertEqual(len(self.requests), 100)
         self.assertFalse(self.attempts)
 
     def test_busy_runner_covers_health_and_failed_rollback_blocks_another_run(self):
@@ -282,7 +541,7 @@ exit 1
         self.open_url = probe
         self.write("rollback-fails")
         line = self.check(1)
-        self.assertEqual(locked, [True])
+        self.assertTrue(locked)
         self.assertIn("dashboard", line)
         self.assertNotIn("private detail", line)
         self.assertEqual(self.calls.count("--rollback"), 1)
@@ -309,13 +568,13 @@ exit 1
         self.assertNotIn("--rollback", self.calls)
 
     def test_health_failure_rolls_back_once_even_when_rollback_fails(self):
-        for fault, reason in (("after", "ti-reporter"), ("failed", "new.service"),
+        for fault, reason in (("after", "ti-reporter"), ("failed", "ti-reporter@boost.service"),
                               ("lost", "systemd"), ("dashboard", "dashboard")):
             with self.subTest(fault=fault):
                 self.write("installed", OLD)
                 self.write("after", OLD if fault == "after" else AUTO_DONE)
                 if fault in ("failed", "lost"):
-                    self.write(fault)
+                    self.write(fault, "ti-reporter@boost.service\n")
                 if fault == "dashboard":
                     self.dashboard = 503
                     self.write("rollback-fails")
@@ -324,6 +583,7 @@ exit 1
                 self.assertIn("rollback failed" if fault == "dashboard" else "rollback succeeded", line)
                 self.assertEqual(self.calls.count("--rollback"), 1)
                 (self.root / "swapped").unlink()
+                self.record.unlink(missing_ok=True)
                 if fault in ("failed", "lost"):
                     (self.root / fault).unlink()
 
@@ -371,6 +631,33 @@ exit 1
 
 
 class Confirm(Case):
+    def direct_confirm(self, release, lookup):
+        settings = dict(tag=TAG, engine=False, release=release, now=SATURDAY, decision=str(SCRIPT),
+                        calendar=str(CALENDAR), kill_switch=str(self.root / "stop"))
+        bounded = self.runner.bounded
+
+        def short(operation, seconds, reason):
+            self.limits.append(seconds)
+            return bounded(operation, 0.08, reason)
+        with mock.patch.dict(os.environ, TI_AUTO_INSTALL=json.dumps(settings)), \
+             mock.patch.dict(sys.modules, auto_install_run=self.runner), \
+             mock.patch.object(sys, "path", sys.path.copy()), mock.patch.object(sys, "argv", [str(CONFIRM), TAG, "ti-reporter"]), \
+             mock.patch.object(self.runner, "bounded", short), mock.patch.object(self.runner, "query", side_effect=lookup) as query:
+            with self.assertRaises(SystemExit) as result:
+                runpy.run_path(str(CONFIRM), run_name="__main__")
+            self.assertEqual(result.exception.code, 1)
+            self.assertEqual(self.limits, [16, 0.08])
+            return query
+
+    def test_real_release_refuses_fixed_time_in_confirm(self):
+        self.direct_confirm("/usr/local/sbin/ti-release", [PROGRAMS, OLD]).assert_not_called()
+
+    def test_confirm_hanging_lookup(self):
+        def lookup(command, flag):
+            time.sleep(0.25)
+            return PROGRAMS if flag == "--programs" else OLD
+        self.direct_confirm(str(self.root / "release"), lookup).assert_called_once()
+
     def answer(self, expected, before="", now=WEDNESDAY, *flags):
         self.write("answers")
         self.write("before", before)
