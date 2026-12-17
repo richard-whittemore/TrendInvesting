@@ -79,13 +79,13 @@ func TestABrokerSnapshotRecordThatCannotBeReadPages(t *testing.T) {
 			// person settles it (docs/manual/ibkr-adapter.md, "Every stop,
 			// and the command that settles it").
 			for _, text := range []string{a.Body, a.PublicBody} {
-				for _, want := range []string{"the adapter has stopped", "pending file", "every start stops again until a person has settled it", "docs/manual/ibkr-adapter.md", "Every stop, and the command that settles it", `"the engine refused the input"`} {
+				for _, want := range []string{"the adapter has stopped", "pending file", "every start stops again until a person has settled it", "docs/manual/ibkr-adapter.md", "Every stop, and the command that settles it", `"the engine refused the input"`, "fresh run", `"awaits its reply from an earlier engine run"`} {
 					if !strings.Contains(text, want) {
 						t.Errorf("the page does not say %q: %s", want, text)
 					}
 				}
 			}
-			if do := report.WhatToDo(a.Title); !strings.Contains(do, `"the engine refused the input"`) {
+			if do := report.WhatToDo(a.Title); !strings.Contains(do, `"the engine refused the input"`) || !strings.Contains(do, `"awaits its reply from an earlier engine run"`) {
 				t.Errorf("the short instruction does not name the row that settles the stop: %s", do)
 			}
 			if report.WhatToDo(a.Title) == report.WhatToDo("no such title") {
