@@ -1008,15 +1008,24 @@ one of them is still working at IBKR, or has traded and the engine has not
 recorded the fill, the engine refuses its later reports, the adapter stops,
 and the engine's book misses real trades. Starting the adapter can itself put
 orders to work: it goes on to the other orders of the input it stopped on and
-sends them if their session is still open. So, after starting the adapter:
+sends them if their session is still open. An order the adapter still holds
+unsent does not show at IBKR, so "IBKR shows nothing working" is not enough.
 
-1. Wait until IBKR shows **every** order of that rebalance finished, none
-   working.
-2. Check with `journal-query orders` that the only orders of it still open in
-   the engine are ones you have confirmed IBKR will never report on (never
-   received, or cancelled or expired with nothing filled). If any other is
-   still open there, do not clear.
-3. Only then clear, naming exactly those.
+**The rule: a clearance may name only**
+
+- an order you settled with `resolve`, which IBKR shows no trace of or shows
+  cancelled or expired with nothing filled; or
+- an order the adapter marked sent, which IBKR shows cancelled or expired with
+  nothing filled.
+
+**Every other order of the rebalance must first have its end in the engine's
+log.** Read `journal-query orders <log> -account <IRA>` and `journal-query
+fills <log> -account <IRA>` together (`orders` lists no fills). A released
+order has ended only when `orders` has a `lifecycle-canceled`,
+`lifecycle-invalid` or `retired` row for it, or the `fills` rows for that
+stock and side since its release add up to its whole quantity. If any other
+order has no such end, wait. If it never gets one, or you cannot tell, do not
+clear: ask the developer.
 
 After `--never-sent` or `--not-handed-over`:
 
@@ -1024,7 +1033,7 @@ After `--never-sent` or `--not-handed-over`:
   clear it: `operator rebalance-cleared` naming the rebalance and every order
   of it still open ([operator](operator.md), "A rebalance clearance").
   IBKR never received this order, but the clearance covers the others too, so
-  make the checks above first. The rest of
+  follow the rule above first. The rest of
   that rebalance is never sent. A cleared sell still counts as being sold
   until a fresh run, so start one before the next month-end.
 - **Boost** lists the order as one IBKR has not ruled on
@@ -1050,25 +1059,28 @@ while the link was down, did not stop the adapter. There is nothing to
 resolve (`resolve` refuses an order already marked sent), and it must not be
 sent again.
 
-- **An IRA, with nothing filled:** make the checks above, then follow
+- **An IRA, with nothing filled:** once the rule above allows it, follow
   `docs/runbooks/missed-rebalance.md`, "A stuck rebalance". If the order was a
   sell, start a fresh run too.
 - **Boost, or any order that was part-filled before it ended:** there is no
   tested procedure. Do not clear it and do not place it again. IBKR repeats
   only the current day's trades, so a fill from an earlier day may never have
   reached the engine. Note what IBKR shows was filled, and ask the developer
-  before you do anything else.
+  before you do anything else. **One exception:** if it was Boost's sale back
+  to 98% and the sale is still needed, do not wait for an answer. Sell by hand
+  now, as the bullet on that sale below says, and only what IBKR's current
+  holding still requires.
 
 The same holds for an order you marked `--sent` that was part-filled before it
-ended: no tested procedure, so do not clear it, and ask.
+ended, with the same exception.
 
 After `--sent` with no trace at IBKR, you cannot be sure the order never
 arrived. First check IBKR's order history for every day since, and that
 nothing of it is open or filled. Start the adapter, so that it finishes the
 input it stopped on. Then:
 
-- **An IRA:** make the checks under "Before any IRA clearance", then clear
-  the rebalance. A clearance is also for an order you have confirmed is gone. If the order was a sell, start a fresh run too.
+- **An IRA:** once the rule under "Before any IRA clearance" allows it, clear
+  the rebalance. If the order was a sell, start a fresh run too.
 - **Boost:** do not clear it. A Boost clearance says the order was never sent,
   and here you do not know that. After the session's end, reconcile and start
   a fresh run you approve: it does not wait for the earlier run's order, and
