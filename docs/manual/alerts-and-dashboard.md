@@ -2551,7 +2551,9 @@ the withheld pick above, five things page you for an IRA, and one does not:
   it. A buy retired as session over reached the sender within 5 minutes of
   its session's close or after it, which is all the log shows of when it
   was released; the page says that, not that it was released after the
-  close. After a
+  close. If the engine counted a report and then failed, and the log shows no
+  outcome of the buys, the page says the engine stopped and plans no more buys
+  ([the engine](engine.md), "A report counted before the engine failed"). After a
   retired sell the rebalance's buys never start, and that cash waits for
   the next month-end; and once your `operator rebalance-cleared` has ended
   the rebalance's remaining sells, its buy phase is never planned and that
