@@ -71,7 +71,7 @@ editing the record: `python3 adapter/ibkr/relay.py resolve PENDING_FILE
 CLIENT_ORDER_ID --sent | --resend | --never-sent | --not-handed-over
 --reason TEXT`. It writes only a known
 mark, settles only an order the record marks about to be sent or allowed to
-be sent again (a sent mark is the relay's own proof the sender returned),
+be sent again (a sent mark needs no further decision),
 or, as never sent, the unmarked order the relay is refusing or a marked
 order the relay recorded was not handed over, or, as sent, a never-sent
 order IBKR shows after all, and appends the decision, its
@@ -798,7 +798,7 @@ class PendingInput:
         """Record an order's mark durably, before the call it precedes returns.
 
         The mark is HANDING_OVER (about to be handed over), SENT (the sender
-        returned, or a person found it at IBKR), NEVER_SENT (a person settled
+        returned, or the relay or owner found it at IBKR), NEVER_SENT (a person settled
         an order the sender refused for good, or the order was retired:
         retire_order), AT_BROKER (IBKR shows an order settled never sent:
         _record_at_broker, or the owner's --sent on one, before its later
@@ -1459,6 +1459,12 @@ class Relay:
                     raise NeverSentAtBroker(cid)
                 continue
             if cid in broker:
+                # A later order can stop this reply. Replace any resend
+                # permission before a cancellation can hide the match on
+                # restart (docs/manual/redelivery.md, "What it does").
+                with self._step:
+                    self._require_held()
+                    self._pending.mark(cid, SENT)
                 self._sent.add(cid)
                 continue
             if mark == HANDING_OVER:
@@ -1680,8 +1686,8 @@ def resolve(pending, client_order_id, decision, reason, today=None, engine_log_p
 
     Refuses (ResolveRefused, nothing changed) while an adapter holds the
     pending file, an order the record does not hold or does not mark
-    HANDING_OVER or a resend permission (a SENT mark is the relay's proof
-    the sender returned), an unknown decision, an empty reason, a resend of
+    HANDING_OVER or a resend permission (a SENT mark cannot be undone),
+    an unknown decision, an empty reason, a resend of
     an order already allowed one, and a resend of an order not committed in
     today's session. A resend permission can only be withdrawn, by marking
     the order sent: the owner found it at IBKR after allowing it. The order's

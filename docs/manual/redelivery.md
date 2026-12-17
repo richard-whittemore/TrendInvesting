@@ -43,8 +43,11 @@ Re-delivery closes that gap:
   recorded order again. If the adapter stopped in between, it cannot know
   whether IBKR got the order, so after its restart it looks for the order in
   IBKR's open orders **and** its executions (an order that has already filled
-  is no longer open). If either shows it, IBKR has it and nothing is sent. If
-  neither does, the adapter stops with "was being handed to the broker when
+  is no longer open). If either shows it, the adapter records "sent" on disk
+  before moving to the next order, replacing any dated resend permission.
+  Even if a later order stops the adapter and the first is cancelled unfilled,
+  the adapter will skip the first order on restart. If neither list shows the
+  order being handed over, the adapter stops with "was being handed to the broker when
   the adapter stopped" and sends nothing more until you have looked: the order
   may have reached IBKR and been cancelled, or never arrived, and only you can
   tell which.
