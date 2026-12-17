@@ -455,4 +455,11 @@ func TestAProcessingFailureIsNeverReadAsARefusal(t *testing.T) {
 	if got := report.SellEndedAlerts(iraInstance, log.out, event.TargetWeightStrategyMomentum); len(got) != 0 {
 		t.Errorf("a sell paged as ended by it: %+v", got)
 	}
+
+	closed := february.Add(6 * time.Hour)
+	log.add(journal.KindInput, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "session:2025-02-03", closed, event.SessionClosedPayload{PeriodEnd: closed, InstrumentIDs: []string{"SPY"}})
+	pages := report.IncompleteSellAlerts(iraInstance, log.out, event.TargetWeightStrategyMomentum)
+	if len(pages) != 1 || !strings.Contains(pages[0].Key, sells[0].ClientOrderID) {
+		t.Errorf("incomplete sells %+v, want the first alone: the engine counted the second's fill", pages)
+	}
 }

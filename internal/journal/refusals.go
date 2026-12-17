@@ -33,6 +33,8 @@ type Refusal struct {
 //
 // Invariant: a reader counts nothing from a report returned here, and takes a
 // Damaged one as a record it cannot read (ADR 0015; fail closed, AGENTS.md).
+// The one exception is a report under ErrProcessingFailed, which the engine did
+// count: a reader that pages from it, and decides nothing, may count it too.
 // An input not returned is judged by the reader's own rule, never taken as
 // counted: a log of target-weight rules before 1.43.0 marks none. A log of
 // rules 1.43.0 marks as refused, at version 1, a report its engine counted and
