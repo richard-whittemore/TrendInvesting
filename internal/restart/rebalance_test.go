@@ -29,6 +29,16 @@ var janDecision = "targets-decided:" + iraLogAccount + ":2025-01-31T21:00:00Z"
 // fixture's, and returns the orders it released.
 func (r *handlerRun) month() []event.OrderReleasedPayload {
 	r.t.Helper()
+	return r.monthHolding(nil)
+}
+
+// monthHolding is month with every account snapshot holding held.
+func (r *handlerRun) monthHolding(held []event.AccountPosition) []event.OrderReleasedPayload {
+	r.t.Helper()
+	positions, err := json.Marshal(held)
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	file, err := os.Open("../../cmd/engine/testdata/momentum-month.jsonl")
 	if err != nil {
 		r.t.Fatal(err)
@@ -48,6 +58,7 @@ func (r *handlerRun) month() []event.OrderReleasedPayload {
 			r.t.Fatal(err)
 		}
 		raw := bytes.ReplaceAll(in.Payload, []byte(`"account_id":"trad-ira"`), []byte(`"account_id":"`+iraLogAccount+`"`))
+		raw = bytes.ReplaceAll(raw, []byte(`"positions":null`), append([]byte(`"positions":`), positions...))
 		r.apply(in.ID, in.Type, in.SchemaVersion, r.hash, in.EventTime, json.RawMessage(raw))
 		if err := r.errs[in.ID]; err != nil {
 			r.t.Fatalf("setup: the month's %s was refused: %v", in.ID, err)
@@ -271,6 +282,22 @@ func TestTheRebalanceInProgressIsReadFromTheLog(t *testing.T) {
 				t.Errorf("the engine refuses the approval operator approve proposes: %v", err)
 			}
 		})
+	}
+}
+
+// TestAnUnmarkedClearanceForAnotherAccountClearsNothing: a log of rules
+// before 1.43.0 does not mark the clearance its run refused, so recovery
+// refuses it by its own rule: it is for another account (ADR 0026, point 5).
+func TestAnUnmarkedClearanceForAnotherAccountClearsNothing(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	orders := run.month()
+	run.clear("DUOTHER", janDecision, ids(orders))
+	if run.errs["cleared:"+janDecision+":DUOTHER"] == nil {
+		t.Fatal("setup: the run read another account's clearance")
+	}
+	got, err := restart.RebalanceAtEnd(unmarked(run.recorder.Entries()), "run-1.log")
+	if err != nil || got == nil || strings.Join(got.ClientOrderIDs, ",") != strings.Join(ids(orders), ",") {
+		t.Errorf("rebalance in progress = %s, %v; want every order still in it", describeRebalance(got), err)
 	}
 }
 

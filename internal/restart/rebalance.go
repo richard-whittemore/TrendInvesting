@@ -122,12 +122,11 @@ func cannotReadBack(logName string, err error) error {
 //     fills, the retirements and the owner's clearances it was sent, read by
 //     the rule the momentum run applies and the reporter reads the log by
 //     (event.OrderReports), so a report or clearance that rule refuses is not
-//     taken as read here either. One that only the run's risk gate refused
-//     is: its strategy.input.refused record is not read here, so an order
-//     the run still held as working can be read as ended, and a clearance
-//     the run applied that names it is then refused here, leaving the other
-//     orders it names not terminal (docs/manual/restart.md, "A cleared
-//     rebalance that the approval still names");
+//     taken as read here either. Nor is one the log marks as refused
+//     (journal.Refusals), as one only the run's risk gate refused: its order
+//     is as working here as the run held it (docs/manual/engine.md, "When two
+//     sells carry one IBKR order ID"). A log of rules before 1.43.0 marks
+//     none, so there a report only the gate refused is still read;
 //   - a carried rebalance, whose orders the run never released, stays in
 //     progress until a clearance names it and exactly its orders, as the run
 //     reads one (momentumRun.applyCleared).
@@ -155,8 +154,13 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 	// refusedPrevious is the previous log the refused approval names: "" for
 	// a first run's, nil when it names none it can be read for.
 	var refusedPrevious *string
-	for _, entry := range entries {
+	refusals := journal.Refusals(entries)
+	for i, entry := range entries {
 		env := entry.Envelope
+		refusal, marked := refusals[i]
+		if refusal.Damaged != nil {
+			return nil, "", cannotReadBack(logName, refusal.Damaged)
+		}
 		if entry.Kind == journal.KindDecision {
 			switch env.Type {
 			case event.RunApprovalAcceptedEventType:
@@ -205,9 +209,13 @@ func rebalanceOfAccount(entries []journal.Entry, logName string) (*event.Rebalan
 			}
 		}
 		// The venue's reports, retirements and clearances the run was sent;
-		// one the run refused is refused by the same rule here and read as
-		// nothing, but that a refused report still names its order, whose
+		// one the run refused, by its mark or by the same rule here, is read
+		// as nothing, but that a refused report still names its order, whose
 		// retirement the run then refuses (event.OrderReports' Refused).
+		if marked {
+			reports.Refused(env)
+			continue
+		}
 		switch env.Type {
 		case event.OrderLifecycleEventType:
 			var p event.LimitOrderLifecyclePayload

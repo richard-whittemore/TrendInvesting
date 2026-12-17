@@ -128,43 +128,38 @@ book`) until you state it, because the last close may not show the sale. Wait un
 filled or cancelled before you read the book ([operator](operator.md), "A
 refused report on a sale").
 
-**A cleared rebalance that the approval still names** (the Traditional IRA).
+**A refused cancellation of one of two sells** (the Traditional IRA).
 The engine can refuse a cancellation of one sell because it carries another
 sell's IBKR order ID ([engine](engine.md), "When two sells carry one IBKR
-order ID"). The engine then keeps both sells working and takes only a
-clearance naming both. `operator approve` and the fresh run's start check read
-the second sell as ended, so they do not count that clearance, and the first
-sell stays unfinished for them, though you cleared it. What happens next
-depends on how the log ends:
+order ID"). The engine then keeps that sell working, and records the refusal
+(`strategy.input.refused`). `operator approve` and the fresh run's start check
+read that record, so the approval states what the engine held:
 
-- **Only that rebalance is unfinished.** `operator approve` writes an approval
-  that names it with the first sell alone, and the engine accepts it; one
-  stating no rebalance in progress is refused. Check **both** sells at IBKR,
-  since the approval leaves the second out. Start the fresh run, then record
-  the clearance the tool printed. Until you do, every month is withheld as
-  `rebalance-in-progress`.
-- **A later rebalance has unfinished orders too.** No approval can be written
-  or accepted: both refuse with `cannot be read back: it ends with orders of
-  two rebalances not terminal`. Nothing you type gets past it. Leave the log
-  where it is, unchanged, do not start a run, check every open order at IBKR,
-  and open an issue: the program needs a fix first. To avoid it, after such a
-  clearance stop the engine only when every order of the later rebalance has
-  filled or been cancelled at IBKR **and** the engine's log holds IBKR's report
-  of it: the approval reads the log, not IBKR, so keep the adapter running
-  until then. Clearing the later rebalance yourself isn't
-  enough: the same reading refuses that clearance too.
+- **The sell is still unfinished:** the approval names the rebalance in
+  progress with that sell, and with the other one if it is unfinished too. The
+  start check refuses an approval stating none.
+- **You cleared the rebalance, naming every order the engine listed:** the
+  clearance counts, and a later rebalance is read on its own.
 
-**The same refusal when the first sell had already ended** gives no warning at
-all. `operator approve` and the start check read both sells as ended, so the
-approval states no rebalance in progress, though the engine still held the
-second sell as working. So before you approve a fresh run of the IRA, look in
-the log for `strategy.input.refused`. If one names a cancellation, find that
-order at IBKR, cancel it if it is still working, and wait until IBKR shows it
-filled or cancelled. Then read the holdings and cash at IBKR and approve with
-that book (`-positions`, `-cash` and `-currency`; [operator](operator.md)). The
-tool doesn't ask for the book here, and the log's own book may lack a fill of
-that sell. `-positions` takes whole shares only: if the account holds a fraction
-of a share, don't start the run, and open an issue.
+In both cases `operator approve` names the refused cancellation and asks for the
+book, because the sell may have filled or still be working at IBKR. Do what the
+message says before you start the run ([operator](operator.md), "A refused
+report on a sale"). `-positions` takes whole shares only: if the account holds a
+fraction of a share, don't start the run, and open an issue.
+
+For the Traditional IRA, a record of a refusal that is damaged, or that names another input than the one
+it stands beside, refuses the log with `cannot be read back`: the tool can't
+tell whether the engine counted the report. Leave the log where it is,
+unchanged, check every open order at IBKR, and open an issue.
+
+A log of rules before 1.43.0 (its first line names the version) holds no such
+record. There the tool reads the sell as cancelled and gives no warning, so
+check both sells at IBKR before you approve.
+
+`operator` and the engine must both be builds that read the record. If only
+`operator` does, the engine refuses the approval at its start (`ends with no
+rebalance in progress`), or, after a clearance, because the approval states none;
+nothing runs until both match.
 
 **An account's first run** has no previous log, so its approval names none
 and states the starting book instead, the boost not latched and no
@@ -224,7 +219,7 @@ runbook"); the section is named where there is one.
 | `the approval in ... names ... with final record hash ..., but that log's final record hash is ...` | Refuses: the approval is not of the log as it stands. | Write the approval again from the log (`operator approve` reads the hash from it). |
 | `the approval states no ...; every key is required, null where there is none`, or `the approval in ... is refused: ...` (for example `boost latched is required`, `incident in force: sale attempted is required`, `the approval states no momentum.rebalance_in_progress`, or a schema version this build does not read) | Refuses rather than guess: a forgotten latch can never quietly switch the boost off. | Write every key, `null` where there is none; `operator approve` writes them all. |
 | `the approval in ... is Boost-shaped: it states Boost's latch and no momentum state`, or `the approval in ... states an IRA's momentum state and no latch, but this configuration is a Boost run's` | Refuses before anything is created: an IRA is approved with the rebalance its last run left in progress (or none), Boost with its latch, so a Boost-shaped approval can never start an IRA as if nothing were working (ADR 0026, point 5). | Write the approval with `operator approve -log <the IRA's latest log>`, which reads the strategy from the log ([operator](operator.md), "An approval"). |
-| `... ends mid-rebalance (..., orders ... not terminal), but the approval states none in progress`, or `the approval names rebalance ... but ... ends with ...: the approval's is a rebalance it cannot find` | Refuses: the approval's rebalance in progress must be the one the IRA's previous log ends with, read from what that log records: the rebalance its run recorded carrying in when it accepted its own approval (a refused approval records nothing), and the orders it released and the venue's reports on them. A record it cannot read refuses (`cannot be read back`). | Write the approval again with `operator approve`; then, once the fresh run is started, deal with each order at IBKR and clear the rebalance (`docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance"). |
+| `... ends mid-rebalance (..., orders ... not terminal), but the approval states none in progress`, or `the approval names rebalance ... but ... ends with ...: the approval's is a rebalance it cannot find` | Refuses: the approval's rebalance in progress must be the one the IRA's previous log ends with, read from what that log records: the rebalance its run recorded carrying in when it accepted its own approval (a refused approval records nothing), and the orders it released and the venue's reports on them. A record it cannot read refuses (`cannot be read back`). | Write the approval again with `operator approve`; end each order at IBKR before the fresh run starts, and clear the rebalance once its engine is up, before starting the adapter (`docs/runbooks/missed-rebalance.md`, "A restart mid-rebalance"). |
 | `... is this account's first start, cut short before its approval was recorded, and no earlier run holds more, so a -mode paper run after it would start from a book nobody checked` | Refuses: a paper or live account's first start that crashed before its approval was recorded is resumed with that first run's approval, which states the book you checked. | Resume that log with `-resume` and the first run's approval, or state the starting book in this approval (`-positions`, `-cash`, `-currency`). |
 | `the rebalance in progress of ... cannot be read back: ...` | Refuses: a record the IRA's check reads cannot be read. That is the configuration input's account (only the account is read, so a configuration from another build reads back), the run's record of the approval it accepted, or a decision or order release that does not decode or is at a schema version this build does not read. It never reads as no rebalance in progress. When it says `its run refused its approval ... and accepted none`, the run was given an approval and accepted none, so it never carried the rebalance that approval named. | Do not start the run. For a refused approval: move the log, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log"), then approve the run before it (the message names it when the refused approval reads as this account's, else the latest run left in the folder); if it was the account's first run, start again as a first run with `operator approve -first-run -strategy momentum`. Otherwise keep the log as evidence and have the record examined (`journal-query`). |
 | `... is not a momentum run's log: its configuration names strategy "...", so it is not this IRA's run` | Refuses: the latest log in the IRA's folder reads, but its configuration names another strategy (a Boost log, say), so it is not this IRA's run. A log whose configuration does not read is refused as `cannot be read back` instead. | If the log does not belong in this folder, move it, unchanged, into the quarantine folder beside it (`docs/runbooks/durable-log.md`, "An unrecoverable log") and approve the IRA's own latest run. |

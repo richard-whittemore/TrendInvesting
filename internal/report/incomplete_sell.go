@@ -18,7 +18,7 @@ const KindSellIncomplete Kind = "sell-incomplete"
 // of its release: once per session while it stays incomplete, keyed by the
 // order and the session. Orders are followed by the rule the engine applies
 // to the venue's reports (event.OrderReports), so a report it refused
-// completes nothing. A dry-run release ends by its synthetic report, and a
+// completes nothing, nor one the log marks as refused (readSells). A dry-run release ends by its synthetic report, and a
 // run of any other strategy has no such sells, so neither pages. entries are
 // the log's committed records in recording order. The caller supplies the
 // deployment instance, never the journal's broker account ID; empty or invalid means
@@ -102,11 +102,19 @@ type sellEnd struct {
 	at     event.Envelope
 }
 
+// readSells reads the log's sells. A report, retirement or clearance the log
+// marks as refused (journal.Refusals) ends, fills and clears nothing. Nor does
+// one whose mark is damaged, which OrderLifecycles refuses the log for.
 func readSells(entries []journal.Entry) sellLog {
 	log := sellLog{reports: event.NewOrderReports(), released: map[string]time.Time{}, ended: map[string]sellEnd{}, history: map[string]bool{}, retiredTags: map[string]bool{}, clearedTags: map[string]bool{},
 		buys: event.NewOrderReports(), buyReleased: map[string]bool{}, buysSent: map[string]bool{}, buysRetired: map[string]int{}, buysRetiredLate: map[string]int{}}
-	for _, entry := range entries {
+	refusals := journal.Refusals(entries)
+	for i, entry := range entries {
 		e := entry.Envelope
+		if _, marked := refusals[i]; marked && event.RecordsRefusal(e.Type) {
+			log.refused(e)
+			continue
+		}
 		switch e.Type {
 		case event.SessionClosedEventType:
 			var p event.SessionClosedPayload
@@ -196,7 +204,8 @@ func readSells(entries []journal.Entry) sellLog {
 
 // refused reads a venue report e the engine refused in both order books: it
 // ends and fills nothing, but the order it names is never retired
-// (event.OrderReports' Refused).
+// (event.OrderReports' Refused). A refused retirement or clearance changes
+// nothing.
 func (l *sellLog) refused(e event.Envelope) {
 	l.reports.Refused(e, l.buys)
 	l.buys.Refused(e, l.reports)

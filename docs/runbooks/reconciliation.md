@@ -176,8 +176,9 @@ Some cases need one more step before step 4:
   are never detected: the statement is the only check.
 - **A fill IBKR made that the engine never recorded:** check the trade at
   IBKR. For an IRA, an order with no final report also holds the next month
-  back (`rebalance-in-progress`): clear it only after IBKR shows the order
-  finished (`docs/runbooks/missed-rebalance.md`).
+  back (`rebalance-in-progress`). Do not clear an order that traded at IBKR when
+  its fill is not in the log: there is no tested procedure, so ask the
+  developer (`docs/runbooks/missed-rebalance.md`, "A stuck rebalance").
 - **A trade by hand:** decide whether to keep it or undo it at IBKR (with
   the kill switch on, and nothing of the program's working). The next
   decision trades from what IBKR then holds.

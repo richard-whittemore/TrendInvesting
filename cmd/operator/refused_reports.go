@@ -21,12 +21,13 @@ import (
 // (docs/manual/operator.md, "A refused report on a sale"). It writes nothing
 // when there is none.
 //
-// A log of rules before 1.43.0 keeps a refused input with no mark of it, and
-// the mark later rules make (strategy.input.refused) is not read here, so the
-// reports are read by the rule the reporter pages an unread report by
-// (report.OrderLifecycles), and with them each report that matched no order
-// released when it arrived, which that rule leaves to reconciliation
-// (unmatchedReports). A refused report moved nothing in the log (ADR
+// The reports are those the reporter pages as unread (report.OrderLifecycles):
+// each the log marks as refused (strategy.input.refused, from rules 1.43.0),
+// one only the risk gate refused among them, and, marked or not, each the
+// run's rule for its orders refuses. A log of earlier rules marks none, so a
+// report only the gate refused is not named from it. With them comes each
+// report that matched no order released when it arrived, which that rule leaves
+// to reconciliation (unmatchedReports). A refused report moved nothing in the log (ADR
 // 0019, "Explained means"), so neither the approval nor the fresh run holds
 // what it says, and a margin alarm's sale made while the account was Normal
 // belongs to no incident, so the approval does not state that sale either.

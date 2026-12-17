@@ -303,7 +303,7 @@ func (r *boostRejections) venue(e event.Envelope) targetweight.Verdict {
 		if !isBoost(r.strategy) {
 			return targetweight.VerdictNone
 		}
-		if u := r.judgeClearance(e); u != nil {
+		if u := r.judgeClearance(e, nil); u != nil {
 			if u.Refused {
 				r.refused = append(r.refused, e.ID)
 			} else {
@@ -323,8 +323,10 @@ func (r *boostRejections) neverSent(id string) error {
 // applies it to the count, returning it as unread when the engine refuses it:
 // Refused false when it cannot decode or validate it, true when its rule
 // (targetweight.BoostVerdicts.ClearNeverSent) refuses it as a whole. A
-// clearance naming another account is refused as the engine refuses it.
-func (r *boostRejections) judgeClearance(e event.Envelope) *UnreadReport {
+// clearance naming another account is refused as the engine refuses it, and
+// one the log marks as refused (marked, nil when it does not) for the reason
+// recorded.
+func (r *boostRejections) judgeClearance(e event.Envelope, marked error) *UnreadReport {
 	var p event.RebalanceClearedPayload
 	if err := read(e, clearedVersions, &p); err != nil {
 		// Whatever the payload names, for the alert.
@@ -334,6 +336,9 @@ func (r *boostRejections) judgeClearance(e event.Envelope) *UnreadReport {
 	}
 	if p.AccountID != r.account {
 		return &UnreadReport{InputID: e.ID, Type: e.Type, Reason: fmt.Sprintf("clearance %s is for account %q; this run decides %q", e.ID, p.AccountID, r.account), At: e.RecordedAt, OrderIDs: p.ClientOrderIDs, Refused: true}
+	}
+	if marked != nil {
+		return &UnreadReport{InputID: e.ID, Type: e.Type, Reason: marked.Error(), At: e.RecordedAt, OrderIDs: p.ClientOrderIDs, Refused: true}
 	}
 	sideOf := func(id string) string { return r.released[id].Side }
 	if err := r.verdicts.ClearNeverSent(e.ID, p, r.instrument, sideOf); err != nil {
