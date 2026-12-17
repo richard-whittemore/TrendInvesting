@@ -1815,8 +1815,11 @@ around the page, to the two data pages, or switch the colours. From the top:
   once the log holds IBKR's report on it, its retirement, or your clearance of
   it (`operator rebalance-cleared`), if the engine accepted that clearance. A
   clearance the engine refused takes nothing off the list. On a momentum
-  account nothing tells you the clearance was refused, so an order still
-  listed after you cleared it means the clearance did not take. If IBKR later
+  account a refused clearance raises no alert: the engine writes a `.refused`
+  note saying why and prints the reason in its log
+  (`journalctl -u ti-engine@<instance>`; [operator](operator.md)). Check that
+  note, not this list: an order IBKR had already acknowledged is not listed
+  here whether or not the clearance was accepted. If IBKR later
   reports on an order you cleared, that report is listed as one the engine did
   not read. Compare the commit time in its text with the clock. The notices that an order was since
   acknowledged, or was retired, are only sent, never listed here. And alerts
