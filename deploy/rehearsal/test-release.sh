@@ -156,7 +156,7 @@ STUB
 # path in FAKE_MV_FAIL; every rename onto a path starting with FAKE_MV_FAIL2
 # fails. One that would rename onto the path in FAKE_MV_KILL kills the
 # ti-release that called it instead (only that one process, checked by name),
-# as a power cut would.
+# as a power cut would; with FAKE_MV_KILL_SECOND set, the second such rename does.
 real_curl=$(command -v curl)
 real_mv=$(command -v mv)
 mkdir -p "$work/path"
@@ -169,6 +169,10 @@ cat >"$work/path/mv" <<STUB
 #!/bin/bash
 last=\${*: -1}
 if test -n "\${FAKE_MV_KILL:-}" && test "\$last" = "\$FAKE_MV_KILL"; then
+  if test -n "\${FAKE_MV_KILL_SECOND:-}" && test ! -e "\$FAKE_CTL_LOG.renamed"; then
+    : >"\$FAKE_CTL_LOG.renamed"
+    exec "$real_mv" "\$@"
+  fi
   case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -9 "\$PPID" ;; esac
   exit 1
 fi
@@ -207,7 +211,7 @@ fresh_server() {
   for p in $programs; do fake_program "$TI_PREFIX/bin/$p" "echo $p hand"; chmod 0755 "$TI_PREFIX/bin/$p"; done
   printf 'hand-build\n' >"$TI_PREFIX/bin/BUILD"
   : >"$work/ctl.log"
-  rm -f "$work/ctl.log.lists" "$work/ctl.log.active" "$work/ctl.log.maint" "$work/ctl.log.opencalls" "$work/ctl.log.other" "$work/ctl.log.start3" "$work/ctl.log.busy"
+  rm -f "$work/ctl.log.lists" "$work/ctl.log.active" "$work/ctl.log.maint" "$work/ctl.log.opencalls" "$work/ctl.log.other" "$work/ctl.log.start3" "$work/ctl.log.busy" "$work/ctl.log.renamed"
   : >"$work/gh.log"
   : >"$work/gh.log.verified"
   : >"$work/curl.log"
@@ -2420,7 +2424,7 @@ on "the rollback of the retried --auto-only" v1.0.0 own
 # Repeating the tag of a whole install with --auto-only does not make that
 # install smaller: its rollback still puts back all it replaced, also when the
 # repeat was cut short as it finished.
-for cut in none moved installing; do
+for cut in none kept moved installing; do
   fresh_server
   run v1.0.0 >/dev/null
   run v1.1.0 >/dev/null
@@ -2428,7 +2432,9 @@ for cut in none moved installing; do
   still_auto "--auto-only of a whole install's tag ($cut)"
   still_auto "its retry ($cut)"
   case $cut in
-    moved) expect "the repeat killed as it writes moved" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run --auto-only v1.1.0 2>/dev/null)"
+    kept) expect "the repeat killed as it keeps the unfinished run's list" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run --auto-only v1.1.0 2>/dev/null)"
+      rm -r "$TI_PREFIX/releases/.lock" ;;
+    moved) expect "the repeat killed as it writes moved" 137 "$(FAKE_MV_KILL_SECOND=1 FAKE_MV_KILL=$TI_PREFIX/releases/moved run --auto-only v1.1.0 2>/dev/null)"
       # The kept build it was replacing is set aside, as the refusal says.
       rm -r "$TI_PREFIX/releases/.lock"; mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0" ;;
     installing) expect "the repeat stopped before its mark goes" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/installing run --auto-only v1.1.0)" ;;
@@ -2481,6 +2487,81 @@ rm -r "$TI_PREFIX/releases/.lock"
 expect "the current tag after a run away killed between its lists" 0 "$(run --auto-only v1.1.0)"
 expect "the rollback after a run away killed between its lists" 0 "$(run --rollback)"
 on "the rollback after a run away killed between its lists" v1.0.0 v1.0.0
+# An install that finished but was cut short as it ended, or whose last flush
+# failed, is still the last install: one after it that is put back leaves a
+# rollback that undoes all the finished one moved, whatever an older list of
+# the same two builds names.
+for end in killed unflushed; do
+  for next in v1.2.0 v1.1.0; do
+    fresh_server
+    run v1.0.0 >/dev/null
+    run --auto-only v1.1.0 >/dev/null
+    run --rollback >/dev/null
+    if test "$end" = killed; then
+      expect "a whole install killed as it writes moved ($next)" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run v1.1.0 2>/dev/null)"
+      # The kept build it was replacing is set aside, as the refusal says.
+      rm -r "$TI_PREFIX/releases/.lock"; mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0"
+    else
+      expect "a whole install not flushed at its end ($next)" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+    fi
+    expect "$next put back after an install $end at its end" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard run "$next")"
+    says "$next put back after an install $end at its end" "the previous build (v1.1.0) was put back"
+    on "$next put back after an install $end at its end" v1.1.0 v1.1.0
+    expect "the mark once $next is put back ($end)" unmarked "$(marked)"
+    expect "the rollback of an install $end at its end, after $next" 0 "$(run --rollback)"
+    on "the rollback of an install $end at its end, after $next" v1.0.0 v1.0.0
+  done
+done
+# Nor does that older list make the rollback undo more: weekend programs
+# replaced by hand stay when the last install left them alone.
+for away in killed "put back"; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  run --rollback >/dev/null
+  own_weekend
+  still_auto "--auto-only before a run away ($away)"
+  if test "$away" = killed; then
+    expect "the run away after it killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-reporter run --auto-only v1.0.0 2>/dev/null)"
+    rm -r "$TI_PREFIX/releases/.lock"
+    expect "the tag again after it" 0 "$(run --auto-only v1.1.0)"
+  else
+    expect "the run away after it put back" 1 "$(run --auto-only v1.2.0)"
+  fi
+  on "before the rollback, the run away $away" v1.1.0 own
+  expect "the rollback, the run away $away" 0 "$(run --rollback)"
+  on "the rollback, the run away $away" v1.0.0 own
+done
+# Nor does a whole repeat of an --auto-only install that died before it was
+# recorded, once the build it was repeating is put back.
+for at in bin/ti-reporter releases/.replaced; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  run --rollback >/dev/null
+  own_weekend
+  run --auto-only v1.1.0 >/dev/null
+  expect "a whole repeat killed at $at" 137 "$(FAKE_MV_KILL=$TI_PREFIX/$at run v1.1.0 2>/dev/null)"
+  rm -r "$TI_PREFIX/releases/.lock"
+  expect "an install put back after a whole repeat killed at $at" 1 "$(run v1.2.0)"
+  on "an install put back after a whole repeat killed at $at" v1.1.0 own
+  expect "the rollback after a whole repeat killed at $at" 0 "$(run --rollback)"
+  on "the rollback after a whole repeat killed at $at" v1.0.0 own
+done
+# A finished install's list that cannot be put on disk as moved refuses the next
+# run with nothing replaced, and the list is still right for the one after it.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run --rollback >/dev/null
+expect "a whole install not flushed before its list is kept" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+expect "its list not flushed" 1 "$(FAKE_SYNC_FAIL="releases v1.1.0 marked v1.1.0" synced v1.3.0)"
+says "its list not flushed" "could not keep the list of what the last install replaced; nothing installed"
+on "its list not flushed" v1.1.0 v1.1.0
+expect "the mark after its list is not flushed" marked "$(marked)"
+expect "a put-back once its list is kept" 1 "$(run v1.2.0)"
+expect "the rollback once its list is kept" 0 "$(run --rollback)"
+on "the rollback once its list is kept" v1.0.0 v1.0.0
 # One that moved, or may have moved, the weekend programs is not.
 fresh_server
 run v1.0.0 >/dev/null

@@ -722,7 +722,8 @@ write_state() { printf '%s\n' "$2" >"$releases/$1.new" && mv "$releases/$1.new" 
 # and removed as the last step, so one that is there with no run alive means a
 # run died and any program it names may be from either build
 # (docs/manual/server.md, "Installing by class"). releases/moved.next is written
-# with it and becomes moved as the run finishes. It names more only when
+# with it and becomes moved as the run finishes, or as the next install starts
+# when the run was cut short just before that. It names more only when
 # --auto-only repeats the tag of an install that moved weekend programs too: a
 # rollback still undoes those, but this run leaves them alone.
 
@@ -1510,6 +1511,21 @@ if test "$mode" = release; then
   ensure_window
   keep_engine
   refuse_if_engine_busy
+  # An install that made $cur current and was cut short as it ended has its list
+  # only in moved.next, which this run is about to overwrite: it becomes moved
+  # first, or a put-back would leave the next rollback an older list. One that
+  # names a program $cur left on another build is from a repeat of $cur that
+  # never finished, and is not that install's.
+  from=$(read_state previous)
+  if moved_toward "$releases/installing" "$from" "$cur" >/dev/null && had=$(moved_toward "$releases/moved.next" "$from" "$cur"); then
+    finished=1
+    for p in $had; do
+      if held_back "$releases/$cur" "$p"; then finished=0; fi
+    done
+    if test "$finished" = 1 && { ! mv -f "$releases/moved.next" "$releases/moved" || ! flush "$releases"; }; then
+      die "could not keep the list of what the last install replaced; nothing installed"
+    fi
+  fi
   # The same tag again completes the move from the previous build, so a rollback
   # undoes what that move replaced too: all of them, when nothing says which. An
   # unfinished run from the previous build to this one is that move, and moved
