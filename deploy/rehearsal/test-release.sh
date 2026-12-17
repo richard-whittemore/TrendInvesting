@@ -267,6 +267,8 @@ cat >"$work/stub/sleep" <<'STUB'
 echo "SLEEP $*" >>"$FAKE_CTL_LOG"
 # FAKE_BUSY_AFTER_SLEEP: an engine unit starts restarting while we wait.
 test -z "${FAKE_BUSY_AFTER_SLEEP:-}" || : >"$FAKE_CTL_LOG.busy"
+# FAKE_TOUCH_AFTER_SLEEP: a file that appears while we wait.
+test -z "${FAKE_TOUCH_AFTER_SLEEP:-}" || : >"$FAKE_TOUCH_AFTER_SLEEP"
 STUB
 chmod +x "$work/stub/ti-maintenance" "$work/stub/sleep"
 export TI_MAINTENANCE=$work/stub/ti-maintenance TI_RELEASE_SLEEP=$work/stub/sleep TI_RELEASE_NOW=120
@@ -2956,6 +2958,140 @@ says "a rollback with a missing kept copy" "nothing changed"
 on "a rollback with a missing kept copy" v1.3.0 v1.3.0
 
 for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback" "--auto-only --status" "--auto-only --auto-only v1.0.0" "--engine --installed" "--installed v1.0.0"; do
+  # shellcheck disable=SC2086  # the arguments are split on purpose
+  expect "ti-release $args" 1 "$(run $args)"
+  says "ti-release $args" "usage:"
+done
+
+# --confirm asks a program once more just before anything is replaced
+# (docs/manual/server.md, "Asking again before the swap").
+confirm=$work/confirm
+# asker BODY: the program --confirm runs; it first logs that it was asked, how
+# many arguments it got and what is installed at that moment.
+asker() {
+  # shellcheck disable=SC2016  # expanded when the program runs
+  printf '#!/bin/bash\necho "CONFIRM $# $(tail -1 "$TI_PREFIX/bin/ti-reporter")" >>"$FAKE_CTL_LOG"\n%s\n' "$1" >"$confirm"
+  chmod 0755 "$confirm"
+}
+# confirm_server: v1.0.0 installed, with all that is under the prefix noted.
+confirm_server() {
+  fresh_server
+  run v1.0.0 >/dev/null
+  : >"$work/ctl.log"
+  : >"$work/curl.log"
+  (cd "$TI_PREFIX" && find . -type f -exec cksum {} + | sort) >"$work/as-it-was"
+}
+# nothing_changed DESCRIPTION: every file under the prefix is as it was, no
+# unit was restarted, no lock is left and no window of this run is open.
+nothing_changed() {
+  (cd "$TI_PREFIX" && find . -type f -exec cksum {} + | sort) >"$work/as-it-is"
+  cmp -s "$work/as-it-was" "$work/as-it-is" || fail "$1: files changed: $(diff "$work/as-it-was" "$work/as-it-is" | xargs)"
+  if grep -q '^restart' "$work/ctl.log"; then fail "$1: a unit was restarted"; fi
+  if test -e "$TI_PREFIX/releases/.lock"; then fail "$1: the lock is left"; fi
+  if test -e "$work/ctl.log.maint"; then fail "$1: the maintenance window is left open"; fi
+}
+
+confirm_server
+asker 'exit 0'
+expect "a confirmed install" 0 "$(TI_RELEASE_NOW=0 run --auto-only --confirm "$confirm" v1.1.0)"
+on "a confirmed install" v1.1.0 v1.0.0
+expect "the question comes after the wait, once, with nothing replaced" "SLEEP 60 CONFIRM 0 echo ti-reporter v1.0.0 restart ti-dashboard" \
+  "$(grep -E '^(SLEEP|CONFIRM|restart)' "$work/ctl.log" | xargs)"
+expect "a tag already installed" 0 "$(run --auto-only --confirm "$confirm" v1.1.0)"
+expect "a tag already installed asks nothing" 1 "$(grep -c '^CONFIRM' "$work/ctl.log")"
+expect "a confirmed whole install" 0 "$(run --confirm "$confirm" v1.3.0)"
+on "a confirmed whole install" v1.3.0 v1.3.0
+
+# The real decision as the question: a yes at 10:29Z holds no longer at 10:30Z,
+# and a kill switch made during the wait stops the install, as does a decision
+# that refuses.
+second_ask="now=\$(cat '$work/now')
+'$script' --programs >'$work/programs.txt'
+'$script' --installed >'$work/installed.txt'
+python3 '$repo/deploy/auto_install.py' --now \"\$now\" --newest v1.1.0 --installed '$work/installed.txt' --programs '$work/programs.txt' \\
+  --calendar '$repo/adapter/marketdata/nyse_calendar.py' --kill-switch '$work/kill/stop'
+code=\$?
+case \$code in 10) exit 0 ;; 0) exit 1 ;; *) exit \$code ;; esac"
+mkdir -p "$work/kill"
+for how in --auto-only ""; do
+  for why in late switch refused; do
+    confirm_server
+    rm -f "$work/kill/stop"
+    asker "$second_ask"
+    echo 2026-12-19T10:29:59Z >"$work/now"
+    asks "the first answer" 2026-12-19T10:29:00Z v1.1.0 10 "$(xargs <<<"$auto $weekend")"
+    appears=$work/unrelated want=11
+    case $why in
+      late) echo 2026-12-19T10:30:00Z >"$work/now"; reason="inside the forbidden window 10:30-14:30Z" ;;
+      switch) appears=$work/kill/stop; reason="the kill switch $work/kill/stop is present" ;;
+      refused) echo yesterday >"$work/now"; reason="auto-install: refused" want=1 ;;
+    esac
+    # shellcheck disable=SC2086  # an empty flag is no argument
+    expect "a second answer of no ($why $how)" "$want" "$(TI_RELEASE_NOW=0 FAKE_TOUCH_AFTER_SLEEP=$appears run $how --confirm "$confirm" v1.1.0)"
+    says "a second answer of no ($why $how)" "$reason"
+    says "a second answer of no ($why $how)" "nothing installed"
+    expect "it was asked ($why $how)" 1 "$(grep -c '^CONFIRM' "$work/ctl.log")"
+    nothing_changed "a second answer of no ($why $how)"
+  done
+done
+rm -f "$work/kill/stop"
+echo 2026-12-19T10:29:59Z >"$work/now"
+expect "a second answer of yes from the decision" 0 "$(run --confirm "$confirm" v1.1.0)"
+on "a second answer of yes from the decision" v1.1.0 v1.1.0
+
+# Only 11 is a hold. No answer, or one that says neither, ends as a failure.
+for body in 'sleep 30' 'kill -TERM $$' 'exec /nonexistent/interpreter' 'exit 1' 'exit 10'; do
+  confirm_server
+  asker "$body"
+  expect "no answer ($body)" 1 "$(TI_RELEASE_CONFIRM_WAIT=2 run --confirm "$confirm" v1.1.0)"
+  says "no answer ($body)" "nothing installed"
+  nothing_changed "no answer ($body)"
+done
+confirm_server
+printf '#!/nonexistent/interpreter\n' >"$confirm"
+expect "a question that cannot start" 1 "$(run --confirm "$confirm" v1.1.0)"
+says "a question that cannot start" "nothing installed"
+nothing_changed "a question that cannot start"
+
+# An engine that goes mid-restart while the question is asked stops the install.
+confirm_server
+# shellcheck disable=SC2016  # expanded when the program runs
+asker ': >"$FAKE_CTL_LOG.busy"'
+expect "an engine mid-restart during the question" 1 "$(run --confirm "$confirm" v1.1.0)"
+says "an engine mid-restart during the question" "mid-restart; nothing installed"
+nothing_changed "an engine mid-restart during the question"
+
+# The window must outlast the question too: 120 seconds is enough without it.
+confirm_server
+asker 'exit 0'
+expect "a window of 130 seconds with a question" 0 "$(FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=130 run --confirm "$confirm" v1.1.0)"
+says "a window of 130 seconds with a question" "only 130 seconds left; waiting for it to end"
+
+# A question that is not a program only its owner can change is refused before
+# anything is fetched.
+ln -sf "$confirm" "$work/confirm-link"
+for bad in relative missing folder plain group-writable world-writable linked-writable empty; do
+  confirm_server
+  asker 'exit 0'
+  path=$confirm
+  case $bad in
+    relative) path=confirm ;;
+    missing) path=$work/no-such-program ;;
+    folder) path=$work/kill ;;
+    plain) chmod 0644 "$confirm" ;;
+    group-writable) chmod 0775 "$confirm" ;;
+    world-writable) chmod 0757 "$confirm" ;;
+    linked-writable) chmod 0775 "$confirm"; path=$work/confirm-link ;;
+    empty) path= ;;
+  esac
+  expect "a $bad question" 1 "$(run --confirm "$path" v1.1.0)"
+  says "a $bad question" "nothing installed"
+  expect "a $bad question fetches nothing" "" "$(cat "$work/curl.log")"
+  nothing_changed "a $bad question"
+done
+asker 'exit 0'
+for args in "--confirm" "--confirm $confirm" "v1.1.0 --confirm" "--confirm $confirm --confirm $confirm v1.1.0" "--engine --confirm $confirm v1.1.0" \
+  "--confirm $confirm --rollback" "--confirm $confirm --status" "--confirm $confirm --installed" "--confirm $confirm --install"; do
   # shellcheck disable=SC2086  # the arguments are split on purpose
   expect "ti-release $args" 1 "$(run $args)"
   says "ti-release $args" "usage:"

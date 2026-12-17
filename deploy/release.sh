@@ -16,6 +16,12 @@
 #                              programs; the weekend-class ones stay on their
 #                              current build (docs/manual/server.md,
 #                              "Installing by class")
+#   sudo ti-release [--auto-only] --confirm PROGRAM v1.2.3
+#                              the same as without it, but run PROGRAM just
+#                              before anything is replaced and go on only if it
+#                              exits 0; 11 means held, and ti-release then exits
+#                              11 too, with nothing installed
+#                              (docs/manual/server.md, "Asking again before the swap")
 #   sudo ti-release --engine v1.2.3
 #                              also install the engine and operator, only with all engine
 #                              instances stopped for an approved fresh run, and
@@ -100,7 +106,8 @@
 # TI_RELEASE_API, TI_PREFIX, TI_LINK_DIR, TI_SYSTEMCTL, TI_GH,
 # TI_PROC (the process table --status reads; default /proc), TI_RELEASE_NO_ROOT, TI_RELEASE_ANY_ARCH, TI_RELEASE_WAIT (seconds to wait
 # for the dashboard), TI_RELEASE_SETTLE (seconds between the settle checks),
-# TI_RELEASE_MAX_BYTES (the size cap of each download).
+# TI_RELEASE_MAX_BYTES (the size cap of each download), TI_RELEASE_CONFIRM_WAIT
+# (whole seconds --confirm's program may take).
 set -euo pipefail
 
 repo_slug=richard-whittemore/TrendInvesting
@@ -116,6 +123,7 @@ wait_s=${TI_RELEASE_WAIT:-15}
 settle_s=${TI_RELEASE_SETTLE:-1}
 max_bytes=${TI_RELEASE_MAX_BYTES:-209715200}
 max_time=300
+confirm_wait=${TI_RELEASE_CONFIRM_WAIT:-20}
 bin=$prefix/bin
 releases=$prefix/releases
 # The one list of the Go programs a release carries, in install order, each
@@ -153,7 +161,7 @@ lacks_six="ti-gateway-heal universe-rank"
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
 log() { printf 'ti-release: %s\n' "$*"; }
-usage() { echo "usage: ti-release [--engine | --auto-only] <tag> | [--engine] --rollback | --status | --installed | --programs | --install" >&2; exit 1; }
+usage() { echo "usage: ti-release [--engine | [--auto-only] [--confirm PROGRAM]] <tag> | [--engine] --rollback | --status | --installed | --programs | --install" >&2; exit 1; }
 
 sha() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
@@ -186,9 +194,13 @@ tag=
 unverified=0
 engine=0
 auto_only=0
+confirm=
+asks=0
 args=()
 for arg in "$@"; do
+  if test "$asks" = 1; then confirm=$arg; asks=2; continue; fi
   case $arg in
+    --confirm) test "$asks" = 0 || usage; asks=1 ;;
     --engine) test "$engine" = 0 || usage; engine=1 ;;
     --auto-only) test "$auto_only" = 0 || usage; auto_only=1 ;;
     --unverified)
@@ -200,7 +212,8 @@ for arg in "$@"; do
 done
 test "${#args[@]}" -gt 0 || usage
 set -- "${args[@]}"
-if test "$auto_only" = 1; then
+test "$asks" != 1 || usage
+if test "$auto_only" = 1 || test "$asks" = 2; then
   test "$engine" = 0 || usage
   case $1 in -*) usage ;; esac
 fi
@@ -685,24 +698,26 @@ open_window() {
   fi
 }
 
-# ensure_window: the last step before the swap. Each time round it first looks
+# ensure_window: the last step before the swap, or before --confirm's question. Each time round it first looks
 # at the engine (an engine unit mid-restart refuses the install: it may have
 # begun during a wait, and the look itself can take time), then at the window:
-# at least 120 seconds must be left (the install and its checks take less). A
+# at least 120 seconds must be left (the install and its checks take less), plus,
+# with --confirm, the confirm_wait seconds its program may take (ask_confirm). A
 # window with less, the owner's or this run's own, is waited out, never relied
 # on or added to, and then this run opens one of its own for 300 seconds (never
 # past the 30 minutes ti-maintenance allows per window): never two windows at
 # once, and never an install with none. A window that appears while it waits is
 # looked at again, and the install is refused if none holds after four tries.
 # It returns the moment a look at the window finds enough left, and the caller
-# installs at once.
+# installs, or asks, at once.
 ensure_window() {
-  local left tries=0
+  local left tries=0 need=120
+  if test "$asks" = 2; then need=$((need + confirm_wait)); fi
   while test "$tries" -lt 4; do
     tries=$((tries + 1))
     refuse_if_engine_busy
     left=$("$maint" left) || left=0
-    test "$left" -ge 120 && return 0
+    test "$left" -ge "$need" && return 0
     if test "$left" -gt 0; then
       log "the maintenance window has only $left seconds left; waiting for it to end before opening one for the install"
       "$sleep_cmd" "$((left + 1))"
@@ -711,7 +726,7 @@ ensure_window() {
     fi
     start_window 300 || true
   done
-  die "could not get a maintenance window with 120 seconds left; nothing installed"
+  die "could not get a maintenance window with $need seconds left; nothing installed"
 }
 
 # close_window: runs as ti-release exits, on every path, and ends only the
@@ -725,6 +740,48 @@ close_window() {
   fi
 }
 
+# check_confirm: PROGRAM of --confirm runs as root, so it must be an absolute
+# path to a program of the user running this that no one else can write. The
+# caller answers for the folders above it.
+check_confirm() {
+  local why=
+  case $confirm in
+    /*)
+      if test ! -f "$confirm" || test ! -x "$confirm"; then why="is not a program"
+      elif test ! -O "$confirm"; then why="belongs to another user"
+      elif test -n "$(find -L "$confirm" -prune \( -perm -020 -o -perm -002 \) 2>&1)"; then why="can be written by other users"
+      fi ;;
+    *) why="is not an absolute path" ;;
+  esac
+  test -z "$why" || die "the --confirm program '$confirm' $why; nothing installed"
+}
+
+# ask_confirm: run --confirm's program, with no arguments, as the last wait
+# before anything is replaced: a yes given before the download and the waits
+# may no longer hold (docs/manual/server.md, "Asking again before the swap").
+# Only exit 0 within confirm_wait seconds goes on. 11, the decision's "held",
+# ends this run with 11; anything else, no answer included, ends it as a
+# failure. Only the program started here is ever stopped.
+ask_confirm() {
+  local rc=0
+  python3 -I -c '
+import subprocess, sys
+try:
+    code = subprocess.run([sys.argv[2]], stdin=subprocess.DEVNULL, timeout=int(sys.argv[1])).returncode
+except subprocess.TimeoutExpired:
+    sys.exit(f"ti-release: no answer within {sys.argv[1]} seconds")
+except (OSError, ValueError) as err:
+    sys.exit(f"ti-release: the question could not be asked: {err}")
+sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {code}")
+' "$confirm_wait" "$confirm" || rc=$?
+  case $rc in
+    0) log "$confirm says the install may go on" ;;
+    11) log "held: $confirm says not now; nothing installed"; exit 11 ;;
+    *) die "$confirm did not say the install may go on; nothing installed" ;;
+  esac
+}
+
+if test "$asks" = 2; then check_confirm; fi
 refuse_if_engine_busy
 
 # The lock comes first, so a second run during another run's legitimate swap
@@ -1558,6 +1615,10 @@ if test "$mode" = release; then
   ensure_window
   keep_engine
   refuse_if_engine_busy
+  if test "$asks" = 2; then
+    ask_confirm
+    refuse_if_engine_busy
+  fi
   # An install that made $cur current and was cut short as it ended has its list
   # only in moved.next, which this run is about to overwrite: it becomes moved
   # first, or a put-back would leave the next rollback an older list. One from a
