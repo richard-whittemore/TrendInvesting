@@ -30,13 +30,73 @@ holdings IBKR reports.
 
 ## A stuck rebalance (rebalance-in-progress)
 
-1. **Find the open orders**: in `journal-query orders`, the orders of the
-   previous decision (its tag is `targets-decided:<account>:<close time>`)
-   with no final report (filled, cancelled or rejected).
-2. **Deal with each at IBKR**: cancel it, or confirm IBKR shows it finished
-   or gone. Wait until IBKR shows none of them working.
-3. **Clear the rebalance**, naming the decision and every open order, in
-   ascending order or not (the tool sorts them):
+The clearance has one rule (ADR 0026, point 5; `OrderReports.Clear` in
+`internal/event/order_reports.go`). It must name the decision of the
+rebalance in progress and **exactly** the orders of that rebalance that are
+not finished in the engine's log, no more and no fewer. An order is finished
+in the log once the log holds IBKR's final report on it (filled in full,
+cancelled or rejected) or its retirement. So every order you leave out must
+already be finished in the log. IBKR showing an order gone is not enough:
+the report of its end must have reached the log. The engine refuses a
+clearance that names a finished order, leaves out an unfinished one, names
+another decision or another account, or comes when nothing is in progress.
+
+These steps are for a run that is still going. If you have already stopped
+the engine, or this run's approval carried the rebalance in from an earlier
+run (its orders are in that run's log, not this one's), use "A restart
+mid-rebalance", below.
+
+1. **List the orders the log still counts as open.** Run both:
+
+   ```
+   journal-query orders -account <IBKR account ID> <durable log>
+   journal-query fills -account <IBKR account ID> <durable log>
+   ```
+
+   In `orders`, the rebalance's `planned` rows carry its tag,
+   `targets-decided:<account>:<close time>`. Take each order it `released`. It
+   has ended only if it has a `lifecycle-canceled`, `lifecycle-invalid` or
+   `retired` row, or if the `fills` rows for that stock and side since its
+   release add up to its whole quantity. `orders` never shows a fill, so an
+   order filled in full still looks `lifecycle-submitted` there. Every other
+   order is open.
+
+   The client order ID is in the note of the `lifecycle-` and `retired` rows
+   only: `planned`, `released` and `fills` rows do not carry it. For an open order with no such row,
+   take it from the order's `risk.order.released` record in the durable log.
+2. **Check for live buys before you cancel anything.** If every sell of the
+   rebalance has ended and IBKR is still working **any** of its buys in today's
+   session, the buys are live, not stuck: **do not cancel or clear any order.**
+   Let them finish, and stop here. If an order is still open in the log after
+   the session ends, start again at step 1.
+
+   If no buy is live in that way, look at each open order at IBKR, and compare
+   the shares IBKR shows traded with the `fills` rows.
+   - **Still working:** cancel it, and wait until IBKR shows it ended.
+   - **Shares traded that `fills` does not show:** keep the adapter running so
+     the fill can reach the log. If it does not, **stop: do not clear**. No
+     tested procedure or command records that fill. Place nothing and ask the
+     developer ([IBKR adapter](../manual/ibkr-adapter.md), "Before any IRA
+     clearance below").
+3. **With the adapter running, let the ends reach the log, then do step 1
+   again.**
+   - **Every sell has ended, and buys are open that were not in your first
+     list:** the rebalance is no longer stuck. The last sell's end makes the
+     engine release the buys, under the same tag. They are live orders: **do not clear or cancel them as stuck.** Leave them to
+     finish. (After a retired sell there are no buys.)
+   - **Nothing is open:** there is nothing to clear. Stop here; the engine
+     would refuse a clearance.
+   - **An order from step 1 is still open in the log:** go on only if each open
+     order is one the adapter manual's rule lets you clear: never sent, or
+     shown by IBKR as cancelled or expired with nothing filled, or with no
+     trace there after you settled it with `relay.py resolve`
+     ([IBKR adapter](../manual/ibkr-adapter.md), "The rule: a clearance may
+     name only"). If any open order is not, or you cannot tell, do not clear:
+     ask the developer.
+4. **Clear the rebalance**, naming the decision and every open order, in any
+   order (the tool sorts them). Once an order is cleared, a later IBKR report
+   on it is refused and stops the adapter
+   ([operator](../manual/operator.md), "A rebalance clearance").
 
    ```
    sudo -u ti-operator operator rebalance-cleared -inbox <inbox> -account <IRA> \
@@ -44,11 +104,14 @@ holdings IBKR reports.
      -orders <client order id>,<client order id> -by owner -detail "cancelled at IBKR"
    ```
 
-4. **Check it took**: `journal-query operator <log>` shows the clearance; if
-   the engine refused it, a `<file>.refused` note in the engine's notes folder (`operator-notes`, beside the inbox) says which
-   orders are open. The rest of that rebalance (its buys, if they were still
-   waiting) is never sent; the next decision time decides afresh from IBKR's
-   holdings.
+5. **Check it took.** The engine reads the inbox only before its next input
+   from the adapter, so wait for one. `journal-query operator <log>` then shows
+   the clearance. If the engine refused it, a `<file>.refused` note in its
+   notes folder (`operator-notes`, beside the inbox) says which orders are
+   open. Do not copy that list into a new clearance: start again at step 1, as
+   it may now name live buys. Once it is accepted, the rest of that rebalance
+   (its buys, if they were still waiting) is never sent; the next decision
+   time decides afresh from IBKR's holdings.
 
 A cleared **sell** that IBKR never reported ended stays counted as being
 sold until a fresh run, so the next month-end would hold back that holding's
@@ -105,8 +168,9 @@ yourself, this page is that cancellation arriving: carry on below.
    `operator approve -log <the latest log>` with the post-sale book, then
    start the fresh run with that approval. If the approval states a
    rebalance still in progress (a buy or another sell of it was still
-   working when you stopped the engine), deal with those orders at IBKR and
-   record the clearance the tool printed with `operator rebalance-cleared`.
+   working when you stopped the engine), record the clearance the tool printed
+   with `operator rebalance-cleared` before you start the adapter. Those orders
+   must already have ended at IBKR (step 3).
    If it states none, there is nothing to clear.
 
 To buy the targets a retired sell, or buys retired as session over, left
@@ -174,27 +238,62 @@ no record of the previous run's orders, so the engine holds it instead: a
 restart mid-rebalance sends nothing for that decision time until you clear it
 (ADR 0026, point 5).
 
-1. Write the approval with `operator approve -log <the latest log>`. If that
-   log ends mid-rebalance, the approval states the rebalance, its phase and
-   its orders not finished, and the tool prints them and the clearance to
-   record ([operator](../manual/operator.md), "An approval"). The engine
-   refuses an approval that states none, or another rebalance, so the fresh
-   run cannot start as if nothing were working. If the tool says
-   `no approval is written without a stated book`, the engine refused a report from IBKR that may be about
-   a sale: do what it says at IBKR now, not at step 3, then add the book you
-   read after that ([operator](../manual/operator.md), "A refused report on a
-   sale").
-2. Start the fresh run with that approval. Every month it decides is
-   withheld as `rebalance-in-progress`, nothing planned, while the rebalance
-   stands.
-3. At IBKR, cancel each order still working, or confirm it finished, then
-   record the clearance the tool printed (`operator rebalance-cleared
-   -decision <decision> -orders <id,...>`), naming exactly those orders. The
-   next decision time decides afresh from IBKR's holdings.
+The fresh run never released those orders, so it refuses any IBKR report on
+them, and the adapter stops. So every order must have ended at IBKR **before**
+the adapter starts on the fresh run.
 
-Better still, when you can choose the moment, stop an IRA's engine only once
-every order of the rebalance has finished: then the approval states none in
-progress and nothing is held.
+**If the engine is running the rebalance it released itself, and you can
+choose the moment**, do not stop it yet. Let every order finish, or follow "A stuck rebalance" above, so that
+the ends reach this run's log. Then stop the adapter, then the engine. The
+approval then states no rebalance in progress and there is nothing to clear.
+
+**If the engine is running a fresh run whose approval carried the rebalance
+in**, the orders' ends can never reach this run's log, so do not wait for
+them. Stop the adapter only, then do steps 2 and 3 below, reading `fills` in
+the log of the run that released the orders. Skip steps 4 and 5: this run is
+already approved. Then do steps 6 and 7, naming exactly the orders its
+approval stated.
+
+**If the engine is already stopped:**
+
+1. **Keep the adapter and the engine stopped** (adapter first:
+   `sudo systemctl stop ti-adapter@<instance>`, then
+   `sudo systemctl stop ti-engine@<instance>`).
+2. **At IBKR, end every order of the program's.** Cancel each one still
+   working, and wait until IBKR shows no open order, cancel-pending included.
+   Then wait for the end of the session
+   ([durable log](durable-log.md), "Start a fresh run after an earlier one").
+3. **Compare the shares IBKR shows traded on each order with
+   `journal-query fills` on the stopped run's log.** If IBKR shows any that
+   `fills` does not, **stop here and ask the developer**; keep both stopped.
+   There is no tested procedure: IBKR sends the day's trades again when the
+   adapter starts, the fresh run refuses that fill, and the adapter stops.
+   Stating the book does not prevent it.
+4. **Write the approval** with `operator approve -log <the latest log>`. It
+   reads only the log, so it still states the rebalance, its phase and every
+   order whose end the log does not hold, although they have now ended at
+   IBKR. It prints them and the clearance to record
+   ([operator](../manual/operator.md), "An approval"). The engine refuses an
+   approval that states none, or another rebalance. If the tool says
+   `no approval is written without a stated book`, do what it says, then add
+   the book as you read it in IBKR now, after step 2
+   ([operator](../manual/operator.md), "A refused report on a sale").
+5. **Start the fresh run's engine** with that approval. Leave the adapter
+   stopped.
+6. **Record the clearance the tool printed** (`operator rebalance-cleared
+   -decision <decision> -orders <id,...>`, with the inbox and account as in
+   "A stuck rebalance"), naming exactly the orders the approval stated, none
+   left out. The engine refuses any other list. If the approval stated no
+   rebalance, skip this step.
+7. **Start the adapter.** The engine reads the clearance before the adapter's
+   first input. Check it took, with `journal-query operator <log>` and no
+   `.refused` note. Until it is accepted, every month is withheld as
+   `rebalance-in-progress`; after it, the next decision time decides afresh
+   from IBKR's holdings.
+
+If the adapter stops with `EngineRejected` naming one of those orders, do not
+restart it: follow [operator](../manual/operator.md), "A report on a cleared
+order".
 
 ## Rehearsing a month
 
