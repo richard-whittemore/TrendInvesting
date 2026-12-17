@@ -156,7 +156,7 @@ STUB
 # path in FAKE_MV_FAIL; every rename onto a path starting with FAKE_MV_FAIL2
 # fails. One that would rename onto the path in FAKE_MV_KILL kills the
 # ti-release that called it instead (only that one process, checked by name),
-# as a power cut would.
+# as a power cut would; with FAKE_MV_KILL_SECOND set, the second such rename does.
 real_curl=$(command -v curl)
 real_mv=$(command -v mv)
 mkdir -p "$work/path"
@@ -169,6 +169,10 @@ cat >"$work/path/mv" <<STUB
 #!/bin/bash
 last=\${*: -1}
 if test -n "\${FAKE_MV_KILL:-}" && test "\$last" = "\$FAKE_MV_KILL"; then
+  if test -n "\${FAKE_MV_KILL_SECOND:-}" && test ! -e "\$FAKE_CTL_LOG.renamed"; then
+    : >"\$FAKE_CTL_LOG.renamed"
+    exec "$real_mv" "\$@"
+  fi
   case \$(ps -o command= -p "\$PPID") in *"$script "*) kill -9 "\$PPID" ;; esac
   exit 1
 fi
@@ -207,7 +211,7 @@ fresh_server() {
   for p in $programs; do fake_program "$TI_PREFIX/bin/$p" "echo $p hand"; chmod 0755 "$TI_PREFIX/bin/$p"; done
   printf 'hand-build\n' >"$TI_PREFIX/bin/BUILD"
   : >"$work/ctl.log"
-  rm -f "$work/ctl.log.lists" "$work/ctl.log.active" "$work/ctl.log.maint" "$work/ctl.log.opencalls" "$work/ctl.log.other" "$work/ctl.log.start3" "$work/ctl.log.busy"
+  rm -f "$work/ctl.log.lists" "$work/ctl.log.active" "$work/ctl.log.maint" "$work/ctl.log.opencalls" "$work/ctl.log.other" "$work/ctl.log.start3" "$work/ctl.log.busy" "$work/ctl.log.renamed"
   : >"$work/gh.log"
   : >"$work/gh.log.verified"
   : >"$work/curl.log"
@@ -1306,7 +1310,7 @@ grep -q "v1.1.0" "$work/out" || fail "the refusal does not name the current buil
 # build saved with the sixth program carries a marker, so one that loses the
 # starter's checksum line is damaged, not old.
 make_five() { # TAG: the saved build as an older ti-release kept it
-  rm -f "$TI_PREFIX/releases/$1/ti-gateway-start" "$TI_PREFIX/releases/$1/.programs"
+  rm -f "$TI_PREFIX/releases/$1/ti-gateway-start" "$TI_PREFIX/releases/$1/.programs" "$TI_PREFIX/releases/$1/.tags"
   grep -v ti-gateway-start "$TI_PREFIX/releases/$1/checksums.txt" >"$work/five" && mv "$work/five" "$TI_PREFIX/releases/$1/checksums.txt"
 }
 fresh_server
@@ -1439,6 +1443,7 @@ make_six() { # TAG: the saved build as the six-program ti-release kept it
   rm -f "$d/ti-gateway-heal" "$d/universe-rank"
   grep -v -e ti-gateway-heal -e universe-rank "$d/checksums.txt" >"$work/six" && mv "$work/six" "$d/checksums.txt"
   printf 'six\n' >"$d/.programs"
+  rm -f "$d/.tags"
 }
 # A rollback to it puts back the ti-gateway-heal and universe-rank that were
 # installed before the upgrade, and drops the kept copies once put back.
@@ -1587,6 +1592,7 @@ make_six_full_sums() { # TAG: the saved build with all eight checksum lines
   local d=$TI_PREFIX/releases/$1
   rm -f "$d/ti-gateway-heal" "$d/universe-rank"
   printf 'six\n' >"$d/.programs"
+  rm -f "$d/.tags"
 }
 fresh_server
 run --engine v1.0.0 >/dev/null
@@ -1997,6 +2003,713 @@ expect "a first release" 0 "$(run --engine v1.0.0)"
 expect "a second release" 0 "$(run --engine v1.1.0)"
 expect "a rollback with the older reporter unit" 0 "$(run --rollback)"
 unset TI_UNIT_DIR
+
+# Installing by class and the tag each program is on (docs/manual/server.md,
+# "Installing by class").
+class_programs() { "$script" --programs | awk -v c="$1" '$2 == c { print $1 }'; }
+auto=$(class_programs auto) weekend=$(class_programs weekend)
+# on DESCRIPTION AUTO WEEKEND [ENGINE]: the build each class's programs hold.
+on() {
+  local p
+  for p in $auto; do expect "$1: $p" "echo $p $2" "$(installed "$p")"; done
+  for p in $weekend; do expect "$1: $p" "echo $p $3" "$(installed "$p")"; done
+  for p in ti-engine operator; do expect "$1: $p" "echo $p ${4:-hand}" "$(installed "$p")"; done
+}
+# tags DESCRIPTION AUTO WEEKEND [ENGINE]: what --installed says, as each class's tag.
+tags() {
+  local want='' p c
+  while read -r p c; do
+    case $c in auto) c=$2 ;; weekend) c=$3 ;; *) c=${4:-unknown} ;; esac
+    want="$want$p $c"$'\n'
+  done < <("$script" --programs)
+  expect "$1: --installed succeeds" 0 "$(run --installed)"
+  expect "$1: --installed" "${want%$'\n'}" "$(cat "$work/out")"
+}
+# asks DESCRIPTION NOW NEWEST CODE NAMES: the automatic-install decision, given
+# --installed's own output (docs/manual/server.md, "Automatic installs").
+asks() {
+  local s=0
+  "$script" --programs >"$work/programs.txt"
+  "$script" --installed >"$work/installed.txt"
+  python3 "$repo/deploy/auto_install.py" --now "$2" --newest "$3" --installed "$work/installed.txt" --programs "$work/programs.txt" \
+    --calendar "$repo/adapter/marketdata/nyse_calendar.py" --kill-switch "$work/no-kill-switch" >"$work/answer" 2>"$work/reason" || s=$?
+  expect "$1: the decision ($(cat "$work/reason"))" "$4" "$s"
+  expect "$1: the programs" "$5" "$(xargs <"$work/answer")"
+}
+wednesday=2026-12-16T16:00:00Z saturday=2026-12-19T16:00:00Z
+auto_names=$(xargs <<<"$auto") weekend_names=$(xargs <<<"$weekend")
+
+# A weekday install moves the auto class and leaves the rest; the weekend
+# programs stay due until Saturday's install of the same tag.
+fresh_server
+tags "no release yet" unknown unknown
+run v1.0.0 >/dev/null
+tags "a whole release" v1.0.0 v1.0.0
+expect "--auto-only installs" 0 "$(FAKE_ENGINE_ACTIVE=ti-engine@boost run --auto-only v1.1.0)"
+says "--auto-only" "ti-gateway-start was left on v1.0.0"
+on "--auto-only" v1.1.0 v1.0.0
+tags "--auto-only" v1.1.0 v1.0.0
+expect "--auto-only leaves BUILD" hand-build "$(cat "$TI_PREFIX/bin/BUILD")"
+asks "weekday after --auto-only" "$wednesday" v1.1.0 11 ""
+asks "Saturday after --auto-only" "$saturday" v1.1.0 10 "$weekend_names"
+asks "weekday with a newer release" "$wednesday" v1.3.0 10 "$auto_names"
+expect "status after --auto-only" 0 "$(run --status)"
+says "status after --auto-only" "  ti-reporter: v1.1.0"
+says "status after --auto-only" "  ti-gateway-heal: v1.0.0"
+says "status after --auto-only" "  ti-engine: unknown"
+expect "--auto-only again" 0 "$(run --auto-only v1.1.0)"
+says "--auto-only again" "already installed; nothing to do"
+expect "the whole tag on Saturday" 0 "$(run v1.1.0)"
+on "the whole tag on Saturday" v1.1.0 v1.1.0
+tags "the whole tag on Saturday" v1.1.0 v1.1.0
+asks "nothing left on Saturday" "$saturday" v1.1.0 0 ""
+expect "previous after both halves" v1.0.0 "$(state previous)"
+expect "rollback after both halves" 0 "$(run --rollback)"
+on "rollback after both halves" v1.0.0 v1.0.0
+tags "rollback after both halves" v1.0.0 v1.0.0
+expect "the whole tag again" 0 "$(run v1.1.0)"
+expect "the whole tag when nothing is held" 0 "$(run v1.1.0)"
+says "the whole tag when nothing is held" "already installed; nothing to do"
+
+# Two weekday installs, then a whole one: each rollback puts back exactly the
+# programs its install moved, with their tags, though the weekend programs'
+# own build folder is gone.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run --auto-only v1.3.0 >/dev/null
+test ! -d "$TI_PREFIX/releases/v1.0.0" || fail "v1.0.0's folder was kept"
+on "two weekday installs" v1.3.0 v1.0.0
+tags "two weekday installs" v1.3.0 v1.0.0
+for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done
+expect "rollback of a weekday install" 0 "$(run --rollback)"
+on "rollback never moves what the install left" v1.1.0 own
+tags "a hand-changed program" v1.1.0 unknown
+asks "a hand-changed program" "$saturday" v1.3.0 1 ""
+for p in $weekend; do cp "$work/rel/v1.0.0/$p" "$TI_PREFIX/bin/$p"; done
+tags "the program put right" v1.1.0 v1.0.0
+expect "forward again" 0 "$(run --rollback)"
+on "forward again" v1.3.0 v1.0.0
+tags "forward again" v1.3.0 v1.0.0
+expect "the same tag whole" 0 "$(run v1.3.0)"
+on "the same tag whole" v1.3.0 v1.3.0
+expect "rollback to a weekday build" 0 "$(run --rollback)"
+on "rollback to a weekday build" v1.1.0 v1.0.0
+tags "rollback to a weekday build" v1.1.0 v1.0.0
+expect "forward to the whole build" 0 "$(run --rollback)"
+on "forward to the whole build" v1.3.0 v1.3.0
+tags "forward to the whole build" v1.3.0 v1.3.0
+
+# A failed install puts back what it moved, and only that.
+for how in --auto-only whole; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  if test "$how" = whole; then s=$(run v1.2.0); else s=$(run "$how" v1.2.0); fi
+  expect "a failed $how install" 1 "$s"
+  on "a failed $how install" v1.1.0 v1.0.0
+  tags "a failed $how install" v1.1.0 v1.0.0
+  expect "a failed $how install records nothing" v1.1.0 "$(state current)"
+done
+
+# A server from before the tags: the release's own programs are known by their
+# checksums, and the hand-built engine and operator are unknown. A program that
+# is not the recorded build's is unknown too, so the decision refuses.
+old_state() { rm -f "$TI_PREFIX"/releases/*/.tags "$TI_PREFIX/releases/moved"; }
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+old_state
+tags "the old state" v1.1.0 v1.1.0
+asks "the old state" "$wednesday" v1.3.0 10 "$auto_names"
+test -z "$(find "$TI_PREFIX/releases" -name .tags)" || fail "--installed wrote to the server"
+expect "--auto-only over the old state" 0 "$(run --auto-only v1.3.0)"
+on "--auto-only over the old state" v1.3.0 v1.1.0
+tags "--auto-only over the old state" v1.3.0 v1.1.0
+expect "rollback to the old state" 0 "$(run --rollback)"
+on "rollback to the old state" v1.1.0 v1.1.0
+tags "rollback to the old state" v1.1.0 v1.1.0
+old_state
+expect "rollback with no tags at all" 0 "$(run --rollback)"
+on "rollback with no tags moves every class but the engine's" v1.3.0 v1.3.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal other"
+asks "an old state with another program" "$saturday" v1.4.0 1 ""
+fresh_server
+expect "--auto-only as the first release" 0 "$(run --auto-only v1.0.0)"
+on "--auto-only as the first release" v1.0.0 hand
+tags "--auto-only as the first release" v1.0.0 unknown
+
+# An install killed partway: no program is said to be on a build it is not on,
+# at every point, and the next install recovers.
+for how in --auto-only whole; do
+  for at in bin/ti-dashboard bin/ti-gateway-heal releases/previous releases/current; do
+    if test "$how$at" = --auto-onlybin/ti-gateway-heal; then continue; fi
+    fresh_server
+    run v1.0.0 >/dev/null
+    run --auto-only v1.1.0 >/dev/null
+    if test "$how" = whole; then cmd=(v1.3.0); else cmd=("$how" v1.3.0); fi
+    expect "$how killed at $at" 137 "$(FAKE_MV_KILL=$TI_PREFIX/$at run "${cmd[@]}" 2>/dev/null)"
+    expect "--installed after $how killed at $at" 0 "$(run --installed)"
+    while read -r p t; do
+      if test "$t" != unknown; then expect "$how killed at $at: $p's tag is its build" "echo $p $t" "$(installed "$p")"; fi
+    done <"$work/out"
+    grep -q '^ti-reporter unknown$' "$work/out" || fail "$how killed at $at: ti-reporter is not unknown"
+    asks "$how killed at $at" "$saturday" v1.3.0 1 ""
+    rm -r "$TI_PREFIX/releases/.lock"
+    expect "$how again after a kill at $at" 0 "$(run "${cmd[@]}")"
+    if test "$how" = whole; then w=v1.3.0; else w=v1.0.0; fi
+    on "$how again after a kill at $at" v1.3.0 "$w"
+    tags "$how again after a kill at $at" v1.3.0 "$w"
+    expect "rollback after a kill at $at" 0 "$(run --rollback)"
+    on "rollback after a kill at $at" v1.1.0 v1.0.0
+    tags "rollback after a kill at $at" v1.1.0 v1.0.0
+  done
+done
+# A whole install killed partway is not finished by --auto-only, which would
+# leave the weekend programs it had replaced.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+expect "a whole install killed after its swaps" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/previous run v1.3.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "--auto-only after it" 1 "$(run --auto-only v1.3.0)"
+says "--auto-only after it" "nothing installed"
+expect "the whole tag after it" 0 "$(run v1.3.0)"
+expect "rollback after it" 0 "$(run --rollback)"
+on "rollback after it" v1.1.0 v1.0.0
+tags "rollback after it" v1.1.0 v1.0.0
+
+# A rollback undoes exactly what the last install moved, whatever was replaced
+# by hand before or after it (docs/manual/server.md, "Installing by class").
+hand_weekend() { local p; for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done; }
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+hand_weekend
+run --auto-only v1.3.0 >/dev/null
+for build in v1.1.0 v1.3.0 v1.1.0; do
+  expect "rollback to $build over programs replaced before the install" 0 "$(run --rollback)"
+  on "rollback to $build over programs replaced before the install" "$build" own
+done
+# A copy kept for an earlier install is never put over what was installed since.
+for next in "v1.2.0" "--auto-only v1.3.0"; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  run --auto-only v1.3.0 >/dev/null
+  hand_weekend
+  run --rollback >/dev/null
+  # shellcheck disable=SC2086  # the arguments are split on purpose
+  s=$(run $next)
+  if test "$next" = v1.2.0; then
+    expect "a failed whole install over programs replaced by hand" 1 "$s"
+  else
+    expect "$next over programs replaced by hand" 0 "$s"
+    expect "the rollback of $next" 0 "$(run --rollback)"
+  fi
+  on "after $next and back" v1.1.0 own
+done
+# After an install or a rollback that died, nothing is rolled back, and only a
+# run that replaces all the dead one could have moved goes on.
+for dead in v1.3.0 --rollback; do
+  for at in bin/ti-gateway-heal releases/previous releases/current releases/moved; do
+    fresh_server
+    run v1.0.0 >/dev/null
+    run --auto-only v1.1.0 >/dev/null
+    if test "$dead" = --rollback; then run v1.3.0 >/dev/null; run v1.0.0 >/dev/null; fi
+    expect "$dead killed at $at" 137 "$(FAKE_MV_KILL=$TI_PREFIX/$at run "$dead" 2>/dev/null)"
+    rm -r "$TI_PREFIX/releases/.lock"
+    before_hash=$(cat "$TI_PREFIX"/bin/* | shasum -a 256)
+    for refused in --rollback "--auto-only v1.3.0"; do
+      # shellcheck disable=SC2086  # the arguments are split on purpose
+      expect "$refused after $dead killed at $at" 1 "$(run $refused)"
+      says "$refused after $dead killed at $at" "did not finish"
+      expect "$refused after $dead killed at $at moves nothing" "$before_hash" "$(cat "$TI_PREFIX"/bin/* | shasum -a 256)"
+    done
+    expect "status after $dead killed at $at" 0 "$(run --status)"
+    says "status after $dead killed at $at" "programs install: UNFINISHED"
+    now=$(state current)
+    expect "the current tag after $dead killed at $at" 0 "$(run "$now")"
+    on "the current tag after $dead killed at $at" "$now" "$now"
+    test ! -e "$TI_PREFIX/releases/installing" || fail "the mark of $dead killed at $at was left"
+  done
+done
+# A list of moved programs that is cut short or damaged below its first line is
+# refused: following it would leave programs behind and report success.
+for damage in header short twice stranger; do
+  for list in moved installing; do
+    fresh_server
+    run v1.0.0 >/dev/null
+    run v1.1.0 >/dev/null
+    moved=$TI_PREFIX/releases/moved
+    case $damage in
+      header) head -n 1 "$moved" ;;
+      short) sed '$d' "$moved" ;;
+      twice) sed '$d' "$moved"; sed -n 2p "$moved" ;;
+      stranger) sed '$d' "$moved"; echo ti-stranger ;;
+    esac >"$work/list"
+    cp "$work/list" "$TI_PREFIX/releases/$list"
+    if test "$list" = moved; then refused=--rollback; else refused="--auto-only v1.3.0"; fi
+    # shellcheck disable=SC2086  # the arguments are split on purpose
+    expect "$refused with the list '$list' damaged ($damage)" 1 "$(run $refused)"
+    on "$refused with the list '$list' damaged ($damage)" v1.1.0 v1.1.0
+    expect "a newer tag with the list '$list' damaged ($damage)" 0 "$(run v1.3.0)"
+    on "a newer tag with the list '$list' damaged ($damage)" v1.3.0 v1.3.0
+    expect "the rollback after it ($list, $damage)" 0 "$(run --rollback)"
+    on "the rollback after it ($list, $damage)" v1.1.0 v1.1.0
+  done
+done
+# A rollback drops the copies it installed before it makes their build the
+# current one, so one that dies leaves none for a later failed install to use.
+for at in current moved; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  run v1.3.0 >/dev/null
+  for kept in .starter-installed .ti-gateway-heal-installed; do
+    test -e "$TI_PREFIX/releases/v1.1.0/$kept" || fail "no copy $kept was kept for the rollback"
+  done
+  expect "a rollback killed as it writes $at" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/$at run --rollback 2>/dev/null)"
+  test -e "$TI_PREFIX/releases/installing" || fail "a rollback killed as it writes $at left no mark"
+  for kept in .starter-installed .ti-gateway-heal-installed; do
+    test ! -e "$TI_PREFIX/releases/v1.1.0/$kept" || fail "a rollback writes $at with the used copy $kept still there"
+  done
+done
+# The hand-installed build has no tag to finish with, so none is named.
+fresh_server
+run v1.0.0 >/dev/null
+expect "a rollback to the hand-installed build killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run --rollback 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "a second rollback after it" 1 "$(run --rollback)"
+says "a second rollback after it" "Finish it first: sudo ti-release <tag>"
+# The dead install's current build, put back whole, rolls back as before it.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+FAKE_MV_KILL=$TI_PREFIX/releases/previous run v1.3.0 >/dev/null 2>&1
+rm -r "$TI_PREFIX/releases/.lock"
+run v1.1.0 >/dev/null
+expect "rollback once the current tag is back" 0 "$(run --rollback)"
+on "rollback once the current tag is back" v1.0.0 v1.0.0
+
+# The mark is on disk before the first program is replaced, and everything a
+# finished run leaves is on disk before the mark goes, so a power cut never
+# leaves replaced programs without it (docs/manual/server.md, "Installing by
+# class"). The stand-in sync logs, for each path, "PATH REPORTER MARK CURRENT":
+# the installed reporter's build, whether the mark is there, and the current
+# build at that moment. It fails for a line matching FAKE_SYNC_FAIL.
+mkdir -p "$work/shim3"
+cat >"$work/shim3/sync" <<'SHIM'
+#!/bin/bash
+if test "${1:-}" = --help; then echo 'Usage: sync [OPTION] [FILE]...'; exit 0; fi
+test $# -gt 0 || { echo "sync with no path" >>"$FAKE_SYNC_LOG"; exit 0; }
+s=0
+for a in "$@"; do
+  test -e "$a" || { echo "sync: no $a" >&2; s=1; }
+  now=$(tail -1 "$TI_PREFIX/bin/ti-reporter"); mark=unmarked
+  if test -e "$TI_PREFIX/releases/installing"; then mark=marked; fi
+  line="${a#"$TI_PREFIX"/} ${now##* } $mark $(cat "$TI_PREFIX/releases/current" 2>/dev/null)"
+  echo "$line" >>"$FAKE_SYNC_LOG"
+  # shellcheck disable=SC2053  # FAKE_SYNC_FAIL is a pattern
+  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]]; then echo "sync: error syncing $a" >&2; s=1; fi
+done
+exit "$s"
+SHIM
+chmod +x "$work/shim3/sync"
+export FAKE_SYNC_LOG=$work/sync.log
+synced() { : >"$FAKE_SYNC_LOG"; PATH="$work/shim3:$PATH" run "$@"; }
+flushed() { grep -qxF -- "$2" "$FAKE_SYNC_LOG" || fail "$1: never flushed as '$2'"; }
+marked() { test -e "$TI_PREFIX/releases/installing" && echo marked || echo unmarked; }
+for what in install rollback put-back; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  was=v1.0.0 now=v1.1.0 want=0 arg=v1.1.0
+  case $what in
+    rollback) run v1.1.0 >/dev/null; was=v1.1.0 now=v1.0.0 arg=--rollback ;;
+    put-back) now=v1.0.0 want=1 arg=v1.2.0 ;;
+  esac
+  expect "a flushed $what" "$want" "$(synced "$arg")"
+  flushed "$what, before the first program" "releases/installing.new $was unmarked $was"
+  flushed "$what, before the first program" "releases $was marked $was"
+  for f in $auto_names $weekend; do flushed "$what, before the mark goes" "bin/$f $now marked $now"; done
+  for f in bin "releases/$now/.tags" "releases/$now" releases/current releases/previous releases; do
+    flushed "$what, before the mark goes" "$f $now marked $now"
+  done
+  expect "the mark after a flushed $what" unmarked "$(marked)"
+
+  # A flush that fails once programs were replaced keeps the mark.
+  fresh_server
+  run v1.0.0 >/dev/null
+  if test "$what" = rollback; then run v1.1.0 >/dev/null; fi
+  expect "$what not flushed" 1 "$(FAKE_SYNC_FAIL="bin $now marked $now" synced "$arg")"
+  says "$what not flushed" "to disk"
+  on "$what not flushed" "$now" "$now"
+  expect "the mark after a $what not flushed" marked "$(marked)"
+  expect "--rollback after a $what not flushed" 1 "$(run --rollback)"
+  says "--rollback after a $what not flushed" "did not finish"
+  expect "the current tag after a $what not flushed" 0 "$(run "$now")"
+  expect "the mark once the $what is finished" unmarked "$(marked)"
+done
+# One that fails before the first program is replaced refuses: nothing is
+# installed, and only a dead run's mark is left.
+for at in "releases/installing.new *" "releases v1.0.0 marked *"; do
+  for before in unmarked marked; do
+    fresh_server
+    run v1.0.0 >/dev/null
+    if test "$before" = marked; then
+      FAKE_MV_KILL=$TI_PREFIX/bin/ti-reporter run v1.1.0 >/dev/null 2>&1
+      rm -r "$TI_PREFIX/releases/.lock"
+      expect "the mark of the dead run" marked "$(marked)"
+    fi
+    before_hash=$(cat "$TI_PREFIX"/bin/* | shasum -a 256)
+    expect "a mark not flushed at '$at' ($before)" 1 "$(FAKE_SYNC_FAIL=$at synced v1.3.0)"
+    says "a mark not flushed at '$at' ($before)" "nothing installed"
+    expect "programs after a mark not flushed at '$at' ($before)" "$before_hash" "$(cat "$TI_PREFIX"/bin/* | shasum -a 256)"
+    expect "the mark not flushed at '$at'" "$before" "$(marked)"
+    test ! -e "$TI_PREFIX/releases/installing.new" || fail "a mark not flushed at '$at' left installing.new"
+    expect "the retry after a mark not flushed at '$at' ($before)" 0 "$(synced v1.3.0)"
+  done
+done
+# A refusal while keeping copies removes them on disk, then the mark.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+expect "copies not flushed" 1 "$(FAKE_SYNC_FAIL="releases/v1.1.0 *" synced v1.3.0)"
+says "copies not flushed" "nothing installed"
+expect "the mark after copies not flushed" unmarked "$(marked)"
+expect "the copies' folder is flushed again before the mark goes" 2 "$(grep -cxF "releases/v1.1.0 v1.1.0 marked v1.1.0" "$FAKE_SYNC_LOG")"
+
+# The command a run prints to finish itself moves no more than the run did:
+# one that left the weekend programs alone is finished with --auto-only, or a
+# weekday reader who follows it would move them.
+fresh_server
+run v1.0.0 >/dev/null
+expect "--auto-only not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.1.0)"
+says "--auto-only not flushed" "finish it: sudo ti-release --auto-only v1.1.0"
+expect "status after --auto-only not flushed" 0 "$(run --status)"
+says "status after --auto-only not flushed" "until sudo ti-release --auto-only <tag> completes"
+expect "--rollback after --auto-only not flushed" 1 "$(run --rollback)"
+says "--rollback after --auto-only not flushed" "Finish it first: sudo ti-release --auto-only v1.1.0"
+expect "the printed command" 0 "$(run --auto-only v1.1.0)"
+on "the printed command" v1.1.0 v1.0.0
+expect "the mark after the printed command" unmarked "$(marked)"
+run --auto-only v1.3.0 >/dev/null
+expect "a rollback of --auto-only not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --rollback)"
+says "a rollback of --auto-only not flushed" "finish it: sudo ti-release --auto-only v1.1.0"
+expect "the rollback's printed command" 0 "$(run --auto-only v1.1.0)"
+on "the rollback's printed command" v1.1.0 v1.0.0
+expect "an --auto-only put-back not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.2.0)"
+says "an --auto-only put-back not flushed" "run sudo ti-release --auto-only <a good tag>"
+# So is one whose retry fails as well, though the last whole move was between
+# the same two builds; its rollback still leaves the weekend programs alone.
+# own_weekend [BUILD]: the weekend programs put in by hand, with BUILD's bytes when given.
+own_weekend() { local p; for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p ${1:-own}"; done; }
+still_auto() { # DESCRIPTION: --auto-only v1.1.0, not flushed, names itself
+  expect "$1" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.1.0)"
+  says "$1" "finish it: sudo ti-release --auto-only v1.1.0"
+  run --status >/dev/null
+  says "status after $1" "until sudo ti-release --auto-only <tag> completes"
+}
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+run --rollback >/dev/null
+own_weekend
+still_auto "--auto-only over an undone whole install"
+still_auto "its retry"
+still_auto "its second retry"
+expect "--auto-only once the disk is well" 0 "$(run --auto-only v1.1.0)"
+on "--auto-only once the disk is well" v1.1.0 own
+expect "the rollback of the retried --auto-only" 0 "$(run --rollback)"
+on "the rollback of the retried --auto-only" v1.0.0 own
+# Repeating the tag of a whole install with --auto-only does not make that
+# install smaller: its rollback still puts back all it replaced, also when the
+# repeat was cut short as it finished.
+for cut in none kept moved installing; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  expect "a put-back not flushed ($cut)" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.2.0)"
+  still_auto "--auto-only of a whole install's tag ($cut)"
+  still_auto "its retry ($cut)"
+  case $cut in
+    kept) expect "the repeat killed as it keeps the unfinished run's list" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run --auto-only v1.1.0 2>/dev/null)"
+      rm -r "$TI_PREFIX/releases/.lock" ;;
+    moved) expect "the repeat killed as it writes moved" 137 "$(FAKE_MV_KILL_SECOND=1 FAKE_MV_KILL=$TI_PREFIX/releases/moved run --auto-only v1.1.0 2>/dev/null)"
+      # The kept build it was replacing is set aside, as the refusal says.
+      rm -r "$TI_PREFIX/releases/.lock"; mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0" ;;
+    installing) expect "the repeat stopped before its mark goes" 1 "$(FAKE_RM_FAIL=$TI_PREFIX/releases/installing run --auto-only v1.1.0)" ;;
+  esac
+  expect "the repeat completes ($cut)" 0 "$(run --auto-only v1.1.0)"
+  expect "the mark after the repeat ($cut)" unmarked "$(marked)"
+  expect "the rollback of the whole install ($cut)" 0 "$(run --rollback)"
+  on "the rollback of the whole install ($cut)" v1.0.0 v1.0.0
+done
+# A run that was leaving this build, not arriving at it, says nothing about the
+# move that made it current: repeating the current tag after such a run died, or
+# was put back with its flush failing, leaves a rollback that undoes that whole
+# move.
+for left in killed put-back; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  run --rollback >/dev/null
+  if test "$left" = killed; then
+    expect "--auto-only away killed at its first program" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-reporter run --auto-only v1.1.0 2>/dev/null)"
+    rm -r "$TI_PREFIX/releases/.lock"
+  else
+    expect "--auto-only away put back, not flushed" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard FAKE_SYNC_FAIL="bin v1.0.0 marked v1.0.0" synced --auto-only v1.1.0)"
+  fi
+  expect "the mark of the run away ($left)" marked "$(marked)"
+  expect "the current tag after a run away ($left)" 0 "$(run --auto-only v1.0.0)"
+  on "the current tag after a run away ($left)" v1.0.0 v1.0.0
+  expect "the rollback after a run away ($left)" 0 "$(run --rollback)"
+  on "the rollback after a run away ($left)" v1.1.0 v1.1.0
+done
+# The same with no list of that move left: it counts as every program.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+old_state
+expect "--auto-only away with no list killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-reporter run --auto-only v1.0.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "the current tag after a run away with no list" 0 "$(run --auto-only v1.1.0)"
+expect "the rollback after a run away with no list" 0 "$(run --rollback)"
+on "the rollback after a run away with no list" v1.0.0 v1.0.0
+# And with a run away killed between its two lists, so that only moved.next is
+# its own and the mark is still that of the repeat before it.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+expect "a put-back not flushed before a run away" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.2.0)"
+still_auto "--auto-only of a whole install's tag before a run away"
+expect "--auto-only away killed between its lists" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/installing run --auto-only v1.0.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "the current tag after a run away killed between its lists" 0 "$(run --auto-only v1.1.0)"
+expect "the rollback after a run away killed between its lists" 0 "$(run --rollback)"
+on "the rollback after a run away killed between its lists" v1.0.0 v1.0.0
+# An install that finished but was cut short as it ended, or whose last flush
+# failed, is still the last install: one after it that is put back leaves a
+# rollback that undoes all the finished one moved, whatever an older list of
+# the same two builds names.
+for end in killed unflushed; do
+  for next in v1.2.0 v1.1.0; do
+    fresh_server
+    run v1.0.0 >/dev/null
+    run --auto-only v1.1.0 >/dev/null
+    run --rollback >/dev/null
+    if test "$end" = killed; then
+      expect "a whole install killed as it writes moved ($next)" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run v1.1.0 2>/dev/null)"
+      # The kept build it was replacing is set aside, as the refusal says.
+      rm -r "$TI_PREFIX/releases/.lock"; mv "$TI_PREFIX/releases/.replaced" "$TI_PREFIX/releases/.aside-v1.1.0"
+    else
+      expect "a whole install not flushed at its end ($next)" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+    fi
+    expect "$next put back after an install $end at its end" 1 "$(FAKE_MV_FAIL=$TI_PREFIX/bin/ti-dashboard run "$next")"
+    says "$next put back after an install $end at its end" "the previous build (v1.1.0) was put back"
+    on "$next put back after an install $end at its end" v1.1.0 v1.1.0
+    expect "the mark once $next is put back ($end)" unmarked "$(marked)"
+    expect "the rollback of an install $end at its end, after $next" 0 "$(run --rollback)"
+    on "the rollback of an install $end at its end, after $next" v1.0.0 v1.0.0
+  done
+done
+# Nor does that older list make the rollback undo more: weekend programs
+# replaced by hand stay when the last install left them alone.
+for away in killed "put back"; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  run --rollback >/dev/null
+  own_weekend
+  still_auto "--auto-only before a run away ($away)"
+  if test "$away" = killed; then
+    expect "the run away after it killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/bin/ti-reporter run --auto-only v1.0.0 2>/dev/null)"
+    rm -r "$TI_PREFIX/releases/.lock"
+    expect "the tag again after it" 0 "$(run --auto-only v1.1.0)"
+  else
+    expect "the run away after it put back" 1 "$(run --auto-only v1.2.0)"
+  fi
+  on "before the rollback, the run away $away" v1.1.0 own
+  expect "the rollback, the run away $away" 0 "$(run --rollback)"
+  on "the rollback, the run away $away" v1.0.0 own
+done
+# Nor does a whole repeat of an --auto-only install that died before it was
+# recorded, once the build it was repeating is put back.
+for at in bin/ti-reporter releases/.replaced; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run v1.1.0 >/dev/null
+  run --rollback >/dev/null
+  own_weekend
+  run --auto-only v1.1.0 >/dev/null
+  expect "a whole repeat killed at $at" 137 "$(FAKE_MV_KILL=$TI_PREFIX/$at run v1.1.0 2>/dev/null)"
+  rm -r "$TI_PREFIX/releases/.lock"
+  expect "an install put back after a whole repeat killed at $at" 1 "$(run v1.2.0)"
+  on "an install put back after a whole repeat killed at $at" v1.1.0 own
+  expect "the rollback after a whole repeat killed at $at" 0 "$(run --rollback)"
+  on "the rollback after a whole repeat killed at $at" v1.0.0 own
+done
+# Nor does one killed between its two lists, so that moved.next names the
+# weekend programs and the mark does not: --auto-only may finish that install,
+# and its rollback leaves them alone.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+run --rollback >/dev/null
+own_weekend
+still_auto "--auto-only before a whole repeat killed between its lists"
+expect "a whole repeat killed between its lists" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/installing run v1.1.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+on "a whole repeat killed between its lists" v1.1.0 own
+expect "--auto-only after a whole repeat killed between its lists" 0 "$(run --auto-only v1.1.0)"
+on "--auto-only after a whole repeat killed between its lists" v1.1.0 own
+expect "the rollback after a whole repeat killed between its lists" 0 "$(run --rollback)"
+on "the rollback after a whole repeat killed between its lists" v1.0.0 own
+# The same when the programs put in by hand are that tag's own, so its .tags
+# does not show that the install left them alone.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+run --rollback >/dev/null
+own_weekend v1.1.0
+still_auto "--auto-only with the tag's own weekend programs"
+expect "a whole repeat over the tag's own weekend programs killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/installing run v1.1.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "--auto-only after that repeat" 0 "$(run --auto-only v1.1.0)"
+on "--auto-only after that repeat" v1.1.0 v1.1.0
+expect "the rollback after that repeat" 0 "$(run --rollback)"
+on "the rollback after that repeat" v1.0.0 v1.1.0
+# A finished install's list that cannot be put on disk as moved refuses the next
+# run with nothing replaced, and the list is still right for the one after it.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run --rollback >/dev/null
+expect "a whole install not flushed before its list is kept" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+expect "its list not flushed" 1 "$(FAKE_SYNC_FAIL="releases v1.1.0 marked v1.1.0" synced v1.3.0)"
+says "its list not flushed" "could not keep the list of what the last install replaced; nothing installed"
+on "its list not flushed" v1.1.0 v1.1.0
+expect "the mark after its list is not flushed" marked "$(marked)"
+expect "a put-back once its list is kept" 1 "$(run v1.2.0)"
+expect "the rollback once its list is kept" 0 "$(run --rollback)"
+on "the rollback once its list is kept" v1.0.0 v1.0.0
+# One that moved, or may have moved, the weekend programs is not.
+fresh_server
+run v1.0.0 >/dev/null
+expect "a whole install not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced v1.1.0)"
+says "a whole install not flushed" "finish it: sudo ti-release v1.1.0"
+run --status >/dev/null
+says "status after a whole install not flushed" "until sudo ti-release <tag> completes"
+: >"$TI_PREFIX/releases/installing"
+run --status >/dev/null
+says "status with a list that cannot be read" "until sudo ti-release <tag> completes"
+expect "an --engine install not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.3.0 marked v1.3.0" synced --engine v1.3.0)"
+says "an --engine install not flushed" "finish it: sudo ti-release --engine v1.3.0"
+# A refused rollback of an --auto-only install names the same class.
+fresh_server
+rm "$TI_PREFIX/bin/ti-gateway-start"
+run --auto-only v1.0.0 >/dev/null
+expect "a rollback to a build with no starter" 1 "$(run --rollback)"
+says "a rollback to a build with no starter" "Roll forward instead: sudo ti-release --auto-only v1.0.0 or a newer tag"
+
+# The engine put back is on disk before its pending mark goes. While it is not
+# known to be, the mark stays, so the next --engine run keeps the first
+# snapshot and never takes one of a torn engine (ADR 0027 §6).
+pending() { test -e "$TI_PREFIX/releases/.engine-before/pending" && echo pending || echo "done"; }
+for f in bin bin/ti-engine bin/operator bin/BUILD; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  expect "an engine put back, $f not flushed" 1 "$(FAKE_SYNC_FAIL="$f v1.2.0 *" synced --engine v1.2.0)"
+  flushed "an engine put back" "$f v1.2.0 marked v1.0.0"
+  says "an engine put back, $f not flushed" "the engine put back could not be forced to disk"
+  on "an engine put back, $f not flushed" v1.0.0 v1.0.0
+  expect "the engine's mark after $f not flushed" pending "$(pending)"
+  expect "the programs' mark after $f not flushed" unmarked "$(marked)"
+  run --status >/dev/null
+  says "status after $f not flushed" "engine install: UNFINISHED"
+  fake_program "$TI_PREFIX/bin/ti-engine" torn
+  expect "the next --engine run after $f not flushed" 1 "$(run --engine v1.2.0)"
+  on "the next --engine run after $f not flushed" v1.0.0 v1.0.0
+  expect "the engine's mark after a flushed put-back" "done" "$(pending)"
+done
+# The installed tag again clears the mark only once the engine is on disk.
+fresh_server
+run --engine v1.0.0 >/dev/null
+FAKE_SYNC_FAIL="bin/ti-engine v1.2.0 *" synced --engine v1.2.0 >/dev/null
+expect "the same --engine tag not flushed" 1 "$(FAKE_SYNC_FAIL="bin/ti-engine *" synced --engine v1.0.0)"
+says "the same --engine tag not flushed" "to disk"
+expect "the engine's mark after the same tag not flushed" pending "$(pending)"
+expect "the same --engine tag" 0 "$(synced --engine v1.0.0)"
+says "the same --engine tag" "nothing to do"
+expect "the engine's mark after the same tag" "done" "$(pending)"
+
+# The copies a put-back needs are on disk before anything is replaced: the
+# hand-installed build and the engine snapshot may have no other copy.
+fresh_server
+expect "a flushed first install" 0 "$(synced --engine v1.0.0)"
+for f in $programs BUILD checksums.txt; do flushed "a first install, before the first program" "releases/initial/$f hand unmarked "; done
+for f in releases/initial releases releases/current.new; do flushed "a first install, before the first program" "$f hand unmarked "; done
+for f in /initial/ti-engine /initial/operator /initial/BUILD /initial/checksums.txt /initial ''; do
+  flushed "an --engine install, before the first program" "releases/.engine-before$f hand unmarked initial"
+done
+for at in releases/initial/ti-engine releases/initial releases/current.new; do
+  fresh_server
+  expect "a first install, $at not flushed" 1 "$(FAKE_SYNC_FAIL="$at *" synced v1.0.0)"
+  says "a first install, $at not flushed" "nothing installed"
+  on "a first install, $at not flushed" hand hand
+  expect "current after $at not flushed" none "$(state current)"
+  expect "the retry after $at not flushed" 0 "$(synced v1.0.0)"
+  expect "the rollback after $at not flushed" 0 "$(run --rollback)"
+  on "the rollback after $at not flushed" hand hand
+done
+for at in /initial/ti-engine /initial ''; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  expect "an engine snapshot, '$at' not flushed" 1 "$(FAKE_SYNC_FAIL="releases/.engine-before$at *" synced --engine v1.1.0)"
+  says "an engine snapshot, '$at' not flushed" "nothing installed"
+  on "an engine snapshot, '$at' not flushed" v1.0.0 v1.0.0
+  expect "the engine's mark, '$at' not flushed" "done" "$(pending)"
+  expect "the programs' mark, '$at' not flushed" unmarked "$(marked)"
+  expect "the retry after '$at' not flushed" 0 "$(synced --engine v1.1.0)"
+done
+
+# The engine and operator move only with --engine, and their tags with them.
+fresh_server
+run --engine v1.0.0 >/dev/null
+tags "--engine" v1.0.0 v1.0.0 v1.0.0
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+on "later installs keep the engine" v1.3.0 v1.3.0 v1.0.0
+tags "later installs keep the engine's tag" v1.3.0 v1.3.0 v1.0.0
+expect "rollback keeps the engine" 0 "$(run --rollback)"
+on "rollback keeps the engine" v1.1.0 v1.0.0 v1.0.0
+tags "rollback keeps the engine's tag" v1.1.0 v1.0.0 v1.0.0
+
+# A damaged tag list is refused before anything moves, and claims nothing.
+for damage in '' 'ti-reporter v1.1.0' 'ti-reporter v9.9.9 0'; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  printf '%s\n' "$damage" >"$TI_PREFIX/releases/v1.1.0/.tags"
+  expect "an install over the damaged list '$damage'" 1 "$(run v1.3.0)"
+  says "an install over a damaged list" "nothing installed"
+  on "an install over the damaged list '$damage'" v1.1.0 v1.0.0
+done
+# So is a weekday build whose kept copy of a held-back program is gone.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+rm "$TI_PREFIX/releases/v1.1.0/.ti-gateway-heal-installed"
+expect "a rollback with a missing kept copy" 1 "$(run --rollback)"
+says "a rollback with a missing kept copy" "nothing changed"
+on "a rollback with a missing kept copy" v1.3.0 v1.3.0
+
+for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback" "--auto-only --status" "--auto-only --auto-only v1.0.0" "--engine --installed" "--installed v1.0.0"; do
+  # shellcheck disable=SC2086  # the arguments are split on purpose
+  expect "ti-release $args" 1 "$(run $args)"
+  says "ti-release $args" "usage:"
+done
 
 if test "$failures" -ne 0; then echo "$failures failure(s)" >&2; exit 1; fi
 echo "test-release: ok"
