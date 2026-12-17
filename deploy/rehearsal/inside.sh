@@ -763,8 +763,9 @@ sequence = 2  # the run's configuration is input 1
 def send(kind, version, ident, payload):
     global sequence
     raw = json.dumps(payload, separators=(",", ":"))
+    source = "marketdata" if kind in {"market.bar.completed", "market.session.closed"} else "ibkr"
     envelope = {"id": ident, "type": kind, "envelope_version": 1, "schema_version": version,
-                "event_time": at, "recorded_at": at, "sequence": sequence, "source": "ibkr",
+                "event_time": at, "recorded_at": at, "sequence": sequence, "source": source,
                 "strategy_version": header["strategy_version"], "configuration_hash": header["configuration_hash"],
                 "payload_hash": hashlib.sha256(raw.encode()).hexdigest(), "payload": json.loads(raw)}
     sock.sendall((json.dumps(envelope, separators=(",", ":")) + "\n").encode())

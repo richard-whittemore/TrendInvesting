@@ -139,7 +139,7 @@ func (f *boostFeed) trySend(eventType string, version uint32, id string, at time
 	}
 	in := event.Envelope{
 		ID: id, Type: eventType, EnvelopeVersion: event.CurrentEnvelopeVersion, SchemaVersion: version,
-		EventTime: at, RecordedAt: at, Sequence: f.sequence, Source: event.AdapterIBKR,
+		EventTime: at, RecordedAt: at, Sequence: f.sequence, Source: feedSource(f.t, eventType),
 		StrategyVersion: f.version, ConfigurationHash: f.hash, PayloadHash: event.HashPayload(raw), Payload: raw,
 	}
 	reply, err := f.client.Decide(context.Background(), in)

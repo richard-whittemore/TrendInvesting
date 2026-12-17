@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import socket
 import tempfile
 import threading
@@ -26,6 +27,30 @@ ira_stream = importlib.util.module_from_spec(stream_spec)
 stream_spec.loader.exec_module(ira_stream)
 
 MONTH = os.path.join(HERE, "..", "..", "cmd", "engine", "testdata", "momentum-month.jsonl")
+
+
+class SocketSourceTest(unittest.TestCase):
+    def test_synthetic_month_uses_the_same_sources_as_the_adapter(self):
+        # Both stand-ins forward the data job's rows and supply their own snapshots and marks (ADR 0025, point 3).
+        spec = importlib.util.spec_from_file_location("drills", os.path.join(HERE, "ira-drills.py"))
+        drills = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(drills)
+        venue = drills.FakeVenue.__new__(drills.FakeVenue)
+        venue.header = {"configuration_hash": "sha256:cfg", "strategy_version": "momentum/1"}
+        venue.sequence, venue.conn, venue.decisions = 2, mock.Mock(), []
+        rows = {row["type"]: row for row in drills.month(Path(MONTH))}
+        kinds = runpy.run_path(str(Path(HERE).parents[1] / "adapter/marketdata/kinds.py"))
+        data_types = {kind for kind, _ in kinds["KINDS"]}
+        self.assertEqual(feed_month.MARKET_DATA, data_types)
+        for kind, row in rows.items():
+            expected = kinds["SOURCE"] if kind in data_types else "ibkr"
+            with self.subTest(sender="feed-month", kind=kind):
+                self.assertEqual(feed_month.stamp(row, venue.header, drills.ACCOUNT, 2)["source"], expected)
+            with self.subTest(sender="ira-drills", kind=kind):
+                reply = {"type": "engine.decisions", "sequence": venue.sequence, "payload": {}}
+                venue.replies = io.StringIO(json.dumps({"envelope": reply}))
+                venue.send(row)
+                self.assertEqual(json.loads(venue.conn.sendall.call_args.args[0])["source"], expected)
 
 
 class MonthStreamTest(unittest.TestCase):

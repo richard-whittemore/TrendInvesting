@@ -359,7 +359,7 @@ func TestAStopDuringAnInputMarksTheLogAfterItsGroup(t *testing.T) {
 			stop := startEngine(t, opts)
 			feed := newBoostFeed(t, opts.socketPath, boostConfiguration(t, boostConfigPath), "test-build", 2)
 			feed.sessions(0, 1)
-			held := identityBar(t, feed, 1, event.AdapterIBKR, feed.sequence)
+			held := identityBar(t, feed, 1, sourceMarketData, feed.sequence)
 			sink.hold.Store(true)
 			replied := make(chan error, 1)
 			go func() {

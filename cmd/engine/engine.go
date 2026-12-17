@@ -76,9 +76,10 @@
 // # Wire contract: only the configured adapter is served
 //
 // Every envelope names as its source the adapter the configuration names, or
-// "marketdata", the data job whose envelopes that adapter forwards. Any
-// other is refused without being recorded, and the run stops (ADR 0025,
-// point 3; adapter_identity.go).
+// "marketdata", the data job whose envelopes that adapter forwards. Each
+// source may send only its own event types. Any other source or pairing is
+// refused without being recorded, and the run stops (ADR 0025, point 3;
+// adapter_identity.go).
 //
 // The reducer's decisions are received over that socket and written to a
 // journal; that is the whole of this command's job. Four design decisions

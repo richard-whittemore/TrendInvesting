@@ -124,8 +124,9 @@ class FakeVenue:
 
     def send(self, row, expected_refusal=None):
         raw = json.dumps(row['payload'], separators=(',', ':'))
-        # The fake stands in for the adapter, the one sender a paper engine accepts (ADR 0025, point 3).
-        env = dict(row, envelope_version=1, source='ibkr', recorded_at=row['event_time'],
+        # The fake supplies snapshots, marks and cancellations and forwards the month's other rows (ADR 0025, point 3).
+        source = 'ibkr' if row['type'] in {'account.snapshot', 'market.mark.recorded', 'execution.order.lifecycle'} else 'marketdata'
+        env = dict(row, envelope_version=1, source=source, recorded_at=row['event_time'],
                    sequence=self.sequence, configuration_hash=self.header['configuration_hash'],
                    strategy_version=self.header['strategy_version'], payload_hash=hashlib.sha256(raw.encode()).hexdigest())
         # Compact, as hashed: the engine rejects a payload whose bytes differ from its hash (ADR 0016).
