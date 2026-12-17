@@ -540,6 +540,31 @@ func (o *Order) released() event.OrderReleasedPayload {
 		Side: o.Side, Quantity: o.Quantity, QuantityScale: o.QuantityScale, LimitPrice: o.LimitPrice}
 }
 
+// awaitsVenue reports whether the order is to be sent and is neither
+// acknowledged by the venue nor retired.
+func (o Order) awaitsVenue() bool {
+	return o.Send && o.State != LifecycleAcknowledged && o.State != LifecycleRetired
+}
+
+// unacknowledgedKey is the one incident of the order not being acknowledged.
+func (o Order) unacknowledgedKey() string {
+	return "order-unacknowledged:" + o.ClientOrderID + "@" + o.AccountID
+}
+
+func unacknowledgedTitle(o Order) string {
+	return fmt.Sprintf("%s: order %s not acknowledged", o.AccountID, o.ClientOrderID)
+}
+
+// describe names the order in an alert's text.
+func (o Order) describe() string {
+	return fmt.Sprintf("%s %s %s, limit %.2f, client order ID %s", o.Side, event.FormatQuantity(o.Quantity, o.QuantityScale), o.InstrumentID, o.LimitPrice, o.ClientOrderID)
+}
+
+// handAdvice says why an unacknowledged order is never placed by hand first.
+func (o Order) handAdvice() string {
+	return fmt.Sprintf("Do not place it by hand: check IBKR for an order whose orderRef is %s first, since a second order with the same tag is unknown to reconciliation (ADR 0019).", o.ClientOrderID)
+}
+
 // UnacknowledgedAlerts returns an urgent alert for every order to be sent
 // that the venue has not acknowledged within the allowed time of its
 // commit, by now, the caller's clock. It is one incident per order, keyed by
@@ -558,8 +583,7 @@ func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, d
 		if !o.Send {
 			continue
 		}
-		key := "order-unacknowledged:" + o.ClientOrderID + "@" + o.AccountID
-		order := fmt.Sprintf("%s %s %s, limit %.2f, client order ID %s", o.Side, event.FormatQuantity(o.Quantity, o.QuantityScale), o.InstrumentID, o.LimitPrice, o.ClientOrderID)
+		key, order := o.unacknowledgedKey(), o.describe()
 		switch {
 		case o.State == LifecycleRetired:
 			// Told once, whether or not it was paged as unacknowledged first.
@@ -575,11 +599,11 @@ func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, d
 				Title: fmt.Sprintf("%s: order %s acknowledged", o.AccountID, o.ClientOrderID),
 				Body:  fmt.Sprintf("The venue reported %s (%s) at %s. The earlier unacknowledged-order alert is cleared.", order, o.Acknowledgement, o.AcknowledgedAt.UTC().Format(time.RFC3339)),
 			})
-		case o.State != LifecycleAcknowledged && now.Sub(o.CommittedAt) >= within:
+		case o.awaitsVenue() && now.Sub(o.CommittedAt) >= within:
 			out = append(out, Alert{
 				Key: key, Kind: KindUnacknowledged, Severity: Urgent, AccountID: o.AccountID, At: now,
-				Title: fmt.Sprintf("%s: order %s not acknowledged", o.AccountID, o.ClientOrderID),
-				Body:  fmt.Sprintf("Order %s was committed at %s and the venue has not acknowledged it within %s. %s Do not place it by hand: check IBKR for an order whose orderRef is %s first, since a second order with the same tag is unknown to reconciliation (ADR 0019).", order, o.CommittedAt.UTC().Format(time.RFC3339), within, stateAdvice(o.State), o.ClientOrderID),
+				Title: unacknowledgedTitle(o),
+				Body:  fmt.Sprintf("Order %s was committed at %s and the venue has not acknowledged it within %s. %s %s", order, o.CommittedAt.UTC().Format(time.RFC3339), within, stateAdvice(o.State), o.handAdvice()),
 			})
 		}
 	}
