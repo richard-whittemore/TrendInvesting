@@ -512,7 +512,7 @@ const costsReachUnknown = "costs incomplete: how far the Flex reader has recorde
 
 // costsBehind reports whether costs recorded through coveredTo have fallen
 // behind the summary's date by more than the reader's lag
-// (lastTwoDaysCosts), measured after the reader's evening run: the reading
+// (lastTwoDaysCosts), measured after the reader's morning run: the reading
 // of the last session before date covers to the day before its statement's
 // last day, so more than two sessions after coveredTo and before date is
 // behind. A day the calendar does not hold is behind, since how far behind
@@ -528,6 +528,6 @@ func costsBehind(coveredTo, date string) bool {
 }
 
 // lastTwoDaysCosts is the reader's lag, as for transfers (lastTwoDays): a
-// posting dated D is first in the statement read on the evening of the next
-// session.
+// posting dated D is counted as recorded by the reading on the morning of the
+// second session after it, whose statement is the first to end after D.
 const lastTwoDaysCosts = "costs from the last two trading sessions may not be recorded yet"

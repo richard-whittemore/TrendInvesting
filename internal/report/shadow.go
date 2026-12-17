@@ -254,10 +254,11 @@ func assumption(benchmark string, reinvestedAny bool, priceOnly [][2]string, lef
 	return "Counted: " + strings.Join(parts, "; ") + ". Both returns are time-weighted; fees and interest stay in the account's own result."
 }
 
-// lastTwoDays is the reader's lag: a transfer posted on day D is first in
-// the statement read on the evening of the next session, so the summary two
-// sessions after D is the first to include it (reconciliation chapter,
-// "When"; a Friday transfer is in Tuesday's summary).
+// lastTwoDays is the reader's lag: a transfer posted on day D is counted
+// as recorded by the reading on the morning of the second session after it,
+// whose statement is the first to end after D, so the summary two sessions
+// after D is the first sure to include it (reconciliation chapter, "No day is
+// skipped" and "When"; a Friday transfer is in Tuesday's summary).
 const lastTwoDays = "deposits or withdrawals from the last two trading sessions may not be recorded yet"
 
 // inWords joins items as a list in words: "a", "a and b", "a, b and c".

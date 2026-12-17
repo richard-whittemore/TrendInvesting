@@ -1425,7 +1425,7 @@ func ChannelRefusedAlert(account, channel string, err error, at time.Time) Alert
 	return Alert{
 		Key: "channel-refused:" + account + ":" + channel + ":" + err.Error(), Kind: KindChannelRefused, Severity: Urgent, AccountID: account, At: at,
 		Title: fmt.Sprintf("%s: the reporter cannot deliver to %s", account, channel),
-		Body:  fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels, but none reaches %s until it is fixed. Check the secrets file (/etc/trend-investing/secrets.env) and journalctl -u ti-reporter@<instance>.", channel, err, channel),
+		Body:  fmt.Sprintf("The reporter set the %s channel aside: %s. Every alert still goes to the other channels, but none reaches %s until it is fixed. Check the secrets file (`sudo ti-secrets edit secrets.env`; on disk it is encrypted, /etc/trend-investing/secrets.env.gpg) and journalctl -u ti-reporter@<instance>.", channel, err, channel),
 	}
 }
 

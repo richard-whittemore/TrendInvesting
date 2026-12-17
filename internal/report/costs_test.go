@@ -524,17 +524,17 @@ func TestWhatCannotBeReadOfTheCostsStatusOrAKeptFillIsSaid(t *testing.T) {
 	}
 }
 
-func TestTheNightlyReadersNormalReachIsNotBehind(t *testing.T) {
+func TestTheMorningReadersNormalReachIsNotBehind(t *testing.T) {
 	s := costSeries(t)
-	// The reading on the evening of the session before the summary's day ends
+	// The reading on the morning of the session before the summary's day ends
 	// its statement a session earlier and covers to the day before that.
 	for name, tc := range map[string]struct {
 		coveredTo, date string
 		behind          bool
 	}{
-		"a Wednesday after Tuesday evening's reading": {"2024-01-07", "2024-01-10", false},
-		"a Monday after Friday evening's reading":     {"2024-01-03", "2024-01-08", false},
-		"a Friday after Thursday evening's reading":   {"2024-01-02", "2024-01-05", false},
+		"a Wednesday after Tuesday morning's reading": {"2024-01-07", "2024-01-10", false},
+		"a Monday after Friday morning's reading":     {"2024-01-03", "2024-01-08", false},
+		"a Friday after Thursday morning's reading":   {"2024-01-02", "2024-01-05", false},
 		"a Wednesday with Tuesday's reading missed":   {"2024-01-04", "2024-01-10", true},
 	} {
 		got := summarizeCosts(t, s, report.CostLedger{Read: true, State: "read", CoveredTo: tc.coveredTo}, tc.date).Costs

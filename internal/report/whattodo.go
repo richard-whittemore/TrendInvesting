@@ -92,7 +92,7 @@ var whatToDo = []whatToDoEntry{
 	{"%s: the server's clock failed its check",
 		"Run the check by hand and fix the time syncing, or on the Mac mini turn on the Mac's automatic date and time (server, \"The clock\").", nil, &byHand{exempt: map[string]allowance{"": {"the clock check run by hand, not an order", []string{"Run the check by hand"}}}}},
 	{"%s: IB Gateway is logged out",
-		"Check the selected login on IBKR's website, log out of any other session with the paper username, delete /var/lib/ti-gateway/login-failures and run sudo systemctl restart ti-gateway (server, \"The Gateway is logged out\").", nil, nil},
+		"Check the selected login on IBKR's website, log out of any other session with the paper username; only if the Gateway's journal says login retries stopped, delete /var/lib/ti-gateway/login-failures; then run sudo systemctl restart ti-gateway (server, \"The Gateway is logged out\").", nil, nil},
 	{"%s: sell of %s incomplete after the session ending %s (%s shares outstanding)",
 		"Stop the account's adapter (sudo systemctl stop ti-adapter@<instance>), then its engine (sudo systemctl stop ti-engine@<instance>).", nil, nil},
 	{"%s: operator clearance %s refused",

@@ -197,3 +197,30 @@ func TestTheGatewayUnitsFailedPageSaysWhenSystemdRestartsIt(t *testing.T) {
 		t.Errorf("body tells the owner systemd never restarts the Gateway: %s", a.Body)
 	}
 }
+
+// TestTheStateAtStartLineSaysWhenSystemdRestartsAGateway: a Gateway's unit has
+// Restart=always, so the line lists it apart from the units systemd never
+// restarts and says which stops wait for the owner (server.md, "What can go
+// wrong, and what happens then"); the port guard is not a Gateway.
+func TestTheStateAtStartLineSaysWhenSystemdRestartsAGateway(t *testing.T) {
+	a, _ := report.WithFailedUnits(report.Alert{AccountID: "boost"}, false,
+		[]string{"ti-gateway.service", "ti-engine@boost.service", "ti-gateway@trad-ira.service", "ti-gateway-guard.service"})
+	_, gateways, found := strings.Cut(a.Body, "Failed Gateway unit(s), which systemd starts again after most stops")
+	if !found {
+		t.Fatalf("no Gateway line: %s", a.Body)
+	}
+	trading, _, _ := strings.Cut(a.Body, "Failed Gateway unit(s)")
+	for _, unit := range []string{"ti-gateway.service", "ti-gateway@trad-ira.service"} {
+		if strings.Contains(trading, unit+" (read") || !strings.Contains(gateways, unit+" (read") {
+			t.Errorf("%s is not on the Gateway line alone: %s", unit, a.Body)
+		}
+	}
+	for _, unit := range []string{"ti-engine@boost.service", "ti-gateway-guard.service"} {
+		if !strings.Contains(trading, unit+" (read") || strings.Contains(gateways, unit+" (read") {
+			t.Errorf("%s is not on the line of units systemd does not restart: %s", unit, a.Body)
+		}
+	}
+	if !strings.Contains(gateways, "waits for you") || a.PublicBody != a.Body {
+		t.Errorf("the Gateway line does not say a failed one waits for the owner, on both texts: %+v", a)
+	}
+}
