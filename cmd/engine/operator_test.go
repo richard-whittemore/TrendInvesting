@@ -21,6 +21,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/operator"
 	"github.com/richard-whittemore/TrendInvesting/internal/replay"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 	"github.com/richard-whittemore/TrendInvesting/transport"
 )
 
@@ -259,6 +260,64 @@ func TestAnOperatorInputIsDeliveredOnce(t *testing.T) {
 	}
 	if want := fmt.Sprintf("the adapter's next input carries sequence %d", next); !strings.Contains(out.String(), want) {
 		t.Errorf("the resume reported %q, want it to say %q", out.String(), want)
+	}
+}
+
+// A delivery marker and the engine's recording message prove only that the
+// input was journalled. Another account's engagement is refused and leaves
+// the switch off (ADR 0026, point 3, and docs/manual/operator.md).
+func TestWrongAccountKillSwitchIsDeliveredButRefused(t *testing.T) {
+	comp, err := compose(boostConfigPath, "test-build", boostSession(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	buffer := &memoryLog{}
+	log, err := journal.CreateLog(buffer, logHeader(comp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := journal.NewDurableRecorder(comp.handler, log, journal.DefaultMaxRecords)
+	engine, err := replay.New(recorder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Apply(t.Context(), comp.configEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	inbox := directInbox(t, recorder, comp.configurationHash)
+	inbox.strategyVersion, inbox.out = comp.strategyVersion, &out
+	other := writeKillSwitch(t, inbox.dir, "other-account", boostSession(0), true)
+	if _, err := inbox.deliver(t.Context(), engine, event.Envelope{Sequence: 2}); err != nil {
+		t.Fatal(err)
+	}
+
+	for suffix, want := range map[string]string{
+		deliveredSuffix: "journalled at sequence 2",
+		refusedSuffix:   "kill switch for account",
+	} {
+		note, err := os.ReadFile(filepath.Join(inbox.notes, other.FileName()+suffix))
+		if err != nil || !strings.Contains(string(note), want) {
+			t.Errorf("%s: note %q (%v), want %q", suffix, note, err, want)
+		}
+	}
+	_, after, found := strings.Cut(out.String(), "engine: recorded operator input "+other.ID+" at sequence 2")
+	if !found || !strings.Contains(after, "engine: refused operator record "+other.FileName()+":") {
+		t.Errorf("want the same switch recorded then refused, got:\n%s", out.String())
+	}
+	recovered, err := journal.RecoverLog(bytes.NewReader(buffer.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := operatorInputs(recovered.Entries); len(got) != 1 || got[0].ID != other.ID {
+		t.Fatalf("journalled operator inputs %+v, want %s", got, other.ID)
+	}
+	end, err := restart.ReadEndState(recovered.Entries, comp.accountID, "run.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end.KillSwitchEngaged {
+		t.Error("another account's instruction engaged the switch")
 	}
 }
 

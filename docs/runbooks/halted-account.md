@@ -16,12 +16,11 @@ approve.
    must sell at IBKR, stop the adapter, then the engine, first, as the manual's
    "Selling by hand safely" says (`docs/manual/states-and-kill-switch.md`):
    the kill switch does not stop the sale back to 98%. To investigate
-   without trading, record the kill switch so the program sends nothing new
-   but the sale back to 98%:
-   `sudo -u ti-operator operator kill-switch -inbox <inbox> -account <account> -state engaged -by owner -detail "halted: investigating"`
-   (run the tool as `ti-operator`, the user that writes your instructions;
-   the engine reads them through its group, docs/manual/operator.md,
-   "Who can write an instruction").
+   without trading, use [the switch command for this
+   account](../manual/states-and-kill-switch.md#the-kill-switch) and
+   [check acceptance](../manual/operator.md#checking-the-switch). If unsure,
+   stop the adapter first, then the engine, then check and cancel working
+   orders in IBKR's own app.
 2. **Read what happened.** On the server:
    - `journal-query refusals <durable log>`: the refusal that moved the
      account, its reason and detail, and the `engine-state` row naming the
@@ -69,10 +68,12 @@ approve.
    order it has released waits in the adapter. The engine writes its journal.
    Start the adapter again only after the fresh run's engine is running.
 4. **Write the approval** from the stopped run's log. To leave the incident
-   behind, clear it by its ID:
+   behind, clear it by its ID. First define
+   [`engine_account`](../manual/operator.md#reading-the-account) and replace
+   `<instance>` with `boost` or `trad-ira`.
 
    ```
-   sudo -u ti-trader operator approve -log <latest run>.log -account <account> -by owner \
+   sudo -u ti-trader operator approve -log <latest run>.log -account "$(engine_account <instance>)" -by owner \
      -clear-incident <incident id> -out approval-<new run>.json
    ```
 
@@ -86,8 +87,8 @@ approve.
    read after that ([operator](../manual/operator.md), "A refused report on a
    sale").
 5. If the tool warns the kill switch was engaged, and you still want it on,
-   record it again now (`sudo -u ti-operator operator kill-switch ... -state engaged`): a fresh
-   run starts with it released.
+   [record it again now](../manual/states-and-kill-switch.md#the-kill-switch).
+   A fresh run starts with it released. Check acceptance after the first input.
 6. **Start the fresh run** as `durable-log.md`, "Start a fresh run after an
    earlier one", steps 4 and 5, with `-approval` the file from step 4.
 7. **Watch the first session** against IBKR before leaving it unattended.
