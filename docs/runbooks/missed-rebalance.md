@@ -64,8 +64,11 @@ mid-rebalance", below.
    The client order ID is in the note of the `lifecycle-` and `retired` rows
    only: `planned`, `released` and `fills` rows do not carry it. For an open order with no such row,
    take it from the order's `risk.order.released` record in the durable log.
-2. **Look at each open order at IBKR**, and compare the shares IBKR shows
-   traded with the `fills` rows.
+2. **Check for live buys before you cancel anything.** If every sell of the
+   rebalance has ended and the open orders are buys IBKR is still working in
+   today's session, they are live, not stuck: **do not cancel or clear them.**
+   Let them finish, and stop here. Otherwise look at each open order at IBKR,
+   and compare the shares IBKR shows traded with the `fills` rows.
    - **Still working:** cancel it, and wait until IBKR shows it ended.
    - **Shares traded that `fills` does not show:** keep the adapter running so
      the fill can reach the log. If it does not, **stop: do not clear**. No
@@ -74,9 +77,9 @@ mid-rebalance", below.
      clearance below").
 3. **With the adapter running, let the ends reach the log, then do step 1
    again.**
-   - **Every sell has ended:** the rebalance is no longer stuck. The last
-     sell's end makes the engine release the buys, under the same tag. They
-     are live orders: **do not clear or cancel them as stuck.** Leave them to
+   - **Every sell has ended, and buys are open that were not in your first
+     list:** the rebalance is no longer stuck. The last sell's end makes the
+     engine release the buys, under the same tag. They are live orders: **do not clear or cancel them as stuck.** Leave them to
      finish. (After a retired sell there are no buys.)
    - **Nothing is open:** there is nothing to clear. Stop here; the engine
      would refuse a clearance.
@@ -236,10 +239,17 @@ The fresh run never released those orders, so it refuses any IBKR report on
 them, and the adapter stops. So every order must have ended at IBKR **before**
 the adapter starts on the fresh run.
 
-**If the engine is still running and you can choose the moment**, do not stop
-it yet. Let every order finish, or follow "A stuck rebalance" above, so that
+**If the engine is running the rebalance it released itself, and you can
+choose the moment**, do not stop it yet. Let every order finish, or follow "A stuck rebalance" above, so that
 the ends reach this run's log. Then stop the adapter, then the engine. The
 approval then states no rebalance in progress and there is nothing to clear.
+
+**If the engine is running a fresh run whose approval carried the rebalance
+in**, the orders' ends can never reach this run's log, so do not wait for
+them. Stop the adapter only, then do steps 2 and 3 below, reading `fills` in
+the log of the run that released the orders. Skip steps 4 and 5: this run is
+already approved. Then do steps 6 and 7, naming exactly the orders its
+approval stated.
 
 **If the engine is already stopped:**
 
