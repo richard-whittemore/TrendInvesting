@@ -1527,17 +1527,21 @@ if test "$mode" = release; then
     fi
   fi
   # The same tag again completes the move from the previous build, so a rollback
-  # undoes what that move replaced too: all of them, when nothing says which. An
-  # unfinished run from the previous build to this one is that move, and moved
-  # may be older; with no moved.next left it had already become moved. One the
-  # other way was leaving this build: its lists are not that move's and may name
-  # fewer programs. moved may be in either order, since a rollback keeps it.
+  # undoes what that move replaced too: all of them, when nothing says which.
+  # moved is asked first: the list of a move that finished has become moved by
+  # now, so a moved.next still there is from a run that never finished and may
+  # name programs that move left alone (docs/manual/server.md, "Installing by
+  # class"). Only with no such moved do the lists of an unfinished run from the
+  # previous build to this one count. One the other way was leaving this build:
+  # its lists are not that move's and may name fewer programs. moved may be in
+  # either order, since a rollback keeps it.
   from=$cur
   undo=$moving
   if test "$cur" = "$tag"; then
     from=$(read_state previous)
-    if { moved_toward "$releases/installing" "$from" "$tag" >/dev/null && had=$(moved_toward "$releases/moved.next" "$from" "$tag"); } \
-      || had=$(moved_between "$releases/moved" "$from" "$tag") || had=$(moved_toward "$releases/installing" "$from" "$tag"); then
+    if had=$(moved_between "$releases/moved" "$from" "$tag") \
+      || { moved_toward "$releases/installing" "$from" "$tag" >/dev/null && had=$(moved_toward "$releases/moved.next" "$from" "$tag"); } \
+      || had=$(moved_toward "$releases/installing" "$from" "$tag"); then
       undo="$moving $(printf '%s' "$had" | tr '\n' ' ')"
     else
       undo=$(printf '%s\n' "$release_programs" | awk '$2 != "engine" { print $1 }' | tr '\n' ' ')

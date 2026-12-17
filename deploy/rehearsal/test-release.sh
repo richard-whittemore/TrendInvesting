@@ -2548,6 +2548,22 @@ for at in bin/ti-reporter releases/.replaced; do
   expect "the rollback after a whole repeat killed at $at" 0 "$(run --rollback)"
   on "the rollback after a whole repeat killed at $at" v1.0.0 own
 done
+# Nor does one killed between its two lists, so that moved.next names the
+# weekend programs and the mark does not: --auto-only may finish that install,
+# and its rollback leaves them alone.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+run --rollback >/dev/null
+own_weekend
+still_auto "--auto-only before a whole repeat killed between its lists"
+expect "a whole repeat killed between its lists" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/installing run v1.1.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+on "a whole repeat killed between its lists" v1.1.0 own
+expect "--auto-only after a whole repeat killed between its lists" 0 "$(run --auto-only v1.1.0)"
+on "--auto-only after a whole repeat killed between its lists" v1.1.0 own
+expect "the rollback after a whole repeat killed between its lists" 0 "$(run --rollback)"
+on "the rollback after a whole repeat killed between its lists" v1.0.0 own
 # A finished install's list that cannot be put on disk as moved refuses the next
 # run with nothing replaced, and the list is still right for the one after it.
 fresh_server
