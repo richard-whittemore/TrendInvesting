@@ -423,14 +423,23 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
 
     Each execution counts once, as event.OrderReports.Fill counts it: a fill
     ID read before, for the same execution, is a redelivery and adds
-    nothing. The engine's log commits an input it refused, and the mark of
-    the refusal (from rules 1.43.0) is not read here, so a fill it would refuse cannot be told from the log
-    alone: one reusing a fill ID for another execution, taking the
+    nothing. The engine's log commits an input it refused, and marks it only
+    from rules 1.43.0, so a fill it would refuse is judged here too: one reusing a fill ID for another execution, taking the
     snapshot's holding below zero, naming an order already ended by a
     terminal report or a retirement (execution.order.retired), another
     account or quantity scale, or one that cannot
     be read raises LimitRefused(SELL_FILLS) rather than be guessed at (fail
     closed).
+
+    A terminal report or retirement the log marks as refused
+    (relay.CommittedInput's refused) ends no order here, as it ended none for
+    the engine (docs/manual/engine.md, "When two sells carry one IBKR order
+    ID"). The mark loosens nothing else: what such a report says of the
+    order's quantity, or its naming no order, still counts against a fill
+    (below). A marked fill of the rebalance's sell raises
+    LimitRefused(SELL_FILLS): IBKR may have made the trade, and the engine
+    counted it in no book. So does a mark journalled through the trigger that
+    cannot be read (damaged), whatever it stands beside.
 
     A sell's fills after the snapshot are bounded by its own release:
     released maps each client order ID the engine released to be sent
@@ -489,6 +498,9 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
     for item in sorted(inputs, key=lambda i: i.sequence):
         if item.sequence > through:
             break
+        if item.damaged is not None:
+            raise LimitRefused(SELL_FILLS, "whether the engine counted input {} is not known: {}".format(
+                item.id, item.damaged))
         payload = item.payload if isinstance(item.payload, dict) else {}
         cid = payload.get("client_order_id")
         # A terminal report or a retirement ends the order: the engine
@@ -497,7 +509,8 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
         if item.sequence > after and (item.event_type == RETIRED_TYPE or (
                 item.event_type == LIFECYCLE_TYPE and payload.get("status") in LIFECYCLE_TERMINAL)):
             if _names_order(cid):
-                ended.add(cid)
+                if item.refused is None:
+                    ended.add(cid)
             elif item.event_type == RETIRED_TYPE:
                 unnamed_retirement = True
             continue
@@ -516,6 +529,9 @@ def decision_account(inputs, cash_rule, decided, tag, max_age, through, released
             if earlier == execution:
                 continue  # a redelivery of an execution read before
             raise LimitRefused(SELL_FILLS, "fill {} of {} reuses its ID for another execution".format(fill_id, cid))
+        if item.refused is not None:
+            raise LimitRefused(SELL_FILLS, "the engine's log marks fill {} of {} as refused: IBKR may have made the "
+                               "trade, and it is in no book".format(fill_id, cid))
         price, commission = _number(payload.get("price")), _number(payload.get("commission"))
         try:
             quantity = shares(payload.get("quantity"), payload.get("quantity_scale", 0))

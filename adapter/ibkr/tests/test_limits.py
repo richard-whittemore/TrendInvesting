@@ -707,7 +707,7 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
     The engine reads a repeated fill ID as a redelivery and refuses a fill
     that reuses an ID for another execution, takes an order past its shares,
     names a terminal order or another account (event.OrderReports.Fill). Its
-    log commits a refused input too, and its mark of the refusal is not read, so a fill the
+    log commits a refused input too, and marks it only from rules 1.43.0, so a fill the
     adapter cannot show the engine counted refuses the buys (sell-fills).
     """
 
@@ -1050,6 +1050,70 @@ class BuyPhaseCountsEachExecutionOnce(unittest.TestCase):
             with self.subTest(tag=tag_time, report=report_time), self.assertRaises(LimitRefused) as refused:
                 self.checker()(order, [order], report_trigger(8, client_order_id(tag, "AAA", "sell"), report_time))
             self.assertEqual(refused.exception.limit, "stale-decision")
+
+
+class AReportTheEngineRefusedEndsNoSell(unittest.TestCase):
+    """A report the engine's log marks as refused ended nothing for the engine, so it ends nothing here
+    (docs/manual/engine.md, "A venue report the engine refuses")."""
+
+    FILL_AT = "2030-01-07T15:10:00Z"
+
+    def account(self, *later):
+        inputs = [snapshot_input(1, DECIDED, net=10000.0, positions=[("AAA", 50)], total=5000.0), *later]
+        decided = datetime(2030, 1, 4, 21, 0, tzinfo=timezone.utc)
+        return limits.decision_account(inputs, "total-cash", decided, REBALANCE, timedelta(minutes=30), 9,
+                                       {SOLD: Decimal(50)}, {SOLD: 1})
+
+    def refuses(self, *later):
+        with self.assertRaises(LimitRefused) as refused:
+            self.account(*later)
+        self.assertEqual(refused.exception.limit, "sell-fills")
+        return str(refused.exception)
+
+    def test_a_fill_after_a_marked_cancellation_or_retirement_is_counted(self):
+        fill = fill_input(3, SOLD, "AAA", 50, 100.0, 1.0, self.FILL_AT)
+        for end in (lifecycle_input(2, SOLD, "AAA", "canceled", "2030-01-07T15:05:00Z"),
+                    retired_input(2, SOLD, "AAA", "2030-01-07T15:05:00Z")):
+            with self.subTest(end=end.event_type):
+                account = self.account(end._replace(refused="its venue order ID is another order's"), fill)
+                self.assertEqual((account.holdings["AAA"], account.cash), (0, 9999.0))
+                # Unmarked, as in every log of rules before 1.43.0, it ends the sell.
+                self.refuses(end, fill)
+                # So does one counted as well as one refused.
+                self.refuses(end._replace(refused="x"), end._replace(sequence=3), fill._replace(sequence=4))
+
+    def test_a_marked_report_is_still_held_against_a_fill_where_it_may_only_refuse_it(self):
+        fill = fill_input(3, SOLD, "AAA", 50, 100.0, 1.0, self.FILL_AT)
+        at = "2030-01-07T15:05:00Z"
+        self.refuses(lifecycle_input(2, SOLD, "AAA", "canceled", at, quantity=30)._replace(refused="x"), fill)
+        self.refuses(lifecycle_input(2, "", "AAA", "canceled", at)._replace(refused="x"), fill)
+        self.refuses(retired_input(2, "", "AAA", at)._replace(refused="x"), fill)
+
+    def test_a_marked_fill_of_the_rebalances_sell_refuses_the_buys(self):
+        # IBKR may have made the trade, and the engine counts it in no book.
+        fill = fill_input(2, SOLD, "AAA", 30, 100.0, 1.0, self.FILL_AT)
+        self.assertEqual(self.account(fill).cash, 7999.0)
+        self.assertIn("marks", self.refuses(fill._replace(refused="x")))
+        # A fill counted first is counted once, whatever a later copy's mark says.
+        self.assertEqual(self.account(fill, fill._replace(sequence=3, refused="x")).cash, 7999.0)
+        self.refuses(fill._replace(refused="x"), fill._replace(sequence=3))
+
+    def test_a_damaged_mark_refuses_the_buys(self):
+        end = lifecycle_input(2, SOLD, "AAA", "submitted", "2030-01-07T15:05:00Z")
+        self.assertEqual(self.account(end).cash, 5000.0)
+        self.assertIn("line 4", self.refuses(end._replace(damaged="the log cannot be read at line 4")))
+        # One journalled after the trigger is not read.
+        self.assertEqual(self.account(end._replace(sequence=10, damaged="x")).cash, 5000.0)
+
+    def test_the_buys_a_sells_true_fill_releases_after_a_marked_cancellation_pass(self):
+        inputs = BuyPhaseInTheNextSession().inputs()
+        cancel = lifecycle_input(7, SOLD, "AAA", "canceled", "2030-01-07T14:30:00Z")
+        fill = inputs[-1]._replace(sequence=8)
+        order = release("c1", tag=REBALANCE, instrument="BBB", quantity=70)
+        lim = ira_limits(max_order_fraction=1.0, cash_rule="total-cash")
+        limit_check(lim, inputs[:-1] + [cancel._replace(refused="x"), fill])(order, [order], fill_trigger(fill))
+        with self.assertRaises(LimitRefused):
+            limit_check(lim, inputs[:-1] + [cancel, fill])(order, [order], fill_trigger(fill))
 
 
 def sell_release(quantity=50, cid=None, sequence=1, send=True, scale=0):

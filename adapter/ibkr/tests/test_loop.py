@@ -45,7 +45,7 @@ from relay import (RELEASED, EarlierRunInput, HandoverRecordInvalid, PendingInpu
                    main as relay_main, read_engine_log, resolve, retire_order, run_identity, settle_ended_run)
 import loop as loop_module
 import relay as relay_module
-from reports import FILL_TYPE, LIFECYCLE_TYPE, UnreportableOrder
+from reports import FILL_TYPE, LIFECYCLE_TYPE, RefusedRecord, UnreportableOrder
 from orders import NEW_YORK, AccountNotNamed, ExecutionReport, OrderStatusReport, UnrecognisedOrderReport
 
 TESTDATA = tests_dir / "testdata"
@@ -4011,6 +4011,45 @@ class LoopTests(unittest.TestCase):
         records = loop._journalled([("run-1", SimpleNamespace(inputs=[]))])
         self.assertEqual([r.payload["status"] for r in records], ["submitted", "canceled"])
 
+    def test_a_report_a_runs_log_marks_as_refused_is_seeded_as_refused_wherever_a_copy_lies(self):
+        # The run-ended settlement and the input awaiting its reply hold the
+        # report without its mark: only the log of the run that read it has it.
+        loop = self.loop()
+        pending = PendingInput(self.pending)
+
+        def report(name, n, **mark):
+            payload = {"account_id": ACCOUNT, "order_id": "order:1:{}".format(n), "client_order_id": name,
+                       "status": "canceled", "occurred_at": "2026-10-17T13:30:00Z"}
+            return SimpleNamespace(id="in:" + name, event_type=LIFECYCLE_TYPE, schema_version=2, payload=payload,
+                                   **dict({"refused": None, "damaged": None}, **mark))
+
+        marked, plain, waiting = report("tw-a", 1, refused="x"), report("tw-b", 2), report("tw-c", 3, refused="x")
+        for item, run in ((marked, "run-0"), (marked, "run-1"), (plain, "run-1")):
+            pending.record_run_ended({
+                "input": {"id": item.id, "type": LIFECYCLE_TYPE, "schema_version": 2, "payload": item.payload},
+                "refused": "run ended", "reason": "a fresh run", "run": run, "unsent": [], "outbox": [],
+                "at": "2026-10-17T13:30:00+00:00", "session_date": "2026-10-17"})
+        pending.save({"id": waiting.id, "type": LIFECYCLE_TYPE, "schema_version": 2,
+                      "recorded_at": "2026-10-17T13:30:00Z", "payload": waiting.payload})
+
+        def seeded(current):
+            chain = [("run-2", SimpleNamespace(inputs=current)), ("run-1", SimpleNamespace(inputs=[marked, plain]))]
+            return [(r.payload["client_order_id"], isinstance(r, RefusedRecord)) for r in loop._journalled(chain)]
+        # Settled in a run the chain does not read, a copy has no mark to go by.
+        self.assertEqual(seeded([waiting]), [("tw-a", False), ("tw-a", True), ("tw-b", False), ("tw-a", True),
+                                             ("tw-b", False), ("tw-c", True), ("tw-c", True)])
+        # Not read yet by the run now running, it reads as before.
+        self.assertEqual(seeded([])[-1], ("tw-c", False))
+        # Counted as well as refused, its copy reads as counted.
+        self.assertEqual(seeded([waiting, report("tw-c", 3)])[-1], ("tw-c", False))
+
+    def test_a_damaged_mark_stops_the_adapter_at_start(self):
+        item = SimpleNamespace(id="in:1", event_type="market.session.closed", schema_version=1, payload={},
+                               refused=None, damaged="the log cannot be read at line 4")
+        with self.assertRaises(ReportRecordInvalid) as raised:
+            self.loop()._journalled([("run-1", SimpleNamespace(inputs=[item]))])
+        self.assertIn("line 4", str(raised.exception))
+
     def test_a_settlement_is_seeded_after_the_run_it_ended_and_before_the_runs_after_it(self):
         # One of a run older than the chain was made before every run of it.
         loop = self.loop()
@@ -4029,7 +4068,8 @@ class LoopTests(unittest.TestCase):
 
         def log(*names):
             return SimpleNamespace(inputs=[SimpleNamespace(id="logged:" + name, event_type=LIFECYCLE_TYPE,
-                                                           schema_version=2, payload=status(name, n))
+                                                           schema_version=2, payload=status(name, n), refused=None,
+                                                           damaged=None)
                                            for name, n in names])
         settle("run-0", "older-than-the-chain", 1)
         settle("run-1", "ended-run-1", 2)
