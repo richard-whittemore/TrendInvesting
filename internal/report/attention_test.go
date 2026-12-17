@@ -202,6 +202,54 @@ func (s *stream) settled(n int, input string, explained bool) {
 	s.caused("later:" + input)
 }
 
+// TestWhatToDoAboutAReconciliationGoesByWhetherItNeedsAction: an increase and
+// a decrease found pending share one title, and only the increase, which is
+// for information, is spared the recovery runbook (alerts-and-dashboard.md,
+// "Action needed or for information").
+func TestWhatToDoAboutAReconciliationGoesByWhetherItNeedsAction(t *testing.T) {
+	const runbook = "Follow docs/runbooks/reconciliation.md, \"First, in every case\"."
+	for _, c := range []struct {
+		name      string
+		change    int64
+		attention report.Attention
+		want      string
+	}{
+		{"for information", 50000, report.ForInformation, "Nothing now, if you moved money that day; otherwise check IBKR's activity for the transfer (docs/manual/reconciliation.md, \"A deposit or withdrawal you make\")."},
+		{"action needed", -50000, report.ActionNeeded, runbook},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newStream(t)
+			s.pendingRead(1, "reconciliation:1", c.change, "")
+			alerts := pendingAlerts(t, s)
+			if len(alerts) != 1 || alerts[0].Attention() != c.attention {
+				t.Fatalf("alerts = %+v, want one that is %q", alerts, c.attention)
+			}
+			if got := report.WhatToDo(alerts[0].Title); got != runbook {
+				t.Fatalf("WhatToDo(%q) = %q, want %q", alerts[0].Title, got, runbook)
+			}
+			if got := report.WhatToDoAbout(alerts[0]); got != c.want {
+				t.Errorf("WhatToDoAbout = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestWhatToDoAboutAnyOtherKindIsWhatItsTitleSays: the money-movement text is
+// a reconciliation's alone, so another kind keeps its title's instruction
+// whether it is for information or needs action.
+func TestWhatToDoAboutAnyOtherKindIsWhatItsTitleSays(t *testing.T) {
+	for _, k := range declaredKinds(t) {
+		if k == report.KindReconciliation {
+			continue
+		}
+		// The title is a reconciliation's, so the kind alone decides.
+		a := report.Alert{Kind: k, NoAction: true, Title: "joint: reconciliation pending-cash-read (close:reconciliation:1)"}
+		if got, want := report.WhatToDoAbout(a), "Follow docs/runbooks/reconciliation.md, \"First, in every case\"."; got != want || got != report.WhatToDo(a.Title) {
+			t.Errorf("%q: WhatToDoAbout = %q, want %q", k, got, want)
+		}
+	}
+}
+
 // TestAnAlertForInformationIsOpenUntilItClears: it is listed in the daily
 // summary while the difference pends, whether or not it was acknowledged, and
 // is over once the difference is decided, either way; the decision that
