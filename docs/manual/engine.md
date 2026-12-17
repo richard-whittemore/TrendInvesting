@@ -292,6 +292,7 @@ Read them with `journalctl -u ti-engine@<instance> -n 20`.
 | An order breaks a hard limit, or the kill switch or a Degraded or Halted state stops it | The risk gate refuses it. | See [states-and-kill-switch](states-and-kill-switch.md), "What can go wrong". |
 | An input refused with a message starting `targetweight:` (a bar out of order, for another instrument, on another price base, or before the warm-up start) | Nothing is decided from that input; the adapter is told why. | Read the adapter's journal: it is a fault in what was delivered, not in the decision. See [IBKR adapter](ibkr-adapter.md) and [market data](market-data.md). |
 | `targetweight: retirement ... names order ..., which a venue has named or reported executed, in a record read or refused` (Boost), or `... retires order ..., which a venue record names, so it was sent or may have been` (the Traditional IRA) | The order may have reached IBKR, so the engine refuses to count it as never sent, and plans nothing in its place: "A refused report from IBKR, and the order it names", below. | Do not retire it again. Look in IBKR for the order and any fill of it, then start a fresh run you approve with what the account really holds ([restart](restart.md)); in Boost, if the order is the sale back to 98%, the approval states it attempted, and any sale still needed is yours to make by hand. |
+| `the run stops for a person to investigate ...: the engine counted ... and then failed, so its state needs investigation` | The engine counted a report and then failed at what should follow, such as planning the buys after the last sale. It records that, answers the adapter, and stops with an error, so its unit fails and you are paged. `-resume` refuses the log. | "A report counted before the engine failed", below. Leave the log unchanged, check every open order and trade at IBKR, and open an issue. |
 | `input "..." of type "..." names source "...", and this run's configuration names the adapter "ibkr"` | Something other than the IBKR adapter sent the engine an input in dry-run, paper or live, or claimed one of the engine's own names (`engine`, `operator`, `ibkr-flex`). The engine refuses it, decides nothing from it and stops with an error, so its unit fails and you are paged (ADR 0025, point 3). The input is **not** in the durable log; this line, in the service journal, is the record of it, with its ID, type and source. | Find what connected to the engine's socket and stop it first: a restart with it still sending stops again. Then resume the run as after a crash ([restart](restart.md)). If a resume was itself stopped this way before it recorded anything new, its log is only a copy: resume the run it copied, which the engine names. |
 | `... was given sequence N and not recorded; the run stops, so its log ends at sequence N-1` | The durable log could not be written (the disk is full, or failing), or the run reached one of its own limits (the records one run may hold, or the decisions one input may cause: ADR 0017); the text before it says which. It releases nothing more and stops: a decision is never answered before it is on disk (ADR 0027). The process exits with an error. | Free space (`df -h /var/lib/trend-investing`). The log is intact up to the last recorded input, so resume it as after a crash ([restart](restart.md)); the adapter sends the unrecorded input again. If the text names a limit, freeing space does not help and a resumed run may stop the same way: start a fresh run you approve instead, and open an issue. |
 | `the engine refused the input: timeout: ...` in the **adapter's** log (`journalctl -u ti-adapter-boost`), saying `decision abandoned` or `this decision's deadline passed while it was still running ...; no further decisions will be made` | A decision took longer than `-decision-timeout` (5 seconds). The engine can no longer vouch for its state, so it decides nothing more, though it stays running and prints nothing about it itself. The adapter stops with the input unanswered. | Stop the adapter, then the engine, as two commands: `sudo systemctl stop ti-adapter-boost`, then `sudo systemctl stop ti-engine@boost` (for the Traditional IRA, `ti-adapter@trad-ira`, then `ti-engine@trad-ira`). If the first fails, stop there and read the adapter's log. Stopping only the engine is not enough: an order it has released waits in the adapter. Then start a fresh run you approve ([restart](restart.md)), and only then the adapter; if it stops saying the input `awaits its reply from an earlier engine run`, settle that as [paper trading](paper-trading.md), "What can go wrong", says. Open an issue: no decision should take that long. If the engine's own log says `... was given sequence N and not recorded; the run stops`, the input was also refused by the engine's own record: the engine has already stopped itself with an error and its log has no clean-stop mark, so follow the row above instead (the words about the deadline can also appear there when the engine was asked to stop during that input). |
@@ -332,23 +333,19 @@ strategies do. The refusal still reaches the adapter, which still stops.
   status does leave one thing: the order it may be about can no longer be
   retired as never sent ("A refused report from IBKR, and the order it names",
   below). That holds too when only the risk gate refused it, and the refused
-  retirement gets a record of its own. Two errors are recorded
-  although the report was counted: the last sale of a Momentum rebalance
-  ends and the engine then fails to plan the buys; or the engine ends a
-  retired Boost order and then fails to count the retirement. Each is a
-  defect in the engine, not a refusal of the report.
+  retirement gets a record of its own. A report the engine counted before it
+  failed is recorded apart, at version 2 of the record, from rules version
+  1.44.0: "A report counted before the engine failed", below.
 - **The reporter and a fresh run's approval read this record**, and count
   nothing from a report it names. So an order stays working for them when only
   the risk gate refused its cancellation (it names a venue order ID another
   order already carries), as it does in the engine. "When two sells carry one
-  IBKR order ID", below, says what you see. In the two defects above they leave
-  out a report the engine did count. For the last sale of a rebalance, see
-  "A last sale counted and then marked as refused", below.
+  IBKR order ID", below, says what you see.
 - **The reason may name account numbers**, when the report was for another
   account. The log is private and keeps them; `acknowledge-late-fill` masks
   them in what it prints.
-- **A refused approval is not recorded this way** (ADR 0027), nor is any
-  other refused input.
+- **Only those four report types are marked.** Any other input the engine
+  refuses, an approval among them, is in the log with no mark (ADR 0027).
 - **A log written under earlier rules holds no such record whatever it
   refused.** The log's first line names its rules version; below 1.43.0,
   "no record" never means "counted".
@@ -372,7 +369,8 @@ strategies do. The refusal still reaches the adapter, which still stops.
   (`adapter-limit:sell-fills`): leave the log unchanged, check every open order
   at IBKR, and open an issue. The comparison after the close, journal-query, the
   daily summary and the state page at the reporter's start do not read it yet,
-  so they still show or count a refused report as any other. Nor do three of the
+  so they still show or count a refused report as any other (journal-query reads
+  only version 2 of the record, below, and refuses the log). Nor do three of the
   adapter's own checks: which earlier runs' logs it still needs, whether an
   order is still open before planned maintenance, and whether the order named
   in `acknowledge-late-fill` had ended. The alerts on a sale back to 98% don't
@@ -460,18 +458,55 @@ the reporter does. `test_a_fill_after_a_cancellation_the_engine_refused_is_journ
 and `AReportTheEngineRefusedEndsNoSell` (`adapter/ibkr`) check what the adapter
 does.
 
-#### A last sale counted and then marked as refused
+#### A report counted before the engine failed
 
-This is a defect of the engine, for the Traditional IRA. IBKR's report ends the
-last sale of a rebalance, the engine counts it, and then fails to plan the buys.
-It marks the report as refused all the same, with the buys' failure as the
-reason. For the engine the sale is over. The reporter, `operator approve` and
-the adapter can't tell this from a true refusal, so they hold the sale as
-unfinished:
+This is a defect of the engine, not a refusal. The engine counts a report in its
+books and then fails at what should follow. Two cases are known: a report ends
+the last sale of a Traditional IRA rebalance, and the engine then fails to plan
+the buys; or the engine ends a retired Boost order, and then fails to count the
+retirement. The engine's books then hold the report, but not what should have
+come after it.
+
+From rules version 1.44.0 the engine says so in its log. It writes
+`strategy.input.refused` at **version 2**, with `"outcome": "processing_failed"`,
+the report's ID, its type and the reason. A plain refusal stays version 1. Both
+use one record type on purpose: a program older than version 2 finds a version
+it does not know and stops, where it would pass over a type it does not know
+(ADR 0027, note of 2026-12-17).
+
+- **The engine stops for you.** It answers the adapter with `the engine counted
+  ... and then failed, so its state needs investigation`, applies nothing more,
+  and exits with an error, so its unit fails and you are paged. The adapter
+  stops too.
+- **`-resume` refuses that log**, with the same words, and makes no new log.
+- **For the Traditional IRA, `operator approve` refuses the log** (`cannot be read
+  back: ... state needs investigation`), and so does a fresh run's start check.
+- **For Boost, `operator approve` warns `CHECK IBKR FIRST`**, gives the reason,
+  and writes no approval until you state the book.
+- **The reporter pages that the orders cannot be read**, with the reason. For the
+  Traditional IRA the sale may also page as "sell incomplete". **Don't sell
+  again because of it:** the sale may have filled. Check it at IBKR.
+- **The adapter does not start on the log**, for either strategy, refuses the buys
+  of a Momentum rebalance (`adapter-limit:sell-fills`), and
+  `relay.py acknowledge-late-fill` refuses to read it.
+- **`journal-query` refuses the log**, and so do the dashboard's tables made by
+  it. Read the log's own lines instead.
+- **The check of your holdings after the close still counts a trade so marked**,
+  because the engine did count it. The daily summary lists it as any other.
+
+What to do: leave the log unchanged, check every open order and trade at IBKR,
+and open an issue. The report is real, and the engine counted it, so do not
+enter it again. Start no run from the log until the cause is found. If the
+Traditional IRA must run before then, its log goes to quarantine as a log that
+cannot be read does (`docs/runbooks/durable-log.md`, "An unrecoverable log"),
+and the approval states the book you read at IBKR once every order is finished.
+
+**A log of rules version 1.43.0 can't tell the two apart.** There the engine
+marked such a report as refused (version 1), and went on running. The reporter,
+`operator approve` and the adapter hold the sale as unfinished:
 
 - The report raises "venue report not read", and the sale pages as "sell
-  incomplete" every session. **Don't sell again because of it:** the sale may
-  have filled. Check it at IBKR.
+  incomplete" every session. **Don't sell again because of it.**
 - **The running engine refuses a clearance of that sale**, since it holds no
   such order as unfinished. So a clearance does not stop the pages.
 - `operator approve` states the rebalance in progress with that sale, and asks
@@ -482,14 +517,26 @@ unfinished:
   running until that rebalance's orders have all finished, then do the steps
   below.
 
-The way on is a fresh run, before the next month-end decision. Stop the adapter,
-then the engine. Wait until IBKR shows every order of the rebalance filled or
-cancelled, approve with the book you read then, start the fresh run, and record
-the clearance `operator approve` printed. The fresh run carries the rebalance,
-so it takes that clearance, and its log does not hold the sale, so the pages
-stop. It does not plan the missed buys: the next month-end decides afresh.
-`TestALastSellsReportCountedThenMarkedReadsAsUnfinished` (`internal/report`)
-checks what the reporter and the approval read.
+The way on from such a log is a fresh run, before the next month-end decision.
+Stop the adapter, then the engine. Wait until IBKR shows every order of the
+rebalance filled or cancelled, approve with the book you read then, start the
+fresh run, and record the clearance `operator approve` printed. The fresh run
+carries the rebalance, so it takes that clearance, and its log does not hold the
+sale, so the pages stop. It does not plan the missed buys: the next month-end
+decides afresh.
+
+`TestACountedLastSellWhoseBuysCannotBePlannedIsAProcessingFailure` and
+`TestABoostRetirementItsCountFailsOnIsAProcessingFailure`
+(`internal/targetweight`) check what is recorded,
+`TestAProcessingFailureStopsTheRun` and
+`TestALogHoldingAProcessingFailureIsNotResumed` (`cmd/engine`) that the engine
+stops and stays stopped, `TestAProcessingFailureIsNeverReadAsARefusal`
+(`internal/restart`, `internal/report`, `internal/journalquery`) and
+`TestAProcessingFailureNeedsTheBook` (`cmd/operator`) what the readers do, and
+`test_a_report_the_engine_counted_before_it_failed_is_damage_never_a_refusal` and
+`test_a_fill_the_engine_counted_before_it_failed_stays_in_the_book`
+(`adapter/ibkr`) the adapter's. `TestALastSellsReportCountedThenMarkedReadsAsUnfinished`
+(`internal/report`) checks how a log of 1.43.0 reads.
 
 ### A refused report from IBKR, and the order it names
 

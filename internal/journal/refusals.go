@@ -2,20 +2,27 @@ package journal
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 )
 
+// ErrProcessingFailed is in the chain of a Refusal's Damaged when the mark
+// says the run counted the report and then failed
+// (event.InputProcessingFailedPayload).
+var ErrProcessingFailed = errors.New("state needs investigation")
+
 // Refusal is what a log's mark says of one venue report
 // (strategy.input.refused; docs/manual/engine.md, "A venue report the engine
-// refuses").
+// refuses" and "A report counted before the engine failed").
 type Refusal struct {
 	// Reason is the run's refusal of the report, as it recorded it.
 	Reason string
 	// Damaged is set, and Reason empty, when the mark cannot be read or does
 	// not name its own group's input, so whether the run counted the report is
-	// unknown.
+	// unknown, and when it says the run counted the report and then failed
+	// (ErrProcessingFailed). Either way the log's state is not known.
 	Damaged error
 }
 
@@ -27,9 +34,10 @@ type Refusal struct {
 // Invariant: a reader counts nothing from a report returned here, and takes a
 // Damaged one as a record it cannot read (ADR 0015; fail closed, AGENTS.md).
 // An input not returned is judged by the reader's own rule, never taken as
-// counted: a log of target-weight rules before 1.43.0 marks none. A mark an
-// engine defect made after the report was counted (targetweight's
-// Handler.Apply) is returned like any other, so its order reads as unfinished.
+// counted: a log of target-weight rules before 1.43.0 marks none. A log of
+// rules 1.43.0 marks as refused, at version 1, a report its engine counted and
+// then failed on; nothing there tells it apart, so its order reads as
+// unfinished.
 func Refusals(entries []Entry) map[int]Refusal {
 	out := map[int]Refusal{}
 	input := -1
@@ -45,7 +53,13 @@ func Refusals(entries []Entry) map[int]Refusal {
 			out[i] = Refusal{Damaged: fmt.Errorf("%s %s follows no input", entry.Envelope.Type, entry.Envelope.ID)}
 			continue
 		}
-		reason, err := refusalOf(entries[input].Envelope, entry.Envelope)
+		var reason string
+		var err error
+		if entry.Envelope.SchemaVersion == event.InputProcessingFailedVersion {
+			err = processingFailureOf(entries[input].Envelope, entry.Envelope)
+		} else {
+			reason, err = refusalOf(entries[input].Envelope, entry.Envelope)
+		}
 		if out[input].Damaged == nil {
 			out[input] = Refusal{Reason: reason, Damaged: err}
 		}
@@ -65,8 +79,33 @@ func refusalOf(input, mark event.Envelope) (string, error) {
 	if err := p.Validate(); err != nil {
 		return "", fmt.Errorf("%s %s: %w", mark.Type, mark.ID, err)
 	}
-	if p.InputID != input.ID || p.InputType != input.Type {
-		return "", fmt.Errorf("%s %s names input %s %s, but is recorded beside %s %s", mark.Type, mark.ID, p.InputType, p.InputID, input.Type, input.ID)
+	if err := besideItsInput(input, mark, p.InputID, p.InputType); err != nil {
+		return "", err
 	}
 	return p.Reason, nil
+}
+
+// processingFailureOf is why mark, a processing failure's, leaves the log's
+// state unknown: never nil, since a failure recorded in full says that itself
+// (ErrProcessingFailed).
+func processingFailureOf(input, mark event.Envelope) error {
+	var p event.InputProcessingFailedPayload
+	if err := event.DecodeStrict(mark.Payload, &p); err != nil {
+		return fmt.Errorf("decode %s %s: %w", mark.Type, mark.ID, err)
+	}
+	if err := p.Validate(); err != nil {
+		return fmt.Errorf("%s %s: %w", mark.Type, mark.ID, err)
+	}
+	if err := besideItsInput(input, mark, p.InputID, p.InputType); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s %s: %w: the engine counted %s %s and then failed: %s", mark.Type, mark.ID, ErrProcessingFailed, p.InputType, p.InputID, p.Reason)
+}
+
+// besideItsInput refuses a mark naming another input than its group's.
+func besideItsInput(input, mark event.Envelope, id, inputType string) error {
+	if id != input.ID || inputType != input.Type {
+		return fmt.Errorf("%s %s names input %s %s, but is recorded beside %s %s", mark.Type, mark.ID, inputType, id, input.Type, input.ID)
+	}
+	return nil
 }

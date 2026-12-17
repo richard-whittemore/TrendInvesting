@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -388,13 +389,13 @@ func (r *logRun) markRefused(id, inputType string, at time.Time) {
 		event.InputRefusedPayload{InputID: id, InputType: inputType, Reason: markedReason})
 }
 
-// TestALastSellsReportCountedThenMarkedReadsAsUnfinished: an engine that
-// counts the report ending a rebalance's last sell and then fails to plan the
-// buys marks that report as any refused one (targetweight's Handler.Apply).
+// TestALastSellsReportCountedThenMarkedReadsAsUnfinished: an engine of
+// rules 1.43.0 that counts the report ending a rebalance's last sell and then
+// fails to plan the buys marks that report as any refused one.
 // The readers cannot tell, so they hold the sell as unfinished: the approval
 // states its rebalance in progress, the sell pages as incomplete each session,
 // and a later rebalance with an order working leaves the log unreadable
-// (docs/manual/engine.md, "A last sale counted and then marked as refused").
+// (docs/manual/engine.md, "A report counted before the engine failed").
 // The real engine plans the buys here, so the mark stands by hand in place of
 // what it recorded on the fill.
 func TestALastSellsReportCountedThenMarkedReadsAsUnfinished(t *testing.T) {
@@ -429,5 +430,29 @@ func TestALastSellsReportCountedThenMarkedReadsAsUnfinished(t *testing.T) {
 	log.add(journal.KindDecision, event.OrderReleasedEventType, later.SchemaVersion(), "released:later", february.AddDate(0, 0, 25), later)
 	if _, err := restart.RebalanceAtEnd(log.out, "run-1.log"); err == nil || !strings.Contains(err.Error(), "orders of two rebalances not terminal") {
 		t.Errorf("with a later rebalance working: %v, want the log refused", err)
+	}
+}
+
+// TestAProcessingFailureIsNeverReadAsARefusal: the engine counted the report
+// and then failed, so neither strategy's orders read, and the reason reaches
+// the page that says so (fail closed, AGENTS.md; ADR 0027, note of
+// 2026-12-17).
+func TestAProcessingFailureIsNeverReadAsARefusal(t *testing.T) {
+	r, sells := twoSellRun(t)
+	last := sells[1]
+	r.read("fill", event.FillEventType, event.FillTargetWeightVersion, february, event.TargetWeightFillPayload{AccountID: last.AccountID, ClientOrderID: last.ClientOrderID,
+		FillID: "e.1.01", InstrumentID: last.InstrumentID, Side: last.Side, Quantity: last.Quantity, Price: last.LimitPrice, FilledAt: february})
+	entries := r.recorder.Entries()
+	at := slices.IndexFunc(entries, func(e journal.Entry) bool { return e.Envelope.ID == "fill" })
+	log := &logRun{t: t, out: slices.Clone(entries[:at+1])}
+	log.add(journal.KindDecision, event.InputRefusedEventType, event.InputProcessingFailedVersion, "input-processing-failed:fill", february,
+		event.InputProcessingFailedPayload{InputID: "fill", InputType: event.FillEventType, Outcome: event.OutcomeProcessingFailed, Reason: "no buys planned"})
+	for _, strategy := range []string{event.TargetWeightStrategyMomentum, event.TargetWeightStrategyBoost} {
+		if orders, unread, err := report.OrderLifecycles(log.out, strategy); !errors.Is(err, journal.ErrProcessingFailed) || !strings.Contains(err.Error(), "no buys planned") {
+			t.Errorf("%s: read %+v, unread %+v, %v; want the log refused as one to investigate", strategy, orders, unread, err)
+		}
+	}
+	if got := report.SellEndedAlerts(iraInstance, log.out, event.TargetWeightStrategyMomentum); len(got) != 0 {
+		t.Errorf("a sell paged as ended by it: %+v", got)
 	}
 }

@@ -248,7 +248,7 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 		}
 		after, failed := b.apply(ctx, engine, r, next)
 		if failed != nil {
-			return next, failed
+			return after, failed
 		}
 		next = after
 	}
@@ -261,7 +261,9 @@ func (b *operatorInbox) deliver(ctx context.Context, engine *replay.Engine, inpu
 // input of its own (its record bound, its emission ceiling, a failed write)
 // without appending it (ADR 0027). An input the recorder took was
 // journalled, and a refusal of it, by the handler, is noted beside r; one it
-// did not take is returned as failed and leaves r pending.
+// did not take is returned as failed and leaves r pending. One the handler
+// counted and then failed on (event.ProcessingFailedError) is delivered, and
+// returned as failed too, so the run stops (ADR 0027, note of 2026-12-17).
 func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inboxRecord, next uint64) (after uint64, failed error) {
 	name := r.name
 	_, err := engine.Apply(ctx, r.Envelope(next, b.strategyVersion, b.configurationHash))
@@ -277,6 +279,9 @@ func (b *operatorInbox) apply(ctx context.Context, engine *replay.Engine, r inbo
 	b.markDelivered(name, fmt.Sprintf("it is journalled at sequence %d", after-1))
 	if err != nil {
 		b.refuse(name, err)
+	}
+	if failed := new(event.ProcessingFailedError); errors.As(err, &failed) {
+		return after, fmt.Errorf("engine: operator record %s was recorded, and the run stops for a person to investigate: %w", name, err)
 	}
 	return after, nil
 }

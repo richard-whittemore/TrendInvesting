@@ -100,6 +100,9 @@ COST = ("account.cost", 1)                                 # CostSchemaVersion
 # The engine's decision that it refused the venue report in its own group
 # (docs/manual/engine.md, "A venue report the engine refuses").
 INPUT_REFUSED = ("strategy.input.refused", 1)              # InputRefusedSchemaVersion
+# The same record saying the engine counted the report and then failed
+# (docs/manual/engine.md, "A report counted before the engine failed").
+INPUT_PROCESSING_FAILED = ("strategy.input.refused", 2)    # InputProcessingFailedVersion
 
 # Every input a run's stream delivers: the data job's KINDS plus the adapter's
 # own. A log holding any of these holds copied history, which a fresh run's

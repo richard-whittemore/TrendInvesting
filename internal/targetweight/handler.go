@@ -398,7 +398,13 @@ import (
 //     differently on that order. Everything else is refused and decided as
 //     1.42.0 did. The reason is part of the record, so a refusal worded
 //     otherwise is another rules version (ADR 0016).
-const RulesVersion = "1.43.0"
+//   - 1.44.0 records an error it meets after it counted a fill, lifecycle
+//     report, retirement or clearance as a processing failure
+//     (strategy.input.refused version 2; ADR 0027, note of 2026-12-17), where
+//     1.43.0 recorded the counted report as refused, so a journal holding one
+//     has another record in its place here. Every report refused, and every
+//     decision, is recorded as 1.43.0 did.
+const RulesVersion = "1.44.0"
 
 // source names this handler on every envelope it emits.
 const source = "target-weight"
@@ -543,6 +549,14 @@ type Handler struct {
 	// (BoostVerdicts; BoostFigures.VenueRejections, RejectedInARow,
 	// UndecidedOrders, UndecidedBeforeRejection and RejectionsWhileStopped).
 	verdicts BoostVerdicts
+	// counted is set by the report handlers once the report being applied has
+	// changed the run's books, so an error after it is a processing failure,
+	// never a refusal (Handler.Apply, which clears it before each input).
+	counted bool
+	// retireVerdict, when set, stands in for verdicts' Retire, whose refusal
+	// after the gate has read a retirement no input can reach (RetirementVerdict
+	// asks the same rule first): only a test of that defect sets it.
+	retireVerdict func(inputID, id string) error
 	// cleared are the orders the owner settled as never sent, in the order
 	// cleared (BoostFigures.ClearedOrders): off undecided, but released in
 	// the gate still, so a decision records them for a restart to restore.
@@ -1406,6 +1420,7 @@ func (h *Handler) applyFill(in event.Envelope) error {
 	if err := h.gate.ObserveFill(p); err != nil {
 		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
+	h.counted = true
 	h.name(p.ClientOrderID)
 	// An execution shows the venue accepted the order.
 	h.observeOutcome(p.ClientOrderID, false)
@@ -1754,6 +1769,7 @@ func (h *Handler) applyLifecycle(in event.Envelope) error {
 	if err := h.gate.ObserveLifecycle(p); err != nil {
 		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
+	h.counted = true
 	h.name(p.ClientOrderID)
 	h.learnVenueID(p.ClientOrderID, p.OrderID)
 	if w := h.watch; w != nil && w.order.ClientOrderID == p.ClientOrderID && p.Terminal() && w.status == "" {
@@ -1868,6 +1884,7 @@ func (h *Handler) applyClearance(in event.Envelope) error {
 	if err := h.verdicts.ClearNeverSent(in.ID, p, h.cfg.Boost.InstrumentID, sideOf); err != nil {
 		return err
 	}
+	h.counted = true
 	h.cleared = append(h.cleared, p.ClientOrderIDs...)
 	return nil
 }
@@ -1915,9 +1932,14 @@ func (h *Handler) applyRetired(in event.Envelope) error {
 	if err := h.gate.ObserveLifecycle(end); err != nil {
 		return fmt.Errorf("targetweight: %s %s: %w", in.Type, in.ID, err)
 	}
+	h.counted = true
 	// Only once the gate has read it, so a refused one changes no count.
 	if held {
-		if err := h.verdicts.Retire(in.ID, id); err != nil {
+		retire := h.verdicts.Retire
+		if h.retireVerdict != nil {
+			retire = h.retireVerdict
+		}
+		if err := retire(in.ID, id); err != nil {
 			return err
 		}
 	}

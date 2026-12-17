@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 )
 
 // item is one journal record the queries read, decoded. Record types the
@@ -203,6 +204,11 @@ func decode(j Journal) ([]item, error) {
 			if it.snapshot != nil {
 				it.account = it.snapshot.AccountID
 			}
+		case event.InputRefusedEventType:
+			if env.SchemaVersion == event.InputRefusedSchemaVersion {
+				continue
+			}
+			err = processingFailure(env)
 		default:
 			continue
 		}
@@ -548,4 +554,17 @@ func (it item) quantityScale() (int64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// processingFailure is why no figure is made from a journal holding env, a
+// mark that is no plain refusal (those are passed over): its engine counted a
+// venue report and then failed, so its records are not the whole of what it
+// held (event.InputProcessingFailedPayload; ADR 0027, note of 2026-12-17). It
+// is never nil (fail closed, AGENTS.md).
+func processingFailure(env event.Envelope) error {
+	var p event.InputProcessingFailedPayload
+	if err := read(env, []uint32{event.InputProcessingFailedVersion}, &p); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: the engine counted %s %s and then failed: %s; read the journal's own lines (docs/manual/engine.md, \"A report counted before the engine failed\")", journal.ErrProcessingFailed, p.InputType, p.InputID, p.Reason)
 }

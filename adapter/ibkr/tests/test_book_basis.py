@@ -19,7 +19,7 @@ if str(tests_dir) not in sys.path:
     sys.path.insert(0, str(tests_dir))
 
 from book_basis import cash_change, cents, commission_cents, fills_since, holdings_after, previous_close
-from relay import RELEASED, ResolveRefused
+from relay import RELEASED, ResolveRefused, read_engine_log
 from engine_double import LoggedEngine, final_hash, run_approval
 from fake_tws import ACCOUNT
 from test_delivery import commit
@@ -51,6 +51,16 @@ class BookBasisTests(unittest.TestCase):
                                                                                  False))
         self.assertIn("starting book", daily.source)
         self.assertEqual((unexplained.cash, unexplained.fills), (Decimal("500.0"), [FILL]))
+
+    def test_a_fill_the_engine_counted_before_it_failed_stays_in_the_book(self):
+        engine = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({"SPY": 1}, 500.0)))
+        engine.decisions["fill"] = [{"type": "strategy.input.refused", "schema_version": 2, "payload": {
+            "input_id": "fill", "input_type": "execution.fill", "outcome": "processing_failed", "reason": "no buys"}}]
+        commit(engine, "fill", kind="execution.fill", version=5, payload=FILL)
+        item = read_engine_log(str(self.root / "a.log")).inputs[-1]
+        self.assertIn("state needs investigation", item.damaged)
+        daily, unexplained = previous_close(str(self.root / "a.log"))
+        self.assertEqual((daily.fills, unexplained.fills), ([FILL], [FILL]))
 
     def test_a_fresh_run_reads_back_to_the_earlier_runs_last_snapshot(self):
         first = LoggedEngine(str(self.root / "a.log"), approval=run_approval(ACCOUNT, starting_book=({}, 100.0)))

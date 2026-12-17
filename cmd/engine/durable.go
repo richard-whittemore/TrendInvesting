@@ -113,7 +113,9 @@ var errDifferentConfigurationInput = errors.New("engine: the durable log opens w
 // recorded by another configuration or build, or one opening with a
 // different configuration input from the one this invocation composed (a
 // different -config or -as-of). It runs before this process creates its own
-// log, so a refused restart leaves nothing new behind.
+// log, so a refused restart leaves nothing new behind. It refuses too a log
+// whose engine counted a venue report and then failed: resumed, it would go on
+// from the books that failure left unfinished (ADR 0027, note of 2026-12-17).
 func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, configEnvelope event.Envelope) error {
 	if recovery.Header != logHeader {
 		// A changed start is the operator's to correct whatever else differs,
@@ -135,6 +137,11 @@ func checkResumable(recovery journal.Recovery, logHeader journal.LogHeader, conf
 	}
 	if !bytes.Equal(event.CanonicalEnvelopeBytes(recovery.Entries[0].Envelope), event.CanonicalEnvelopeBytes(configEnvelope)) {
 		return errDifferentConfigurationInput
+	}
+	for _, refusal := range journal.Refusals(recovery.Entries) {
+		if errors.Is(refusal.Damaged, journal.ErrProcessingFailed) {
+			return fmt.Errorf("engine: -resume refuses this log, whose engine stopped for a person to investigate (docs/manual/engine.md, \"A report counted before the engine failed\"): %w", refusal.Damaged)
+		}
 	}
 	return nil
 }

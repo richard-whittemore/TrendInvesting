@@ -1,0 +1,4 @@
+{"declarations": [
+  {"reference": "docs/manual/engine.md#a-report-counted-before-the-engine-failed", "reason": "a fill, lifecycle report, retirement or clearance the engine counts and then fails on gains one record of the failure; rules before 1.44.0 recorded it as refused, or not at all", "strategy": "boost", "record_type": "strategy.input.refused", "kind": "new", "record_id": "input-processing-failed:*"},
+  {"reference": "docs/manual/engine.md#a-report-counted-before-the-engine-failed", "reason": "a fill, lifecycle report, retirement or clearance the engine counts and then fails on gains one record of the failure; rules before 1.44.0 recorded it as refused, or not at all", "strategy": "momentum", "record_type": "strategy.input.refused", "kind": "new", "record_id": "input-processing-failed:*"}
+]}

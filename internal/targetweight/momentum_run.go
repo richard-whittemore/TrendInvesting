@@ -954,12 +954,14 @@ func (r *momentumRun) applyCleared(in event.Envelope) error {
 		case !slices.Equal(p.ClientOrderIDs, c.ClientOrderIDs):
 			return fmt.Errorf("targetweight: clearance %s names orders %v, but the orders not terminal are %v: name exactly those, each dealt with at the broker", in.ID, p.ClientOrderIDs, c.ClientOrderIDs)
 		}
+		r.h.counted = true
 		r.carried = nil
 		return nil
 	}
 	if err := r.orders.Clear(p); err != nil {
 		return fmt.Errorf("targetweight: clearance %s: %w", in.ID, err)
 	}
+	r.h.counted = true
 	for _, id := range p.ClientOrderIDs {
 		if o, _ := r.orders.Order(id); o.Released.Side == event.OrderSideBuy {
 			r.rebalance.budget.Close(id)
@@ -1193,6 +1195,7 @@ func (r *momentumRun) applyLifecycle(in event.Envelope) ([]event.Envelope, error
 	if err := r.h.gate.ObserveLifecycle(p); err != nil {
 		return nil, fmt.Errorf("targetweight: lifecycle %s: %w", in.ID, err)
 	}
+	r.h.counted = true
 	o, _ := r.orders.Lifecycle(p) // checked above
 	if o.Terminal {
 		return r.terminal(in, o, p.OccurredAt)
@@ -1244,6 +1247,7 @@ func (r *momentumRun) applyRetired(in event.Envelope) ([]event.Envelope, error) 
 	if err := r.h.gate.ObserveLifecycle(end); err != nil {
 		return nil, fmt.Errorf("targetweight: retirement %s: %w", in.ID, err)
 	}
+	r.h.counted = true
 	// Only once the gate has read it, so a refused one counts in neither.
 	o, _ = r.orders.Retire(p) // checked above
 	if q.Side == event.OrderSideSell && r.rebalance != nil {
@@ -1276,6 +1280,7 @@ func (r *momentumRun) applyFill(in event.Envelope) ([]event.Envelope, error) {
 	if err := r.h.gate.ObserveFill(p); err != nil {
 		return nil, fmt.Errorf("targetweight: fill %s: %w", in.ID, err)
 	}
+	r.h.counted = true
 	o, _, _ := r.orders.Fill(p) // checked above
 	reb := r.rebalance
 	if p.Side == event.OrderSideSell {

@@ -61,6 +61,7 @@ PAIRS = {
     "CASH_MOVEMENT_TRANSFER": ("CashMovementEventType", "CashMovementTransferVersion"),
     "COST": ("CostEventType", "CostSchemaVersion"),
     "INPUT_REFUSED": ("InputRefusedEventType", "InputRefusedSchemaVersion"),
+    "INPUT_PROCESSING_FAILED": ("InputRefusedEventType", "InputProcessingFailedVersion"),
 }
 
 

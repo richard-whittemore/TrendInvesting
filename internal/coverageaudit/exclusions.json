@@ -102,14 +102,6 @@
       "reason": "The package imports time/tzdata, so America/New_York loads from the embedded zone database whatever the host has."
     },
     {
-      "file": "internal/targetweight/handler.go",
-      "function": "(*Handler).applyRetired",
-      "statement": "return err",
-      "occurrence": 3,
-      "category": "unreachable-by-invariant",
-      "reason": "BoostVerdicts.Retire refuses only an order not among those awaiting the venue's word or one the venue has named there (its retirable rule). It is reached only when RetirementVerdict reported the order held, which it does only after that same retirable rule passed against the same count (TestRetirementVerdictIsTheEngineRule), and nothing changes the count between the two calls."
-    },
-    {
       "file": "internal/risklimit/reconcile.go",
       "function": "(*Gate).CheckBook",
       "statement": "err = bookErr",

@@ -23,6 +23,7 @@ func TestRefusalsReadsEachMarkBesideItsInput(t *testing.T) {
 	other := journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{ID: "d", Type: event.OrderReleasedEventType}}
 	fill := input("fill:1", event.FillEventType)
 	const good = `{"input_id":"fill:1","input_type":"execution.fill","reason":"already terminal"}`
+	const failed = `{"input_id":"fill:1","input_type":"execution.fill","outcome":"processing_failed","reason":"no buys"}`
 	for name, c := range map[string]struct {
 		entries []journal.Entry
 		at      int
@@ -32,11 +33,16 @@ func TestRefusalsReadsEachMarkBesideItsInput(t *testing.T) {
 		"a mark after another decision": {entries: []journal.Entry{input("fill:0", event.FillEventType), fill, other, markOf(1, good)}, at: 1, reason: "already terminal"},
 		"not an object":                 {entries: []journal.Entry{fill, markOf(1, `"x"`)}, damaged: "decode"},
 		"null":                          {entries: []journal.Entry{fill, markOf(1, `null`)}, damaged: "input id is required"},
-		"an unknown version":            {entries: []journal.Entry{fill, markOf(2, good)}, damaged: "schema version 2"},
+		"an unknown version":            {entries: []journal.Entry{fill, markOf(3, good)}, damaged: "schema version 3"},
 		"another input's":               {entries: []journal.Entry{fill, input("fill:2", event.FillEventType), markOf(1, good)}, at: 1, damaged: "recorded beside"},
 		"another type":                  {entries: []journal.Entry{input("fill:1", event.OrderLifecycleEventType), markOf(1, good)}, damaged: "recorded beside"},
-		"damaged, then readable":        {entries: []journal.Entry{fill, markOf(2, good), markOf(1, good)}, damaged: "schema version 2"},
-		"readable, then damaged":        {entries: []journal.Entry{fill, markOf(1, good), markOf(2, good)}, damaged: "schema version 2"},
+		"damaged, then readable":        {entries: []journal.Entry{fill, markOf(3, good), markOf(1, good)}, damaged: "schema version 3"},
+		"readable, then damaged":        {entries: []journal.Entry{fill, markOf(1, good), markOf(3, good)}, damaged: "schema version 3"},
+		"counted, then failed":          {entries: []journal.Entry{fill, markOf(2, failed)}, damaged: "state needs investigation: the engine counted execution.fill fill:1 and then failed: no buys"},
+		"refused, then failed":          {entries: []journal.Entry{fill, markOf(1, good), markOf(2, failed)}, damaged: "state needs investigation"},
+		"a failure with no outcome":     {entries: []journal.Entry{fill, markOf(2, good)}, damaged: "outcome"},
+		"a failure with another field":  {entries: []journal.Entry{fill, markOf(2, strings.Replace(failed, "{", `{"x":1,`, 1))}, damaged: "decode"},
+		"a failure of another input":    {entries: []journal.Entry{fill, input("fill:2", event.FillEventType), markOf(2, failed)}, at: 1, damaged: "recorded beside"},
 		"no input before it":            {entries: []journal.Entry{markOf(1, good), fill}, damaged: "follows no input"},
 	} {
 		t.Run(name, func(t *testing.T) {
