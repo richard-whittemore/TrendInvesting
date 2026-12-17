@@ -489,6 +489,12 @@ func TestASellEndedByACountedReportPagesThatTheEngineStopped(t *testing.T) {
 	afterABuy := func(log *logRun, o event.OrderReleasedPayload) {
 		buy := o
 		buy.ClientOrderID, buy.PlanID, buy.Side = "tw-buy", "order-planned:tw-buy", event.OrderSideBuy
+		buy.Figures.RiskReducing, buy.Figures.CashChecked = false, true
+		buy.Figures.BuyCost, buy.Figures.CashAvailable = 1700, 5000
+		buy.Figures.ExposureBefore, buy.Figures.ExposureAfter = buy.Figures.ExposureAfter, buy.Figures.ExposureBefore
+		if err := buy.Validate(); err != nil {
+			log.t.Fatal(err)
+		}
 		log.add(journal.KindDecision, event.OrderReleasedEventType, buy.SchemaVersion(), "released:buy", february, buy)
 		log.add(journal.KindInput, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, "buy", february, event.LimitOrderLifecyclePayload{AccountID: buy.AccountID,
 			ClientOrderID: buy.ClientOrderID, OrderID: "9.1.3", InstrumentID: buy.InstrumentID, Side: buy.Side, Status: event.OrderLifecycleStatusSubmitted,
