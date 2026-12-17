@@ -614,3 +614,13 @@ func TestRulesVersionDeclaresTheProcessingFailures(t *testing.T) {
 		}
 	}
 }
+
+// A larger working sell can change both an exit and a margin sale, so a
+// journal listing it need not replay under the earlier rules (ADR 0016).
+func TestRulesVersionDeclaresContradictorySellListings(t *testing.T) {
+	t.Parallel()
+
+	if targetweight.RulesVersion == "1.44.0" {
+		t.Fatal("want 1.45.0 or later once a broker listing can override a sell's release or end")
+	}
+}

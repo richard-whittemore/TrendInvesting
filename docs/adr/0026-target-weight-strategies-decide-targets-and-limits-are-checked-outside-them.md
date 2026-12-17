@@ -1,6 +1,6 @@
 # ADR 0026: Target-weight strategies decide targets; orders and limits are decided outside them
 
-- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost")
+- Status: Accepted (2026-10-16, by the owner; amended 2026-10-17: readings and planner choices (#352, #357); amended 2026-10-17: the dry-run synthetic terminal report, point 3 "Mode"; amended 2026-10-18 by the owner: parity thresholds for Boost's indicators, point 7 item 2, and names with no sector label, point 8; amended 2026-10-18 by the owner: a held stock with a gap in its window, point 5; amended 2026-10-18 by the owner: Boost re-plans after a refusal that leaves the engine Normal, point 2 "Boost"; amended 2026-10-18 by the owner: D7-L keeps a held name one lot short, point 2 "D7-L"; amended 2026-10-18 by the owner: the remaining parity scope, points 7 item 2 and 8; amended 2026-10-18 by the owner: a sell that cannot complete, point 2 "IRA execution"; amended 2026-10-18 by the owner: three bounded IRA causes, point 8; amended 2026-10-18 by the owner: Boost skips a session with no SPY bar, point 5, and re-plans an order that ends unfilled, point 2 "Boost"; amended 2026-10-22, owner-approved Boost-to-paper plan: a dry-run Boost run records a synthetic cancel for each unsent release, point 3 "Mode" (rules version 1.22.0); amended 2026-10-22 by the owner: an order the adapter can never send is retired, point 2 "Boost" and point 5 (rules version 1.23.0; a live sale a venue has named survives a restart, rules version 1.24.0; a sale that had ended survives a restart, rules version 1.25.0); amended 2026-10-29: a missing IRA mark withholds one pick and pages (rules version 1.29.0; strategy.targets.decided payload v10; market.mark.unavailable v1); amended 2026-11-21 by ADR 0029: Turtle clauses moot; amended 2026-12-16 by the owner: the day-trade count is retired for the Boost account, point 5, point 6 and point 8; clarified 2026-12-16, ratified by the supervisor under the owner's standing permission: a refused report names an order, point 2 "Boost"; clarified 2026-12-17, ratified by the supervisor under the owner's standing permission: a working sell IBKR's listing contradicts counts at what IBKR lists, points 2.5 and 4 (rules version 1.45.0))
 - Date: 2026-10-15
 - Relates to: ADR 0004, ADR 0012, ADR 0015, ADR 0016, ADR 0017, ADR 0019 (amendments of 2026-09-24 to 2026-10-17), ADR 0020, ADR 0022, ADR 0025
 
@@ -101,6 +101,14 @@ rebalance (`defensive_v2.py:167`). Current weight wᵢ = qᵢ·pᵢ / V.
    (ADR 0019, amended 2026-09-24, "working sell quantity never exceeds the
    holding").
    Clarified 2026-12-15: a sell the owner cleared that no IBKR report has ended stays counted until a fresh run, in the IRA as in Boost.
+   Clarified 2026-12-17 (rules version 1.45.0): When IBKR lists a released sell with more
+   remaining than its release, earlier listings and reported fills allow, or
+   lists it in a later second than its recorded end, every earlier reference
+   for that instrument is discarded. The sell then counts at its latest
+   credited listing, less the fills reported since, with no cap at the
+   release. An earlier end, or fill reports covering the whole release, takes
+   effect again once a later readable open-orders snapshot no longer lists the
+   sell.
 6. Sells come first, in instrument order. Buys follow, in instrument order.
 
 **IRA execution** (`plan.md` lines 369-377). Buys are planned only after
@@ -301,6 +309,10 @@ lower, sized within the broker-reported holding net of every working or pending 
 Examples: Boost's exit, a momentum or bond sale, the urgent Excess Liquidity
 sale (`plan.md` lines 350-351). No buy is risk-reducing, even within a
 rebalance that also sells.
+
+Clarified 2026-12-17 (rules version 1.45.0): "every working or pending sell"
+counts a sell IBKR's listing contradicts as point 2.5's note of that date
+says.
 
 Per state, under ADR 0019 as amended:
 - **Normal:** every released order.

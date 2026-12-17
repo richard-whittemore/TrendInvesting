@@ -413,6 +413,11 @@ refusal this build does not make. That missing record is not declared, so such a
 log still fails until you have looked at it: an engine defect is never declared
 away. `TestAPlainRefusalReplaysUnchangedFromTheRulesBefore` checks the first.
 
+1.45.0 has no file. It changes a decision only where IBKR listed a sell of the
+program's as larger than expected, or still working after its end
+([the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
+A log in which that changed a decision fails until you have looked at it.
+
 ## At a fresh-run approval
 
 Run it before you approve a fresh run on a new build

@@ -31,7 +31,7 @@ import (
 //
 //   - each released sell's release, less what it is known to have filled by
 //     P, or nothing once a canceled or invalid lifecycle report has ended it
-//     in a second before P's;
+//     in a second before P's, subject to the listing rule below;
 //   - each unknown sell's remaining in the latest broker snapshot credited to
 //     P that read the open orders, or nothing when that snapshot no longer
 //     lists it. A reference that is credited with no listing of an unknown
@@ -40,10 +40,20 @@ import (
 //     one listing to the next (the owner raised its size, keeping its order
 //     ID), as what it sold since is then unknown.
 //
-// A sell is known to have filled by P the most of its fill reports stamped
-// before P's second and, for each listing of it credited to P, its release
-// less the remaining listed with the fills reported in the seconds between
-// the listing's and P's. A snapshot is credited with its own listing and with
+// A released sell's listing contradicts the earlier seconds' facts if it
+// shows more than the release or an earlier listing allows after reported
+// fills, or still lists shares after a recorded end. As for a raised hand
+// sell, a snapshot without credit for the last contradiction is no reference
+// for that instrument. From then on count the latest credited listing less
+// only fills reported strictly between its second and P's, without a cap at
+// release. An earlier end counts again once a later readable list omits the
+// sell; so do fill reports covering the whole release, as a listing can lag
+// them. An end in or after the listing's second can still follow the read.
+//
+// Otherwise the shares known filled by P are the most of the fills reported
+// before P's second and, for each listing credited to P, the release less
+// the remaining listed plus fills reported in the seconds between the
+// listing's and P's. A snapshot is credited with its own listing and with
 // the facts stamped before its second. With no reference at all, remains is
 // nothing: a long holding is never sold below nothing. The view now, with no
 // holding, is credited with every fact: unshown(now) is toGo(now), what may
@@ -55,10 +65,9 @@ import (
 //     truly still sell after P, so remains is never above what will truly be
 //     held, and a sell sized from V's holding net of unshown(V) never sells a
 //     share that a working sell has sold since V or may still sell.
-//   - Monotone in facts: a fill report, a lifecycle end or a snapshot only
-//     adds to what is known, so never raises unshown at a view; only a
-//     release, or a listing of an unknown sell where it was not listed or
-//     above its listing before, shows more being sold.
+//   - Consistent facts never raise unshown at a view. A release, a new or
+//     raised unknown sell, or a contradiction (including one revealed by
+//     a late report) can show more being sold.
 //   - Same-second snapshots share nothing: the order of reads and fills
 //     within a second cannot be known, so each snapshot is credited with its
 //     own listing and the facts of earlier seconds only, and its holding
@@ -77,16 +86,18 @@ import (
 //     snapshot's second is never credited as shown by it, nor added to a
 //     listing of that second, which may already hold it.
 //
-// A snapshot that no longer lists a sell of ours never shows it ended: it may
-// not have reached IBKR yet, and ADR 0019 treats an unexplained cancellation
-// as a discrepancy, never an inference. A cancel-pending sell may still fill,
+// Absence alone never shows a sell of ours ended: it may not have reached
+// IBKR yet, and ADR 0019 treats an unexplained cancellation as a
+// discrepancy, never an inference. A cancel-pending sell may still fill,
 // so it stays pending. Snapshot and fill times are whole seconds (event
 // validation, ADR 0015); a lifecycle report is taken at its second.
 //
 // A reference older than one at which nothing released before it, and no
 // unknown sell, can still sell is never the better bound: what was sold
 // between them is in the newer holding. So remains stops at the latest such
-// reference, which changes nothing for facts that are true and complete and
+// reference. Keep that cutoff even when a listing contradicts the release
+// or end: counting more against a holding must never bring back a higher
+// floor from an older one. This changes nothing for true, complete facts and
 // only lowers remains, failing closed, for any that are not, such as a hand
 // sell no snapshot has listed.
 
@@ -134,8 +145,7 @@ type ledgerSell struct {
 	// since is the number of snapshots recorded before its release.
 	since int
 	// fills are its fill reports; listings its remaining in each broker
-	// snapshot that read the open orders and listed it, in no order the
-	// rule reads (filledBy).
+	// snapshot that read the open orders and listed it, in snapshot order.
 	fills, listings []stamped
 	// ended is set by a canceled or invalid lifecycle report, end the
 	// earliest such report's second.
@@ -221,7 +231,7 @@ func (l *sellLedger) restore(client, instrumentID string, quantity int64, venueI
 	byID := l.unknown[instrumentID]
 	for _, id := range slices.Sorted(maps.Keys(byID)) {
 		if u := byID[id]; u.client == client || venueID != "" && u.client == "" && id == venueID {
-			s.listings = append(s.listings, u.listings...)
+			s.mergeListings(u.listings)
 			delete(byID, id)
 		}
 	}
@@ -317,9 +327,16 @@ func (l *sellLedger) learnVenue(s *ledgerSell, venueID string) {
 	}
 	s.venueID = venueID
 	if u := l.unknown[s.instrumentID][venueID]; u != nil && u.client == "" {
-		s.listings = append(s.listings, u.listings...)
+		s.mergeListings(u.listings)
 		delete(l.unknown[s.instrumentID], venueID)
 	}
+}
+
+// mergeListings restores broker snapshot order after matching older
+// listings by venue ID. Broker snapshots have strictly increasing times.
+func (s *ledgerSell) mergeListings(listings []stamped) {
+	s.listings = append(s.listings, listings...)
+	slices.SortStableFunc(s.listings, func(a, b stamped) int { return a.by - b.by })
 }
 
 // byVenue returns the released sell whose venue order ID is o's, when IBKR
@@ -403,24 +420,42 @@ func (l *sellLedger) remains(instrumentID string) int64 {
 }
 
 // toGo returns the most of instrumentID that can still sell after v was
-// taken, and ok false when v cannot bound an unknown sell. quiet reports
-// that nothing released before v was recorded, and no unknown sell, can.
+// taken, and ok false when v cannot bound a sell. quiet is the cutoff for
+// older references, before allowing for contradictions (remains).
 func (l *sellLedger) toGo(instrumentID string, v view) (toGo int64, quiet, ok bool) {
-	quiet = true
-	for _, s := range l.byInstrument[instrumentID] {
-		if s.endedBefore(v) {
-			continue
-		}
-		n := s.released - s.filledBy(v)
-		toGo = addPending(toGo, n)
-		quiet = quiet && (n == 0 || s.since >= v.by)
-	}
 	var latest view
 	for _, b := range slices.Backward(l.openOrders) {
 		if v.credits(b.at, b.by) {
 			latest = b
 			break
 		}
+	}
+	quiet = true
+	for _, s := range l.byInstrument[instrumentID] {
+		listing, bounded := s.afterContradiction(v)
+		if !bounded {
+			return 0, false, false
+		}
+		var n int64
+		if s.endedBefore(v) {
+			// Only a sell still listed after its end can override it.
+			if listing.by == 0 || listing.by != latest.by || !listing.at.After(s.end) {
+				continue
+			}
+		} else {
+			n = s.released - s.filledBy(v)
+		}
+		// Keep the cutoff on the original facts before replacing n.
+		quiet = quiet && (n == 0 || s.since >= v.by)
+		if listing.by != 0 {
+			n = max(0, subtractPending(listing.quantity, s.reported(listing.at, v.at)))
+			// The listing only lagged if reports cover the whole release and
+			// a later readable list omits the sell.
+			if listing.by != latest.by && s.reported(time.Time{}, v.at) >= s.released {
+				n = 0
+			}
+		}
+		toGo = addPending(toGo, n)
 	}
 	for _, u := range l.unknown[instrumentID] {
 		listings := u.listings
@@ -491,23 +526,50 @@ func (s *ledgerSell) endedBefore(v view) bool {
 	return s.end.Before(v.at)
 }
 
+// afterContradiction returns the latest credited listing if any listing
+// contradicts earlier facts, and false if v misses any such contradiction.
+// Recompute on each read: a late fill or end can expose a raise.
+func (s *ledgerSell) afterContradiction(v view) (stamped, bool) {
+	var latest stamped
+	// A listing of q permits at most q minus fills strictly between it
+	// and the next read. Equivalently, q plus fills through its second
+	// bounds the next remaining plus fills before that read's second.
+	limit := s.released
+	for _, x := range s.listings {
+		before := s.reported(time.Time{}, x.at)
+		contradicts := x.quantity > limit-before || s.ended && s.end.Before(x.at)
+		credited := v.credits(x.at, x.by)
+		if contradicts && !credited {
+			return stamped{}, false
+		}
+		if credited && (contradicts || latest.by != 0) {
+			latest = x
+		}
+		through := s.reported(time.Time{}, x.at.Add(time.Second))
+		limit = min(limit, addPending(x.quantity, through))
+	}
+	return latest, true
+}
+
+// reported counts fills strictly between two seconds (ADR 0015).
+func (s *ledgerSell) reported(after, before time.Time) int64 {
+	var n int64
+	for _, f := range s.fills {
+		if f.at.After(after) && f.at.Before(before) {
+			n = addPending(n, f.quantity)
+		}
+	}
+	return n
+}
+
 // filledBy is the most the sell's facts credited to v show it filled, never
 // past its release: its fills reported before v's second, or a listing
 // credited to v with the fills reported in the seconds after it.
 func (s *ledgerSell) filledBy(v view) int64 {
-	reported := func(after time.Time) int64 {
-		var n int64
-		for _, f := range s.fills {
-			if f.at.After(after) && f.at.Before(v.at) {
-				n = addPending(n, f.quantity)
-			}
-		}
-		return n
-	}
-	best := reported(time.Time{})
+	best := s.reported(time.Time{}, v.at)
 	for _, x := range s.listings {
 		if v.credits(x.at, x.by) {
-			best = max(best, addPending(s.released-min(x.quantity, s.released), reported(x.at)))
+			best = max(best, addPending(s.released-min(x.quantity, s.released), s.reported(x.at, v.at)))
 		}
 	}
 	return min(best, s.released)
@@ -714,8 +776,9 @@ func (g *Gate) Fills(clientOrderID string) []event.TargetWeightFillPayload {
 // means"). A restored sell is still being sold, so it is netted as any
 // released sell (ADR 0019, amended 2026-10-15, "net of every working
 // sell"): released before every snapshot of this run, filled by its
-// executions as stamped, and ended from its end. The order must be this
-// gate's account's and not already known, its executions its own, with
+// executions as stamped, and subject to the same listing rule after an end.
+// The order must belong to this gate's account and be unknown to the gate.
+// Its executions must be its own, with
 // distinct fill ids and fewer shares than released; on a refusal nothing is
 // restored.
 func (g *Gate) RestoreReleased(o event.OrderReleasedPayload, fills []event.TargetWeightFillPayload, ended time.Time, venueOrderID string) error {
@@ -723,10 +786,10 @@ func (g *Gate) RestoreReleased(o event.OrderReleasedPayload, fills []event.Targe
 }
 
 // ObserveLifecycle applies a recorded lifecycle report on a released order:
-// canceled or invalid ends a sell's remainder, from the earliest such
-// report's second; submitted and cancel-pending leave it pending. The venue
-// order ID it names is the sell's, so IBKR's listing of the sell with no
-// client order ID echoed is counted as the sell's own (learnVenue). The
+// canceled or invalid records an end at the earliest such report's second,
+// subject to later listings (toGo). Submitted and cancel-pending leave it
+// pending. The venue order ID it names is the sell's, so IBKR's listing
+// with no client order ID echoed counts as the sell's own (learnVenue). The
 // report's limit is the order's when within event.LimitPriceTolerance of it
 // (event.SameLimitPrice), the rule the engine and the reporter read a report
 // by.

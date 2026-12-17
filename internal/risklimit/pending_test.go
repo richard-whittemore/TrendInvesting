@@ -19,8 +19,8 @@ import (
 // holding less what can still sell after it: each released sell's release
 // less what its fill reports and listings show it filled, nothing once it
 // ended before that snapshot, and each hand sell's remaining at the latest
-// listing. Only a canceled or invalid lifecycle report ends a sell: a
-// snapshot that no longer lists a sell never shows it cancelled.
+// listing. A contradictory listing replaces the released sell's bound.
+// Absence alone never shows a sell of ours cancelled.
 
 // sellFill records an execution of the released sell client, executed
 // minutes after the fixture time.
@@ -402,16 +402,17 @@ func TestFillAndLifecycleReportsAreChecked(t *testing.T) {
 	}
 }
 
-// Whatever order fills, lifecycle reports and broker snapshots arrive in, a
-// sell's pending quantity never goes below zero and never exceeds what was
-// released.
-func TestPendingStaysWithinZeroAndTheRelease(t *testing.T) {
+// Pending never exceeds the holding. Without a contradictory listing it
+// cannot exceed the release either. Each step has its own second.
+func TestPendingStaysWithinTheHoldingAndConsistentRelease(t *testing.T) {
 	statuses := []string{event.OrderLifecycleStatusSubmitted, event.OrderLifecycleStatusCancelPending, event.OrderLifecycleStatusCanceled, event.OrderLifecycleStatusInvalid}
 	for seed := int64(1); seed <= 200; seed++ {
 		rng := rand.New(rand.NewSource(seed))
 		g := gate(t, limits(), event.TradingModeDryRun)
 		observe(t, g, "broker:0", broker(100))
 		const release = 60
+		remaining := int64(release)
+		contradiction := false
 		released(t, check(t, g, order(event.OrderSideSell, release, 100))[0])
 		var reported int64
 		fills := 0
@@ -421,11 +422,16 @@ func TestPendingStaysWithinZeroAndTheRelease(t *testing.T) {
 				if reported < release {
 					q := 1 + rng.Int63n(release-reported)
 					reported += q
+					remaining -= q
 					fills++
 					sellFill(t, g, "tw-sell", "f"+string(rune('a'+fills)), q, step)
 				}
 			case 1:
-				sellStatus(t, g, "tw-sell", statuses[rng.Intn(len(statuses))], release, 1, step)
+				status := statuses[rng.Intn(len(statuses))]
+				sellStatus(t, g, "tw-sell", status, release, 1, step)
+				if status == event.OrderLifecycleStatusCanceled || status == event.OrderLifecycleStatusInvalid {
+					remaining = 0
+				}
 			default:
 				s := later(broker(40+rng.Int63n(61)), step)
 				if rng.Intn(2) == 0 {
@@ -436,12 +442,22 @@ func TestPendingStaysWithinZeroAndTheRelease(t *testing.T) {
 					s.OpenOrders = nil
 				}
 				observe(t, g, "broker:"+string(rune('a'+step)), s)
+				if len(s.OpenOrders) != 0 {
+					listing := s.OpenOrders[0].RemainingQuantity
+					contradiction = contradiction || listing > remaining
+					remaining = listing
+				}
 			}
-			if err := g.ObserveAccount(account(40+rng.Int63n(61), step)); err != nil {
+			held := 40 + rng.Int63n(61)
+			if err := g.ObserveAccount(account(held, step)); err != nil {
 				t.Fatal(err)
 			}
-			if got := g.PendingSells("SPY"); got < 0 || got > release {
-				t.Fatalf("seed %d step %d: pending %d outside [0, %d]", seed, step, got, release)
+			bound := held
+			if !contradiction {
+				bound = min(bound, release)
+			}
+			if got := g.PendingSells("SPY"); got < 0 || got > bound {
+				t.Fatalf("seed %d step %d: pending %d outside [0, %d]", seed, step, got, bound)
 			}
 		}
 	}
@@ -1511,4 +1527,215 @@ func TestNoInputCanGiveTwoSellsOneVenueOrderIDWithinItself(t *testing.T) {
 	}
 	observe(t, g, "broker:2", later(broker(200), 2))
 	pendingIs(t, g, 114, "the two sells, 60 and 54, with none of the refused inputs taken in")
+}
+
+// ADR 0026, point 2.5: once IBKR shows more for our sell than the
+// earlier facts allow, no earlier holding can bound what it sold since.
+func TestARaisedReleasedSell(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	observe(t, g, "broker:0", broker(100))
+	released(t, check(t, g, order(event.OrderSideSell, 10, 100))[0])
+	p := account(100, 1)
+	p.Positions = append(p.Positions, event.AccountPosition{InstrumentID: "XYZ", Quantity: 50})
+	if err := g.ObserveAccount(p); err != nil {
+		t.Fatal(err)
+	}
+	s := later(broker(100, listed("tw-sell", event.BrokerOrderWorking, 30)), 1)
+	s.Unreadable, s.Positions = []string{event.BrokerComponentPositions}, nil
+	observe(t, g, "broker:1", s)
+	pendingIs(t, g, 100, "no holding yet credited with the raise, even in its second")
+	if got := g.PendingSells("XYZ"); got != 0 {
+		t.Errorf("unrelated instrument has %d pending", got)
+	}
+	observe(t, g, "broker:2", later(broker(100, listed("tw-sell", event.BrokerOrderWorking, 30)), 2))
+	pendingIs(t, g, 30, "only 70 free")
+	tooMany := order(event.OrderSideSell, 71, 100)
+	tooMany.Planned.ClientOrderID = "tw-exit"
+	refusedFor(t, check(t, g, tooMany)[0], event.RefusedBrokerHolding)
+}
+
+func TestARaisedSellAfterPartialFills(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	observe(t, g, "broker:0", broker(100))
+	released(t, check(t, g, order(event.OrderSideSell, 60, 100))[0])
+	observe(t, g, "broker:2", later(broker(71, listed("tw-sell", event.BrokerOrderWorking, 50)), 2))
+	sellFill(t, g, "tw-sell", "early", 25, 1)
+	sellFill(t, g, "tw-sell", "same", 4, 2)
+	pendingIs(t, g, 50, "the listing may already include the fill in its second")
+	sellFill(t, g, "tw-sell", "later", 5, 3)
+	pendingIs(t, g, 45, "now credits only the later fill against the listing")
+	observe(t, g, "broker:4", later(broker(41, listed("tw-sell", event.BrokerOrderWorking, 20)), 4))
+	pendingIs(t, g, 20, "now uses the latest listing even below the original bound")
+	if err := g.ObserveAccount(account(71, 3)); err != nil {
+		t.Fatal(err)
+	}
+	pendingIs(t, g, 50, "the account read may precede the later fill")
+	if err := g.ObserveAccount(account(41, 5)); err != nil {
+		t.Fatal(err)
+	}
+	pendingIs(t, g, 20, "the later listing shows what is still working")
+	sellStatus(t, g, "tw-sell", event.OrderLifecycleStatusCanceled, 60, 1, 6)
+	if err := g.ObserveAccount(account(41, 7)); err != nil {
+		t.Fatal(err)
+	}
+	pendingIs(t, g, 0, "the end follows the last listing")
+}
+
+// A listing can lag a fill report. Once the reports cover the whole release
+// and a later readable list omits the sell, nothing of it is left to sell.
+func TestAStaleListingOfAFilledSellLapses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		early, late int64 // fills before and after the stale listing
+		atStale     int64 // held at the stale listing
+		stale       int64 // still counted at it
+	}{
+		"filled before the listing": {early: 60, atStale: 40, stale: 40},
+		"filled after the listing":  {early: 20, late: 40, atStale: 80, stale: 60},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			observe(t, g, "broker:0", broker(100))
+			released(t, check(t, g, order(event.OrderSideSell, 60, 100))[0])
+			sellFill(t, g, "tw-sell", "early", tc.early, 1)
+			observe(t, g, "broker:2", later(broker(tc.atStale, listed("tw-sell", event.BrokerOrderWorking, 60)), 2))
+			if err := g.ObserveAccount(account(tc.atStale, 2)); err != nil {
+				t.Fatal(err)
+			}
+			pendingIs(t, g, tc.stale, "the listing counts while it is the latest")
+			if tc.late > 0 {
+				sellFill(t, g, "tw-sell", "late", tc.late, 3)
+			}
+			blind := later(broker(40), 4)
+			blind.Unreadable = []string{event.BrokerComponentOpenOrders}
+			observe(t, g, "broker:4", blind)
+			if err := g.ObserveAccount(account(40, 5)); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.PendingSells("SPY"); got == 0 {
+				t.Error("an unreadable list must not end the count")
+			}
+			observe(t, g, "broker:6", later(broker(40), 6))
+			if err := g.ObserveAccount(account(40, 7)); err != nil {
+				t.Fatal(err)
+			}
+			pendingIs(t, g, 0, "fully reported filled, and no longer listed")
+			if got := oneMore(t, g); got != 0 {
+				t.Errorf("working sells %d, want 0", got)
+			}
+		})
+	}
+}
+
+// Absence alone still ends nothing (ADR 0019): a sell not reported filled
+// keeps its last listing's count.
+func TestAContradictedSellNotReportedFilledStaysCounted(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	observe(t, g, "broker:0", broker(100))
+	released(t, check(t, g, order(event.OrderSideSell, 60, 100))[0])
+	sellFill(t, g, "tw-sell", "early", 20, 1)
+	observe(t, g, "broker:2", later(broker(80, listed("tw-sell", event.BrokerOrderWorking, 60)), 2))
+	observe(t, g, "broker:3", later(broker(80), 3))
+	if err := g.ObserveAccount(account(80, 4)); err != nil {
+		t.Fatal(err)
+	}
+	pendingIs(t, g, 60, "no report says the rest filled or ended")
+}
+
+func TestARaiseAfterAnUnechoedListing(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	observe(t, g, "broker:0", broker(100))
+	released(t, check(t, g, order(event.OrderSideSell, 60, 100))[0])
+	observe(t, g, "broker:1", later(broker(60, unechoed("ib-tw-sell", 20)), 1))
+	observe(t, g, "broker:2", later(broker(60, listed("tw-sell", event.BrokerOrderWorking, 35)), 2))
+	pendingIs(t, g, 35, "learning the venue joins the earlier 20 to the later 35")
+	if got := oneMore(t, g); got != 35 {
+		t.Errorf("working sells %d, want 35", got)
+	}
+}
+
+func TestAReleasedSellListedAfterItsEnd(t *testing.T) {
+	for _, status := range []string{event.OrderLifecycleStatusCanceled, event.OrderLifecycleStatusInvalid} {
+		t.Run(status, func(t *testing.T) {
+			g := gate(t, limits(), event.TradingModeDryRun)
+			released(t, check(t, g, order(event.OrderSideSell, 10, 100))[0])
+			sellStatus(t, g, "tw-sell", status, 10, 1, 1)
+			observe(t, g, "broker:2", later(broker(100), 2))
+			observe(t, g, "broker:3", later(broker(100, listed("tw-sell", event.BrokerOrderWorking, 8)), 3))
+			pendingIs(t, g, 8, "listed again after the end")
+			blind := later(broker(100), 4)
+			blind.Unreadable = []string{event.BrokerComponentOpenOrders}
+			observe(t, g, "broker:4", blind)
+			if err := g.ObserveAccount(account(100, 5)); err != nil {
+				t.Fatal(err)
+			}
+			pendingIs(t, g, 8, "the last readable list still shows it")
+			observe(t, g, "broker:6", later(broker(97), 6))
+			pendingIs(t, g, 3, "the end and absence agree, three sold since the account read")
+			if got := oneMore(t, g); got != 0 {
+				t.Errorf("working sells %d after the end and absence, want 0", got)
+			}
+		})
+	}
+}
+
+// ADR 0019's sale keeps 93 of 147, allowing for all 30 IBKR lists.
+func TestMarginAlarmNetsARaisedRestoredSell(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	s := boosted(unechoed("ib-old", 30))
+	s.ExcessLiquidity = 1500
+	if !observe(t, g, "broker:1", s).Urgent {
+		t.Fatal("setup: not urgent")
+	}
+	if err := g.RestoreReleased(restoredSell(10), nil, time.Time{}, "ib-old"); err != nil {
+		t.Fatal(err)
+	}
+	sale, ok := requestSale(t, g, event.SaleTriggerMarginUrgent)
+	if !ok || sale.Order == nil {
+		t.Fatalf("no urgent sale: %+v", sale)
+	}
+	if got := sale.Order.Quantity; got != 24 {
+		t.Errorf("urgent sale %d, want 147 - 93 - 30 = 24", got)
+	}
+}
+
+// The earlier listing's remaining falls with subsequent fill reports, even
+// while the fills the listing itself showed are still unreported.
+func TestARaiseAboveTheEarlierListingLessLaterFills(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	released(t, check(t, g, order(event.OrderSideSell, 60, 100))[0])
+	observe(t, g, "broker:1", later(broker(80, listed("tw-sell", event.BrokerOrderWorking, 40)), 1))
+	sellFill(t, g, "tw-sell", "later", 10, 2)
+	observe(t, g, "broker:3", later(broker(70, listed("tw-sell", event.BrokerOrderWorking, 35)), 3))
+	pendingIs(t, g, 35, "the earlier 40 less 10 can no longer bound the sell")
+	if got := oneMore(t, g); got != 35 {
+		t.Errorf("working sells %d, want 35", got)
+	}
+}
+
+func TestAnEndInTheListingsSecondCanFollowIt(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	released(t, check(t, g, order(event.OrderSideSell, 10, 100))[0])
+	sellStatus(t, g, "tw-sell", event.OrderLifecycleStatusCanceled, 10, 1, 1)
+	observe(t, g, "broker:1", later(broker(100, listed("tw-sell", event.BrokerOrderWorking, 10)), 1))
+	pendingIs(t, g, 0, "now knows the cancellation")
+	if got := oneMore(t, g); got != 10 {
+		t.Errorf("working sells %d in the end's second, want 10", got)
+	}
+}
+
+// A later holding can show a hand sale no listing caught. Reopening a
+// sell must never bring back a higher floor the gate had already passed
+// over at that holding (ADR 0019, net of every working sell).
+func TestARelistedSellDoesNotReviveAnOlderHigherHolding(t *testing.T) {
+	g := gate(t, limits(), event.TradingModeDryRun)
+	released(t, check(t, g, order(event.OrderSideSell, 10, 100))[0])
+	sellStatus(t, g, "tw-sell", event.OrderLifecycleStatusCanceled, 10, 1, 1)
+	observe(t, g, "broker:2", later(broker(100, listed("tw-sell", event.BrokerOrderWorking, 8)), 2))
+	if err := g.ObserveAccount(account(80, 3)); err != nil {
+		t.Fatal(err)
+	}
+	pendingIs(t, g, 8, "the later holding still has eight working")
+	if got := oneMore(t, g); got != 28 {
+		t.Errorf("working sells %d, want the fall of 20 plus the 8 still listed", got)
+	}
 }

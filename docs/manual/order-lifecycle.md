@@ -59,7 +59,9 @@ sized from the holding alone, as paper would size it ([boost](boost.md),
 
 A Boost engine orders nothing at the moment IBKR's report about an order
 arrives (ADR 0022), but it uses the report in three ways. A cancelled or
-invalid sell's remainder is no longer being sold (see
+invalid sell's remainder stops counting unless IBKR lists it again in a
+later second. In that case the program counts what IBKR shows until a
+later check of open orders finds it gone (see
 [the one sale back to 98%](states-and-kill-switch.md#the-one-sale-back-to-98)).
 An order that ended with shares unfilled, or that IBKR rejected, is planned
 again at the next session that decides. And two rejections in a row stop
