@@ -2288,6 +2288,93 @@ run v1.1.0 >/dev/null
 expect "rollback once the current tag is back" 0 "$(run --rollback)"
 on "rollback once the current tag is back" v1.0.0 v1.0.0
 
+# The mark is on disk before the first program is replaced, and everything a
+# finished run leaves is on disk before the mark goes, so a power cut never
+# leaves replaced programs without it (docs/manual/server.md, "Installing by
+# class"). The stand-in sync logs, for each path, "PATH REPORTER MARK CURRENT":
+# the installed reporter's build, whether the mark is there, and the current
+# build at that moment. It fails for a line matching FAKE_SYNC_FAIL.
+mkdir -p "$work/shim3"
+cat >"$work/shim3/sync" <<'SHIM'
+#!/bin/bash
+if test "${1:-}" = --help; then echo 'Usage: sync [OPTION] [FILE]...'; exit 0; fi
+test $# -gt 0 || { echo "sync with no path" >>"$FAKE_SYNC_LOG"; exit 0; }
+s=0
+for a in "$@"; do
+  test -e "$a" || { echo "sync: no $a" >&2; s=1; }
+  now=$(tail -1 "$TI_PREFIX/bin/ti-reporter"); mark=unmarked
+  if test -e "$TI_PREFIX/releases/installing"; then mark=marked; fi
+  line="${a#"$TI_PREFIX"/} ${now##* } $mark $(cat "$TI_PREFIX/releases/current" 2>/dev/null)"
+  echo "$line" >>"$FAKE_SYNC_LOG"
+  # shellcheck disable=SC2053  # FAKE_SYNC_FAIL is a pattern
+  if test -n "${FAKE_SYNC_FAIL:-}" && [[ $line == $FAKE_SYNC_FAIL ]]; then echo "sync: error syncing $a" >&2; s=1; fi
+done
+exit "$s"
+SHIM
+chmod +x "$work/shim3/sync"
+export FAKE_SYNC_LOG=$work/sync.log
+synced() { : >"$FAKE_SYNC_LOG"; PATH="$work/shim3:$PATH" run "$@"; }
+flushed() { grep -qxF -- "$2" "$FAKE_SYNC_LOG" || fail "$1: never flushed as '$2'"; }
+marked() { test -e "$TI_PREFIX/releases/installing" && echo marked || echo unmarked; }
+for what in install rollback put-back; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  was=v1.0.0 now=v1.1.0 want=0 arg=v1.1.0
+  case $what in
+    rollback) run v1.1.0 >/dev/null; was=v1.1.0 now=v1.0.0 arg=--rollback ;;
+    put-back) now=v1.0.0 want=1 arg=v1.2.0 ;;
+  esac
+  expect "a flushed $what" "$want" "$(synced "$arg")"
+  flushed "$what, before the first program" "releases/installing.new $was unmarked $was"
+  flushed "$what, before the first program" "releases $was marked $was"
+  for f in $auto_names $weekend; do flushed "$what, before the mark goes" "bin/$f $now marked $now"; done
+  for f in bin "releases/$now/.tags" "releases/$now" releases/current releases/previous releases; do
+    flushed "$what, before the mark goes" "$f $now marked $now"
+  done
+  expect "the mark after a flushed $what" unmarked "$(marked)"
+
+  # A flush that fails once programs were replaced keeps the mark.
+  fresh_server
+  run v1.0.0 >/dev/null
+  if test "$what" = rollback; then run v1.1.0 >/dev/null; fi
+  expect "$what not flushed" 1 "$(FAKE_SYNC_FAIL="bin $now marked $now" synced "$arg")"
+  says "$what not flushed" "to disk"
+  on "$what not flushed" "$now" "$now"
+  expect "the mark after a $what not flushed" marked "$(marked)"
+  expect "--rollback after a $what not flushed" 1 "$(run --rollback)"
+  says "--rollback after a $what not flushed" "did not finish"
+  expect "the current tag after a $what not flushed" 0 "$(run "$now")"
+  expect "the mark once the $what is finished" unmarked "$(marked)"
+done
+# One that fails before the first program is replaced refuses: nothing is
+# installed, and only a dead run's mark is left.
+for at in "releases/installing.new *" "releases v1.0.0 marked *"; do
+  for before in unmarked marked; do
+    fresh_server
+    run v1.0.0 >/dev/null
+    if test "$before" = marked; then
+      FAKE_MV_KILL=$TI_PREFIX/bin/ti-reporter run v1.1.0 >/dev/null 2>&1
+      rm -r "$TI_PREFIX/releases/.lock"
+      expect "the mark of the dead run" marked "$(marked)"
+    fi
+    before_hash=$(cat "$TI_PREFIX"/bin/* | shasum -a 256)
+    expect "a mark not flushed at '$at' ($before)" 1 "$(FAKE_SYNC_FAIL=$at synced v1.3.0)"
+    says "a mark not flushed at '$at' ($before)" "nothing installed"
+    expect "programs after a mark not flushed at '$at' ($before)" "$before_hash" "$(cat "$TI_PREFIX"/bin/* | shasum -a 256)"
+    expect "the mark not flushed at '$at'" "$before" "$(marked)"
+    test ! -e "$TI_PREFIX/releases/installing.new" || fail "a mark not flushed at '$at' left installing.new"
+    expect "the retry after a mark not flushed at '$at' ($before)" 0 "$(synced v1.3.0)"
+  done
+done
+# A refusal while keeping copies removes them on disk, then the mark.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+expect "copies not flushed" 1 "$(FAKE_SYNC_FAIL="releases/v1.1.0 *" synced v1.3.0)"
+says "copies not flushed" "nothing installed"
+expect "the mark after copies not flushed" unmarked "$(marked)"
+expect "the copies' folder is flushed again before the mark goes" 2 "$(grep -cxF "releases/v1.1.0 v1.1.0 marked v1.1.0" "$FAKE_SYNC_LOG")"
+
 # The engine and operator move only with --engine, and their tags with them.
 fresh_server
 run --engine v1.0.0 >/dev/null

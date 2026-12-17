@@ -718,14 +718,18 @@ moved_between() {
 }
 
 # begin_moves FROM TO PROGRAMS: write releases/installing. It comes before the
-# copies keep_uncarried makes, so a run that died leaves no copy without it.
+# copies keep_uncarried makes, so a run that died leaves no copy without it, and
+# it is on disk before anything is replaced, so a power cut leaves no replaced
+# program without it. A refusal leaves only a mark that was there before.
 unfinished_before=0
 begin_moves() {
   local names
   names=$(printf '%s\n' "$3" | tr ' ' '\n' | sed '/^$/d' | sort -u)
   if test -e "$releases/installing"; then unfinished_before=1; fi
   if ! { printf '%s %s %s\n' "$1" "$2" "$(($(printf '%s\n' "$names" | wc -l)))" && printf '%s\n' "$names"; } >"$releases/installing.new" \
-    || ! mv -f "$releases/installing.new" "$releases/installing"; then
+    || ! flush "$releases/installing.new" || ! mv -f "$releases/installing.new" "$releases/installing" || ! flush "$releases"; then
+    rm -f "$releases/installing.new" || true
+    if test "$unfinished_before" = 0; then rm -f "$releases/installing" || true; fi
     die "could not record what this run is about to replace; nothing installed"
   fi
 }
@@ -1039,11 +1043,28 @@ restart_dashboard_verified() {
   done
 }
 
-# flush PATH: forces a file or directory to disk. Where `sync` takes a path
+# flush PATH...: forces files and directories to disk. Where `sync` takes a path
 # (GNU coreutils) its error is the answer; where it does not (the Mac), every
 # file system is flushed.
 flush() {
-  if LC_ALL=C sync --help 2>&1 | grep -q 'FILE'; then sync "$1"; else sync; fi
+  if LC_ALL=C sync --help 2>&1 | grep -q 'FILE'; then sync "$@"; else sync; fi
+}
+
+# flush_finished NAME: forces to disk all a finished run leaves: the installed
+# programs, the kept build NAME now installed, and current and previous. It runs
+# just before releases/installing goes; while it fails that mark stays, since
+# the programs are not known to have reached the disk (docs/manual/server.md,
+# "Installing by class").
+flush_finished() {
+  local f
+  local -a paths=("$bin" "$releases/$1" "$releases")
+  for f in $programs BUILD; do
+    if test -f "$bin/$f"; then paths+=("$bin/$f"); fi
+  done
+  for f in "$releases/$1"/* "$releases/$1"/.[!.]* "$releases/current" "$releases/previous"; do
+    if test -f "$f"; then paths+=("$f"); fi
+  done
+  flush "${paths[@]}"
 }
 
 # kept_name PROGRAM: the name, in a saved build's folder, of the copy of
@@ -1078,6 +1099,8 @@ keep_uncarried() {
         || ! printf '%s\n' "$(sha "$k.tmp")" >"$k.sha256.tmp" || ! flush "$k.sha256.tmp" \
         || ! mv -f "$k.sha256.tmp" "$k.sha256" || ! mv -f "$k.tmp" "$k" || ! flush "$releases/$1"; then
         rm -f "$k" "$k.tmp" "$k.sha256.tmp" "$k.sha256" ${made[@]+"${made[@]}"} || true
+        # The copies are gone from the disk before the mark is.
+        flush "$releases/$1" || true
         if test "$unfinished_before" = 0; then rm -f "$releases/installing" || true; fi
         die "could not keep the installed $p with $1; nothing installed"
       fi
@@ -1220,7 +1243,11 @@ put_back() {
   fi
   restore_kept "$1" || { log "ALERT: the programs in $bin may be a mix of builds: run $remedy"; return 1; }
   drop_kept "$1"
-  rm -f "$releases/installing" || log "WARNING: could not remove $releases/installing, so the next --rollback will be refused"
+  if flush_finished "$1"; then
+    rm -f "$releases/installing" || log "WARNING: could not remove $releases/installing, so the next --rollback will be refused"
+  else
+    log "WARNING: the programs put back could not be forced to disk, so $releases/installing is kept and the next --rollback will be refused; run $remedy"
+  fi
   restart_dashboard_verified || log "the dashboard is still not active on $1: check journalctl -u ti-dashboard"
 }
 
@@ -1473,6 +1500,7 @@ if test "$mode" = release; then
   fi
   if test "$cur" != "$tag"; then write_state previous "$cur"; fi
   write_state current "$tag"
+  flush_finished "$tag" || die "$tag is installed but could not be forced to disk, so $releases/installing is kept and the install counts as unfinished. Check the disk, then finish it: sudo ti-release$(test "$engine" = 0 || echo ' --engine') $tag"
   mv -f "$releases/installing" "$releases/moved"
   # The copies kept with $cur stay with it while it is the previous build, so a
   # rollback to it puts them back (docs/manual/server.md, "Upgrading from the
@@ -1558,6 +1586,9 @@ write_state previous "$cur"
 # with that one, so a later failed install would put these old ones back.
 drop_kept "$prev"
 write_state current "$prev"
+finish=$prev
+if test "$prev" = initial; then finish='<tag>'; fi
+flush_finished "$prev" || die "$prev is installed but could not be forced to disk, so $releases/installing is kept and the rollback counts as unfinished. Check the disk, then finish it: sudo ti-release$(test "$engine" = 0 || echo ' --engine') $finish"
 mv -f "$releases/installing" "$releases/moved"
 if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
 report "$cur" "$prev" "$before"
