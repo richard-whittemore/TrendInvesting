@@ -66,8 +66,27 @@ func TestABrokerSnapshotRecordThatCannotBeReadPages(t *testing.T) {
 			if !strings.Contains(a.Body, "broker:synthetic") || !strings.Contains(a.Body, day(1).Format(time.RFC3339)) {
 				t.Errorf("the page does not name the record: %s", a.Body)
 			}
-			if _, reason, ok := strings.Cut(a.Body, "Why it does not read: "); !ok || reason == "" || strings.Contains(a.PublicBody, "Why it does not read: ") || !strings.Contains(a.PublicBody, "broker:synthetic") {
+			_, reason, ok := strings.Cut(a.Body, "Why it does not read: ")
+			if !ok || reason == "" || strings.Contains(a.PublicBody, "Why it does not read: ") || !strings.Contains(a.PublicBody, "broker:synthetic") {
 				t.Errorf("the reason belongs in the private text alone: %s\npublic: %s", a.Body, a.PublicBody)
+			}
+			for _, part := range strings.Split(strings.TrimSuffix(reason, "."), "; ") {
+				if strings.Contains(a.PublicBody, part) {
+					t.Errorf("the public text states the reason %q: %s", part, a.PublicBody)
+				}
+			}
+			// A refused input stops the adapter and stays pending until a
+			// person settles it (docs/manual/ibkr-adapter.md, "Every stop,
+			// and the command that settles it").
+			for _, text := range []string{a.Body, a.PublicBody} {
+				for _, want := range []string{"the adapter has stopped", "pending file", "every start stops again until a person has settled it", "docs/manual/ibkr-adapter.md", "Every stop, and the command that settles it", `"the engine refused the input"`} {
+					if !strings.Contains(text, want) {
+						t.Errorf("the page does not say %q: %s", want, text)
+					}
+				}
+			}
+			if do := report.WhatToDo(a.Title); !strings.Contains(do, `"the engine refused the input"`) {
+				t.Errorf("the short instruction does not name the row that settles the stop: %s", do)
 			}
 			if report.WhatToDo(a.Title) == report.WhatToDo("no such title") {
 				t.Errorf("no short instruction for %q", a.Title)

@@ -81,9 +81,9 @@ func (u *unreadableSnapshots) unread(out []Alert, e event.Envelope, err error) [
 func (u *unreadableSnapshots) unreadAlert(e event.Envelope, err error) Alert {
 	effect := ""
 	if u.boost {
-		effect = " If it refused this one, the margin alarm got no reading from it and a sale back to 98% that comes due has only an earlier snapshot to go by, so watch Excess Liquidity in IBKR's own app."
+		effect = " The margin alarm then got no reading from it and a sale back to 98% that comes due has only an earlier snapshot to go by, so watch Excess Liquidity in IBKR's own app."
 	}
-	text := fmt.Sprintf("The log holds broker snapshot record %s, recorded at %s, which the reporter cannot read, so it cannot tell you what the snapshot says, or whether it lists a value IBKR did not give. The engine makes the same checks, so it should have refused the record too, but the log does not say whether it did.%s The adapter is built never to send such a record, so this is a fault in itself: check that the engine, the adapter and the reporter are from the same release, and look at the adapter's journal. This page changes nothing the engine does, and comes once until a broker snapshot reads.",
+	text := fmt.Sprintf("The log holds broker snapshot record %s, recorded at %s, which the reporter cannot read, so it cannot tell you what the snapshot says, or whether it lists a value IBKR did not give. The engine makes the same checks, so it should have refused the record too, but the log does not say whether it did. If it did, the adapter has stopped with the record in its pending file, sends nothing more for the account, and every start stops again until a person has settled it: docs/manual/ibkr-adapter.md, \"Every stop, and the command that settles it\", the row \"the engine refused the input\".%s The adapter is built never to send such a record, so this is a fault in itself: check that the engine, the adapter and the reporter are from the same release, and look at the adapter's journal. This page changes nothing the engine does, and comes once until a broker snapshot reads.",
 		e.ID, e.RecordedAt.UTC().Format(time.RFC3339), effect)
 	return Alert{
 		Key: fmt.Sprintf("%s:%s:%d@%s", KindSnapshotRecordUnread, e.ID, e.Sequence, u.account), Kind: KindSnapshotRecordUnread, Severity: Urgent, AccountID: u.account, At: e.EventTime, Standing: true,
