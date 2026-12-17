@@ -30,11 +30,30 @@ holdings IBKR reports.
 
 ## A stuck rebalance (rebalance-in-progress)
 
-1. **Find the open orders**: in `journal-query orders`, the orders of the
-   previous decision (its tag is `targets-decided:<account>:<close time>`)
-   with no final report (filled, cancelled or rejected).
+The clearance has one rule (ADR 0026, point 5; `OrderReports.Clear` in
+`internal/event/order_reports.go`). It must name the decision of the
+rebalance in progress and **exactly** the orders of that rebalance that are
+not finished in the engine's log, no more and no fewer. An order is finished
+in the log once the log holds IBKR's final report on it (filled in full,
+cancelled or rejected) or its retirement. So every order you leave out must
+already be finished in the log. IBKR showing an order gone is not enough:
+the report of its end must have reached the log. The engine refuses a
+clearance that names a finished order, leaves out an unfinished one, names
+another decision or another account, or comes when nothing is in progress.
+
+1. **Find the orders the log still counts as open**: in `journal-query
+   orders`, the orders of the previous decision (its tag is
+   `targets-decided:<account>:<close time>`) with no final report and no
+   retirement. These are the orders to name, and no others. Take the
+   decision and the order IDs from that output, or from the clearance
+   `operator approve` printed.
 2. **Deal with each at IBKR**: cancel it, or confirm IBKR shows it finished
-   or gone. Wait until IBKR shows none of them working.
+   or gone. Wait until IBKR shows none of them working. If IBKR ended one of
+   them, give its report time to reach the log with the adapter running, then
+   run `journal-query orders` again. An order whose end the log now holds is
+   no longer open, and naming it is refused. Clear only what is still open.
+   Once an order is cleared, a later IBKR report on it is refused and stops
+   the adapter ([operator](../manual/operator.md), "A rebalance clearance").
 3. **Clear the rebalance**, naming the decision and every open order, in
    ascending order or not (the tool sorts them):
 
@@ -46,7 +65,10 @@ holdings IBKR reports.
 
 4. **Check it took**: `journal-query operator <log>` shows the clearance; if
    the engine refused it, a `<file>.refused` note in the engine's notes folder (`operator-notes`, beside the inbox) says which
-   orders are open. The rest of that rebalance (its buys, if they were still
+   orders are open. The engine reads the inbox only before its next input from
+   the adapter, so wait for one. If it was refused, run `journal-query
+   orders` again and record a new clearance naming exactly the orders the
+   note lists. The rest of that rebalance (its buys, if they were still
    waiting) is never sent; the next decision time decides afresh from IBKR's
    holdings.
 
@@ -190,7 +212,9 @@ restart mid-rebalance sends nothing for that decision time until you clear it
 3. At IBKR, cancel each order still working, or confirm it finished, then
    record the clearance the tool printed (`operator rebalance-cleared
    -decision <decision> -orders <id,...>`), naming exactly those orders. The
-   next decision time decides afresh from IBKR's holdings.
+   fresh run's log holds no report on them, so the clearance must name
+   every order the approval stated, none left out, and is refused if its list
+   differs. The next decision time decides afresh from IBKR's holdings.
 
 Better still, when you can choose the moment, stop an IRA's engine only once
 every order of the rebalance has finished: then the approval states none in

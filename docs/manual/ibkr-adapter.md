@@ -33,9 +33,13 @@ to `fractional` and `execution.fractional_increment` to `"1"` (one whole
 share: IBKR refuses fractional stock orders over the API with error 10243;
 ADR 0026, amendment of 2026-11-29), and
 its adapter's `account_snapshot_version` to **6**. Enable fractional trading
-on that IRA in IBKR (needed only at an increment below one share; the
-Traditional IRA's increment of one share sends whole shares) and keep
-dividend reinvestment **off**. Existing installed
+on that IRA in IBKR if you use an increment below one share (the
+Traditional IRA's increment of one share sends whole shares; nothing in the
+repository shows what IBKR's account settings require at that increment) and
+keep dividend reinvestment **off**: a reinvestment buys shares outside the
+engine's orders, which the next reading shows as a difference
+([reconciliation](reconciliation.md)). The repository does not say where
+IBKR's setting is. Existing installed
 adapter files are never overwritten by provisioning: update that setting
 explicitly and run the same-day probe with `--snapshot-version 6`.
 
@@ -54,7 +58,8 @@ broker snapshots v3, reconciliations v2, fills v6 and lifecycle reports v4
 (v5 for synthetic dry-run cancels). Legacy whole-share versions remain
 readable; v4 account snapshots still mean whole shares. Boost keeps its
 whole-share configuration. Dry-run sends nothing; paper sending remains
-subject to the paper gate, and live sending remains disabled.
+subject to the paper gate, and live sending is not built: the engine
+refuses `-mode live` until the limited-live gate (`cmd/engine/compose.go`).
 
 ## What it does, piece by piece
 
@@ -206,7 +211,7 @@ instance has its own:
 | Account number | the `IBKR_ACCOUNT_TRAD_IRA` line (named by `TI_ADAPTER_ACCOUNT_KEY`) of its own file, `accounts/trad-ira.env`, handed only to it |
 | Engine socket and log | `/run/ti-engine-trad-ira/engine.sock`, `/var/lib/trend-investing/engines/trad-ira/<TI_RUN>.log` |
 | Stream folder | `/var/lib/trend-investing/data/streams/trad-ira/` (the IRA's data job, `ti-data@trad-ira`) |
-| Flex ledger and executions proof | `/var/lib/trend-investing/flex/trad-ira/` (its own Flex reader, `ti-flex@trad-ira`, at 05:45, 06:45 and 07:45) |
+| Flex ledger and executions proof | `/var/lib/trend-investing/flex/trad-ira/` (its own Flex reader, `ti-flex@trad-ira`, at 05:45, 06:45 and 07:45 New York time) |
 | Its own files | `/var/lib/trend-investing/adapters/trad-ira/` |
 
 It is never started at boot and never restarted by systemd (`Restart=no`),
@@ -279,8 +284,10 @@ mark and the engine refuses any order for it (missing-mark): ...`), and the
 engine then refuses any order for that stock before it is released; it is
 never sized on a guess. A link lost while the contracts are asked for
 voids the delivery, which is read again once the link is back. On a
-month-end morning the adapter asks for about 500 contracts: allow a few
-minutes. Every one of these requests, the market-data requests for IBKR's
+month-end morning the adapter asks for a contract for every instrument that
+session marks: the 500 ranked stocks, plus SPY, IEF, SHY and any held stock
+not among them, so a little over 500. The pacer alone takes at least 13
+seconds for that many; IBKR's answers add to it, so allow some minutes. Every one of these requests, the market-data requests for IBKR's
 last prices and their cancellations included, goes through one pacer: at
 most 40 a second, under IBKR's limit of 50 messages a second, past which
 IBKR warns and then disconnects the client. However fast IBKR answers or
