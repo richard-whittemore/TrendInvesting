@@ -1,0 +1,363 @@
+package report_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+)
+
+// sharedVenueID is the venue order ID one order carries and a report on
+// another repeats, which the engine refuses though the reader's rule for its
+// orders accepts the report.
+const sharedVenueID = "order:11:7"
+
+// Synthetic paper accounts.
+const (
+	paperIRA   = "DUIRA"
+	paperJoint = "DUBOOST"
+)
+
+// engineRun records inputs through the real target-weight handler, as the
+// engine does: a refused venue report with the mark of its refusal.
+type engineRun struct {
+	t        *testing.T
+	recorder *journal.Recorder
+	hash     string
+	sequence uint64
+}
+
+func newEngineRun(t *testing.T, path, account string, from time.Time) *engineRun {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg event.TargetWeightConfigurationPayload
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Mode, cfg.AccountID = event.TradingModePaper, account
+	if cfg.StrategyID == event.TargetWeightStrategyBoost {
+		cfg.Boost.TrendDays, cfg.Boost.RSIEntry, cfg.Boost.WarmUpStart = 10, 30, "2024-01-02"
+	}
+	h, err := targetweight.New("strategy/test", cfg, targetweight.Options{DecideFrom: from})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &engineRun{t: t, recorder: journal.NewRecorder(h), hash: h.ConfigurationHash()}
+	r.read("configuration", event.TargetWeightConfigurationEventType, cfg.SchemaVersion(), from.Add(-time.Hour), cfg)
+	return r
+}
+
+func (r *engineRun) apply(id, eventType string, version uint32, at time.Time, payload any) error {
+	r.t.Helper()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.sequence++
+	_, err = r.recorder.Apply(context.Background(), event.Envelope{ID: id, Type: eventType, SchemaVersion: version, EnvelopeVersion: event.CurrentEnvelopeVersion,
+		EventTime: at, RecordedAt: at, Sequence: r.sequence, Source: "test", StrategyVersion: "strategy/test", ConfigurationHash: r.hash,
+		PayloadHash: event.HashPayload(raw), Payload: raw})
+	return err
+}
+
+// read applies an input the engine must read.
+func (r *engineRun) read(id, eventType string, version uint32, at time.Time, payload any) {
+	r.t.Helper()
+	if err := r.apply(id, eventType, version, at, payload); err != nil {
+		r.t.Fatalf("setup: the engine refused %s: %v", id, err)
+	}
+}
+
+func (r *engineRun) status(id, venueID, status string, at time.Time, o event.OrderReleasedPayload) error {
+	r.t.Helper()
+	return r.apply(id, event.OrderLifecycleEventType, event.OrderLifecycleLimitVersion, at, event.LimitOrderLifecyclePayload{
+		AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, OrderID: venueID, InstrumentID: o.InstrumentID, Side: o.Side,
+		Status: status, Quantity: o.Quantity, LimitPrice: o.LimitPrice, OccurredAt: at})
+}
+
+// collide feeds a report of status on o under sharedVenueID, which the engine
+// must refuse.
+func (r *engineRun) collide(status string, at time.Time, o event.OrderReleasedPayload) {
+	r.t.Helper()
+	if err := r.status("colliding", sharedVenueID, status, at, o); err == nil || !strings.Contains(err.Error(), "already carries") {
+		r.t.Fatalf("setup: the colliding report: %v, want it refused", err)
+	}
+}
+
+func (r *engineRun) released() (out []event.OrderReleasedPayload) {
+	r.t.Helper()
+	for _, e := range r.recorder.Entries() {
+		if e.Envelope.Type == event.OrderReleasedEventType {
+			var p event.OrderReleasedPayload
+			if err := json.Unmarshal(e.Envelope.Payload, &p); err != nil {
+				r.t.Fatal(err)
+			}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func unmarked(entries []journal.Entry) []journal.Entry {
+	return slices.DeleteFunc(slices.Clone(entries), func(e journal.Entry) bool { return e.Envelope.Type == event.InputRefusedEventType })
+}
+
+var february = time.Date(2025, time.February, 3, 15, 0, 0, 0, time.UTC)
+
+// twoSellRun is the synthetic month (invented prices) of an IRA that holds
+// two names outside its targets, so January's rebalance releases two sells.
+// The first carries sharedVenueID.
+func twoSellRun(t *testing.T) (*engineRun, []event.OrderReleasedPayload) {
+	t.Helper()
+	r := newEngineRun(t, "../../cmd/engine/testdata/momentum-dry-run.json", paperIRA, time.Date(2025, time.January, 2, 21, 0, 0, 0, time.UTC))
+	file, err := os.Open("../../cmd/engine/testdata/momentum-month.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	positions, err := json.Marshal([]event.AccountPosition{{InstrumentID: "DDD", Quantity: 100}, {InstrumentID: "EEE", Quantity: 40}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 1<<20), 1<<20)
+	for scanner.Scan() {
+		var in struct {
+			Type          string          `json:"type"`
+			SchemaVersion uint32          `json:"schema_version"`
+			ID            string          `json:"id"`
+			EventTime     time.Time       `json:"event_time"`
+			Payload       json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &in); err != nil {
+			t.Fatal(err)
+		}
+		raw := bytes.ReplaceAll(in.Payload, []byte(`"account_id":"trad-ira"`), []byte(`"account_id":"`+paperIRA+`"`))
+		raw = bytes.ReplaceAll(raw, []byte(`"positions":null`), append([]byte(`"positions":`), positions...))
+		r.read(in.ID, in.Type, in.SchemaVersion, in.EventTime, json.RawMessage(raw))
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	sells := r.released()
+	if len(sells) != 2 || sells[0].Side != event.OrderSideSell || sells[1].Side != event.OrderSideSell {
+		t.Fatalf("setup: January released %+v, want two sells", sells)
+	}
+	slices.SortFunc(sells, func(a, b event.OrderReleasedPayload) int { return strings.Compare(a.ClientOrderID, b.ClientOrderID) })
+	if err := r.status("first", sharedVenueID, event.OrderLifecycleStatusSubmitted, february, sells[0]); err != nil {
+		t.Fatal(err)
+	}
+	return r, sells
+}
+
+// closeFebruary records the close of the session after the sells' release.
+// The reader takes the session from the input, read by the engine or not.
+func (r *engineRun) closeFebruary() {
+	r.t.Helper()
+	at := february.Add(6 * time.Hour)
+	_ = r.apply("session:2025-02-03", event.SessionClosedEventType, event.SessionClosedSchemaVersion, at, event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"SPY"}})
+}
+
+func lifecyclesOf(t *testing.T, entries []journal.Entry, strategy string) (byID map[string]report.Order, byInput map[string]report.UnreadReport) {
+	t.Helper()
+	orders, unread, err := report.OrderLifecycles(entries, strategy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID, byInput = map[string]report.Order{}, map[string]report.UnreadReport{}
+	for _, o := range orders {
+		byID[o.ClientOrderID] = o
+	}
+	for _, u := range unread {
+		byInput[u.InputID] = u
+	}
+	return byID, byInput
+}
+
+// TestAFillAfterACancellationTheGateRefusedIsRead: the engine keeps a sell
+// working when its gate alone refuses a cancellation of it, and counts the
+// fill that follows, so the reporter does too: the cancellation is the one
+// report not read, and no page says the sell ended (docs/manual/engine.md,
+// "When two sells carry one IBKR order ID"). Without the mark, as rules before
+// 1.43.0 recorded it, the log reads by the shared rule alone.
+func TestAFillAfterACancellationTheGateRefusedIsRead(t *testing.T) {
+	r, sells := twoSellRun(t)
+	second := sells[1]
+	r.collide(event.OrderLifecycleStatusCanceled, february, second)
+	if got := report.SellEndedAlerts(iraInstance, r.recorder.Entries(), event.TargetWeightStrategyMomentum); len(got) != 0 {
+		t.Errorf("the refused cancellation paged a sell as ended: %+v", got)
+	}
+	fill := event.TargetWeightFillPayload{AccountID: second.AccountID, ClientOrderID: second.ClientOrderID, FillID: "e.1.01", InstrumentID: second.InstrumentID,
+		Side: second.Side, Quantity: second.Quantity, Price: second.LimitPrice, FilledAt: february}
+	r.read("fill", event.FillEventType, event.FillTargetWeightVersion, february, fill)
+	r.closeFebruary()
+	entries := r.recorder.Entries()
+
+	orders, unread := lifecyclesOf(t, entries, event.TargetWeightStrategyMomentum)
+	if u, ok := unread["fill"]; ok {
+		t.Errorf("the fill the engine counted is unread: %+v", u)
+	}
+	if u, ok := unread["colliding"]; !ok || u.ClientOrderID != second.ClientOrderID || !strings.Contains(u.Reason, "already carries") {
+		t.Errorf("the refused cancellation is %+v, %t; want it unread with the engine's reason", u, ok)
+	}
+	if o := orders[second.ClientOrderID]; o.State != report.LifecycleAcknowledged || o.Acknowledgement != "fill" {
+		t.Errorf("the second sell is %s by %q, want it acknowledged by its fill", o.State, o.Acknowledgement)
+	}
+	pages := report.IncompleteSellAlerts(iraInstance, entries, event.TargetWeightStrategyMomentum)
+	if len(pages) != 1 || !strings.Contains(pages[0].Key, sells[0].ClientOrderID) {
+		t.Errorf("incomplete sells %+v, want the first alone: the second's fill is counted", pages)
+	}
+
+	old := unmarked(entries)
+	orders, unread = lifecyclesOf(t, old, event.TargetWeightStrategyMomentum)
+	if _, ok := unread["colliding"]; ok || orders[second.ClientOrderID].Acknowledgement != event.OrderLifecycleStatusCanceled {
+		t.Errorf("without the mark: %+v, unread %+v; want the cancellation read", orders[second.ClientOrderID], unread)
+	}
+	if _, ok := unread["fill"]; !ok {
+		t.Error("without the mark: the fill after the cancellation is read, want it unread")
+	}
+	if got := report.SellEndedAlerts(iraInstance, old, event.TargetWeightStrategyMomentum); len(got) != 1 {
+		t.Errorf("without the mark: %d sells ended, want the cancelled one", len(got))
+	}
+}
+
+// TestAClearanceOfBothSellsStopsTheIncompletePages: once the engine applied
+// the clearance naming both sells, neither pages as incomplete.
+func TestAClearanceOfBothSellsStopsTheIncompletePages(t *testing.T) {
+	r, sells := twoSellRun(t)
+	r.collide(event.OrderLifecycleStatusCanceled, february, sells[1])
+	r.closeFebruary()
+	if got := report.IncompleteSellAlerts(iraInstance, r.recorder.Entries(), event.TargetWeightStrategyMomentum); len(got) != 2 {
+		t.Errorf("before the clearance %d sells page as incomplete, want both", len(got))
+	}
+	at := february.Add(7 * time.Hour)
+	r.read("cleared", event.RebalanceClearedEventType, event.RebalanceClearedSchemaVersion, at, event.RebalanceClearedPayload{
+		AccountID: paperIRA, AsOf: at, DecisionID: sells[0].Tag, ClientOrderIDs: []string{sells[0].ClientOrderID, sells[1].ClientOrderID},
+		Operator: "owner", Detail: "cancelled at IBKR"})
+	entries := r.recorder.Entries()
+	if got := report.IncompleteSellAlerts(iraInstance, entries, event.TargetWeightStrategyMomentum); len(got) != 0 {
+		t.Errorf("after the clearance %+v page, want none", got)
+	}
+	if got := report.IncompleteSellAlerts(iraInstance, unmarked(entries), event.TargetWeightStrategyMomentum); len(got) != 1 {
+		t.Errorf("without the mark %d page, want the first sell as before", len(got))
+	}
+}
+
+// TestASubmittedReportTheGateRefusedAcknowledgesNothing: the order stays
+// unacknowledged. The report still names it, so the engine refuses its
+// retirement as never sent, and so does the reporter (ADR 0026, point 2,
+// "Boost", clarified 2026-12-16).
+func TestASubmittedReportTheGateRefusedAcknowledgesNothing(t *testing.T) {
+	r, sells := twoSellRun(t)
+	o := sells[1]
+	r.collide(event.OrderLifecycleStatusSubmitted, february, o)
+	if err := r.apply("retired", event.OrderRetiredEventType, event.OrderRetiredSchemaVersion, february, event.OrderRetiredPayload{
+		AccountID: o.AccountID, ClientOrderID: o.ClientOrderID, InstrumentID: o.InstrumentID, Side: o.Side, Quantity: o.Quantity, LimitPrice: o.LimitPrice,
+		Reason: event.OrderRetiredSessionOver, Detail: "session over", RetiredBy: event.OrderRetiredByAdapter, RetiredAt: february}); err == nil {
+		t.Fatal("setup: the engine read the retirement")
+	}
+	orders, unread := lifecyclesOf(t, r.recorder.Entries(), event.TargetWeightStrategyMomentum)
+	if got := orders[o.ClientOrderID].State; got != report.LifecycleReleased {
+		t.Errorf("the order is %s, want it released: neither acknowledged nor retired", got)
+	}
+	if _, ok := unread["colliding"]; !ok {
+		t.Error("the refused report is not returned as unread")
+	}
+	if orders, _ := lifecyclesOf(t, unmarked(r.recorder.Entries()), event.TargetWeightStrategyMomentum); orders[o.ClientOrderID].State != report.LifecycleAcknowledged {
+		t.Errorf("without the mark the order is %s, want it acknowledged as before", orders[o.ClientOrderID].State)
+	}
+}
+
+// TestADamagedRefusalMarkIsNeverReadAsAReportCounted: whether the engine
+// counted the report is then unknown, so the orders do not read, as for any
+// order record that does not, and the sells' pages count nothing from it
+// (fail closed, AGENTS.md; ADR 0015).
+func TestADamagedRefusalMarkIsNeverReadAsAReportCounted(t *testing.T) {
+	for name, damage := range map[string]func(*event.Envelope){
+		"not an object":   func(e *event.Envelope) { e.Payload = json.RawMessage(`"x"`) },
+		"unknown version": func(e *event.Envelope) { e.SchemaVersion = 99 },
+		"another input": func(e *event.Envelope) {
+			e.Payload = bytes.Replace(e.Payload, []byte(`"colliding"`), []byte(`"first"`), 1)
+		},
+		"another input type": func(e *event.Envelope) {
+			e.Payload = bytes.Replace(e.Payload, []byte(event.OrderLifecycleEventType), []byte(event.FillEventType), 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, sells := twoSellRun(t)
+			r.collide(event.OrderLifecycleStatusCanceled, february, sells[1])
+			entries := slices.Clone(r.recorder.Entries())
+			damage(&entries[len(entries)-1].Envelope)
+			if _, _, err := report.OrderLifecycles(entries, event.TargetWeightStrategyMomentum); err == nil || !strings.Contains(err.Error(), event.InputRefusedEventType) {
+				t.Errorf("OrderLifecycles: %v, want the mark named", err)
+			}
+			if got := report.SellEndedAlerts(iraInstance, entries, event.TargetWeightStrategyMomentum); len(got) != 0 {
+				t.Errorf("a sell paged as ended by it: %+v", got)
+			}
+		})
+	}
+}
+
+// TestABoostReportUnderAnotherOrdersVenueIDAcknowledgesNothing: the Boost
+// engine refuses it by its own check of venue order IDs, before its gate's
+// (ADR 0026, point 5, amended 2026-10-18).
+func TestABoostReportUnderAnotherOrdersVenueIDAcknowledgesNothing(t *testing.T) {
+	r := newEngineRun(t, "../../cmd/engine/testdata/boost-dry-run.json", paperJoint, day(0))
+	// Invented closes: a rising trend, then a dip that turns the boost on, so
+	// a second order is released while the first still works.
+	var closes []float64
+	for n := range 16 {
+		closes = append(closes, float64(100+4*n))
+	}
+	closes = append(closes, 150.5)
+	for n, price := range closes {
+		at := day(n)
+		view := func(label string) event.PriceView {
+			return event.PriceView{View: label, Open: price, High: price, Low: price, Close: price, Volume: 1e6}
+		}
+		r.read(fmt.Sprintf("bar:%d", n), event.CompletedBarEventType, event.CompletedBarAdjustedVersion, at, event.CompletedBarAdjustedPayload{
+			CompletedBarPayload: event.CompletedBarPayload{InstrumentID: "SPY", PeriodEnd: at, SplitAdjusted: view(event.ViewSplitAdjusted), Raw: view(event.ViewRaw)},
+			Adjusted:            view(event.ViewAdjusted), AdjustedBase: "2024-01-02"})
+		r.read(fmt.Sprintf("snapshot:%d", n), event.AccountSnapshotEventType, event.AccountSnapshotPositionsVersion, at,
+			event.AccountPositionsSnapshotPayload{AccountID: paperJoint, AsOf: at, Currency: "USD", NetLiquidation: 4000})
+		r.read(fmt.Sprintf("mark:%d", n), event.MarkRecordedEventType, event.MarkRecordedSchemaVersion, at,
+			event.MarkRecordedPayload{InstrumentID: "SPY", AsOf: at, Price: price, Source: event.AdapterIBKR})
+		r.read(fmt.Sprintf("session:%d", n), event.SessionClosedEventType, event.SessionClosedSchemaVersion, at,
+			event.SessionClosedPayload{PeriodEnd: at, InstrumentIDs: []string{"SPY"}})
+		if n == 0 {
+			if err := r.status("first", sharedVenueID, event.OrderLifecycleStatusSubmitted, at.Add(time.Hour), r.released()[0]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	orders := r.released()
+	if len(orders) != 2 {
+		t.Fatalf("setup: released %+v, want two orders", orders)
+	}
+	r.collide(event.OrderLifecycleStatusSubmitted, day(len(closes)-1).Add(time.Hour), orders[1])
+	entries := r.recorder.Entries()
+	states, unread := lifecyclesOf(t, entries, event.TargetWeightStrategyBoost)
+	if got := states[orders[1].ClientOrderID].State; got != report.LifecycleReleased {
+		t.Errorf("the second order is %s, want it released and unacknowledged", got)
+	}
+	if u, ok := unread["colliding"]; !ok || !strings.Contains(u.Reason, "already carries") {
+		t.Errorf("the refused report is %+v, %t; want it unread with the engine's reason", u, ok)
+	}
+	if states, unread := lifecyclesOf(t, unmarked(entries), event.TargetWeightStrategyBoost); states[orders[1].ClientOrderID].State != report.LifecycleAcknowledged || len(unread) != 0 {
+		t.Errorf("without the mark: %+v, unread %+v; want it acknowledged as before", states[orders[1].ClientOrderID], unread)
+	}
+}

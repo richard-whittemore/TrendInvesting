@@ -16,9 +16,11 @@ var ErrNotReleased = errors.New("which this run never released")
 // applies it, and the reporter reads the log by it, so a report this rule
 // refuses is never taken as read (ADR 0022; ADR 0019, "Alerting"). Restart
 // recovery reads recorded facts by this same rule (ADR 0027). A report that
-// only the engine's risk gate refuses passes this rule: those readers take
-// it as read, though the engine counted it in no book. The log marks it
-// with strategy.input.refused (InputRefusedPayload).
+// only the engine's risk gate refuses passes this rule, though the engine
+// counted it in no book: the log marks it with strategy.input.refused
+// (InputRefusedPayload), and those readers count nothing from a report so
+// marked (journal.Refusals). A log of rules before 1.43.0 holds no mark, so
+// there they take it as read.
 //
 // A report is read when it names a released order that is not yet terminal
 // and describes it: a lifecycle report its account, instrument, side,

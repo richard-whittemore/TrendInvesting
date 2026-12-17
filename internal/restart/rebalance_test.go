@@ -29,6 +29,16 @@ var janDecision = "targets-decided:" + iraLogAccount + ":2025-01-31T21:00:00Z"
 // fixture's, and returns the orders it released.
 func (r *handlerRun) month() []event.OrderReleasedPayload {
 	r.t.Helper()
+	return r.monthHolding(nil)
+}
+
+// monthHolding is month with every account snapshot holding held.
+func (r *handlerRun) monthHolding(held []event.AccountPosition) []event.OrderReleasedPayload {
+	r.t.Helper()
+	positions, err := json.Marshal(held)
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	file, err := os.Open("../../cmd/engine/testdata/momentum-month.jsonl")
 	if err != nil {
 		r.t.Fatal(err)
@@ -48,6 +58,7 @@ func (r *handlerRun) month() []event.OrderReleasedPayload {
 			r.t.Fatal(err)
 		}
 		raw := bytes.ReplaceAll(in.Payload, []byte(`"account_id":"trad-ira"`), []byte(`"account_id":"`+iraLogAccount+`"`))
+		raw = bytes.ReplaceAll(raw, []byte(`"positions":null`), append([]byte(`"positions":`), positions...))
 		r.apply(in.ID, in.Type, in.SchemaVersion, r.hash, in.EventTime, json.RawMessage(raw))
 		if err := r.errs[in.ID]; err != nil {
 			r.t.Fatalf("setup: the month's %s was refused: %v", in.ID, err)

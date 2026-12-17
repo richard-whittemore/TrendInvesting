@@ -1,0 +1,56 @@
+package journal_test
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+)
+
+func markOf(version uint32, payload string) journal.Entry {
+	return journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{ID: "input-refused:x", Type: event.InputRefusedEventType, SchemaVersion: version, Payload: json.RawMessage(payload)}}
+}
+
+// TestRefusalsReadsEachMarkBesideItsInput: a mark is read only as the refusal
+// of the input its own group begins with; any other, and one that does not
+// read, is damaged, and an input with no mark is not returned.
+func TestRefusalsReadsEachMarkBesideItsInput(t *testing.T) {
+	input := func(id, eventType string) journal.Entry {
+		return journal.Entry{Kind: journal.KindInput, Envelope: event.Envelope{ID: id, Type: eventType}}
+	}
+	other := journal.Entry{Kind: journal.KindDecision, Envelope: event.Envelope{ID: "d", Type: event.OrderReleasedEventType}}
+	fill := input("fill:1", event.FillEventType)
+	const good = `{"input_id":"fill:1","input_type":"execution.fill","reason":"already terminal"}`
+	for name, c := range map[string]struct {
+		entries []journal.Entry
+		at      int
+		reason  string // of the refusal at position at
+		damaged string // what Damaged says, "" for none
+	}{
+		"a mark after another decision": {entries: []journal.Entry{input("fill:0", event.FillEventType), fill, other, markOf(1, good)}, at: 1, reason: "already terminal"},
+		"not an object":                 {entries: []journal.Entry{fill, markOf(1, `"x"`)}, damaged: "decode"},
+		"null":                          {entries: []journal.Entry{fill, markOf(1, `null`)}, damaged: "input id is required"},
+		"an unknown version":            {entries: []journal.Entry{fill, markOf(2, good)}, damaged: "schema version 2"},
+		"another input's":               {entries: []journal.Entry{fill, input("fill:2", event.FillEventType), markOf(1, good)}, at: 1, damaged: "recorded beside"},
+		"another type":                  {entries: []journal.Entry{input("fill:1", event.OrderLifecycleEventType), markOf(1, good)}, damaged: "recorded beside"},
+		"damaged, then readable":        {entries: []journal.Entry{fill, markOf(2, good), markOf(1, good)}, damaged: "schema version 2"},
+		"readable, then damaged":        {entries: []journal.Entry{fill, markOf(1, good), markOf(2, good)}, damaged: "schema version 2"},
+		"no input before it":            {entries: []journal.Entry{markOf(1, good), fill}, damaged: "follows no input"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := journal.Refusals(c.entries)
+			r, ok := got[c.at]
+			if len(got) != 1 || !ok || r.Reason != c.reason {
+				t.Fatalf("read %+v, want one refusal at %d for %q", got, c.at, c.reason)
+			}
+			if (r.Damaged != nil) != (c.damaged != "") || r.Damaged != nil && !strings.Contains(r.Damaged.Error(), c.damaged) {
+				t.Errorf("damaged: %v, want %q", r.Damaged, c.damaged)
+			}
+		})
+	}
+	if got := journal.Refusals([]journal.Entry{fill, other}); len(got) != 0 {
+		t.Errorf("a log with no mark reads %+v", got)
+	}
+}

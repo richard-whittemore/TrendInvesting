@@ -83,18 +83,17 @@ type Order struct {
 // not read is refused (ADR 0015).
 //
 // The log commits an input the engine refused as well as one it read
-// (journal.Recorder.Apply). Before rules 1.43.0 nothing marks which, and the
-// mark since (strategy.input.refused) is not read here. A venue's report is
-// judged instead by the run's own rule for its orders, and only one that rule
-// reads acknowledges an order. That is the engine's reading but for one
+// (journal.Recorder.Apply). From rules 1.43.0 it marks each report, retirement
+// and clearance refused (journal.Refusals), and one so marked acknowledges,
+// ends and clears nothing; a mark that is damaged refuses the log, as a
+// release that does not read does. Every other is judged by the run's own rule
+// for its orders, and only one that rule reads acknowledges an order. In a log
+// of earlier rules, which marks none, that is the engine's reading but for one
 // known limit: the engine also refuses a lifecycle report whose venue order ID
-// another order already holds (ADR 0026, point 5, amended 2026-10-18). That
-// is not recognised here, so such a report acknowledges its order and raises
-// no alert. In a momentum run a cancellation so refused also ends its order
-// here while the engine keeps it working: a later fill of it, which the
-// engine counts, is returned as unread, and a clearance naming it, which the
-// engine applies, is not applied (docs/manual/engine.md, "When two sells
-// carry one IBKR order ID").
+// another order already holds (ADR 0026, point 5, amended 2026-10-18). There
+// such a report acknowledges its order and raises no alert, and in a momentum
+// run a cancellation ends it (docs/manual/engine.md, "When two sells carry one
+// IBKR order ID").
 // A Boost run reads a lifecycle report (version 2) that describes the order
 // as released (event.LimitOrderLifecyclePayload's Describes), but none on an
 // order no venue can have received (neverSent). A momentum run reads
@@ -105,18 +104,18 @@ type Order struct {
 // either run, at a schema version the run does not read, or that does not
 // validate, is returned as unread whatever order it names, and its client
 // order ID may be unknown (empty): it is refused before the order it names
-// is known. A report that is read and refused by the rule above is returned
-// as unread when it names a released order. Each unread report gets its own
-// alert rather than refusing the log, since the log is append-only and would
-// be refused on every later reading. A report that can be read and names no
+// is known. A report that is read and refused, by the rule above or by its
+// mark, is returned as unread when it names a released order. Each unread
+// report gets its own alert rather than refusing the log, since the log is
+// append-only and would be refused on every later reading. A report that can be read and names no
 // released order changes nothing and raises no alert: it is
 // reconciliation's to explain (ADR 0019).
 // The exception is a Boost dry-run: it sends no order, so its engine refuses
 // every venue report, and each is returned as unread (ADR 0026, point 3,
 // "Mode", amended 2026-10-22).
 // In a momentum run the owner's clearance (operator.rebalance.cleared) is
-// read by event.OrderReports too, within the limit above, so a report on an
-// order it cleared is refused as on a terminal order. In a Boost run the
+// read by event.OrderReports too, so a report on an order it cleared is
+// refused as on a terminal order. In a Boost run the
 // clearance is judged by the Boost count's rule (boostRejections), and one
 // the engine refuses, whether the reporter cannot read it or its rule refuses
 // it as a whole, is returned as unread too, with its order IDs, and alerts as
@@ -160,9 +159,20 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 		boost = newBoostRejections(account, strategyID)
 		boost.dryRun = dryRun(envelopes)
 	}
-	for _, entry := range entries {
+	refusals := journal.Refusals(entries)
+	for i, entry := range entries {
 		e := entry.Envelope
-		if boost != nil {
+		var marked error // why the engine refused e, as the log marks it
+		if refusal, ok := refusals[i]; refusal.Damaged != nil {
+			return nil, nil, fmt.Errorf("report: %w", refusal.Damaged)
+		} else if ok {
+			marked = errors.New(refusal.Reason)
+		}
+		switch {
+		case boost == nil:
+		case marked != nil && (e.Type == event.OrderLifecycleEventType || e.Type == event.FillEventType):
+			boost.refusedReport(e)
+		default:
 			boost.observe(e, entry.Kind)
 		}
 		if entry.Kind == journal.KindInput {
@@ -177,23 +187,25 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 				case boost != nil:
 					// The Boost engine refuses a clearance it cannot read
 					// and one its rule refuses as a whole.
-					if u := boost.judgeClearance(e); u != nil {
+					if u := boost.judgeClearance(e, marked); u != nil {
 						unread = append(unread, *u)
 					} else {
 						markCleared(e, byID)
 					}
 				case isMomentum(strategyID):
-					if applyClearance(e, reports) != "" {
+					if marked == nil && applyClearance(e, reports) != "" {
 						markCleared(e, byID)
 					}
 				}
 				continue
 			}
 			if e.Type == event.OrderRetiredEventType {
-				retire(e, strategyID, byID, reports, boost)
+				if marked == nil {
+					retire(e, strategyID, byID, reports, boost)
+				}
 				continue
 			}
-			if u := acknowledge(e, strategyID, byID, reports, fills, boost); u != nil {
+			if u := acknowledge(e, marked, strategyID, byID, reports, fills, boost); u != nil {
 				// Refused, it still names its order, whose retirement the
 				// momentum run then refuses; boost reads its own above.
 				reports.Refused(e)
@@ -317,11 +329,14 @@ func UnreadReportAlerts(account string, unread []UnreadReport) []Alert {
 
 // acknowledge marks the order a venue's report names as acknowledged, the
 // first report only, when the engine reads the report (see OrderLifecycles),
-// and returns the report as unread when the engine refuses it. reports
+// and returns the report as unread when the engine refuses it. marked is why
+// the engine refused it, as the log marks it (nil when it marks none): such a
+// report changes no count, and is unread for the rule's own reason when the
+// rule refuses it too. reports
 // holds the run's releases for the momentum run's rule, fills a Boost run's
 // for the gate's, and boost the orders the owner cleared there (nil in any
 // other run).
-func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, reports *event.OrderReports, fills *boostFills, boost *boostRejections) *UnreadReport {
+func acknowledge(e event.Envelope, marked error, strategyID string, byID map[string]*Order, reports *event.OrderReports, fills *boostFills, boost *boostRejections) *UnreadReport {
 	unread := func(clientID, reason string) *UnreadReport {
 		return &UnreadReport{InputID: e.ID, Type: e.Type, ClientOrderID: clientID, Reason: reason, At: e.RecordedAt}
 	}
@@ -337,7 +352,9 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 		}
 		client, status, at = p.ClientOrderID, p.Status, p.OccurredAt
 		if momentum {
-			_, refused = reports.Lifecycle(p)
+			if _, refused = reports.CheckLifecycle(p); refused == nil && marked == nil {
+				_, refused = reports.Lifecycle(p)
+			}
 		} else if o, ok := byID[client]; !ok {
 			if boost != nil && boost.dryRun {
 				return unread(client, strayInDryRun(client).Error())
@@ -353,7 +370,9 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 			return unread(p.ClientOrderID, err.Error())
 		}
 		client, status, at = p.ClientOrderID, "fill", p.FilledAt
-		_, _, refused = reports.Fill(p)
+		if _, _, refused = reports.CheckFill(p); refused == nil && marked == nil {
+			_, _, refused = reports.Fill(p)
+		}
 	case e.Type == event.FillEventType:
 		var p event.TargetWeightFillPayload
 		if err := read(e, targetWeightFillVersions, &p); err != nil {
@@ -373,6 +392,11 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 		default:
 			return nil // reconciliation's to explain (ADR 0019)
 		}
+		if unsent == nil && marked != nil {
+			if _, unsent = fills.check(p); unsent == nil {
+				unsent = marked
+			}
+		}
 		if err := fills.refusal(p, unsent); err != nil {
 			// A fill the Boost engine refuses acknowledges nothing. The same
 			// execution again is the incident already raised.
@@ -383,6 +407,9 @@ func acknowledge(e event.Envelope, strategyID string, byID map[string]*Order, re
 		}
 	default:
 		return nil // not a venue report
+	}
+	if refused == nil {
+		refused = marked
 	}
 	o, ok := byID[client]
 	switch {
@@ -425,18 +452,26 @@ func (b *boostFills) release(p event.OrderReleasedPayload) {
 		InstrumentID: p.InstrumentID, Side: p.Side, Quantity: p.Quantity, QuantityScale: p.QuantityScale}
 }
 
-// accept applies fill p when the rule accepts it, or is a redelivery of an
-// execution already applied, and returns the rule's refusal otherwise.
-func (b *boostFills) accept(p event.TargetWeightFillPayload) error {
+// check returns the rule's refusal of fill p, or whether p is a redelivery of
+// an execution already applied. It changes nothing.
+func (b *boostFills) check(p event.TargetWeightFillPayload) (redelivery bool, err error) {
 	o := b.orders[p.ClientOrderID]
 	account := p.AccountID
 	if o != nil {
 		account = o.AccountID
 	}
-	redelivery, err := risklimit.CheckFill(p, account, o, b.applied[account])
+	return risklimit.CheckFill(p, account, o, b.applied[account])
+}
+
+// accept applies fill p when the rule accepts it, or is a redelivery of an
+// execution already applied, and returns the rule's refusal otherwise.
+func (b *boostFills) accept(p event.TargetWeightFillPayload) error {
+	redelivery, err := b.check(p)
 	if err != nil || redelivery {
 		return err
 	}
+	o := b.orders[p.ClientOrderID]
+	account := o.AccountID
 	o.Reported += p.Quantity
 	if b.applied[account] == nil {
 		b.applied[account] = map[string]event.TargetWeightFillPayload{}

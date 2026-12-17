@@ -22,7 +22,8 @@ const KindSellEnded Kind = "sell-ended"
 // momentum run that a venue's terminal report or a retirement ended with
 // shares unsold, keyed by the order alone so it is delivered once. Orders
 // are followed by the rule the engine applies to the venue's reports
-// (event.OrderReports), so a report it refused ends nothing. A sell that
+// (event.OrderReports), so a report it refused ends nothing, nor one the log
+// marks as refused (readSells). A sell that
 // fills in full, one the owner's clearance ends and a dry-run's synthetic
 // cancel page nothing, nor does a run of any other strategy. A sell still
 // working is IncompleteSellAlerts' page; once it ends, that page stops and
