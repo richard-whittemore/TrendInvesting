@@ -3150,8 +3150,17 @@ many_lines="yes 'a line of output' | head -n 20000"
 confirm_server
 asker "$many_lines
 exit 0"
+# read_late: start reading 8 seconds after the question was asked, however long
+# the run took to reach it; give up waiting for it after 60.
+read_late() {
+  local tries=0
+  until test -e "$work/ctl.log.args" || test "$tries" -ge 300; do tries=$((tries + 1)); sleep 0.2; done
+  sleep 8
+  cat
+}
+rm -f "$work/ctl.log.args"
 s=0
-TI_RELEASE_CONFIRM_WAIT=2 "$script" --confirm "$confirm" v1.1.0 2>&1 | { sleep 8; cat; } >"$work/out" || s=$?
+TI_RELEASE_CONFIRM_WAIT=2 "$script" --confirm "$confirm" v1.1.0 2>&1 | read_late >"$work/out" || s=$?
 expect "a yes read too slowly" 1 "$s"
 says "a yes read too slowly" "a line of output"
 says "a yes read too slowly" "was not read within 2 seconds"
