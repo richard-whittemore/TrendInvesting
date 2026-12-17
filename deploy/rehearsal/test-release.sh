@@ -2255,16 +2255,18 @@ for damage in header short twice stranger; do
     on "the rollback after it ($list, $damage)" v1.1.0 v1.1.0
   done
 done
-# A rollback drops the copies it installed before it clears its mark, so one
-# that dies leaves none without the mark for a later failed install to use.
-fresh_server
-run v1.0.0 >/dev/null
-run --auto-only v1.1.0 >/dev/null
-run v1.3.0 >/dev/null
-expect "a rollback killed as it clears its mark" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run --rollback 2>/dev/null)"
-test -e "$TI_PREFIX/releases/installing" || fail "a rollback killed as it clears its mark left no mark"
-for p in $weekend; do
-  test ! -e "$TI_PREFIX/releases/v1.1.0/.$p-installed" || fail "a rollback clears its mark with the used copy of $p still kept"
+# A rollback drops the copies it installed before it makes their build the
+# current one, so one that dies leaves none for a later failed install to use.
+for at in current moved; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  run v1.3.0 >/dev/null
+  expect "a rollback killed as it writes $at" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/$at run --rollback 2>/dev/null)"
+  test -e "$TI_PREFIX/releases/installing" || fail "a rollback killed as it writes $at left no mark"
+  for p in $weekend; do
+    test ! -e "$TI_PREFIX/releases/v1.1.0/.$p-installed" || fail "a rollback writes $at with the used copy of $p still kept"
+  done
 done
 # The hand-installed build has no tag to finish with, so none is named.
 fresh_server

@@ -1554,10 +1554,10 @@ if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine
   die "not rolled back: $prev did not install or the dashboard did not come back (check journalctl -u ti-dashboard); the current build ($cur) was put back"
 fi
 write_state previous "$cur"
-write_state current "$prev"
-# Before the mark goes: a copy left without it would pass for one a later
-# install may put back.
+# Before $prev is the current build: keep_uncarried never replaces a copy kept
+# with that one, so a later failed install would put these old ones back.
 drop_kept "$prev"
+write_state current "$prev"
 mv -f "$releases/installing" "$releases/moved"
 if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
 report "$cur" "$prev" "$before"
