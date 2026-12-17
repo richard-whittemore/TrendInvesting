@@ -50,11 +50,10 @@ jobs:
         # run (fail closed, AGENTS.md rule 5).
         run: |
           set -euo pipefail
-          # The engine is the one engine-class program of ti-release's list
-          # (docs/manual/server.md, "What a release carries"), never a name
-          # written here.
-          engine=$(deploy/release.sh --programs | awk '$2 == "engine" { print $1 }')
-          test "$(printf '%s\n' "$engine" | grep -c .)" = 1 || { echo "ti-release's list has no single engine-class program: $engine" >&2; exit 1; }
+          # The script names the engine from ti-release's list
+          # (docs/manual/server.md, "What a release carries") and fails the
+          # step if the list does not have it.
+          engine=$(scripts/shadow-replay/engine-program.sh)
           # Last, so its exit status is the step's: the script prints the
           # report, writes it to the run's summary page and exits with the
           # engine's result.

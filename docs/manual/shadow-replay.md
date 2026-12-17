@@ -93,7 +93,11 @@ chain) fails.
 
 The server installs the release's Linux x86_64 program, not the Mac mini's
 build, so that program is replayed too, in GitHub's runners, before anyone
-can install it:
+can install it. Both runs below take the program to replay from
+`scripts/shadow-replay/engine-program.sh`, which finds `ti-engine` in
+`ti-release`'s list, whatever other programs move with it. If the list
+cannot be read, or does not have `ti-engine` exactly once with the class
+`engine`, the run fails and nothing is replayed or published:
 
 - **In the release.** The release workflow (`release.yml`) builds the
   programs, then replays the logs with the engine it just built, before it
@@ -104,7 +108,8 @@ can install it:
   both. The last line is `PASS` only when the replay exited cleanly and its
   report ends in the engine's own PASS line; a replay that could not run, or
   that gave no verdict, is a `FAIL`.
-  **A FAIL blocks the engine and nothing else.** The release is still
+  **A FAIL blocks the engine, and `operator`, which moves with it, and nothing
+  else.** The release is still
   published, and `sudo ti-release <tag>` installs the other programs from it
   whatever the result says: it keeps the two files with the build on the
   server, in `/opt/trend-investing/releases/<tag>/`, and does not judge them. `sudo ti-release --engine <tag>` installs
@@ -119,8 +124,9 @@ can install it:
   it in the file, in the run's summary, and when `--engine` refuses.
   A retry replays the same tag's tree, so a FAIL stays a FAIL for that tag.
   The fix, or the declaration, is merged as a new change: a merge that
-  changes the committed logs, their declarations or either of the two scripts
-  (`replay-committed-logs.sh`, `write-release-result.sh`) is tagged like a
+  changes the committed logs, their declarations or any of the three scripts
+  (`engine-program.sh`, `replay-committed-logs.sh`,
+  `write-release-result.sh`) is tagged like a
   program change, so it gets a new tag and its own release, with no hand
   tag needed.
   **There is no override in `ti-release`.** The one exception to a missing or
@@ -500,8 +506,10 @@ holding, trims another and leaves one inside the rebalance band alone.
 (`make shadow-replay-test`) checks that the script refuses, before the
 engine runs, a log that does not match `SHA256SUMS` (cut, edited, unlisted,
 listed but missing, a name listed twice, a malformed line, or no list at
-all); that it runs the named engine on
-those logs, passes the declarations only when they exist, prints the report
+all); that `engine-program.sh` names `ti-engine` from the real program list
+and refuses a list without it, with it twice or in another class, or that
+cannot be read, and that both workflows replay the program it names; that
+the script runs the named engine on those logs, passes the declarations only when they exist, prints the report
 and writes it to the run's summary page, and exits with the engine's
 status; that the release's recorded result says `PASS` only for a replay
 that exited cleanly and ended in the engine's PASS line, and `FAIL` for a

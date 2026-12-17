@@ -69,6 +69,10 @@ type Order struct {
 
 	committedIn string // the input whose group holds its release
 	retiredIn   string // the retirement input the engine read
+	// cleared is set when a clearance the engine applies names the order
+	// (ADR 0026, points 2 and 5). It leaves State, and so the reporter's
+	// pages, as they are.
+	cleared bool
 }
 
 // OrderLifecycles returns every released order in the log, in the order
@@ -169,9 +173,13 @@ func OrderLifecycles(entries []journal.Entry, strategyID string) ([]Order, []Unr
 					// and one its rule refuses as a whole.
 					if u := boost.judgeClearance(e); u != nil {
 						unread = append(unread, *u)
+					} else {
+						markCleared(e, byID)
 					}
 				case isMomentum(strategyID):
-					applyClearance(e, reports)
+					if applyClearance(e, reports) != "" {
+						markCleared(e, byID)
+					}
 				}
 				continue
 			}
@@ -408,7 +416,7 @@ func newBoostFills() *boostFills {
 // named order of positive shares), so every release is one the rule holds.
 func (b *boostFills) release(p event.OrderReleasedPayload) {
 	b.orders[p.ClientOrderID] = &risklimit.FillOrder{AccountID: p.AccountID, ClientOrderID: p.ClientOrderID,
-		InstrumentID: p.InstrumentID, Side: p.Side, Quantity: p.Quantity}
+		InstrumentID: p.InstrumentID, Side: p.Side, Quantity: p.Quantity, QuantityScale: p.QuantityScale}
 }
 
 // accept applies fill p when the rule accepts it, or is a redelivery of an
@@ -429,6 +437,12 @@ func (b *boostFills) accept(p event.TargetWeightFillPayload) error {
 	}
 	b.applied[account][p.FillID] = p
 	return nil
+}
+
+// holds reports whether execution p is one the rule applied, now or before.
+func (b *boostFills) holds(p event.TargetWeightFillPayload) bool {
+	seen, ok := b.applied[p.AccountID][p.FillID]
+	return ok && seen.SameExecution(p)
 }
 
 // refusal applies fill p as the Boost engine does, and returns why the
@@ -497,6 +511,19 @@ func applyClearance(e event.Envelope, reports *event.OrderReports) string {
 	return p.DecisionID
 }
 
+// markCleared marks each order that clearance e, which the engine applies,
+// names. One that does not read marks nothing, so its orders stay listed.
+func markCleared(e event.Envelope, byID map[string]*Order) {
+	var p event.RebalanceClearedPayload
+	if read(e, clearedVersions, &p) == nil {
+		for _, id := range p.ClientOrderIDs {
+			if o, ok := byID[id]; ok {
+				o.cleared = true
+			}
+		}
+	}
+}
+
 // retire applies a retirement (execution.order.retired) as the engine reads
 // it: by event.OrderReports' Retire in a momentum run, and in a Boost run
 // when it describes a released order no venue has acknowledged and that is
@@ -535,6 +562,31 @@ func (o *Order) released() event.OrderReleasedPayload {
 		Side: o.Side, Quantity: o.Quantity, QuantityScale: o.QuantityScale, LimitPrice: o.LimitPrice}
 }
 
+// awaitsVenue reports whether the order is to be sent and is neither
+// acknowledged by the venue nor retired.
+func (o Order) awaitsVenue() bool {
+	return o.Send && o.State != LifecycleAcknowledged && o.State != LifecycleRetired
+}
+
+// unacknowledgedKey is the one incident of the order not being acknowledged.
+func (o Order) unacknowledgedKey() string {
+	return "order-unacknowledged:" + o.ClientOrderID + "@" + o.AccountID
+}
+
+func unacknowledgedTitle(o Order) string {
+	return fmt.Sprintf("%s: order %s not acknowledged", o.AccountID, o.ClientOrderID)
+}
+
+// describe names the order in an alert's text.
+func (o Order) describe() string {
+	return fmt.Sprintf("%s %s %s, limit %.2f, client order ID %s", o.Side, event.FormatQuantity(o.Quantity, o.QuantityScale), o.InstrumentID, o.LimitPrice, o.ClientOrderID)
+}
+
+// handAdvice says why an unacknowledged order is never placed by hand first.
+func (o Order) handAdvice() string {
+	return fmt.Sprintf("Do not place it by hand: check IBKR for an order whose orderRef is %s first, since a second order with the same tag is unknown to reconciliation (ADR 0019).", o.ClientOrderID)
+}
+
 // UnacknowledgedAlerts returns an urgent alert for every order to be sent
 // that the venue has not acknowledged within the allowed time of its
 // commit, by now, the caller's clock. It is one incident per order, keyed by
@@ -553,8 +605,7 @@ func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, d
 		if !o.Send {
 			continue
 		}
-		key := "order-unacknowledged:" + o.ClientOrderID + "@" + o.AccountID
-		order := fmt.Sprintf("%s %s %s, limit %.2f, client order ID %s", o.Side, event.FormatQuantity(o.Quantity, o.QuantityScale), o.InstrumentID, o.LimitPrice, o.ClientOrderID)
+		key, order := o.unacknowledgedKey(), o.describe()
 		switch {
 		case o.State == LifecycleRetired:
 			// Told once, whether or not it was paged as unacknowledged first.
@@ -570,11 +621,11 @@ func UnacknowledgedAlerts(orders []Order, now time.Time, within time.Duration, d
 				Title: fmt.Sprintf("%s: order %s acknowledged", o.AccountID, o.ClientOrderID),
 				Body:  fmt.Sprintf("The venue reported %s (%s) at %s. The earlier unacknowledged-order alert is cleared.", order, o.Acknowledgement, o.AcknowledgedAt.UTC().Format(time.RFC3339)),
 			})
-		case o.State != LifecycleAcknowledged && now.Sub(o.CommittedAt) >= within:
+		case o.awaitsVenue() && now.Sub(o.CommittedAt) >= within:
 			out = append(out, Alert{
 				Key: key, Kind: KindUnacknowledged, Severity: Urgent, AccountID: o.AccountID, At: now,
-				Title: fmt.Sprintf("%s: order %s not acknowledged", o.AccountID, o.ClientOrderID),
-				Body:  fmt.Sprintf("Order %s was committed at %s and the venue has not acknowledged it within %s. %s Do not place it by hand: check IBKR for an order whose orderRef is %s first, since a second order with the same tag is unknown to reconciliation (ADR 0019).", order, o.CommittedAt.UTC().Format(time.RFC3339), within, stateAdvice(o.State), o.ClientOrderID),
+				Title: unacknowledgedTitle(o),
+				Body:  fmt.Sprintf("Order %s was committed at %s and the venue has not acknowledged it within %s. %s %s", order, o.CommittedAt.UTC().Format(time.RFC3339), within, stateAdvice(o.State), o.handAdvice()),
 			})
 		}
 	}

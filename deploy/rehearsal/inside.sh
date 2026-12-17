@@ -1030,8 +1030,10 @@ grep -q WARNING /root/release.out || fail "ti-release --unverified did not warn"
 grep -q 'maintenance window open until' /root/release.out || fail "ti-release did not open a maintenance window: $(cat /root/release.out)"
 test ! -e "$marker_file" || fail "ti-release left its maintenance window open: $(cat "$marker_file")"
 cmp /root/dist/ti-engine /opt/trend-investing/bin/ti-engine || fail "plain release changed engine"
+cmp /root/dist/operator /opt/trend-investing/bin/operator || fail "plain release moved operator without its engine"
+grep -q 'operator was held back' /root/release.out || fail "plain release does not say operator was held back: $(cat /root/release.out)"
 for b in "${release_programs[@]}"; do
-  test "$b" = ti-engine && continue
+  case $b in ti-engine | operator) continue ;; esac
   cmp "$rel/v9.9.9/$b" "/opt/trend-investing/bin/$b" || fail "ti-release did not install $b"
 done
 test "$(cat /opt/trend-investing/releases/current)" = v9.9.9 || fail "ti-release did not record the current build"
@@ -1054,11 +1056,13 @@ cmp /root/dist/ti-engine /opt/trend-investing/bin/ti-engine || fail "the shadow-
 replay_result PASS
 /root/deploy/release.sh --unverified --engine v9.9.9 >/root/release.out 2>&1 || fail "explicit engine release failed"
 cmp "$rel/v9.9.9/ti-engine" /opt/trend-investing/bin/ti-engine || fail "explicit engine release did not install engine"
+cmp "$rel/v9.9.9/operator" /opt/trend-investing/bin/operator || fail "explicit engine release did not install operator"
 /root/deploy/release.sh --status >/root/release.out
 grep -q '^current: v9.9.9' /root/release.out || fail "status lacks programs build"
 grep -q '^engine: v9.9.9' /root/release.out || fail "status lacks engine build"
 /root/deploy/release.sh --rollback >/root/release.out 2>&1 || fail "plain rollback failed"
 cmp "$rel/v9.9.9/ti-engine" /opt/trend-investing/bin/ti-engine || fail "plain rollback changed engine"
+cmp "$rel/v9.9.9/operator" /opt/trend-investing/bin/operator || fail "plain rollback moved operator without its engine"
 # A rollback to a released engine verifies its shadow-replay result, which needs
 # gh: refused here, where there is none (deploy/rehearsal/test-release.sh
 # covers the rollbacks it allows). The other programs go back without it.
@@ -1069,6 +1073,7 @@ test "$(cat /opt/trend-investing/releases/previous)" = v9.9.9 || fail "the refus
 cmp "$rel/v9.9.9/ti-engine" /opt/trend-investing/bin/ti-engine || fail "a second plain rollback changed engine"
 /root/deploy/release.sh --rollback --engine >/root/release.out 2>&1 || fail "explicit rollback to initial failed"
 cmp /root/dist/ti-engine /opt/trend-investing/bin/ti-engine || fail "explicit rollback did not restore engine"
+cmp /root/dist/operator /opt/trend-investing/bin/operator || fail "explicit rollback did not restore operator"
 unset TI_RELEASE_NOW
 pass "ti-release refuses without gh, installs a fake release with --unverified inside a maintenance window it opens and closes, restarts only the dashboard, and --rollback restores the previous build the same way"
 for f in $(find / -xdev -type f -print0 2>/dev/null | xargs -0 grep -lF -- "$marker" 2>/dev/null || true); do

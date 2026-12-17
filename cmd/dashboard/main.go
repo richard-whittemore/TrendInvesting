@@ -237,7 +237,8 @@ func newHandlerFor(journals, engineDirs []string) http.Handler {
 	return newHandlerWith(source{journals: journals, dirs: engineDirs, maintenance: maintenanceFileFor(engineDirs)}, defaultBenchmark, os.ReadFile)
 }
 
-// newHandlerWith is newHandlerFor reading each file whole with readFile.
+// newHandlerWith is newHandlerFor reading with readFile each file it reads
+// whole; the current log is streamed from disk.
 func newHandlerWith(sources source, benchmark string, readFile func(string) ([]byte, error)) http.Handler {
 	return newHandlerCached(sources, benchmark, newLogCache(readFile, func(path string) (io.ReadCloser, error) { return os.Open(path) }))
 }
@@ -495,19 +496,42 @@ func deploymentInstance(dir, enginesRoot string) string {
 	return ""
 }
 
+// faultRecorder reads r and remembers a read fault, so a log that could not be
+// read is refused as unavailable and never as one that does not verify; it is
+// refused either way (fail closed).
+type faultRecorder struct {
+	r       io.Reader
+	faulted bool
+}
+
+func (f *faultRecorder) Read(b []byte) (int, error) {
+	n, err := f.r.Read(b)
+	if err != nil && !errors.Is(err, io.EOF) {
+		f.faulted = true
+	}
+	return n, err
+}
+
 // loadOne reads, verifies and views the log at path, with the cash ledger at
 // ledger ("" for none), and the costs ledger beside it, when they are
 // ledgerInstance's (report.LoadCashLedgerFor), read afresh as the log is.
-// instance names the deployment for alerts, or is empty when unknown.
+// instance names the deployment for alerts, or is empty when unknown. A
+// durable log is recovered as it streams and never held whole beside its
+// records (docs/manual/alerts-and-dashboard.md, "Running the dashboard").
 func loadOne(path, warning, ledger, ledgerInstance, instance, benchmark string, logs *logCache) (account, error) {
 	if path == "" {
 		return account{}, nil
 	}
-	raw, err := logs.readFile(path)
+	f, err := logs.open(path)
 	if err != nil {
 		return account{}, errors.New("read journal")
 	}
-	_, entries, recovery, err := report.LoadEntriesWithRecovery(raw)
+	defer func() { _ = f.Close() }()
+	read := &faultRecorder{r: f}
+	_, entries, recovery, err := report.LoadEntriesWithRecoveryFrom(read)
+	if read.faulted {
+		return account{}, errors.New("read journal")
+	}
 	if err != nil {
 		return account{}, err
 	}
@@ -599,8 +623,8 @@ type logCache struct {
 	raised map[string]cachedAlerts
 }
 
-// newLogCache is an empty cache reading whole logs with readFile and the
-// first records of a log through open.
+// newLogCache is an empty cache reading whole logs with readFile, and the
+// first records of a log and the current log, as a stream, through open.
 func newLogCache(readFile func(string) ([]byte, error), open func(string) (io.ReadCloser, error)) *logCache {
 	return &logCache{stat: os.Stat, readFile: readFile, open: open, starts: map[string]cachedLog{}, histories: map[string]cachedLog{}, tied: map[string]cachedLog{},
 		alerts: report.Alerts, raised: map[string]cachedAlerts{}}
@@ -785,12 +809,10 @@ func view(history report.History, ledger report.CashLedger, costs report.CostLed
 	// The log's latest event is often dated after its latest session, a
 	// failed reading's among them, so the cash check is that session's.
 	summary.LatestCashCheck(envelopes)
-	alerts, err := report.AlertsForDashboard(envelopes, instance)
+	alerts, err := report.JournalAlertsForDashboard(envelopes, entries, instance)
 	if err != nil {
 		return account{}, err
 	}
-	alerts = append(alerts, report.IncompleteSellAlerts(instance, entries, summary.StrategyID)...)
-	alerts = append(alerts, report.SellEndedAlerts(instance, entries, summary.StrategyID)...)
 	a := account{Summary: summary}
 	for _, al := range alerts {
 		// A superseded alert is no longer current, so it is not listed

@@ -980,7 +980,11 @@ The check is valid for `gateway_clock_check_interval` seconds, **43200
 seconds (12 hours) by default**, configurable from **3600 to 172800 seconds
 (1 to 48 hours)**. IBC restarts the joint account's Gateway nightly at **23:45 New York** and
 the Traditional IRA's at 23:55, so
-the morning reading at **06:07** uses a check within the default interval.
+the morning reading uses a check within the default interval. That reading
+has no clock time of its own: the adapter takes it when the data job's file
+for the session appears, ordinarily soon after the job's first run (**06:05**
+for Boost, **06:15** for the IRA), and waits until **09:00** at the latest for
+the Flex reader's executions proof.
 A Gateway that missed that nightly restart is stale by the next morning.
 When the interval expires, the link is **unchecked**: executions take the
 later of Gateway time and receipt time, and the next post-close reading

@@ -271,7 +271,7 @@ func TestAUnitReminderPagesFirstAndCommentsOnTheIssue(t *testing.T) {
 	senders := []sender{s, pager}
 	for n, at := range []time.Time{t0.Add(2 * time.Hour), t0.Add(4 * time.Hour)} {
 		log = nil
-		if err := remindRun(u, unit, episode, "", senders, at); err != nil {
+		if err := remindRun(u, unit, episode, "", senders, at, nil); err != nil {
 			t.Fatal(err)
 		}
 		if len(log) == 0 || log[0] != "incidents" {

@@ -770,21 +770,16 @@ func readJournal(path, instance string, now time.Time, ackWithin time.Duration, 
 	for i, e := range entries {
 		envelopes[i] = e.Envelope
 	}
-	account, strategy, err := report.AccountOf(envelopes)
+	account, _, err = report.AccountOf(envelopes)
 	if err != nil {
 		return report.History{}, nil, "", nil, err
 	}
-	alerts, err = report.Alerts(envelopes, instance)
+	alerts, orders, err := report.JournalAlerts(envelopes, entries, instance)
 	if err != nil {
 		return report.History{}, nil, account, nil, err
 	}
-	orders, unread, err := report.OrderLifecycles(entries, strategy)
-	if err != nil {
-		return report.History{}, nil, account, nil, err
-	}
-	alerts = append(alerts, report.UnreadReportAlerts(account, unread)...)
-	alerts = append(alerts, report.IncompleteSellAlerts(instance, entries, strategy)...)
-	alerts = append(alerts, report.SellEndedAlerts(instance, entries, strategy)...)
+	// The orders' notices need this firing's clock, -ack-within and what was
+	// delivered, so they are the reporter's to add (report.JournalAlerts).
 	alerts = append(alerts, report.UnacknowledgedAlerts(orders, now, ackWithin, func(key string) bool { return deliveredAnywhere(seen, key) })...)
 	var notice *report.Alert
 	history, notice = reporterHistory(path, recovery, account, now)

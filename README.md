@@ -162,11 +162,17 @@ tag that is lightweight or not on main stops the tagging, naming it, until
 the owner deletes it.
 Releases are installed on the server with
 `sudo ti-release vX.Y.Z`; `sudo ti-release --rollback` puts the previous build
-back and `ti-release --status` says what is installed. The engine is installed
-only with `--engine`, at an owner-approved fresh run. `ti-release --programs`
+back and `ti-release --status` says what is installed. The engine and
+`operator` move together, only with `--engine`, at an owner-approved fresh
+run: `operator` writes the approval the engine reads, so it stays on the
+engine's build. The first release installed on the server was
+v0.1.68, on 2026-12-17, without `--engine`; until the first `--engine` install,
+the engine and `operator` stay on the hand-installed build. Nothing installs
+releases automatically yet. `ti-release --programs`
 is the one list of what a release carries, each program with its install
-class: `auto` (reporter, dashboard, operator, journal-query, universe-rank),
-`weekend` (the Gateway path: gateway-start, gateway-heal) or `engine`. The
+class: `auto` (reporter, dashboard, journal-query, universe-rank),
+`weekend` (the Gateway path: gateway-start, gateway-heal) or `engine` (engine,
+operator). The
 Python adapters and the data jobs still install with `provision.sh`
 (`docs/manual/server.md`, "Upgrading the programs").
 

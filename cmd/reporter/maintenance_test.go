@@ -522,7 +522,7 @@ func TestTheWindowIsAskedAtEachUnitsDecision(t *testing.T) {
 		return time.Time{} // closed by the second
 	}
 	samples := map[string]unitSample{a: {failed: true, invocation: firstRun}, b: {failed: true, invocation: firstRun}}
-	if _, err := unitStep(path, []string{a, b}, nil, samples, at, systemd.journalctl(), nil, senders, setAside, at, time.Hour, window, nil, nil); err != nil {
+	if _, err := unitStep(path, []string{a, b}, nil, samples, at, systemd.journalctl(), nil, senders, setAside, at, time.Hour, window, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if asked < 2 {
@@ -624,7 +624,7 @@ func TestAHealthySampleOlderThanAHeldFailureDoesNotRecoverIt(t *testing.T) {
 	}
 	sampled := map[string]unitSample{unit: {state: "active"}}
 	// Sampled a minute BEFORE the hook recorded the failure, judged after the window.
-	if _, err := unitStep(path, []string{unit}, nil, sampled, at.Add(-time.Minute), systemd.journalctl(), nil, senders, setAside, at.Add(20*time.Minute), time.Hour, nil, nil, nil); err != nil {
+	if _, err := unitStep(path, []string{unit}, nil, sampled, at.Add(-time.Minute), systemd.journalctl(), nil, senders, setAside, at.Add(20*time.Minute), time.Hour, nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	rec := recordText(t, path[:len(path)-len("unit-failures.json")], "unit-failures.json")

@@ -195,6 +195,7 @@ The outside Healthchecks heartbeat is capital-safety and is unchanged.
 | `<account>: decision withheld (<reason>)` | Class: capital-safety |
 | `<account>: no engine heartbeat` | Class: capital-safety |
 | `<account>: the reporter cannot read the journal` | Class: capital-safety |
+| `<account>: the orders in the journal cannot be read` (on the dashboard only) | Class: capital-safety |
 | `<account>: the run's settings file is missing` | Class: capital-safety |
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety |
 | `<account>: the reporter cannot deliver to <channel>` | Class: capital-safety |
@@ -313,8 +314,8 @@ account.
 | The margin-cushion alarm changed level ([margin warning](../runbooks/margin-warning.md)): warning (check the account the same day), urgent (the program sells back to 98% once; when the latest full IBKR snapshot is too old to size the sale, the page says instead that the sale was withheld to wait for a fresh account reading, that the adapter tries one extra full snapshot at once and the next scheduled one decides if that fails, and gives the steps for a sale by hand) or clear. It names the record it was judged from, a broker snapshot or a margin reading (one every 5 minutes while the market is open) | urgent for the urgent level; routine for warning and clear | change of level |
 | A full IBKR snapshot in the log lists open orders, net liquidation or, for the joint account, Excess Liquidity as unreadable ([states and kill switch](states-and-kill-switch.md), "The margin-cushion alarm"). This is a second check: the adapter is built never to send such a snapshot. Positions that could not be read page as an unverifiable reconciliation instead. An IRA has no margin alarm, so Excess Liquidity alone never pages for it | urgent | value, from the first snapshot that misses it until one that reads it; values first missed by the same snapshot share a page. When all a page names have been read the dashboard stops listing it, with no further message, and a later failure is a new page. So is a snapshot recorded late, with an earlier time, that misses a value whose page has ended: one failure can then page twice. Two limits: a snapshot the reporter cannot read at all (an unknown value name, or figures that fail its checks) is passed over without this page; and one the engine refused but the log keeps can end a page early if it is later and read everything |
 | A sale back to 98% was released to be sent, sized from the IBKR snapshot it names; in dry-run, released and not sent | routine | sale (its client order ID) |
-| A sale back to 98% filled, in part or in full: the alert says how many shares are filled and how many are left | routine | fill (its fill ID; a resent fill is not counted again) |
-| IBKR canceled or refused a sale back to 98% before it filled in full. The program will not try again: sell the rest by hand, with the same hand-sale steps | urgent | sale |
+| A sale back to 98% filled, in part or in full: the alert says how many shares are filled and how many are left. Only a fill the engine read counts: one it refused sends no such message and pages as a venue report not read instead ([order lifecycle](order-lifecycle.md)) | routine | fill (its fill ID; a resent fill is not counted again) |
+| IBKR canceled or refused a sale back to 98% before it filled in full. The program will not try again: sell the rest by hand, with the same hand-sale steps. The filled count leaves out any fill the engine refused, so check IBKR's executions for the order before selling by hand, as the page says | urgent | sale |
 | The engine went Degraded or Halted | urgent, repeated until acknowledged | change of state, reason and scope; the same state coming back after another is a new alert |
 | A reconciliation did not match: an unexplained difference (Degraded) or evidence that could not be compared (Halted); see [reconciliation](reconciliation.md) | urgent, repeated until acknowledged | reconciliation; the state change it caused is part of the same alert, not a second one |
 | A close snapshot's holdings are not the book adjusted by the fills since it (a trade the engine did not place, a fill it was never given, or a journalled fill IBKR does not show): the same reconciliation alert, its ID `close-snapshot:<snapshot ID>`, the account Degraded on the stock, or Halted when a delisting, merger or symbol change journalled since the book cannot be applied (the check is unverifiable); see [reconciliation](reconciliation.md) | urgent, repeated until acknowledged | snapshot found to differ; none when the reconciliation from the same reading already reported the same holdings and no fill or corporate action is dated between the reconciliation's reading and the snapshot's, whichever came first (a Halt is sent unless the account is already Halted for the same change) |
@@ -747,13 +748,15 @@ page has four parts, each separated by a blank line:
    at the reporter's start, its title beginning `state at reporter start:`,
    gets its own alert's sentence;
 3. where the full text is: `Full text: the reporter's other channels and the
-   dashboard` for an alert the dashboard lists, and `Full text: the
-   reporter's other channels` for one it does not show: one the reporter
-   raises from the host (a failed unit, the Gateway, the clock, the state at
-   start) or reads from the journal itself (an order not acknowledged,
-   acknowledged or retired, a venue report or an operator clearance not
-   read, a clearance refused), and a sell-ended page delivered only after
-   the account's next decided rebalance took its card off the dashboard;
+   dashboard` for most alerts the dashboard lists, and `Full text: the
+   reporter's other channels` for one the reporter raises from the host (a
+   failed unit, the Gateway, the clock, the state at start), for a notice
+   about an order (not acknowledged, acknowledged or retired) or about a
+   venue report or an operator clearance not read or refused, and for a
+   sell-ended page delivered only after the account's next decided rebalance
+   took its card off the dashboard. The dashboard does list an order not
+   acknowledged and a report or clearance not read or refused ("Reading the
+   page", below); their pages just do not mention it;
 4. `Alert: <key> (<account>)`, the key you acknowledge it with.
 
 For example, a reconciliation that found an unexplained difference pages:
@@ -1482,8 +1485,8 @@ again.
 The log still grows over a run, so the records kept still grow with it; a
 fresh run starts a new, small log. What is read, what is alerted and what is
 refused (a damaged log, a line over the length a log line may have) are
-unchanged. The dashboard still reads each log whole (see "The dashboard",
-under "What can go wrong").
+unchanged. The dashboard streams the current run's log in the same way, and
+still reads some other logs whole ("Running the dashboard", below).
 
 ## Running the dashboard
 
@@ -1659,10 +1662,13 @@ than that. The one exception is a tie: after a resume, the resumed run's log
 and the log it copied begin with the same records, so neither names the other,
 and the page reads both whole to pick the one the engine would. The copied log
 is then kept and read again only when it changes, so after the first request
-only the current log is read whole. An earlier run's log is read whole once,
+only the current log is read whole, and only while the tie lasts. An earlier run's log is read whole once,
 for its fingerprint and its share of the equity history, and read again only
 when its size or modification time changes; the current log is read afresh on
-every request.
+every request, as a stream, so the page's memory follows the records it shows
+and not a second copy of the file. A read that fails part-way shows "journal
+unavailable", never "journal does not verify". The triage job's extract of the
+log (`/api/journal-slice`) still reads the log whole.
 
 If a link cannot be followed (an earlier log is missing, was changed, is
 another account's, or the approvals loop back on themselves) the history
@@ -1796,6 +1802,31 @@ around the page, to the two data pages, or switch the colours. From the top:
   back to 98% that were withheld and the trades skipped. "Inputs not read"
   appears when the program left out an input that failed its checks. The
   account's alerts close the section.
+
+  The dashboard and the reporter build that list by the same rules from the
+  same journal, so it holds every alert the journal raises by itself: the
+  engine's incidents, sells unfinished or ended with shares unsold, each IBKR
+  report the engine did not read or refused, on Boost's account each clearance
+  of yours it did not read or refused, and each order sent that IBKR has not
+  acknowledged. Some things differ from what is
+  sent to you. An order not acknowledged is listed from the moment it is
+  committed, while the reporter pages only after `-ack-within` (10 minutes):
+  so a new order can show here briefly with no page, and it leaves the list
+  once the log holds IBKR's report on it, its retirement, or your clearance of
+  it (`operator rebalance-cleared`), if the engine accepted that clearance. A
+  clearance the engine refused takes nothing off the list. On a momentum
+  account a refused clearance raises no alert: the engine writes a `.refused`
+  note saying why and prints the reason in its log
+  (`journalctl -u ti-engine@<instance>`; [operator](operator.md)). Check that
+  note, not this list: an order IBKR had already acknowledged is not listed
+  here whether or not the clearance was accepted. If IBKR later
+  reports on an order you cleared, that report is listed as one the engine did
+  not read. Compare the commit time in its text with the clock. The notices that an order was since
+  acknowledged, or was retired, are only sent, never listed here. And alerts
+  the reporter raises from the server itself (a failed unit, IB Gateway, the
+  heartbeat) are not in the journal, so they are not here either. If the
+  order records cannot be read the list says so, as an urgent alert; it is
+  never just left empty.
 
 **The equity card** compares your account with SPY over every date on which
 the program has both your account's value and SPY's close (a *paired day*).
@@ -2279,6 +2310,7 @@ name; the other words in angle brackets are filled in by the reporter.
 | `<account>: decision withheld (<reason>)` | Class: capital-safety. urgent or routine, by reason | this chapter, below; the reason, in the table after next |
 | `<account>: no engine heartbeat` | Class: capital-safety. urgent | this chapter, below |
 | `<account>: the reporter cannot read the journal` | Class: capital-safety. urgent | this chapter, below |
+| `<account>: the orders in the journal cannot be read` (on the dashboard only; never sent) | Class: capital-safety. urgent | this chapter, below |
 | `<account>: the run's settings file is missing` | Class: capital-safety. urgent | this chapter, below |
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety. urgent | this chapter, below |
 | `<account>: account changed` | Class: operational. routine; never paged | this chapter, below |
@@ -2379,6 +2411,7 @@ and whether the alert is urgent:
 | `<account>: the history of earlier runs is unavailable` | Class: operational. The chain of runs behind the current log is broken: the body names the two logs and why. Only the equity comparison is affected: every other alert and the daily summary are sent as before, and the summary's equity section reads "history unavailable: the chain of runs is broken between <log A> and <log B>", then gives the comparison over the intact runs, as the dashboard does. Once per account, break and reason: the same link broken for another reason (a restored log that is not the one approved) is another alert, and once a firing finds the chain whole the break is forgotten, so a later break alerts again | Before any restart, restore the earlier log the full text names from a backup of it as the engine wrote it, keeping its modification time and owned by `ti-trader` (`sudo rsync -a --chown=ti-trader:ti-trader`, or `sudo cp -p` then `sudo chown ti-trader:ti-trader`), and check with `ls -l --time-style=full-iso` that it is older than the current log and owned by `ti-trader` (alerts and dashboard, "The history across restarts"). If it cannot be recovered, the history starts at the first intact run from then on. Never put back a log moved into `quarantine/` |
 | `<account>: a restored log looks newer than the current run` | Class: operational. A log the chain of runs names as an earlier run has a newer modification time than the current run, usually a log restored from a backup with the time of the restore. The body reads "<restored log> looks newer than the current run <log>; fix its modification time before the next restart". The running engine is unaffected, but the engine finds the latest run by modification time, so its next start would take the restored log for the latest run. Once per account and pair of logs | Before any restart, restore the log again from its backup with `sudo rsync -a --chown=ti-trader:ti-trader` (or `sudo cp -p` then `sudo chown ti-trader:ti-trader`), or set its time back with `sudo touch -d '<a time before the current log's>' <restored log>`, and check with `ls -l --time-style=full-iso` that it is older than the current log (alerts and dashboard, "The history across restarts"). If the engine already refused a start saying the latest earlier run is the restored log, do not approve that log: fix its time and start again with the approval naming the current log |
 | `<account>: the reporter cannot read the journal` | Class: capital-safety. The log does not verify, mixes runs, is missing, or holds a decision record that fails its checks. No other alert from that log is sent and no summary; the heartbeat is still checked unless the body says "The heartbeat is NOT checked" and why. Once per account and problem; the run exits with the error | Check the file with `sudo -u ti-trader journal-query` ([journal-query](journal-query.md)); never edit it. Runbook `docs/runbooks/durable-log.md`, "A log that cannot be read". Until it reads, nothing in it reaches you: watch the account in IBKR's app |
+| `<account>: the orders in the journal cannot be read`, on the dashboard only | Class: capital-safety. The log holds an order record the dashboard cannot read, so it cannot tell which IBKR reports the engine did not read or which orders IBKR has not acknowledged, and there may be some. The account's other alerts and figures show as usual. It is never sent to you: the reporter refuses the same log and pages "the reporter cannot read the journal" | Check IBKR for open orders. Then follow the row above for the log itself; never edit it |
 | `<account>: the reporter cannot check the heartbeat` | Class: capital-safety. The NYSE calendar does not cover the span (it covers 2022 to 2030), so a silent engine would go unreported. Once per problem; the run exits with the error | Install a build whose calendar covers the year. Until then check the engine yourself each trading day |
 | `<host>: the server's clock failed its check` | Class: capital-safety. The reporter runs the clock check (`/usr/local/libexec/trend-investing/clock-check.sh`) at every firing, after it has sent the firing's other alerts, so a slow check never holds them back. A clock behind IBKR's makes every engine on the server count the account reading as stale and withhold every sell (ADR 0019). **When it pages:** after two checks in a row fail, one timer period apart, so within 10 minutes of the clock going wrong; a single failing check (a reference briefly unreachable, say) pages nothing, and one passing check starts the count again. A check recorded more than 150 seconds ahead of the time now means the clock was set back, and that counts as a failed check in its own right (the alert then says the clock stepped back by about so long), so a clock that keeps stepping back pages on the second firing that finds it. **Once per server:** the clock is the server's, so every account's reporter shares one record of it, `/var/lib/trend-investing/reports/host-clock.json` (`-clock-state`), under a lock: one check per 5-minute period, one page per fault, whichever account's reporter made the check. The alert gives the time of the check, the skew it measured (this clock minus the reference), or says none was measured (the clock not synchronised, no reference reachable, the check missing, not executable or timed out), or that its output could not be read, and what the check said. It is not repeated; when a later check passes the failure is forgotten, channel by channel (its GitHub issue is closed and its Pushover emergency cancelled first; ntfy has nothing to close), so drifting again pages again. A channel that works forgets it at once. If `github-issues` is set aside at that moment (a missing token), its record is kept and the issue is closed by the first firing in which GitHub works again; ntfy is not held back by it. The same holds if the close fails (GitHub down, or its token refused): only that channel's record is kept, to retry the close, and a new fault still pages ntfy. A channel taken out of `-channel` has its record dropped by the next passing check, and the program no longer reaches what it opened: if `github-issues` was removed, close the open issue by hand. Reporters on one host naming different `-channel` lists share this record, so keep the lists the same | Run the check by hand and fix the time syncing, or on the Mac mini turn on the Mac's automatic date and time ([server](server.md), "The clock"). If the alert says the check **is missing**, run `sudo deploy/provision.sh clock`, which installs it. If it says the check **is not executable by this user**, the reporter's user (`ti-trader`) cannot run it: `sudo chmod 0755 /usr/local/libexec/trend-investing/clock-check.sh` (or run `provision.sh clock` again). If it says the check **timed out after 40s**, the check hung (a reference or `timedatectl` did not answer): run it by hand to see which, and check the network and `systemctl status systemd-timesyncd`. If it says the output **could not be read**, read what the check said in the alert; the check's wording and the reporter disagree, so install a matching build. Until the clock is right, expect sales to be withheld as `stale-broker-snapshot` |
 
@@ -2645,6 +2678,7 @@ nor that nothing was analysed ("Its log", above).
   `TestAWithheldSaleTheOwnerMustMakeByHandIsAlertedUrgently`,
   `TestANonPositiveWithheldSalePagesSellByHand`,
   `TestASaleRefusedAsBrokerHoldingPagesSellByHand`,
+  `TestAFillTheEngineRefusesCountsNothingTowardTheSale`,
   `TestAChannelTheReporterCannotUseIsAnUrgentAlertOnTheOthers` and
   `TestTheSummaryListsTheDaysSkippedTrades`; for a session's own reading,
   `TestASessionsSummaryShowsItsOwnReading`; for an order never sent,
@@ -2685,6 +2719,8 @@ nor that nothing was analysed ("Its log", above).
 - Tests in `cmd/dashboard`, among them `TestEveryRouteRefusesEveryWritingMethod`,
   `TestDashboardShowsTheDaysSkippedTrades`,
   `TestDashboardSaysARetiredOrderWasNeverSent`,
+  `TestTheDashboardShowsUnreadVenueReportsAndUnacknowledgedOrders`,
+  `TestOrderRecordsThatDoNotReadAreSaidAndHideNothing`,
   `TestTheCardShowsAnOpenIncompleteReadEpisode`,
   `TestTheCardSaysNothingOfAClosedEpisodeAndFollowsTheRecordOnEachRequest`,
   `TestTheCardSaysUnknownWhenTheRecordCannotBeTrusted`,

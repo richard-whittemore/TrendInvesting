@@ -160,7 +160,7 @@ func TestEveryAlertsPushoverPageKeepsItsWhatToDoWhole(t *testing.T) {
 }
 
 // TestThePagesFullTextLineNamesOnlyWhereTheTextIs: the dashboard lists only
-// the alerts read from the journal (docs/manual/alerts-and-dashboard.md,
+// alerts read from the journal (docs/manual/alerts-and-dashboard.md,
 // "The dashboard"), so the page names it only for those; a page the reporter
 // raises from the host, such as a failed unit or a logged-out Gateway, never
 // sends the owner to it.
@@ -177,8 +177,8 @@ func TestThePagesFullTextLineNamesOnlyWhereTheTextIs(t *testing.T) {
 		{report.KindGatewayLoggedOut, false},
 		{report.KindStateAtStart, false},
 		{report.KindChannelRefused, false},
-		// Read from the journal by the reporter alone (report's
-		// UnacknowledgedAlerts and UnreadReportAlerts), never the dashboard.
+		// The dashboard lists unacknowledged orders and unread reports too,
+		// but these pages name only the reporter's channels (journalKinds).
 		{report.KindUnacknowledged, false},
 		{report.KindAcknowledged, false},
 		{report.KindRetired, false},

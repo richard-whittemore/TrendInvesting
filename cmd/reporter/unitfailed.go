@@ -257,7 +257,7 @@ func failedInvocation(getenv func(string) string, systemctl, unit string, at tim
 // firing sampled systemd (zero for a hook, which names its run itself): a run
 // the sample named joins uncounted when a later run was recorded at or after
 // it, since that run is newer than the sample.
-func failedRun(u *unitState, unit, run, journalctl string, secrets []string, senders []sender, setAside []channelFault, at, sampledAt time.Time, every time.Duration, policies ...*pagingPolicy) error {
+func failedRun(u *unitState, unit, run, journalctl string, secrets []string, senders []sender, setAside []channelFault, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
 	// A run already resolved does not page again, whichever unit and however
 	// old the sample that names it (the Gateway is sampled by every instance,
 	// and one's stale sample can be applied after another resolved the episode).
@@ -279,7 +279,7 @@ func failedRun(u *unitState, unit, run, journalctl string, secrets []string, sen
 		reopenRun(u, report.UnitFailedKey(unit, run), setAside)
 		over = slices.DeleteFunc(over, func(invocation string) bool { return invocation == run })
 	}
-	err := pageEpisode(u, unit, episode, run, journalctl, secrets, senders, at, sampledAt, every, policies...)
+	err := pageEpisode(u, unit, episode, run, journalctl, secrets, senders, at, sampledAt, every, policy)
 	return errors.Join(err, closeOver(u, unit, over, senders, setAside, at))
 }
 
@@ -356,7 +356,7 @@ func closeOver(u *unitState, unit string, over []string, senders []sender, setAs
 // pageEpisode pages run, a failed run of unit, as the first of an episode when
 // episode, the run that began the open one, is empty, and otherwise as a later
 // run of it (failedRun).
-func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []string, senders []sender, at, sampledAt time.Time, every time.Duration, policies ...*pagingPolicy) error {
+func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []string, senders []sender, at, sampledAt time.Time, every time.Duration, policy *pagingPolicy) error {
 	var errs []error
 	if run == unnamedRun {
 		if episode == "" {
@@ -369,25 +369,25 @@ func pageEpisode(u *unitState, unit, episode, run, journalctl string, secrets []
 		run = ""
 	}
 	if episode == "" {
-		return pageRun(u, unit, run, journalctl, secrets, senders, at, every, policies...)
+		return pageRun(u, unit, run, journalctl, secrets, senders, at, every, policy)
 	}
 	if episode == run {
 		// The unit is failed under the run that opened the episode: still
 		// the same failure, so a reminder falls due even though no later run
 		// was named.
-		errs = append(errs, pageRun(u, unit, episode, journalctl, secrets, senders, at, every, policies...))
+		errs = append(errs, pageRun(u, unit, episode, journalctl, secrets, senders, at, every, policy))
 		if !remindsUnit(unit) {
 			return errors.Join(errs...)
 		}
-		return errors.Join(append(errs, remindRun(u, unit, episode, "", senders, at, policies...))...)
+		return errors.Join(append(errs, remindRun(u, unit, episode, "", senders, at, policy))...)
 	}
 	// A channel that has not yet taken the episode's page is sent it first.
-	errs = append(errs, pageRun(u, unit, episode, journalctl, secrets, senders, at, every, policies...))
+	errs = append(errs, pageRun(u, unit, episode, journalctl, secrets, senders, at, every, policy))
 	if !remindsUnit(unit) {
 		noteLaterRun(u, unit, episode, run, at)
 		return errors.Join(append(errs, u.record())...)
 	}
-	return errors.Join(append(errs, remindRun(u, unit, episode, run, senders, at, policies...))...)
+	return errors.Join(append(errs, remindRun(u, unit, episode, run, senders, at, policy))...)
 }
 
 // remindsUnit is whether a failed unit is reminded hourly. The data job is
@@ -468,14 +468,14 @@ func noteLaterRun(u *unitState, unit, episode, run string, at time.Time) {
 // known, under the episode's key. A channel
 // whose reminder fails is retried at the next firing that finds the unit
 // still failed.
-func remindRun(u *unitState, unit, episode, run string, senders []sender, at time.Time, policies ...*pagingPolicy) error {
+func remindRun(u *unitState, unit, episode, run string, senders []sender, at time.Time, policy *pagingPolicy) error {
 	key := report.UnitFailedKey(unit, episode)
 	noteLaterRun(u, unit, episode, run, at)
 	interval := unitReminderInterval
 	var policyErr error
-	if p := policyOf(policies); p != nil {
+	if policy != nil {
 		a := report.Alert{Key: key, Kind: report.KindUnitFailed, Repeat: true}
-		senders, a, interval, _, policyErr = p.route(senders, a, u.sent, at, interval)
+		senders, a, interval, _, policyErr = policy.route(senders, a, u.sent, at, interval)
 		if !a.Repeat {
 			return errors.Join(policyErr, u.record())
 		}
@@ -540,13 +540,13 @@ func remindRun(u *unitState, unit, episode, run string, senders []sender, at tim
 }
 
 // pageRun pages the failed run of unit on each channel that has not taken it.
-func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policies ...*pagingPolicy) error {
+func pageRun(u *unitState, unit, invocation, journalctl string, secrets []string, senders []sender, at time.Time, every time.Duration, policy *pagingPolicy) error {
 	key := report.UnitFailedKey(unit, invocation)
 	a := report.UnitFailedAlert(hostName(), unit, invocation, "", at)
 	base := a
 	var policyErr error
-	if p := policyOf(policies); p != nil {
-		senders, a, every, policyErr = p.routeAndCancel(senders, a, u.seen, u.sent, at, every)
+	if policy != nil {
+		senders, a, every, policyErr = policy.routeAndCancel(senders, a, u.seen, u.sent, at, every)
 		policyErr = errors.Join(policyErr, u.record())
 	}
 	if allTook(senders, key, u.seen) {
@@ -736,7 +736,7 @@ func splitUnits(list string) []string {
 // the next firing), and every other error, including any failure to persist
 // the record, is hard and fails the firing (ADR 0019: delivery state is
 // durable).
-func unitStep(path string, units, resolveOnly []string, samples map[string]unitSample, sampledAt time.Time, journalctl string, secrets []string, senders []sender, setAside []channelFault, at time.Time, every time.Duration, window func() time.Time, current func(string) (unitSample, error), note func(string), policies ...*pagingPolicy) (soft, hard error) {
+func unitStep(path string, units, resolveOnly []string, samples map[string]unitSample, sampledAt time.Time, journalctl string, secrets []string, senders []sender, setAside []channelFault, at time.Time, every time.Duration, window func() time.Time, current func(string) (unitSample, error), note func(string), policy *pagingPolicy) (soft, hard error) {
 	var softErrs, hardErrs []error
 	err := withUnitState(path, at, func(u *unitState) error {
 		// Held records are a window's. Whether one holds a failed unit is asked
@@ -797,9 +797,9 @@ func unitStep(path string, units, resolveOnly []string, samples map[string]unitS
 				switch {
 				case resolves && handledRun(u, unit, sample.invocation):
 				case resolves:
-					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, time.Time{}, every, policies...))
+					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, time.Time{}, every, policy))
 				default:
-					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, sampledAt, every, policies...))
+					fail(failedRun(u, unit, sample.invocation, journalctl, secrets, senders, setAside, at, sampledAt, every, policy))
 				}
 				continue
 			}

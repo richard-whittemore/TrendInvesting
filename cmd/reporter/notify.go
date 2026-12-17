@@ -502,12 +502,14 @@ const (
 	pushoverTitleRoom = 120
 )
 
-// journalKinds are the alerts the dashboard lists, those of report's Alerts,
-// IncompleteSellAlerts and SellEndedAlerts (docs/manual/alerts-and-dashboard.md,
-// "Pushover details"); an alert the reporter raises from the host, or reads
-// from the journal itself (an order not acknowledged, acknowledged or
-// retired, a venue report or an operator clearance not read, a clearance
-// refused), is not among them.
+// journalKinds are the kinds whose page names the dashboard for the full
+// text (docs/manual/alerts-and-dashboard.md, "Pushover details"). An alert
+// the reporter raises from the host is not among them. Nor is one about an
+// order not acknowledged, acknowledged or retired, or a venue report or
+// clearance not read or refused: the dashboard lists the unacknowledged
+// orders and the unread reports too (report.JournalAlertsForDashboard), but
+// those pages name only the reporter's other channels, which carry the text
+// of the page itself.
 var journalKinds = map[report.Kind]bool{
 	report.KindRefusal: true, report.KindDegraded: true, report.KindHalted: true,
 	report.KindWithheld: true, report.KindRebalanceWithheld: true, report.KindPickWithheld: true,

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -125,7 +126,9 @@ func TestDashboardIRAUnitIdentity(t *testing.T) {
 				}
 				h = newHandlerWith(source{dirs: []string{tc.path}, enginesRoot: tc.enginesRoot}, "SPY", os.ReadFile)
 			} else {
-				h = newHandlerWith(source{journals: []string{tc.path}, enginesRoot: tc.enginesRoot}, "SPY", func(string) ([]byte, error) { return buf.Bytes(), nil })
+				h = newHandlerCached(source{journals: []string{tc.path}, enginesRoot: tc.enginesRoot}, "SPY", newLogCache(os.ReadFile, func(string) (io.ReadCloser, error) {
+					return io.NopCloser(bytes.NewReader(buf.Bytes())), nil
+				}))
 			}
 			for _, url := range []string{"/", "/api/summary.json"} {
 				rec := get(h, http.MethodGet, url)
