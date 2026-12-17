@@ -66,13 +66,6 @@ func loadPagingPolicy(getenv func(string) string) (*pagingPolicy, error) {
 	return &pagingPolicy{after: delay, session: after == "session", schedule: schedule}, nil
 }
 
-func policyOf(policies []*pagingPolicy) *pagingPolicy {
-	if len(policies) > 0 {
-		return policies[0]
-	}
-	return nil
-}
-
 // route returns the eligible channels, reminder period and quiet-window state. The delay begins
 // at observation, or at the end of the last quiet window, never at delivery.
 // Only caller-observed open incidents reach here; recovery forgets their clock.
