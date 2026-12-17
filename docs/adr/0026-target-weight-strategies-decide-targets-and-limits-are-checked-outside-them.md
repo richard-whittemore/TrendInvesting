@@ -2435,3 +2435,38 @@ normally. The adapter does not yet: it still treats the order as ended, so it
 can stop on that report or refuse the buys it releases. Both fail closed.
 Before, the engine could wrongly hold the order as ended and refuse that
 report. No trading rule, size or setting changes.
+
+## Note (2026-12-17, approved by the owner): the adapter's limit on sell fills reads the refusal record
+
+This replaces the statement in the note above that the adapter's limit on sell
+fills does not read the `strategy.input.refused` record and is unchanged. The
+statement there that the adapter still treats the order as ended is out of date
+too: see "At the adapter's start", below.
+
+**The owner's decision (2026-12-17).** The adapter's limit on sell fills reads
+the record. A sell whose cancellation the engine refused is treated as still
+working, as the engine treats it, so the buys its later real fill pays for may
+go.
+
+**What still refuses the buys** (`adapter-limit:sell-fills`):
+
+- a fill of the rebalance's sell that the engine refused: IBKR may have made the
+  trade, and it is in no book;
+- any fill of a sell after a rejection or a retirement of it, refused or not;
+- a damaged record, since it can't show whether the engine counted the report;
+- an order status or retirement that names no order, refused or not, where the
+  limit already held it against the fill.
+
+Every other check on a sell fill stays, including the quantity a refused order
+status states. A log of rules before version 1.43.0 holds no such record, so
+there a cancellation still ends the sell. No trading rule, size or setting
+changes.
+
+**At the adapter's start** (how it is built, not part of the decision above).
+When the adapter reads the logs at its start, a cancellation or a rejection the
+engine refused leaves its order open, so a later fill is sent to the engine
+instead of stopping the adapter. That decides only whether the report reaches
+the engine. Whether the buys may go is still the limit's to decide.
+
+A DAY order's expiry is recorded with the same status as a cancellation
+(`canceled`), so the limit can't tell the two apart and treats them alike.

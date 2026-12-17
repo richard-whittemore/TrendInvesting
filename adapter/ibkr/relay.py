@@ -361,6 +361,8 @@ LATE_FILL_FIELDS = ("after", "at", "exec_id", "reason")
 # its engine refused.
 REFUSED_TYPE, REFUSED_VERSION = kinds.INPUT_REFUSED
 REFUSED_FIELDS = ("input_id", "input_type", "reason")
+# The inputs whose refusal the engine records (internal/event RecordsRefusal).
+MARKED_TYPES = (FILL_TYPE, LIFECYCLE_TYPE, RETIRED_TYPE, "operator.rebalance.cleared")
 REFUSALS_FROM_RULES = (1, 43, 0)
 
 # The strategies those engines run (internal/event, TargetWeightStrategyBoost and TargetWeightStrategyMomentum).
@@ -376,8 +378,11 @@ JournalledReports = namedtuple("JournalledReports", ("fills", "ended", "refused"
 # each struck-off fill as fill ID to (client order ID, quantity).
 SettledOrders = namedtuple("SettledOrders", ("ended", "fills"))
 # One committed input in the engine's durable log, and the log as the adapter
-# reads it (read_engine_log).
-CommittedInput = namedtuple("CommittedInput", ("id", "event_type", "schema_version", "sequence", "payload"))
+# reads it (read_engine_log). refused is the engine's reason for refusing the input, as
+# the log marks it, else None; damaged says why a mark in its group cannot be
+# read, so whether the engine counted the input is unknown, else None.
+CommittedInput = namedtuple("CommittedInput", ("id", "event_type", "schema_version", "sequence", "payload", "refused",
+                                               "damaged"), defaults=(None, None))
 # One committed risk.order.released decision: the sequence of the input whose
 # group released it, and its payload as the engine wrote it.
 ReleasedOutput = namedtuple("ReleasedOutput", ("sequence", "payload"))
@@ -2892,11 +2897,24 @@ def _refusal_reason(path, group):
         if (kind != LOG_DECISION or envelope["schema_version"] != REFUSED_VERSION or not isinstance(payload, dict)
                 or tuple(sorted(payload)) != REFUSED_FIELDS
                 or (payload["input_id"], payload["input_type"]) != (source["id"], source["type"])
+                or source["type"] not in MARKED_TYPES
                 or not _is_text(payload["reason"]) or not payload["reason"].strip()):
             raise _unreadable(path, at, "it is not a {} version {} decision on its own group's input, as the engine "
                                         "records one".format(REFUSED_TYPE, REFUSED_VERSION))
         reason = payload["reason"]
     return reason
+
+
+def _mark(path, group):
+    """What a committed group's mark says of its input, as CommittedInput's (refused, damaged).
+
+    A damaged mark is kept as damage, so each reader that judges an order by
+    it fails closed, while a reading no report bears on goes on.
+    """
+    try:
+        return _refusal_reason(path, group), None
+    except ResolveRefused as err:
+        return None, str(err)
 
 
 def _records_refusals(strategy_version):
@@ -3241,14 +3259,17 @@ def read_engine_log(path):
     released it, sent or not: the limit check bounds a sell's fills by its
     release (ADR 0026 point 3). A group not yet committed holds no input and
     releases nothing. A log that cannot be read as the engine writes it
-    raises ResolveRefused, never read as holding no inputs.
+    raises ResolveRefused, never read as holding no inputs. Each input
+    carries the engine's mark that it refused it (docs/manual/engine.md, "A
+    venue report the engine refuses"); a log of rules before 1.43.0 marks
+    none, whatever its engine refused, so no mark never means counted.
     """
     header, groups = _committed_groups(path)[:2]
     inputs, released = [], []
     for group in groups:
         envelope = group[0][2]
         inputs.append(CommittedInput(envelope["id"], envelope["type"], envelope["schema_version"],
-                                     envelope["sequence"], envelope["payload"]))
+                                     envelope["sequence"], envelope["payload"], *_mark(path, group)))
         released.extend(ReleasedOutput(envelope["sequence"], decision["payload"]) for _, kind, decision in group
                         if kind == LOG_DECISION and decision["type"] == RELEASED)
     last = max((i.sequence for i in inputs), default=0)

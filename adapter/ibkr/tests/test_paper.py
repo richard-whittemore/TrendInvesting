@@ -34,7 +34,7 @@ from orders import (CommissionReport, OrderStatusReport, OrderTracker, collect_b
                     open_order_record)
 from relay import (OUTBOX_SUFFIX, RELEASED, UNCHECKED, HandoverUnconfirmed, OrderUnsendable, Outbox, PendingInput, PendingInUse,
                    Relay, main as relay_main)
-from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE, LIFECYCLE_VERSION, OrderReportJournal, UnreportableOrder
+from reports import FILL_TYPE, FILL_VERSION, LIFECYCLE_TYPE, LIFECYCLE_VERSION, OrderReportJournal, RefusedRecord, UnreportableOrder
 from sender import NotReconciled, PaperSender, SendRefused, SentRecord, release_to_request
 from wire import kinds
 
@@ -785,6 +785,107 @@ class OrderReportJournalTests(unittest.TestCase):
         with self.assertRaises(UnreportableOrder):
             restarted.on_record(late)
         self.assertEqual(more, [])
+
+    def two_sells_under_one_id(self):
+        """Order tw-1, ended, then tw-2's cancellation, both under IBKR order ID 7, as journalled."""
+        j, inputs = self.journal()
+        self.sent(j)
+        j.on_record(self.status("submitted"))
+        j.on_record(self.status("canceled"))
+        self.sent(j, client_order_id="tw-2")
+        j.on_record(self.status("canceled", client_order_id="tw-2"))
+        self.assertEqual([r.payload["client_order_id"] for r in inputs], ["tw-1", "tw-1", "tw-2"])
+        return inputs
+
+    def test_a_fill_after_a_cancellation_the_engine_refused_is_journalled(self):
+        # The engine refused tw-2's cancellation, since tw-1 carries its
+        # venue order ID, and holds tw-2 as working (docs/manual/engine.md,
+        # "When two sells carry one IBKR order ID").
+        written = self.two_sells_under_one_id()
+        fill = execution_report(contract(), execution(order_ref="tw-2", side="SLD", shares="3", cum_qty="3", price=401.5))
+        restarted, inputs = self.journal(journalled=written[:2] + [RefusedRecord(*written[2])])
+        restarted.on_record(fill)
+        restarted.on_record(CommissionReport(fill.exec_id, Decimal("1"), "USD"))
+        self.assertEqual([(r.event_type, r.payload["client_order_id"]) for r in inputs], [(FILL_TYPE, "tw-2")])
+        # A log of rules before 1.43.0 marks nothing: the order reads as ended.
+        older, inputs = self.journal(journalled=written)
+        with self.assertRaises(UnreportableOrder):
+            older.on_record(fill)
+        self.assertEqual(inputs, [])
+        # Cancelled again in a report no log marks, it has ended.
+        ended, _ = self.journal(journalled=written[:2] + [RefusedRecord(*written[2]), written[2]])
+        with self.assertRaises(UnreportableOrder):
+            ended.on_record(fill)
+
+    def test_a_refused_report_is_never_journalled_twice_and_a_later_one_is(self):
+        for status, later in (("canceled", "submitted"), ("submitted", "canceled")):
+            with self.subTest(status):
+                j, inputs = self.journal()
+                self.sent(j)
+                j.on_record(self.status(status))
+                restarted, more = self.journal(journalled=[RefusedRecord(*inputs[0])])
+                self.sent(restarted)
+                restarted.on_record(self.status(status))
+                self.assertEqual(more, [])
+                restarted.on_record(self.status(later))
+                self.assertEqual([r.payload["status"] for r in more], [later])
+        # The later cancellation, journalled here, ends the order.
+        with self.assertRaises(UnreportableOrder):
+            restarted.on_record(self.status("submitted"))
+
+    def test_a_refused_report_undoes_no_end_the_engine_counted(self):
+        # The engine refuses any report on an order already ended, and marks it.
+        j, inputs = self.journal()
+        self.sent(j)
+        j.on_record(self.status("canceled"))
+        for refused in ("canceled", "submitted"):
+            with self.subTest(refused):
+                again = RefusedRecord(inputs[0].event_type, inputs[0].schema_version,
+                                      dict(inputs[0].payload, status=refused))
+                restarted, more = self.journal(journalled=[inputs[0], again])
+                with self.assertRaises(UnreportableOrder):
+                    restarted.on_record(execution_report(contract(), execution(order_ref="tw-1", side="SLD")))
+                self.assertEqual(more, [])
+
+    def test_an_order_whose_cancellation_was_refused_keeps_its_order_id(self):
+        # It may still work at IBKR, so its ID on another order stops for a person.
+        j, inputs = self.journal()
+        self.sent(j)
+        j.on_record(self.status("canceled"))
+        restarted, _ = self.journal(journalled=[RefusedRecord(*inputs[0])])
+        with self.assertRaises(UnreportableOrder) as raised:
+            self.sent(restarted, client_order_id="tw-3")
+        self.assertIn("has not ended", str(raised.exception))
+        ended, _ = self.journal(journalled=inputs)
+        self.sent(ended, client_order_id="tw-3")
+
+    def test_a_refused_fill_is_not_journalled_again_and_fills_no_order(self):
+        j, written = self.journal()
+        self.sent(j)
+        j.on_record(self.status("submitted"))
+        fill = execution_report(contract(), execution(order_ref="tw-1", side="SLD", shares="3", cum_qty="3", price=401.5))
+        j.on_record(fill)
+        j.on_record(CommissionReport(fill.exec_id, Decimal("1"), "USD"))
+        restarted, inputs = self.journal(journalled=[written[0], RefusedRecord(*written[1])])
+        restarted.on_record(fill)
+        restarted.on_record(CommissionReport(fill.exec_id, Decimal("1"), "USD"))
+        self.assertEqual(inputs, [])
+        with self.assertRaises(UnreportableOrder):
+            self.sent(restarted, client_order_id="tw-3")
+        # Counted by a later run, it fills its order, once.
+        for seeds in ([written[0], RefusedRecord(*written[1]), written[1]], list(written)):
+            counted, _ = self.journal(journalled=seeds)
+            self.sent(counted, client_order_id="tw-3")
+
+    def test_a_trade_acknowledged_after_a_refused_cancellation_stays_passed_over(self):
+        # The owner's acknowledgement on file outlives the reading it was made under.
+        written = self.two_sells_under_one_id()
+        fill = execution_report(contract(), execution(order_ref="tw-2", side="SLD", shares="3", cum_qty="3", price=401.5))
+        restarted, inputs = self.journal(journalled=written[:2] + [RefusedRecord(*written[2])],
+                                         late_fills={fill.exec_id: "tw-2"})
+        restarted.on_record(fill)
+        restarted.on_record(CommissionReport(fill.exec_id, Decimal("1"), "USD"))
+        self.assertEqual(inputs, [])
 
     def test_an_acknowledged_trade_after_an_ended_order_is_passed_over_and_never_a_fill(self):
         j, inputs = self.journal()

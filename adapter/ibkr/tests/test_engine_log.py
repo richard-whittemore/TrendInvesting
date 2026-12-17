@@ -15,7 +15,7 @@ if tests_dir not in sys.path:
 import relay as relay_module
 from engine_double import LoggedEngine, run_approval
 from relay import FollowedEngineLog, ResolveRefused, journalled_reports, read_engine_log, run_identity
-from test_relay import LOG_CONFIGURATION, LOG_STRATEGY, fill_payload, log_group, log_header
+from test_relay import LOG_CONFIGURATION, LOG_STRATEGY, fill_payload, log_group, log_header, refusal
 
 engine_log = relay_module.engine_log
 
@@ -74,6 +74,35 @@ class EngineLogTests(unittest.TestCase):
         self.assertTrue(reports.records_refusals)
         self.assertEqual([i.event_type for i in read_engine_log(path).inputs][1:], [
             "execution.fill", "execution.order.lifecycle", "execution.order.retired", "operator.rebalance.cleared"])
+
+    def test_each_input_carries_the_engines_mark_that_it_refused_it(self):
+        log = read_engine_log(str(TESTDATA / "engine_log_refused.jsonl"))
+        self.assertIsNone(log.inputs[0].refused)
+        for item in log.inputs[1:]:
+            self.assertTrue(item.refused, item.event_type)
+        self.assertEqual({i.damaged for i in log.inputs}, {None})
+        self.assertIn("which the gate never released", log.inputs[1].refused)
+        # A log whose rules mark nothing reads as holding none.
+        self.assertEqual({(i.refused, i.damaged) for i in read_engine_log(str(TESTDATA / "engine_log.jsonl")).inputs},
+                         {(None, None)})
+
+    def test_a_damaged_mark_is_kept_as_damage_never_as_a_refusal_or_a_count(self):
+        close, fill = ("input", "market.session.closed", 1, {"period_end": "x"}), ("input", "execution.fill", 5,
+                                                                                  fill_payload("e.1.01"))
+        for name, entries in (("another input", [fill, refusal("e:9")]), ("another type", [fill, refusal(
+                "e:1", "execution.order.lifecycle")]), ("no reason", [fill, refusal("e:1", reason=" ")]),
+                ("not a report", [close, refusal("e:1", "market.session.closed")]),
+                ("damaged then whole", [fill, refusal("e:9"), refusal("e:1")])):
+            with self.subTest(name):
+                self.write(log_group(1, entries))
+                item, = read_engine_log(str(self.path)).inputs
+                self.assertIsNone(item.refused)
+                self.assertIn("strategy.input.refused", item.damaged)
+
+    def test_a_mark_in_a_group_not_yet_committed_is_not_read_without_its_input(self):
+        self.write(log_group(1, [("input", "execution.fill", 5, fill_payload("e.1.01")), refusal("e:1")],
+                             committed=False))
+        self.assertEqual(read_engine_log(str(self.path)).inputs, ())
 
     def release_groups(self, releases=True):
         """A close releasing a sell, a refused buy and an uncommitted release; with releases False, the inputs alone."""
