@@ -2230,6 +2230,49 @@ for dead in v1.3.0 --rollback; do
     test ! -e "$TI_PREFIX/releases/installing" || fail "the mark of $dead killed at $at was left"
   done
 done
+# A list of moved programs that is cut short or damaged below its first line is
+# refused: following it would leave programs behind and report success.
+for damage in header short twice stranger; do
+  for list in moved installing; do
+    fresh_server
+    run v1.0.0 >/dev/null
+    run v1.1.0 >/dev/null
+    moved=$TI_PREFIX/releases/moved
+    case $damage in
+      header) head -n 1 "$moved" ;;
+      short) sed '$d' "$moved" ;;
+      twice) sed '$d' "$moved"; sed -n 2p "$moved" ;;
+      stranger) sed '$d' "$moved"; echo ti-stranger ;;
+    esac >"$work/list"
+    cp "$work/list" "$TI_PREFIX/releases/$list"
+    if test "$list" = moved; then refused=--rollback; else refused="--auto-only v1.3.0"; fi
+    # shellcheck disable=SC2086  # the arguments are split on purpose
+    expect "$refused with the list '$list' damaged ($damage)" 1 "$(run $refused)"
+    on "$refused with the list '$list' damaged ($damage)" v1.1.0 v1.1.0
+    expect "a newer tag with the list '$list' damaged ($damage)" 0 "$(run v1.3.0)"
+    on "a newer tag with the list '$list' damaged ($damage)" v1.3.0 v1.3.0
+    expect "the rollback after it ($list, $damage)" 0 "$(run --rollback)"
+    on "the rollback after it ($list, $damage)" v1.1.0 v1.1.0
+  done
+done
+# A rollback drops the copies it installed before it clears its mark, so one
+# that dies leaves none without the mark for a later failed install to use.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+expect "a rollback killed as it clears its mark" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run --rollback 2>/dev/null)"
+test -e "$TI_PREFIX/releases/installing" || fail "a rollback killed as it clears its mark left no mark"
+for p in $weekend; do
+  test ! -e "$TI_PREFIX/releases/v1.1.0/.$p-installed" || fail "a rollback clears its mark with the used copy of $p still kept"
+done
+# The hand-installed build has no tag to finish with, so none is named.
+fresh_server
+run v1.0.0 >/dev/null
+expect "a rollback to the hand-installed build killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/moved run --rollback 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "a second rollback after it" 1 "$(run --rollback)"
+says "a second rollback after it" "Finish it first: sudo ti-release <tag>"
 # The dead install's current build, put back whole, rolls back as before it.
 fresh_server
 run v1.0.0 >/dev/null

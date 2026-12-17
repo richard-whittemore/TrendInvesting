@@ -686,30 +686,45 @@ read_state() { cat "$releases/$1" 2>/dev/null || true; }
 write_state() { printf '%s\n' "$2" >"$releases/$1.new" && mv "$releases/$1.new" "$releases/$1"; }
 
 # releases/moved says what the last completed install moved, for the rollback
-# that undoes it: the two builds it went between on the first line, then the
-# auto and weekend programs it replaced, one a line. A rollback goes between
+# that undoes it: the two builds it went between and the number of programs on
+# the first line, then the programs it replaced, one a line. A rollback goes between
 # the same two builds, so it keeps the list. releases/installing is the same
 # list for the run under way: it is written before the first program is
 # replaced and renamed to moved as the last step, so one that is there with no
 # run alive means a run died and any program it names may be from either build
 # (docs/manual/server.md, "Installing by class").
 
-# moved_between FILE A B: the programs FILE lists, when it is for the builds A
-# and B in either order; fails otherwise.
+# moved_list FILE: the programs FILE lists; fails unless it is whole: as many
+# as its first line says, each one known and named once. A list cut short would
+# leave programs behind with nothing said.
+moved_list() {
+  test -f "$1" || return 1
+  awk -v known="$programs" '
+    BEGIN { n = split(known, k, " "); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
+    NR == 1 { if (NF != 3 || $3 !~ /^[1-9][0-9]*$/) exit 1; want = $3; next }
+    NF != 1 || !ok[$1] || seen[$1]++ { exit 1 }
+    { got++; list = list $1 "\n" }
+    END { if (NR == 0 || got + 0 != want + 0) exit 1; printf "%s", list }' "$1"
+}
+
+# moved_between FILE A B: moved_list, when FILE is for the builds A and B in
+# either order; fails otherwise.
 moved_between() {
   local pair
   test -f "$1" || return 1
   pair=$(head -n 1 "$1")
-  test "$pair" = "$2 $3" || test "$pair" = "$3 $2" || return 1
-  tail -n +2 "$1"
+  case $pair in "$2 $3 "* | "$3 $2 "*) ;; *) return 1 ;; esac
+  moved_list "$1"
 }
 
 # begin_moves FROM TO PROGRAMS: write releases/installing. It comes before the
 # copies keep_uncarried makes, so a run that died leaves no copy without it.
 unfinished_before=0
 begin_moves() {
+  local names
+  names=$(printf '%s\n' "$3" | tr ' ' '\n' | sed '/^$/d' | sort -u)
   if test -e "$releases/installing"; then unfinished_before=1; fi
-  if ! { printf '%s %s\n' "$1" "$2" && printf '%s\n' "$3" | tr ' ' '\n' | sed '/^$/d' | sort -u; } >"$releases/installing.new" \
+  if ! { printf '%s %s %s\n' "$1" "$2" "$(($(printf '%s\n' "$names" | wc -l)))" && printf '%s\n' "$names"; } >"$releases/installing.new" \
     || ! mv -f "$releases/installing.new" "$releases/installing"; then
     die "could not record what this run is about to replace; nothing installed"
   fi
@@ -1305,8 +1320,9 @@ if test "$mode" = release; then
   # After a run that died, only one that replaces all it could have moved goes
   # on; a list that cannot be read counts as every program.
   if test "$auto_only" = 1 && test -e "$releases/installing"; then
+    had=$(moved_list "$releases/installing") || had=$(printf '%s\n' "$programs" | tr ' ' '\n')
     for p in $programs; do
-      if test "$(class_of "$p")" = weekend && { grep -qx "$p" "$releases/installing" || ! grep -q '^ti-' "$releases/installing"; }; then
+      if test "$(class_of "$p")" = weekend && grep -qx "$p" <<<"$had"; then
         die "the last install or rollback did not finish and may have replaced $p, which --auto-only leaves alone; nothing installed. Finish it first: sudo ti-release <tag>"
       fi
     done
@@ -1473,7 +1489,9 @@ prev=$(read_state previous)
 test -n "$prev" && test -d "$releases/$prev" || die "no previous build to roll back to"
 check_dir "$releases/$prev" || die "the previous build ($prev) is damaged; nothing changed"
 test -n "$cur" && test -d "$releases/$cur" || die "the current build's folder is missing, so it could not be put back; nothing changed"
-test ! -e "$releases/installing" || die "the last install or rollback did not finish, so the installed programs may be from more than one build and a rollback could leave some of them; nothing changed. Finish it first: sudo ti-release $cur, or a newer tag"
+finish=$cur
+if test "$cur" = initial; then finish='<tag>'; fi
+test ! -e "$releases/installing" || die "the last install or rollback did not finish, so the installed programs may be from more than one build and a rollback could leave some of them; nothing changed. Finish it first: sudo ti-release $finish, or a newer tag"
 test "$prev" != "$cur" || die "no previous build to roll back to: an install of it died before it was recorded; nothing changed"
 if ! holds "$releases/$prev" ti-gateway-start; then
   die "rolling back to $prev is refused: it holds no ti-gateway-start (it was saved, or installed by hand, before the starter joined the release), so its ti-reporter predates the flags the installed reporter unit passes and would fail every firing. Roll forward instead: sudo ti-release $(read_state current) or a newer tag; nothing changed"
@@ -1537,7 +1555,9 @@ if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine
 fi
 write_state previous "$cur"
 write_state current "$prev"
-mv -f "$releases/installing" "$releases/moved"
+# Before the mark goes: a copy left without it would pass for one a later
+# install may put back.
 drop_kept "$prev"
+mv -f "$releases/installing" "$releases/moved"
 if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
 report "$cur" "$prev" "$before"
