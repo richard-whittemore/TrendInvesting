@@ -721,7 +721,7 @@ approval still records nothing, so `strategy.run.approval-accepted` is still the
 only evidence of acceptance. ADR 0026's note of the same date records the
 owner's decision on reading a later true report.
 
-## Note (2026-12-17, pending the supervisor's ratification of this exact text): a report counted before the engine failed is not a refusal
+## Note (2026-12-17): a report counted before the engine failed is not a refusal
 
 This only makes things stricter. No trading rule, size or setting changes.
 
