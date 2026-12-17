@@ -169,7 +169,8 @@ run: `operator` writes the approval the engine reads, so it stays on the
 engine's build. The first release installed on the server was
 v0.1.68, on 2026-12-17, without `--engine`; until the first `--engine` install,
 the engine and `operator` stay on the hand-installed build. Nothing installs
-releases automatically yet. `ti-release --programs`
+releases automatically, by the owner's decision of 2026-12-17: each install is
+a command someone runs, by group. `ti-release --programs`
 is the one list of what a release carries, each program with its install
 class: `auto` (reporter, dashboard, journal-query, universe-rank),
 `weekend` (the Gateway path: gateway-start, gateway-heal) or `engine` (engine,
