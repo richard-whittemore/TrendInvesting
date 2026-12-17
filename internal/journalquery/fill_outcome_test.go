@@ -67,6 +67,7 @@ func TestFillsNeverInferAcceptanceFromUncertainEvidence(t *testing.T) {
 		"mark recorded as an input":    buildLogVersion(t, "boost/1.45.0+test", false, first, misplaced),
 		"before marks":                 buildLogVersion(t, "momentum/1.42.0+test", false, first),
 		"unknown rules":                buildLogVersion(t, "boost/1.45.x+test", false, first),
+		"short rules version":          buildLogVersion(t, "boost/1.45+test", false, first),
 		"another strategy":             buildLogVersion(t, "turtle/1.45.0+test", false, first),
 		"mark names a different input": buildLogVersion(t, "boost/1.45.0+test", false, first, second, refusedFill("e1")),
 	} {
