@@ -1306,7 +1306,7 @@ grep -q "v1.1.0" "$work/out" || fail "the refusal does not name the current buil
 # build saved with the sixth program carries a marker, so one that loses the
 # starter's checksum line is damaged, not old.
 make_five() { # TAG: the saved build as an older ti-release kept it
-  rm -f "$TI_PREFIX/releases/$1/ti-gateway-start" "$TI_PREFIX/releases/$1/.programs"
+  rm -f "$TI_PREFIX/releases/$1/ti-gateway-start" "$TI_PREFIX/releases/$1/.programs" "$TI_PREFIX/releases/$1/.tags"
   grep -v ti-gateway-start "$TI_PREFIX/releases/$1/checksums.txt" >"$work/five" && mv "$work/five" "$TI_PREFIX/releases/$1/checksums.txt"
 }
 fresh_server
@@ -1439,6 +1439,7 @@ make_six() { # TAG: the saved build as the six-program ti-release kept it
   rm -f "$d/ti-gateway-heal" "$d/universe-rank"
   grep -v -e ti-gateway-heal -e universe-rank "$d/checksums.txt" >"$work/six" && mv "$work/six" "$d/checksums.txt"
   printf 'six\n' >"$d/.programs"
+  rm -f "$d/.tags"
 }
 # A rollback to it puts back the ti-gateway-heal and universe-rank that were
 # installed before the upgrade, and drops the kept copies once put back.
@@ -1587,6 +1588,7 @@ make_six_full_sums() { # TAG: the saved build with all eight checksum lines
   local d=$TI_PREFIX/releases/$1
   rm -f "$d/ti-gateway-heal" "$d/universe-rank"
   printf 'six\n' >"$d/.programs"
+  rm -f "$d/.tags"
 }
 fresh_server
 run --engine v1.0.0 >/dev/null
@@ -1997,6 +1999,219 @@ expect "a first release" 0 "$(run --engine v1.0.0)"
 expect "a second release" 0 "$(run --engine v1.1.0)"
 expect "a rollback with the older reporter unit" 0 "$(run --rollback)"
 unset TI_UNIT_DIR
+
+# Installing by class and the tag each program is on (docs/manual/server.md,
+# "Installing by class").
+class_programs() { "$script" --programs | awk -v c="$1" '$2 == c { print $1 }'; }
+auto=$(class_programs auto) weekend=$(class_programs weekend)
+# on DESCRIPTION AUTO WEEKEND [ENGINE]: the build each class's programs hold.
+on() {
+  local p
+  for p in $auto; do expect "$1: $p" "echo $p $2" "$(installed "$p")"; done
+  for p in $weekend; do expect "$1: $p" "echo $p $3" "$(installed "$p")"; done
+  for p in ti-engine operator; do expect "$1: $p" "echo $p ${4:-hand}" "$(installed "$p")"; done
+}
+# tags DESCRIPTION AUTO WEEKEND [ENGINE]: what --installed says, as each class's tag.
+tags() {
+  local want='' p c
+  while read -r p c; do
+    case $c in auto) c=$2 ;; weekend) c=$3 ;; *) c=${4:-unknown} ;; esac
+    want="$want$p $c"$'\n'
+  done < <("$script" --programs)
+  expect "$1: --installed succeeds" 0 "$(run --installed)"
+  expect "$1: --installed" "${want%$'\n'}" "$(cat "$work/out")"
+}
+# asks DESCRIPTION NOW NEWEST CODE NAMES: the automatic-install decision, given
+# --installed's own output (docs/manual/server.md, "Automatic installs").
+asks() {
+  local s=0
+  "$script" --programs >"$work/programs.txt"
+  "$script" --installed >"$work/installed.txt"
+  python3 "$repo/deploy/auto_install.py" --now "$2" --newest "$3" --installed "$work/installed.txt" --programs "$work/programs.txt" \
+    --calendar "$repo/adapter/marketdata/nyse_calendar.py" --kill-switch "$work/no-kill-switch" >"$work/answer" 2>"$work/reason" || s=$?
+  expect "$1: the decision ($(cat "$work/reason"))" "$4" "$s"
+  expect "$1: the programs" "$5" "$(xargs <"$work/answer")"
+}
+wednesday=2026-12-16T16:00:00Z saturday=2026-12-19T16:00:00Z
+auto_names=$(xargs <<<"$auto") weekend_names=$(xargs <<<"$weekend")
+
+# A weekday install moves the auto class and leaves the rest; the weekend
+# programs stay due until Saturday's install of the same tag.
+fresh_server
+tags "no release yet" unknown unknown
+run v1.0.0 >/dev/null
+tags "a whole release" v1.0.0 v1.0.0
+expect "--auto-only installs" 0 "$(FAKE_ENGINE_ACTIVE=ti-engine@boost run --auto-only v1.1.0)"
+says "--auto-only" "ti-gateway-start was left on v1.0.0"
+on "--auto-only" v1.1.0 v1.0.0
+tags "--auto-only" v1.1.0 v1.0.0
+expect "--auto-only leaves BUILD" hand-build "$(cat "$TI_PREFIX/bin/BUILD")"
+asks "weekday after --auto-only" "$wednesday" v1.1.0 11 ""
+asks "Saturday after --auto-only" "$saturday" v1.1.0 10 "$weekend_names"
+asks "weekday with a newer release" "$wednesday" v1.3.0 10 "$auto_names"
+expect "status after --auto-only" 0 "$(run --status)"
+says "status after --auto-only" "  ti-reporter: v1.1.0"
+says "status after --auto-only" "  ti-gateway-heal: v1.0.0"
+says "status after --auto-only" "  ti-engine: unknown"
+expect "--auto-only again" 0 "$(run --auto-only v1.1.0)"
+says "--auto-only again" "already installed; nothing to do"
+expect "the whole tag on Saturday" 0 "$(run v1.1.0)"
+on "the whole tag on Saturday" v1.1.0 v1.1.0
+tags "the whole tag on Saturday" v1.1.0 v1.1.0
+asks "nothing left on Saturday" "$saturday" v1.1.0 0 ""
+expect "previous after both halves" v1.0.0 "$(state previous)"
+expect "rollback after both halves" 0 "$(run --rollback)"
+on "rollback after both halves" v1.0.0 v1.0.0
+tags "rollback after both halves" v1.0.0 v1.0.0
+expect "the whole tag again" 0 "$(run v1.1.0)"
+expect "the whole tag when nothing is held" 0 "$(run v1.1.0)"
+says "the whole tag when nothing is held" "already installed; nothing to do"
+
+# Two weekday installs, then a whole one: each rollback puts back exactly the
+# programs its install moved, with their tags, though the weekend programs'
+# own build folder is gone.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run --auto-only v1.3.0 >/dev/null
+test ! -d "$TI_PREFIX/releases/v1.0.0" || fail "v1.0.0's folder was kept"
+on "two weekday installs" v1.3.0 v1.0.0
+tags "two weekday installs" v1.3.0 v1.0.0
+for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done
+expect "rollback of a weekday install" 0 "$(run --rollback)"
+on "rollback never moves what the install left" v1.1.0 own
+tags "a hand-changed program" v1.1.0 unknown
+asks "a hand-changed program" "$saturday" v1.3.0 1 ""
+for p in $weekend; do cp "$work/rel/v1.0.0/$p" "$TI_PREFIX/bin/$p"; done
+tags "the program put right" v1.1.0 v1.0.0
+expect "forward again" 0 "$(run --rollback)"
+on "forward again" v1.3.0 v1.0.0
+tags "forward again" v1.3.0 v1.0.0
+expect "the same tag whole" 0 "$(run v1.3.0)"
+on "the same tag whole" v1.3.0 v1.3.0
+expect "rollback to a weekday build" 0 "$(run --rollback)"
+on "rollback to a weekday build" v1.1.0 v1.0.0
+tags "rollback to a weekday build" v1.1.0 v1.0.0
+expect "forward to the whole build" 0 "$(run --rollback)"
+on "forward to the whole build" v1.3.0 v1.3.0
+tags "forward to the whole build" v1.3.0 v1.3.0
+
+# A failed install puts back what it moved, and only that.
+for how in --auto-only whole; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  if test "$how" = whole; then s=$(run v1.2.0); else s=$(run "$how" v1.2.0); fi
+  expect "a failed $how install" 1 "$s"
+  on "a failed $how install" v1.1.0 v1.0.0
+  tags "a failed $how install" v1.1.0 v1.0.0
+  expect "a failed $how install records nothing" v1.1.0 "$(state current)"
+done
+
+# A server from before the tags: the release's own programs are known by their
+# checksums, and the hand-built engine and operator are unknown. A program that
+# is not the recorded build's is unknown too, so the decision refuses.
+old_state() { rm -f "$TI_PREFIX"/releases/*/.tags; }
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+old_state
+tags "the old state" v1.1.0 v1.1.0
+asks "the old state" "$wednesday" v1.3.0 10 "$auto_names"
+test -z "$(find "$TI_PREFIX/releases" -name .tags)" || fail "--installed wrote to the server"
+expect "--auto-only over the old state" 0 "$(run --auto-only v1.3.0)"
+on "--auto-only over the old state" v1.3.0 v1.1.0
+tags "--auto-only over the old state" v1.3.0 v1.1.0
+expect "rollback to the old state" 0 "$(run --rollback)"
+on "rollback to the old state" v1.1.0 v1.1.0
+tags "rollback to the old state" v1.1.0 v1.1.0
+old_state
+expect "rollback with no tags at all" 0 "$(run --rollback)"
+on "rollback with no tags moves every class but the engine's" v1.3.0 v1.3.0
+fake_program "$TI_PREFIX/bin/ti-gateway-heal" "echo ti-gateway-heal other"
+asks "an old state with another program" "$saturday" v1.4.0 1 ""
+fresh_server
+expect "--auto-only as the first release" 0 "$(run --auto-only v1.0.0)"
+on "--auto-only as the first release" v1.0.0 hand
+tags "--auto-only as the first release" v1.0.0 unknown
+
+# An install killed partway: no program is said to be on a build it is not on,
+# at every point, and the next install recovers.
+for how in --auto-only whole; do
+  for at in bin/ti-dashboard bin/ti-gateway-heal releases/previous releases/current; do
+    if test "$how$at" = --auto-onlybin/ti-gateway-heal; then continue; fi
+    fresh_server
+    run v1.0.0 >/dev/null
+    run --auto-only v1.1.0 >/dev/null
+    if test "$how" = whole; then cmd=(v1.3.0); else cmd=("$how" v1.3.0); fi
+    expect "$how killed at $at" 137 "$(FAKE_MV_KILL=$TI_PREFIX/$at run "${cmd[@]}" 2>/dev/null)"
+    expect "--installed after $how killed at $at" 0 "$(run --installed)"
+    while read -r p t; do
+      if test "$t" != unknown; then expect "$how killed at $at: $p's tag is its build" "echo $p $t" "$(installed "$p")"; fi
+    done <"$work/out"
+    grep -q '^ti-reporter unknown$' "$work/out" || fail "$how killed at $at: ti-reporter is not unknown"
+    asks "$how killed at $at" "$saturday" v1.3.0 1 ""
+    rm -r "$TI_PREFIX/releases/.lock"
+    expect "$how again after a kill at $at" 0 "$(run "${cmd[@]}")"
+    if test "$how" = whole; then w=v1.3.0; else w=v1.0.0; fi
+    on "$how again after a kill at $at" v1.3.0 "$w"
+    tags "$how again after a kill at $at" v1.3.0 "$w"
+    expect "rollback after a kill at $at" 0 "$(run --rollback)"
+    on "rollback after a kill at $at" v1.1.0 v1.0.0
+    tags "rollback after a kill at $at" v1.1.0 v1.0.0
+  done
+done
+# A whole install killed partway, finished as --auto-only: the weekend programs
+# it had already replaced stay, and the rollback puts back their own.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+expect "a whole install killed after its swaps" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/previous run v1.3.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "--auto-only after it" 0 "$(run --auto-only v1.3.0)"
+on "--auto-only after it" v1.3.0 v1.3.0
+tags "--auto-only after it" v1.3.0 v1.3.0
+expect "rollback after it" 0 "$(run --rollback)"
+on "rollback after it" v1.1.0 v1.0.0
+tags "rollback after it" v1.1.0 v1.0.0
+
+# The engine and operator move only with --engine, and their tags with them.
+fresh_server
+run --engine v1.0.0 >/dev/null
+tags "--engine" v1.0.0 v1.0.0 v1.0.0
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+on "later installs keep the engine" v1.3.0 v1.3.0 v1.0.0
+tags "later installs keep the engine's tag" v1.3.0 v1.3.0 v1.0.0
+expect "rollback keeps the engine" 0 "$(run --rollback)"
+on "rollback keeps the engine" v1.1.0 v1.0.0 v1.0.0
+tags "rollback keeps the engine's tag" v1.1.0 v1.0.0 v1.0.0
+
+# A damaged tag list is refused before anything moves, and claims nothing.
+for damage in '' 'ti-reporter v1.1.0' 'ti-reporter v9.9.9 0'; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  printf '%s\n' "$damage" >"$TI_PREFIX/releases/v1.1.0/.tags"
+  expect "an install over the damaged list '$damage'" 1 "$(run v1.3.0)"
+  says "an install over a damaged list" "nothing installed"
+  on "an install over the damaged list '$damage'" v1.1.0 v1.0.0
+done
+# So is a weekday build whose kept copy of a held-back program is gone.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+run v1.3.0 >/dev/null
+rm "$TI_PREFIX/releases/v1.1.0/.ti-gateway-heal-installed"
+expect "a rollback with a missing kept copy" 1 "$(run --rollback)"
+says "a rollback with a missing kept copy" "nothing changed"
+on "a rollback with a missing kept copy" v1.3.0 v1.3.0
+
+for args in "--auto-only" "--auto-only --engine v1.0.0" "--auto-only --rollback" "--auto-only --status" "--auto-only --auto-only v1.0.0" "--engine --installed" "--installed v1.0.0"; do
+  # shellcheck disable=SC2086  # the arguments are split on purpose
+  expect "ti-release $args" 1 "$(run $args)"
+  says "ti-release $args" "usage:"
+done
 
 if test "$failures" -ne 0; then echo "$failures failure(s)" >&2; exit 1; fi
 echo "test-release: ok"

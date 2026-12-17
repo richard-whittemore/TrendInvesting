@@ -11,6 +11,11 @@
 #                              program but ti-engine and operator, restart the
 #                              dashboard, and say what changed; operator too
 #                              when the release's engine build is the installed one
+#   sudo ti-release --auto-only v1.2.3
+#                              the same, but install only the auto-class
+#                              programs; the weekend-class ones stay on their
+#                              current build (docs/manual/server.md,
+#                              "Installing by class")
 #   sudo ti-release --engine v1.2.3
 #                              also install the engine and operator, only with all engine
 #                              instances stopped for an approved fresh run, and
@@ -21,7 +26,9 @@
 #                              (the hand-installed build has none and needs none)
 #   ti-release --programs      print the programs a release carries and
 #                              each one's install class; read-only
-#   ti-release --status        print the programs and engine builds separately,
+#   ti-release --installed     print each program and the release tag it is
+#                              shown to be on, or unknown; read-only
+#   ti-release --status        print each program's tag, the programs and engine builds separately,
 #                              an --engine install that did not finish,
 #                              whether operator is shown to match the engine,
 #                              the previous programs tag, and whether a
@@ -114,8 +121,8 @@ releases=$prefix/releases
 # The one list of the Go programs a release carries, in install order, each
 # with exactly one install class (docs/manual/server.md, "Installing a
 # release"): auto (non-trading, safe to install on any release), weekend (the
-# Gateway path: recorded for automatic installs, which are not built; today
-# every run installs it at once, like auto) or engine (never automatic:
+# Gateway path: --auto-only leaves it alone, every other run installs it like
+# auto) or engine (never automatic:
 # installed only with --engine at an owner-approved fresh run, ADR 0027 §6).
 # The class is read at run time: an entry of any other class refuses every
 # run, and every engine-class entry is skipped without --engine. operator is
@@ -146,7 +153,7 @@ lacks_six="ti-gateway-heal universe-rank"
 
 die() { printf 'ti-release: %s\n' "$*" >&2; exit 1; }
 log() { printf 'ti-release: %s\n' "$*"; }
-usage() { echo "usage: ti-release [--engine] <tag> | [--engine] --rollback | --status | --programs | --install" >&2; exit 1; }
+usage() { echo "usage: ti-release [--engine | --auto-only] <tag> | [--engine] --rollback | --status | --installed | --programs | --install" >&2; exit 1; }
 
 sha() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi
@@ -178,10 +185,12 @@ mode=
 tag=
 unverified=0
 engine=0
+auto_only=0
 args=()
 for arg in "$@"; do
   case $arg in
     --engine) test "$engine" = 0 || usage; engine=1 ;;
+    --auto-only) test "$auto_only" = 0 || usage; auto_only=1 ;;
     --unverified)
       test "${TI_REHEARSAL:-0}" = 1 || die "--unverified is for the rehearsal container only; this is not it, so nothing was installed"
       test "$unverified" = 0 || usage
@@ -191,10 +200,15 @@ for arg in "$@"; do
 done
 test "${#args[@]}" -gt 0 || usage
 set -- "${args[@]}"
+if test "$auto_only" = 1; then
+  test "$engine" = 0 || usage
+  case $1 in -*) usage ;; esac
+fi
 case ${1:-} in
   --install) test "$engine" = 0 && test "$unverified" = 0 && test $# -eq 1 || usage; mode=install ;;
   --rollback) test "$unverified" = 0 && test $# -eq 1 || usage; mode=rollback ;;
   --status) test "$engine" = 0 && test "$unverified" = 0 && test $# -eq 1 || usage; mode=status ;;
+  --installed) test "$engine" = 0 && test "$unverified" = 0 && test $# -eq 1 || usage; mode=installed ;;
   "" | -*) usage ;;
   *)
     test $# -eq 1 || usage
@@ -341,10 +355,72 @@ operator_state() {
   echo "WARNING: UNPROVED: no kept build holds this operator with the engine ($eng); compare the two before approving a fresh run $see"
 }
 
+# Each build this ti-release installs keeps, in .tags, every program as it was
+# installed once that install was done: a "program tag sha256" line each, with
+# the tag "unknown" when none is shown and the sha256 "none" when the program
+# was not installed. A program that install left alone (a weekend program under
+# --auto-only) keeps its own older tag there, so the build does not carry it
+# (held_back). It is written before releases/current names the build
+# (docs/manual/server.md, "Installing by class").
+
+# recorded DIR PROGRAM: PROGRAM's "tag sha256" in the build DIR: its .tags
+# line or, for a build from before .tags, which installed all it carries, its
+# folder's name and checksum (the hand-installed build has no tag). Empty when
+# DIR says nothing of PROGRAM or says it twice.
+recorded() {
+  local name=${1##*/}
+  if test -e "$1/.tags"; then
+    awk -v f="$2" '$1 == f { n++; line = $2 " " $3 } END { if (n == 1) print line }' "$1/.tags" 2>/dev/null || true
+    return 0
+  fi
+  if test "$name" = initial; then name=unknown; fi
+  test -f "$1/$2" || return 0
+  awk -v f="$2" -v t="$name" '$2 == f { n++; line = t " " $1 } END { if (n == 1) print line }' "$1/checksums.txt" 2>/dev/null || true
+}
+
+# held_back DIR PROGRAM: the install of the build DIR left PROGRAM on another
+# build. The engine class is judged by its own rules (operator_source), never
+# by this.
+held_back() {
+  local had
+  test -e "$1/.tags" && test "$(class_of "$2")" != engine || return 1
+  had=$(recorded "$1" "$2")
+  test "${had%% *}" != "${1##*/}"
+}
+
+# tag_of PROGRAM: the release tag the installed PROGRAM is on, or unknown. The
+# installed bytes decide: a tag is said only when a kept build records it with
+# this very sha256, or its own checksums do, so an install that was cut short,
+# a hand copy or a lost record gives unknown, never a wrong tag.
+tag_of() {
+  local now name d had
+  if test -f "$bin/$1" && now=$(sha "$bin/$1" 2>/dev/null) && test -n "$now"; then
+    for name in current previous; do
+      d=$(cat "$releases/$name" 2>/dev/null) && test -n "$d" || continue
+      had=$(recorded "$releases/$d" "$1")
+      if test "${had#* }" = "$now" && test "${had%% *}" != unknown; then printf '%s\n' "${had%% *}"; return 0; fi
+      if test "$d" != initial && test "$(awk -v f="$1" '$2 == f { print $1 }' "$releases/$d/checksums.txt" 2>/dev/null)" = "$now"; then
+        printf '%s\n' "$d"
+        return 0
+      fi
+    done
+  fi
+  echo unknown
+}
+
+# --installed: one "program tag" line each, the list deploy/auto_install.py
+# reads; it refuses an auto or weekend program whose tag is unknown.
+if test "$mode" = installed; then
+  for p in $programs; do printf '%s %s\n' "$p" "$(tag_of "$p")"; done
+  exit 0
+fi
+
 if test "$mode" = status; then
   st() { cat "$releases/$1" 2>/dev/null || true; }
   echo "current: $(st current)"
   echo "previous: $(st previous)"
+  echo "tag of each program:"
+  for p in $programs; do echo "  $p: $(tag_of "$p")"; done
   if valid_build_identity "$bin/BUILD"; then echo "engine: $(cat "$bin/BUILD")"; else echo "engine: invalid"; fi
   if test -d "$releases/.engine-before"; then
     if valid_build_identity "$releases/.engine-before/initial/BUILD"; then
@@ -606,6 +682,46 @@ trap 'close_window; rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true; rm -rf
 read_state() { cat "$releases/$1" 2>/dev/null || true; }
 write_state() { printf '%s\n' "$2" >"$releases/$1.new" && mv "$releases/$1.new" "$releases/$1"; }
 
+# untouched: the auto and weekend programs this run leaves exactly as they are,
+# in an install, a rollback and a put-back alike (docs/manual/server.md,
+# "Installing by class").
+untouched=
+is_untouched() { case " $untouched " in *" $1 "*) return 0 ;; esac; return 1; }
+
+# write_tags DIR TAG: DIR/.tags for the programs as installed now, once the
+# staged build DIR of TAG is installed and checked. A program this run left
+# alone keeps the tag it is shown to be on.
+write_tags() {
+  local p now t
+  : >"$1/.tags.new" || return 1
+  for p in $programs; do
+    now=none t=unknown
+    if test -f "$bin/$p"; then
+      now=$(sha "$bin/$p") && test -n "$now" || return 1
+      if is_untouched "$p" || { test "$engine" = 0 && test "$(class_of "$p")" = engine; }; then
+        t=$(tag_of "$p")
+        if test "$t" = unknown && test "$now" = "$(sha "$1/$p")"; then t=$2; fi
+      else
+        t=$2
+      fi
+    fi
+    printf '%s %s %s\n' "$p" "$t" "$now" >>"$1/.tags.new" || return 1
+  done
+  mv -f "$1/.tags.new" "$1/.tags"
+}
+
+# check_tags DIR: DIR/.tags, when there is one, has one well-formed line for
+# each program DIR/checksums.txt lists and no other: a lost line would
+# otherwise read as a program held back.
+check_tags() {
+  test -e "$1/.tags" || return 0
+  awk 'NR == FNR { want[$2] = 1; next }
+    NF != 3 || !($1 in want) || seen[$1]++ || $2 !~ /^[A-Za-z0-9._-]+$/ || ($3 != "none" && ($3 !~ /^[0-9a-f]+$/ || length($3) != 64)) { bad = 1 }
+    END { for (p in want) if (!(p in seen)) bad = 1; exit bad }' "$1/checksums.txt" "$1/.tags" && return 0
+  echo "the tag list $1/.tags is damaged" >&2
+  return 1
+}
+
 # listed DIR: the programs DIR carries, in install order (see lists).
 listed() {
   local p
@@ -614,15 +730,18 @@ listed() {
   done
 }
 
-# lists DIR PROGRAM: DIR carries PROGRAM: its checksums.txt lists it and its
-# file is in DIR. The six-program ti-release saved an eight-program release's
+# lists DIR PROGRAM: DIR carries PROGRAM: holds says so, and the install of
+# DIR did not leave PROGRAM on another build (held_back).
+lists() { holds "$1" "$2" && ! held_back "$1" "$2"; }
+
+# holds DIR PROGRAM: DIR's checksums.txt lists PROGRAM and its file is in DIR. The six-program ti-release saved an eight-program release's
 # whole checksums.txt but only its own six files, so a line alone does not
 # mean the build holds the program (docs/manual/server.md, "Installing a
 # release"); check_dir decides whether a missing file is allowed. No pipe
 # from listed: a reader that stops at the first match would end it early, and
 # under pipefail that SIGPIPE reads as "not listed" whenever PROGRAM is not
 # the last one.
-lists() { awk -v f="$2" '$2 == f { found = 1 } END { exit !found }' "$1/checksums.txt" && test -f "$1/$2"; }
+holds() { awk -v f="$2" '$2 == f { found = 1 } END { exit !found }' "$1/checksums.txt" && test -f "$1/$2"; }
 
 # check_dir DIR [strict]: every program DIR/checksums.txt lists is a known
 # program, present and matching, and all are listed; only the hand-installed
@@ -673,6 +792,7 @@ check_dir() {
     n=$((n + 1))
   done
   test "$n" -gt 0 || { echo "checksums.txt in $dir lists no program" >&2; return 1; }
+  check_tags "$dir"
 }
 
 # elf_machine FILE: FILE's ELF e_machine (62 x86-64, 183 AArch64), the two
@@ -811,7 +931,7 @@ install_from() {
   for p in $(listed "$dir"); do
     case $(class_of "$p") in
       engine) test "$include_engine" = 1 || continue ;;
-      auto | weekend) ;;
+      auto | weekend) ! is_untouched "$p" || continue ;;
       *) echo "$p has no known install class" >&2; return 1 ;;
     esac
     install -m 0755 "$dir/$p" "$bin/.$p.new" || return 1
@@ -825,7 +945,7 @@ install_from() {
   for p in $(listed "$dir"); do
     case $(class_of "$p") in
       engine) test "$include_engine" = 1 || continue ;;
-      auto | weekend) ;;
+      auto | weekend) ! is_untouched "$p" || continue ;;
       *) echo "$p has no known install class" >&2; return 1 ;;
     esac
     test "$(sha "$bin/$p")" = "$(awk -v f="$p" '$2 == f { print $1 }' "$dir/checksums.txt")" || { echo "$bin/$p does not match the build just installed" >&2; return 1; }
@@ -971,6 +1091,7 @@ restore_kept() {
   local p k
   for p in $programs; do
     test "$(class_of "$p")" != engine || continue
+    ! is_untouched "$p" || continue
     k=$releases/$1/$(kept_name "$p")
     if test -f "$k" && ! lists "$releases/$1" "$p"; then
       if ! kept_ok "$1" "$p"; then
@@ -988,11 +1109,13 @@ restore_kept() {
 # drop_kept NAME: once NAME's kept copies are installed again, the installed
 # programs equal them: drop them, so the next upgrade keeps whatever is
 # installed then (provision.sh services may install a newer one meanwhile)
-# instead of restoring these.
+# instead of restoring these. The copy of a program this run left alone stays
+# unless it is the installed one: it was not put back.
 drop_kept() {
   local p k
   for p in $programs; do
     k=$releases/$1/$(kept_name "$p")
+    if is_untouched "$p" && test -f "$k" && ! cmp -s "$k" "$bin/$p"; then continue; fi
     if test -f "$k"; then rm -f "$k" || log "WARNING: could not remove the kept copy $k; remove it by hand before the next upgrade"; fi
     rm -f "$k.sha256" || true
   done
@@ -1087,6 +1210,7 @@ report() { # FROM TO BEFORE_HASHES
     now=$(test -f "$bin/$p" && sha "$bin/$p" || echo none)
     if test "$was" = "$now"; then log "  $p: unchanged"; else log "  $p: changed (${was:0:12} -> ${now:0:12})"; fi
   done
+  for p in $untouched; do log "$p was left on $(tag_of "$p"), as it was"; done
   log "the dashboard was restarted and is active; the reporter runs the new build at its next firing"
   if test "$engine" = 1; then
     log "the engine build and its operator were installed; no engine was stopped or started. Start it yourself only at the approved fresh run (docs/runbooks/durable-log.md)"
@@ -1144,9 +1268,21 @@ before=$(hashes)
 
 if test "$mode" = release; then
   cur=$(read_state current)
-  # Nothing to do only when operator is right too: with --engine the tag's
+  # The auto and weekend programs to install that the installed build TAG left
+  # on another build: a tag installed with --auto-only is finished by the same
+  # tag without it.
+  still_held=0
+  for p in $programs; do
+    case $(class_of "$p") in
+      engine) continue ;;
+      weekend) if test "$auto_only" = 1; then untouched="$untouched $p"; continue; fi ;;
+    esac
+    if test "$cur" = "$tag" && held_back "$releases/$tag" "$p"; then still_held=1; fi
+  done
+  untouched=${untouched# }
+  # Nothing to do only when no such program is left and operator is right too: with --engine the tag's
   # own, else the installed engine's wherever a kept build holds it.
-  if test "$cur" = "$tag" && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
+  if test "$cur" = "$tag" && test "$still_held" = 0 && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
     || { test "$engine" = 1 && same_engine "$releases/$tag" && cmp -s "$bin/operator" "$releases/$tag/operator"; }; }; then
     log "$tag is already installed; nothing to do"
     if test "$engine" = 0; then
@@ -1230,7 +1366,9 @@ if test "$mode" = release; then
   # tag is released again) is replaced only now that the release succeeded.
   # If keeping it fails, the old build is put back and nothing is recorded.
   kept=1
-  if test -d "$releases/$tag"; then
+  if ! write_tags "$stage" "$tag"; then
+    kept=0
+  elif test -d "$releases/$tag"; then
     if mv "$releases/$tag" "$releases/.replaced"; then
       printf '%s\n' "$tag" >"$releases/.replaced/TAG" || true
     else
@@ -1277,7 +1415,7 @@ prev=$(read_state previous)
 test -n "$prev" && test -d "$releases/$prev" || die "no previous build to roll back to"
 check_dir "$releases/$prev" || die "the previous build ($prev) is damaged; nothing changed"
 test -n "$cur" && test -d "$releases/$cur" || die "the current build's folder is missing, so it could not be put back; nothing changed"
-if ! lists "$releases/$prev" ti-gateway-start; then
+if ! holds "$releases/$prev" ti-gateway-start; then
   die "rolling back to $prev is refused: it holds no ti-gateway-start (it was saved, or installed by hand, before the starter joined the release), so its ti-reporter predates the flags the installed reporter unit passes and would fail every firing. Roll forward instead: sudo ti-release $(read_state current) or a newer tag; nothing changed"
 fi
 unknown=$(unknown_unit "$releases/$prev")
@@ -1286,6 +1424,19 @@ check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) fai
 drop_legacy_starter "$cur"
 check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing changed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
 check_kept "$prev" || die "a copy kept with the previous build ($prev) failed its check, so it could not be installed; nothing changed. Roll forward instead, or remove that copy and its .sha256 by hand and install the program it stood for with provision.sh services"
+# The install between these two builds moved only the programs they record
+# differently: the others are left exactly as they are. One it moved that the
+# previous build does not carry comes back from its kept copy, so it must be there.
+for p in $programs; do
+  test "$(class_of "$p")" != engine || continue
+  had=$(recorded "$releases/$prev" "$p")
+  if test -n "$had" && test "$had" = "$(recorded "$releases/$cur" "$p")"; then
+    untouched="$untouched $p"
+  elif held_back "$releases/$prev" "$p" && test "${had#* }" != none && test ! -f "$releases/$prev/$(kept_name "$p")"; then
+    die "the previous build ($prev) left $p on ${had%% *}, and no copy of it was kept, so it could not be put back; nothing changed. Roll forward instead: sudo ti-release $cur or a newer tag"
+  fi
+done
+untouched=${untouched# }
 # The pair moves together or not at all; only the hand-installed build can lack one.
 if test "$engine" = 1 && { ! lists "$releases/$prev" ti-engine || ! lists "$releases/$prev" operator; }; then
   die "the previous build ($prev) does not hold both ti-engine and operator, so the pair cannot be put back; nothing changed. sudo ti-release --rollback puts back its other programs"
