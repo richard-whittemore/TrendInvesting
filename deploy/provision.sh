@@ -979,7 +979,8 @@ CONF
     install -m 0755 "$b" /usr/local/libexec/trend-investing/
   done
   install -m 0755 "$here/libexec/check-adapter-port.py" /usr/local/libexec/trend-investing/
-  install -m 0755 "$here"/ira-replay.sh "$here"/ira-replay.py /usr/local/libexec/trend-investing/
+  # Recorded months now use shadow-replay (docs/runbooks/missed-rebalance.md).
+  rm -f /usr/local/libexec/trend-investing/ira-replay.sh /usr/local/libexec/trend-investing/ira-replay.py
   install -m 0755 "$here/memory.py" /usr/local/libexec/trend-investing/
   install -m 0755 "$here/network_watchdog.py" /usr/local/libexec/trend-investing/
   install -d -o ti-trader -g ti-trader -m 0750 /var/lib/trend-investing/memory

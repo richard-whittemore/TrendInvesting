@@ -1,0 +1,260 @@
+// Command ira-month-check checks the committed evidence that decision equality
+// alone cannot establish (docs/runbooks/missed-rebalance.md, Rehearsing a month).
+// It reads private copies only and never prints paths, payloads or account IDs.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/richard-whittemore/TrendInvesting/internal/event"
+	"github.com/richard-whittemore/TrendInvesting/internal/journal"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
+	"github.com/richard-whittemore/TrendInvesting/internal/shadow"
+	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
+)
+
+func main() {
+	if len(os.Args) != 5 {
+		fmt.Fprintln(os.Stderr, "usage: ira-month-check trad-ira.config|roth-ira.config BUILD MONTH.log YYYY-MM-DDTHH:MM:SSZ")
+		os.Exit(2)
+	}
+	if err := check(os.Args[1], os.Args[2], os.Args[3], os.Args[4]); err != nil {
+		fmt.Fprintln(os.Stderr, "IRA rehearsal pending:", err)
+		os.Exit(1)
+	}
+	fmt.Println(os.Args[4], "recorded month checks passed. Check the shadow report separately.")
+}
+
+func read(path string) (journal.Recovery, error) {
+	dir, name := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+	f, err := os.OpenInRoot(dir, name)
+	if err != nil {
+		return journal.Recovery{}, err
+	}
+	defer func() { _ = f.Close() }()
+	return journal.RecoverLog(f)
+}
+
+func check(config, build, path, closeUTC string) error {
+	const layout = "2006-01-02T15:04:05Z"
+	end, err := time.Parse(layout, closeUTC)
+	if err != nil || end.Format(layout) != closeUTC {
+		return errors.New("use the UTC month-end close")
+	}
+	name := filepath.Base(config)
+	if name != "trad-ira.config" && name != "roth-ira.config" {
+		return errors.New("expected an IRA configuration")
+	}
+	raw, err := fs.ReadFile(os.DirFS(filepath.Dir(config)), name)
+	if err != nil {
+		return errors.New("cannot read installed configuration")
+	}
+	cfg, err := targetweight.LoadConfiguration(config, raw)
+	if err != nil || cfg.Mode != event.TradingModeDryRun || cfg.StrategyID != event.TargetWeightStrategyMomentum {
+		return errors.New("expected a valid Momentum dry-run configuration")
+	}
+	log, err := read(path)
+	if err != nil || len(log.Entries) == 0 || filepath.Ext(path) != ".log" {
+		return errors.New("missing, empty or invalid durable log")
+	}
+	if build == "" || build == "dev" || log.Header.StrategyVersion != event.ComposeStrategyVersion(cfg.StrategyID, targetweight.RulesVersion, build) {
+		return errors.New("installed strategy version differs")
+	}
+	first := log.Entries[0]
+	encoded, err := json.Marshal(cfg)
+	if err != nil || first.Kind != journal.KindInput || first.Envelope.Type != event.TargetWeightConfigurationEventType ||
+		!bytes.Equal(encoded, first.Envelope.Payload) || event.TargetWeightConfigurationHash(cfg) != log.Header.ConfigurationHash {
+		return errors.New("installed configuration or hash differs")
+	}
+	day := shadow.SessionOf(end)
+	var following, tag string
+	var closed bool
+	for i, entry := range log.Entries {
+		e := entry.Envelope
+		if entry.Kind == journal.KindInput {
+			var account struct {
+				ID *string `json:"account_id"`
+			}
+			id := cfg.AccountID
+			account.ID = &id
+			if json.Unmarshal(e.Payload, &account) != nil || account.ID == nil || *account.ID != cfg.AccountID {
+				return errors.New("invalid input or different account")
+			}
+			switch e.Type {
+			case event.TargetWeightConfigurationEventType:
+				if i != 0 {
+					return errors.New("duplicate configuration")
+				}
+			case event.OperatorRunApprovedEventType:
+				if i != 1 {
+					return errors.New("approval must be second")
+				}
+				a, err := event.DecodeOperatorRunApproved(e.Payload)
+				if err != nil || a.StrategyID() != cfg.StrategyID {
+					return errors.New("invalid IRA approval")
+				}
+				if !a.FirstRun() {
+					if err := history(path, log, a); err != nil {
+						return err
+					}
+				}
+			case event.SessionCalendarEventType:
+				var cal event.SessionCalendarPayload
+				if json.Unmarshal(e.Payload, &cal) != nil || cal.Validate() != nil {
+					return errors.New("invalid month-end calendar")
+				}
+				for _, s := range cal.Sessions {
+					if s > day && (following == "" || s < following) {
+						following = s
+					}
+				}
+			case event.SessionClosedEventType:
+				var session event.SessionClosedPayload
+				if json.Unmarshal(e.Payload, &session) != nil {
+					return errors.New("invalid session close")
+				}
+				closed = closed || session.PeriodEnd.Equal(end)
+			}
+		} else if e.Type == event.TargetsDecidedEventType {
+			var p event.TargetsDecidedPayload
+			if json.Unmarshal(e.Payload, &p) != nil {
+				return errors.New("invalid decision")
+			}
+			if p.SessionPeriodEnd.Equal(end) {
+				if tag != "" {
+					return errors.New("duplicate decision")
+				}
+				if p.Outcome != event.TargetsOutcomeDecided || len(p.WithheldPicks) > 0 {
+					return errors.New("withheld decision or picks")
+				}
+				tag = e.ID
+			}
+		}
+	}
+	if !closed || following == "" || following[:7] == day[:7] {
+		return errors.New("month-end close and following session not proved")
+	}
+	if tag == "" {
+		return errors.New("missing decision")
+	}
+	return orders(log.Entries, tag)
+}
+
+// history checks the approval against the same predecessor set as a fresh
+// start (ADR 0027). A configuration-only run carries no new state.
+func history(path string, log journal.Recovery, a event.OperatorRunApprovedPayload) error {
+	dir := filepath.Dir(path)
+	files, err := restart.ListLogs(dir, ".log")
+	if err != nil {
+		return errors.New("cannot list predecessor logs")
+	}
+	var names []string
+	var logs []journal.Recovery
+	prior := map[string]journal.Recovery{}
+	for _, file := range files {
+		if file.Name == filepath.Base(path) {
+			continue
+		}
+		r, err := read(filepath.Join(dir, file.Name))
+		if err != nil || restart.OpensWith(r, log.Header, log.Entries[0].Envelope) {
+			return errors.New("invalid predecessor history or repeated start")
+		}
+		prior[file.Name] = r
+		names = append(names, file.Name)
+		logs = append(logs, r)
+		if file.Name == a.PreviousLog {
+			break
+		}
+	}
+	runs := restart.Classify(names, logs)
+	latest, ok := runs.Latest()
+	if !ok || latest != a.PreviousLog || !restart.PreviousLogApproved(prior[latest], a) {
+		return errors.New("approval predecessor or final hash differs")
+	}
+	state := latest
+	if restart.CutShort(prior[latest]) {
+		for i := len(runs.Runs) - 2; i >= 0; i-- {
+			if !restart.CutShort(prior[runs.Runs[i]]) {
+				state = runs.Runs[i]
+				break
+			}
+		}
+	}
+	entries := prior[state].Entries
+	if restart.CheckRebalanceInProgress(entries, a, state) != nil || restart.CheckIncidentInForce(entries, a, state) != nil ||
+		restart.CheckSaleAttempt(entries, a, state) != nil || restart.CheckPendingCash(entries, a, state) != nil {
+		return errors.New("approval differs from predecessor state")
+	}
+	return nil
+}
+
+// orders checks both phases under one decision tag (ADR 0026, point 2).
+// Every release in the run must explicitly say send=false.
+func orders(entries []journal.Entry, tag string) error {
+	const plan = "order-planned:"
+	prefixes := map[string]string{
+		event.OrderPlannedEventType:  plan,
+		event.OrderReleasedEventType: "risk-order-released:",
+		event.OrderRefusedEventType:  "risk-order-refused:",
+	}
+	seen := map[string]bool{}
+	var refs []string
+	for _, entry := range entries {
+		e := entry.Envelope
+		prefix, order := prefixes[e.Type]
+		if entry.Kind != journal.KindDecision {
+			continue
+		}
+		if !order {
+			if e.ID == tag {
+				refs = append(refs, e.CausationID, e.CorrelationID)
+			}
+			continue
+		}
+		var p struct {
+			Client string `json:"client_order_id"`
+			Plan   string `json:"plan_id"`
+			Tag    string `json:"tag"`
+			Send   *bool  `json:"send"`
+		}
+		if json.Unmarshal(e.Payload, &p) != nil {
+			return errors.New("invalid order")
+		}
+		if e.Type == event.OrderReleasedEventType && (p.Send == nil || *p.Send) {
+			return errors.New("release without send=false")
+		}
+		if p.Tag != tag {
+			continue
+		}
+		if e.Type == event.OrderRefusedEventType {
+			return errors.New("order refused for this decision")
+		}
+		if p.Client == "" || e.ID != prefix+p.Client || seen[e.ID] {
+			return errors.New("missing, duplicate or inconsistent order identity")
+		}
+		if e.Type == event.OrderReleasedEventType && (p.Plan != plan+p.Client || !seen[p.Plan]) {
+			return errors.New("release does not name its earlier plan")
+		}
+		seen[e.ID] = true
+		refs = append(refs, e.CausationID, e.CorrelationID, p.Plan)
+	}
+	for _, ref := range refs {
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(ref, prefix) && !seen[ref] {
+				return errors.New("unresolved order reference")
+			}
+		}
+	}
+	return nil
+}

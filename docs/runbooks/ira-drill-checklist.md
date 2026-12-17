@@ -42,7 +42,7 @@ with identifiers. Mask `DU` plus **letters and digits** (lesson L12).
 | clearance | Richard confirms fake orders cancelled, records operator rebalance-cleared and observes it delivered without a refusal; January's abandoned buys stay absent. | | | |
 | missed-recovery | Next synthetic month decides afresh; targets, orders and terminal state equal the on-time control; unchanged holdings/cash after fake cancellations. | | | |
 | real-month | Gate half 1: one real month-end decided cleanly in dry-run, correct inputs, no withheld picks/refusals, no send=true; Richard reads the decision and summary. For the Traditional IRA, about one week of clean dry-run deliveries instead (2026-11-04 owner decision). | | | |
-| rehearsed-month | Gate half 2: one recorded month replayed through the installed server engine with -as-of; decision clean, same intended decisions as the recorded dry-run over identical inputs; private evidence retained. | | | |
+| rehearsed-month | Gate half 2: one recorded month checked with shadow-replay at the installed commit and the additional checks in Rehearsing a month; decision clean, same intended decisions as the recorded dry-run over identical inputs; private evidence retained. | | | |
 | owner-signoff | Richard dates/signs this checklist only after both gate halves and every drill pass. Paper remains a separate gate; no order was sent. | | | |
 
 Commands and expected lines: [Rehearsing a month and restart drill](missed-rebalance.md#rehearsing-a-month).

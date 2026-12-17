@@ -89,6 +89,17 @@ re-decides the committed records before it, exactly what a resume trusts
 log damaged in any other way (cut inside its header, a broken record hash
 chain) fails.
 
+## Rehearsing an IRA month
+
+For the [IRA dry-run gate](../runbooks/missed-rebalance.md#rehearsing-a-month),
+use the installed engine's commit and no declared differences. The replay
+takes the start time from the recorded configuration. Leave the server
+running. A PASS can reproduce a withheld decision or a refusal exactly.
+Follow the runbook to check the selected log's refusal count and run
+`go run ./scripts/ira-month-check` on the private copies. It checks the
+installed configuration, approval history, month-end and order evidence.
+Only Richard signs the gate.
+
 ## In the release and nightly on main
 
 The server installs the release's Linux x86_64 program, not the Mac mini's
