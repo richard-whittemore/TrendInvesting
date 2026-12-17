@@ -1013,8 +1013,9 @@ unsent does not show at IBKR, so "IBKR shows nothing working" is not enough.
 
 **The rule: a clearance may name only**
 
-- an order you settled with `resolve`, which IBKR shows no trace of or shows
-  cancelled or expired with nothing filled; or
+- an order you settled with `resolve --never-sent`, `--not-handed-over` or
+  `--sent` (never `--resend`: that order can still go out), which IBKR shows no
+  trace of or shows cancelled or expired with nothing filled; or
 - an order the adapter marked sent, which IBKR shows cancelled or expired with
   nothing filled.
 
