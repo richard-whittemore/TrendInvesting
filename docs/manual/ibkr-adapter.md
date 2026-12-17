@@ -48,7 +48,8 @@ same account policy. A fifth decimal place is refused with its reason,
 without rounding; a fraction on a whole-share account is also refused.
 
 The engine records integer ten-thousandths with `quantity_scale: 10000`:
-12.3456 shares is quantity 123456. Fractional account snapshots use v6,
+12.3456 shares is quantity 123456. Fractional account snapshots use v6 (v7
+when IBKR's finished answer holds no `SettledCash`, which is then left out),
 broker snapshots v3, reconciliations v2, fills v6 and lifecycle reports v4
 (v5 for synthetic dry-run cancels). Legacy whole-share versions remain
 readable; v4 account snapshots still mean whole shares. Boost keeps its
@@ -201,7 +202,7 @@ instance has its own:
 | | Traditional IRA (`ti-adapter@trad-ira`) |
 | --- | --- |
 | Client ID | 12, from `TI_ADAPTER_CLIENT_ID` in `/etc/trend-investing/engines/trad-ira.env`; the configuration must say the same or the adapter refuses to start |
-| Configuration | `/etc/trend-investing/adapters/trad-ira.json`, created once from the example and never overwritten: Boost's values but client ID 12, `"account_snapshot_version": 6` and `"resolve_contracts": true` |
+| Configuration | `/etc/trend-investing/adapters/trad-ira.json`, created once from the example and never overwritten: Boost's values but port 4003 (the IRA's own Gateway), client ID 12, `"account_snapshot_version": 6` and `"resolve_contracts": true` |
 | Account number | the `IBKR_ACCOUNT_TRAD_IRA` line (named by `TI_ADAPTER_ACCOUNT_KEY`) of its own file, `accounts/trad-ira.env`, handed only to it |
 | Engine socket and log | `/run/ti-engine-trad-ira/engine.sock`, `/var/lib/trend-investing/engines/trad-ira/<TI_RUN>.log` |
 | Stream folder | `/var/lib/trend-investing/data/streams/trad-ira/` (the IRA's data job, `ti-data@trad-ira`) |
@@ -233,8 +234,10 @@ stock; otherwise it uses the contract that the version-3 `market.mark.recorded`
 records for that stock, before the release in the engine's durable log,
 name. Every such mark counts, including one the engine refused, so the marks
 must all name the same contract, field for field; if they differ, the order
-is refused rather than sent on a guess (a stock whose IBKR contract changed
-during a run then needs its contract in `con_ids`, a new configuration).
+is refused rather than sent on a guess, even when `con_ids` names the stock.
+So adding the stock to `con_ids` does not get past a contract that changed
+during a run: every later order for that stock is refused in that run. A
+fresh run's log starts without the earlier run's marks.
 A later mark cannot change an already released order's contract.
 If both name a contract, their IDs must agree. The sender refuses conflicting
 IDs, a recorded contract without a positive contract number, SMART routing,
@@ -263,7 +266,12 @@ that name's own US-dollar stock, or with one whose number differs from
 `con_ids` when `con_ids` names it. An answer IBKR has not finished within
 `request_timeout` is not a refusal: the name is asked once more after the
 rest, and gets no mark only if that second answer does not finish either.
-IBKR's own refusal (code 200) is final and never asked again. The adapter
+IBKR's own refusal (code 200) is not asked again in that lookup. If the
+adapter has to read the account again for the same delivery (at most four
+attempts), it looks up every name still without a contract once more, the
+refused ones included; what the delivered reading then says is final
+(ADR 0026, amendment of 2026-10-29). The journal records each name left
+without a mark, with the reason (`market.mark.unavailable`). The adapter
 logs a warning for each (`ibkr contract for XYZ not resolved, so it has no
 mark and the engine refuses any order for it (missing-mark): ...`), and the
 engine then refuses any order for that stock before it is released; it is
@@ -479,9 +487,19 @@ handshake**, at startup or when the link itself reconnects. A healthy link
 is never disconnected to check its clock.
 
 `gateway_clock_check_interval` defaults to **43200 seconds / 12 hours** and
-must be between **1 and 48 hours**. IBC restarts Gateway nightly at **23:45
-New York**, leaving the **06:07** morning reading within the interval; a
+must be between **1 and 48 hours**. IBC restarts the joint account's Gateway
+nightly at **23:45 New York** and the Traditional IRA's at **23:55**, so the
+check is still within the interval at the morning reading; a
 Gateway that missed its nightly restart is stale by the next morning.
+
+The morning reading has no clock time of its own. The adapter looks in its
+stream folder about once a second while its link is up, and reads the account
+when the session's file appears. The data job writes that file: it runs at
+**06:05, 07:05 and 08:05** New York on weekdays for Boost and at **06:15,
+07:15 and 08:15** for the IRA, and the later runs only matter when an earlier
+one could not write it. So an ordinary reading comes soon after 06:05 or
+06:15. If the Flex reader's executions proof is not there yet, the reading
+waits for it until **09:00**.
 The staleness verdict is journalled when it changes (its verdict, reason or check time), not on every waiting step. An expired check uses the
 later of Gateway time and receipt time for executions and withholds the
 next post-close reading, saying `IB Gateway's clock check passed at
@@ -978,6 +996,9 @@ The adapter passing over an order does not tell the engine. In the engine
 the order stays released until IBKR reports on it. If IBKR never had the
 order, no report comes. That is so after `--never-sent` and
 `--not-handed-over`, and after `--sent` for an order IBKR shows no trace of.
+It is also so after `--sent` for an order IBKR cancelled, or let expire,
+before the adapter was back: IBKR does not repeat the status of an order that
+is no longer open, so the engine never hears of the cancellation.
 
 After `--never-sent` or `--not-handed-over`:
 
@@ -998,6 +1019,11 @@ After `--never-sent` or `--not-handed-over`:
   changed. So clear it, reconcile, then start a fresh run you approve
   (`docs/runbooks/durable-log.md`, "Restarting an engine"): its first
   decision plans to the target from scratch.
+
+After `--sent` for an order IBKR shows as cancelled or expired with nothing
+filled, start the adapter, so that it finishes the input it stopped on, then
+follow the steps for an IRA or for Boost below: the order did reach IBKR, so
+a Boost clearance, which says it was never sent, is wrong here too.
 
 After `--sent` with no trace at IBKR, you cannot be sure the order never
 arrived. First check IBKR's order history for every day since, and that
@@ -1027,7 +1053,8 @@ order").
 
 **What stays open after `--sent` with no trace.** The adapter itself goes on
 counting the order as due, even after a clearance or a fresh run, and no
-command ends that today. Orders still go out. But the adapter stops after three
+command ends that today. The same is so for an order marked `--sent` that IBKR
+shows as cancelled. Orders still go out. But the adapter stops after three
 readings in a row, instead of going on trying, when IBKR leaves the positions
 or the cash out of a start or reconnect reading, or when the reading for the
 reconciliation owed after it keeps being cut off ("What can go wrong", below).
