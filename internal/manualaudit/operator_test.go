@@ -80,6 +80,8 @@ func TestHandSaleQuantityAfterCancellation(t *testing.T) {
 		"Do not sell if a figure is missing, or the price or net liquidation is zero or negative",
 		"market value",
 		"call IBKR",
+		"makes an alarm's or a kill-switch engagement's sale anew",
+		"do not sell by hand while it runs",
 	} {
 		if !strings.Contains(step, want) {
 			t.Errorf("%s step 5 lacks %q", heading, want)
@@ -96,7 +98,9 @@ func TestIRAHandSaleQuantity(t *testing.T) {
 		t.Fatal("missing the IRA instructions")
 	}
 	for _, want := range []string{
-		"the whole shares IBKR shows you hold now",
+		"one rule for a full exit and for a trim",
+		"not the held-back page",
+		"by more than the executions explain",
 		"the order's original size minus every share IBKR's executions show sold",
 		"never more than IBKR shows you hold now",
 		"If that is zero or less, sell nothing",

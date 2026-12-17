@@ -723,8 +723,12 @@ account (for the Traditional IRA, see the end of this section):
      same price.
    - Do not sell if a figure is missing, or the price or net liquidation is zero or negative.
      Read again when IBKR shows all three. If it still does not and the
-     account is borrowed, call IBKR. A fresh run (step 6, with the book as it
-     is) makes the sale itself only if its attempt is unspent (below).
+     account is borrowed, call IBKR. You can also start a fresh run
+     (step 6, with the book as it is). It
+     makes an alarm's or a kill-switch engagement's sale anew from its
+     first good snapshot while the alarm or the switch is still in force. It makes
+     an incident's sale only if that attempt is unspent. So
+     do not sell by hand while it runs.
    - Multiply the SPY shares you hold now by that price. If that
      position value is at or below 98% of net liquidation, sell nothing.
    - Otherwise, calculate `(position value − 0.98 × net liquidation) ÷ price`.
@@ -827,22 +831,24 @@ only, then work out the quantity like this
 ([Momentum](momentum.md#from-targets-to-orders-the-order-planner),
 ADR 0026, point 2, [PlanIRA](../../internal/orderplan/ira.go)):
 
-- **A full exit** (the rebalance gave the stock no target, or zero): sell
-  the whole shares IBKR shows you hold now. The program leaves a fraction of
-  a share unsold.
-- **A trim** (the stock keeps a target): sell
+- There is one rule for a full exit and for a trim. Sell
   the order's original size minus every share IBKR's executions show sold
   in that stock since the rebalance was decided, whoever placed the order,
   and never more than IBKR shows you hold now.
-  If that is zero or less, sell nothing. The original size is on the page
-  ("of its 40 shares") and in `journal-query orders`. For example, a trim of
-  40 that IBKR shows filled for 25 leaves 15.
-- **A trim that was held back** has no order of the full size. If
+  If that is zero or less, sell nothing. For example, a sell of 40 that IBKR
+  shows filled for 25 leaves 15.
+- The original size is on the page that says the sell is incomplete or ended
+  ("of its 40 shares"), and in `journal-query orders`. It is
+  not the held-back page's number: that page counts shares held and shares
+  already being sold.
+- A sell that was **held back** may have no order of the full size. If
   `journal-query orders` lists it as `skipped`, that row says what was
   wanted: a number of shares, or a value in dollars, which you divide by the
   reference price on the same row. Round down to whole shares: that is the
   original size. If only part of it was planned, the log does not state the
   full size.
+- If the holding differs from the holding at the decision
+  by more than the executions explain (a split, for example), do not sell.
 - If you cannot find the original size, do not sell. The next month-end
   decides afresh from IBKR's holdings.
 
