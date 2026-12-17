@@ -1170,6 +1170,8 @@ The probe reads `execution.share_quantity` from the engine configuration:
 `fractional` requires the fractional cash snapshot version (currently 6);
 `minimum-lot` requires version 4. The example output below is for fractional
 shares; minimum-lot output reports version 4 and has no holdings line.
+The block is for a dry-run: for an account running in paper, add
+`--mode paper` to the probe command, or the probe fails a good start.
 
 <!-- rehearsed: ira-probe -->
 ```sh
