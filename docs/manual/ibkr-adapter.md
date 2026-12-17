@@ -286,7 +286,7 @@ never sized on a guess. A link lost while the contracts are asked for
 voids the delivery, which is read again once the link is back. On a
 month-end morning the adapter asks for a contract for every instrument that
 session marks: the 500 ranked stocks, plus SPY, IEF, SHY and any held stock
-not among them, so a little over 500. The pacer alone takes at least 13
+not among them, so a little over 500. The pacer alone takes at least 12
 seconds for that many; IBKR's answers add to it, so allow some minutes. Every one of these requests, the market-data requests for IBKR's
 last prices and their cancellations included, goes through one pacer: at
 most 40 a second, under IBKR's limit of 50 messages a second, past which

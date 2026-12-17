@@ -289,7 +289,8 @@ that is still open, no more and no fewer. The engine refuses anything else
 clearance never means more than you said. Once it is recorded, those orders
 count as finished, the rest of that rebalance (its buys, if still waiting)
 is never sent, and the next decision time decides afresh. `journal-query
-refusals` and `journal-query orders` show which orders are open; the
+orders` and `journal-query fills`, read together, show which orders are open
+(`orders` lists no fills); the
 [missed-rebalance runbook](../runbooks/missed-rebalance.md) has the steps.
 
 A cleared IRA **sell** that IBKR never reported ended still counts as being
@@ -299,7 +300,9 @@ order, before the next month-end if you can. If the engine is Halted, or
 Degraded on that holding, the run's approval must also clear that incident
 (`-clear-incident`), or the sell stays refused.
 
-For an IRA, clear only after IBKR shows the order finished. A later IBKR
+For an IRA, clear only after IBKR shows the order finished, and never an order
+IBKR shows traded when the engine's log lacks the fill
+([IBKR adapter](ibkr-adapter.md), "Before any IRA clearance below"). A later IBKR
 report on a cleared IRA order is refused, and the adapter stops (below, "A
 report on a cleared order"). The reporter reads the clearance the same way, so that report
 also raises the urgent "venue report not read" alert. The Traditional IRA's
@@ -503,8 +506,9 @@ ADR 0026, point 5). A restart
 mid-rebalance sends nothing for that decision time until you clear it, so a
 log that ends mid-rebalance prints the rebalance, its phase (`sells-working`:
 its sells were working and its buys never planned; `buys-working`: its buys
-were working) and the clearance to record once you have dealt with each order
-at IBKR:
+were working) and the clearance to record. End each order at IBKR before the
+fresh run starts, and record the clearance before you start the adapter (the
+runbook's "A restart mid-rebalance" has the steps):
 
 ```
 run-2026-10-30.log ends mid-rebalance: targets-decided:<account>:2026-10-30T20:00:00Z, decided at 2026-10-30T20:00:00Z, sells-working, orders <id>, <id> not terminal; the fresh run sends nothing for it, and decides no later month, until you deal with each order at IBKR and clear it with `operator rebalance-cleared -decision targets-decided:<account>:2026-10-30T20:00:00Z -orders <id>,<id>` (docs/runbooks/missed-rebalance.md)
