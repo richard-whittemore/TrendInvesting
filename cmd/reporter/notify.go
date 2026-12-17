@@ -517,6 +517,7 @@ var journalKinds = map[report.Kind]bool{
 	report.KindSaleSent: true, report.KindSaleFilled: true, report.KindSaleFailed: true,
 	report.KindSaleByHand: true, report.KindSellIncomplete: true, report.KindSellEnded: true,
 	report.KindSellHeldBack: true, report.KindSnapshotUnreadable: true, report.KindCloseReadingFailed: true,
+	report.KindSnapshotRecordUnread: true,
 }
 
 // pushoverFullTextLine says where the alert's full text is: the reporter's

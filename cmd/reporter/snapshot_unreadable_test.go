@@ -15,7 +15,7 @@ import (
 // unreadableRun is a Boost run's journal that grows by broker snapshots:
 // snapshot journals one as of asOf, its open orders unreadable when unread
 // names them, and fire runs the reporter on the state file and returns the
-// pages its channel took for unreadable open orders. Each firing is an hour
+// pages its channel took about a broker snapshot. Each firing is an hour
 // after the last; clock gives the next one's time.
 func unreadableRun(t *testing.T) (snapshot func(id string, asOf time.Time, unread ...string), fire func(state string) []string, clock func() time.Time) {
 	t.Helper()
@@ -53,7 +53,7 @@ func unreadableRun(t *testing.T) (snapshot func(id string, asOf time.Time, unrea
 		}
 		now = now.Add(time.Hour)
 		for _, body := range r.to("ntfy.test")[before:] {
-			if title, _, _ := strings.Cut(body, "\n"); strings.Contains(title, "broker snapshot could not read open orders") {
+			if title, _, _ := strings.Cut(body, "\n"); strings.Contains(title, ": broker snapshot ") {
 				pages = append(pages, body)
 			}
 		}
@@ -125,5 +125,48 @@ func TestALateMissReachesAChannelThatTookTheEndedPage(t *testing.T) {
 		if got := fire(state); len(got) != 0 {
 			t.Errorf("%s took it again: %q", state, got)
 		}
+	}
+}
+
+// TestAnUnreadSnapshotRecordPagesOncePerRunAcrossFirings: the page for broker
+// snapshot records that do not read is sent once for a run of them, however
+// often the reporter starts and however the run grows between firings; a
+// channel that begins later is sent it while it stands; a snapshot that reads
+// sends nothing; and the next record that does not read pages again. A run
+// that began and ended between two firings is still sent, once (ADR 0019,
+// "Alerting").
+func TestAnUnreadSnapshotRecordPagesOncePerRunAcrossFirings(t *testing.T) {
+	const unknown, title = "synthetic-component", "broker snapshot record could not be read"
+	snapshot, fire, clock := unreadableRun(t)
+	want := func(when, state string, texts ...string) {
+		t.Helper()
+		got := fire(state)
+		if len(got) != len(texts) {
+			t.Fatalf("%s: %s took %q, want %d", when, state, got, len(texts))
+		}
+		for i, text := range texts {
+			if !strings.Contains(got[i], title) || !strings.Contains(got[i], text) {
+				t.Errorf("%s: %s took %q, want %q", when, state, got[i], text)
+			}
+		}
+	}
+	snapshot("broker:1", clock())
+	want("a readable log", "state.json")
+	want("a readable log", "slow.json")
+	snapshot("broker:2", clock(), unknown)
+	want("the first unread record", "state.json", "broker:2")
+	want("the same log", "state.json")
+	snapshot("broker:3", clock(), unknown)
+	want("a second in a row", "state.json")
+	want("a new channel", "new.json", "state at reporter start: ")
+	want("a new channel again", "new.json")
+	snapshot("broker:4", clock())
+	want("one that reads", "state.json")
+	want("the run ended before this firing", "slow.json", "This has ended")
+	want("a channel begun after the end", "newer.json")
+	snapshot("broker:5", clock(), unknown)
+	for _, state := range []string{"state.json", "slow.json", "new.json"} {
+		want("a new run", state, "broker:5")
+		want("the same new run", state)
 	}
 }
