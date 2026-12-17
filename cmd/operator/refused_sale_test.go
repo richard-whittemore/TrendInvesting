@@ -616,6 +616,34 @@ func TestAnIRAsRefusedReportIsReadByItsOwnRule(t *testing.T) {
 	}
 }
 
+// TestACancellationOnlyTheGateRefusedNeedsTheBook: the log marks a
+// cancellation of a sale that the run's rule for its orders accepts and its
+// risk gate refused, so the sale may still be working at IBKR and the book
+// must be stated. Without the mark, as rules before 1.43.0 left it, nothing in
+// the log says so.
+func TestACancellationOnlyTheGateRefusedNeedsTheBook(t *testing.T) {
+	sale := event.OrderReleasedPayload{AccountID: "DUIRA", PlanID: "planned:1", Tag: "targets-decided:1", ClientOrderID: "tw-sale-1", InstrumentID: "SYN",
+		Side: event.OrderSideSell, Quantity: 20, LimitPrice: 95, Mode: event.TradingModePaper, Send: true, Figures: event.RiskFigures{NetLiquidation: 4000, ReferencePrice: 100}}
+	cancel := event.LimitOrderLifecyclePayload{AccountID: "DUIRA", ClientOrderID: sale.ClientOrderID, OrderID: "order:11:7", InstrumentID: "SYN",
+		Side: sale.Side, Status: event.OrderLifecycleStatusCanceled, Quantity: 20, LimitPrice: 95, OccurredAt: saleClock(1)}
+	mark := event.InputRefusedPayload{InputID: "cancel", InputType: event.OrderLifecycleEventType, Reason: "venue order order:11:7 is one sell tw-sale-0 already carries"}
+	entries := []journal.Entry{
+		{Kind: journal.KindInput, Envelope: event.Envelope{ID: "session", Type: event.SessionClosedEventType}},
+		{Kind: journal.KindDecision, Envelope: event.Envelope{ID: "released", Type: event.OrderReleasedEventType, SchemaVersion: sale.SchemaVersion(), Payload: encoded(t, sale)}},
+		{Kind: journal.KindInput, Envelope: event.Envelope{ID: "cancel", Type: event.OrderLifecycleEventType, SchemaVersion: event.OrderLifecycleLimitVersion, Payload: encoded(t, cancel)}},
+		{Kind: journal.KindDecision, Envelope: event.Envelope{ID: "input-refused:cancel", Type: event.InputRefusedEventType, SchemaVersion: event.InputRefusedSchemaVersion, Payload: encoded(t, mark)}},
+	}
+	var b strings.Builder
+	if !writeRefusedSaleReports(&b, "run-1.log", entries, restart.EndState{Momentum: true}, false) ||
+		!strings.Contains(b.String(), "sale tw-sale-1 (20 SYN): execution.order.lifecycle cancel, refused: "+mark.Reason) {
+		t.Errorf("printed %q, want the cancellation named and the book asked for", b.String())
+	}
+	b.Reset()
+	if writeRefusedSaleReports(&b, "run-1.log", entries[:3], restart.EndState{Momentum: true}, false) || b.Len() != 0 {
+		t.Errorf("without the mark printed %q, want nothing", b.String())
+	}
+}
+
 // TestTheApprovalSaysWhenItCannotReadTheSalesReports: in a log whose order
 // record this build does not read, the tool could not look for refused
 // reports and cannot rule out a sale. It says so, never that there are none,

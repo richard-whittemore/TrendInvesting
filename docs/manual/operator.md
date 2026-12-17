@@ -564,8 +564,9 @@ the order as released) refuses the approval, naming the order, and
 nothing is written.
 
 **A refused report on a sale.** The engine keeps a report from IBKR that it
-refused (a fill for more shares than the order, say, or one at a version it
-does not read) in its log, but nothing the report says counts. So the order
+refused (a fill for more shares than the order, say, one at a version it
+does not read, or a cancellation that gives the sale another order's IBKR order
+ID) in its log, but nothing the report says counts. So the order
 may have filled, or still be working, and neither the approval nor the fresh
 run knows. When the log holds one on a sale, whether the run ended normal or
 in an incident, `operator approve` names it, and **writes no approval until
@@ -854,6 +855,7 @@ Tests: `TestTheKillSwitchIsRecordedInTheInbox`,
 `TestARepeatedStatusOfASaleFilledInFullIsNotNamed`,
 `TestALateStatusOfASaleFilledInFullSaysTheLogCountsIt`,
 `TestAnIRAsRefusedReportIsReadByItsOwnRule`,
+`TestACancellationOnlyTheGateRefusedNeedsTheBook`,
 `TestTheApprovalSaysWhenItCannotReadTheSalesReports`,
 `TestAFreshRunSizesAnUrgentSaleFromWhatIBKRShowsOfTheRefusedOne`,
 `TestTheRunThatSoldStillCountsTheRefusedSale`,

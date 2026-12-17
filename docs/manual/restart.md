@@ -128,43 +128,38 @@ book`) until you state it, because the last close may not show the sale. Wait un
 filled or cancelled before you read the book ([operator](operator.md), "A
 refused report on a sale").
 
-**A cleared rebalance that the approval still names** (the Traditional IRA).
+**A refused cancellation of one of two sells** (the Traditional IRA).
 The engine can refuse a cancellation of one sell because it carries another
 sell's IBKR order ID ([engine](engine.md), "When two sells carry one IBKR
-order ID"). The engine then keeps both sells working and takes only a
-clearance naming both. `operator approve` and the fresh run's start check read
-the second sell as ended, so they do not count that clearance, and the first
-sell stays unfinished for them, though you cleared it. What happens next
-depends on how the log ends:
+order ID"). The engine then keeps that sell working, and records the refusal
+(`strategy.input.refused`). `operator approve` and the fresh run's start check
+read that record, so the approval states what the engine held:
 
-- **Only that rebalance is unfinished.** `operator approve` writes an approval
-  that names it with the first sell alone, and the engine accepts it; one
-  stating no rebalance in progress is refused. Check **both** sells at IBKR,
-  since the approval leaves the second out. Start the fresh run, then record
-  the clearance the tool printed. Until you do, every month is withheld as
-  `rebalance-in-progress`.
-- **A later rebalance has unfinished orders too.** No approval can be written
-  or accepted: both refuse with `cannot be read back: it ends with orders of
-  two rebalances not terminal`. Nothing you type gets past it. Leave the log
-  where it is, unchanged, do not start a run, check every open order at IBKR,
-  and open an issue: the program needs a fix first. To avoid it, after such a
-  clearance stop the engine only when every order of the later rebalance has
-  filled or been cancelled at IBKR **and** the engine's log holds IBKR's report
-  of it: the approval reads the log, not IBKR, so keep the adapter running
-  until then. Clearing the later rebalance yourself isn't
-  enough: the same reading refuses that clearance too.
+- **The sell is still unfinished:** the approval names the rebalance in
+  progress with that sell, and with the other one if it is unfinished too. The
+  start check refuses an approval stating none.
+- **You cleared the rebalance, naming every order the engine listed:** the
+  clearance counts, and a later rebalance is read on its own.
 
-**The same refusal when the first sell had already ended** gives no warning at
-all. `operator approve` and the start check read both sells as ended, so the
-approval states no rebalance in progress, though the engine still held the
-second sell as working. So before you approve a fresh run of the IRA, look in
-the log for `strategy.input.refused`. If one names a cancellation, find that
-order at IBKR, cancel it if it is still working, and wait until IBKR shows it
-filled or cancelled. Then read the holdings and cash at IBKR and approve with
-that book (`-positions`, `-cash` and `-currency`; [operator](operator.md)). The
-tool doesn't ask for the book here, and the log's own book may lack a fill of
-that sell. `-positions` takes whole shares only: if the account holds a fraction
-of a share, don't start the run, and open an issue.
+In both cases `operator approve` names the refused cancellation and asks for the
+book, because the sell may have filled or still be working at IBKR. Do what the
+message says before you start the run ([operator](operator.md), "A refused
+report on a sale"). `-positions` takes whole shares only: if the account holds a
+fraction of a share, don't start the run, and open an issue.
+
+For the Traditional IRA, a record of a refusal that is damaged, or that names another input than the one
+it stands beside, refuses the log with `cannot be read back`: the tool can't
+tell whether the engine counted the report. Leave the log where it is,
+unchanged, check every open order at IBKR, and open an issue.
+
+A log of rules before 1.43.0 (its first line names the version) holds no such
+record. There the tool reads the sell as cancelled and gives no warning, so
+check both sells at IBKR before you approve.
+
+`operator` and the engine must both be builds that read the record. If only
+`operator` does, the engine refuses the approval at its start (`ends with no
+rebalance in progress`), or, after a clearance, because the approval states none;
+nothing runs until both match.
 
 **An account's first run** has no previous log, so its approval names none
 and states the starting book instead, the boost not latched and no
