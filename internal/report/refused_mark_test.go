@@ -15,6 +15,7 @@ import (
 	"github.com/richard-whittemore/TrendInvesting/internal/event"
 	"github.com/richard-whittemore/TrendInvesting/internal/journal"
 	"github.com/richard-whittemore/TrendInvesting/internal/report"
+	"github.com/richard-whittemore/TrendInvesting/internal/restart"
 	"github.com/richard-whittemore/TrendInvesting/internal/targetweight"
 )
 
@@ -357,7 +358,76 @@ func TestABoostReportUnderAnotherOrdersVenueIDAcknowledgesNothing(t *testing.T) 
 	if u, ok := unread["colliding"]; !ok || !strings.Contains(u.Reason, "already carries") {
 		t.Errorf("the refused report is %+v, %t; want it unread with the engine's reason", u, ok)
 	}
+	// A fill of it that the reader's rule accepts and the log marks as refused
+	// acknowledges nothing either; unmarked, it does. The engine's own rule
+	// for a fill is the reader's, so both records are made by hand.
+	o := orders[1]
+	at := day(len(closes) - 1).Add(2 * time.Hour)
+	hand := &logRun{t: t, out: slices.Clone(entries)}
+	hand.add(journal.KindInput, event.FillEventType, event.FillTargetWeightVersion, "fill", at, event.TargetWeightFillPayload{AccountID: o.AccountID,
+		ClientOrderID: o.ClientOrderID, FillID: "e.1.01", InstrumentID: o.InstrumentID, Side: o.Side, Quantity: o.Quantity, Price: o.LimitPrice, FilledAt: at})
+	if states, unread := lifecyclesOf(t, hand.out, event.TargetWeightStrategyBoost); states[o.ClientOrderID].State != report.LifecycleAcknowledged || len(unread) != 1 {
+		t.Errorf("with an unmarked fill: %+v, unread %+v; want it acknowledged", states[o.ClientOrderID], unread)
+	}
+	hand.markRefused("fill", event.FillEventType, at)
+	states, unread = lifecyclesOf(t, hand.out, event.TargetWeightStrategyBoost)
+	if u, ok := unread["fill"]; !ok || u.Reason != markedReason || states[o.ClientOrderID].State != report.LifecycleReleased {
+		t.Errorf("with a marked fill: %+v, unread %+v; want it unread for the reason marked", states[o.ClientOrderID], unread)
+	}
 	if states, unread := lifecyclesOf(t, unmarked(entries), event.TargetWeightStrategyBoost); states[orders[1].ClientOrderID].State != report.LifecycleAcknowledged || len(unread) != 0 {
 		t.Errorf("without the mark: %+v, unread %+v; want it acknowledged as before", states[orders[1].ClientOrderID], unread)
+	}
+}
+
+const markedReason = "the engine refused it"
+
+// markRefused adds the mark of a refusal of input id, the log's last.
+func (r *logRun) markRefused(id, inputType string, at time.Time) {
+	r.t.Helper()
+	r.add(journal.KindDecision, event.InputRefusedEventType, event.InputRefusedSchemaVersion, "input-refused:"+id, at,
+		event.InputRefusedPayload{InputID: id, InputType: inputType, Reason: markedReason})
+}
+
+// TestALastSellsReportCountedThenMarkedReadsAsUnfinished: an engine that
+// counts the report ending a rebalance's last sell and then fails to plan the
+// buys marks that report as any refused one (targetweight's Handler.Apply).
+// The readers cannot tell, so they hold the sell as unfinished: the approval
+// states its rebalance in progress, the sell pages as incomplete each session,
+// and a later rebalance with an order working leaves the log unreadable
+// (docs/manual/engine.md, "A last sale counted and then marked as refused").
+// The real engine plans the buys here, so the mark stands by hand in place of
+// what it recorded on the fill.
+func TestALastSellsReportCountedThenMarkedReadsAsUnfinished(t *testing.T) {
+	r, sells := twoSellRun(t)
+	if err := r.status("ended", sharedVenueID, event.OrderLifecycleStatusCanceled, february, sells[0]); err != nil {
+		t.Fatal(err)
+	}
+	last := sells[1]
+	r.read("fill", event.FillEventType, event.FillTargetWeightVersion, february, event.TargetWeightFillPayload{AccountID: last.AccountID, ClientOrderID: last.ClientOrderID,
+		FillID: "e.1.01", InstrumentID: last.InstrumentID, Side: last.Side, Quantity: last.Quantity, Price: last.LimitPrice, FilledAt: february})
+	entries := r.recorder.Entries()
+	at := slices.IndexFunc(entries, func(e journal.Entry) bool { return e.Envelope.ID == "fill" })
+	log := &logRun{t: t, out: slices.Clone(entries[:at+1])}
+	log.markRefused("fill", event.FillEventType, february)
+
+	for n := range 2 {
+		end := february.Add(6*time.Hour).AddDate(0, 0, n)
+		log.add(journal.KindInput, event.SessionClosedEventType, event.SessionClosedSchemaVersion, "session:"+end.Format(time.DateOnly), end,
+			event.SessionClosedPayload{PeriodEnd: end, InstrumentIDs: []string{"SPY"}})
+		pages := report.IncompleteSellAlerts(paperIRA, log.out, event.TargetWeightStrategyMomentum)
+		if len(pages) != 1 || !strings.Contains(pages[0].Key, last.ClientOrderID+":"+end.Format(time.DateOnly)) {
+			t.Errorf("session %d pages %+v, want the last sell incomplete", n, pages)
+		}
+	}
+	got, err := restart.RebalanceAtEnd(log.out, "run-1.log")
+	if err != nil || got == nil || got.DecisionID != last.Tag || !slices.Equal(got.ClientOrderIDs, []string{last.ClientOrderID}) {
+		t.Errorf("rebalance in progress %+v, %v; want January's with the last sell", got, err)
+	}
+
+	later := last
+	later.ClientOrderID, later.PlanID, later.Tag = "tw-later", "order-planned:tw-later", "targets-decided:later"
+	log.add(journal.KindDecision, event.OrderReleasedEventType, later.SchemaVersion(), "released:later", february.AddDate(0, 0, 25), later)
+	if _, err := restart.RebalanceAtEnd(log.out, "run-1.log"); err == nil || !strings.Contains(err.Error(), "orders of two rebalances not terminal") {
+		t.Errorf("with a later rebalance working: %v, want the log refused", err)
 	}
 }

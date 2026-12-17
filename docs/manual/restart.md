@@ -147,7 +147,7 @@ message says before you start the run ([operator](operator.md), "A refused
 report on a sale"). `-positions` takes whole shares only: if the account holds a
 fraction of a share, don't start the run, and open an issue.
 
-A record of a refusal that is damaged, or that names another input than the one
+For the Traditional IRA, a record of a refusal that is damaged, or that names another input than the one
 it stands beside, refuses the log with `cannot be read back`: the tool can't
 tell whether the engine counted the report. Leave the log where it is,
 unchanged, check every open order at IBKR, and open an issue.

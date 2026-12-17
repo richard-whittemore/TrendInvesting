@@ -285,6 +285,22 @@ func TestTheRebalanceInProgressIsReadFromTheLog(t *testing.T) {
 	}
 }
 
+// TestAnUnmarkedClearanceForAnotherAccountClearsNothing: a log of rules
+// before 1.43.0 does not mark the clearance its run refused, so recovery
+// refuses it by its own rule: it is for another account (ADR 0026, point 5).
+func TestAnUnmarkedClearanceForAnotherAccountClearsNothing(t *testing.T) {
+	run, _ := newHandlerRun(t)
+	orders := run.month()
+	run.clear("DUOTHER", janDecision, ids(orders))
+	if run.errs["cleared:"+janDecision+":DUOTHER"] == nil {
+		t.Fatal("setup: the run read another account's clearance")
+	}
+	got, err := restart.RebalanceAtEnd(unmarked(run.recorder.Entries()), "run-1.log")
+	if err != nil || got == nil || strings.Join(got.ClientOrderIDs, ",") != strings.Join(ids(orders), ",") {
+		t.Errorf("rebalance in progress = %s, %v; want every order still in it", describeRebalance(got), err)
+	}
+}
+
 // TestADryRunLogEndsWithNoRebalance: a dry-run ends each order it releases
 // with its own synthetic cancel (ADR 0026, point 3, "Mode").
 func TestADryRunLogEndsWithNoRebalance(t *testing.T) {

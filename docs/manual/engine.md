@@ -342,8 +342,8 @@ strategies do. The refusal still reaches the adapter, which still stops.
   the risk gate refused its cancellation (it names a venue order ID another
   order already carries), as it does in the engine. "When two sells carry one
   IBKR order ID", below, says what you see. In the two defects above they leave
-  out a report the engine did count: its order then reads as unfinished, so
-  check it at IBKR before you clear anything.
+  out a report the engine did count. For the last sale of a rebalance, see
+  "A last sale counted and then marked as refused", below.
 - **The reason may name account numbers**, when the report was for another
   account. The log is private and keeps them; `acknowledge-late-fill` masks
   them in what it prints.
@@ -358,9 +358,11 @@ strategies do. The refusal still reaches the adapter, which still stops.
   engine refused; and `relay.py acknowledge-late-fill`
   ([re-delivery](redelivery.md), "What can go wrong"). They count nothing from
   a report so marked. If a record is damaged, they can't tell whether the
-  engine counted the report: `operator approve` refuses the log (`cannot be read
-  back`), and the reporter refuses it too, as for any order record it cannot
-  read. The comparison after the close, journal-query, the daily summary, the
+  engine counted the report. For the Traditional IRA, `operator approve` refuses
+  the log (`cannot be read back`). For Boost it warns `CHECK IBKR FIRST` and
+  writes no approval until you state the book; with the book stated it writes
+  one ([operator](operator.md), "A refused report on a sale"). The reporter
+  refuses the log of either, as for any order record it cannot read. The comparison after the close, journal-query, the daily summary, the
   state page at the reporter's start and the adapter do not read it yet, so they
   still show or count a refused report as any other. The alerts on a sale back
   to 98% don't read it either, but leave out a fill the engine refused, by
@@ -422,6 +424,34 @@ approval reads, and `TestAFillAfterACancellationTheGateRefusedIsRead`,
 `TestASubmittedReportTheGateRefusedAcknowledgesNothing` and
 `TestADamagedRefusalMarkIsNeverReadAsAReportCounted` (`internal/report`) what
 the reporter does.
+
+#### A last sale counted and then marked as refused
+
+This is a defect of the engine, for the Traditional IRA. IBKR's report ends the
+last sale of a rebalance, the engine counts it, and then fails to plan the buys.
+It marks the report as refused all the same, with the buys' failure as the
+reason. For the engine the sale is over. The reporter and `operator approve`
+can't tell this from a true refusal, so they hold the sale as unfinished:
+
+- The report raises "venue report not read", and the sale pages as "sell
+  incomplete" every session. **Don't sell again because of it:** the sale may
+  have filled. Check it at IBKR.
+- **The running engine refuses a clearance of that sale**, since it holds no
+  such order as unfinished. So a clearance does not stop the pages.
+- `operator approve` states the rebalance in progress with that sale, and asks
+  for the book.
+- **While a later rebalance has an order working, no approval can be written**:
+  it refuses with `cannot be read back: it ends with orders of two rebalances
+  not terminal`.
+
+The way on is a fresh run, before the next month-end decision. Stop the adapter,
+then the engine. Wait until IBKR shows every order of the rebalance filled or
+cancelled, approve with the book you read then, start the fresh run, and record
+the clearance `operator approve` printed. The fresh run carries the rebalance,
+so it takes that clearance, and its log does not hold the sale, so the pages
+stop. It does not plan the missed buys: the next month-end decides afresh.
+`TestALastSellsReportCountedThenMarkedReadsAsUnfinished` (`internal/report`)
+checks what the reporter and the approval read.
 
 ### A refused report from IBKR, and the order it names
 
