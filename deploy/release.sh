@@ -1513,14 +1513,18 @@ if test "$mode" = release; then
   refuse_if_engine_busy
   # An install that made $cur current and was cut short as it ended has its list
   # only in moved.next, which this run is about to overwrite: it becomes moved
-  # first, or a put-back would leave the next rollback an older list. One that
-  # names a program $cur left on another build is from a repeat of $cur that
-  # never finished, and is not that install's.
+  # first, or a put-back would leave the next rollback an older list. One from a
+  # repeat of $cur that never finished is not that install's: it names a program
+  # $cur left on another build or, where moved is for the same two builds, one
+  # that neither moved nor the mark names. A finished install's list never does:
+  # beyond its own mark it names only what moved already did.
   from=$(read_state previous)
-  if moved_toward "$releases/installing" "$from" "$cur" >/dev/null && had=$(moved_toward "$releases/moved.next" "$from" "$cur"); then
+  if mark=$(moved_toward "$releases/installing" "$from" "$cur") && had=$(moved_toward "$releases/moved.next" "$from" "$cur"); then
     finished=1
+    last=$(moved_between "$releases/moved" "$from" "$cur") || last=
     for p in $had; do
       if held_back "$releases/$cur" "$p"; then finished=0; fi
+      if test -n "$last" && ! grep -qxF -e "$p" <<<"$mark"$'\n'"$last"; then finished=0; fi
     done
     if test "$finished" = 1 && { ! mv -f "$releases/moved.next" "$releases/moved" || ! flush "$releases"; }; then
       die "could not keep the list of what the last install replaced; nothing installed"

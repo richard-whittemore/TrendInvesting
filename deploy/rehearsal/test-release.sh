@@ -2402,7 +2402,8 @@ expect "an --auto-only put-back not flushed" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 mar
 says "an --auto-only put-back not flushed" "run sudo ti-release --auto-only <a good tag>"
 # So is one whose retry fails as well, though the last whole move was between
 # the same two builds; its rollback still leaves the weekend programs alone.
-own_weekend() { local p; for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done; }
+# own_weekend [BUILD]: the weekend programs put in by hand, with BUILD's bytes when given.
+own_weekend() { local p; for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p ${1:-own}"; done; }
 still_auto() { # DESCRIPTION: --auto-only v1.1.0, not flushed, names itself
   expect "$1" 1 "$(FAKE_SYNC_FAIL="bin v1.1.0 marked v1.1.0" synced --auto-only v1.1.0)"
   says "$1" "finish it: sudo ti-release --auto-only v1.1.0"
@@ -2564,6 +2565,20 @@ expect "--auto-only after a whole repeat killed between its lists" 0 "$(run --au
 on "--auto-only after a whole repeat killed between its lists" v1.1.0 own
 expect "the rollback after a whole repeat killed between its lists" 0 "$(run --rollback)"
 on "the rollback after a whole repeat killed between its lists" v1.0.0 own
+# The same when the programs put in by hand are that tag's own, so its .tags
+# does not show that the install left them alone.
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+run --rollback >/dev/null
+own_weekend v1.1.0
+still_auto "--auto-only with the tag's own weekend programs"
+expect "a whole repeat over the tag's own weekend programs killed" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/installing run v1.1.0 2>/dev/null)"
+rm -r "$TI_PREFIX/releases/.lock"
+expect "--auto-only after that repeat" 0 "$(run --auto-only v1.1.0)"
+on "--auto-only after that repeat" v1.1.0 v1.1.0
+expect "the rollback after that repeat" 0 "$(run --rollback)"
+on "the rollback after that repeat" v1.0.0 v1.1.0
 # A finished install's list that cannot be put on disk as moved refuses the next
 # run with nothing replaced, and the list is still right for the one after it.
 fresh_server
