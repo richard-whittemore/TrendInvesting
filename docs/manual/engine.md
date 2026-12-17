@@ -442,7 +442,9 @@ can't tell this from a true refusal, so they hold the sale as unfinished:
   for the book.
 - **While a later rebalance has an order working, no approval can be written**:
   it refuses with `cannot be read back: it ends with orders of two rebalances
-  not terminal`.
+  not terminal`. The log is not damaged. Leave the engine and the adapter
+  running until that rebalance's orders have all finished, then do the steps
+  below.
 
 The way on is a fresh run, before the next month-end decision. Stop the adapter,
 then the engine. Wait until IBKR shows every order of the rebalance filled or
