@@ -3063,7 +3063,10 @@ python3 "$repo/deploy/auto_install.py" --now "$(cat "$work/now")" --newest "$tag
   --calendar "$repo/adapter/marketdata/nyse_calendar.py" --kill-switch "$work/kill/stop" >"$work/permitted"
 case $? in
   10)
-    for name in "$@"; do grep -Fxq -- "$name" "$work/permitted" || exit 1; done
+    # A program already on the tag is replaced by itself.
+    for name in "$@"; do
+      grep -Fxq -- "$name" "$work/permitted" || grep -Fxq -- "$name $tag" "$work/installed.txt" || exit 1
+    done
     exit 0 ;;
   11) exit 11 ;;
   *) exit 1 ;;
@@ -3079,6 +3082,11 @@ says "Monday" "nothing installed"
 nothing_changed "Monday"
 expect "Monday allows just the auto programs" 0 "$(run --auto-only --confirm "$confirm" v1.1.0)"
 on "Monday" v1.1.0 v1.0.0
+# The weekend programs left behind are still due on Saturday, though the auto
+# programs the same run names are no longer in the decision's list.
+echo "$saturday" >"$work/now"
+expect "Saturday finishes the tag" 0 "$(run --confirm "$confirm" v1.1.0)"
+on "Saturday" v1.1.0 v1.1.0
 
 for how in --auto-only ""; do
   for why in late switch refused; do

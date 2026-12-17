@@ -265,7 +265,7 @@ PROGRAM must say yes only if **every named program** is still permitted. A whole
 - Exit 11 means held. `ti-release` installs nothing and exits 11.
 - Any other answer or a timeout makes `ti-release` install nothing and exit 1.
 
-`deploy/auto_install.py` cannot serve as PROGRAM on its own. It returns 0 for nothing to do, 10 for permission to install the names it prints, 11 for held and 1 for refusal. A wrapper must check the requested tag and turn 10 into 0 only if every requested name appears in that list. If any name is missing, return 1. Keep 11 and turn every other code, including 0, into 1.
+`deploy/auto_install.py` cannot serve as PROGRAM on its own. It returns 0 for nothing to do, 10 for permission to install the names it prints, 11 for held and 1 for refusal. A wrapper must check the requested tag and turn 10 into 0 only if every requested name is in that list or is already on the requested tag in `ti-release --installed`. That tag is shown only for a program whose SHA-256 matches, so replacing it changes nothing. Without that second case, a weekend run could never finish a tag that `--auto-only` installed during the week: the run names the `auto` programs again, and the decision no longer lists them. If any name meets neither, return 1. Keep 11 and turn every other code, including 0, into 1.
 
 An automatic install may put `operator` back on the **installed engine's own build**, never on a newer build. When `match_operator` would do that, the question includes `operator` and the install summary reports `operator: changed` if it moves. The decision script currently leaves `operator` off its list, so a wrapper using that list must refuse a run that needs this repair.
 
