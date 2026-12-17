@@ -202,7 +202,7 @@ The server has no Go and does not update itself. To put a fix on it, merge it: a
 
 | `operator:` says | What it means | What to do |
 | --- | --- | --- |
-| `<build>, in step with the engine` | `operator` matches the engine, and the current build is theirs (or no release is installed over them) | nothing |
+| `<build>, in step with the engine` | `operator` matches the engine, and the current build is theirs, or is the hand-installed one (`initial`), or no release is installed over them | nothing |
 | `held back on the engine's build (<build>), not <tag>'s` | `operator` matches the engine: a kept build proves it, or, when no kept build has the engine, the build stamps inside both programs and `BUILD` are all the same | nothing: it is not damage |
 | `installed by hand beside the engine (<build>), UNPROVED: ...`, or the same after `held back, not <tag>'s:` | both were there before the first release. `ti-release` copied them as they were, and their build stamps do not show one build | compare the two (below) before you approve a fresh run |
 | `WARNING: UNPROVED: no kept build holds this operator with the engine (<build>)` | `ti-release` cannot tell whether they match. No kept build proves it, and the build stamps are missing, unreadable or different. It can mean that `BUILD` is not valid, that someone copied `operator` by hand, or that a failed `--engine` install left a newer `operator` | compare the two (below) before you approve a fresh run |
@@ -218,18 +218,18 @@ for p in ti-engine operator; do
 done
 ```
 
-If each line names one build and it is the same one, they match: you can approve. `ti-release --status` makes the same check and also needs `bin/BUILD` to name that build. If they differ, or a line names no build or more than one, do not approve a fresh run with this `operator`. At an approved upgrade, `sudo ti-release --engine <tag>` replaces both. To keep the engine, download `operator` and `checksums.txt` from the GitHub release the engine's line names, and check that `sha256sum operator` is the sum `checksums.txt` gives. That catches only a damaged download, so download `attestation.sigstore.json` from the same release too and check the build attestation, as `ti-release` does:
+If each line names one build and it is the same one, they match: you can approve. `ti-release --status` compares them in another way: it looks first for a kept build with the same engine, byte for byte, and reads the stamps only when there is none, and then `bin/BUILD` must name that build too. So it can say UNPROVED when this check shows a match; this check is then the one to go by. If they differ, or a line names no build or more than one, do not approve a fresh run with this `operator`. At an approved upgrade, `sudo ti-release --engine <tag>` replaces both. To keep the engine, download `operator` and `checksums.txt` from the GitHub release the engine's line names, and check that `sha256sum operator` is the sum `checksums.txt` gives. That catches only a damaged download, so download `attestation.sigstore.json` from the same release too and check the build attestation, as `ti-release` does:
 
 ```sh
 build=v1.2.3   # the release the engine's line names
 repo=richard-whittemore/TrendInvesting
 commit=$(curl -fsSL -H 'Accept: application/vnd.github.sha' "https://api.github.com/repos/$repo/commits/refs/tags/$build")
-gh attestation verify operator --repo "$repo" --bundle attestation.sigstore.json \
+[[ $commit =~ ^[0-9a-f]{40}$ ]] && gh attestation verify operator --repo "$repo" --bundle attestation.sigstore.json \
   --signer-workflow "$repo/.github/workflows/release.yml" --source-ref "refs/tags/$build" \
   --source-digest "$commit" --deny-self-hosted-runners
 ```
 
-If it fails, stop and install nothing. Only once it passes, run `sudo install -m 0755 operator /opt/trend-investing/bin/operator`. If the engine is not from a release, build `operator` from its commit with `deploy/build-engine.sh`. Then compare again, and again after any `ti-release` run that says `operator: changed`.
+If it fails, or prints nothing at all because the commit could not be looked up, stop and install nothing. Only once `gh` says that the verification succeeded, run `sudo install -m 0755 operator /opt/trend-investing/bin/operator`. If the engine is not from a release, build `operator` from its commit with `deploy/build-engine.sh`. Then compare again, and again after any `ti-release` run that says `operator: changed`.
 
 The `ti-release` before this change moved `operator` with every release. Install the new one first, with `sudo deploy/release.sh --install` from an up-to-date checkout. Then a release can go on without the engine.
 

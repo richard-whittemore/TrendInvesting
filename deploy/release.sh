@@ -295,7 +295,8 @@ engine_set_changed() {
 }
 
 # say_proved ENGINE CURRENT SOURCE: operator matches the engine; it is held back
-# unless the current build is the one that has both.
+# unless the current build is the one that has both, or the hand-installed one
+# (initial), or there is none.
 say_proved() {
   case $2 in
     "" | initial | "$3") echo "$1, in step with the engine" ;;
