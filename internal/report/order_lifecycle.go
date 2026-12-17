@@ -511,15 +511,14 @@ func applyClearance(e event.Envelope, reports *event.OrderReports) string {
 }
 
 // markCleared marks each order that clearance e, which the engine applies,
-// names.
+// names. One that does not read marks nothing, so its orders stay listed.
 func markCleared(e event.Envelope, byID map[string]*Order) {
 	var p event.RebalanceClearedPayload
-	if read(e, clearedVersions, &p) != nil {
-		return
-	}
-	for _, id := range p.ClientOrderIDs {
-		if o, ok := byID[id]; ok {
-			o.cleared = true
+	if read(e, clearedVersions, &p) == nil {
+		for _, id := range p.ClientOrderIDs {
+			if o, ok := byID[id]; ok {
+				o.cleared = true
+			}
 		}
 	}
 }

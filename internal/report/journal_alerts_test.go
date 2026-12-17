@@ -81,6 +81,18 @@ func TestOrdersThatDoNotReadRefuseTheReporterAndAreSaidOnTheDashboard(t *testing
 	}
 }
 
+// TestAJournalWithNoAccountIsRefusedByBoth: with no configuration to name the
+// account, neither list is given, so neither program can take the refusal for
+// an account with no alerts.
+func TestAJournalWithNoAccountIsRefusedByBoth(t *testing.T) {
+	if got, _, err := report.JournalAlerts(nil, nil, iraInstance); err == nil || got != nil {
+		t.Errorf("the reporter's list = %+v, err %v, want a refusal", got, err)
+	}
+	if got, err := report.JournalAlertsForDashboard(nil, nil, iraInstance); err == nil || got != nil {
+		t.Errorf("the dashboard's list = %+v, err %v, want a refusal", got, err)
+	}
+}
+
 // TestNoOrderWaitsOnceAcknowledgedRetiredOrNeverToBeSent: only an order to
 // be sent that the venue has not reported on is listed.
 func TestNoOrderWaitsOnceAcknowledgedRetiredOrNeverToBeSent(t *testing.T) {

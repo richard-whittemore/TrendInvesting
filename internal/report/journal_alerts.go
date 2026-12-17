@@ -18,7 +18,7 @@ import (
 // has delivered, none of which the journal holds. envelopes are the
 // envelopes of entries, the log's committed records in recording order.
 func JournalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string) ([]Alert, []Order, error) {
-	out, orders, unreadable, err := journalAlerts(envelopes, entries, instance, true)
+	_, out, orders, unreadable, err := journalAlerts(envelopes, entries, instance, true)
 	if err == nil {
 		err = unreadable
 	}
@@ -36,36 +36,33 @@ func JournalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance
 // keeps its other alerts, with an urgent one saying what is missing: the page
 // stays up and never shows an error as no alert.
 func JournalAlertsForDashboard(envelopes []event.Envelope, entries []journal.Entry, instance string) ([]Alert, error) {
-	out, orders, unreadable, err := journalAlerts(envelopes, entries, instance, false)
+	account, out, orders, unreadable, err := journalAlerts(envelopes, entries, instance, false)
 	if err != nil {
 		return nil, err
 	}
 	if unreadable != nil {
-		account, _, err := AccountOf(envelopes)
-		if err != nil {
-			return nil, err
-		}
 		return append(out, ordersUnreadableAlert(account, envelopes[len(envelopes)-1].RecordedAt, unreadable)), nil
 	}
 	return append(out, awaitingAlerts(orders)...), nil
 }
 
-// journalAlerts is the one list, in the order the reporter delivers it.
+// journalAlerts is the journal's account and the one list, in the order the
+// reporter delivers it.
 // unreadable is why the orders, and so the venue reports the engine did not
 // read, cannot be told; the list then holds every other alert.
-func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string, requireInstance bool) (out []Alert, orders []Order, unreadable, err error) {
+func journalAlerts(envelopes []event.Envelope, entries []journal.Entry, instance string, requireInstance bool) (account string, out []Alert, orders []Order, unreadable, err error) {
 	account, strategy, err := AccountOf(envelopes)
 	if err != nil {
-		return nil, nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	if out, err = alerts(envelopes, instance, requireInstance); err != nil {
-		return nil, nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	orders, unread, unreadable := OrderLifecycles(entries, strategy)
 	out = append(out, UnreadReportAlerts(account, unread)...)
 	out = append(out, IncompleteSellAlerts(instance, entries, strategy)...)
 	out = append(out, SellEndedAlerts(instance, entries, strategy)...)
-	return out, orders, unreadable, nil
+	return account, out, orders, unreadable, nil
 }
 
 // awaitingAlerts returns an urgent alert for each order to be sent that the
