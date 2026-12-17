@@ -809,12 +809,10 @@ func view(history report.History, ledger report.CashLedger, costs report.CostLed
 	// The log's latest event is often dated after its latest session, a
 	// failed reading's among them, so the cash check is that session's.
 	summary.LatestCashCheck(envelopes)
-	alerts, err := report.AlertsForDashboard(envelopes, instance)
+	alerts, err := report.JournalAlertsForDashboard(envelopes, entries, instance)
 	if err != nil {
 		return account{}, err
 	}
-	alerts = append(alerts, report.IncompleteSellAlerts(instance, entries, summary.StrategyID)...)
-	alerts = append(alerts, report.SellEndedAlerts(instance, entries, summary.StrategyID)...)
 	a := account{Summary: summary}
 	for _, al := range alerts {
 		// A superseded alert is no longer current, so it is not listed

@@ -69,6 +69,8 @@ var whatToDo = []whatToDoEntry{
 		"Look the reason up in \"Why a decision was withheld\" in the alerts chapter; that chapter says what to do.", nil, nil},
 	{"%s: no engine heartbeat",
 		"systemctl status ti-engine@<instance> and journalctl -u ti-engine@<instance>.", nil, nil},
+	{"%s: the orders in the journal cannot be read",
+		"Check IBKR for open orders.", nil, nil},
 	{"%s: the reporter cannot read the journal",
 		"Check the file with sudo -u ti-trader journal-query (journal-query); never edit it.", nil, nil},
 	{"%s: the run's settings file is missing",
