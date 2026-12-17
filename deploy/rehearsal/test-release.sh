@@ -1723,19 +1723,43 @@ expect "rollback after the failed re-release succeeds" 0 "$(run --engine --rollb
 all_are "rollback to the kept v1.3.0" v1.3.0
 make_release v1.3.0
 
-# gh is installed pinned, like every other download the server trusts: the key
-# by its published fingerprints, the package by version, both in versions.env.
+# gh is installed pinned, like every other download the server trusts: one file
+# at a fixed address, by its SHA-256, both in versions.env. GitHub's apt
+# repository offers only its newest version, so a version pinned there stops
+# being installable at gh's next release.
 book=$repo/docs/runbooks/lightsail-deployment.md
 # shellcheck source=/dev/null
 ( . "$repo/deploy/versions.env"
   [[ ${GH_VERSION:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-  [[ ${GH_KEY_FINGERPRINTS:-} =~ ^[0-9A-F]{40}\ [0-9A-F]{40}$ ]] ) || fail "versions.env does not pin gh's version and key fingerprints"
-# shellcheck disable=SC2016  # the runbook holds the literal $GH_VERSION
-grep -Fq 'apt install gh="$GH_VERSION"' "$book" || fail "the runbook does not install the pinned gh version"
-grep -Fq 'apt-mark hold gh' "$book" || fail "the runbook does not hold gh at the pinned version"
-grep -Fq 'apt-mark unhold gh' "$book" || fail "the runbook does not say how to upgrade the held gh"
-if grep -Eq 'apt install gh([^=]|$)' "$book"; then fail "the runbook installs an unpinned gh"; fi
-grep -Fq 'GH_KEY_FINGERPRINTS' "$book" || fail "the runbook does not check gh's key fingerprints"
+  [[ ${GH_DEB_SHA256:-} =~ ^[0-9a-f]{64}$ ]] || exit 1
+  test "${GH_DEB_URL:-}" = "https://github.com/cli/cli/releases/download/v$GH_VERSION/gh_${GH_VERSION}_linux_amd64.deb" ) ||
+  fail "versions.env does not pin gh's version, address and SHA-256"
+if grep -Eq 'apt install gh|cli\.github\.com/packages' "$book"; then fail "the runbook installs gh from a package repository, not the pinned file"; fi
+# The runbook's own command, run in a fake checkout with stand-ins for wget
+# and sudo: the pinned file is installed and held, and any other
+# file installs nothing.
+# shellcheck disable=SC2016  # the backticks are the runbook's
+gh_command=$(grep -oE '`\. deploy/versions\.env && [^`]*GH_DEB_SHA256[^`]*`' "$book" | tr -d '`' || true)
+test -n "$gh_command" || fail "the runbook has no command that installs gh from the pinned file"
+mkdir -p "$work/ghbin" "$work/ghbook/deploy"
+# shellcheck disable=SC2016  # the stand-ins expand these, not this script
+printf '%s\n' '#!/bin/sh' 'while [ "$1" != -O ]; do shift; done' 'cp "$GH_FAKE_FILE" "$2"' >"$work/ghbin/wget"
+# shellcheck disable=SC2016  # as above
+printf '%s\n' '#!/bin/sh' 'echo "$*" >>"$GH_SUDO_LOG"' >"$work/ghbin/sudo"
+if ! command -v sha256sum >/dev/null 2>&1; then printf '%s\n' '#!/bin/sh' 'exec shasum -a 256 "$@"' >"$work/ghbin/sha256sum"; fi
+chmod 755 "$work/ghbin"/*
+echo "the pinned package" >"$work/gh-good"
+echo "another package" >"$work/gh-other"
+printf 'GH_DEB_URL=https://example.invalid/gh.deb\nGH_DEB_SHA256=%s\n' "$(sha "$work/gh-good")" >"$work/ghbook/deploy/versions.env"
+run_gh_command() { # FILE that wget delivers
+  : >"$work/gh-sudo"
+  ( cd "$work/ghbook" && PATH="$work/ghbin:$PATH" TMPDIR="$work" GH_FAKE_FILE=$1 GH_SUDO_LOG=$work/gh-sudo bash -c "$gh_command" ) >/dev/null 2>&1
+}
+run_gh_command "$work/gh-good" || fail "the runbook's gh command fails on the pinned file"
+grep -Eq '^apt install .*/gh\.deb$' "$work/gh-sudo" || fail "the runbook's gh command does not install the checked file"
+expect "the runbook's gh command holds gh last" "apt-mark hold gh" "$(tail -1 "$work/gh-sudo")"
+if run_gh_command "$work/gh-other"; then fail "the runbook's gh command succeeds on a file that is not the pinned one"; fi
+test ! -s "$work/gh-sudo" || fail "the runbook's gh command runs '$(head -1 "$work/gh-sudo")' on a file that is not the pinned one"
 server_manual=$repo/docs/manual/server.md
 for doc in "$book" "$server_manual"; do
   grep -Fq 'ti-release --status' "$doc" || fail "$doc does not point to ti-release --status"
