@@ -1806,14 +1806,17 @@ around the page, to the two data pages, or switch the colours. From the top:
   The dashboard and the reporter build that list by the same rules from the
   same journal, so it holds every alert the journal raises by itself: the
   engine's incidents, sells unfinished or ended with shares unsold, each IBKR
-  report or clearance of yours the engine did not read or refused, and each
-  order sent that IBKR has not acknowledged. Some things differ from what is
+  report the engine did not read or refused, on Boost's account each clearance
+  of yours it did not read or refused, and each order sent that IBKR has not
+  acknowledged. Some things differ from what is
   sent to you. An order not acknowledged is listed from the moment it is
   committed, while the reporter pages only after `-ack-within` (10 minutes):
   so a new order can show here briefly with no page, and it leaves the list
   once the log holds IBKR's report on it, its retirement, or your clearance of
   it (`operator rebalance-cleared`), if the engine accepted that clearance. A
-  clearance the engine refused takes nothing off the list. If IBKR later
+  clearance the engine refused takes nothing off the list. On a momentum
+  account nothing tells you the clearance was refused, so an order still
+  listed after you cleared it means the clearance did not take. If IBKR later
   reports on an order you cleared, that report is listed as one the engine did
   not read. Compare the commit time in its text with the clock. The notices that an order was since
   acknowledged, or was retired, are only sent, never listed here. And alerts
