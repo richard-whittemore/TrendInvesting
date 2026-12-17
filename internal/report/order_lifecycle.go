@@ -407,7 +407,7 @@ func newBoostFills() *boostFills {
 // named order of positive shares), so every release is one the rule holds.
 func (b *boostFills) release(p event.OrderReleasedPayload) {
 	b.orders[p.ClientOrderID] = &risklimit.FillOrder{AccountID: p.AccountID, ClientOrderID: p.ClientOrderID,
-		InstrumentID: p.InstrumentID, Side: p.Side, Quantity: p.Quantity}
+		InstrumentID: p.InstrumentID, Side: p.Side, Quantity: p.Quantity, QuantityScale: p.QuantityScale}
 }
 
 // accept applies fill p when the rule accepts it, or is a redelivery of an
@@ -428,6 +428,12 @@ func (b *boostFills) accept(p event.TargetWeightFillPayload) error {
 	}
 	b.applied[account][p.FillID] = p
 	return nil
+}
+
+// holds reports whether execution p is one the rule applied, now or before.
+func (b *boostFills) holds(p event.TargetWeightFillPayload) bool {
+	seen, ok := b.applied[p.AccountID][p.FillID]
+	return ok && seen.SameExecution(p)
 }
 
 // refusal applies fill p as the Boost engine does, and returns why the
