@@ -2111,7 +2111,7 @@ done
 # A server from before the tags: the release's own programs are known by their
 # checksums, and the hand-built engine and operator are unknown. A program that
 # is not the recorded build's is unknown too, so the decision refuses.
-old_state() { rm -f "$TI_PREFIX"/releases/*/.tags; }
+old_state() { rm -f "$TI_PREFIX"/releases/*/.tags "$TI_PREFIX/releases/moved"; }
 fresh_server
 run v1.0.0 >/dev/null
 run v1.1.0 >/dev/null
@@ -2161,19 +2161,84 @@ for how in --auto-only whole; do
     tags "rollback after a kill at $at" v1.1.0 v1.0.0
   done
 done
-# A whole install killed partway, finished as --auto-only: the weekend programs
-# it had already replaced stay, and the rollback puts back their own.
+# A whole install killed partway is not finished by --auto-only, which would
+# leave the weekend programs it had replaced.
 fresh_server
 run v1.0.0 >/dev/null
 run --auto-only v1.1.0 >/dev/null
 expect "a whole install killed after its swaps" 137 "$(FAKE_MV_KILL=$TI_PREFIX/releases/previous run v1.3.0 2>/dev/null)"
 rm -r "$TI_PREFIX/releases/.lock"
-expect "--auto-only after it" 0 "$(run --auto-only v1.3.0)"
-on "--auto-only after it" v1.3.0 v1.3.0
-tags "--auto-only after it" v1.3.0 v1.3.0
+expect "--auto-only after it" 1 "$(run --auto-only v1.3.0)"
+says "--auto-only after it" "nothing installed"
+expect "the whole tag after it" 0 "$(run v1.3.0)"
 expect "rollback after it" 0 "$(run --rollback)"
 on "rollback after it" v1.1.0 v1.0.0
 tags "rollback after it" v1.1.0 v1.0.0
+
+# A rollback undoes exactly what the last install moved, whatever was replaced
+# by hand before or after it (docs/manual/server.md, "Installing by class").
+hand_weekend() { local p; for p in $weekend; do fake_program "$TI_PREFIX/bin/$p" "echo $p own"; done; }
+fresh_server
+run v1.0.0 >/dev/null
+run v1.1.0 >/dev/null
+hand_weekend
+run --auto-only v1.3.0 >/dev/null
+for build in v1.1.0 v1.3.0 v1.1.0; do
+  expect "rollback to $build over programs replaced before the install" 0 "$(run --rollback)"
+  on "rollback to $build over programs replaced before the install" "$build" own
+done
+# A copy kept for an earlier install is never put over what was installed since.
+for next in "v1.2.0" "--auto-only v1.3.0"; do
+  fresh_server
+  run v1.0.0 >/dev/null
+  run --auto-only v1.1.0 >/dev/null
+  run --auto-only v1.3.0 >/dev/null
+  hand_weekend
+  run --rollback >/dev/null
+  # shellcheck disable=SC2086  # the arguments are split on purpose
+  s=$(run $next)
+  if test "$next" = v1.2.0; then
+    expect "a failed whole install over programs replaced by hand" 1 "$s"
+  else
+    expect "$next over programs replaced by hand" 0 "$s"
+    expect "the rollback of $next" 0 "$(run --rollback)"
+  fi
+  on "after $next and back" v1.1.0 own
+done
+# After an install or a rollback that died, nothing is rolled back, and only a
+# run that replaces all the dead one could have moved goes on.
+for dead in v1.3.0 --rollback; do
+  for at in bin/ti-gateway-heal releases/previous releases/current releases/moved; do
+    fresh_server
+    run v1.0.0 >/dev/null
+    run --auto-only v1.1.0 >/dev/null
+    if test "$dead" = --rollback; then run v1.3.0 >/dev/null; run v1.0.0 >/dev/null; fi
+    expect "$dead killed at $at" 137 "$(FAKE_MV_KILL=$TI_PREFIX/$at run "$dead" 2>/dev/null)"
+    rm -r "$TI_PREFIX/releases/.lock"
+    before_hash=$(cat "$TI_PREFIX"/bin/* | shasum -a 256)
+    for refused in --rollback "--auto-only v1.3.0"; do
+      # shellcheck disable=SC2086  # the arguments are split on purpose
+      expect "$refused after $dead killed at $at" 1 "$(run $refused)"
+      says "$refused after $dead killed at $at" "did not finish"
+      expect "$refused after $dead killed at $at moves nothing" "$before_hash" "$(cat "$TI_PREFIX"/bin/* | shasum -a 256)"
+    done
+    expect "status after $dead killed at $at" 0 "$(run --status)"
+    says "status after $dead killed at $at" "programs install: UNFINISHED"
+    now=$(state current)
+    expect "the current tag after $dead killed at $at" 0 "$(run "$now")"
+    on "the current tag after $dead killed at $at" "$now" "$now"
+    test ! -e "$TI_PREFIX/releases/installing" || fail "the mark of $dead killed at $at was left"
+  done
+done
+# The dead install's current build, put back whole, rolls back as before it.
+fresh_server
+run v1.0.0 >/dev/null
+run --auto-only v1.1.0 >/dev/null
+FAKE_MV_KILL=$TI_PREFIX/releases/previous run v1.3.0 >/dev/null 2>&1
+rm -r "$TI_PREFIX/releases/.lock"
+run v1.1.0 >/dev/null
+expect "rollback once the current tag is back" 0 "$(run --rollback)"
+on "rollback once the current tag is back" v1.0.0 v1.0.0
 
 # The engine and operator move only with --engine, and their tags with them.
 fresh_server

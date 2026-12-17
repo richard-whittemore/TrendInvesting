@@ -434,6 +434,9 @@ if test "$mode" = status; then
   if test -f "$releases/.engine-before/pending"; then
     echo "engine install: UNFINISHED (or running now, if the lock below is held by a live run); run sudo ti-release --engine <tag> again at the approved fresh run (docs/manual/server.md, If a release fails part way)"
   fi
+  if test -e "$releases/installing"; then
+    echo "programs install: UNFINISHED (or running now, if the lock below is held by a live run); --rollback is refused until sudo ti-release <tag> completes (docs/manual/server.md, Installing by class)"
+  fi
   echo "operator: $(operator_state)"
   lock_stale=0
   if test -d "$releases/.lock"; then
@@ -681,6 +684,36 @@ trap 'close_window; rm -f "$lock/pid"; rmdir "$lock" 2>/dev/null || true; rm -rf
 
 read_state() { cat "$releases/$1" 2>/dev/null || true; }
 write_state() { printf '%s\n' "$2" >"$releases/$1.new" && mv "$releases/$1.new" "$releases/$1"; }
+
+# releases/moved says what the last completed install moved, for the rollback
+# that undoes it: the two builds it went between on the first line, then the
+# auto and weekend programs it replaced, one a line. A rollback goes between
+# the same two builds, so it keeps the list. releases/installing is the same
+# list for the run under way: it is written before the first program is
+# replaced and renamed to moved as the last step, so one that is there with no
+# run alive means a run died and any program it names may be from either build
+# (docs/manual/server.md, "Installing by class").
+
+# moved_between FILE A B: the programs FILE lists, when it is for the builds A
+# and B in either order; fails otherwise.
+moved_between() {
+  local pair
+  test -f "$1" || return 1
+  pair=$(head -n 1 "$1")
+  test "$pair" = "$2 $3" || test "$pair" = "$3 $2" || return 1
+  tail -n +2 "$1"
+}
+
+# begin_moves FROM TO PROGRAMS: write releases/installing. It comes before the
+# copies keep_uncarried makes, so a run that died leaves no copy without it.
+unfinished_before=0
+begin_moves() {
+  if test -e "$releases/installing"; then unfinished_before=1; fi
+  if ! { printf '%s %s\n' "$1" "$2" && printf '%s\n' "$3" | tr ' ' '\n' | sed '/^$/d' | sort -u; } >"$releases/installing.new" \
+    || ! mv -f "$releases/installing.new" "$releases/installing"; then
+    die "could not record what this run is about to replace; nothing installed"
+  fi
+}
 
 # untouched: the auto and weekend programs this run leaves exactly as they are,
 # in an install, a rollback and a put-back alike (docs/manual/server.md,
@@ -1030,6 +1063,7 @@ keep_uncarried() {
         || ! printf '%s\n' "$(sha "$k.tmp")" >"$k.sha256.tmp" || ! flush "$k.sha256.tmp" \
         || ! mv -f "$k.sha256.tmp" "$k.sha256" || ! mv -f "$k.tmp" "$k" || ! flush "$releases/$1"; then
         rm -f "$k" "$k.tmp" "$k.sha256.tmp" "$k.sha256" ${made[@]+"${made[@]}"} || true
+        if test "$unfinished_before" = 0; then rm -f "$releases/installing" || true; fi
         die "could not keep the installed $p with $1; nothing installed"
       fi
       made+=("$k" "$k.sha256")
@@ -1109,13 +1143,12 @@ restore_kept() {
 # drop_kept NAME: once NAME's kept copies are installed again, the installed
 # programs equal them: drop them, so the next upgrade keeps whatever is
 # installed then (provision.sh services may install a newer one meanwhile)
-# instead of restoring these. The copy of a program this run left alone stays
-# unless it is the installed one: it was not put back.
+# instead of restoring these. That holds for a program this run left alone too:
+# what is installed is what the next run must be able to put back.
 drop_kept() {
   local p k
   for p in $programs; do
     k=$releases/$1/$(kept_name "$p")
-    if is_untouched "$p" && test -f "$k" && ! cmp -s "$k" "$bin/$p"; then continue; fi
     if test -f "$k"; then rm -f "$k" || log "WARNING: could not remove the kept copy $k; remove it by hand before the next upgrade"; fi
     rm -f "$k.sha256" || true
   done
@@ -1172,6 +1205,7 @@ put_back() {
   fi
   restore_kept "$1" || { log "ALERT: the programs in $bin may be a mix of builds: run $remedy"; return 1; }
   drop_kept "$1"
+  rm -f "$releases/installing" || log "WARNING: could not remove $releases/installing, so the next --rollback will be refused"
   restart_dashboard_verified || log "the dashboard is still not active on $1: check journalctl -u ti-dashboard"
 }
 
@@ -1268,21 +1302,32 @@ before=$(hashes)
 
 if test "$mode" = release; then
   cur=$(read_state current)
+  # After a run that died, only one that replaces all it could have moved goes
+  # on; a list that cannot be read counts as every program.
+  if test "$auto_only" = 1 && test -e "$releases/installing"; then
+    for p in $programs; do
+      if test "$(class_of "$p")" = weekend && { grep -qx "$p" "$releases/installing" || ! grep -q '^ti-' "$releases/installing"; }; then
+        die "the last install or rollback did not finish and may have replaced $p, which --auto-only leaves alone; nothing installed. Finish it first: sudo ti-release <tag>"
+      fi
+    done
+  fi
   # The auto and weekend programs to install that the installed build TAG left
   # on another build: a tag installed with --auto-only is finished by the same
   # tag without it.
   still_held=0
+  moving=
   for p in $programs; do
     case $(class_of "$p") in
       engine) continue ;;
       weekend) if test "$auto_only" = 1; then untouched="$untouched $p"; continue; fi ;;
     esac
+    moving="$moving $p"
     if test "$cur" = "$tag" && held_back "$releases/$tag" "$p"; then still_held=1; fi
   done
   untouched=${untouched# }
   # Nothing to do only when no such program is left and operator is right too: with --engine the tag's
   # own, else the installed engine's wherever a kept build holds it.
-  if test "$cur" = "$tag" && test "$still_held" = 0 && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
+  if test "$cur" = "$tag" && test "$still_held" = 0 && test ! -e "$releases/installing" && { { test "$engine" = 0 && { ! src=$(operator_source) || cmp -s "$bin/operator" "$src/operator"; }; } \
     || { test "$engine" = 1 && same_engine "$releases/$tag" && cmp -s "$bin/operator" "$releases/$tag/operator"; }; }; then
     log "$tag is already installed; nothing to do"
     if test "$engine" = 0; then
@@ -1354,8 +1399,20 @@ if test "$mode" = release; then
   ensure_window
   keep_engine
   refuse_if_engine_busy
+  # The same tag again completes the move from the previous build, so it adds
+  # to what that move replaced: all of them, when nothing says which.
+  from=$cur
+  if test "$cur" = "$tag"; then
+    from=$(read_state previous)
+    if had=$(moved_between "$releases/moved" "$from" "$tag") || had=$(moved_between "$releases/installing" "$from" "$tag"); then
+      moving="$moving $(printf '%s' "$had" | tr '\n' ' ')"
+    else
+      moving=$(printf '%s\n' "$release_programs" | awk '$2 != "engine" { print $1 }' | tr '\n' ' ')
+    fi
+  fi
   # A build saved by an older ti-release lacks some programs (the starter,
   # ti-gateway-heal, universe-rank): keep each one now installed with it.
+  begin_moves "$from" "$tag" "$moving"
   keep_uncarried "$cur"
   if ! install_from "$stage" "$tag" || { test "$engine" = 0 && ! match_operator "$stage" "$tag"; } || ! restart_dashboard_verified; then
     log "$tag did not install, or the dashboard did not stay up on it; putting $cur back"
@@ -1400,6 +1457,7 @@ if test "$mode" = release; then
   fi
   if test "$cur" != "$tag"; then write_state previous "$cur"; fi
   write_state current "$tag"
+  mv -f "$releases/installing" "$releases/moved"
   # The copies kept with $cur stay with it while it is the previous build, so a
   # rollback to it puts them back (docs/manual/server.md, "Upgrading from the
   # six-program ti-release").
@@ -1415,6 +1473,8 @@ prev=$(read_state previous)
 test -n "$prev" && test -d "$releases/$prev" || die "no previous build to roll back to"
 check_dir "$releases/$prev" || die "the previous build ($prev) is damaged; nothing changed"
 test -n "$cur" && test -d "$releases/$cur" || die "the current build's folder is missing, so it could not be put back; nothing changed"
+test ! -e "$releases/installing" || die "the last install or rollback did not finish, so the installed programs may be from more than one build and a rollback could leave some of them; nothing changed. Finish it first: sudo ti-release $cur, or a newer tag"
+test "$prev" != "$cur" || die "no previous build to roll back to: an install of it died before it was recorded; nothing changed"
 if ! holds "$releases/$prev" ti-gateway-start; then
   die "rolling back to $prev is refused: it holds no ti-gateway-start (it was saved, or installed by hand, before the starter joined the release), so its ti-reporter predates the flags the installed reporter unit passes and would fail every firing. Roll forward instead: sudo ti-release $(read_state current) or a newer tag; nothing changed"
 fi
@@ -1424,13 +1484,19 @@ check_dir "$releases/$cur" || die "the kept copy of the current build ($cur) fai
 drop_legacy_starter "$cur"
 check_kept "$cur" || die "a copy kept with the current build ($cur) failed its check, so it could not be put back; nothing changed. Remove that copy and its .sha256 by hand only once the program installed now is known good"
 check_kept "$prev" || die "a copy kept with the previous build ($prev) failed its check, so it could not be installed; nothing changed. Roll forward instead, or remove that copy and its .sha256 by hand and install the program it stood for with provision.sh services"
-# The install between these two builds moved only the programs they record
-# differently: the others are left exactly as they are. One it moved that the
-# previous build does not carry comes back from its kept copy, so it must be there.
+# Only what the last install moved is put back; the rest is left exactly as it
+# is. One it moved that the previous build does not carry comes back from its
+# kept copy, so it must be there. With no list at all, from before there was
+# one, it moved every program.
+if test -e "$releases/moved" || test -e "$releases/$cur/.tags"; then
+  moving=$(moved_between "$releases/moved" "$prev" "$cur") || die "$releases/moved does not say what the install between $prev and $cur replaced, so a rollback cannot tell what to put back; nothing changed. Roll forward instead: sudo ti-release with a newer tag"
+else
+  moving=$programs
+fi
 for p in $programs; do
   test "$(class_of "$p")" != engine || continue
   had=$(recorded "$releases/$prev" "$p")
-  if test -n "$had" && test "$had" = "$(recorded "$releases/$cur" "$p")"; then
+  if ! printf '%s\n' "$moving" | tr ' ' '\n' | awk -v f="$p" '$1 == f { found = 1 } END { exit !found }'; then
     untouched="$untouched $p"
   elif held_back "$releases/$prev" "$p" && test "${had#* }" != none && test ! -f "$releases/$prev/$(kept_name "$p")"; then
     die "the previous build ($prev) left $p on ${had%% *}, and no copy of it was kept, so it could not be put back; nothing changed. Roll forward instead: sudo ti-release $cur or a newer tag"
@@ -1462,6 +1528,7 @@ refuse_if_engine_busy
 ensure_window
 keep_engine
 refuse_if_engine_busy
+begin_moves "$prev" "$cur" "$(printf '%s' "$moving" | tr '\n' ' ')"
 keep_uncarried "$cur"
 if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine" = 0 && ! match_operator; } || ! restart_dashboard_verified; then
   log "rolling back to $prev failed, or the dashboard did not stay up on it; putting $cur back"
@@ -1470,6 +1537,7 @@ if ! install_from "$releases/$prev" || ! restore_kept "$prev" || { test "$engine
 fi
 write_state previous "$cur"
 write_state current "$prev"
+mv -f "$releases/installing" "$releases/moved"
 drop_kept "$prev"
 if test "$engine" = 1; then rm -f "$releases/.engine-before/pending"; fi
 report "$cur" "$prev" "$before"
