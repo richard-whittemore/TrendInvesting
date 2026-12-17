@@ -18,7 +18,8 @@
 #                              "Installing by class")
 #   sudo ti-release [--auto-only] --confirm PROGRAM v1.2.3
 #                              the same as without it, but run PROGRAM just
-#                              before anything is replaced and go on only if it
+#                              before the swap with the tag and the names to
+#                              replace as arguments, and go on only if it
 #                              exits 0; 11 means held, and ti-release then exits
 #                              11 too, with nothing installed
 #                              (docs/manual/server.md, "Asking again before the swap")
@@ -123,7 +124,7 @@ wait_s=${TI_RELEASE_WAIT:-15}
 settle_s=${TI_RELEASE_SETTLE:-1}
 max_bytes=${TI_RELEASE_MAX_BYTES:-209715200}
 max_time=300
-confirm_wait=${TI_RELEASE_CONFIRM_WAIT:-20}
+confirm_wait=${TI_RELEASE_CONFIRM_WAIT-20}
 bin=$prefix/bin
 releases=$prefix/releases
 # The one list of the Go programs a release carries, in install order, each
@@ -651,10 +652,10 @@ sleep_cmd=${TI_RELEASE_SLEEP:-sleep}
 # reporter's timer fires at every 5-minute mark of the New York clock (an
 # offset of whole hours, so the marks are the multiples of 300 seconds since
 # the epoch), up to a minute late (systemd's accuracy); a firing can run for
-# minutes, so no time is certain to be clear of one. The install starts when
-# it is 60 to 239 seconds past a mark, so a collision is unlikely, and the
-# window makes one harmless: now, if it is, else at 60 seconds past the next
-# mark. The wait is at most 120.
+# minutes, so no time is certain to be clear of one. Aim for 60 to 239 seconds
+# past a mark. Wait at most 120 seconds to reach that range. A short window
+# can mean another wait, and --confirm can delay the swap by up to confirm_wait
+# seconds more. The maintenance window covers an overlap.
 seconds_to_quiet_mark() {
   local past=$(( ${TI_RELEASE_NOW:-$(date +%s)} % 300 ))
   if test "$past" -lt 60; then echo $((60 - past))
@@ -698,7 +699,7 @@ open_window() {
   fi
 }
 
-# ensure_window: the last step before the swap, or before --confirm's question. Each time round it first looks
+# ensure_window: the last wait for a window before the swap. Each time round it first looks
 # at the engine (an engine unit mid-restart refuses the install: it may have
 # begun during a wait, and the look itself can take time), then at the window:
 # at least 120 seconds must be left (the install and its checks take less), plus,
@@ -708,8 +709,7 @@ open_window() {
 # past the 30 minutes ti-maintenance allows per window): never two windows at
 # once, and never an install with none. A window that appears while it waits is
 # looked at again, and the install is refused if none holds after four tries.
-# It returns the moment a look at the window finds enough left, and the caller
-# installs, or asks, at once.
+# With --confirm the caller then asks permission just before the swap.
 ensure_window() {
   local left tries=0 need=120
   if test "$asks" = 2; then need=$((need + confirm_wait)); fi
@@ -745,6 +745,11 @@ close_window() {
 # caller answers for the folders above it.
 check_confirm() {
   local why=
+  # Leave 120 seconds of a fresh 300-second window for the install. Reject
+  # anything but plain decimal before ensure_window uses shell arithmetic.
+  if ! [[ $confirm_wait =~ ^[1-9][0-9]{0,2}$ ]] || test "$confirm_wait" -gt 180; then
+    die "TI_RELEASE_CONFIRM_WAIT must be 1 to 180 seconds in decimal without leading zeros; nothing installed"
+  fi
   case $confirm in
     /*)
       if test ! -f "$confirm" || test ! -x "$confirm"; then why="is not a program"
@@ -756,8 +761,8 @@ check_confirm() {
   test -z "$why" || die "the --confirm program '$confirm' $why; nothing installed"
 }
 
-# ask_confirm: run --confirm's program, with no arguments, as the last wait
-# before anything is replaced: a yes given before the download and the waits
+# ask_confirm TAG PROGRAM...: ask about every replacement just before the
+# swap. A yes given before the download and the waits
 # may no longer hold (docs/manual/server.md, "Asking again before the swap").
 # Only exit 0 within confirm_wait seconds goes on. 11, the decision's "held",
 # ends this run with 11; anything else, no answer included, ends it as a
@@ -765,15 +770,27 @@ check_confirm() {
 ask_confirm() {
   local rc=0
   python3 -I -c '
-import subprocess, sys
+import os, subprocess, sys, tempfile
 try:
-    code = subprocess.run([sys.argv[2]], stdin=subprocess.DEVNULL, timeout=int(sys.argv[1])).returncode
+    # A child may outlive PROGRAM. Give it no caller pipe to hold open.
+    with tempfile.TemporaryFile() as output:
+        try:
+            code = subprocess.run(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=output,
+                                  stderr=subprocess.STDOUT, timeout=int(sys.argv[1])).returncode
+        finally:
+            # Print only what was written by the deadline, without moving
+            # the write position shared with any surviving child.
+            fd = output.fileno()
+            size = os.fstat(fd).st_size
+            for offset in range(0, size, 65536):
+                sys.stdout.buffer.write(os.pread(fd, min(65536, size - offset), offset))
+            sys.stdout.buffer.flush()
 except subprocess.TimeoutExpired:
     sys.exit(f"ti-release: no answer within {sys.argv[1]} seconds")
 except (OSError, ValueError) as err:
     sys.exit(f"ti-release: the question could not be asked: {err}")
 sys.exit(code if code in (0, 11) else f"ti-release: the answer was exit status {code}")
-' "$confirm_wait" "$confirm" || rc=$?
+' "$confirm_wait" "$confirm" "$@" || rc=$?
   case $rc in
     0) log "$confirm says the install may go on" ;;
     11) log "held: $confirm says not now; nothing installed"; exit 11 ;;
@@ -1142,6 +1159,10 @@ match_operator() {
   local src
   src=$(operator_source "$@") || return 0
   if ! cmp -s "$bin/operator" "$src/operator"; then
+    if test "$asks" = 2 && test "$asked_operator" != 1; then
+      log "operator now needs replacing but was not in the confirmation request"
+      return 1
+    fi
     install -m 0755 "$src/operator" "$bin/.operator.new" || return 1
     mv -f "$bin/.operator.new" "$bin/operator" || { rm -f "$bin/.operator.new"; return 1; }
     cmp -s "$bin/operator" "$src/operator" || { echo "$bin/operator does not match the build just installed" >&2; return 1; }
@@ -1616,7 +1637,15 @@ if test "$mode" = release; then
   keep_engine
   refuse_if_engine_busy
   if test "$asks" = 2; then
-    ask_confirm
+    # Use this run's list before the rollback records add earlier moves.
+    # match_operator can also put the installed engine's own operator back.
+    read -r -a replacements <<<"$moving"
+    asked_operator=0
+    if src=$(operator_source "$stage" "$tag") && ! cmp -s "$bin/operator" "$src/operator"; then
+      replacements+=(operator)
+      asked_operator=1
+    fi
+    ask_confirm "$tag" "${replacements[@]}"
     refuse_if_engine_busy
   fi
   # An install that made $cur current and was cut short as it ended has its list
@@ -1731,7 +1760,9 @@ if test "$mode" = release; then
   exit 0
 fi
 
-# rollback
+# A shell error can skip the rest of the release block. Only an explicit
+# rollback may put the previous build back.
+test "$mode" = rollback || die "release did not finish; refusing rollback; nothing installed"
 cur=$(read_state current)
 prev=$(read_state previous)
 test -n "$prev" && test -d "$releases/$prev" || die "no previous build to roll back to"

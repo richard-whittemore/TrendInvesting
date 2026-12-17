@@ -2965,18 +2965,20 @@ done
 
 # --confirm asks a program once more just before anything is replaced
 # (docs/manual/server.md, "Asking again before the swap").
+unset TI_RELEASE_CONFIRM_WAIT
 confirm=$work/confirm
 # asker BODY: the program --confirm runs; it first logs that it was asked, how
 # many arguments it got and what is installed at that moment.
 asker() {
   # shellcheck disable=SC2016  # expanded when the program runs
-  printf '#!/bin/bash\necho "CONFIRM $# $(tail -1 "$TI_PREFIX/bin/ti-reporter")" >>"$FAKE_CTL_LOG"\n%s\n' "$1" >"$confirm"
+  printf '#!/bin/bash\necho "CONFIRM $# $(tail -1 "$TI_PREFIX/bin/ti-reporter")" >>"$FAKE_CTL_LOG"\necho "$*" >"$FAKE_CTL_LOG.args"\n%s\n' "$1" >"$confirm"
   chmod 0755 "$confirm"
 }
-# confirm_server: v1.0.0 installed, with all that is under the prefix noted.
+# confirm_server [TAG]: install v1.0.0 and optionally TAG, then note every file.
 confirm_server() {
   fresh_server
-  run v1.0.0 >/dev/null
+  expect "prepare the first release" 0 "$(run v1.0.0)"
+  if test "$#" = 1; then expect "prepare $1" 0 "$(run "$1")"; fi
   : >"$work/ctl.log"
   : >"$work/curl.log"
   (cd "$TI_PREFIX" && find . -type f -exec cksum {} + | sort) >"$work/as-it-was"
@@ -2995,24 +2997,89 @@ confirm_server
 asker 'exit 0'
 expect "a confirmed install" 0 "$(TI_RELEASE_NOW=0 run --auto-only --confirm "$confirm" v1.1.0)"
 on "a confirmed install" v1.1.0 v1.0.0
-expect "the question comes after the wait, once, with nothing replaced" "SLEEP 60 CONFIRM 0 echo ti-reporter v1.0.0 restart ti-dashboard" \
+expect "the auto question" "v1.1.0 $auto_names" "$(cat "$work/ctl.log.args")"
+expect "the question comes after the wait, once, with nothing replaced" "SLEEP 60 CONFIRM 5 echo ti-reporter v1.0.0 restart ti-dashboard" \
   "$(grep -E '^(SLEEP|CONFIRM|restart)' "$work/ctl.log" | xargs)"
 expect "a tag already installed" 0 "$(run --auto-only --confirm "$confirm" v1.1.0)"
 expect "a tag already installed asks nothing" 1 "$(grep -c '^CONFIRM' "$work/ctl.log")"
 expect "a confirmed whole install" 0 "$(run --confirm "$confirm" v1.3.0)"
 on "a confirmed whole install" v1.3.0 v1.3.0
+expect "the whole question" "v1.3.0 $auto_names $weekend_names" "$(cat "$work/ctl.log.args")"
+
+# An automatic run can repair operator only with the installed engine's copy.
+fresh_server
+expect "prepare a matching pair" 0 "$(run --engine v1.0.0)"
+cp "$work/rel/v1.1.0/operator" "$TI_PREFIX/bin/operator"
+asker 'exit 0'
+expect "confirm an operator repair" 0 "$(run --auto-only --confirm "$confirm" v1.1.0)"
+expect "the repair is named" "v1.1.0 $auto_names operator" "$(cat "$work/ctl.log.args")"
+on "operator comes back to the engine" v1.1.0 v1.0.0 v1.0.0
+says "the repair summary" "operator: changed"
+expect "finish the same tag" 0 "$(run --confirm "$confirm" v1.1.0)"
+expect "all six are replaced and operator already matches" "v1.1.0 $auto_names $weekend_names" "$(cat "$work/ctl.log.args")"
+
+# If operator starts to differ after the list was made, a yes for just the
+# auto programs must not authorize a repair.
+# shellcheck disable=SC2016  # expanded when the program runs
+asker 'echo changed >"$TI_PREFIX/bin/operator"'
+expect "no unasked repair" 1 "$(run --auto-only --confirm "$confirm" v1.3.0)"
+expect "operator was not replaced" changed "$(installed operator)"
+
+# An invalid wait must not reach shell arithmetic or fall through to rollback.
+confirm_server v1.1.0
+asker 'exit 0'
+for bad in 20s 08 2.5 0 181 '' ' ' -1 0001; do
+  expect "wait '$bad'" 1 "$(TI_RELEASE_CONFIRM_WAIT="$bad" run --confirm "$confirm" v1.3.0)"
+  says "wait '$bad'" "nothing installed"
+  expect "wait '$bad' fetches nothing" "" "$(cat "$work/curl.log")"
+  expect "wait '$bad' asks nothing" 0 "$(grep -c '^CONFIRM' "$work/ctl.log")"
+  nothing_changed "wait '$bad'"
+done
+
+# Simulate Bash skipping the release block. Only --rollback may put v1.0.0 back.
+sed 's/^if test "[$]mode" = release; then$/if false; then/' "$script" >"$work/skip-release"
+chmod +x "$work/skip-release"
+expect "falling through refuses" 1 "$(script=$work/skip-release run --confirm "$confirm" v1.3.0)"
+says "falling through" "nothing installed"
+nothing_changed "falling through"
+expect "explicit rollback still works" 0 "$(run --rollback)"
+on "explicit rollback" v1.0.0 v1.0.0
 
 # The real decision as the question: a yes at 10:29Z holds no longer at 10:30Z,
 # and a kill switch made during the wait stops the install, as does a decision
 # that refuses.
-second_ask="now=\$(cat '$work/now')
-'$script' --programs >'$work/programs.txt'
-'$script' --installed >'$work/installed.txt'
-python3 '$repo/deploy/auto_install.py' --now \"\$now\" --newest v1.1.0 --installed '$work/installed.txt' --programs '$work/programs.txt' \\
-  --calendar '$repo/adapter/marketdata/nyse_calendar.py' --kill-switch '$work/kill/stop'
-code=\$?
-case \$code in 10) exit 0 ;; 0) exit 1 ;; *) exit \$code ;; esac"
+# shellcheck disable=SC2016  # expanded when the program runs
+second_ask="work='$work'
+repo='$repo'
+script='$script'
+"'
+test "$#" -ge 2 || exit 1
+tag=$1
+shift
+"$script" --programs >"$work/programs.txt" || exit 1
+"$script" --installed >"$work/installed.txt" || exit 1
+python3 "$repo/deploy/auto_install.py" --now "$(cat "$work/now")" --newest "$tag" \
+  --installed "$work/installed.txt" --programs "$work/programs.txt" \
+  --calendar "$repo/adapter/marketdata/nyse_calendar.py" --kill-switch "$work/kill/stop" >"$work/permitted"
+case $? in
+  10)
+    for name in "$@"; do grep -Fxq -- "$name" "$work/permitted" || exit 1; done
+    exit 0 ;;
+  11) exit 11 ;;
+  *) exit 1 ;;
+esac'
 mkdir -p "$work/kill"
+confirm_server
+asker "$second_ask"
+asks "Sunday allows the whole release" 2026-12-20T23:59Z v1.1.0 10 "$auto_names $weekend_names"
+echo 2026-12-21T00:01Z >"$work/now"
+expect "Monday no longer allows the whole release" 1 "$(run --confirm "$confirm" v1.1.0)"
+says "Monday" "waiting for Saturday or Sunday UTC"
+says "Monday" "nothing installed"
+nothing_changed "Monday"
+expect "Monday allows just the auto programs" 0 "$(run --auto-only --confirm "$confirm" v1.1.0)"
+on "Monday" v1.1.0 v1.0.0
+
 for how in --auto-only ""; do
   for why in late switch refused; do
     confirm_server
@@ -3039,8 +3106,26 @@ echo 2026-12-19T10:29:59Z >"$work/now"
 expect "a second answer of yes from the decision" 0 "$(run --confirm "$confirm" v1.1.0)"
 on "a second answer of yes from the decision" v1.1.0 v1.1.0
 
+# A child left running after the timeout must not keep the caller's pipe open.
+confirm_server
+asker 'echo waiting
+echo diagnostic >&2
+sleep 25
+exit 0'
+started=$SECONDS
+s=0
+TI_RELEASE_CONFIRM_WAIT=2 "$script" --confirm "$confirm" v1.1.0 2>&1 | cat >"$work/out" || s=$?
+elapsed=$((SECONDS - started))
+expect "a question that times out" 1 "$s"
+test "$elapsed" -lt 15 || fail "the pipe stayed open for $elapsed seconds"
+says "a timeout" "waiting"
+says "a timeout" "diagnostic"
+says "a timeout" "no answer within 2 seconds"
+says "a timeout" "nothing installed"
+nothing_changed "a timeout"
+
 # Only 11 is a hold. No answer, or one that says neither, ends as a failure.
-for body in 'sleep 30' 'kill -TERM $$' 'exec /nonexistent/interpreter' 'exit 1' 'exit 10'; do
+for body in 'kill -TERM $$' 'exec /nonexistent/interpreter' 'exit 1' 'exit 10'; do
   confirm_server
   asker "$body"
   expect "no answer ($body)" 1 "$(TI_RELEASE_CONFIRM_WAIT=2 run --confirm "$confirm" v1.1.0)"
@@ -3066,11 +3151,13 @@ confirm_server
 asker 'exit 0'
 expect "a window of 130 seconds with a question" 0 "$(FAKE_MAINT_OPEN=1 FAKE_MAINT_LEFT=130 run --confirm "$confirm" v1.1.0)"
 says "a window of 130 seconds with a question" "only 130 seconds left; waiting for it to end"
+expect "the question follows the short window and precedes the swap" "SLEEP 131 CONFIRM 7 echo ti-reporter v1.0.0 restart ti-dashboard" \
+  "$(grep -E '^(SLEEP|CONFIRM|restart)' "$work/ctl.log" | xargs)"
 
 # A question that is not a program only its owner can change is refused before
 # anything is fetched.
 ln -sf "$confirm" "$work/confirm-link"
-for bad in relative missing folder plain group-writable world-writable linked-writable empty; do
+for bad in relative missing folder plain group-writable world-writable linked-writable other-owner empty; do
   confirm_server
   asker 'exit 0'
   path=$confirm
@@ -3082,9 +3169,17 @@ for bad in relative missing folder plain group-writable world-writable linked-wr
     group-writable) chmod 0775 "$confirm" ;;
     world-writable) chmod 0757 "$confirm" ;;
     linked-writable) chmod 0775 "$confirm"; path=$work/confirm-link ;;
+    other-owner)
+      path=/usr/bin/true
+      if test "$EUID" = 0; then
+        path=$work/other-owner
+        cp "$confirm" "$path"
+        chown 1 "$path"
+      fi ;;
     empty) path= ;;
   esac
   expect "a $bad question" 1 "$(run --confirm "$path" v1.1.0)"
+  if test "$bad" = other-owner; then says "a $bad question" "belongs to another user"; fi
   says "a $bad question" "nothing installed"
   expect "a $bad question fetches nothing" "" "$(cat "$work/curl.log")"
   nothing_changed "a $bad question"
